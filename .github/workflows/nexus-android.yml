@@ -3,15 +3,6 @@ on:
   workflow_dispatch:
   push:
     branches: [work/merge-core-downloader-rounder, work/nexus-completion-20261128b]
-    paths:
-      - 'app/**'
-      - 'fusion/**'
-      - 'rounder/**'
-      - 'build.gradle.kts'
-      - 'settings.gradle.kts'
-      - 'gradle.properties'
-      - 'scripts/restore_downloader_wheel.sh'
-      - '.github/workflows/nexus-android.yml'
   pull_request:
     paths:
       - 'app/**'

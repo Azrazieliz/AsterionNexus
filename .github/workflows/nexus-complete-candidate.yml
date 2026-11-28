@@ -2,14 +2,6 @@ name: Nexus complete model-inclusive release candidate
 on:
   push:
     branches: [work/nexus-completion-20261128b]
-    paths:
-      - '.github/workflows/nexus-complete-candidate.yml'
-      - 'app/src/main/**'
-      - 'app/src/test/**'
-      - 'app/src/androidTest/**'
-      - 'app/build.gradle.kts'
-      - 'fusion/src/main/**'
-      - 'rounder/src/main/**'
   workflow_dispatch:
 permissions:
   contents: read
