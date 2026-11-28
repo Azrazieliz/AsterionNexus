@@ -64,18 +64,28 @@ internal object NexusMediaSimulation{
             var verified=false
             var lastBins=0
             var lastChannels=listOf(0,0,0)
+            var lastFirstPixel=0
+            var lastModelLabel=""
+            var lastTextureDimensions=""
             val renderDeadline=android.os.SystemClock.elapsedRealtime()+90000
             while(!verified&&android.os.SystemClock.elapsedRealtime()<renderDeadline){
                 Thread.sleep(1000)
                 var bitmap:Bitmap?=null
                 instrumentation.runOnMainSync{
                     val view=surface!!
+                    lastTextureDimensions=view.width.toString()+"x"+view.height+
+                        " available="+view.isAvailable
+                    lastModelLabel=descendants(activity.window.decorView)
+                        .filterIsInstance<TextView>()
+                        .map{it.text.toString()}
+                        .firstOrNull{it.contains("Model")||it.contains("Rendering stopped")}.orEmpty()
                     if(view.isAvailable&&view.width>0&&view.height>0)
                         bitmap=view.getBitmap(128,128)
                 }
                 bitmap?.let{frame->
                     try{
                         val pixels=IntArray(128*128);frame.getPixels(pixels,0,128,0,0,128,128)
+                        lastFirstPixel=pixels.firstOrNull()?:0
                         lastBins=pixels.map{it and 0x00f0f0f0}.distinct().size
                         // The original fixture deliberately contains red, green,
                         // blue and yellow texels. Require all three primary color
@@ -94,7 +104,11 @@ internal object NexusMediaSimulation{
                     }finally{frame.recycle()}
                 }
             }
-            check(verified){"Rendered texture missing: bins="+lastBins+" primary pixels="+lastChannels}
+            check(verified){"Rendered texture missing: bins="+lastBins+
+                " primary pixels="+lastChannels+
+                " first ARGB="+Integer.toHexString(lastFirstPixel)+
+                " surface="+lastTextureDimensions+
+                " label="+lastModelLabel}
             fun seekFrame(position:Int){
                 instrumentation.runOnMainSync{
                     val views=descendants(activity.window.decorView).toList()
