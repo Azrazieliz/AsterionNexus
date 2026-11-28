@@ -129,7 +129,7 @@ internal object NexusMediaSimulation{
             }
             var windowCopy="not requested"
             if(!verified){
-                val evidence=java.io.File(context.getExternalFilesDir(null),"nexus-gltf-evidence").apply{mkdirs()}
+                val evidence=java.io.File(context.filesDir,"nexus-gltf-evidence").apply{mkdirs()}
                 capture(surface!!)?.let { frame ->
                     try{java.io.File(evidence,"native-surface.png").outputStream().use{
                         check(frame.compress(Bitmap.CompressFormat.PNG,100,it)){"Surface diagnostic PNG failed"}
