@@ -129,6 +129,12 @@ internal object NexusMediaSimulation{
             }
             var windowCopy="not requested"
             if(!verified){
+                val evidence=java.io.File(context.getExternalFilesDir(null),"nexus-gltf-evidence").apply{mkdirs()}
+                capture(surface!!)?.let { frame ->
+                    try{java.io.File(evidence,"native-surface.png").outputStream().use{
+                        check(frame.compress(Bitmap.CompressFormat.PNG,100,it)){"Surface diagnostic PNG failed"}
+                    }}finally{frame.recycle()}
+                }
                 val rect=Rect()
                 instrumentation.runOnMainSync{
                     val view=surface!!
@@ -148,6 +154,9 @@ internal object NexusMediaSimulation{
                         val finished=latch.await(8,TimeUnit.SECONDS)
                         val pixels=IntArray(128*128)
                         if(finished&&resultCode==PixelCopy.SUCCESS){
+                            java.io.File(evidence,"composited-window.png").outputStream().use{
+                                check(image.compress(Bitmap.CompressFormat.PNG,100,it)){"Window diagnostic PNG failed"}
+                            }
                             image.getPixels(pixels,0,128,0,0,128,128)
                             val sample=pixels.firstOrNull()?:0
                             windowCopy="code="+resultCode+
