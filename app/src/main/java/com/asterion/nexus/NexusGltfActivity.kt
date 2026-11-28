@@ -3,6 +3,7 @@ package com.asterion.nexus
 import android.app.Activity
 import android.net.Uri
 import android.os.Bundle
+import android.util.Log
 import android.view.Choreographer
 import android.view.TextureView
 import android.view.View
@@ -36,6 +37,8 @@ class NexusGltfActivity : Activity() {
     private var previous=0L
     private var seek:SeekBar?=null
     private var updatingSeek=false
+    private var scenePrimed=false
+    private var lastRenderDiagnosticNs=0L
     private val callback=object:Choreographer.FrameCallback {
         override fun doFrame(now:Long) {
             if(!active)return
@@ -60,11 +63,33 @@ class NexusGltfActivity : Activity() {
                 }
                 previous=now
                 v.render(now)
+                // Some Android drivers report the async glTF resource load as
+                // complete before ModelViewer's swapchain callbacks publish
+                // its renderables. Reconcile this once, on the rendering thread,
+                // using only fully-loaded original mesh entities.
+                if (!scenePrimed && v.progress>=1f && v.scene.renderableCount==0) {
+                    v.asset?.let { asset ->
+                        v.scene.addEntities(asset.entities)
+                        scenePrimed=true
+                    }
+                }
+                if (now-lastRenderDiagnosticNs>5_000_000_000L) {
+                    lastRenderDiagnosticNs=now
+                    Log.i("NexusGltf", "frames-active="+active+
+                        " viewport="+v.view.viewport.width+"x"+v.view.viewport.height+
+                        " texture="+surface.width+"x"+surface.height+
+                        " progress="+v.progress+
+                        " scene-renderables="+v.scene.renderableCount+
+                        " scene-entities="+v.scene.entityCount+
+                        " asset-entities="+(v.asset?.entities?.size?:0)+
+                        " primed="+scenePrimed)
+                }
                 val label=if(v.progress<1f) "Loading model resources…" else if((animator?.animationCount?:0)>0) "Model · ${animator!!.animationCount} animation clips" else "Model"
                 if(status.text.toString()!=label)status.text=label
                 Choreographer.getInstance().postFrameCallback(this)
             } catch(e:Exception) {
                 status.text="Rendering stopped: "+(e.message?:e.javaClass.simpleName)
+                Log.e("NexusGltf","Rendering stopped",e)
                 active=false
             }
         }
