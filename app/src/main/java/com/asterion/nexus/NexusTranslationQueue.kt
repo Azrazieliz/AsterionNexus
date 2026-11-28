@@ -285,6 +285,7 @@ class NexusTranslationQueue(context:Context){
                 work.deleteRecursively()
             }else update(job.sha,"queued")
         }}catch(e:InterruptedException){update(job.sha,"queued","Interrupted safely; will resume")}
+        catch(e:InterruptedIOException){update(job.sha,"queued","Interrupted safely; will resume")}
         catch(e:Exception){update(job.sha,"failed",e.message?.take(160)?:e.javaClass.simpleName)}
         return pending()!=null
     }

@@ -72,7 +72,8 @@ internal object NexusComicEdition {
                 if(x==0||y==0||x==rw-1||y==rh-1){rejected=true;break}
                 val ax=x+region.left;val ay=y+region.top
                 l=minOf(l,ax);r=maxOf(r,ax+1);t=minOf(t,ay);b=maxOf(b,ay+1)
-                for(next in intArrayOf(at-1,at+1,at-rw,at+rw)){
+                for(direction in 0..3){
+                    val next=when(direction){0->at-1;1->at+1;2->at-rw;else->at+rw}
                     if(seen[next])continue
                     seen[next]=true
                     if(near(pixel(next%rw+region.left,next/rw+region.top),color)){
@@ -88,7 +89,7 @@ internal object NexusComicEdition {
         }
         return null
     }
-    private fun render(original:Bitmap,result:NexusBookOcr.Result,language:String,translate:(String)->String,stop:()->Boolean):Pair<Bitmap,JSONObject>{
+    internal fun render(original:Bitmap,result:NexusBookOcr.Result,language:String,translate:(String)->String,stop:()->Boolean):Pair<Bitmap,JSONObject>{
         val w=original.width;val h=original.height
         require(w.toLong()*h<=MAX_PIXELS)
         val pixels=IntArray(w*h);original.getPixels(pixels,0,w,0,0,w,h)

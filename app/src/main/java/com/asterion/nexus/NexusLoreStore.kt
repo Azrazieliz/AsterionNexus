@@ -122,7 +122,6 @@ internal class NexusLoreStore(context:Context){
             db.insertWithOnConflict("memory",null,ContentValues().apply{
                 put("scope",snapshot.scope);put("policy",snapshot.policy);put("engine",engine);put("source_hash",hash);put("source",source);put("target",result)
             },SQLiteDatabase.CONFLICT_IGNORE)
-            // Bound growth without evicting owner-approved terms.
             return result
         }finally{h.close()}
     }

@@ -38,5 +38,7 @@ grep -F 'AST_SIM: DONOR_MIGRATION_OK' nexus-android-instrumentation.txt
 grep -F 'AST_SIM: CORE_LEGACY_RECOVERY_OK' nexus-android-instrumentation.txt
 grep -F 'AST_SIM: MEDIA_EXPORT_OK' nexus-android-instrumentation.txt
 grep -F 'AST_SIM: GLTF_RENDER_OK' nexus-android-instrumentation.txt
+grep -F 'AST_SIM: COMIC_LETTERING_OK' nexus-android-instrumentation.txt
+grep -F 'AST_SIM: SERIES_LORE_OK' nexus-android-instrumentation.txt
 grep -F 'AST_SIM: PASS' nexus-android-instrumentation.txt
 if grep -Fq 'FATAL EXCEPTION' nexus-android-crashes.txt; then cat nexus-android-crashes.txt; exit 1; fi
