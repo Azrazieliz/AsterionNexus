@@ -5,7 +5,7 @@ import android.net.Uri
 import android.os.Bundle
 import android.util.Log
 import android.view.Choreographer
-import android.view.TextureView
+import android.view.SurfaceView
 import android.view.View
 import android.widget.*
 import com.google.android.filament.Engine
@@ -28,7 +28,7 @@ class NexusGltfActivity : Activity() {
     private lateinit var root:LinearLayout
     private lateinit var status:TextView
     private var viewer:ModelViewer?=null
-    private var renderSurface:TextureView?=null
+    private var renderSurface:SurfaceView?=null
     private var sky:Skybox?=null
     private var ambient:IndirectLight?=null
     private var active=false
@@ -46,7 +46,7 @@ class NexusGltfActivity : Activity() {
             if(!active)return
             val v=viewer?:return
             val surface=renderSurface
-            if(surface==null||!surface.isAvailable||surface.width<=0||surface.height<=0){
+            if(surface==null||!surface.holder.surface.isValid||surface.width<=0||surface.height<=0){
                 previous=0L
                 Choreographer.getInstance().postFrameCallback(this);return
             }
@@ -135,11 +135,12 @@ class NexusGltfActivity : Activity() {
     }
     private fun showModel(buffer:ByteBuffer) {
         Utils.init()
-        val surface=TextureView(this)
+        val surface=SurfaceView(this)
         renderSurface=surface
         // ModelViewer constructs its orbit controller from the initial viewport.
         // Wait for measured, nonzero dimensions and use the composited texture
-        // rather than a separate SurfaceView layer whose readback can be stale.
+        // Filament renders into a native SurfaceView swapchain; its frames can be
+        // checked directly with PixelCopy without TextureView compositor stale frames.
         val listener=object:View.OnLayoutChangeListener{
             override fun onLayoutChange(view:View,left:Int,top:Int,right:Int,bottom:Int,
                                         oldLeft:Int,oldTop:Int,oldRight:Int,oldBottom:Int){
@@ -159,7 +160,7 @@ class NexusGltfActivity : Activity() {
         surface.addOnLayoutChangeListener(listener)
         root.addView(surface,LinearLayout.LayoutParams(-1,0,1f))
     }
-    private fun initializeModel(surface:TextureView,buffer:ByteBuffer){
+    private fun initializeModel(surface:SurfaceView,buffer:ByteBuffer){
         check(surface.width>0&&surface.height>0){"Invalid render viewport"}
         // SwiftShader/OpenGL emulators may never present a completed frame
         // despite a valid swapchain and fully loaded glTF entities. Prefer
