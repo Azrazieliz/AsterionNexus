@@ -50,3 +50,10 @@ __pycache__/
 /app/src/main/assets/translation-models/
 /app/src/main/cpp/third_party/sentencepiece/
 /nexus_translation_smoke.json
+
+# Verified build-generated detector and OCR assets
+/fusion/src/main/assets/bundled_anime_person_v11_n.onnx
+/fusion/src/main/assets/bundled_anime_person_v11_n.onnx.part
+/nexus_subject_detector_smoke.json
+/fusion/src/main/assets/bundled_ppocrv5_cjk.zip
+/nexus_ocr_smoke.json

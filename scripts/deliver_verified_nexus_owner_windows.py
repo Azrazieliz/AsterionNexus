@@ -135,6 +135,8 @@ def obtain(authorization, run_id):
         part.replace(unsigned)
     with zipfile.ZipFile(unsigned) as z:
         required={"assets/bundled_wd_vit_v3.zip","assets/bundled_ppocrv5_cjk.zip",
+                  "assets/bundled_anime_person_v11_n.onnx","lib/arm64-v8a/libonnxruntime.so",
+                  "lib/arm64-v8a/libonnxruntime4j_jni.so",
                   "lib/arm64-v8a/libnexus_sentencepiece.so","lib/arm64-v8a/libfilament-jni.so",
                   "assets/yt_dlp-2026.10.26-py3-none-any.whl"}
         for lang in ("ja","ko"):
@@ -142,6 +144,22 @@ def obtain(authorization, run_id):
                 ("manifest.json","encoder.onnx","decoder.onnx","source.spm","target.spm","vocab.json","config.json"))
         assert required <= set(receipt["model_components"]) and required <= set(z.namelist())
         assert all(z.getinfo(n).file_size>0 for n in required)
+        taxonomy = "assets/nexus_reference_knowledge/owner_taxonomy_20261128/"
+        manifest = json.loads(z.read(taxonomy+"manifest.json"))
+        assert manifest["taxonomy_entries"] == 1278 and manifest["series_entries"] == 1621
+        assert manifest["character_knowledge_complete"] is False and len(manifest["files"]) == 16
+        required.update({taxonomy+"manifest.json", "assets/nexus_reference_knowledge/series_1623_entries.json"})
+        required.update(taxonomy+n for n in manifest["files"])
+        digests = receipt["component_sha256"]
+        assert required <= set(digests) and set(digests) == set(receipt["model_components"])
+        assert digests["assets/bundled_anime_person_v11_n.onnx"] == "6fcdfc6af18b3a26aca62aad0e00faffbeea23413abf868808d2d98d399999c9"
+        assert z.getinfo("assets/bundled_anime_person_v11_n.onnx").file_size == 12102560
+        for n in required:
+            assert re.fullmatch(r"[a-f0-9]{64}", digests[n])
+            with z.open(n) as stream:
+                assert hashlib.file_digest(stream, "sha256").hexdigest() == digests[n], n
+        for n, metadata in manifest["files"].items():
+            assert digests[taxonomy+n] == metadata["sha256"], n
     log("NEXUS_VERIFIED_UNSIGNED",json.dumps({"sha256":receipt["sha256"],"bytes":receipt["bytes"],"source":HEAD}))
     return unsigned
 

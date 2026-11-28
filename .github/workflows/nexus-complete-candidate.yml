@@ -35,6 +35,7 @@ jobs:
           python scripts/test_bundled_wd_vit_v3.py
           python scripts/test_fusion_wd_training.py
           python scripts/test_fusion_wd_graph.py
+          python scripts/prepare_nexus_subject_detector.py
       - name: Validate OCR and accepted Japanese/Korean translation
         run: |
           sudo apt-get update -qq
@@ -60,23 +61,7 @@ jobs:
           gradle --no-daemon --max-workers=1 -Dorg.gradle.jvmargs="-Xmx5g -Dfile.encoding=UTF-8" -Pkotlin.compiler.execution.strategy=in-process :app:assembleRelease --stacktrace
       - name: Verify actual model and native components in release payload
         run: |
-          python - <<'PY'
-          import hashlib, json, pathlib, zipfile
-          path=pathlib.Path("app/build/outputs/apk/release/app-release-unsigned.apk")
-          assert path.is_file()
-          with zipfile.ZipFile(path) as apk:
-              names=set(apk.namelist())
-              required={"assets/bundled_wd_vit_v3.zip","assets/bundled_ppocrv5_cjk.zip","lib/arm64-v8a/libnexus_sentencepiece.so","lib/arm64-v8a/libfilament-jni.so","assets/yt_dlp-2026.10.26-py3-none-any.whl"}
-              for lang in ("ja","ko"):
-                  required.update(f"assets/translation-models/{lang}/{n}" for n in ("manifest.json","encoder.onnx","decoder.onnx","source.spm","target.spm","vocab.json","config.json"))
-              assert required <= names, sorted(required-names)
-              assert not any(n.startswith("assets/translation-models/zh/") for n in names)
-              for n in required:
-                  assert apk.getinfo(n).file_size>0, n
-          with path.open("rb") as f:
-              digest=hashlib.file_digest(f,"sha256").hexdigest()
-          pathlib.Path("nexus-release-receipt.json").write_text(json.dumps({"commit":"${{ github.sha }}","sha256":digest,"bytes":path.stat().st_size,"signing":"unsigned_private_owner_signing_required","model_components":sorted(required)},indent=2))
-          PY
+          python scripts/verify_nexus_apk_models.py "${{ github.sha }}"
           "$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging app/build/outputs/apk/release/app-release-unsigned.apk | grep -F "package: name='com.asterion.nexus'"
       - uses: actions/upload-artifact@v4
         with:
@@ -88,5 +73,6 @@ jobs:
             app/build/outputs/apk/release/app-release-unsigned.apk
             nexus-release-receipt.json
             model_inference_smoke.json
+            nexus_subject_detector_smoke.json
             nexus_ocr_smoke.json
             nexus_translation_smoke.json

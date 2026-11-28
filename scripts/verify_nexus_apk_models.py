@@ -1,0 +1,82 @@
+#!/usr/bin/env python3
+"""Compare APK model and taxonomy bytes to validated build inputs; no placeholders."""
+import hashlib
+import json
+import pathlib
+import sys
+import zipfile
+
+ROOT = pathlib.Path(__file__).resolve().parents[1]
+FUSION = ROOT / "fusion/src/main/assets"
+APP = ROOT / "app/src/main/assets"
+DETECTOR_SHA = "6fcdfc6af18b3a26aca62aad0e00faffbeea23413abf868808d2d98d399999c9"
+DETECTOR = "assets/bundled_anime_person_v11_n.onnx"
+TRANSLATION_FILES = ("manifest.json", "encoder.onnx", "decoder.onnx", "source.spm", "target.spm", "vocab.json", "config.json")
+TAXONOMY = "nexus_reference_knowledge/owner_taxonomy_20261128"
+
+def file_hash(path):
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+def entry_hash(apk, name):
+    with apk.open(name) as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+def source_assets(fusion=FUSION, app=APP):
+    entries = {f"assets/{name}": fusion / name for name in (
+        "bundled_wd_vit_v3.zip", "bundled_ppocrv5_cjk.zip",
+        "bundled_anime_person_v11_n.onnx", "nexus_reference_knowledge/series_1623_entries.json")}
+    manifest_path = fusion / TAXONOMY / "manifest.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    assert manifest["taxonomy_entries"] == 1278 and manifest["series_entries"] == 1621
+    assert manifest["character_knowledge_complete"] is False
+    assert len(manifest["files"]) == 16
+    entries[f"assets/{TAXONOMY}/manifest.json"] = manifest_path
+    for name, metadata in manifest["files"].items():
+        assert pathlib.PurePosixPath(name).name == name
+        source = fusion / TAXONOMY / name
+        assert file_hash(source) == metadata["sha256"], name
+        entries[f"assets/{TAXONOMY}/{name}"] = source
+    for language in ("ja", "ko"):
+        for name in TRANSLATION_FILES:
+            relative = f"translation-models/{language}/{name}"
+            entries[f"assets/{relative}"] = app / relative
+    wheel = "yt_dlp-2026.10.26-py3-none-any.whl"
+    entries[f"assets/{wheel}"] = app / wheel
+    return entries
+
+def verify_apk(path, sources):
+    native = {"lib/arm64-v8a/libnexus_sentencepiece.so", "lib/arm64-v8a/libfilament-jni.so",
+              "lib/arm64-v8a/libonnxruntime.so", "lib/arm64-v8a/libonnxruntime4j_jni.so"}
+    with zipfile.ZipFile(path) as apk:
+        names = apk.namelist()
+        assert len(names) == len(set(names)), "Duplicate APK ZIP entries"
+        required = set(sources) | native
+        assert required <= set(names), sorted(required - set(names))
+        assert not any(n.startswith("assets/translation-models/zh/") for n in names)
+        digests = {}
+        for name in sorted(required):
+            info = apk.getinfo(name)
+            assert info.file_size > 0, name
+            digest = entry_hash(apk, name)
+            if name in sources:
+                source = sources[name]
+                assert source.is_file() and source.stat().st_size == info.file_size, name
+                assert file_hash(source) == digest, f"APK asset differs from validated build input: {name}"
+            digests[name] = digest
+        assert digests[DETECTOR] == DETECTOR_SHA
+        assert apk.getinfo(DETECTOR).file_size == 12102560
+        return digests
+
+def main():
+    path = ROOT / "app/build/outputs/apk/release/app-release-unsigned.apk"
+    assert len(sys.argv) == 2 and len(sys.argv[1]) == 40
+    digests = verify_apk(path, source_assets())
+    receipt = {"commit": sys.argv[1], "sha256": file_hash(path),
+               "bytes": path.stat().st_size, "signing": "unsigned_private_owner_signing_required",
+               "model_components": sorted(digests), "component_sha256": digests}
+    (ROOT / "nexus-release-receipt.json").write_text(json.dumps(receipt, indent=2))
+    print("Verified actual APK assets and native runtime components:", len(digests))
+
+if __name__ == "__main__":
+    main()

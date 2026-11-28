@@ -31,6 +31,7 @@ jobs:
           python scripts/test_bundled_wd_vit_v3.py
           python scripts/test_fusion_wd_training.py
           python scripts/test_fusion_wd_graph.py
+          python scripts/prepare_nexus_subject_detector.py
       - name: Publish verified bundle and inference evidence
         uses: actions/upload-artifact@v4
         with:
@@ -38,5 +39,7 @@ jobs:
           path: |
             fusion/src/main/assets/bundled_wd_vit_v3.zip
             model_inference_smoke.json
+            fusion/src/main/assets/bundled_anime_person_v11_n.onnx
+            nexus_subject_detector_smoke.json
           if-no-files-found: error
           retention-days: 7

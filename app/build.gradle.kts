@@ -407,3 +407,24 @@ val requireTranslationReleaseModels = tasks.register("requireTranslationReleaseM
     }
 }
 tasks.matching { it.name == "preReleaseBuild" }.configureEach { dependsOn(requireTranslationReleaseModels) }
+
+/** The original per-subject Core detector must be available offline in release. */
+val requireSubjectDetectorReleaseModel = tasks.register("requireSubjectDetectorReleaseModel") {
+    val model = rootProject.file("fusion/src/main/assets/bundled_anime_person_v11_n.onnx")
+    inputs.file(model).optional()
+    doLast {
+        require(model.isFile && model.length() == 12_102_560L) {
+            "Pinned Core subject detector missing: run scripts/prepare_nexus_subject_detector.py"
+        }
+        val md = MessageDigest.getInstance("SHA-256")
+        model.inputStream().buffered().use { input ->
+            val bytes = ByteArray(131072)
+            while (true) { val n = input.read(bytes); if (n < 0) break; if(n>0)md.update(bytes,0,n) }
+        }
+        val actual = md.digest().joinToString("") { "%02x".format(it.toInt() and 255) }
+        require(actual == "6fcdfc6af18b3a26aca62aad0e00faffbeea23413abf868808d2d98d399999c9") {
+            "Subject detector SHA-256 mismatch"
+        }
+    }
+}
+tasks.matching { it.name == "preReleaseBuild" }.configureEach { dependsOn(requireSubjectDetectorReleaseModel) }
