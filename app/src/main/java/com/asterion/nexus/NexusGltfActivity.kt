@@ -165,7 +165,21 @@ class NexusGltfActivity : Activity() {
         // despite a valid swapchain and fully loaded glTF entities. Prefer
         // Filament Vulkan when the driver supports it; retain OpenGL fallback
         // for phones without usable Vulkan rather than losing 3D altogether.
-        val engine=runCatching{Engine.create(Engine.Backend.VULKAN)}
+        // Android x86/x86_64 emulators may advertise a SwiftShader Vulkan
+        // physical device while Filament 1.56 crashes in the native FEngine
+        // thread during Vulkan initialization. Creation success is not a
+        // reliable capability probe there; select OpenGL before allocating
+        // the Vulkan engine. Real devices retain Vulkan with OpenGL fallback.
+        val emulator=android.os.Build.HARDWARE.lowercase(Locale.ROOT).let{
+            it=="ranchu"||it=="goldfish"
+        }||android.os.Build.PRODUCT.lowercase(Locale.ROOT).startsWith("sdk_")||
+            android.os.Build.FINGERPRINT.lowercase(Locale.ROOT).let{
+                it.startsWith("generic")||it.contains("/generic_")
+            }
+        val engine=if(emulator){
+            renderBackend="OpenGL (Android emulator)"
+            Engine.create(Engine.Backend.OPENGL)
+        }else runCatching{Engine.create(Engine.Backend.VULKAN)}
             .onSuccess{renderBackend="Vulkan"}
             .getOrElse{error->
                 Log.w("NexusGltf","Vulkan unavailable; falling back to OpenGL",error)
