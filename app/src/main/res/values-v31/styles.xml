@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="NexusLaunchTheme" parent="@android:style/Theme.Material.NoActionBar">
+        <item name="android:windowBackground">#0E1013</item>
+        <item name="android:statusBarColor">#0E1013</item>
+        <item name="android:navigationBarColor">#0E1013</item>
+        <item name="android:windowSplashScreenBackground">#0E1013</item>
+        <item name="android:windowSplashScreenAnimatedIcon">@drawable/ic_asterion_nexus</item>
+    </style>
+</resources>

@@ -12,6 +12,8 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import androidx.compose.foundation.lazy.staggeredgrid.rememberLazyStaggeredGridState
 import androidx.compose.foundation.lazy.staggeredgrid.LazyVerticalStaggeredGrid
 import androidx.compose.foundation.lazy.staggeredgrid.StaggeredGridCells
 import androidx.compose.foundation.lazy.staggeredgrid.items as staggeredItems
@@ -58,10 +60,14 @@ internal fun NexusCloudMediaPane(category:String,query:String,previewEnabled:Boo
     val building=remember{mutableStateMapOf<String,Boolean>()}
     val errors=remember{mutableStateMapOf<String,String>()}
     val token=remember{AtomicInteger()}
+    val indexed=remember{mutableStateMapOf<String,Long>()}
+    val queried=remember{mutableStateMapOf<String,Boolean>()}
+    val active=remember{java.util.concurrent.atomic.AtomicBoolean(true)}
     val indexes=remember(ctx,accounts){accounts.mapNotNull{account->
         val client=runCatching{FgTeraboxClient.forScope(ctx,account.scope)}.getOrNull()?:return@mapNotNull null
         account.scope to FgTeraboxSearchIndex(ctx,client,account.scope,object:FgTeraboxSearchIndex.Listener{
             override fun onSearch(raw:String){main.post{
+                if(!active.get())return@post
                 runCatching{
                     val response=JSONObject(raw)
                     if(response.optInt("token")!=token.get()||response.optString("scope")!=account.scope)return@runCatching
@@ -77,18 +83,31 @@ internal fun NexusCloudMediaPane(category:String,query:String,previewEnabled:Boo
                                 row.optString("searchPath","/"),size,row.optLong("modified"),row.optInt("listingPage",1)))
                         }
                     }
-                    pages[account.scope]=((if(response.optInt("offset")==0)emptyList() else pages[account.scope].orEmpty())+items).distinctBy{it.key}
+                    val failure=response.optString("error")
+                    if(failure.isBlank()||items.isNotEmpty())pages[account.scope]=((if(response.optInt("offset")==0)emptyList() else pages[account.scope].orEmpty())+items).distinctBy{it.key}
+                    queried[account.scope]=true
                     more[account.scope]=response.optBoolean("hasMore")
-                    building[account.scope]=response.optBoolean("building")
+                    if(response.has("building"))building[account.scope]=response.optBoolean("building")
+                    if(response.has("indexed"))indexed[account.scope]=response.optLong("indexed")
                     errors[account.scope]=response.optString("error")
                 }
                 if(runCatching{JSONObject(raw).optInt("token")==token.get()}.getOrDefault(false))pending[account.scope]=false
             }}
-            override fun onProgress(raw:String){}
+            override fun onProgress(raw:String){main.post{
+                if(!active.get())return@post
+                runCatching{
+                    val response=JSONObject(raw)
+                    if(response.optString("scope")!=account.scope)return@runCatching
+                    building[account.scope]=response.optBoolean("building")
+                    indexed[account.scope]=response.optLong("indexed")
+                    errors[account.scope]=response.optString("error")
+                }
+            }}
         })
     }.toMap()}
-    DisposableEffect(indexes){onDispose{token.incrementAndGet();indexes.values.forEach{it.close()}}}
+    DisposableEffect(indexes){active.set(true);onDispose{active.set(false);token.incrementAndGet();indexes.values.forEach{it.close()}}}
     val kind=when(category){"Gallery"->"image";"Books"->"books";"Videos"->"video";else->"assets"}
+    val chosenScopes=indexes.keys.filter{accountScope.isEmpty()||it==accountScope}
     fun load(reset:Boolean){
         val request=if(reset)token.incrementAndGet() else token.get()
         for((scope,index) in indexes){
@@ -99,29 +118,42 @@ internal fun NexusCloudMediaPane(category:String,query:String,previewEnabled:Boo
         }
     }
     LaunchedEffect(query,accountScope,category){
-        token.incrementAndGet();pages.clear();pending.clear();more.clear();building.clear();errors.clear()
+        token.incrementAndGet();pages.clear();pending.clear();more.clear();queried.clear();errors.clear()
         delay(300)
         load(true)
-        // Refresh the initial empty page while the existing incremental index is building.
-        repeat(15){
-            delay(2000)
-            if(pages.values.any{it.isNotEmpty()}||building.values.none{it}||pending.values.any{it})return@LaunchedEffect
-            load(true)
+        // A metadata scan can start after the first SQL query, and may take much
+        // longer than 30 seconds. Keep the first view live until real evidence arrives.
+        while(chosenScopes.isNotEmpty()){
+            delay(1600)
+            val unresolved=chosenScopes.any{queried[it]!=true||building[it]==true}
+            val visible=chosenScopes.any{pages[it].orEmpty().isNotEmpty()}
+            val busy=chosenScopes.any{pending[it]==true}
+            val failed=chosenScopes.any{!errors[it].isNullOrBlank()}
+            if(!busy&&!failed&&!visible&&unresolved)load(true)
+            if(!unresolved&&!busy&&!failed)break
+            if(failed&&!busy)break
         }
     }
     val rows=accounts.flatMap{if(accountScope.isEmpty()||it.scope==accountScope)pages[it.scope].orEmpty() else emptyList()}
     val hasMore=more.any{(scope,value)->value&&(accountScope.isEmpty()||accountScope==scope)}
+    val scanning=chosenScopes.any{building[it]==true}
+    val waiting=chosenScopes.any{pending[it]==true||queried[it]!=true}
+    val failed=chosenScopes.any{!errors[it].isNullOrBlank()}
     Column(Modifier.fillMaxSize()){
-        if(accounts.isNotEmpty())Row(Modifier.fillMaxWidth().padding(horizontal=8.dp),verticalAlignment=Alignment.CenterVertically){
-            Spacer(Modifier.weight(1f))
-            TextButton(onClick={load(true)}){Text("Refresh")}
+        if(accounts.isNotEmpty())Row(Modifier.fillMaxWidth().padding(horizontal=12.dp),verticalAlignment=Alignment.CenterVertically){
+            Text(if(scanning)"Indexing · "+chosenScopes.sumOf{indexed[it]?:0L} else if(failed)"Account needs attention" else if(rows.isNotEmpty())"${rows.size} loaded" else "",color=NexusVisual.muted,style=MaterialTheme.typography.labelSmall,modifier=Modifier.weight(1f))
+            TextButton(onClick={chosenScopes.forEach{indexes[it]?.ensure(false)};load(true)},enabled=!chosenScopes.any{pending[it]==true}){Text(if(failed)"Retry" else "Refresh")}
             if(hasMore)TextButton(onClick={load(false)},enabled=pending.values.none{it}){Text("More")}
         }
-        if(building.values.any{it})Text("Indexing cloud metadata",color=NexusVisual.muted,modifier=Modifier.padding(horizontal=12.dp))
-        if(errors.values.any{it.isNotBlank()})Text("One or more cloud accounts could not be indexed",color=NexusVisual.muted,modifier=Modifier.padding(horizontal=12.dp))
+        if(scanning&&!failed)LinearProgressIndicator(Modifier.fillMaxWidth(),color=NexusVisual.silver,trackColor=NexusVisual.panel)
         if(rows.isEmpty()){
             Box(Modifier.weight(1f).fillMaxWidth(),contentAlignment=Alignment.Center){
-                if(pending.values.any{it}||building.values.any{it})CircularProgressIndicator(color=NexusVisual.silver)
+                if(failed)Column(horizontalAlignment=Alignment.CenterHorizontally,modifier=Modifier.padding(28.dp)){
+                    Text("TeraBox is unavailable",style=MaterialTheme.typography.titleLarge,color=NexusVisual.text)
+                    Spacer(Modifier.height(12.dp))
+                    Text("Check your connection or reconnect the account.",color=NexusVisual.muted)
+                    TextButton(onClick=onManageSources){Text("Account access")}
+                }else if(waiting||scanning)CircularProgressIndicator(color=NexusVisual.silver)
                 else if(accounts.isEmpty())Column(horizontalAlignment=Alignment.CenterHorizontally,modifier=Modifier.padding(28.dp)){
                     Text("No connected accounts",style=MaterialTheme.typography.titleLarge,color=NexusVisual.text)
                     Spacer(Modifier.height(8.dp))
@@ -131,7 +163,10 @@ internal fun NexusCloudMediaPane(category:String,query:String,previewEnabled:Boo
                 }else Text("No indexed files in this category",color=NexusVisual.muted)
             }
         }else if(category=="Gallery"){
-            LazyVerticalStaggeredGrid(columns=StaggeredGridCells.Adaptive(140.dp),modifier=Modifier.weight(1f),
+            val grid=rememberLazyStaggeredGridState()
+            val nearEnd by remember{derivedStateOf{grid.layoutInfo.visibleItemsInfo.lastOrNull()?.index?:-1}}
+            LaunchedEffect(nearEnd,rows.size,hasMore){if(hasMore&&nearEnd>=rows.lastIndex-5)load(false)}
+            LazyVerticalStaggeredGrid(state=grid,columns=StaggeredGridCells.Adaptive(140.dp),modifier=Modifier.weight(1f),
                 contentPadding=PaddingValues(5.dp),horizontalArrangement=Arrangement.spacedBy(4.dp),verticalItemSpacing=4.dp){
                 staggeredItems(rows,key={it.key}){item->CloudGalleryTile(item){onOpen(item.uri,item.mime,item.name,-1)}}
             }
@@ -172,7 +207,10 @@ internal fun NexusCloudMediaPane(category:String,query:String,previewEnabled:Boo
                 }
             }
         }else{
-            LazyVerticalGrid(columns=GridCells.Adaptive(140.dp),modifier=Modifier.weight(1f),
+            val grid=rememberLazyGridState()
+            val nearEnd by remember{derivedStateOf{grid.layoutInfo.visibleItemsInfo.lastOrNull()?.index?:-1}}
+            LaunchedEffect(nearEnd,rows.size,hasMore){if(hasMore&&nearEnd>=rows.lastIndex-5)load(false)}
+            LazyVerticalGrid(state=grid,columns=GridCells.Adaptive(140.dp),modifier=Modifier.weight(1f),
                 contentPadding=PaddingValues(8.dp),horizontalArrangement=Arrangement.spacedBy(6.dp),verticalArrangement=Arrangement.spacedBy(6.dp)){
                 items(rows,key={it.key}){item->
                     Column(Modifier.fillMaxWidth().clickable{onOpen(item.uri,item.mime,item.name,-1)}){

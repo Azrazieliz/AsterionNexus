@@ -107,6 +107,7 @@
             android:exported="false"
             android:grantUriPermissions="true" />
         <activity android:name="com.asterion.nexus.NexusPremiumHomeActivity"
+            android:theme="@style/NexusLaunchTheme"
             android:exported="true" android:windowSoftInputMode="adjustResize">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN"/>

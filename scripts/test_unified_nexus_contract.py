@@ -38,6 +38,10 @@ def check():
     assert 'addingAccount)AlertDialog(' in cloud_body, "Connection credentials must be contextual"
     assert 'TeraBox session (ndus)' not in cloud_body
     assert 'NexusNavigationMark(name' in shell and 'navGlyph' not in shell
+    assert "NexusSectionRail(choices,context)" in shell and "FilterChip(selected=context==choice" not in shell
+    assert "librarySearch&&showSearch" in shell and "splashScreen.setOnExitAnimationListener" in shell
+    cloud_media=(APP/"java/com/asterion/nexus/NexusCloudMediaPane.kt").read_text(encoding="utf-8")
+    assert "override fun onProgress(raw:String){main.post" in cloud_media and "rememberLazyStaggeredGridState()" in cloud_media
     assert 'effectiveCloudScope' in shell and 'onRoute("CloudConnect")' in shell
     publication=(APP/"java/com/asterion/nexus/NexusCloudPublication.kt").read_text(encoding="utf-8")
     add=publication.split('fun addAccount(',1)[1].split('fun selectAccount(',1)[0]

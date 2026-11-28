@@ -968,7 +968,7 @@ private fun NexusUnifiedCloud(
     var publicationScope by remember{mutableStateOf(NexusCloudPublication.publicationScope(ctx))}
     var addingAccount by remember{mutableStateOf(connectOnOpen)}
     var connecting by remember{mutableStateOf(false)}
-    var publicationProblem by remember{mutableStateOf(false)}
+    var publicationProblem by remember{mutableStateOf(accounts.isNotEmpty()&&publicationScope.isBlank())}
     var showSources by remember{mutableStateOf(false)}
     var status by remember{mutableStateOf("")}
     var folder by remember{mutableStateOf("/")}
@@ -989,7 +989,7 @@ private fun NexusUnifiedCloud(
                     uri,Intent.FLAG_GRANT_READ_URI_PERMISSION)
                 registry.add(uri);sourceRoots=registry.roots()
                 status="Authorized folder connected"
-            }.onFailure{status="Cannot grant folder access: "+it.message.orEmpty().take(100)}
+            }.onFailure{status="Folder access could not be granted. Select the folder again."}
         }
     }
     fun refresh(){
@@ -1079,7 +1079,7 @@ private fun NexusUnifiedCloud(
                     sourceRows=it
                     status=it.size.toString()+" folder entries"
                 }
-            }.onFailure{status="Folder read failed: "+it.message.orEmpty().take(120)}
+            }.onFailure{status="The selected folder could not be read. Retry or renew its access."}
         }
     }
     LaunchedEffect(accounts,accountScope,folder,page){refresh()}
@@ -1171,11 +1171,17 @@ private fun NexusUnifiedCloud(
                 }
             }
         }
-        if(selectedTree==null&&accounts.isNotEmpty())Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(6.dp)){
-            FilterChip(selected=accountScope.isEmpty(),onClick={accountScope="";folder="/";page=1;rows=emptyList();selected=null},label={Text("All accounts")})
-            accounts.forEach{account->FilterChip(selected=accountScope==account.scope,onClick={
-                accountScope=account.scope;folder="/";page=1;rows=emptyList();selected=null
-            },label={Text(account.label)})}
+        if(selectedTree==null&&accounts.isNotEmpty()){
+            var menu by remember{mutableStateOf(false)}
+            Box{
+                TextButton(onClick={menu=true}){Text(accounts.firstOrNull{it.scope==accountScope}?.label?:"All accounts")}
+                DropdownMenu(expanded=menu,onDismissRequest={menu=false}){
+                    DropdownMenuItem(text={Text("All accounts")},onClick={menu=false;accountScope="";folder="/";page=1;rows=emptyList();selected=null})
+                    accounts.forEach{account->DropdownMenuItem(text={Text(account.label)},onClick={
+                        menu=false;accountScope=account.scope;folder="/";page=1;rows=emptyList();selected=null
+                    })}
+                }
+            }
         }
         if(publicationProblem&&!addingAccount)Row(verticalAlignment=Alignment.CenterVertically){
             Text("Upload setup needs attention. Browsing remains available.",color=C_MUTED,fontSize=12.sp,modifier=Modifier.weight(1f))
@@ -1275,7 +1281,7 @@ private fun NexusUnifiedCloud(
                         runCatching{withContext(Dispatchers.IO){
                             NexusCloudOperations.pin(ctx,entry.account,path,entry.title,entry.mime,entry.size)
                         }}.onSuccess{status="Pinned: "+it.displayName;onRefresh()}
-                            .onFailure{status="Offline pin incomplete: "+it.javaClass.simpleName}
+                            .onFailure{status="Offline copy incomplete. Retry without changing the original."}
                     }
                 }){Text("Pin offline")}
             }

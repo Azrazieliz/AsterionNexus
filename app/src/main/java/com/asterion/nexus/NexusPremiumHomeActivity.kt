@@ -17,6 +17,15 @@ import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.*
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.VerticalPager
 import androidx.compose.ui.viewinterop.AndroidView
@@ -84,6 +93,15 @@ class NexusPremiumHomeActivity : ComponentActivity() {
         window.statusBarColor=0xff0e1013.toInt()
         window.navigationBarColor=0xff0e1013.toInt()
         WindowCompat.setDecorFitsSystemWindows(window,false)
+        if(android.os.Build.VERSION.SDK_INT>=31){
+            splashScreen.setOnExitAnimationListener{view->
+                if(!android.animation.ValueAnimator.areAnimatorsEnabled())view.remove()
+                else{
+                    view.iconView?.animate()?.scaleX(1.09f)?.scaleY(1.09f)?.alpha(0f)?.setDuration(280L)?.start()
+                    view.animate().alpha(0f).setDuration(280L).withEndAction{view.remove()}.start()
+                }
+            }
+        }
         setContent{
             NexusSkin {
                 NexusHome(
@@ -295,10 +313,16 @@ private fun NexusHome(
     if(showMigration)NexusMigrationDialog{showMigration=false}
     var cloudMedia by rememberSaveable { mutableStateOf(true) }
     var showLocation by remember { mutableStateOf(false) }
+    var showSearch by rememberSaveable { mutableStateOf(false) }
+    val focus=LocalFocusManager.current
+    val searchFocus=remember{FocusRequester()}
     var cloudAccountScope by rememberSaveable { mutableStateOf("") }
     val sourceAccounts=remember(section){com.openlocal.office.core.FgTeraboxClient.accounts(activity)}
     val effectiveCloudScope=cloudAccountScope.takeIf{candidate->sourceAccounts.any{it.scope==candidate}}.orEmpty()
     val cloudContext=section=="Cloud"||section=="CloudConnect"
+    val cloudGallery=section=="CoreGallery"&&cloudMedia
+    val cloudContent=cloudMedia&&(section=="CoreGallery"||(section=="Library"&&category in listOf("Books","Videos","Assets")))
+    val librarySearch=cloudContent||section=="Library"
     val destination=when(section){
         "Organize","Intelligence","Activity","Taxonomy","Review","Asterion Bridges"->"Organising"
         "Modules","Search","Suggestions","Transfers"->"Downloading"
@@ -310,6 +334,7 @@ private fun NexusHome(
         else->libraryContext
     }
     fun select(target:String,choice:String){
+        if(choice!=context){focus.clearFocus();showSearch=false;if(query.isNotEmpty())onQuery("")}
         when(target){
             "Library"->{
                 libraryContext=choice
@@ -328,15 +353,30 @@ private fun NexusHome(
             "Downloading"->{downloadingContext=choice;onRoute(choice)}
         }
     }
-    androidx.activity.compose.BackHandler(enabled=cloudContext){select("Library",libraryContext)}
+    androidx.activity.compose.BackHandler(enabled=cloudContext||showSearch){
+        if(cloudContext)select("Library",libraryContext)
+        else{focus.clearFocus();showSearch=false;onQuery("")}
+    }
     Column(Modifier.fillMaxSize().background(CanvasColor).systemBarsPadding()){
             Column(Modifier.padding(horizontal=14.dp).padding(top=5.dp)){
-                Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
-                    Text(destination,color=IvoryColor,fontSize=20.sp,
-                        fontWeight=FontWeight.SemiBold,modifier=Modifier.weight(1f))
+                Row(Modifier.fillMaxWidth().heightIn(min=56.dp),verticalAlignment=Alignment.CenterVertically){
+                    val swipeChoices=contexts.getValue(destination)
+                    Text(destination,color=IvoryColor,fontSize=25.sp,
+                        fontWeight=FontWeight.SemiBold,letterSpacing=(-0.7).sp,
+                        maxLines=1,overflow=TextOverflow.Ellipsis,
+                        modifier=Modifier.weight(1f).pointerInput(destination,context){
+                            var dx=0f
+                            detectHorizontalDragGestures(onDragStart={dx=0f},onDragEnd={
+                                val next=swipeChoices.indexOf(context)+if(dx<0)1 else -1
+                                if(kotlin.math.abs(dx)>64.dp.toPx()&&next in swipeChoices.indices)select(destination,swipeChoices[next])
+                            }){change,amount->change.consume();dx+=amount}
+                        })
                     if(destination=="Library"&&!cloudContext){
                         Box{
-                            TextButton(onClick={showLocation=true}){Text(if(cloudMedia)sourceAccounts.firstOrNull{it.scope==effectiveCloudScope}?.label?.let{"TeraBox · "+it+" ▾"}?:"TeraBox ▾" else "On device ▾",fontSize=13.sp,maxLines=1,overflow=TextOverflow.Ellipsis)}
+                            TextButton(onClick={showLocation=true},modifier=Modifier.widthIn(max=124.dp),contentPadding=PaddingValues(horizontal=8.dp)){
+                                Text(if(cloudMedia)sourceAccounts.firstOrNull{it.scope==effectiveCloudScope}?.label?:"TeraBox" else "On device",fontSize=13.sp,maxLines=1,overflow=TextOverflow.Ellipsis)
+                                Spacer(Modifier.width(5.dp));NexusActionMark("Chevron",MutedColor,12)
+                            }
                             DropdownMenu(expanded=showLocation,onDismissRequest={showLocation=false}){
                                 DropdownMenuItem(text={Text("All TeraBox accounts")},onClick={showLocation=false;cloudMedia=true;cloudAccountScope=""})
                                 sourceAccounts.forEach{account->DropdownMenuItem(text={Text(account.label)},onClick={showLocation=false;cloudMedia=true;cloudAccountScope=account.scope})}
@@ -345,12 +385,18 @@ private fun NexusHome(
                             }
                         }
                     }
-                    if(cloudContext)TextButton(onClick={select("Library",libraryContext)}){Text("Back")}
+                    if(cloudContext)IconButton(onClick={select("Library",libraryContext)}){
+                        NexusActionMark("Back",SilverColor,22,"Back to Library")
+                    }
+                    if(librarySearch)IconButton(onClick={
+                        showSearch=!showSearch
+                        if(!showSearch){focus.clearFocus();onQuery("")}
+                    }){NexusActionMark(if(showSearch)"Close" else "Search",SilverColor,22,if(showSearch)"Close search" else "Search Library")}
                     if(destination=="Library"&&context=="Videos")TextButton(onClick={onRoute("EpisodeAssembly")}){Text("Assemble")}
                     if(destination=="Downloading"&&context=="Search")
                         TextButton(onClick=onAcquire){Text("Direct URL")}
                     Box{
-                        TextButton(onClick={showMore=true}){Text("⋮",fontSize=22.sp)}
+                        IconButton(onClick={showMore=true}){NexusActionMark("More",SilverColor,22,"More actions")}
                         DropdownMenu(expanded=showMore,onDismissRequest={showMore=false}){
                             if(destination=="Organising")DropdownMenuItem(text={Text("Automatic cloud organization")},onClick={showMore=false;NexusOrganizationActions.show(activity)})
                             if(destination=="Organising")DropdownMenuItem(text={Text("Cloud move history")},onClick={showMore=false;NexusCloudActions.history(activity)})
@@ -363,39 +409,22 @@ private fun NexusHome(
                     }
                 }
                 val choices=contexts.getValue(destination)
-                if(!cloudContext)Row(Modifier.fillMaxWidth().pointerInput(destination,context){
-                    var dx=0f
-                    detectHorizontalDragGestures(onDragStart={dx=0f},onDragEnd={
-                        val index=choices.indexOf(context)
-                        val next=index+if(dx<0)1 else -1
-                        if(kotlin.math.abs(dx)>64f&&next in choices.indices)
-                            select(destination,choices[next])
-                    }){change,amount->change.consume();dx+=amount}
-                }.horizontalScroll(rememberScrollState()).padding(vertical=4.dp),
-                    horizontalArrangement=Arrangement.spacedBy(6.dp)){
-                    choices.forEach{choice->
-                        FilterChip(selected=context==choice,onClick={select(destination,choice)},
-                            label={Text(choice,fontSize=12.sp)},
-                            colors=FilterChipDefaults.filterChipColors(
-                                selectedContainerColor=SilverColor,selectedLabelColor=CanvasColor,
-                                containerColor=PaneColor,labelColor=MutedColor))
-                    }
-                }
-                if(section=="Library"||section=="CoreGallery"){
+                if(!cloudContext)NexusSectionRail(choices,context){select(destination,it)}
+                if(librarySearch&&showSearch){
+                    LaunchedEffect(Unit){searchFocus.requestFocus()}
                     OutlinedTextField(value=query,onValueChange=onQuery,singleLine=true,
                         placeholder={Text("Search "+context.lowercase(),fontSize=14.sp)},
-                        modifier=Modifier.fillMaxWidth(),shape=RoundedCornerShape(13.dp))
-                    if(status.contains("failed",true)||status.contains("unavailable",true))
-                        Text(status,color=MutedColor,fontSize=12.sp)
+                        leadingIcon={NexusActionMark("Search",MutedColor,18)},
+                        trailingIcon={if(query.isNotEmpty())IconButton(onClick={onQuery("")}){NexusActionMark("Close",MutedColor,18,"Clear search")}},
+                        modifier=Modifier.fillMaxWidth().padding(vertical=5.dp).focusRequester(searchFocus),
+                        shape=RoundedCornerShape(15.dp))
                 }
+                if(section=="Library"&&!cloudMedia&&(status.contains("failed",true)||status.contains("unavailable",true)))
+                    Text("The selected media could not be loaded. Retry from the Library.",color=MutedColor,fontSize=12.sp)
             }
-            if(section=="CoreGallery"&&cloudMedia){
+            if(cloudContent){
                 Box(Modifier.weight(1f).fillMaxWidth()){
-                    NexusCloudMediaPane("Gallery",query,previewEnabled,effectiveCloudScope,onWorkspaceOpen){onRoute("CloudConnect")}
-                }
-            }else if(section=="Library"&&cloudMedia&&category in listOf("Books","Videos","Assets")){
-                Box(Modifier.weight(1f).fillMaxWidth()){
-                    key(category){NexusCloudMediaPane(category,query,previewEnabled,effectiveCloudScope,onWorkspaceOpen){onRoute("CloudConnect")}}
+                    NexusCloudMediaPane(if(cloudGallery)"Gallery" else category,query,previewEnabled,effectiveCloudScope,onWorkspaceOpen){onRoute("CloudConnect")}
                 }
             }else if(section=="Library"){
             BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()){
@@ -471,26 +500,78 @@ private fun NexusHome(
                         })
                 }
             }
-            Surface(modifier=Modifier.fillMaxWidth().padding(horizontal=14.dp,vertical=6.dp),
+            Surface(modifier=Modifier.fillMaxWidth().padding(horizontal=16.dp,vertical=8.dp),
                 shape=RoundedCornerShape(24.dp),color=PaneColor,
-                border=BorderStroke(1.dp,BorderColor)){
-                NavigationBar(containerColor=Color.Transparent,windowInsets=WindowInsets(0,0,0,0)){
+                border=BorderStroke(0.65.dp,BorderColor),shadowElevation=8.dp){
+                Row(Modifier.fillMaxWidth().heightIn(min=66.dp).selectableGroup().padding(horizontal=5.dp,vertical=3.dp),
+                    verticalAlignment=Alignment.CenterVertically){
                     destinations.forEach{name->
-                        NavigationBarItem(selected=destination==name,onClick={
-                            select(name,when(name){
-                                "Library"->libraryContext
-                                "Organising"->organisingContext
-                                else->downloadingContext
-                            })
-                        },icon={NexusNavigationMark(name,if(destination==name)SilverColor else MutedColor)},
-                            label={Text(name,fontSize=11.sp)},
-                            colors=NavigationBarItemDefaults.colors(
-                                selectedIconColor=SilverColor,selectedTextColor=SilverColor,
-                                unselectedIconColor=MutedColor,unselectedTextColor=MutedColor,
-                                indicatorColor=CanvasColor))
+                        val selected=destination==name
+                        Column(Modifier.weight(1f).clip(RoundedCornerShape(19.dp))
+                            .selectable(selected=selected,role=Role.Tab,onClick={
+                                select(name,when(name){
+                                    "Library"->libraryContext
+                                    "Organising"->organisingContext
+                                    else->downloadingContext
+                                })
+                            }).heightIn(min=60.dp).padding(vertical=7.dp),
+                            horizontalAlignment=Alignment.CenterHorizontally,
+                            verticalArrangement=Arrangement.Center){
+                            NexusNavigationMark(name,if(selected)SilverColor else MutedColor)
+                            Spacer(Modifier.height(4.dp))
+                            Text(name,fontSize=11.sp,fontWeight=if(selected)FontWeight.SemiBold else FontWeight.Normal,
+                                color=if(selected)IvoryColor else MutedColor,maxLines=1)
+                            Spacer(Modifier.height(4.dp))
+                            Box(Modifier.width(18.dp).height(2.dp).clip(RoundedCornerShape(2.dp))
+                                .background(if(selected)SilverColor else Color.Transparent))
+                        }
                     }
                 }
             }
+    }
+}
+
+@Composable
+private fun NexusSectionRail(choices:List<String>,selected:String,onSelect:(String)->Unit){
+    val state=rememberLazyListState()
+    LaunchedEffect(selected,choices){val i=choices.indexOf(selected);if(i>=0)state.animateScrollToItem((i-1).coerceAtLeast(0))}
+    Column(Modifier.fillMaxWidth()){
+        LazyRow(state=state,modifier=Modifier.fillMaxWidth().selectableGroup(),
+            contentPadding=PaddingValues(horizontal=0.dp),horizontalArrangement=Arrangement.spacedBy(4.dp)){
+            itemsIndexed(choices,key={_,value->value}){_,choice->
+                val active=choice==selected
+                Column(Modifier.heightIn(min=48.dp).clip(RoundedCornerShape(6.dp))
+                    .selectable(selected=active,role=Role.Tab,onClick={onSelect(choice)})
+                    .padding(horizontal=13.dp),horizontalAlignment=Alignment.CenterHorizontally,
+                    verticalArrangement=Arrangement.Center){
+                    Spacer(Modifier.height(3.dp))
+                    Text(choice,fontSize=13.sp,fontWeight=if(active)FontWeight.SemiBold else FontWeight.Normal,
+                        color=if(active)IvoryColor else MutedColor,maxLines=1)
+                    Spacer(Modifier.height(9.dp))
+                    Box(Modifier.width(24.dp).height(2.dp).clip(RoundedCornerShape(3.dp))
+                        .background(if(active)SilverColor else Color.Transparent))
+                }
+            }
+        }
+        HorizontalDivider(color=BorderColor.copy(alpha=0.48f),thickness=0.5.dp)
+    }
+}
+
+@Composable
+private fun NexusActionMark(name:String,tint:Color,diameter:Int,description:String?=null){
+    val label=if(description==null)Modifier else Modifier.semantics{contentDescription=description}
+    Canvas(Modifier.size(diameter.dp).then(label)){
+        val u=size.width/24f
+        fun line(x1:Float,y1:Float,x2:Float,y2:Float)=drawLine(tint,
+            androidx.compose.ui.geometry.Offset(x1*u,y1*u),androidx.compose.ui.geometry.Offset(x2*u,y2*u),
+            1.8f*u,cap=androidx.compose.ui.graphics.StrokeCap.Round)
+        when(name){
+            "Search"->{drawCircle(tint,6.7f*u,androidx.compose.ui.geometry.Offset(10.3f*u,10.3f*u),style=androidx.compose.ui.graphics.drawscope.Stroke(1.8f*u));line(15.3f,15.3f,21f,21f)}
+            "Close"->{line(5f,5f,19f,19f);line(19f,5f,5f,19f)}
+            "Back"->{line(20f,12f,4f,12f);line(4f,12f,11f,5f);line(4f,12f,11f,19f)}
+            "Chevron"->{line(4f,8f,12f,16f);line(12f,16f,20f,8f)}
+            else->{for(y in listOf(5f,12f,19f))drawCircle(tint,1.8f*u,androidx.compose.ui.geometry.Offset(12f*u,y*u))}
+        }
     }
 }
 
