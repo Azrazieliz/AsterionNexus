@@ -9,11 +9,12 @@ import android.os.Looper
 import android.view.PixelCopy
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 import android.os.Bundle
 import android.view.accessibility.AccessibilityNodeInfo
 import android.widget.Button
 import android.widget.SeekBar
-import android.view.TextureView
+import android.view.SurfaceView
 import android.view.View
 import android.view.ViewGroup
 import android.widget.TextView
@@ -53,20 +54,35 @@ internal object NexusMediaSimulation{
                 yield(v)
                 if(v is ViewGroup)for(i in 0 until v.childCount)yieldAll(descendants(v.getChildAt(i)))
             }
-            var surface:TextureView?=null
+            var surface:SurfaceView?=null
             var animated=false
             val deadline=android.os.SystemClock.elapsedRealtime()+45000
             while(android.os.SystemClock.elapsedRealtime()<deadline&&!animated){
                 instrumentation.runOnMainSync{
                     val views=descendants(activity.window.decorView).toList()
-                    surface=views.filterIsInstance<TextureView>().firstOrNull()
+                    surface=views.filterIsInstance<SurfaceView>().firstOrNull()
                     animated=views.filterIsInstance<TextView>().any{it.text.toString().contains("1 animation clips")}
                 }
                 if(!animated)Thread.sleep(250)
             }
             check(animated&&surface!=null){"Animated model did not reach rendered status"}
-            // The composited texture is the actual user-visible rendering, not
-            // the enclosing activity background or the model metadata.
+            // Inspect the native renderer surface itself, never a placeholder,
+            // metadata text, or the activity background. PixelCopy waits for
+            // real SurfaceView swapchain pixels and preserves strict RGB checks.
+            fun capture(view:SurfaceView):Bitmap?{
+                if(view.width<=0||view.height<=0||!view.holder.surface.isValid)return null
+                val result=AtomicInteger(-1)
+                val latch=CountDownLatch(1)
+                val frame=Bitmap.createBitmap(128,128,Bitmap.Config.ARGB_8888)
+                return try {
+                    PixelCopy.request(view,frame,{
+                        result.set(it)
+                        latch.countDown()
+                    },Handler(Looper.getMainLooper()))
+                    if(latch.await(5,TimeUnit.SECONDS)&&result.get()==PixelCopy.SUCCESS)
+                        frame else {frame.recycle();null}
+                }catch(error:Exception){frame.recycle();null}
+            }
             var verified=false
             var lastBins=0
             var lastChannels=listOf(0,0,0)
@@ -80,14 +96,15 @@ internal object NexusMediaSimulation{
                 instrumentation.runOnMainSync{
                     val view=surface!!
                     lastTextureDimensions=view.width.toString()+"x"+view.height+
-                        " available="+view.isAvailable
+                        " available="+view.holder.surface.isValid
                     lastModelLabel=descendants(activity.window.decorView)
                         .filterIsInstance<TextView>()
                         .map{it.text.toString()}
                         .firstOrNull{it.contains("Model")||it.contains("Rendering stopped")}.orEmpty()
-                    if(view.isAvailable&&view.width>0&&view.height>0)
-                        bitmap=view.getBitmap(128,128)
+                    if(view.holder.surface.isValid&&view.width>0&&view.height>0)
+                        bitmap=null // acquire from the real SurfaceView below
                 }
+                bitmap=capture(surface!!)
                 bitmap?.let{frame->
                     try{
                         val pixels=IntArray(128*128);frame.getPixels(pixels,0,128,0,0,128,128)
@@ -164,15 +181,10 @@ internal object NexusMediaSimulation{
                 }
             }
             fun framePixels():IntArray?{
-                var result:IntArray?=null
-                instrumentation.runOnMainSync{
-                    val view=surface!!
-                    if(view.isAvailable)view.getBitmap(128,128)?.let{frame->
-                        try{result=IntArray(128*128).also{frame.getPixels(it,0,128,0,0,128,128)}}
-                        finally{frame.recycle()}
-                    }
-                }
-                return result
+                val frame=capture(surface!!)?:return null
+                return try {
+                    IntArray(128*128).also{frame.getPixels(it,0,128,0,0,128,128)}
+                }finally{frame.recycle()}
             }
             seekFrame(100)
             Thread.sleep(2500)
