@@ -87,6 +87,9 @@ jobs:
             timeout --signal=TERM --kill-after=10s 600s adb shell am instrument -w -r com.asterion.nexus.testphone1111.test/com.azrael.pixivdumpsync.DeviceTransferSimulation > nexus-android-instrumentation.txt 2>&1; printf '%s\n' "$?" > nexus-android-exit.txt
             adb logcat -b crash -d -v threadtime > nexus-android-crashes.txt
             adb logcat -d -v threadtime > nexus-android-logcat.txt
+            # Copy diagnostic frames before Android instrumentation exits. These
+            # are actual PixelCopy results, never a substitute for pixel checks.
+            adb pull /sdcard/Android/data/com.asterion.nexus.testphone1111/files/nexus-gltf-evidence nexus-gltf-evidence || true
             set -e
             cat nexus-android-instrumentation.txt
             grep -Fx '0' nexus-android-exit.txt
@@ -115,3 +118,4 @@ jobs:
             nexus-android-exit.txt
             nexus-android-crashes.txt
             nexus-android-logcat.txt
+            nexus-gltf-evidence/
