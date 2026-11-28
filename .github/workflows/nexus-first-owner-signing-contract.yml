@@ -1,0 +1,24 @@
+name: Nexus first-owner signing contract
+on:
+  push:
+    branches: [work/nexus-completion-20261128b]
+    paths:
+      - 'scripts/deliver_verified_nexus_owner_windows.py'
+      - 'scripts/test_nexus_first_release_signing.py'
+      - '.github/workflows/nexus-first-owner-signing-contract.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  policy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Validate first-release signer syntax and fail-closed policy
+        run: |
+          python -m py_compile scripts/deliver_verified_nexus_owner_windows.py scripts/test_nexus_first_release_signing.py
+          python -m unittest discover -s scripts -p 'test_nexus_first_release_signing.py' -v
