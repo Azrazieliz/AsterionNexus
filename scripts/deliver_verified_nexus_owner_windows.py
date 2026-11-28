@@ -193,6 +193,25 @@ def certificate_digest_from_keytool(keytool, key, env):
     return digest
 
 def ensure_owner_signing_identity(env):
+    """Serialize first-release identity creation and verification on Windows."""
+    assert os.name == "nt"
+    OWNER.mkdir(parents=True, exist_ok=True)
+    import msvcrt
+    lock_path = OWNER / "nexus-signing-identity.lock"
+    with lock_path.open("a+b") as lock:
+        lock.seek(0, os.SEEK_END)
+        if lock.tell() == 0:
+            lock.write(b"0")
+            lock.flush()
+        lock.seek(0)
+        msvcrt.locking(lock.fileno(), msvcrt.LK_LOCK, 1)
+        try:
+            return _ensure_owner_signing_identity_locked(env)
+        finally:
+            lock.seek(0)
+            msvcrt.locking(lock.fileno(), msvcrt.LK_UNLCK, 1)
+
+def _ensure_owner_signing_identity_locked(env):
     """Provision ONCE, only after all mandatory source acceptance gates passed.
 
     The first real APK requires a certificate; it is not pre-existing.
