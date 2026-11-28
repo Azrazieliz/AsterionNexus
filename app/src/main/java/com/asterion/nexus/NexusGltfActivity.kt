@@ -8,6 +8,7 @@ import android.view.Choreographer
 import android.view.TextureView
 import android.view.View
 import android.widget.*
+import com.google.android.filament.Engine
 import com.google.android.filament.IndirectLight
 import com.google.android.filament.Skybox
 import com.google.android.filament.utils.ModelViewer
@@ -38,6 +39,7 @@ class NexusGltfActivity : Activity() {
     private var seek:SeekBar?=null
     private var updatingSeek=false
     private var scenePrimed=false
+    private var renderBackend="unknown"
     private var lastRenderDiagnosticNs=0L
     private val callback=object:Choreographer.FrameCallback {
         override fun doFrame(now:Long) {
@@ -82,7 +84,8 @@ class NexusGltfActivity : Activity() {
                         " scene-renderables="+v.scene.renderableCount+
                         " scene-entities="+v.scene.entityCount+
                         " asset-entities="+(v.asset?.entities?.size?:0)+
-                        " primed="+scenePrimed)
+                        " primed="+scenePrimed+
+                        " backend="+renderBackend)
                 }
                 val label=if(v.progress<1f) "Loading model resources…" else if((animator?.animationCount?:0)>0) "Model · ${animator!!.animationCount} animation clips" else "Model"
                 if(status.text.toString()!=label)status.text=label
@@ -158,8 +161,20 @@ class NexusGltfActivity : Activity() {
     }
     private fun initializeModel(surface:TextureView,buffer:ByteBuffer){
         check(surface.width>0&&surface.height>0){"Invalid render viewport"}
-        val v=ModelViewer(surface)
+        // SwiftShader/OpenGL emulators may never present a completed frame
+        // despite a valid swapchain and fully loaded glTF entities. Prefer
+        // Filament Vulkan when the driver supports it; retain OpenGL fallback
+        // for phones without usable Vulkan rather than losing 3D altogether.
+        val engine=runCatching{Engine.create(Engine.Backend.VULKAN)}
+            .onSuccess{renderBackend="Vulkan"}
+            .getOrElse{error->
+                Log.w("NexusGltf","Vulkan unavailable; falling back to OpenGL",error)
+                renderBackend="OpenGL"
+                Engine.create(Engine.Backend.OPENGL)
+            }
+        val v=ModelViewer(surface,engine=engine)
         viewer=v
+        Log.i("NexusGltf","Selected Filament engine backend="+renderBackend)
         // A frontal key light makes front-facing textured geometry visible;
         // the default vertical light is tangent to planar models.
         val lightManager=v.engine.lightManager
