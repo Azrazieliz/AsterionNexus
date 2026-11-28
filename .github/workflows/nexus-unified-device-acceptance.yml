@@ -66,48 +66,7 @@ jobs:
           disable-animations: true
           emulator-boot-timeout: 1200
           emulator-options: -no-window -no-snapshot -noaudio -no-boot-anim -gpu swiftshader_indirect -memory 3072 -cores 2 -accel on
-          script: |
-            set -eu
-            adb wait-for-device
-            until [ "$(adb shell getprop sys.boot_completed | tr -d '\r')" = 1 ]; do sleep 2; done
-            sleep 12
-            adb install -r app/build/outputs/apk/phonepilot/app-phonepilot.apk
-            adb install -r app/build/outputs/apk/androidTest/phonepilot/app-phonepilot-androidTest.apk
-            adb logcat -c
-            set +e
-            timeout --signal=TERM --kill-after=10s 600s adb shell am instrument -w -r com.asterion.nexus.testphone1111.test/com.azrael.pixivdumpsync.DeviceTransferSimulation > nexus-android-instrumentation.txt 2>&1; printf '%s\n' "$?" > nexus-android-exit.txt
-            adb logcat -b crash -d -v threadtime > nexus-android-crashes.txt
-            adb logcat -d -v threadtime > nexus-android-logcat.txt
-            # Copy diagnostic frames before Android instrumentation exits. These
-            # are actual PixelCopy results, never a substitute for pixel checks.
-            mkdir -p nexus-gltf-evidence
-            # Android 11 blocks adb shell from another app's Android/data.
-            # run-as executes as this debuggable CI package's own UID and
-            # streams only its private 128x128 diagnostic PNGs, not user data.
-            for image in native-surface.png composited-window.png; do
-              if adb exec-out run-as com.asterion.nexus.testphone1111 cat "files/nexus-gltf-evidence/$image" > "nexus-gltf-evidence/$image"; then
-                test -s "nexus-gltf-evidence/$image" || rm -f "nexus-gltf-evidence/$image"
-              else
-                rm -f "nexus-gltf-evidence/$image"
-                echo "Nexus diagnostic $image was unavailable through app-scoped run-as"
-              fi
-            done
-            set -e
-            cat nexus-android-instrumentation.txt
-            grep -Fx '0' nexus-android-exit.txt
-            if grep -Fq 'Process crashed' nexus-android-instrumentation.txt; then cat nexus-android-crashes.txt; exit 1; fi
-            grep -F 'AST_SIM: NATIVE_OK' nexus-android-instrumentation.txt
-            grep -F 'AST_SIM: NATIVE_206_OK' nexus-android-instrumentation.txt
-            grep -F 'AST_SIM: NEXUS_ACQ_LIB_OK' nexus-android-instrumentation.txt
-            grep -F 'AST_SIM: PARALLEL_NATIVE_OK' nexus-android-instrumentation.txt
-            grep -F 'AST_SIM: PYTHON_RUNTIME_OK' nexus-android-instrumentation.txt
-            grep -F 'AST_SIM: EMBEDDED_OK' nexus-android-instrumentation.txt
-            grep -F 'AST_SIM: DONOR_MIGRATION_OK' nexus-android-instrumentation.txt
-            grep -F 'AST_SIM: CORE_LEGACY_RECOVERY_OK' nexus-android-instrumentation.txt
-            grep -F 'AST_SIM: MEDIA_EXPORT_OK' nexus-android-instrumentation.txt
-            grep -F 'AST_SIM: GLTF_RENDER_OK' nexus-android-instrumentation.txt
-            grep -F 'AST_SIM: PASS' nexus-android-instrumentation.txt
-            if grep -Fq 'FATAL EXCEPTION' nexus-android-crashes.txt; then cat nexus-android-crashes.txt; exit 1; fi
+          script: bash scripts/run_nexus_android_acceptance.sh
       - name: Preserve emulator execution and failure evidence
         if: always()
         uses: actions/upload-artifact@v4
