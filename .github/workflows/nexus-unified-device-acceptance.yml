@@ -94,7 +94,7 @@ jobs:
             # run-as executes as this debuggable CI package's own UID and
             # streams only its private 128x128 diagnostic PNGs, not user data.
             for image in native-surface.png composited-window.png; do
-              if adb exec-out run-as com.asterion.nexus.testphone1111 cat "/sdcard/Android/data/com.asterion.nexus.testphone1111/files/nexus-gltf-evidence/$image" > "nexus-gltf-evidence/$image"; then
+              if adb exec-out run-as com.asterion.nexus.testphone1111 cat "files/nexus-gltf-evidence/$image" > "nexus-gltf-evidence/$image"; then
                 test -s "nexus-gltf-evidence/$image" || rm -f "nexus-gltf-evidence/$image"
               else
                 rm -f "nexus-gltf-evidence/$image"
