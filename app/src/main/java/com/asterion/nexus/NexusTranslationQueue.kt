@@ -186,7 +186,7 @@ class NexusTranslationQueue(context:Context){
         // Do not touch signed/encrypted EPUBs, scripts or external entities.
         require(plan.files.none{it.path in setOf("META-INF/encryption.xml","META-INF/signatures.xml")}){"Protected EPUB cannot be translated"}
         ZipFile(source).use{zip->
-            val content=plan.files.filter{it.path.endsWith(".xhtml",true)||it.path.endsWith(".html",true)||it.path.endsWith(".htm",true)}
+            val content=plan.files.filter{it.path.substringAfterLast('.',"").lowercase(java.util.Locale.ROOT) in setOf("xhtml","html","htm","opf","ncx")}
             require(content.isNotEmpty()){"EPUB contains no supported markup"}
             val limit=(p.next+1).coerceAtMost(content.size)
             for(i in p.next until limit){
@@ -199,9 +199,24 @@ class NexusTranslationQueue(context:Context){
                 doc.outputSettings().prettyPrint(false)
                 // Preserve all elements, attributes, links, images and style.
                 // Only actual readable text nodes change; structural ruby annotations remain.
+                val extension=entry.path.substringAfterLast('.').lowercase(java.util.Locale.ROOT)
                 val nodes=doc.getAllElements().flatMap{it.textNodes()}.filter{node->
-                    generateSequence(node.parent()){it.parent()}.none{parent->
-                        parent.nodeName().lowercase() in setOf("script","style","code","pre","rt","rp")
+                    val parent=node.parent()
+                    val local=parent?.nodeName()?.substringAfter(':')?.lowercase(java.util.Locale.ROOT)
+                    when(extension){
+                        "opf"->local in setOf("title","description","subject")
+                        "ncx"->local=="text"&&generateSequence(parent){it.parent()}.any{it.nodeName().substringAfter(':').lowercase() in setOf("navlabel","doctitle")}
+                        else->generateSequence(parent){it.parent()}.none{ancestor->
+                            ancestor.nodeName().lowercase() in setOf("script","style","code","pre","rt","rp")
+                        }
+                    }
+                }
+                if(extension=="opf"){
+                    doc.getAllElements().filter{it.nodeName().substringAfter(':').equals("language",true)}.forEach{it.text("en")}
+                }else if(extension in setOf("xhtml","html","htm")){
+                    doc.getAllElements().filter{it.nodeName().equals("html",true)}.forEach{root->
+                        root.attr("lang","en")
+                        if(root.hasAttr("xml:lang"))root.attr("xml:lang","en")
                     }
                 }
                 for(node in nodes){
@@ -256,7 +271,7 @@ class NexusTranslationQueue(context:Context){
             checkStop(shouldStop)
             require(registry.verifyOriginal(item)){"Original source integrity failure"}
             val memory=lore.snapshot(job.sha)
-            val revision=engine.identity+":lore-v1:"+memory.policy+(if(NexusComicEdition.supports(job.mime))":comic-flat-v1" else "")
+            val revision=engine.identity+":lore-v1:"+memory.policy+(if(NexusComicEdition.supports(job.mime))":comic-flat-v1" else ":prose-v2")
             // Revision-specific checkpoints prevent mixing old terminology or old layouts.
             val current=if(job.model==revision)job else job.copy(next=0,model=revision)
             val work=File(app.noBackupFilesDir,"nexus-translations/"+job.sha+"/"+NexusLorePolicy.digest(revision)).apply{check(isDirectory||mkdirs()||isDirectory)}
@@ -265,6 +280,7 @@ class NexusTranslationQueue(context:Context){
             val output=when(job.mime){
                 "text/plain"->txt(source,work,current,engine,memory,shouldStop)
                 "application/epub+zip"->epub(source,work,current,engine,memory,shouldStop)
+                "application/pdf"->NexusPdfTextEdition.step(app,item,work,current.next,job.language,revision,shouldStop,{translated(it,engine,memory,shouldStop)},{next,total->update(job.sha,"running",next=next,total=total,model=revision)})
                 NexusDocxEdition.MIME->NexusDocxEdition.step(source,work,current.next,job.sha,revision,shouldStop,{translated(it,engine,memory,shouldStop)},{next,total->update(job.sha,"running",next=next,total=total,model=revision)})
                 else->if(NexusComicEdition.supports(job.mime))NexusComicEdition.step(app,item,work,current.next,job.language,revision,shouldStop,{translated(it,engine,memory,shouldStop)},{next,total->update(job.sha,"running",next=next,total=total,model=revision)})
                     else if(NexusRasterEdition.supports(job.mime))NexusRasterEdition.step(app,item,work,current.next,job.language,revision,shouldStop,{translated(it,engine,memory,shouldStop)},{next,total->update(job.sha,"running",next=next,total=total,model=revision)}) else error("Unsupported layout adapter")
@@ -274,7 +290,7 @@ class NexusTranslationQueue(context:Context){
                 require(lore.snapshot(job.sha).policy==memory.policy){"Lore changed during translation; retry using the updated glossary"}
                 require(registry.verifyOriginal(item)&&output.length()>0){"Source or edition integrity failure"}
                 val ext=when(job.mime){"text/plain"->".txt";NexusDocxEdition.MIME->".docx";else->if(NexusComicEdition.supports(job.mime))".cbz" else ".epub"}
-                val title=item.displayName.substringBeforeLast('.')+(if(NexusComicEdition.supports(job.mime))" — English lettering review draft" else if(NexusRasterEdition.supports(job.mime))" — English annotated draft" else " — English draft")+ext
+                val title=item.displayName.substringBeforeLast('.')+(if(NexusComicEdition.supports(job.mime))" — English lettering review draft" else if(job.mime=="application/pdf")" — English reading draft" else " — English draft")+ext
                 val outputMime=when(job.mime){"text/plain"->"text/plain";NexusDocxEdition.MIME->NexusDocxEdition.MIME;else->if(NexusComicEdition.supports(job.mime))"application/vnd.comicbook+zip" else "application/epub+zip"}
                 val edition=output.inputStream().use{registry.ingest(it,title,outputMime,"nexus-translation","device",
                     item.sha256+":"+revision+":draft-v2",output.length(),null)}
