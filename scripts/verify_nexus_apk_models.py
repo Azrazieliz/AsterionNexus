@@ -24,7 +24,7 @@ def entry_hash(apk, name):
 
 def source_assets(fusion=FUSION, app=APP):
     entries = {f"assets/{name}": fusion / name for name in (
-        "bundled_wd_vit_v3.zip", "bundled_ppocrv5_cjk.zip",
+        "bundled_wd_vit_v3.zip", "bundled_ppocrv5_cjk.zip", "bundled_ppocrv5_korean.zip",
         "bundled_anime_person_v11_n.onnx", "nexus_reference_knowledge/series_1623_entries.json")}
     manifest_path = fusion / TAXONOMY / "manifest.json"
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))

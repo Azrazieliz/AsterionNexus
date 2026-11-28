@@ -2,6 +2,7 @@ package com.asterion.nexus
 
 import android.content.Context
 import com.ailm.android.runtime.StandaloneRuntime
+import com.ailm.android.runtime.ai.NexusKoreanBookOcr
 import java.io.File
 import java.io.IOException
 import java.io.InputStream
@@ -13,7 +14,14 @@ object NexusBookOcr {
     data class Region(val text:String,val x:Double,val y:Double,val width:Double,val height:Double,val confidence:Double)
     data class Result(val text:String,val modelId:String,val modelVersion:String,
                       val boxesDetected:Int,val linesRecognized:Int,val regions:List<Region>,val sourceWidth:Int,val sourceHeight:Int)
-    @JvmStatic fun recognize(context:Context,input:InputStream):Result{
+    private fun korean(context:Context,file:File):Result? {
+        val k=NexusKoreanBookOcr.recognize(context,file)?:return null
+        return Result(k.lines.joinToString("\n"){it.text},NexusKoreanBookOcr.ID,NexusKoreanBookOcr.VERSION,k.boxes,k.lines.size,
+            k.lines.map{Region(it.text,it.x.toDouble()/k.width,it.y.toDouble()/k.height,it.w.toDouble()/k.width,it.h.toDouble()/k.height,it.confidence)},k.width,k.height)
+    }
+    private fun scriptCount(text:String,script:Character.UnicodeScript):Long =
+        text.codePoints().filter{Character.UnicodeScript.of(it)==script}.count()
+    @JvmStatic @JvmOverloads fun recognize(context:Context,input:InputStream,language:String?=null):Result{
         val app=context.applicationContext
         val file=File.createTempFile("nexus-book-ocr-",".page",app.cacheDir)
         try{
@@ -31,6 +39,7 @@ object NexusBookOcr {
                 }
                 if(total==0L)throw IOException("Empty page")
             }
+            if(language=="ko")return korean(app,file)?:throw EngineUnavailable("Verified offline Korean OCR model unavailable")
             StandaloneRuntime.initialize(app)
             val bundled=StandaloneRuntime.ensureBundledBookOcr()
             val preferred=if(bundled)mapOf<String,Any>("model_id" to "asterion-ppocrv5-cjk","version" to "5.0.1") else emptyMap()
@@ -72,7 +81,16 @@ object NexusBookOcr {
                 if(value.isBlank()||!listOf(x,y,w,h,score).all{it.isFinite()}||x<0||y<0||w<=0||h<=0||x+w>width||y+h>height||score !in 0.0..1.0)return@mapNotNull null
                 Region(value,x/width,y/height,w/width,h/height,score)
             }else emptyList()
-            return Result(text,model,version,boxes,lines.size,regions,width,height)
+            val cjk=Result(text,model,version,boxes,lines.size,regions,width,height)
+            // Unknown page language: only prefer Korean on strong Hangul evidence.
+            // Japanese/Chinese explicitly selected pages retain their original recognizer.
+            if(language==null&&scriptCount(text,Character.UnicodeScript.HIRAGANA)+scriptCount(text,Character.UnicodeScript.KATAKANA)<2) {
+                val k=korean(app,file)
+                if(k!=null&&k.regions.isNotEmpty()&&scriptCount(k.text,Character.UnicodeScript.HANGUL)>=3&&
+                    k.regions.filter{scriptCount(it.text,Character.UnicodeScript.HANGUL)>0}.map{it.confidence}.average()>=0.80)
+                    return k
+            }
+            return cjk
         }finally{file.delete()}
     }
 }

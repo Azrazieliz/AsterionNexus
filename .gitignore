@@ -57,3 +57,6 @@ __pycache__/
 /nexus_subject_detector_smoke.json
 /fusion/src/main/assets/bundled_ppocrv5_cjk.zip
 /nexus_ocr_smoke.json
+
+/fusion/src/main/assets/bundled_ppocrv5_korean.zip
+/nexus_korean_ocr_smoke.json

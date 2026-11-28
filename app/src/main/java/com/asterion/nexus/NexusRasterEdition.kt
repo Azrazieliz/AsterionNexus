@@ -121,7 +121,7 @@ internal object NexusRasterEdition{
                 val bitmap=pages.page(i)
                 val png=try{ByteArrayOutputStream().use{out->check(bitmap.compress(Bitmap.CompressFormat.PNG,100,out));out.toByteArray()}}finally{bitmap.recycle()}
                 require(png.isNotEmpty()&&png.size<=MAX_PAGE_BYTES){"Raster page too large"}
-                val recognized=ByteArrayInputStream(png).use{NexusBookOcr.recognize(context,it)}
+                val recognized=ByteArrayInputStream(png).use{NexusBookOcr.recognize(context,it,language)}
                 checkStop()
                 require(recognized.sourceWidth>0&&recognized.sourceHeight>0&&recognized.regions.size==recognized.linesRecognized){"OCR region geometry unavailable"}
                 val markup=pageMarkup(i,recognized,language){value->checkStop();translate(value)}

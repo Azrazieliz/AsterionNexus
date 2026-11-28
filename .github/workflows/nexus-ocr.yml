@@ -23,11 +23,14 @@ jobs:
           sudo apt-get install -y fonts-noto-cjk
           python -m pip install 'huggingface_hub==0.30.2' 'numpy==1.26.4' 'onnxruntime==1.22.1' 'onnx==1.18.0' 'Pillow==11.2.1'
           python scripts/prepare_nexus_ocr.py
+          python scripts/prepare_nexus_korean_ocr.py
       - uses: actions/upload-artifact@v4
         with:
           name: Nexus-PP-OCRv5-reference-verified-not-device-certified
           path: |
             fusion/src/main/assets/bundled_ppocrv5_cjk.zip
             nexus_ocr_smoke.json
+            fusion/src/main/assets/bundled_ppocrv5_korean.zip
+            nexus_korean_ocr_smoke.json
           if-no-files-found: error
           retention-days: 7

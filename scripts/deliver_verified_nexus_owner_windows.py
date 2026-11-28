@@ -134,7 +134,7 @@ def obtain(authorization, run_id):
         assert part.stat().st_size==receipt["bytes"] and sha(part)==receipt["sha256"],"APK digest mismatch"
         part.replace(unsigned)
     with zipfile.ZipFile(unsigned) as z:
-        required={"assets/bundled_wd_vit_v3.zip","assets/bundled_ppocrv5_cjk.zip",
+        required={"assets/bundled_wd_vit_v3.zip","assets/bundled_ppocrv5_cjk.zip","assets/bundled_ppocrv5_korean.zip",
                   "assets/bundled_anime_person_v11_n.onnx","lib/arm64-v8a/libonnxruntime.so",
                   "lib/arm64-v8a/libonnxruntime4j_jni.so",
                   "lib/arm64-v8a/libnexus_sentencepiece.so","lib/arm64-v8a/libfilament-jni.so",

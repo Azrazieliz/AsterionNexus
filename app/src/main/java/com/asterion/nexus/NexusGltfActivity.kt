@@ -197,6 +197,13 @@ class NexusGltfActivity : Activity() {
             }
         val v=ModelViewer(surface,engine=engine)
         viewer=v
+        // Avoid unsupported high-cost post-process paths on feature-level-1
+        // software OpenGL devices. The actual textured model is still rendered
+        // and must satisfy the unchanged native-pixel acceptance assertions.
+        if(emulator){
+            v.view.setPostProcessingEnabled(false)
+            v.view.setShadowingEnabled(false)
+        }
         Log.i("NexusGltf","Selected Filament engine backend="+renderBackend)
         // A frontal key light makes front-facing textured geometry visible;
         // the default vertical light is tangent to planar models.
