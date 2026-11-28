@@ -3,6 +3,12 @@ package com.azrael.pixivdumpsync
 import android.app.Instrumentation
 import android.content.Intent
 import android.graphics.Bitmap
+import android.graphics.Rect
+import android.os.Handler
+import android.os.Looper
+import android.view.PixelCopy
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import android.os.Bundle
 import android.view.accessibility.AccessibilityNodeInfo
 import android.widget.Button
@@ -104,11 +110,45 @@ internal object NexusMediaSimulation{
                     }finally{frame.recycle()}
                 }
             }
+            var windowCopy="not requested"
+            if(!verified){
+                val rect=Rect()
+                instrumentation.runOnMainSync{
+                    val view=surface!!
+                    val offset=IntArray(2)
+                    view.getLocationInWindow(offset)
+                    rect.set(offset[0],offset[1],offset[0]+view.width,offset[1]+view.height)
+                }
+                if(rect.width()>0&&rect.height()>0){
+                    val image=Bitmap.createBitmap(128,128,Bitmap.Config.ARGB_8888)
+                    try{
+                        val latch=CountDownLatch(1)
+                        var resultCode=-1
+                        PixelCopy.request(activity.window,rect,image,{
+                            resultCode=it
+                            latch.countDown()
+                        },Handler(Looper.getMainLooper()))
+                        val finished=latch.await(8,TimeUnit.SECONDS)
+                        val pixels=IntArray(128*128)
+                        if(finished&&resultCode==PixelCopy.SUCCESS){
+                            image.getPixels(pixels,0,128,0,0,128,128)
+                            val sample=pixels.firstOrNull()?:0
+                            windowCopy="code="+resultCode+
+                                " first="+Integer.toHexString(sample)+
+                                " bins="+pixels.map{it and 0x00f0f0f0}.distinct().size
+                        }else windowCopy="timeout="+!finished+" result="+resultCode
+                    }catch(error:Exception){
+                        windowCopy="error="+error.javaClass.simpleName+
+                            " "+error.message.orEmpty().take(80)
+                    }finally{image.recycle()}
+                }
+            }
             check(verified){"Rendered texture missing: bins="+lastBins+
                 " primary pixels="+lastChannels+
                 " first ARGB="+Integer.toHexString(lastFirstPixel)+
                 " surface="+lastTextureDimensions+
-                " label="+lastModelLabel}
+                " label="+lastModelLabel+
+                " windowPixelCopy="+windowCopy}
             fun seekFrame(position:Int){
                 instrumentation.runOnMainSync{
                     val views=descendants(activity.window.decorView).toList()
