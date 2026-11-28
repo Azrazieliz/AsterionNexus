@@ -56,11 +56,13 @@ class DeviceTransferSimulation:Instrumentation() {
             val ended=java.util.concurrent.atomic.AtomicBoolean(false)
             val simultaneous=AtomicInteger(0)
             val maximumSimultaneous=AtomicInteger(0)
+            val serverProblems=ConcurrentLinkedQueue<String>()
             val serving=thread(name="local-media-server",isDaemon=true){
                 while(!ended.get()){
                     val peer=try{server.accept()}catch(_:SocketException){break}
                     thread(isDaemon=true){
-                        peer.use{socket->
+                        try {
+                            peer.use{socket->
                             socket.soTimeout=15_000
                             val reader=socket.getInputStream()
                                 .bufferedReader(Charsets.ISO_8859_1)
@@ -112,6 +114,23 @@ class DeviceTransferSimulation:Instrumentation() {
                             }finally{
                                 if(streaming)simultaneous.decrementAndGet()
                             }
+                            }
+                        } catch (disconnect: SocketException) {
+                            // Loopback HTTP clients (especially yt-dlp) may close
+                            // a HEAD/probe socket or end a completed response
+                            // while the server is still writing. This is normal
+                            // TCP cancellation, not an Android process crash.
+                            // Real download integrity is checked independently
+                            // against every original byte and the saved SHA.
+                            val reason=disconnect.message.orEmpty()
+                            if (listOf("Connection reset","Broken pipe","Socket closed")
+                                    .none { reason.contains(it,ignoreCase=true) }) {
+                                serverProblems.add("SocketException: "+reason.take(140))
+                            } else Log.d("ASTERION_SIM","Fixture HTTP client closed connection: "+reason)
+                        } catch (error: Throwable) {
+                            serverProblems.add(error.javaClass.simpleName+": "+
+                                error.message.orEmpty().take(140))
+                            Log.e("ASTERION_SIM","Fixture HTTP service failed",error)
                         }
                     }
                 }
@@ -242,6 +261,9 @@ class DeviceTransferSimulation:Instrumentation() {
                 status("EMBEDDED_OK "+media.length()+" bytes / exact SHA-equivalent")
                 NexusMigrationSimulation.run(this,::status)
                 NexusMediaSimulation.run(this,::status)
+                check(serverProblems.isEmpty()) {
+                    "Unexpected fixture HTTP service failure: "+serverProblems.joinToString()
+                }
                 status("PASS")
                 finish(0,Bundle().apply{putString("result","PASS")})
             }catch(t:Throwable){
