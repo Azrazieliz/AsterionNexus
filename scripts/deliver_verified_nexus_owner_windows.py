@@ -1,8 +1,14 @@
 #!/usr/bin/env python3
-"""Use existing owner Windows signer and native Control transfer.
-No rebuild, new key, token export, install, or changes to donor apps.
-Wait only for the exact submitted source revision; refuse failed gates."""
+"""First verified Nexus release: keep its signing identity local and durable.
+Do not create a key before all exact-source native, media, and model gates pass.
+On first release, generate one private owner signing certificate using the pinned
+Windows JDK; DPAPI-protect its secret and persist the certificate fingerprint.
+Subsequent updates MUST reuse the same certificate; never silently rotate.
+No donor app/data mutation, automatic install, or fallback to older binaries."""
 import base64
+import ctypes
+from ctypes import wintypes
+import secrets
 import hashlib
 import json
 import os
@@ -21,7 +27,6 @@ REPO = "Azrazieliz/AsterionNexus"
 BRANCH = "work/nexus-completion-20261128b"
 HEAD = os.environ["NEXUS_DELIVERY_SHA"]
 assert re.fullmatch(r"[a-f0-9]{40}", HEAD)
-CERT = "2469e78c998067cbf4346edc8acb771e3f7f993097fc569897f187899e70938a"
 BASE = Path("D:/AsterionNexusBuild")
 ROOT = BASE / "output" / ("delivery-" + HEAD[:12])
 TOOLS = BASE / "toolchain"
@@ -140,6 +145,108 @@ def obtain(authorization, run_id):
     log("NEXUS_VERIFIED_UNSIGNED",json.dumps({"sha256":receipt["sha256"],"bytes":receipt["bytes"],"source":HEAD}))
     return unsigned
 
+
+def user_dpapi(data, decrypt=False):
+    """Encrypt/decrypt only for the current authenticated Windows user."""
+    assert os.name == "nt", "Windows DPAPI required for release signing"
+    class Blob(ctypes.Structure):
+        _fields_ = [("cbData", wintypes.DWORD),
+                    ("pbData", ctypes.POINTER(ctypes.c_ubyte))]
+    raw = ctypes.create_string_buffer(data)
+    original = Blob(len(data), ctypes.cast(raw, ctypes.POINTER(ctypes.c_ubyte)))
+    result = Blob()
+    crypt = ctypes.WinDLL("Crypt32.dll", use_last_error=True)
+    crypt.CryptProtectData.argtypes = [ctypes.POINTER(Blob), ctypes.c_wchar_p,
+        ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, wintypes.DWORD,
+        ctypes.POINTER(Blob)]
+    crypt.CryptProtectData.restype = wintypes.BOOL
+    crypt.CryptUnprotectData.argtypes = [ctypes.POINTER(Blob), ctypes.c_void_p,
+        ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, wintypes.DWORD,
+        ctypes.POINTER(Blob)]
+    crypt.CryptUnprotectData.restype = wintypes.BOOL
+    action = crypt.CryptUnprotectData if decrypt else crypt.CryptProtectData
+    if decrypt:
+        ok = action(ctypes.byref(original), None, None, None, None, 0,
+                    ctypes.byref(result))
+    else:
+        ok = action(ctypes.byref(original), "Asterion Nexus signing",
+                    None, None, None, 0, ctypes.byref(result))
+    if not ok:
+        raise OSError(ctypes.get_last_error(), "Windows owner DPAPI unavailable")
+    try:
+        return ctypes.string_at(result.pbData, result.cbData)
+    finally:
+        native = ctypes.WinDLL("Kernel32.dll", use_last_error=True)
+        native.LocalFree.argtypes = [ctypes.c_void_p]
+        native.LocalFree.restype = ctypes.c_void_p
+        native.LocalFree(ctypes.cast(result.pbData, ctypes.c_void_p))
+
+def certificate_digest_from_keytool(keytool, key, env):
+    v = run([keytool, "-list", "-v", "-alias", "nexus",
+             "-storetype", "PKCS12", "-keystore", key,
+             "-storepass:env", "NEXUS_OWNER_STORE_PASS"],
+            env=env, capture_output=True, text=True, timeout=180).stdout
+    match = re.search(r"\bSHA256:\s*([0-9a-fA-F:]{64,100})", v)
+    assert match, "Unable to verify private Nexus certificate identity"
+    digest = match.group(1).lower().replace(":", "")
+    assert re.fullmatch(r"[a-f0-9]{64}", digest)
+    return digest
+
+def ensure_owner_signing_identity(env):
+    """Provision ONCE, only after all mandatory source acceptance gates passed.
+
+    The first real APK requires a certificate; it is not pre-existing.
+    Keep the key and an encrypted password in LOCALAPPDATA, and record a
+    fingerprint so an incomplete/mismatched identity cannot be silently reset.
+    """
+    assert os.name == "nt"
+    OWNER.mkdir(parents=True, exist_ok=True)
+    key = OWNER / "nexus-release.p12"
+    encrypted = OWNER / "nexus-signing-password.dpapi"
+    pin = OWNER / "nexus-signing-cert.sha256"
+    legacy_secret = OWNER / "nexus-signing-password.txt"
+    assert not legacy_secret.exists(), "Legacy plaintext signing secret present; manual reconciliation required"
+    keytool = TOOLS / "jbr" / "bin" / "keytool.exe"
+    assert keytool.is_file(), "Pinned first-release JDK keytool unavailable"
+    existing = [p.is_file() for p in (key, encrypted, pin)]
+    if not any(existing):
+        # Creating a new identity is valid only on the FIRST verified release.
+        password = secrets.token_urlsafe(48)
+        env["NEXUS_OWNER_STORE_PASS"] = password
+        unique = secrets.token_hex(8)
+        part_key = OWNER / ("nexus-release-" + unique + ".p12")
+        part_secret = OWNER / ("nexus-signing-password-" + unique + ".dpapi")
+        part_pin = OWNER / ("nexus-signing-cert-" + unique + ".sha256")
+        try:
+            run([keytool, "-genkeypair", "-noprompt", "-alias", "nexus",
+                 "-keyalg", "RSA", "-keysize", "3072", "-validity", "36500",
+                 "-storetype", "PKCS12", "-keystore", part_key,
+                 "-dname", "CN=Asterion Nexus,OU=Owner Release,O=Asterion",
+                 "-storepass:env", "NEXUS_OWNER_STORE_PASS",
+                 "-keypass:env", "NEXUS_OWNER_STORE_PASS"],
+                env=env, capture_output=True, timeout=300)
+            digest = certificate_digest_from_keytool(keytool, part_key, env)
+            part_secret.write_bytes(user_dpapi(password.encode("utf-8")))
+            part_pin.write_text(digest + "\n", encoding="ascii")
+            # Refuse another process racing the first release signer. A
+            # partially committed identity fails closed rather than rotating.
+            assert not any(p.exists() for p in (key, encrypted, pin)), "Signing identity created concurrently"
+            part_key.replace(key)
+            part_secret.replace(encrypted)
+            part_pin.replace(pin)
+        finally:
+            for part in (part_key, part_secret, part_pin):
+                part.unlink(missing_ok=True)
+    else:
+        assert all(existing), "Incomplete Nexus signing identity; do not generate a replacement"
+        env["NEXUS_OWNER_STORE_PASS"] = user_dpapi(
+            encrypted.read_bytes(), decrypt=True).decode("utf-8")
+    expected = pin.read_text(encoding="ascii").strip().lower()
+    assert re.fullmatch(r"[a-f0-9]{64}", expected), "Invalid pinned signing fingerprint"
+    assert certificate_digest_from_keytool(keytool, key, env) == expected, (
+        "Local Nexus signing identity has changed; refusing APK")
+    return key, expected
+
 def sign(unsigned):
     env=os.environ.copy()
     temp=TOOLS/"tmp"
@@ -151,10 +258,7 @@ def sign(unsigned):
     assert signer,"Existing signer unavailable"
     aapt=signer.parent/"aapt.exe"
     assert aapt.is_file()
-    key=OWNER/"nexus-release.p12"
-    secret=OWNER/"nexus-signing-password.txt"
-    assert key.is_file() and secret.is_file(),"Existing Nexus signing identity unavailable; no replacement"
-    env["NEXUS_OWNER_STORE_PASS"]=secret.read_text(encoding="utf-8").strip()
+    key, cert = ensure_owner_signing_identity(env)
     package=run([aapt,"dump","badging",unsigned],env=env,capture_output=True,text=True,timeout=180).stdout
     assert "package: name='com.asterion.nexus'" in package,"Wrong package"
     signed=ROOT/("AsterionNexus-"+HEAD[:12]+".apk")
@@ -166,10 +270,10 @@ def sign(unsigned):
         env=env,stdout=subprocess.DEVNULL,timeout=900)
     verify=run([signer,"verify","--verbose","--print-certs",part],env=env,capture_output=True,text=True,timeout=240).stdout
     actual=re.search(r"Signer #1 certificate SHA-256 digest:\s*([0-9a-fA-F:]+)",verify)
-    assert actual and actual.group(1).lower().replace(":","")==CERT,"Owner signing certificate mismatch"
+    assert actual and actual.group(1).lower().replace(":","")==cert,"Owner signing certificate mismatch"
     assert "Verified using v2 scheme (APK Signature Scheme v2): true" in verify
     part.replace(signed)
-    log("NEXUS_SIGNED",json.dumps({"sha256":sha(signed),"bytes":signed.stat().st_size,"cert_sha256":CERT}))
+    log("NEXUS_SIGNED",json.dumps({"sha256":sha(signed),"bytes":signed.stat().st_size,"cert_sha256":cert}))
     return signed
 
 def transfer(signed):
@@ -191,7 +295,7 @@ def transfer(signed):
             receipt=state.get("result") or {}
             assert state["state"]=="completed" and receipt.get("verified") is True and receipt.get("sha256")==expected_sha and receipt.get("size")==size,"Phone transfer verification failed"
             return {"source":HEAD,"package":"com.asterion.nexus","sha256":expected_sha,"bytes":size,
-                    "cert_sha256":CERT,"transfer_id":job["id"],"phone_verified":True,"installed":False}
+                    "cert_sha256":(OWNER/"nexus-signing-cert.sha256").read_text(encoding="ascii").strip(),"transfer_id":job["id"],"phone_verified":True,"installed":False}
         time.sleep(5)
     raise TimeoutError("Native transfer deadline reached; no verified receipt")
 
