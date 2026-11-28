@@ -43,7 +43,25 @@ assert device["status"] == "completed" and device["conclusion"] == "failure", "T
 jobs = api("/actions/runs/" + str(device["id"]) + "/jobs?per_page=100", auth)["jobs"]
 assert len(jobs) == 1, "Ambiguous Android acceptance job"
 request = module["req"](api_base + "/actions/jobs/" + str(jobs[0]["id"]) + "/logs", auth)
-with urlopen(request, timeout=120) as response:
+# GitHub returns a short-lived signed Azure redirect. Never forward our
+# GitHub Authorization header to that redirect: doing so conflicts with its
+# SAS authentication and risks exporting credentials.
+import urllib.error
+from urllib.parse import urlparse
+try:
+    redirect = urllib.request.build_opener(module["NoRedirect"]).open(request, timeout=90)
+    code, target = redirect.status, redirect.headers.get("Location")
+    redirect.close()
+except urllib.error.HTTPError as error:
+    code, target = error.code, error.headers.get("Location")
+assert code in (302, 307) and target, "Missing signed diagnostics redirect"
+destination = urlparse(target)
+assert destination.scheme == "https" and (
+    (destination.hostname or "").endswith(".blob.core.windows.net") or
+    (destination.hostname or "").endswith(".githubusercontent.com") or
+    (destination.hostname or "").endswith(".actions.githubusercontent.com")
+), "Untrusted diagnostics redirect"
+with urlopen(target, timeout=120) as response:
     logs = response.read(10_000_000).decode("utf-8", errors="replace")
 assert len(logs) < 10_000_000, "Android diagnostics truncated"
 required = (
