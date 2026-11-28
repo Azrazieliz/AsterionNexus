@@ -13,7 +13,7 @@ internal object NexusSceneReview {
     private const val HEIGHT=9
     data class Frame(val time:Long,val rgb:IntArray)
     data class Span(val index:Int,val start:Long,val end:Long)
-    data class Group(val early:Boolean,val spans:List<Span>,val samples:Int,val retainedIndex:Int=if(early)spans.first().index else spans.last().index,val label:String=if(early)"Repeated early scene" else "Repeated late scene")
+    data class Group(val early:Boolean,val spans:List<Span>,val samples:Int,val retainedIndex:Int=if(early)spans.first().index else spans.last().index,val label:String=if(early)"Repeated early scene" else "Repeated late scene",val shotEvidence:List<NexusShotBoundaryModel.Boundary> = emptyList())
 
     private fun distance(a:Frame,b:Frame):Double{
         if(a.rgb.size!=b.rgb.size||a.rgb.isEmpty())return Double.POSITIVE_INFINITY
@@ -141,6 +141,23 @@ internal object NexusSceneReview {
             }finally{retriever.release()}
             check(NexusOriginalStore.matches(source.file,source.item.length,source.item.sha256)){"Original changed during scene review"}
         }
-        return listOfNotNull(common(early,true),common(late,false))+adjacent(early,late)
+        val groups=listOfNotNull(common(early,true),common(late,false))+adjacent(early,late)
+        if(groups.isEmpty())return groups
+        // Model evidence is attached to a retained witness, not extrapolated to
+        // other episodes. Decode at most six temporal windows per review.
+        val model=runCatching{NexusShotBoundaryModel.open(context)}.getOrNull()?:return groups
+        return model.use{engine->
+            var remaining=6
+            groups.map{g->
+                val witness=g.spans.firstOrNull{it.index==g.retainedIndex}
+                if(witness==null||remaining<2)g else{
+                    remaining-=2
+                    val boundaries=runCatching{
+                        engine.around(sources[witness.index],witness.start)+engine.around(sources[witness.index],witness.end)
+                    }.getOrElse{if(Thread.currentThread().isInterrupted)throw InterruptedException();emptyList()}
+                    g.copy(shotEvidence=boundaries.distinctBy{it.timeMs})
+                }
+            }
+        }
     }
 }

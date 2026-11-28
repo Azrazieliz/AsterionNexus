@@ -457,3 +457,23 @@ val requireKoreanOcrReleaseModel = tasks.register("requireKoreanOcrReleaseModel"
     }
 }
 tasks.matching { it.name == "preReleaseBuild" }.configureEach { dependsOn(requireKoreanOcrReleaseModel) }
+
+// Independent Nexus video intelligence model, never a Core replacement.
+val requireVideoModelRelease = tasks.register("requireVideoModelRelease") {
+    val model = file("src/main/assets/video-models/transnetv2.onnx")
+    inputs.file(model).optional()
+    doLast {
+        require(model.isFile && model.length() == 31_254_511L) { "TransNetV2 weights missing" }
+        val descriptor = model.resolveSibling("transnetv2.json")
+        require(descriptor.isFile && descriptor.readText().contains("\"reference_smoke_passed\": true"))
+        val md = MessageDigest.getInstance("SHA-256")
+        model.inputStream().buffered().use { input ->
+            val bytes = ByteArray(131072)
+            while (true) { val n = input.read(bytes); if(n<0)break; if(n>0)md.update(bytes,0,n) }
+        }
+        require(md.digest().joinToString("") { "%02x".format(it.toInt() and 255) } ==
+            "43d4e5c404c8ae06f8cb5a196c13bebf739381d432ddb6bd2d9d3a488e77b436")
+        require(model.resolveSibling("LICENSE-TransNetV2.txt").isFile)
+    }
+}
+tasks.matching { it.name == "preReleaseBuild" }.configureEach { dependsOn(requireVideoModelRelease) }

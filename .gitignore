@@ -60,3 +60,8 @@ __pycache__/
 
 /fusion/src/main/assets/bundled_ppocrv5_korean.zip
 /nexus_korean_ocr_smoke.json
+
+/app/src/main/assets/video-models/transnetv2.onnx
+/app/src/main/assets/video-models/transnetv2.part
+/app/src/main/assets/video-models/transnetv2.json
+/nexus_transnetv2_smoke.json

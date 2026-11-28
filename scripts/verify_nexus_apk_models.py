@@ -41,6 +41,8 @@ def source_assets(fusion=FUSION, app=APP):
         for name in TRANSLATION_FILES:
             relative = f"translation-models/{language}/{name}"
             entries[f"assets/{relative}"] = app / relative
+    for name in ("transnetv2.onnx", "transnetv2.json", "LICENSE-TransNetV2.txt"):
+        entries[f"assets/video-models/{name}"] = app / "video-models" / name
     wheel = "yt_dlp-2026.10.26-py3-none-any.whl"
     entries[f"assets/{wheel}"] = app / wheel
     return entries
@@ -65,6 +67,7 @@ def verify_apk(path, sources):
                 assert file_hash(source) == digest, f"APK asset differs from validated build input: {name}"
             digests[name] = digest
         assert digests[DETECTOR] == DETECTOR_SHA
+        assert digests['assets/video-models/transnetv2.onnx'] == '43d4e5c404c8ae06f8cb5a196c13bebf739381d432ddb6bd2d9d3a488e77b436'
         assert apk.getinfo(DETECTOR).file_size == 12102560
         return digests
 

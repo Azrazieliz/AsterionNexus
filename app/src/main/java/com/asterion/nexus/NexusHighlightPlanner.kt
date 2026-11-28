@@ -41,7 +41,24 @@ internal object NexusHighlightPlanner {
         val samples=maxOf(3,360/ranges.size).coerceAtMost(180)
         val candidates=ranges.flatMapIndexed{index,range->analyze(context,range,samples,clipMs).map{Candidate(index,it)}}
         check(candidates.isNotEmpty()){"Insufficient decodable frames for montage suggestions"}
-        return chooseMontage(candidates,budgetMs)
+        val planned=chooseMontage(candidates,budgetMs)
+        val model=runCatching{NexusShotBoundaryModel.open(context)}.getOrNull()?:return planned
+        return model.use{engine->
+            // Refine up to six strongest montage clip starts to an observed
+            // shot boundary INSIDE the already selected range. Never extend
+            // a clip or add another source to fit a model prediction.
+            val selected=planned.sortedByDescending{it.window.score}.take(6).toSet()
+            planned.map{candidate->
+                val w=candidate.window
+                if(candidate !in selected||w.end-w.start<2000)candidate else{
+                    val cuts=runCatching{engine.around(ranges[candidate.sourceIndex].source,w.start)}
+                        .getOrElse{if(Thread.currentThread().isInterrupted)throw InterruptedException();emptyList()}
+                    val cut=cuts.filter{it.timeMs in (w.start+1)..minOf(w.start+750,w.end-1500)}
+                        .minByOrNull{it.timeMs}
+                    if(cut==null)candidate else candidate.copy(window=w.copy(start=cut.timeMs))
+                }
+            }
+        }
     }
     fun suggest(context:Context,source:NexusVideoExport.Source,budgetMs:Long):List<Window>{
         return suggestMontage(context,listOf(Range(source,0,source.duration)),budgetMs,5000).map{it.window}

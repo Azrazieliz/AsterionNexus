@@ -210,7 +210,8 @@ class NexusVideoEditActivity:Activity(){
         val selected=mutableListOf<Pair<NexusSceneReview.Group,NexusSceneReview.Span>>()
         val protected=NexusSceneReview.protected(groups)
         groups.forEach{group->
-            panel.addView(TextView(this).apply{text=group.label+" · visual evidence; inspect before removing"})
+            panel.addView(TextView(this).apply{text=group.label+" · visual evidence; inspect before removing"+
+                if(group.shotEvidence.isNotEmpty())" · "+group.shotEvidence.size+" neural shot boundaries in retained copy" else ""})
             group.spans.forEach{span->
                 val source=sources[span.index]
                 val retained=protected.any{NexusSceneReview.overlaps(it,span)}
@@ -246,6 +247,8 @@ class NexusVideoEditActivity:Activity(){
                         .put("decision","OWNER_CUT").put("edge",if(group.early)"early" else "late")
                         .put("source_sha",sources[span.index].item.sha256).put("start_ms",span.start).put("end_ms",span.end)
                         .put("matched_samples",group.samples).put("sample_interval_ms",NexusSceneReview.STEP)
+                        .put("shot_boundary_model",if(group.shotEvidence.isEmpty())org.json.JSONObject.NULL else NexusShotBoundaryModel.ID)
+                        .put("witness_shot_boundaries",org.json.JSONArray().apply{group.shotEvidence.forEach{put(org.json.JSONObject().put("time_ms",it.timeMs).put("confidence",it.confidence))}})
                         .put("retained_source_sha",sources[group.retainedIndex].item.sha256).put("candidate",group.label))
                 }
                 rows.clear();rows.addAll(next);renderRows();saveDraft()

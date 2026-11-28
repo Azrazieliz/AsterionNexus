@@ -36,6 +36,7 @@ jobs:
           python scripts/test_fusion_wd_training.py
           python scripts/test_fusion_wd_graph.py
           python scripts/prepare_nexus_subject_detector.py
+          python scripts/prepare_nexus_transnetv2.py
       - name: Validate OCR and accepted Japanese/Korean translation
         run: |
           sudo apt-get update -qq
@@ -75,6 +76,7 @@ jobs:
             nexus-release-receipt.json
             model_inference_smoke.json
             nexus_subject_detector_smoke.json
+            nexus_transnetv2_smoke.json
             nexus_ocr_smoke.json
             nexus_korean_ocr_smoke.json
             nexus_translation_smoke.json
