@@ -31,7 +31,19 @@ def check():
     shell=(APP/"java/com/asterion/nexus/NexusPremiumHomeActivity.kt").read_text(encoding="utf-8")
     workspace=(APP/"java/com/asterion/nexus/NexusUnifiedWorkspace.kt").read_text(encoding="utf-8")
     assert 'val destinations=listOf("Library","Organising","Downloading")' in shell, "Exactly three permanent destinations required"
-    assert 'activeSection by mutableStateOf("Cloud")' in shell, "Library must start with TeraBox"
+    assert 'activeSection by mutableStateOf("CoreGallery")' in shell and 'mutableStateOf(true)' in shell.split('var cloudMedia by',1)[1].split('val destination=',1)[0], "Launch into the TeraBox-backed Gallery, not account setup"
+    assert '"Library" to listOf("Gallery","Books","Videos","Collections","Assets/Files")' in shell, "Storage providers are not media categories"
+    cloud_body=workspace.split("private fun NexusUnifiedCloud(",1)[1].split("private fun NexusCloudContentTile",1)[0]
+    assert 'mediaFilter' not in cloud_body, "No nested duplicate media filter"
+    assert 'addingAccount)AlertDialog(' in cloud_body, "Connection credentials must be contextual"
+    assert 'TeraBox session (ndus)' not in cloud_body
+    assert 'NexusNavigationMark(name' in shell and 'navGlyph' not in shell
+    assert 'effectiveCloudScope' in shell and 'onRoute("CloudConnect")' in shell
+    publication=(APP/"java/com/asterion/nexus/NexusCloudPublication.kt").read_text(encoding="utf-8")
+    add=publication.split('fun addAccount(',1)[1].split('fun selectAccount(',1)[0]
+    assert 'FgTeraboxClient.addAccount(context,label,"ndus="+token)' in add and 'NduTeraboxClient' not in add
+    select=publication.split('fun selectAccount(',1)[1].split('fun connect(',1)[0]
+    assert select.index('NduTeraboxClient(account.token,account.host).connect()') < select.index('binding.edit().clear()')
     assert 'detectHorizontalDragGestures' in shell, "Missing contextual swipe navigation"
     assert all(x in shell for x in ['"Gallery"','"Books"','"Videos"','"Assets/Files"','"Activity"','"Taxonomy"','"Review"','"Search"','"Transfers"'])
     assert 'NexusWorkspace(section=section' in shell, "Section routing must stay in the same Activity"

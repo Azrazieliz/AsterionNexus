@@ -48,11 +48,10 @@ private data class CloudMedia(
 }
 
 @Composable
-internal fun NexusCloudMediaPane(category:String,query:String,previewEnabled:Boolean,onOpen:(android.net.Uri,String,String,Int)->Unit,onManageSources:()->Unit){
+internal fun NexusCloudMediaPane(category:String,query:String,previewEnabled:Boolean,accountScope:String,onOpen:(android.net.Uri,String,String,Int)->Unit,onManageSources:()->Unit){
     val ctx=LocalContext.current
     val main=remember{Handler(Looper.getMainLooper())}
     val accounts=remember(ctx){FgTeraboxClient.accounts(ctx)}
-    var accountScope by remember{mutableStateOf("")}
     val pages=remember{mutableStateMapOf<String,List<CloudMedia>>()}
     val more=remember{mutableStateMapOf<String,Boolean>()}
     val pending=remember{mutableStateMapOf<String,Boolean>()}
@@ -114,14 +113,7 @@ internal fun NexusCloudMediaPane(category:String,query:String,previewEnabled:Boo
     val hasMore=more.any{(scope,value)->value&&(accountScope.isEmpty()||accountScope==scope)}
     Column(Modifier.fillMaxSize()){
         if(accounts.isNotEmpty())Row(Modifier.fillMaxWidth().padding(horizontal=8.dp),verticalAlignment=Alignment.CenterVertically){
-            var menu by remember{mutableStateOf(false)}
-            Box(Modifier.weight(1f)){
-                TextButton(onClick={menu=true}){Text(accounts.firstOrNull{it.scope==accountScope}?.label?:"All TeraBox accounts")}
-                DropdownMenu(expanded=menu,onDismissRequest={menu=false}){
-                    DropdownMenuItem(text={Text("All accounts")},onClick={accountScope="";menu=false})
-                    accounts.forEach{a->DropdownMenuItem(text={Text(a.label)},onClick={accountScope=a.scope;menu=false})}
-                }
-            }
+            Spacer(Modifier.weight(1f))
             TextButton(onClick={load(true)}){Text("Refresh")}
             if(hasMore)TextButton(onClick={load(false)},enabled=pending.values.none{it}){Text("More")}
         }
@@ -131,7 +123,7 @@ internal fun NexusCloudMediaPane(category:String,query:String,previewEnabled:Boo
             Box(Modifier.weight(1f).fillMaxWidth(),contentAlignment=Alignment.Center){
                 if(pending.values.any{it}||building.values.any{it})CircularProgressIndicator(color=NexusVisual.silver)
                 else if(accounts.isEmpty())Column(horizontalAlignment=Alignment.CenterHorizontally,modifier=Modifier.padding(28.dp)){
-                    Text("Connect your Library",style=MaterialTheme.typography.titleLarge,color=NexusVisual.text)
+                    Text("No connected accounts",style=MaterialTheme.typography.titleLarge,color=NexusVisual.text)
                     Spacer(Modifier.height(8.dp))
                     Text("Add a TeraBox account to browse your media.",color=NexusVisual.muted)
                     Spacer(Modifier.height(16.dp))

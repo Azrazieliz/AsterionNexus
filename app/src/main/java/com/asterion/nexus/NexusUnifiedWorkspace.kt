@@ -175,6 +175,7 @@ fun NexusWorkspace(
         "Transfers"->NexusUnifiedTransfers(onOpen)
         "Asterion Bridges"->NexusPartnerPane()
         "Cloud"->NexusUnifiedCloud(onOpen,onLibraryRefresh)
+        "CloudConnect"->NexusUnifiedCloud(onOpen,onLibraryRefresh,true){onCoreRoute("ReturnLibrary")}
         "Collections"->NexusCollectionsPane(onOpen,onCoreRoute)
         "CoreGallery","Organize","Activity","Taxonomy","Review","Intelligence"->
             com.ailm.android.ui.screens.NexusCorePane(section,onCoreRoute)
@@ -951,7 +952,9 @@ private fun NexusCloudContentTile(
 @Composable
 private fun NexusUnifiedCloud(
     onOpen:(Uri,String,String,Int)->Unit,
-    onRefresh:()->Unit
+    onRefresh:()->Unit,
+    connectOnOpen:Boolean=false,
+    onReturn:()->Unit={}
 ){
     val ctx=LocalContext.current
     val scope=rememberCoroutineScope()
@@ -961,10 +964,11 @@ private fun NexusUnifiedCloud(
     // With one connected account, browse its actual isolated scope directly.
     // Multiple-account filtering remains available if ever configured.
     var accountScope by remember{mutableStateOf(accounts.singleOrNull()?.scope.orEmpty())}
-    var accountLabel by remember{mutableStateOf("")}
+    var accountLabel by remember{mutableStateOf(if(connectOnOpen)"Primary" else "")}
     var publicationScope by remember{mutableStateOf(NexusCloudPublication.publicationScope(ctx))}
-    var addingAccount by remember{mutableStateOf(false)}
+    var addingAccount by remember{mutableStateOf(connectOnOpen)}
     var connecting by remember{mutableStateOf(false)}
+    var publicationProblem by remember{mutableStateOf(false)}
     var showSources by remember{mutableStateOf(false)}
     var status by remember{mutableStateOf("")}
     var folder by remember{mutableStateOf("/")}
@@ -1098,8 +1102,8 @@ private fun NexusUnifiedCloud(
                                 connecting=true
                                 scope.launch{
                                     runCatching{withContext(Dispatchers.IO){NexusCloudPublication.selectAccount(ctx,account.scope)}}
-                                        .onSuccess{publicationScope=account.scope;status="Download destination updated";showSources=false}
-                                        .onFailure{status="Upload authorization failed. The Library and previous destination are unchanged.";showSources=false}
+                                        .onSuccess{publicationScope=account.scope;status="Download destination updated";publicationProblem=false;showSources=false}
+                                        .onFailure{publicationProblem=true;showSources=false}
                                     connecting=false
                                 }
                             }
@@ -1120,7 +1124,7 @@ private fun NexusUnifiedCloud(
             confirmButton={TextButton(onClick={showSources=false}){Text("Done")}}
         )
         if(addingAccount)AlertDialog(
-            onDismissRequest={if(!connecting){addingAccount=false;cookie=""}},
+            onDismissRequest={if(!connecting){addingAccount=false;cookie="";if(connectOnOpen)onReturn()}},
             title={Text("Connect TeraBox")},
             text={
                 Column(verticalArrangement=Arrangement.spacedBy(10.dp)){
@@ -1142,15 +1146,16 @@ private fun NexusUnifiedCloud(
                             if(first||publicationScope.isBlank()){
                                 val ready=runCatching{withContext(Dispatchers.IO){NexusCloudPublication.selectAccount(ctx,account.scope)}}.isSuccess
                                 publicationScope=NexusCloudPublication.publicationScope(ctx)
-                                if(!ready)status="Library connected. Upload setup requires retry in Sources."
-                            }
+                                publicationProblem=!ready
+                                if(ready&&connectOnOpen)onReturn()
+                            }else if(connectOnOpen)onReturn()
                         }.onFailure{
                             status="Could not connect TeraBox. Check your session and network, then retry."
                         }
                     connecting=false
                 }
             }){Text("Connect")}},
-            dismissButton={TextButton(enabled=!connecting,onClick={addingAccount=false;cookie="";status=""}){Text("Cancel")}}
+            dismissButton={TextButton(enabled=!connecting,onClick={addingAccount=false;cookie="";status="";if(connectOnOpen)onReturn()}){Text("Cancel")}}
         )
         if(selectedTree==null&&accounts.isNotEmpty())Row(verticalAlignment=Alignment.CenterVertically){
             Text(folder,color=C_SILVER,fontSize=12.sp,modifier=Modifier.weight(1f),maxLines=1)
@@ -1171,6 +1176,10 @@ private fun NexusUnifiedCloud(
             accounts.forEach{account->FilterChip(selected=accountScope==account.scope,onClick={
                 accountScope=account.scope;folder="/";page=1;rows=emptyList();selected=null
             },label={Text(account.label)})}
+        }
+        if(publicationProblem&&!addingAccount)Row(verticalAlignment=Alignment.CenterVertically){
+            Text("Upload setup needs attention. Browsing remains available.",color=C_MUTED,fontSize=12.sp,modifier=Modifier.weight(1f))
+            TextButton(onClick={showSources=true}){Text("Retry")}
         }
         if(status.isNotBlank()&&!addingAccount)Text(status,color=C_MUTED,fontSize=12.sp,modifier=Modifier.padding(vertical=8.dp))
         if(selectedTree!=null||accounts.isNotEmpty())

@@ -295,6 +295,10 @@ private fun NexusHome(
     if(showMigration)NexusMigrationDialog{showMigration=false}
     var cloudMedia by rememberSaveable { mutableStateOf(true) }
     var showLocation by remember { mutableStateOf(false) }
+    var cloudAccountScope by rememberSaveable { mutableStateOf("") }
+    val sourceAccounts=remember(section){com.openlocal.office.core.FgTeraboxClient.accounts(activity)}
+    val effectiveCloudScope=cloudAccountScope.takeIf{candidate->sourceAccounts.any{it.scope==candidate}}.orEmpty()
+    val cloudContext=section=="Cloud"||section=="CloudConnect"
     val destination=when(section){
         "Organize","Intelligence","Activity","Taxonomy","Review","Asterion Bridges"->"Organising"
         "Modules","Search","Suggestions","Transfers"->"Downloading"
@@ -324,23 +328,24 @@ private fun NexusHome(
             "Downloading"->{downloadingContext=choice;onRoute(choice)}
         }
     }
-    androidx.activity.compose.BackHandler(enabled=section=="Cloud"){select("Library",libraryContext)}
+    androidx.activity.compose.BackHandler(enabled=cloudContext){select("Library",libraryContext)}
     Column(Modifier.fillMaxSize().background(CanvasColor).systemBarsPadding()){
             Column(Modifier.padding(horizontal=14.dp).padding(top=5.dp)){
                 Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
                     Text(destination,color=IvoryColor,fontSize=20.sp,
                         fontWeight=FontWeight.SemiBold,modifier=Modifier.weight(1f))
-                    if(destination=="Library"&&section!="Cloud"){
+                    if(destination=="Library"&&!cloudContext){
                         Box{
-                            TextButton(onClick={showLocation=true}){Text(if(cloudMedia)"TeraBox ▾" else "On device ▾",fontSize=13.sp)}
+                            TextButton(onClick={showLocation=true}){Text(if(cloudMedia)sourceAccounts.firstOrNull{it.scope==effectiveCloudScope}?.label?.let{"TeraBox · "+it+" ▾"}?:"TeraBox ▾" else "On device ▾",fontSize=13.sp,maxLines=1,overflow=TextOverflow.Ellipsis)}
                             DropdownMenu(expanded=showLocation,onDismissRequest={showLocation=false}){
-                                DropdownMenuItem(text={Text("TeraBox")},onClick={showLocation=false;cloudMedia=true})
+                                DropdownMenuItem(text={Text("All TeraBox accounts")},onClick={showLocation=false;cloudMedia=true;cloudAccountScope=""})
+                                sourceAccounts.forEach{account->DropdownMenuItem(text={Text(account.label)},onClick={showLocation=false;cloudMedia=true;cloudAccountScope=account.scope})}
                                 DropdownMenuItem(text={Text("On device")},onClick={showLocation=false;cloudMedia=false})
                                 DropdownMenuItem(text={Text("Folders and accounts")},onClick={showLocation=false;onRoute("Cloud")})
                             }
                         }
                     }
-                    if(section=="Cloud")TextButton(onClick={select("Library",libraryContext)}){Text("Back")}
+                    if(cloudContext)TextButton(onClick={select("Library",libraryContext)}){Text("Back")}
                     if(destination=="Library"&&context=="Videos")TextButton(onClick={onRoute("EpisodeAssembly")}){Text("Assemble")}
                     if(destination=="Downloading"&&context=="Search")
                         TextButton(onClick=onAcquire){Text("Direct URL")}
@@ -358,7 +363,7 @@ private fun NexusHome(
                     }
                 }
                 val choices=contexts.getValue(destination)
-                if(section!="Cloud")Row(Modifier.fillMaxWidth().pointerInput(destination,context){
+                if(!cloudContext)Row(Modifier.fillMaxWidth().pointerInput(destination,context){
                     var dx=0f
                     detectHorizontalDragGestures(onDragStart={dx=0f},onDragEnd={
                         val index=choices.indexOf(context)
@@ -386,11 +391,11 @@ private fun NexusHome(
             }
             if(section=="CoreGallery"&&cloudMedia){
                 Box(Modifier.weight(1f).fillMaxWidth()){
-                    NexusCloudMediaPane("Gallery",query,previewEnabled,onWorkspaceOpen){onRoute("Cloud")}
+                    NexusCloudMediaPane("Gallery",query,previewEnabled,effectiveCloudScope,onWorkspaceOpen){onRoute("CloudConnect")}
                 }
             }else if(section=="Library"&&cloudMedia&&category in listOf("Books","Videos","Assets")){
                 Box(Modifier.weight(1f).fillMaxWidth()){
-                    key(category){NexusCloudMediaPane(category,query,previewEnabled,onWorkspaceOpen){onRoute("Cloud")}}
+                    key(category){NexusCloudMediaPane(category,query,previewEnabled,effectiveCloudScope,onWorkspaceOpen){onRoute("CloudConnect")}}
                 }
             }else if(section=="Library"){
             BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()){
@@ -459,6 +464,7 @@ private fun NexusHome(
                                 "CoreGallery"->select("Library","Gallery")
                                 "Collections"->select("Library","Collections")
                                 "Cloud"->onRoute("Cloud")
+                                "ReturnLibrary"->select("Library",libraryContext)
                                 "Activity","Taxonomy","Review"->select("Organising",target)
                                 "Intelligence"->onRoute("Intelligence")
                             }
