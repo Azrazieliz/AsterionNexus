@@ -261,6 +261,7 @@ class DeviceTransferSimulation:Instrumentation() {
                 status("EMBEDDED_OK "+media.length()+" bytes / exact SHA-equivalent")
                 NexusMigrationSimulation.run(this,::status)
                 NexusMediaSimulation.run(this,::status)
+                NexusTranslationSimulation.run(this,::status)
                 check(serverProblems.isEmpty()) {
                     "Unexpected fixture HTTP service failure: "+serverProblems.joinToString()
                 }

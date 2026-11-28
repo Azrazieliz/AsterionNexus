@@ -172,6 +172,49 @@ object NexusFileDetails {
                     }
                 }
             })
+            body.addView(android.widget.Button(activity).apply{
+                text="Series lore & terminology"
+                setOnClickListener{
+                    val sha=uri.lastPathSegment.orEmpty()
+                    worker.execute{
+                        val store=NexusLoreStore(activity)
+                        val snapshot=runCatching{store.snapshot(sha)}.getOrNull()
+                        activity.runOnUiThread{
+                            if(snapshot!=null&&!activity.isFinishing&&!activity.isDestroyed){
+                                val form=android.widget.LinearLayout(activity).apply{orientation=android.widget.LinearLayout.VERTICAL;setPadding(24,12,24,12)}
+                                val series=android.widget.EditText(activity).apply{hint="Series name (same across volumes)";setSingleLine(true);setText(snapshot.label)}
+                                val terms=android.widget.EditText(activity).apply{
+                                    hint="Original name or phrase => Approved English"
+                                    minLines=5
+                                    setText(snapshot.terms.entries.joinToString("\n"){it.key+" => "+it.value})
+                                }
+                                form.addView(series);form.addView(terms)
+                                val loreDialog=AlertDialog.Builder(activity).setTitle("Series lore")
+                                    .setView(android.widget.ScrollView(activity).apply{addView(form)})
+                                    .setNegativeButton("Cancel",null).setPositiveButton("Save",null).create()
+                                loreDialog.setOnShowListener{
+                                    loreDialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener{
+                                        val label=series.text.toString()
+                                        val entries=terms.text.toString()
+                                        if(label.trim()!=snapshot.label&&snapshot.terms.isNotEmpty()){
+                                            terms.error="Choose the series first, then enter its terms. Clear this field to avoid copying terms from another series."
+                                            if(entries.isNotBlank())return@setOnClickListener
+                                        }
+                                        worker.execute{
+                                            val result=runCatching{store.save(sha,label,entries);NexusTranslationQueue(activity).regenerate(sha)}
+                                            activity.runOnUiThread{
+                                                if(result.isSuccess)loreDialog.dismiss()
+                                                else terms.error=result.exceptionOrNull()?.message?:"Glossary could not be saved"
+                                            }
+                                        }
+                                    }
+                                }
+                                loreDialog.show()
+                            }
+                        }
+                    }
+                }
+            })
             val indexButton=android.widget.Button(activity).apply{text="Book index"}
             body.addView(indexButton)
             indexButton.setOnClickListener{
