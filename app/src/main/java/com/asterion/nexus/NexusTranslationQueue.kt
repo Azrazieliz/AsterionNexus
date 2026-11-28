@@ -256,7 +256,7 @@ class NexusTranslationQueue(context:Context){
             checkStop(shouldStop)
             require(registry.verifyOriginal(item)){"Original source integrity failure"}
             val memory=lore.snapshot(job.sha)
-            val revision=engine.identity+":lore-v1:"+memory.policy
+            val revision=engine.identity+":lore-v1:"+memory.policy+(if(NexusComicEdition.supports(job.mime))":comic-flat-v1" else "")
             // Revision-specific checkpoints prevent mixing old terminology or old layouts.
             val current=if(job.model==revision)job else job.copy(next=0,model=revision)
             val work=File(app.noBackupFilesDir,"nexus-translations/"+job.sha+"/"+NexusLorePolicy.digest(revision)).apply{check(isDirectory||mkdirs()||isDirectory)}
@@ -266,20 +266,22 @@ class NexusTranslationQueue(context:Context){
                 "text/plain"->txt(source,work,current,engine,memory,shouldStop)
                 "application/epub+zip"->epub(source,work,current,engine,memory,shouldStop)
                 NexusDocxEdition.MIME->NexusDocxEdition.step(source,work,current.next,job.sha,revision,shouldStop,{translated(it,engine,memory,shouldStop)},{next,total->update(job.sha,"running",next=next,total=total,model=revision)})
-                else->if(NexusRasterEdition.supports(job.mime))NexusRasterEdition.step(app,item,work,current.next,job.language,revision,shouldStop,{translated(it,engine,memory,shouldStop)},{next,total->update(job.sha,"running",next=next,total=total,model=revision)}) else error("Unsupported layout adapter")
+                else->if(NexusComicEdition.supports(job.mime))NexusComicEdition.step(app,item,work,current.next,job.language,revision,shouldStop,{translated(it,engine,memory,shouldStop)},{next,total->update(job.sha,"running",next=next,total=total,model=revision)})
+                    else if(NexusRasterEdition.supports(job.mime))NexusRasterEdition.step(app,item,work,current.next,job.language,revision,shouldStop,{translated(it,engine,memory,shouldStop)},{next,total->update(job.sha,"running",next=next,total=total,model=revision)}) else error("Unsupported layout adapter")
             }
             if(output!=null){
                 checkStop(shouldStop)
                 require(lore.snapshot(job.sha).policy==memory.policy){"Lore changed during translation; retry using the updated glossary"}
                 require(registry.verifyOriginal(item)&&output.length()>0){"Source or edition integrity failure"}
-                val ext=when(job.mime){"text/plain"->".txt";NexusDocxEdition.MIME->".docx";else->".epub"}
-                val title=item.displayName.substringBeforeLast('.')+(if(NexusRasterEdition.supports(job.mime))" — English annotated draft" else " — English draft")+ext
-                val outputMime=when(job.mime){"text/plain"->"text/plain";NexusDocxEdition.MIME->NexusDocxEdition.MIME;else->"application/epub+zip"}
+                val ext=when(job.mime){"text/plain"->".txt";NexusDocxEdition.MIME->".docx";else->if(NexusComicEdition.supports(job.mime))".cbz" else ".epub"}
+                val title=item.displayName.substringBeforeLast('.')+(if(NexusComicEdition.supports(job.mime))" — English lettering review draft" else if(NexusRasterEdition.supports(job.mime))" — English annotated draft" else " — English draft")+ext
+                val outputMime=when(job.mime){"text/plain"->"text/plain";NexusDocxEdition.MIME->NexusDocxEdition.MIME;else->if(NexusComicEdition.supports(job.mime))"application/vnd.comicbook+zip" else "application/epub+zip"}
                 val edition=output.inputStream().use{registry.ingest(it,title,outputMime,"nexus-translation","device",
                     item.sha256+":"+revision+":draft-v2",output.length(),null)}
                 require(registry.verifyOriginal(edition))
                 registry.linkDerivative(edition.sha256,item.sha256,"translated_from",revision)
-                update(job.sha,"draft_verified","English draft; native fidelity and layout QA pending",output=edition.sha256)
+                val review=if(NexusComicEdition.supports(job.mime))ZipFile(output).use{zip->val report=org.json.JSONObject(zip.getInputStream(zip.getEntry("nexus-review.json")).bufferedReader().use{it.readText()});"Lettering draft: "+report.getInt("replaced_bubbles")+" bubbles replaced; "+report.getInt("unresolved")+" unresolved records; visual QA required"} else "English draft; native fidelity and layout QA pending"
+                update(job.sha,"draft_verified",review,output=edition.sha256)
                 work.deleteRecursively()
             }else update(job.sha,"queued")
         }}catch(e:InterruptedException){update(job.sha,"queued","Interrupted safely; will resume")}
