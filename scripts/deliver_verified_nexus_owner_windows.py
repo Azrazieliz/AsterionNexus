@@ -310,7 +310,7 @@ def sign(unsigned):
     verify=run([signer,"verify","--verbose","--print-certs",part],env=env,capture_output=True,text=True,timeout=240).stdout
     actual=re.search(r"Signer #1 certificate SHA-256 digest:\s*([0-9a-fA-F:]+)",verify)
     assert actual and actual.group(1).lower().replace(":","")==cert,"Owner signing certificate mismatch"
-    assert "Verified using v2 scheme (APK Signature Scheme v2): true" in verify
+    assert "Verified using v2 scheme (APK Signature Scheme v2): true" in verify or "Verified using v3 scheme (APK Signature Scheme v3): true" in verify, "No supported APK signature scheme verified"
     part.replace(signed)
     log("NEXUS_SIGNED",json.dumps({"sha256":sha(signed),"bytes":signed.stat().st_size,"cert_sha256":cert}))
     return signed

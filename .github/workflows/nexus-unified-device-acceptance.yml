@@ -53,10 +53,23 @@ jobs:
           python3 scripts/prepare_nexus_media_fixtures.py
       - name: Run existing provider source and instrumentation build gate
         run: |
-          gradle --no-daemon --max-workers=2 \
-            :app:verifyFrozenVideoProviders :app:testPhonepilotUnitTest \
-            :app:assemblePhonepilot :app:assemblePhonepilotAndroidTest \
-            --stacktrace --console=plain
+          set -euo pipefail
+          for attempt in 1 2 3; do
+            log="$(mktemp)"
+            if gradle --no-daemon --max-workers=2 \
+              :app:verifyFrozenVideoProviders :app:testPhonepilotUnitTest \
+              :app:assemblePhonepilot :app:assemblePhonepilotAndroidTest \
+              --stacktrace --console=plain 2>&1 | tee "$log"; then
+              rm -f "$log"
+              break
+            fi
+            if ! grep -Eq 'Received status code (429|502|503|504)|Read timed out|Connection reset' "$log" || [ "$attempt" -eq 3 ]; then
+              rm -f "$log"
+              exit 1
+            fi
+            rm -f "$log"
+            sleep "$((attempt * 45))"
+          done
       - name: Execute actual Android original-to-Nexus-library transaction
         uses: reactivecircus/android-emulator-runner@v2
         with:

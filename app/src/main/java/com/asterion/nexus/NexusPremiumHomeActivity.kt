@@ -97,8 +97,8 @@ class NexusPremiumHomeActivity : ComponentActivity() {
             splashScreen.setOnExitAnimationListener{view->
                 if(!android.animation.ValueAnimator.areAnimatorsEnabled())view.remove()
                 else{
-                    view.iconView?.animate()?.scaleX(1.09f)?.scaleY(1.09f)?.alpha(0f)?.setDuration(280L)?.start()
-                    view.animate().alpha(0f).setDuration(280L).withEndAction{view.remove()}.start()
+                    view.iconView?.animate()?.alpha(0f)?.setDuration(320L)?.start()
+                    view.animate().alpha(0f).setDuration(320L).withEndAction{view.remove()}.start()
                 }
             }
         }
