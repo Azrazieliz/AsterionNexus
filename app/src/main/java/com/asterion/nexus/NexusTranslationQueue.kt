@@ -21,6 +21,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 class NexusTranslationQueue(context:Context){
     private val app=context.applicationContext
     private val registry=NexusRegistry(app)
+    private val lore=NexusLoreStore(app)
     private class DB(c:Context):SQLiteOpenHelper(c,"nexus_translation_v1.db",null,1){
         override fun onCreate(db:SQLiteDatabase){
             db.execSQL("CREATE TABLE jobs(sha TEXT PRIMARY KEY,mime TEXT NOT NULL,language TEXT NOT NULL,state TEXT NOT NULL,error TEXT,next INTEGER NOT NULL DEFAULT 0,total INTEGER NOT NULL DEFAULT 0,model TEXT,output TEXT,updated INTEGER NOT NULL)")
@@ -101,6 +102,12 @@ class NexusTranslationQueue(context:Context){
         finally{helper.close()}
         schedule()
     }
+    fun regenerate(sha:String){
+        val helper=DB(app)
+        try{helper.writableDatabase.execSQL("UPDATE jobs SET state='queued',next=0,total=0,model=NULL,output=NULL,error=NULL,updated=? WHERE sha=? AND language IN ('ja','ko') AND state NOT IN ('running','queued')",arrayOf(System.currentTimeMillis(),sha))}
+        finally{helper.close()}
+        schedule()
+    }
     fun pause(sha:String){
         val helper=DB(app)
         try{helper.writableDatabase.execSQL("UPDATE jobs SET state='paused',updated=? WHERE sha=? AND state IN ('queued','running')",arrayOf(System.currentTimeMillis(),sha))}
@@ -130,7 +137,7 @@ class NexusTranslationQueue(context:Context){
     private fun utf8(bytes:ByteArray):String=Charsets.UTF_8.newDecoder()
         .onMalformedInput(CodingErrorAction.REPORT).onUnmappableCharacter(CodingErrorAction.REPORT)
         .decode(java.nio.ByteBuffer.wrap(bytes)).toString()
-    private fun translated(text:String,engine:NexusMarianEngine,stop:()->Boolean):String{
+    private fun translated(text:String,engine:NexusMarianEngine,memory:NexusLoreStore.Snapshot,stop:()->Boolean):String{
         if(!hasCjk(text))return text
         // Preserve line and paragraph delimiters and bound context by sentences.
         // Oversized sentence fails closed rather than silently truncating it.
@@ -142,7 +149,7 @@ class NexusTranslationQueue(context:Context){
                 val prefix=segment.takeWhile{it.isWhitespace()}
                 val suffix=segment.takeLastWhile{it.isWhitespace()}
                 val core=segment.trim()
-                val out=engine.translate(core,stop)
+                val out=lore.translate(memory,engine.identity,core){engine.translate(core,stop)}
                 prefix+out+suffix
             }
         }
@@ -153,7 +160,7 @@ class NexusTranslationQueue(context:Context){
         catch(e:Exception){f.failWrite(out);throw e}
     }
     private fun checkStop(stop:()->Boolean){if(stop()||Thread.currentThread().isInterrupted)throw InterruptedException()}
-    private fun txt(source:File,work:File,p:Work,engine:NexusMarianEngine,stop:()->Boolean):File?{
+    private fun txt(source:File,work:File,p:Work,engine:NexusMarianEngine,memory:NexusLoreStore.Snapshot,stop:()->Boolean):File?{
         require(source.length() in 1..(32L*1024*1024)){"Text exceeds offline adapter budget"}
         val text=utf8(source.readBytes())
         // Every delimiter is retained as a distinct span.
@@ -162,8 +169,8 @@ class NexusTranslationQueue(context:Context){
         val limit=(p.next+16).coerceAtMost(paragraphs.size)
         for(i in p.next until limit){
             checkStop(stop)
-            atomicText(File(work,"part-"+i),translated(paragraphs[i],engine,stop))
-            update(p.sha,"running",next=i+1,total=paragraphs.size,model=engine.identity)
+            atomicText(File(work,"part-"+i),translated(paragraphs[i],engine,memory,stop))
+            update(p.sha,"running",next=i+1,total=paragraphs.size,model=p.model)
         }
         if(limit<paragraphs.size)return null
         val out=File(work,"edition.txt")
@@ -173,7 +180,7 @@ class NexusTranslationQueue(context:Context){
         }
         return out
     }
-    private fun epub(source:File,work:File,p:Work,engine:NexusMarianEngine,stop:()->Boolean):File?{
+    private fun epub(source:File,work:File,p:Work,engine:NexusMarianEngine,memory:NexusLoreStore.Snapshot,stop:()->Boolean):File?{
         val plan=NexusZipExtraction.inspect(source)
         require(plan.files.size<=10000)
         // Do not touch signed/encrypted EPUBs, scripts or external entities.
@@ -200,10 +207,10 @@ class NexusTranslationQueue(context:Context){
                 for(node in nodes){
                     checkStop(stop)
                     val value=node.getWholeText()
-                    if(hasCjk(value))node.text(translated(value,engine,stop))
+                    if(hasCjk(value))node.text(translated(value,engine,memory,stop))
                 }
                 atomicText(File(work,"part-"+i),doc.outerHtml())
-                update(p.sha,"running",next=i+1,total=content.size,model=engine.identity)
+                update(p.sha,"running",next=i+1,total=content.size,model=p.model)
             }
             if(limit<content.size)return null
             val out=File(work,"edition.epub")
@@ -248,26 +255,30 @@ class NexusTranslationQueue(context:Context){
         try{engine.use{
             checkStop(shouldStop)
             require(registry.verifyOriginal(item)){"Original source integrity failure"}
-            require(job.model==null||job.model==engine.identity){"Model changed; review existing checkpoints"}
-            val work=File(app.noBackupFilesDir,"nexus-translations/"+job.sha).apply{check(isDirectory||mkdirs()||isDirectory)}
-            update(job.sha,"running",model=engine.identity)
+            val memory=lore.snapshot(job.sha)
+            val revision=engine.identity+":lore-v1:"+memory.policy
+            // Revision-specific checkpoints prevent mixing old terminology or old layouts.
+            val current=if(job.model==revision)job else job.copy(next=0,model=revision)
+            val work=File(app.noBackupFilesDir,"nexus-translations/"+job.sha+"/"+NexusLorePolicy.digest(revision)).apply{check(isDirectory||mkdirs()||isDirectory)}
+            update(job.sha,"running",next=current.next,model=revision)
             val source=registry.original(item)
             val output=when(job.mime){
-                "text/plain"->txt(source,work,job,engine,shouldStop)
-                "application/epub+zip"->epub(source,work,job,engine,shouldStop)
-                NexusDocxEdition.MIME->NexusDocxEdition.step(source,work,job.next,job.sha,engine.identity,shouldStop,{translated(it,engine,shouldStop)},{next,total->update(job.sha,"running",next=next,total=total,model=engine.identity)})
-                else->if(NexusRasterEdition.supports(job.mime))NexusRasterEdition.step(app,item,work,job.next,job.language,engine.identity,shouldStop,{translated(it,engine,shouldStop)},{next,total->update(job.sha,"running",next=next,total=total,model=engine.identity)}) else error("Unsupported layout adapter")
+                "text/plain"->txt(source,work,current,engine,memory,shouldStop)
+                "application/epub+zip"->epub(source,work,current,engine,memory,shouldStop)
+                NexusDocxEdition.MIME->NexusDocxEdition.step(source,work,current.next,job.sha,revision,shouldStop,{translated(it,engine,memory,shouldStop)},{next,total->update(job.sha,"running",next=next,total=total,model=revision)})
+                else->if(NexusRasterEdition.supports(job.mime))NexusRasterEdition.step(app,item,work,current.next,job.language,revision,shouldStop,{translated(it,engine,memory,shouldStop)},{next,total->update(job.sha,"running",next=next,total=total,model=revision)}) else error("Unsupported layout adapter")
             }
             if(output!=null){
                 checkStop(shouldStop)
+                require(lore.snapshot(job.sha).policy==memory.policy){"Lore changed during translation; retry using the updated glossary"}
                 require(registry.verifyOriginal(item)&&output.length()>0){"Source or edition integrity failure"}
                 val ext=when(job.mime){"text/plain"->".txt";NexusDocxEdition.MIME->".docx";else->".epub"}
                 val title=item.displayName.substringBeforeLast('.')+(if(NexusRasterEdition.supports(job.mime))" — English annotated draft" else " — English draft")+ext
                 val outputMime=when(job.mime){"text/plain"->"text/plain";NexusDocxEdition.MIME->NexusDocxEdition.MIME;else->"application/epub+zip"}
                 val edition=output.inputStream().use{registry.ingest(it,title,outputMime,"nexus-translation","device",
-                    item.sha256+":"+engine.identity+":draft-v1",output.length(),null)}
+                    item.sha256+":"+revision+":draft-v2",output.length(),null)}
                 require(registry.verifyOriginal(edition))
-                registry.linkDerivative(edition.sha256,item.sha256,"translated_from",engine.identity)
+                registry.linkDerivative(edition.sha256,item.sha256,"translated_from",revision)
                 update(job.sha,"draft_verified","English draft; native fidelity and layout QA pending",output=edition.sha256)
                 work.deleteRecursively()
             }else update(job.sha,"queued")
