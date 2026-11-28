@@ -6,6 +6,7 @@ import android.os.Bundle
 import android.util.Log
 import android.view.Choreographer
 import android.view.SurfaceView
+import android.view.Gravity
 import android.view.View
 import android.widget.*
 import com.google.android.filament.Engine
@@ -29,6 +30,7 @@ class NexusGltfActivity : Activity() {
     private lateinit var status:TextView
     private var viewer:ModelViewer?=null
     private var renderSurface:SurfaceView?=null
+    private var renderStage:FrameLayout?=null
     private var sky:Skybox?=null
     private var ambient:IndirectLight?=null
     private var active=false
@@ -158,7 +160,13 @@ class NexusGltfActivity : Activity() {
             }
         }
         surface.addOnLayoutChangeListener(listener)
-        root.addView(surface,LinearLayout.LayoutParams(-1,0,1f))
+        // A fixed-size rendering stage owns the SurfaceView. Overlay controls
+        // must never modify the measured buffer dimensions or the swapchain
+        // can present stale-size buffers (observed by Android SurfaceFlinger).
+        val stage=FrameLayout(this)
+        renderStage=stage
+        stage.addView(surface,FrameLayout.LayoutParams(-1,-1))
+        root.addView(stage,LinearLayout.LayoutParams(-1,0,1f))
     }
     private fun initializeModel(surface:SurfaceView,buffer:ByteBuffer){
         check(surface.width>0&&surface.height>0){"Invalid render viewport"}
@@ -217,7 +225,14 @@ class NexusGltfActivity : Activity() {
                     animation=position;elapsed=0f;previous=0
                 }
             }
-            root.addView(selector)
+            val density=resources.displayMetrics.density
+            val overlay=LinearLayout(this).apply{
+                orientation=LinearLayout.HORIZONTAL
+                gravity=Gravity.CENTER_VERTICAL
+                setBackgroundColor(0xe5101216.toInt())
+                setPadding((8*density).toInt(),0,(8*density).toInt(),0)
+            }
+            overlay.addView(selector,LinearLayout.LayoutParams((148*density).toInt(),-2))
             seek=SeekBar(this).apply {
                 max=1000;contentDescription="Animation position"
                 setOnSeekBarChangeListener(object:SeekBar.OnSeekBarChangeListener {
@@ -228,8 +243,16 @@ class NexusGltfActivity : Activity() {
                     }
                 })
             }
-            root.addView(seek)
-            root.addView(Button(this).apply{text="Pause";setOnClickListener{playing=!playing;previous=0;text=if(playing)"Pause" else "Play"}})
+            overlay.addView(seek,LinearLayout.LayoutParams(0,-2,1f))
+            overlay.addView(Button(this).apply{
+                text="Pause"
+                setOnClickListener{playing=!playing;previous=0;text=if(playing)"Pause" else "Play"}
+            },LinearLayout.LayoutParams(-2,-2))
+            // Overlay is a child of the stage, not of its vertically weighted
+            // parent: showing / hiding animation controls leaves surface size
+            // unchanged after Filament creates the swapchain.
+            val stage=checkNotNull(renderStage)
+            stage.addView(overlay,FrameLayout.LayoutParams(-1,(64*density).toInt(),Gravity.BOTTOM))
         }
         if(lifecycleActive)startFrames()
     }
@@ -244,6 +267,6 @@ class NexusGltfActivity : Activity() {
             v.scene.indirectLight=null;ambient?.let{v.engine.destroyIndirectLight(it)}
         }}
         // ModelViewer owns the engine and destroys it on TextureView detach.
-        viewer=null;renderSurface=null;super.onDestroy()
+        viewer=null;renderSurface=null;renderStage=null;super.onDestroy()
     }
 }
