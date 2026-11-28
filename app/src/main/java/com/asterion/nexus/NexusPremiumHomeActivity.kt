@@ -67,8 +67,8 @@ class NexusPremiumHomeActivity : ComponentActivity() {
     private var loading by mutableStateOf(false)
     private var hasMore by mutableStateOf(false)
     private var directDialog by mutableStateOf(false)
-    private var category by mutableStateOf("All")
-    private var activeSection by mutableStateOf("Cloud")
+    private var category by mutableStateOf("Images")
+    private var activeSection by mutableStateOf("CoreGallery")
     private var previewEnabled by mutableStateOf(false)
     private val batch=80
 
@@ -283,17 +283,18 @@ private fun NexusHome(
     val activity=LocalContext.current as Activity
     val destinations=listOf("Library","Organising","Downloading")
     val contexts=mapOf(
-        "Library" to listOf("TeraBox","Gallery","Books","Videos","Collections","Assets/Files"),
+        "Library" to listOf("Gallery","Books","Videos","Collections","Assets/Files"),
         "Organising" to listOf("Activity","Taxonomy","Review","Asterion Bridges"),
         "Downloading" to listOf("Modules","Search","Suggestions","Transfers")
     )
-    var libraryContext by rememberSaveable { mutableStateOf("TeraBox") }
+    var libraryContext by rememberSaveable { mutableStateOf("Gallery") }
     var organisingContext by rememberSaveable { mutableStateOf("Activity") }
     var downloadingContext by rememberSaveable { mutableStateOf("Search") }
     var showMore by remember { mutableStateOf(false) }
     var showMigration by remember { mutableStateOf(false) }
     if(showMigration)NexusMigrationDialog{showMigration=false}
     var cloudMedia by rememberSaveable { mutableStateOf(true) }
+    var showLocation by remember { mutableStateOf(false) }
     val destination=when(section){
         "Organize","Intelligence","Activity","Taxonomy","Review","Asterion Bridges"->"Organising"
         "Modules","Search","Suggestions","Transfers"->"Downloading"
@@ -308,8 +309,7 @@ private fun NexusHome(
         when(target){
             "Library"->{
                 libraryContext=choice
-                if(choice=="TeraBox")onRoute("Cloud")
-                else if(choice=="Gallery")onRoute("CoreGallery")
+                if(choice=="Gallery"){onCategory("Images");onRoute("CoreGallery")}
                 else if(choice=="Collections")onRoute("Collections")
                 else{
                     onCategory(when(choice){
@@ -324,12 +324,23 @@ private fun NexusHome(
             "Downloading"->{downloadingContext=choice;onRoute(choice)}
         }
     }
+    androidx.activity.compose.BackHandler(enabled=section=="Cloud"){select("Library",libraryContext)}
     Column(Modifier.fillMaxSize().background(CanvasColor).systemBarsPadding()){
             Column(Modifier.padding(horizontal=14.dp).padding(top=5.dp)){
                 Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
                     Text(destination,color=IvoryColor,fontSize=20.sp,
                         fontWeight=FontWeight.SemiBold,modifier=Modifier.weight(1f))
-                    if(destination=="Library")TextButton(onClick=onImport){Text("Import")}
+                    if(destination=="Library"&&section!="Cloud"){
+                        Box{
+                            TextButton(onClick={showLocation=true}){Text(if(cloudMedia)"TeraBox ▾" else "On device ▾",fontSize=13.sp)}
+                            DropdownMenu(expanded=showLocation,onDismissRequest={showLocation=false}){
+                                DropdownMenuItem(text={Text("TeraBox")},onClick={showLocation=false;cloudMedia=true})
+                                DropdownMenuItem(text={Text("On device")},onClick={showLocation=false;cloudMedia=false})
+                                DropdownMenuItem(text={Text("Folders and accounts")},onClick={showLocation=false;onRoute("Cloud")})
+                            }
+                        }
+                    }
+                    if(section=="Cloud")TextButton(onClick={select("Library",libraryContext)}){Text("Back")}
                     if(destination=="Library"&&context=="Videos")TextButton(onClick={onRoute("EpisodeAssembly")}){Text("Assemble")}
                     if(destination=="Downloading"&&context=="Search")
                         TextButton(onClick=onAcquire){Text("Direct URL")}
@@ -338,7 +349,7 @@ private fun NexusHome(
                         DropdownMenu(expanded=showMore,onDismissRequest={showMore=false}){
                             if(destination=="Organising")DropdownMenuItem(text={Text("Automatic cloud organization")},onClick={showMore=false;NexusOrganizationActions.show(activity)})
                             if(destination=="Organising")DropdownMenuItem(text={Text("Cloud move history")},onClick={showMore=false;NexusCloudActions.history(activity)})
-                            if(destination=="Library")DropdownMenuItem(text={Text("Offline pins")},onClick={showMore=false;NexusCloudActions.pins(activity)})
+                            if(destination=="Library")DropdownMenuItem(text={Text("Import file")},onClick={showMore=false;onImport()})
                             if(destination=="Organising")DropdownMenuItem(text={Text("Migrate donor data")},onClick={showMore=false;showMigration=true})
                             DropdownMenuItem(text={Text("Runtime diagnostics")},onClick={
                                 showMore=false;onRoute("Intelligence")
@@ -347,7 +358,7 @@ private fun NexusHome(
                     }
                 }
                 val choices=contexts.getValue(destination)
-                Row(Modifier.fillMaxWidth().pointerInput(destination,context){
+                if(section!="Cloud")Row(Modifier.fillMaxWidth().pointerInput(destination,context){
                     var dx=0f
                     detectHorizontalDragGestures(onDragStart={dx=0f},onDragEnd={
                         val index=choices.indexOf(context)
@@ -366,10 +377,6 @@ private fun NexusHome(
                     }
                 }
                 if(section=="Library"||section=="CoreGallery"){
-                    Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){
-                        FilterChip(selected=cloudMedia,onClick={cloudMedia=true},label={Text("TeraBox")})
-                        FilterChip(selected=!cloudMedia,onClick={cloudMedia=false},label={Text("On device")})
-                    }
                     OutlinedTextField(value=query,onValueChange=onQuery,singleLine=true,
                         placeholder={Text("Search "+context.lowercase(),fontSize=14.sp)},
                         modifier=Modifier.fillMaxWidth(),shape=RoundedCornerShape(13.dp))
@@ -379,11 +386,11 @@ private fun NexusHome(
             }
             if(section=="CoreGallery"&&cloudMedia){
                 Box(Modifier.weight(1f).fillMaxWidth()){
-                    NexusCloudMediaPane("Gallery",query,previewEnabled,onWorkspaceOpen)
+                    NexusCloudMediaPane("Gallery",query,previewEnabled,onWorkspaceOpen){onRoute("Cloud")}
                 }
             }else if(section=="Library"&&cloudMedia&&category in listOf("Books","Videos","Assets")){
                 Box(Modifier.weight(1f).fillMaxWidth()){
-                    key(category){NexusCloudMediaPane(category,query,previewEnabled,onWorkspaceOpen)}
+                    key(category){NexusCloudMediaPane(category,query,previewEnabled,onWorkspaceOpen){onRoute("Cloud")}}
                 }
             }else if(section=="Library"){
             BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()){
@@ -451,7 +458,7 @@ private fun NexusHome(
                             when(target){
                                 "CoreGallery"->select("Library","Gallery")
                                 "Collections"->select("Library","Collections")
-                                "Cloud"->select("Library","TeraBox")
+                                "Cloud"->onRoute("Cloud")
                                 "Activity","Taxonomy","Review"->select("Organising",target)
                                 "Intelligence"->onRoute("Intelligence")
                             }
@@ -469,7 +476,7 @@ private fun NexusHome(
                                 "Organising"->organisingContext
                                 else->downloadingContext
                             })
-                        },icon={Text(navGlyph(name),fontSize=20.sp)},
+                        },icon={NexusNavigationMark(name,if(destination==name)SilverColor else MutedColor)},
                             label={Text(name,fontSize=11.sp)},
                             colors=NavigationBarItemDefaults.colors(
                                 selectedIconColor=SilverColor,selectedTextColor=SilverColor,
@@ -481,15 +488,28 @@ private fun NexusHome(
     }
 }
 
-private fun navGlyph(name:String)=when(name){
-    "Library"->"▦"
-    "Search"->"⌕"
-    "Transfers"->"⇵"
-    "Cloud"->"◫"
-    "Organising"->"▤"
-    "Downloading"->"⇵"
-    "More"->"☰"
-    else->"◇"
+/** Functional, coherent navigation pictograms; launcher identity is owner-selected separately. */
+@Composable
+private fun NexusNavigationMark(name:String,tint:Color){
+    Canvas(Modifier.size(24.dp)){
+        val u=size.width/24f
+        fun line(x1:Float,y1:Float,x2:Float,y2:Float){
+            drawLine(tint,androidx.compose.ui.geometry.Offset(x1*u,y1*u),
+                androidx.compose.ui.geometry.Offset(x2*u,y2*u),1.6f*u,
+                cap=androidx.compose.ui.graphics.StrokeCap.Round)
+        }
+        fun rect(x:Float,y:Float,w:Float,h:Float){
+            drawRoundRect(tint,androidx.compose.ui.geometry.Offset(x*u,y*u),
+                androidx.compose.ui.geometry.Size(w*u,h*u),
+                androidx.compose.ui.geometry.CornerRadius(1.3f*u),
+                style=androidx.compose.ui.graphics.drawscope.Stroke(1.6f*u))
+        }
+        when(name){
+            "Library"->{rect(3f,3f,7f,17f);rect(12f,3f,7f,17f);line(6.5f,7f,6.5f,15f);line(15.5f,7f,15.5f,15f)}
+            "Organising"->{rect(8f,3f,8f,5f);rect(2f,16f,8f,5f);rect(14f,16f,8f,5f);line(12f,8f,12f,12f);line(6f,12f,18f,12f);line(6f,12f,6f,16f);line(18f,12f,18f,16f)}
+            else->{line(12f,3f,12f,15f);line(7f,10f,12f,15f);line(17f,10f,12f,15f);line(4f,17f,4f,21f);line(4f,21f,20f,21f);line(20f,21f,20f,17f)}
+        }
+    }
 }
 
 private fun categoryMatch(mime:String,category:String):Boolean{

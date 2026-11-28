@@ -26,13 +26,25 @@ object NexusCloudPublication {
     fun hasUploadAccount(context:Context,scope:String):Boolean=NduSettings.hasAccount(context,scope)
     @Synchronized fun addAccount(context:Context,label:String,input:String):FgTeraboxClient.Account{
         val token=NduSettings.parseNdus(input)
-        NduTeraboxClient(token,NduSettings.domain(context)).connect()
-        val account=FgTeraboxClient.addAccount(context,label,token)
+        // A valid reading session must not be rejected by an unrelated upload bootstrap.
+        // Reuse an existing account namespace when the encrypted vault has this credential.
+        val known=FgTeraboxClient.accounts(context).firstOrNull{
+            NduSettings.uploadAccount(context,it.scope)?.token==token
+        }
+        if(known!=null){
+            FgTeraboxClient.forScope(context,known.scope).listPage("/",1)
+            return known
+        }
+        // Explicit cookie syntax preserves opaque token padding such as "=".
+        val account=FgTeraboxClient.addAccount(context,label,"ndus="+token)
         NduSettings.saveAccount(context,account.scope,token)
         return account
     }
     @Synchronized fun selectAccount(context:Context,browserScope:String){
         FgTeraboxClient.forScope(context,browserScope).requireScope(browserScope)
+        val account=NduSettings.uploadAccount(context,browserScope)?:error("Account upload session unavailable")
+        // Validate the new destination before touching the previous binding or queue.
+        NduTeraboxClient(account.token,account.host).connect()
         val binding=context.getSharedPreferences(PREF,0)
         binding.edit().clear().commit()
         val uploadScope=NduSettings.activateAccount(context,browserScope)
@@ -48,7 +60,7 @@ object NexusCloudPublication {
         // The same authorized account powers browsing and publication.
         val binding=context.getSharedPreferences(PREF,0)
         binding.edit().clear().commit()
-        check(cloud.setCookie(token)){"Unable to persist browsing session"}
+        check(cloud.setCookie("ndus="+token)){"Unable to persist browsing session"}
         cloud.listPage("/",1)
         NduSettings.save(context,token)
         NduSettings.saveAccount(context,cloud.metadataScope(),token,NduSettings.accountScope(context))

@@ -955,10 +955,8 @@ private fun NexusUnifiedCloud(
 ){
     val ctx=LocalContext.current
     val scope=rememberCoroutineScope()
-    val cloud=remember(ctx){FgTeraboxClient(ctx)}
     val registry=remember(ctx){NexusSourceRegistry(ctx)}
     var cookie by remember{mutableStateOf("")}
-    var connected by remember{mutableStateOf(cloud.configured())}
     var accounts by remember{mutableStateOf(FgTeraboxClient.accounts(ctx))}
     // With one connected account, browse its actual isolated scope directly.
     // Multiple-account filtering remains available if ever configured.
@@ -967,9 +965,8 @@ private fun NexusUnifiedCloud(
     var publicationScope by remember{mutableStateOf(NexusCloudPublication.publicationScope(ctx))}
     var addingAccount by remember{mutableStateOf(false)}
     var connecting by remember{mutableStateOf(false)}
-    var mediaFilter by remember{mutableStateOf("All")}
-    var showSources by remember{mutableStateOf(!cloud.configured()||!NexusCloudPublication.canPublish(ctx))}
-    var status by remember{mutableStateOf("Source bytes stay in their original location")}
+    var showSources by remember{mutableStateOf(false)}
+    var status by remember{mutableStateOf("")}
     var folder by remember{mutableStateOf("/")}
     var page by remember{mutableIntStateOf(1)}
     var hasNextCloudPage by remember{mutableStateOf(false)}
@@ -1018,15 +1015,15 @@ private fun NexusUnifiedCloud(
                                 account.label,mime=FgTeraboxClient.mime(name),
                                 path=loc,size=j.optLong("size",-1),folder=isFolder,account=account.scope))
                         }
-                    }.onFailure{errors.add(account.label+": "+it.javaClass.simpleName)}
+                    }.onFailure{errors.add(account.label)}
                 }
                 Triple(found,errors,more)
             }}.onSuccess{(items,errors,more)->
                 if(path==folder&&current==page&&requestedScope==accountScope){
                     rows=items;hasNextCloudPage=more
-                    status=items.size.toString()+" files"+if(errors.isEmpty())"" else " · "+errors.joinToString(", ")
+                    status=if(errors.isEmpty())"" else "Could not read: "+errors.joinToString(", ")+". Retry or check account access."
                 }
-            }.onFailure{status="Cloud unavailable: "+it.javaClass.simpleName}
+            }.onFailure{status="TeraBox is unavailable. Check your connection and retry."}
         }
     }
     fun browseTree(tree:Uri,id:String,offset:Int){
@@ -1088,69 +1085,85 @@ private fun NexusUnifiedCloud(
                 fontSize=16.sp,modifier=Modifier.weight(1f))
             TextButton(onClick={showSources=!showSources}){Text("Sources")}
         }
-        if(showSources&&accounts.isNotEmpty()){
-            Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp)){
-                UnifiedButton("Add account",!connecting){addingAccount=!addingAccount}
-            }
-        }
-        if(addingAccount){
-            UnifiedField(accountLabel,{accountLabel=it},"Account label")
-            UnifiedField(cookie,{cookie=it},"TeraBox session (ndus)",true)
-            UnifiedButton("Connect account",!connecting&&accountLabel.isNotBlank()&&cookie.trim().length>=12){
-                val token=cookie.trim();val label=accountLabel.trim();cookie="";connecting=true
+        if(showSources)AlertDialog(
+            onDismissRequest={showSources=false},
+            title={Text("Sources and accounts")},
+            text={
+                Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(8.dp)){
+                    UnifiedButton("Add TeraBox account",!connecting){showSources=false;accountLabel=if(accounts.isEmpty())"Primary" else "";addingAccount=true}
+                    if(accounts.isNotEmpty()){
+                        Text("Download destination",fontWeight=FontWeight.Medium)
+                        accounts.forEach{account->
+                            UnifiedButton(account.label+if(publicationScope==account.scope)" · Active" else "",!connecting&&NexusCloudPublication.hasUploadAccount(ctx,account.scope)){
+                                connecting=true
+                                scope.launch{
+                                    runCatching{withContext(Dispatchers.IO){NexusCloudPublication.selectAccount(ctx,account.scope)}}
+                                        .onSuccess{publicationScope=account.scope;status="Download destination updated";showSources=false}
+                                        .onFailure{status="Upload authorization failed. The Library and previous destination are unchanged.";showSources=false}
+                                    connecting=false
+                                }
+                            }
+                        }
+                    }
+                    UnifiedButton("Authorize device folder"){showSources=false;picker.launch(null)}
+                    UnifiedButton("Offline pins"){showSources=false;NexusCloudActions.pins(ctx as Activity)}
+                    sourceRoots.forEach{tree->
+                        UnifiedButton(tree.lastPathSegment?:"Authorized folder"){
+                            showSources=false
+                            val doc=runCatching{DocumentsContract.getTreeDocumentId(tree)}.getOrNull()
+                            if(doc!=null){treeHistory.clear();browseTree(tree,doc,0)}
+                            else status="Folder access expired. Authorize the folder again."
+                        }
+                    }
+                }
+            },
+            confirmButton={TextButton(onClick={showSources=false}){Text("Done")}}
+        )
+        if(addingAccount)AlertDialog(
+            onDismissRequest={if(!connecting){addingAccount=false;cookie=""}},
+            title={Text("Connect TeraBox")},
+            text={
+                Column(verticalArrangement=Arrangement.spacedBy(10.dp)){
+                    UnifiedField(accountLabel,{accountLabel=it},"Account name")
+                    UnifiedField(cookie,{cookie=it},"Session (ndus)",true)
+                    if(connecting)LinearProgressIndicator(Modifier.fillMaxWidth())
+                    if(status.isNotBlank())Text(status,color=C_MUTED,fontSize=13.sp)
+                }
+            },
+            confirmButton={TextButton(enabled=!connecting&&accountLabel.isNotBlank()&&cookie.trim().length>=12,onClick={
+                val token=cookie.trim();val label=accountLabel.trim();cookie="";connecting=true;status="Checking account access"
+                val first=accounts.isEmpty()
                 scope.launch{
                     runCatching{withContext(Dispatchers.IO){NexusCloudPublication.addAccount(ctx,label,token)}}
-                        .onSuccess{accounts=FgTeraboxClient.accounts(ctx);accountScope="";folder="/";page=1;rows=emptyList();selected=null;addingAccount=false;accountLabel="";status="Account connected"}
-                        .onFailure{status="Account connection failed: "+it.javaClass.simpleName}
+                        .onSuccess{account->
+                            accounts=FgTeraboxClient.accounts(ctx);accountScope=account.scope;folder="/";page=1
+                            rows=emptyList();selected=null;addingAccount=false;accountLabel=""
+                            status=""
+                            if(first||publicationScope.isBlank()){
+                                val ready=runCatching{withContext(Dispatchers.IO){NexusCloudPublication.selectAccount(ctx,account.scope)}}.isSuccess
+                                publicationScope=NexusCloudPublication.publicationScope(ctx)
+                                if(!ready)status="Library connected. Upload setup requires retry in Sources."
+                            }
+                        }.onFailure{
+                            status="Could not connect TeraBox. Check your session and network, then retry."
+                        }
                     connecting=false
                 }
-            }
+            }){Text("Connect")}},
+            dismissButton={TextButton(enabled=!connecting,onClick={addingAccount=false;cookie="";status=""}){Text("Cancel")}}
+        )
+        if(selectedTree==null&&accounts.isNotEmpty())Row(verticalAlignment=Alignment.CenterVertically){
+            Text(folder,color=C_SILVER,fontSize=12.sp,modifier=Modifier.weight(1f),maxLines=1)
+            TextButton(onClick={folder=folder.substringBeforeLast('/',"/").ifBlank{"/"};page=1},enabled=folder!="/"){Text("Up")}
+            TextButton(onClick={refresh()}){Text("Refresh")}
         }
-        if(!addingAccount&&(!connected||(showSources&&!NexusCloudPublication.canPublish(ctx)))){
-            UnifiedField(cookie,{cookie=it},"TeraBox session (ndus)",true)
-            UnifiedButton("Connect",cookie.trim().length>=12){
-                val token=cookie.trim();cookie=""
-                scope.launch{
-                    status="Connecting to TeraBox"
-                    runCatching{withContext(Dispatchers.IO){NexusCloudPublication.connect(ctx,cloud,token)}}
-                        .onSuccess{
-                            rows=emptyList();selected=null;folder="/";page=1
-                            accounts=FgTeraboxClient.accounts(ctx);accountScope="";connected=true;showSources=false
-                            publicationScope=NexusCloudPublication.publicationScope(ctx)
-                            status="TeraBox connected"
-                            refresh()
-                        }.onFailure{status="TeraBox connection failed: "+it.javaClass.simpleName}
+        if(selectedTree==null&&accounts.isEmpty()){
+            Box(Modifier.weight(1f).fillMaxWidth(),contentAlignment=Alignment.Center){
+                Column(horizontalAlignment=Alignment.CenterHorizontally){
+                    Text("No connected accounts",color=C_TEXT,style=MaterialTheme.typography.titleLarge)
+                    Spacer(Modifier.height(12.dp))
+                    Button(onClick={accountLabel="Primary";addingAccount=true;status=""}){Text("Connect TeraBox")}
                 }
-            }
-        }else{
-            Row(verticalAlignment=Alignment.CenterVertically){
-                Text("Connected · "+folder,color=C_SILVER,fontSize=12.sp,
-                    modifier=Modifier.weight(1f),maxLines=1)
-                UnifiedButton("Up",folder!="/"){
-                    folder=folder.substringBeforeLast('/',"/").ifBlank{"/"};page=1
-                }
-                Spacer(Modifier.width(7.dp))
-                UnifiedButton("Reload"){refresh()}
-            }
-        }
-        if(showSources)Row(Modifier.fillMaxWidth().padding(top=6.dp),
-            verticalAlignment=Alignment.CenterVertically){
-            Text("Authorized folders",color=C_TEXT,fontSize=15.sp,
-                modifier=Modifier.weight(1f))
-            UnifiedButton("Add source"){picker.launch(null)}
-            UnifiedButton("Offline pins"){NexusCloudActions.pins(ctx as Activity)}
-        }
-        if(showSources&&accounts.isNotEmpty()){
-            Text("Download destination",color=C_TEXT,fontSize=13.sp)
-            Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(5.dp)){
-                accounts.forEach{account->FilterChip(selected=publicationScope==account.scope,
-                    enabled=!connecting&&NexusCloudPublication.hasUploadAccount(ctx,account.scope),
-                    onClick={connecting=true;scope.launch{
-                        runCatching{withContext(Dispatchers.IO){NexusCloudPublication.selectAccount(ctx,account.scope)}}
-                            .onSuccess{publicationScope=account.scope;status="New acquisitions use "+account.label+"; previous account jobs retained"}
-                            .onFailure{status="Destination not changed: "+it.javaClass.simpleName}
-                        connecting=false
-                    }},label={Text(account.label)})}
             }
         }
         if(selectedTree==null&&accounts.isNotEmpty())Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(6.dp)){
@@ -1159,13 +1172,8 @@ private fun NexusUnifiedCloud(
                 accountScope=account.scope;folder="/";page=1;rows=emptyList();selected=null
             },label={Text(account.label)})}
         }
-        Text(status,color=C_MUTED,fontSize=12.sp,modifier=Modifier.padding(vertical=10.dp))
-        if(selectedTree==null)Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-            horizontalArrangement=Arrangement.spacedBy(5.dp)){
-            listOf("All","Gallery","Videos","Books","Audio","Files").forEach{kind->
-                FilterChip(selected=mediaFilter==kind,onClick={mediaFilter=kind},label={Text(kind,fontSize=11.sp)})
-            }
-        }
+        if(status.isNotBlank()&&!addingAccount)Text(status,color=C_MUTED,fontSize=12.sp,modifier=Modifier.padding(vertical=8.dp))
+        if(selectedTree!=null||accounts.isNotEmpty())
         LazyVerticalGrid(columns=GridCells.Adaptive(146.dp),
             modifier=Modifier.weight(1f).fillMaxWidth(),
             horizontalArrangement=Arrangement.spacedBy(5.dp),verticalArrangement=Arrangement.spacedBy(5.dp)){
@@ -1212,28 +1220,7 @@ private fun NexusUnifiedCloud(
                     }
                 }
             }else{
-                if(showSources)items(sourceRoots){tree->
-                    UnifiedEntryCard(NexusUnifiedEntry(
-                        tree.lastPathSegment?:"Connected source",
-                        tree.authority.orEmpty(),"Folder")){
-                        val doc=runCatching{
-                            DocumentsContract.getTreeDocumentId(tree)}.getOrNull()
-                        if(doc!=null){treeHistory.clear();browseTree(tree,doc,0)}
-                        else status="Source grant is unavailable"
-                    }
-                }
-                val visibleRows=rows.filter{entry->
-                    val m=entry.mime
-                    val book=m.contains("pdf")||m.contains("epub")||m.contains("comic")||m.contains("wordprocessingml")
-                    entry.folder||when(mediaFilter){
-                        "Gallery"->m.startsWith("image/")
-                        "Videos"->m.startsWith("video/")
-                        "Books"->book
-                        "Audio"->m.startsWith("audio/")
-                        "Files"->!book&&!m.startsWith("image/")&&!m.startsWith("video/")&&!m.startsWith("audio/")
-                        else->true
-                    }
-                }
+                val visibleRows=rows
                 items(visibleRows,key={it.account+":"+it.path}){entry->
                     val entryClient=remember(entry.account){runCatching{FgTeraboxClient.forScope(ctx,entry.account)}.getOrNull()}
                     NexusCloudContentTile(entry,entryClient,entry.account,folder,page,onDetails={selected=entry},onOpen={

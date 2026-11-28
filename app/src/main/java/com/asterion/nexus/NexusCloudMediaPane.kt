@@ -48,7 +48,7 @@ private data class CloudMedia(
 }
 
 @Composable
-internal fun NexusCloudMediaPane(category:String,query:String,previewEnabled:Boolean,onOpen:(android.net.Uri,String,String,Int)->Unit){
+internal fun NexusCloudMediaPane(category:String,query:String,previewEnabled:Boolean,onOpen:(android.net.Uri,String,String,Int)->Unit,onManageSources:()->Unit){
     val ctx=LocalContext.current
     val main=remember{Handler(Looper.getMainLooper())}
     val accounts=remember(ctx){FgTeraboxClient.accounts(ctx)}
@@ -113,7 +113,7 @@ internal fun NexusCloudMediaPane(category:String,query:String,previewEnabled:Boo
     val rows=accounts.flatMap{if(accountScope.isEmpty()||it.scope==accountScope)pages[it.scope].orEmpty() else emptyList()}
     val hasMore=more.any{(scope,value)->value&&(accountScope.isEmpty()||accountScope==scope)}
     Column(Modifier.fillMaxSize()){
-        Row(Modifier.fillMaxWidth().padding(horizontal=8.dp),verticalAlignment=Alignment.CenterVertically){
+        if(accounts.isNotEmpty())Row(Modifier.fillMaxWidth().padding(horizontal=8.dp),verticalAlignment=Alignment.CenterVertically){
             var menu by remember{mutableStateOf(false)}
             Box(Modifier.weight(1f)){
                 TextButton(onClick={menu=true}){Text(accounts.firstOrNull{it.scope==accountScope}?.label?:"All TeraBox accounts")}
@@ -130,7 +130,13 @@ internal fun NexusCloudMediaPane(category:String,query:String,previewEnabled:Boo
         if(rows.isEmpty()){
             Box(Modifier.weight(1f).fillMaxWidth(),contentAlignment=Alignment.Center){
                 if(pending.values.any{it}||building.values.any{it})CircularProgressIndicator(color=NexusVisual.silver)
-                else Text(if(accounts.isEmpty())"Connect TeraBox in Library" else "No indexed files in this category",color=NexusVisual.muted)
+                else if(accounts.isEmpty())Column(horizontalAlignment=Alignment.CenterHorizontally,modifier=Modifier.padding(28.dp)){
+                    Text("Connect your Library",style=MaterialTheme.typography.titleLarge,color=NexusVisual.text)
+                    Spacer(Modifier.height(8.dp))
+                    Text("Add a TeraBox account to browse your media.",color=NexusVisual.muted)
+                    Spacer(Modifier.height(16.dp))
+                    Button(onClick=onManageSources){Text("Connect TeraBox")}
+                }else Text("No indexed files in this category",color=NexusVisual.muted)
             }
         }else if(category=="Gallery"){
             LazyVerticalStaggeredGrid(columns=StaggeredGridCells.Adaptive(140.dp),modifier=Modifier.weight(1f),
