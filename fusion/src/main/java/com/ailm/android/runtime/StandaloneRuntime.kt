@@ -702,6 +702,37 @@ object StandaloneRuntime {
         return ViewerDetails(favorite, subjects)
     }
 
+    /** Read explicit positive preference evidence locally. Sampling bounds CPU work,
+     * not the library size or which files the owner can access. No remote search. */
+    fun nexusRecommendationTerms(): List<String> {
+        ensureInitialized()
+        val ids = database.readableDatabase.rawQuery(
+            """SELECT i.image_id,i.favorite,p.metadata_json FROM images i
+                LEFT JOIN fusion_image_profiles p ON p.image_id=i.image_id
+                WHERE i.active=1 AND (i.favorite=1 OR p.rating>50)
+                ORDER BY i.favorite DESC,p.rating DESC,i.image_id DESC LIMIT 200""", null
+        ).use { rows -> buildList {
+            while (rows.moveToNext()) {
+                val json = runCatching { JSONObject(rows.getString(2).orEmpty()) }.getOrNull()
+                val manual = json?.optBoolean("precision_overall_set",false)==true &&
+                    json.optInt("precision_overall_score",-1)>50
+                if (rows.getInt(1)!=0 || manual) add(rows.getInt(0))
+            }
+        } }
+        val counts=linkedMapOf<String,Int>()
+        for(id in ids) {
+            val labels=linkedSetOf<String>()
+            viewerDetails(id)?.subjects?.mapNotNullTo(labels){it.identity}
+            for(tag in resolutionStore.currentImageCanonicalTags(id)) {
+                if(tag.tagId.take(2)=="RT" || (tag.source!="manual" && tag.confidence<0.65)) continue
+                fusionTaxonomy.tagById(tag.tagId)?.name?.let{labels.add(it)}
+            }
+            for(label in labels) if(label.isNotBlank()) counts[label]=(counts[label]?:0)+1
+        }
+        return counts.entries.sortedWith(compareByDescending<Map.Entry<String,Int>>{it.value}
+            .thenBy{it.key}).take(100).map{it.key}
+    }
+
     fun setArtworkFavorite(imageId: Int, favorite: Boolean): Boolean {
         ensureInitialized()
         return database.writableDatabase.update("images", ContentValues().apply {

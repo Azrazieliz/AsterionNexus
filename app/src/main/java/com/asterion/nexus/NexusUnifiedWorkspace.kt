@@ -457,6 +457,8 @@ private fun NexusAcquisitionCatalog(suggestions:Boolean,onLibraryRefresh:()->Uni
     var catalogQuery by remember{mutableStateOf("")}
     var catalogPage by remember{mutableIntStateOf(0)}
     var sourceFilter by remember{mutableStateOf<String?>(null)}
+    var discovery by remember{mutableStateOf(true)}
+    var discoveryHasMore by remember{mutableStateOf(false)}
     var enrollment by remember{mutableStateOf(false)}
     var directImport by remember{mutableStateOf(false)}
     var following by remember{mutableStateOf(false)}
@@ -468,19 +470,22 @@ private fun NexusAcquisitionCatalog(suggestions:Boolean,onLibraryRefresh:()->Uni
             else ResourceDownloads.onTorrentPicked(ctx,uri,torrentFolder)
         }
     }
-    LaunchedEffect(area,refresh,catalogQuery,catalogPage,sourceFilter){
+    LaunchedEffect(area,refresh,catalogQuery,catalogPage,sourceFilter,discovery){
         busy=true
         runCatching{withContext(Dispatchers.IO){
             if(suggestions){
-                AsterionContentSuggestions.picks(ctx,area).map{
+                val page=if(discovery)AsterionContentSuggestions.discoveryPage(ctx,area,catalogPage)
+                    else AsterionContentSuggestions.DiscoveryPage(AsterionContentSuggestions.picks(ctx,area),false)
+                Triple(page.picks.map{
                     NexusUnifiedEntry(it.title,it.reason,it.source,web=it.url,
                         preview=it.preview,area=it.area,kind=it.kind,origin=it.source)
-                } to emptyList<IndexedSource>()
+                },emptyList<IndexedSource>(),page.hasMore)
             }else{
-                SourceIndex.nexusPage(ctx,catalogQuery,area,sourceFilter,catalogPage*100,100).map{it.nexusEntry()} to SourceIndex.status(ctx,area)
+                Triple(SourceIndex.nexusPage(ctx,catalogQuery,area,sourceFilter,catalogPage*100,100).map{it.nexusEntry()},SourceIndex.status(ctx,area),false)
             }
-        }}.onSuccess{(entries,sources)->
-            rows=entries;providers=sources;message=entries.size.toString()+" indexed candidates"
+        }}.onSuccess{(entries,sources,more)->
+            rows=entries;providers=sources;discoveryHasMore=more
+            message=entries.size.toString()+if(suggestions&&discovery)" unsubmitted indexed candidates" else " indexed candidates"
         }.onFailure{message="Index unavailable: "+it.javaClass.simpleName}
         busy=false
     }
@@ -490,6 +495,14 @@ private fun NexusAcquisitionCatalog(suggestions:Boolean,onLibraryRefresh:()->Uni
     }
     Column(Modifier.fillMaxSize().padding(horizontal=16.dp,vertical=10.dp)){
         UnifiedHeading(if(suggestions)"Suggestions" else "Modules","Native source engines")
+        if(suggestions){
+            Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){
+                FilterChip(selected=discovery,onClick={discovery=true;catalogPage=0},label={Text("Discover")})
+                FilterChip(selected=!discovery,onClick={discovery=false;catalogPage=0},label={Text("Following & previews")})
+            }
+            Text(if(discovery)"Ranks unsubmitted source-index entries using local interests and Core preferences. Not a verified download list."
+                else "Existing following and saved preview recommendations.",color=C_MUTED,fontSize=12.sp)
+        }
         Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(6.dp)){
             (if(suggestions)listOf("ALL" to "All")+modules else modules).forEach{(id,label)->
                 FilterChip(selected=area==id,onClick={area=id;catalogPage=0;sourceFilter=null},label={Text(label)})
@@ -562,11 +575,11 @@ private fun NexusAcquisitionCatalog(suggestions:Boolean,onLibraryRefresh:()->Uni
                 }
             }}
             if(rows.isEmpty()&&!busy)item{Text("No indexed candidates",color=C_MUTED)}
-            if(!suggestions)item{
+            if(!suggestions||discovery)item{
                 Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){
                     UnifiedButton("Previous",!busy&&catalogPage>0){catalogPage--}
                     Text("Page "+(catalogPage+1),color=C_MUTED,modifier=Modifier.align(Alignment.CenterVertically))
-                    UnifiedButton("Next",!busy&&rows.isNotEmpty()){catalogPage++}
+                    UnifiedButton("Next",!busy&&(if(suggestions)discoveryHasMore else rows.isNotEmpty())){catalogPage++}
                 }
             }
         }

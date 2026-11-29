@@ -56,6 +56,10 @@ class SearchResultsDb(context:Context):
             arrayOf(query,SearchRanking.canonicalKey(url))).use { c ->
             c.moveToFirst() && c.getInt(0)==1
         }
+    /** A URL submitted under a different search query is still a tracked candidate. */
+    fun hasQueuedUrl(url:String):Boolean=readableDatabase.rawQuery(
+        "SELECT 1 FROM results WHERE url_key=? AND queued=1 LIMIT 1",
+        arrayOf(SearchRanking.canonicalKey(url))).use{it.moveToFirst()}
     fun markQueued(query:String,url:String) {
         writableDatabase.update("results",ContentValues().apply{put("queued",1)},
             "query=? AND url_key=?",arrayOf(query,SearchRanking.canonicalKey(url)))

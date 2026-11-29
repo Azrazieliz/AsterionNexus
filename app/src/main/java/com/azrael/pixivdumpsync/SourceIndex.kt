@@ -473,6 +473,18 @@ class SourceIndexDb(context:Context):
         }
         return out
     }
+    /** Page the unsubmitted discovery ledger rather than sampling only its latest rows. */
+    fun discoveryPage(areas:List<String>,offset:Int,limit:Int=100):List<IndexedItem>{
+        val out=ArrayList<IndexedItem>()
+        val where=if(areas.isEmpty()) "" else " AND area IN ("+areas.joinToString(","){"?"}+")"
+        val args=(areas+listOf(limit.coerceIn(1,250).toString(),offset.coerceAtLeast(0).toString())).toTypedArray()
+        readableDatabase.rawQuery("SELECT url,title,preview,source,area,kind,discovered_at,queued FROM entries "+
+            "WHERE queued=0"+where+" ORDER BY discovered_at DESC,url ASC LIMIT ? OFFSET ?",args).use{c->
+            while(c.moveToNext())out+=IndexedItem(c.getString(0),c.getString(1),c.getString(2),
+                c.getString(3),c.getString(4),c.getString(5),c.getLong(6),c.getInt(7)==1)
+        }
+        return out
+    }
     fun items(area:String?=null,limit:Int=60):List<IndexedItem>{
         val out=ArrayList<IndexedItem>()
         val sql="""SELECT url,title,preview,source,area,kind,discovered_at,queued

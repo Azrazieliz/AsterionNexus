@@ -55,6 +55,44 @@ object AsterionContentSuggestions {
             .map{it.trim().removePrefix("@")}.filter{it.length>=3}
             .distinct().take(240)
     }
+    data class DiscoveryPage(val picks:List<Pick>,val hasMore:Boolean)
+    internal fun rankDiscovery(items:List<IndexedItem>,interests:List<String>,coreTerms:List<String>):List<Pick>{
+        return items.asSequence().filter{!it.queued}.map{x->
+            val (followScore,followReason)=relevance(interests,x.title)
+            val (coreScore,coreReason)=relevance(coreTerms,x.title)
+            val reason=listOf(followReason.takeIf{followScore>0},
+                coreReason.takeIf{coreScore>0}?.replace("Related: ","Core preferences: "))
+                .filterNotNull().joinToString(" · ").ifBlank{"Unsubmitted indexed candidate"}
+            Pick(x.title,x.url,x.preview,x.area,x.kind,x.source,reason,followScore+coreScore)
+        }.distinctBy{SearchRanking.canonicalKey(it.url)}
+            .sortedWith(compareByDescending<Pick>{it.relevance}.thenByDescending{it.preview!=null})
+            .toList()
+    }
+
+    /** Local candidate discovery, not a second view of previously downloaded previews.
+     * The queued flags are evidence of submission, not proof of acquisition. */
+    fun discoveryPage(a:Activity,mode:String,page:Int):DiscoveryPage{
+        val areas=when(mode){
+            "ALL"->emptyList()
+            "VIDEOS"->listOf("VIDEOS","ADULT","HENTAI")
+            else->listOf(mode)
+        }
+        val pageSize=100
+        val indexed=SourceIndexDb(a).use{it.discoveryPage(areas,page.coerceAtLeast(0)*pageSize,pageSize)}
+        val remaining=SearchResultsDb(a).use{saved->
+            VideoDb(a).use{videos->
+                indexed.filter{x->!ProviderRetirement.isRetired(x.url)&&
+                    !ProviderRetirement.isRetired(x.source)&&!saved.hasQueuedUrl(x.url)&&
+                    (x.kind!="video"||!videos.hasVideo(x.url))}
+            }
+        }
+        val core=runCatching{
+            com.ailm.android.runtime.StandaloneRuntime.initialize(a.applicationContext)
+            com.ailm.android.runtime.StandaloneRuntime.nexusRecommendationTerms()
+        }.getOrDefault(emptyList())
+        return DiscoveryPage(rankDiscovery(remaining,following(a),core),indexed.size==pageSize)
+    }
+
     fun picks(a:Activity,mode:String="ALL"):List<Pick>{
         val terms=following(a)
         if(terms.isEmpty())return emptyList()

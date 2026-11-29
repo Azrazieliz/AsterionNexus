@@ -4,6 +4,20 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class AsterionContentSuggestionsTest {
+    @Test fun discoveryRanksCoreEvidenceWithoutHidingUnmatchedEntries(){
+        fun candidate(title:String,id:String,queued:Boolean=false)=IndexedItem(
+            "https://example.com/"+id,title,null,"https://example.com",
+            "ARTWORK","image",1L,queued)
+        val results=AsterionContentSuggestions.rankDiscovery(listOf(
+            candidate("Other landscape","1"),
+            candidate("Autumn mountain study","2"),
+            candidate("Autumn mountain duplicate","3",true),
+            candidate("Autumn mountain study","2")),emptyList(),listOf("autumn mountain"))
+        assertEquals(2,results.size)
+        assertEquals("Autumn mountain study",results.first().title)
+        assertTrue(results.first().reason.contains("Core preferences"))
+        assertEquals("Other landscape",results.last().title)
+    }
     @Test fun recommendationModulesPreserveOriginalContentClassification(){
         val cases=mapOf(
             "COSPLAY" to "COSPLAY",
