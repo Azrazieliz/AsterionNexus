@@ -196,17 +196,17 @@ object AsterionSearchHub {
     fun searchForNexus(a:Activity,term:String,mode:Int,page:Int=0):JSONObject {
         val requested=term.trim()
         require(requested.length in 2..180) { "Search query must contain 2–180 characters" }
-        require(mode in 0..4 && page in 0..1000) { "Unsupported source search mode/page" }
+        require(mode in 0..4 && page >= 0) { "Unsupported source search mode/page" }
         val answer=search(a,requested,mode,page,pagedCatalog=true)
         val rows=JSONArray()
-        for(hit in answer.results.take(120)){
+        for(hit in answer.results){
             rows.put(JSONObject().put("title",hit.title)
                 .put("url",hit.url).put("source",hit.source)
                 .put("thumbnail",hit.thumbnail).put("filename",hit.filename)
                 .put("detail",hit.detail).put("kind",hit.kind))
         }
         val errors=JSONArray()
-        for(error in answer.errors.take(20))errors.put(error.take(180))
+        for(error in answer.errors)errors.put(error)
         return JSONObject().put("query",requested)
             .put("mode",mode).put("page",page)
             .put("items",rows).put("errors",errors)

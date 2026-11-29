@@ -31,6 +31,10 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -228,8 +232,8 @@ private fun NexusUnifiedSearch(
                 kind=j.optString("kind").ifBlank{if(mode==0)"video" else ""},
                 filename=j.optString("filename").takeIf{it.isNotBlank()})
         }
-        val prior=hits.mapNotNull{it.web}.toSet()
-        moreOnline=page<1000&&incoming.any{it.web !in prior}
+        if(providerCount==0 && incoming.isEmpty()) throw java.io.IOException("No provider responded")
+        moreOnline=page<Int.MAX_VALUE
         hits=(hits+incoming).distinctBy{it.web}
         searchPage=page
         completedQuery=query;completedMode=mode
@@ -262,53 +266,100 @@ private fun NexusUnifiedSearch(
             }finally{if(token==generation.get())loading=false}
         }
     }
-    Column(Modifier.fillMaxSize().padding(horizontal=12.dp,vertical=8.dp)){
-        UnifiedField(term,{term=it},"Search downloadable media")
-        Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(6.dp)){
-            listOf(0 to "Videos",1 to "Adult videos",2 to "Animation",3 to "Games",4 to "Books").forEach{(mode,label)->
-                FilterChip(selected=onlineMode==mode,onClick={onlineMode=mode},label={Text(label)})
+    val focus=LocalFocusManager.current
+    var modesOpen by remember{mutableStateOf(false)}
+    var sourcesOpen by remember{mutableStateOf(false)}
+    var diagnostics by remember{mutableStateOf(false)}
+    val modes=listOf(0 to "Videos",1 to "Adult videos",2 to "Animation",3 to "Games",4 to "Books")
+    val providers=hits.map{it.source}.distinct().sorted()
+    val shown=hits.filter{providerFilter.isBlank()||it.source==providerFilter}
+    Column(Modifier.fillMaxSize()){
+        Row(Modifier.fillMaxWidth().padding(horizontal=10.dp,vertical=4.dp),verticalAlignment=Alignment.CenterVertically){
+            OutlinedTextField(value=term,onValueChange={term=it},singleLine=true,
+                placeholder={Text("Search",color=C_MUTED)},modifier=Modifier.weight(1f),
+                shape=RoundedCornerShape(24.dp),keyboardOptions=KeyboardOptions(imeAction=ImeAction.Search),
+                keyboardActions=KeyboardActions(onSearch={if(!loading){focus.clearFocus();execute()}}),
+                trailingIcon={TextButton(onClick={
+                    if(loading){generation.incrementAndGet();activeSearch?.cancel();loading=false;status="Search stopped"}
+                    else{focus.clearFocus();execute()}
+                }){Text(if(loading)"Stop" else "Search")}})
+        }
+        Row(Modifier.fillMaxWidth().padding(horizontal=8.dp),verticalAlignment=Alignment.CenterVertically){
+            Box{
+                TextButton(onClick={modesOpen=true}){Text(modes.first{it.first==onlineMode}.second+" ▾")}
+                DropdownMenu(expanded=modesOpen,onDismissRequest={modesOpen=false}){
+                    modes.forEach{(mode,label)->DropdownMenuItem(text={Text(label)},onClick={onlineMode=mode;modesOpen=false})}
+                }
+            }
+            Box(Modifier.weight(1f)){
+                TextButton(onClick={sourcesOpen=true},enabled=providers.isNotEmpty()){
+                    Text((providerFilter.ifBlank{"All sources"})+" ▾",maxLines=1,overflow=TextOverflow.Ellipsis)
+                }
+                DropdownMenu(expanded=sourcesOpen,onDismissRequest={sourcesOpen=false}){
+                    (listOf("")+providers).forEach{provider->DropdownMenuItem(
+                        text={Text(provider.ifBlank{"All sources"})},onClick={providerFilter=provider;sourcesOpen=false})}
+                }
+            }
+            if(providerCount>0||providerErrors.isNotEmpty()){
+                TextButton(onClick={diagnostics=true}){Text(if(providerErrors.isEmpty())"Sources" else "${providerErrors.size} errors")}
             }
         }
-        Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){
-            UnifiedButton(if(loading)"Searching…" else "Search",!loading){execute()}
-            if(loading)TextButton(onClick={generation.incrementAndGet();activeSearch?.cancel();loading=false;status="Search stopped"}){Text("Stop")}
-        }
-        Text(status,color=C_MUTED,fontSize=12.sp,modifier=Modifier.padding(vertical=11.dp))
-        if(providerCount>0||providerErrors.isNotEmpty()){
-            Text("$providerCount provider indexes responded · ${providerErrors.size} failures",color=C_MUTED,fontSize=12.sp)
-            if(providerErrors.isNotEmpty()){
-                var expanded by remember{mutableStateOf(false)}
-                TextButton(onClick={expanded=!expanded}){Text(if(expanded)"Hide source failures" else "Show source failures")}
-                if(expanded)Text(providerErrors.joinToString("\n"),color=C_MUTED,fontSize=11.sp,maxLines=15)
-            }
-        }
-        if(hits.isNotEmpty()){
-            val providers=hits.map{it.source}.distinct().sorted()
-            Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(6.dp)){
-                FilterChip(selected=providerFilter.isBlank(),onClick={providerFilter=""},label={Text("All sources")})
-                providers.forEach{provider->FilterChip(selected=providerFilter==provider,onClick={providerFilter=provider},label={Text(provider)})}
-            }
-        }
-        LazyColumn(verticalArrangement=Arrangement.spacedBy(9.dp)){
-            items(hits.filter{providerFilter.isBlank()||it.source==providerFilter}){item->UnifiedEntryCard(item){
-                if(item.web!=null){
-                    if(!acquiring){
+        if(status.isNotBlank())Text(status,color=C_MUTED,fontSize=11.sp,maxLines=2,
+            overflow=TextOverflow.Ellipsis,modifier=Modifier.padding(horizontal=14.dp,vertical=2.dp))
+        if(loading)LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp))
+        LazyVerticalGrid(columns=GridCells.Adaptive(164.dp),modifier=Modifier.weight(1f).fillMaxWidth(),
+            horizontalArrangement=Arrangement.spacedBy(2.dp),verticalArrangement=Arrangement.spacedBy(5.dp),
+            contentPadding=PaddingValues(horizontal=2.dp,vertical=4.dp)){
+            items(shown,key={it.web!!}){item->
+                NexusSearchTile(item){
+                    if(!acquiring&&item.web!=null){
                         acquiring=true;status="Resolving chosen original"
                         scope.launch{
                             try{status=withContext(Dispatchers.IO){acquireNexusEntry(ctx as Activity,item)};onLibraryRefresh()}
-                            catch(e:Exception){status="Original unavailable: "+e.message.orEmpty().take(150)}
+                            catch(e:CancellationException){throw e}
+                            catch(e:Exception){status="Original unavailable: "+e.message.orEmpty()}
                             finally{acquiring=false}
                         }
                     }
                 }
-            }}
-            if(moreOnline&&term.trim()==completedQuery&&onlineMode==completedMode)item{
-                UnifiedButton(if(loading)"Loading…" else "Load next provider page",!loading){nextPage()}
+            }
+            if(moreOnline&&term.trim()==completedQuery&&onlineMode==completedMode)item(span={GridItemSpan(maxLineSpan)}){
+                TextButton(onClick={nextPage()},enabled=!loading,modifier=Modifier.fillMaxWidth()){
+                    Text(if(loading)"Loading…" else "Next provider page")
+                }
             }
         }
     }
+    if(diagnostics)AlertDialog(onDismissRequest={diagnostics=false},title={Text("Search sources")},
+        text={Column(Modifier.heightIn(max=420.dp).verticalScroll(rememberScrollState())){
+            Text("$providerCount provider indexes responded")
+            providerErrors.forEach{Text(it,color=C_MUTED,modifier=Modifier.padding(top=8.dp))}
+        }},confirmButton={TextButton(onClick={diagnostics=false}){Text("Close")}})
+
 }
 
+
+/** Native result previews retain their source aspect ratio. No fabricated thumbnail. */
+@Composable
+private fun NexusSearchTile(entry:NexusUnifiedEntry,action:()->Unit){
+    Column(Modifier.fillMaxWidth().clickable(onClick=action)){
+        if(!entry.preview.isNullOrBlank()){
+            key(entry.preview,entry.web){
+                AndroidView(factory={context->android.widget.ImageView(context).apply{
+                    adjustViewBounds=true
+                    scaleType=android.widget.ImageView.ScaleType.FIT_CENTER
+                    contentDescription=entry.title
+                    layoutParams=android.view.ViewGroup.LayoutParams(-1,-2)
+                    RemoteImageLoader.load(context,this,entry.preview,entry.web?:entry.origin)
+                }},modifier=Modifier.fillMaxWidth().heightIn(min=76.dp))
+            }
+        }
+        Text(entry.title,color=C_TEXT,fontWeight=FontWeight.Medium,fontSize=13.sp,maxLines=2,
+            overflow=TextOverflow.Ellipsis,modifier=Modifier.padding(horizontal=7.dp,vertical=3.dp))
+        Text(entry.source,color=C_MUTED,fontSize=11.sp,maxLines=1,overflow=TextOverflow.Ellipsis,
+            modifier=Modifier.padding(horizontal=7.dp))
+    }
+}
 
 private fun IndexedItem.nexusEntry()=NexusUnifiedEntry(title,
     if(queued)"Already submitted to native engine" else kind,source,web=url,
