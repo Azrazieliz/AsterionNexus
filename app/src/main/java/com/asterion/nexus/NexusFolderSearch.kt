@@ -70,7 +70,7 @@ private class ScopedFolderSearch(
     }
 
     fun more() {
-        if (hasMore && !building && !loading) request(next)
+        if (hasMore && !loading) request(next)
     }
 
     override fun onSearch(response: String) {
@@ -182,7 +182,7 @@ internal fun NexusFolderSearch(
                     }
                 }
             }
-            if (searches.any { it.hasMore && !it.building && !it.loading }) item {
+            if (searches.any { it.hasMore && !it.loading }) item {
                 TextButton(onClick = { searches.forEach(ScopedFolderSearch::more) }) { Text("Load more results") }
             }
         }

@@ -204,7 +204,7 @@ internal fun NexusCloudMediaPane(
                         id in directory.errors -> 0
                         else -> directory.next[id] ?: 0
                     }
-                    if (page !in 1..100_000) continue
+                    if (page <= 0) continue
                     launch {
                         try {
                             val client = runInterruptible(listingDispatcher) {
@@ -246,15 +246,14 @@ internal fun NexusCloudMediaPane(
     val hasMore = directory.next.any { (id, page) -> page > 0 && id !in directory.errors }
     val failed = directory.errors.isNotEmpty()
     val busy = directory.busy
-    val visibleCount = rows.size + folders.size
-    var lastAutoPageFrom by remember(directory, query) { mutableIntStateOf(-1) }
+    var lastAutoPageFrom by remember(directory, query) { mutableStateOf<Map<String, Int>>(emptyMap()) }
     fun requestMore(refresh: Boolean = false) {
         if (paging?.isActive != true) paging = scope.launch { loadPages(refresh = refresh) }
     }
     fun more() = requestMore()
     fun prefetch(current: Int, count: Int, margin: Int) {
-        if (hasMore && !busy && current >= 0 && current >= count - margin && lastAutoPageFrom != visibleCount) {
-            lastAutoPageFrom = visibleCount
+        if (hasMore && !busy && current >= 0 && current >= count - margin && lastAutoPageFrom != directory.next.toMap()) {
+            lastAutoPageFrom = directory.next.toMap()
             more()
         }
     }
@@ -284,7 +283,7 @@ internal fun NexusCloudMediaPane(
                         TextButton(onClick = { density = if (density >= 5) 2 else density + 1 }) { Text("$density columns") }
                     }
                     if (failed) TextButton(onClick = { requestMore(refresh = true) }) { Text("Retry") }
-                    else if (hasMore && !busy && visibleCount > 0 && lastAutoPageFrom == visibleCount) {
+                    else if (hasMore && !busy) {
                         TextButton(onClick = ::more) { Text("More") }
                     }
                 }
@@ -360,12 +359,12 @@ internal fun NexusCloudMediaPane(
                                 }
                             } while (event.changes.any { it.pressed })
                         }
-                    }, contentPadding = PaddingValues(2.dp),
-                    horizontalArrangement = Arrangement.spacedBy(2.dp), verticalItemSpacing = 2.dp) {
+                    }, contentPadding = PaddingValues(0.dp),
+                    horizontalArrangement = Arrangement.spacedBy(1.dp), verticalItemSpacing = 1.dp) {
                     staggeredItems(rows, key = { it.key }) { item ->
                         val bitmap = cloudPreview(item, clients, previewDispatcher, book = false,
                             onCard = { directory.excludeCard(item) })
-                        val ratio = bitmap?.let { it.width.toFloat() / it.height }?.coerceIn(0.35f, 3f) ?: 0.8f
+                        val ratio = bitmap?.let { it.width.toFloat() / it.height }?.takeIf { it.isFinite() && it > 0f } ?: 0.8f
                         Box(Modifier.fillMaxWidth().aspectRatio(ratio).background(NexusVisual.imageBackdrop)
                             .combinedClickable(onLongClick = { details(item) }, onClick = { open(item) }),
                             contentAlignment = Alignment.Center) {
