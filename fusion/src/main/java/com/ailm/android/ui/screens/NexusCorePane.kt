@@ -88,7 +88,7 @@ fun NexusCoreArtworkMetadata(imageId:Int,revision:Int,onClose:()->Unit){
         ready=false;error=null
         try{
             val row=withContext(Dispatchers.IO){StandaloneRuntime.searchByImageId(imageId)}
-                ?:error("The selected artwork is not indexed")
+                ?:throw IllegalStateException("The selected artwork is not indexed")
             vm.setActiveViewerContext(listOf(row))
             vm.selectImage(row)
             ready=true

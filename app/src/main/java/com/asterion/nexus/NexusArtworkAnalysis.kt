@@ -52,7 +52,24 @@ internal object NexusArtworkAnalysis {
         }
         require(length > 0) { "The original file size is unavailable." }
         StandaloneRuntime.initialize(context)
-        return StandaloneRuntime.nexusRegisterSelectedArtwork(uri.toString(), folder, name, mime, length)
+        val sha=when{
+            cloud->NexusCloudIdentity.known(context,uri)
+            uri.authority==activity.packageName+".library"->NexusRegistry(context).find(uri.lastPathSegment)?.sha256
+            else->null
+        }
+        val id=StandaloneRuntime.nexusArtworkId(uri.toString(),sha)
+            ?:StandaloneRuntime.nexusRegisterSelectedArtwork(uri.toString(),folder,name,mime,length)
+        // Adopt a previously saved verified file rating only if Core does not
+        // already contain a manual rating. Conflicting scores remain intact.
+        if(sha!=null){
+            val registry=NexusRegistry(context)
+            val saved=registry.fileRating(sha)
+            if(saved>=0){
+                val native=(StandaloneRuntime.artworkRating(id)["manual_score"] as? Number)?.toInt()?:-1
+                if(native<0&&StandaloneRuntime.setArtworkRating(id,saved))registry.setFileRating(sha,-1)
+            }
+        }
+        return id
     }
 
     internal fun analyze(activity: Activity, uri: Uri, mime: String, name: String): String {

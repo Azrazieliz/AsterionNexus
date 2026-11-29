@@ -70,6 +70,8 @@ class NduCloudQueue(context: Context) :
         val row=ContentValues().apply {
             put("account_scope",scope)
             put("category",category);put("name",name);put("content_uri",uri.toString())
+            if(app.packageName.startsWith("com.asterion.nexus"))
+                com.asterion.nexus.NexusPublicationFolders.configuredForJob(app,scope,category)?.let{put("destination_folder",it)}
             put("state","PENDING")
         }
         writableDatabase.insertWithOnConflict("jobs",null,row,SQLiteDatabase.CONFLICT_IGNORE)

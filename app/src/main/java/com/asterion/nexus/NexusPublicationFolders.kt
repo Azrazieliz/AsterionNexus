@@ -50,17 +50,35 @@ internal object NexusPublicationFolders {
     private fun store(context:Context,scope:String,category:String,folder:String){
         check(context.getSharedPreferences(PREF,0).edit().putString(key(scope,category),folder).commit()){"Folder selection not saved"}
     }
+    /** Adopt legacy explicit folder settings exactly once for the previously
+     * bound account. Never inherit another account's global directory choices. */
+    @Synchronized internal fun migrateLegacy(context:Context,browserScope:String,uploadScope:String){
+        if(browserScope.isBlank()||uploadScope.isBlank()||NduSettings.currentAccountScope(context)!=uploadScope)return
+        val prefs=context.getSharedPreferences(PREF,0)
+        if(prefs.getBoolean("legacy_adopted",false))return
+        val editor=prefs.edit()
+        for(category in labels.keys){
+            val target=key(browserScope,category)
+            val old=NduSettings.configuredDestination(context,category)
+            if(!prefs.contains(target)&&old!=null)editor.putString(target,old)
+        }
+        check(editor.putBoolean("legacy_adopted",true).commit()){"Legacy folder binding could not be preserved"}
+    }
+    internal fun configuredForJob(context:Context,uploadScope:String,category:String):String?{
+        if(uploadScope.isBlank())return null
+        val account=NduSettings.uploadAccounts(context).firstOrNull{it.scope==uploadScope}?:return null
+        val active=NexusCloudPublication.publicationScope(context)
+        if(active==account.browserScope)migrateLegacy(context,account.browserScope,account.scope)
+        return configured(context,account.browserScope,category)
+    }
     internal fun forJob(context:Context,queue:NduCloudQueue,job:NduCloudQueue.Job,account:NduSettings.UploadAccount):String{
         check(job.accountScope==account.scope&&NduSettings.stillAuthorized(context,account)){"Publication account changed"}
         val cloud=FgTeraboxClient.forScope(context,account.browserScope)
         fun validate(path:String)=requireExisting(cloud,account.browserScope,path)
         job.destination?.let{return validate(it)}
-        val explicit=configured(context,account.browserScope,job.category)
-        val old=NduSettings.configuredDestination(context,job.category)
-            ?.takeIf{NduSettings.currentAccountScope(context)==account.scope}
+        val explicit=configuredForJob(context,account.scope,job.category)
         val selected=when{
             explicit!=null->validate(explicit)
-            old!=null->validate(old)
             else->{
                 val existing=knownCandidates(job.category).mapNotNull{path->runCatching{validate(path)}.getOrNull()}.distinct()
                 check(existing.size==1){"Choose an existing TeraBox folder for "+labels.getValue(job.category)}
@@ -73,8 +91,7 @@ internal object NexusPublicationFolders {
     }
     fun choose(activity:Activity,scope:String,folder:String){
         val categories=labels.keys.toList()
-        AlertDialog.Builder(activity).setTitle("Download destination")
-            .setMessage(folder)
+        AlertDialog.Builder(activity).setTitle("Use "+folder+" for")
             .setItems(labels.values.toTypedArray()){_,index->
                 val category=categories[index]
                 val progress=AlertDialog.Builder(activity).setMessage("Checking existing folder").setCancelable(false).show()

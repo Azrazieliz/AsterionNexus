@@ -49,6 +49,9 @@ object NexusCloudPublication {
         // Keep the previous binding intact until the validated new account
         // is installed. While slots differ, canPublish fails closed.
         val oldBrowser=binding.getString("browser",null)
+        val oldUpload=binding.getString("upload",null)
+        if(!oldBrowser.isNullOrBlank()&&!oldUpload.isNullOrBlank())
+            NexusPublicationFolders.migrateLegacy(context,oldBrowser,oldUpload)
         val uploadScope=NduSettings.activateAccount(context,browserScope)
         if(!binding.edit().putString("upload",uploadScope).putString("browser",browserScope).commit()){
             if(!oldBrowser.isNullOrBlank())NduSettings.activateAccount(context,oldBrowser)
