@@ -16,17 +16,18 @@ import java.util.concurrent.Executors
  */
 object NexusFileDetails {
     private val worker=Executors.newSingleThreadExecutor()
-    private data class Target(val sha:String?,val coreId:Int?)
+    private data class Target(val sha:String?,val coreId:Int?,val remote:NexusCloudOperations.Remote?=null)
     private data class Scores(val manual:Int,val pending:Int?)
     private fun identify(activity:Activity,uri:Uri,mime:String):Target {
         val registry=NexusRegistry(activity)
+        val remote=if(uri.authority==com.openlocal.office.core.FgTeraboxDocumentsProvider.AUTHORITY) NexusCloudIdentity.selected(activity,uri) else null
         val sha=if(uri.authority==activity.packageName+".library"&&
             uri.pathSegments.size==2&&uri.pathSegments[0]=="original"){
             val item=registry.find(uri.lastPathSegment)
                 ?:throw IllegalStateException("Verified original unavailable")
             item.sha256
         }else if(uri.authority==com.openlocal.office.core.FgTeraboxDocumentsProvider.AUTHORITY){
-            NexusCloudIdentity.known(activity,uri)
+            NexusCloudIdentity.known(activity,uri).also { check(NexusCloudIdentity.selected(activity,uri)==remote){"Selected cloud file changed"} }
         }else if(uri.authority in setOf("com.android.externalstorage.documents",
                 "com.android.providers.media.documents","media")){
             // Local authorized content only: no whole-cloud-file downloads for ratings.
@@ -39,7 +40,6 @@ object NexusFileDetails {
                     if(n<0)break
                     if(n==0)continue
                     total+=n
-                    check(total<=256L*1024L*1024L){"Use a verified offline copy for this large file"}
                     digest.update(buf,0,n)
                 }
                 check(total>0){"Empty original"}
@@ -51,7 +51,7 @@ object NexusFileDetails {
             StandaloneRuntime.initialize(activity.applicationContext)
             StandaloneRuntime.nexusArtworkId(uri.toString(),sha)
         }else null
-        return Target(sha,core)
+        return Target(sha,core,remote)
     }
     private fun read(activity:Activity,target:Target):Scores{
         val local=target.sha?.let{NexusRegistry(activity).fileRating(it)}?:-1
@@ -327,11 +327,13 @@ object NexusFileDetails {
         }
         var selected:Int?=null
         var saving=false
+        val cancelled=java.util.concurrent.atomic.AtomicBoolean(false)
         val builder=AlertDialog.Builder(activity).setTitle(title?:"File details")
             .setView(android.widget.ScrollView(activity).apply{addView(body)}).setPositiveButton("Save rating",null)
             .setNegativeButton("Close",null)
             .setNeutralButton(if(open==null)"Clear rating" else "Open file",null)
         dialog=builder.create()
+        dialog.setOnDismissListener{cancelled.set(true)}
         dialog.setOnShowListener{
             val save=dialog.getButton(AlertDialog.BUTTON_POSITIVE)
             val neutral=dialog.getButton(AlertDialog.BUTTON_NEUTRAL)
@@ -343,13 +345,41 @@ object NexusFileDetails {
                 status.text="Saving rating…"
                 worker.execute{
                     val result=runCatching{
-                        check(identify(activity,uri,type)==identity){"File identity changed; reopen details before saving"}
-                        write(activity,identity,value)
+                        var current=identify(activity,uri,type)
+                        check(current.remote==identity.remote &&
+                            (identity.sha==null||current.sha==identity.sha) &&
+                            (identity.coreId==null||current.coreId==identity.coreId)){
+                            "File identity changed; reopen details before saving"
+                        }
+                        // A selected remote object may be browsed before any SHA is
+                        // cached. Resolve it inside Save, using the existing streaming
+                        // verifier without a permanent copy or separate manual action.
+                        if(current.remote!=null&&current.sha==null){
+                            val expected=current.remote
+                            val verified=NexusCloudIdentity.verifySelected(activity.applicationContext,uri,
+                                title?:"File",type,expected,
+                                {cancelled.get()||activity.isFinishing||activity.isDestroyed}){received,total->
+                                activity.runOnUiThread{
+                                    if(dialog.isShowing&&!cancelled.get())status.text="Saving rating · "+
+                                        android.text.format.Formatter.formatFileSize(activity,received)+" / "+
+                                        android.text.format.Formatter.formatFileSize(activity,total)
+                                }
+                            }
+                            current=identify(activity,uri,type)
+                            check(current.remote==expected&&current.sha==verified.sha256){
+                                "Selected cloud file changed during rating"
+                            }
+                        }
+                        check(!cancelled.get()&&!activity.isFinishing&&!activity.isDestroyed){"Rating cancelled"}
+                        check(current.sha!=null||current.coreId!=null){"Stable file identity unavailable"}
+                        write(activity,current,value)
+                        current
                     }
                     activity.runOnUiThread{
                         if(!dialog.isShowing||activity.isFinishing)return@runOnUiThread
                         saving=false;slider.isEnabled=true;neutral.isEnabled=true
-                        result.onSuccess{
+                        result.onSuccess{resolved->
+                            target=resolved
                             selected=null;status.text=if(value<0)"Unrated" else "Rating: "+value+"/100"
                         }.onFailure{
                             status.text="Rating not saved: "+it.message.orEmpty().take(100)
@@ -372,7 +402,7 @@ object NexusFileDetails {
             worker.execute{
                 val result=runCatching{
                     val identity=identify(activity,uri,type)
-                    check(identity.sha!=null||identity.coreId!=null){"Verified stable identity unavailable; verify the selected cloud file or open a verified original"}
+                    check(identity.sha!=null||identity.coreId!=null||identity.remote!=null){"Stable file identity unavailable"}
                     identity to read(activity,identity)
                 }
                 activity.runOnUiThread{

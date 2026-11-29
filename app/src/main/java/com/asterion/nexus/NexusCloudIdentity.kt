@@ -9,7 +9,7 @@ import java.io.InterruptedIOException
 import java.security.MessageDigest
 
 object NexusCloudIdentity{
-    private fun selected(context:Context,uri:Uri):NexusCloudOperations.Remote{
+    internal fun selected(context:Context,uri:Uri):NexusCloudOperations.Remote{
         val file=FgTeraboxDocumentsProvider.scopedFile(uri)
         val remote=NexusCloudOperations.inspect(context,file.scope,file.path)
         check(remote.bytes==file.size){"Selected cloud file changed"}
@@ -37,8 +37,14 @@ object NexusCloudIdentity{
         return if(hex(sha.digest())==item.sha256&&hex(md5.digest())==remote.md5&&selected(context,uri)==remote)item.sha256 else null
     }
     private fun hex(bytes:ByteArray)=bytes.joinToString(""){"%02x".format(it.toInt() and 255)}
-    fun verify(context:Context,uri:Uri,title:String,mime:String,stop:()->Boolean,progress:(Long,Long)->Unit):NexusRegistry.Item{
+    fun verify(context:Context,uri:Uri,title:String,mime:String,stop:()->Boolean,progress:(Long,Long)->Unit):NexusRegistry.Item =
+        verifySelected(context,uri,title,mime,null,stop,progress)
+
+    /** Automatic rating verification must bind to the exact object the owner selected. */
+    internal fun verifySelected(context:Context,uri:Uri,title:String,mime:String,
+        expected:NexusCloudOperations.Remote?,stop:()->Boolean,progress:(Long,Long)->Unit):NexusRegistry.Item{
         val remote=selected(context,uri)
+        check(expected==null||expected==remote){"Selected cloud file changed; reopen its details"}
         val client=FgTeraboxClient.forScope(context,remote.account)
         client.requireScope(remote.account)
         val sha=MessageDigest.getInstance("SHA-256");val md5=MessageDigest.getInstance("MD5")
