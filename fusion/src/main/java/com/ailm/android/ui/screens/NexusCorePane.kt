@@ -10,6 +10,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.ailm.android.startup.AppBootstrap
+import com.ailm.android.runtime.StandaloneRuntime
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.CancellationException
 import com.ailm.android.ui.navigation.AppDestination
 import com.ailm.android.ui.viewmodel.AppViewModel
 
@@ -70,4 +74,34 @@ fun NexusCorePane(section:String,onRoute:(String)->Unit){
         }
     }
     ScreenScaffold(destination=screen,onNavigate=::navigate,appViewModel=vm)
+}
+
+/** Native Core metadata, corrections and learned ratings for the exact opened
+ * original. No new taxonomy, recognizer, rating store or donor Activity. */
+@Composable
+fun NexusCoreArtworkMetadata(imageId:Int,revision:Int,onClose:()->Unit){
+    val vm:AppViewModel=viewModel()
+    var ready by remember(imageId,revision){mutableStateOf(false)}
+    var error by remember(imageId,revision){mutableStateOf<String?>(null)}
+    var retry by remember{mutableIntStateOf(0)}
+    LaunchedEffect(imageId,revision,retry){
+        ready=false;error=null
+        try{
+            val row=withContext(Dispatchers.IO){StandaloneRuntime.searchByImageId(imageId)}
+                ?:error("The selected artwork is not indexed")
+            vm.setActiveViewerContext(listOf(row))
+            vm.selectImage(row)
+            ready=true
+        }catch(cancelled:CancellationException){throw cancelled}
+        catch(failure:Exception){error=failure.message?:"Artwork metadata unavailable"}
+    }
+    if(ready){
+        ScreenScaffold(AppDestination.ImageViewer,{onClose()},vm,artworkMetadataOnly=true)
+    }else Box(Modifier.fillMaxSize(),contentAlignment=Alignment.Center){
+        if(error==null)CircularProgressIndicator()
+        else Column(horizontalAlignment=Alignment.CenterHorizontally){
+            Text(error.orEmpty())
+            TextButton(onClick={retry++}){Text("Retry")}
+        }
+    }
 }

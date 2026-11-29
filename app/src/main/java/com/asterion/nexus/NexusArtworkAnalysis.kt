@@ -28,7 +28,7 @@ internal object NexusArtworkAnalysis {
         }
     }
 
-    private fun analyze(activity: Activity, uri: Uri, mime: String, name: String): String {
+    internal fun register(activity: Activity, uri: Uri, mime: String, name: String): Int {
         val context = activity.applicationContext
         val resolver = context.contentResolver
         val cloud = uri.authority == FgTeraboxDocumentsProvider.AUTHORITY
@@ -38,13 +38,13 @@ internal object NexusArtworkAnalysis {
             client.requireScope(file.scope)
             if (mime == "image/png" && KoikatsuCards.isCharacterCard(file.size) { offset, count ->
                     client.readRange(file.path, offset, count)
-                }) return "Koikatsu character card. Find its specialist actions in Assets/Files."
+                }) throw IllegalArgumentException("Koikatsu character card. Find its specialist actions in Assets/Files.")
             require(NexusFolderPolicy.visible("Gallery", file.path, mime, false)) { "This file belongs in Assets/Files." }
             val parent = file.path.substringBeforeLast('/').ifEmpty { "/" }
             FgTeraboxDocumentsProvider.folderUriForAccount(file.scope, parent).toString() to file.size
         } else {
             if (mime == "image/png" && KoikatsuCards.isCharacterCard(context, uri))
-                return "Koikatsu character card. Find its specialist actions in Assets/Files."
+                throw IllegalArgumentException("Koikatsu character card. Find its specialist actions in Assets/Files.")
             val size = resolver.query(uri, arrayOf(OpenableColumns.SIZE), null, null, null)?.use {
                 if (it.moveToFirst() && !it.isNull(0)) it.getLong(0) else 0L
             } ?: 0L
@@ -52,7 +52,11 @@ internal object NexusArtworkAnalysis {
         }
         require(length > 0) { "The original file size is unavailable." }
         StandaloneRuntime.initialize(context)
-        val id = StandaloneRuntime.nexusRegisterSelectedArtwork(uri.toString(), folder, name, mime, length)
+        return StandaloneRuntime.nexusRegisterSelectedArtwork(uri.toString(), folder, name, mime, length)
+    }
+
+    internal fun analyze(activity: Activity, uri: Uri, mime: String, name: String): String {
+        val id=register(activity,uri,mime,name)
         val response = StandaloneRuntime.runAutonomousImageWorkflow(mapOf("image_id" to id, "retain_original_location" to true))
         val details = StandaloneRuntime.viewerDetails(id)
         return buildString {

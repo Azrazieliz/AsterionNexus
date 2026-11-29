@@ -211,6 +211,7 @@ fun ScreenScaffold(
     destination: AppDestination,
     onNavigate: (AppDestination) -> Unit,
     appViewModel: AppViewModel,
+    artworkMetadataOnly:Boolean=false,
 ) {
     val state by appViewModel.uiState.collectAsState()
     val context = LocalContext.current
@@ -574,6 +575,7 @@ fun ScreenScaffold(
             onFavorite = appViewModel::setArtworkFavorite,
             onSelectImage = appViewModel::selectImage,
             onNavigate = onNavigate,
+            metadataOnly=artworkMetadataOnly,
         )
 
         AppDestination.RecognitionResults -> RecognitionWorkbenchScreen(
@@ -2494,9 +2496,10 @@ private fun ImageViewerScreen(
     onFavorite: (Int, Boolean) -> Unit,
     onSelectImage: (Map<String, Any>) -> Unit,
     onNavigate: (AppDestination) -> Unit,
+    metadataOnly:Boolean=false,
 ) {
     var tagsText by rememberSaveable { mutableStateOf("") }
-    var showMetadata by rememberSaveable { mutableStateOf(false) }
+    var showMetadata by rememberSaveable { mutableStateOf(metadataOnly) }
     var showPersonalLabels by rememberSaveable { mutableStateOf(false) }
     var imageScale by rememberSaveable { mutableStateOf(1f) }
     var imageOffset by remember { mutableStateOf(Offset.Zero) }
@@ -2575,7 +2578,10 @@ private fun ImageViewerScreen(
             modifier = Modifier.fillMaxWidth(),
             shape = RoundedCornerShape(22.dp),
         ) {
-            if (!shownImage.isNullOrBlank() || !imageUrl.isNullOrBlank()) {
+            if(metadataOnly){
+                // The original remains in Nexus's full-resolution viewer.
+                // Keep the native Core controls without another image surface.
+            }else if (!shownImage.isNullOrBlank() || !imageUrl.isNullOrBlank()) {
                 val artwork: @Composable (Modifier) -> Unit = { viewport ->
                     Box(
                     modifier = viewport
@@ -2694,6 +2700,7 @@ private fun ImageViewerScreen(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
+                    if(!metadataOnly){
                     AssistChip(
                         onClick = {
                             imageScale = 1f
@@ -2707,6 +2714,7 @@ private fun ImageViewerScreen(
                         onClick = { useOriginalResolution = !useOriginalResolution },
                         label = { Text(if (useOriginalResolution) "Use preview" else "View original") },
                     )
+                    }
                     AssistChip(
                         onClick = { showMetadata = !showMetadata },
                         label = { Text(if (showMetadata) "Hide info" else "Info") },
@@ -2890,7 +2898,7 @@ private fun ImageViewerScreen(
         }
 
         TextButton(onClick = { onNavigate(AppDestination.Dashboard) }) {
-            Text("Back to gallery")
+            Text(if(metadataOnly)"Back to artwork" else "Back to gallery")
         }
     }
 }

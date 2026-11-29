@@ -133,7 +133,10 @@ internal fun NexusImageChrome(item:NexusGalleryItem,index:Int,total:Int,hasMore:
             Text(item.title,color=NexusVisual.text,maxLines=1,overflow=TextOverflow.Ellipsis,fontSize=14.sp)
             if(total>1||hasMore)Text("$index / $total"+if(hasMore)"+" else "",color=NexusVisual.muted,fontSize=11.sp)
         }
-        if(activity!=null)TextButton(onClick={NexusFileDetails.show(activity,item.uri,item.mime,item.title)}){Text("Details")}
+        if(activity!=null){
+            TextButton(onClick={NexusArtworkMetadataActivity.open(activity,item.uri,item.mime,item.title)}){Text("Metadata")}
+            TextButton(onClick={NexusFileDetails.show(activity,item.uri,item.mime,item.title)}){Text("File")}
+        }
     }
 }
 

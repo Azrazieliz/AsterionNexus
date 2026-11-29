@@ -89,6 +89,10 @@ object NexusFileDetails {
         val status=TextView(activity).apply{text="Reading file metadata…"}
         val slider=SeekBar(activity).apply{max=100;progress=50;isEnabled=false}
         body.addView(info);body.addView(status);body.addView(slider)
+        if(type.startsWith("image/"))body.addView(android.widget.Button(activity).apply{
+            text="Artwork metadata"
+            setOnClickListener{dialog.dismiss();NexusArtworkMetadataActivity.open(activity,uri,type,title?:"Artwork")}
+        })
         if (type.startsWith("image/")) body.addView(android.widget.Button(activity).apply {
             text = "Analyse artwork"
             setOnClickListener {
