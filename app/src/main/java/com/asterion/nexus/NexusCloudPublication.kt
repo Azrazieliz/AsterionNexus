@@ -179,6 +179,54 @@ object NexusCloudPublication {
         recordLocation(context,item,account.browserScope,final)
         return final
     }
+    /** Donor-owned content URIs retain the same fail-on-conflict publication
+     * guarantee as registered Nexus originals. No replacement of user files. */
+    internal fun publishDonorScoped(context:Context,client:NduTeraboxClient,uri:Uri,name:String,folder:String,
+                account:NduSettings.UploadAccount,cancelled:()->Boolean,progress:(Long,Long)->Unit):NduRemoteReceipt{
+        fun stop()=cancelled()||!NduSettings.enabled(context)||!NduSettings.cloudOnly(context)||
+            !NduSettings.stillAuthorized(context,account)
+        check(!stop()&&uri.scheme=="content"){"Original or account unavailable"}
+        val cloud=FgTeraboxClient.forScope(context,account.browserScope)
+        NexusPublicationFolders.requireExisting(cloud,account.browserScope,folder)
+        val safeName=NduTeraboxClient.safeFileName(name)
+        val size=context.contentResolver.openFileDescriptor(uri,"r")?.use{it.statSize}?:-1L
+        require(size>0){"Original size unavailable"}
+        val digest=java.security.MessageDigest.getInstance("SHA-256")
+        context.contentResolver.openInputStream(uri)?.use{stream->
+            val buffer=ByteArray(128*1024)
+            var received=0L
+            while(true){
+                if(stop())throw InterruptedException("Publication cancelled")
+                val count=stream.read(buffer)
+                if(count<0)break
+                if(count>size-received)throw java.io.IOException("Original length changed")
+                digest.update(buffer,0,count)
+                received+=count
+            }
+            check(received==size){"Original length changed"}
+        }?:error("Original unavailable")
+        val sha=digest.digest().joinToString(""){"%02x".format(it.toInt() and 255)}
+        val existing=runCatching{client.verifyExisting(context,uri,safeName,folder,::stop)}
+            .getOrNull()?.takeIf{it.hashVerified}
+        if(existing!=null){
+            check(!stop()&&existing.size==size){"Publication cancelled or original changed"}
+            return existing
+        }
+        check(!stop()){"Publication cancelled"}
+        val stageName="nexus-"+sha+"-"+safeName.takeLast(100)
+        val previous=runCatching{client.verifyExisting(context,uri,stageName,folder,::stop)}
+            .getOrNull()?.takeIf{it.hashVerified}
+        val staged=previous?:client.uploadToExisting(context,uri,stageName,folder,::stop,progress)
+        check(staged.size==size&&staged.fsId>0&&staged.hashVerified){"Remote donor bytes require matching hash evidence"}
+        check(!stop()){"Publication cancelled"}
+        cloud.requireScope(account.browserScope)
+        cloud.moveFileChecked(staged.path,folder,safeName,size)
+        check(!stop()){"Publication account changed before receipt"}
+        val final=client.verifyExisting(context,uri,safeName,folder,::stop)
+            ?:error("Remote final donor original not verified")
+        check(final.size==size&&final.hashVerified){"Remote donor original hash unverified"}
+        return final
+    }
     private fun recordLocation(context:Context,item:NexusRegistry.Item,scope:String,receipt:NduRemoteReceipt){
         val md5=receipt.remoteMd5.orEmpty().lowercase(java.util.Locale.ROOT)
             .takeIf{it.matches(Regex("[0-9a-f]{32}"))}.orEmpty()

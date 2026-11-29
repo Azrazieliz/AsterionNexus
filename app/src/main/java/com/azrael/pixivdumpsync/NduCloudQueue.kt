@@ -171,7 +171,12 @@ class NduCloudQueue(context: Context) :
         writableDatabase.execSQL("UPDATE jobs SET retry_after=0,last_error=NULL WHERE account_scope=? AND category=? AND destination_folder IS NULL AND state IN ('PENDING','VERIFY_PENDING')",
             arrayOf(scope,category))
     }
-    internal fun pendingNexus(scope:String):Int=readableDatabase.rawQuery("SELECT COUNT(*) FROM jobs WHERE account_scope=? AND state<>'VERIFIED' AND content_uri LIKE ?",arrayOf(scope,"content://"+app.packageName+".library/original/%")).use{if(it.moveToFirst())it.getInt(0)else 0}
+    internal fun pendingScoped(scope:String,nexusOnly:Boolean):Int=readableDatabase.rawQuery(
+        "SELECT COUNT(*) FROM jobs WHERE account_scope=? AND state<>'VERIFIED'"+
+            if(nexusOnly)" AND content_uri LIKE ?" else "",
+        if(nexusOnly)arrayOf(scope,"content://"+app.packageName+".library/original/%") else arrayOf(scope)
+    ).use{if(it.moveToFirst())it.getInt(0)else 0}
+    internal fun pendingNexus(scope:String):Int=pendingScoped(scope,true)
 
     internal fun relocateVerified(scope:String,fsId:Long,oldPath:String,newPath:String,size:Long){
         require(scope.isNotBlank()&&fsId>0&&size>0)

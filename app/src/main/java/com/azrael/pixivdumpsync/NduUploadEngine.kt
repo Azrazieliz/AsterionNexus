@@ -13,13 +13,14 @@ object NduUploadEngine {
 
     fun drain(context:Context, maximum:Int, durationMs:Long,
               stop:()->Boolean={false}, report:(String)->Unit={},
-              manual:Boolean=false,nexusOnly:Boolean=false):Result {
+              manual:Boolean=false,nexusOnly:Boolean=false,scopedAll:Boolean=false):Result {
         if(!manual && !AppPower.enabled(context)) return Result(0,0,0,"Downloader paused")
-        if(if(nexusOnly)!NduSettings.enabled(context)||!NduSettings.cloudOnly(context) else !NduSettings.configured(context)) return Result(0,0,0,"TeraBox publication disabled")
+        if(if(nexusOnly||scopedAll)!NduSettings.enabled(context)||!NduSettings.cloudOnly(context) else !NduSettings.configured(context)) return Result(0,0,0,"TeraBox publication disabled")
         if(!inProgress.compareAndSet(false,true))
             return Result(0,0,0,"Another direct upload is active")
         try {
-            if(nexusOnly)return drainScopedNexus(context,maximum,durationMs,stop,report)
+            if(nexusOnly||scopedAll||context.packageName.startsWith("com.asterion.nexus"))
+                return drainScopedNexus(context,maximum,durationMs,stop,report,nexusOnly&&!scopedAll)
             val begin=SystemClock.elapsedRealtime()
             val session=NduSettings.session(context)
                 ?: return Result(0,0,0,"NDUS unavailable")
@@ -100,7 +101,7 @@ object NduUploadEngine {
      * Browsing or selecting a new destination cannot strand previous jobs.
      * Revoked or ambiguous accounts keep their existing receipts and pending rows. */
     private fun drainScopedNexus(context:Context,maximum:Int,durationMs:Long,
-                                 stop:()->Boolean,report:(String)->Unit):Result{
+                                 stop:()->Boolean,report:(String)->Unit,nexusOnly:Boolean):Result{
         val begin=SystemClock.elapsedRealtime()
         val accounts=NduSettings.uploadAccounts(context)
         var uploaded=0
@@ -116,7 +117,7 @@ object NduUploadEngine {
                 for(account in accounts){
                     if(attempted>=maximum||cancelled())break
                     if(account.scope in failedAccounts||!NduSettings.stillAuthorized(context,account))continue
-                    val job=queue.nextBatchScoped(account.scope,1,true).firstOrNull()?:continue
+                    val job=queue.nextBatchScoped(account.scope,1,nexusOnly).firstOrNull()?:continue
                     advanced=true;attempted++
                     fun stopped()=cancelled()||!NduSettings.stillAuthorized(context,account)
                     try{
@@ -127,12 +128,19 @@ object NduUploadEngine {
                         }
                         if(stopped())break
                         val path=com.asterion.nexus.NexusPublicationFolders.forJob(context,queue,job,account)
-                        val proof=com.asterion.nexus.NexusCloudPublication.publishScoped(
-                            context,client,Uri.parse(job.uri),job.name,path,account,::stopped){done,total->
+                        val uri=Uri.parse(job.uri)
+                        val nexus=uri.authority==context.packageName+".library"
+                        val progress:(Long,Long)->Unit={done,total->
                             report("TeraBox "+(if(total>0)done*100/total else 0)+"% / "+job.name)
                         }
+                        val proof=if(nexus)com.asterion.nexus.NexusCloudPublication.publishScoped(
+                            context,client,uri,job.name,path,account,::stopped,progress)
+                        else com.asterion.nexus.NexusCloudPublication.publishDonorScoped(
+                            context,client,uri,job.name,path,account,::stopped,progress)
                         if(stopped())break
-                        queue.completed(job,proof);uploaded++
+                        queue.completed(job,proof)
+                        if(!nexus)RounderOutbox(context).use{it.ack(uri,proof)}
+                        uploaded++
                     }catch(t:Exception){
                         if(stopped()||t is InterruptedException)continue
                         error=t.message?.take(180)?:t.javaClass.simpleName
@@ -142,7 +150,7 @@ object NduUploadEngine {
                 }
                 if(!advanced)break
             }
-            val pending=accounts.sumOf{queue.pendingNexus(it.scope)}
+            val pending=accounts.sumOf{queue.pendingScoped(it.scope,nexusOnly)}
             return Result(uploaded,attempted,pending,error)
         }
     }

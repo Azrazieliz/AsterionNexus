@@ -68,10 +68,10 @@ class NduCloudJobService : JobService() {
                     // original. Retry from the existing encrypted ledger.
                     nextRemoteDue=120_000L
                 }
-                // Staged Nexus originals use the existing persistent uploader only.
+                // All authorized donor and Nexus jobs share one account-scoped uploader.
                 if(NduSettings.uploadAccounts(this).isNotEmpty()){
                     val staged=NduUploadEngine.drain(this,8,8*60_000L,
-                        stop={Thread.currentThread().isInterrupted||!AppPower.enabled(this)},nexusOnly=true)
+                        stop={Thread.currentThread().isInterrupted||!AppPower.enabled(this)},scopedAll=true)
                     if(staged.pending>0)nextRemoteDue=minOf(nextRemoteDue?:120_000L,120_000L)
                 }
             } finally {
