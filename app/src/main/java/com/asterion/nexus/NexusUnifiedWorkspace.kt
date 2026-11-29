@@ -179,6 +179,7 @@ fun NexusWorkspace(
         "Collections"->NexusCollectionsPane(onOpen,onCoreRoute)
         "CoreGallery","Organize","Activity","Taxonomy","Review","Intelligence"->
             com.ailm.android.ui.screens.NexusCorePane(section,onCoreRoute)
+        else->if(section.startsWith("Core:"))com.ailm.android.ui.screens.NexusCorePane(section,onCoreRoute) else Unit
     }
 }
 
@@ -210,59 +211,7 @@ private fun NexusUnifiedSearch(
     var localBusy by remember{mutableStateOf(false)}
     val generation=remember{AtomicInteger()}
     fun merge(rows:List<NexusUnifiedEntry>){hits=(hits+rows).distinctBy{if(it.web!=null)"web:"+it.web else it.account+":"+(it.path?:it.uri?.toString()?:it.title)+":"+it.chapter}}
-    val cloudAccounts=remember(ctx){FgTeraboxClient.accounts(ctx)}
-    val cloudIndexes=remember(ctx){cloudAccounts.mapNotNull{account->
-        val cloud=runCatching{FgTeraboxClient.forScope(ctx,account.scope)}.getOrNull()?:return@mapNotNull null
-        FgTeraboxSearchIndex(ctx,cloud,account.scope,object:FgTeraboxSearchIndex.Listener{
-            override fun onSearch(raw:String){main.post{
-                runCatching{
-                    val response=JSONObject(raw)
-                    if(response.optInt("token",-1)!=generation.get()||response.optString("scope")!=account.scope)return@runCatching
-                    cloud.requireScope(account.scope)
-                    val a=response.optJSONArray("items")?:JSONArray()
-                    val rows=mutableListOf<NexusUnifiedEntry>()
-                    for(i in 0 until a.length()){
-                        val j=a.optJSONObject(i)?:continue
-                        val path=j.optString("path")
-                        if(!path.startsWith("/"))continue
-                        val name=j.optString("name",path)
-                        rows.add(NexusUnifiedEntry(name,"Cloud metadata",account.label,
-                            mime=FgTeraboxClient.mime(name),path=path,
-                            size=j.optLong("size",-1),folder=j.optBoolean("folder"),account=account.scope))
-                    }
-                    merge(rows)
-                    status="Found "+hits.size+" matches"+if(response.optBoolean("building"))" · cloud index building" else ""
-                }
-            }}
-            override fun onProgress(raw:String){}
-        })
-    }}
-    val safIndex=remember(ctx){
-        FgSearchIndex(ctx,object:FgSearchIndex.Listener{
-            override fun onResult(raw:String){main.post{
-                runCatching{
-                    val response=JSONObject(raw)
-                    if(response.optInt("token",-1)!=generation.get())return@runCatching
-                    val a=response.optJSONArray("items")?:JSONArray()
-                    val rows=mutableListOf<NexusUnifiedEntry>()
-                    for(i in 0 until a.length()){
-                        val j=a.optJSONObject(i)?:continue
-                        val uri=j.optString("uri")
-                        if(!uri.startsWith("content://"))continue
-                        rows.add(NexusUnifiedEntry(j.optString("name","File"),
-                            j.optString("searchPath","Authorized folder"),
-                            "Folders",Uri.parse(uri),j.optString("mime","application/octet-stream"),
-                            folder=j.optBoolean("folder")))
-                    }
-                    merge(rows)
-                }
-            }}
-            override fun onProgress(raw:String){}
-        })
-    }
-    DisposableEffect(cloudIndexes,safIndex){
-        onDispose{generation.incrementAndGet();cloudIndexes.forEach{it.close()};safIndex.close()}
-    }
+    DisposableEffect(Unit){onDispose{generation.incrementAndGet()}}
     suspend fun providerPage(query:String,mode:Int,page:Int,token:Int){
         val response=withContext(Dispatchers.IO){AsterionSearchHub.searchForNexus(ctx as Activity,query,mode,page)}
         if(token!=generation.get())return
@@ -294,42 +243,6 @@ private fun NexusUnifiedSearch(
             try{providerPage(completedQuery,completedMode,searchPage+1,token);if(token==generation.get())status="Found "+hits.size+" matches · page "+(searchPage+1)}
             catch(t:Exception){if(token==generation.get())status="Next page unavailable: "+t.message.orEmpty().take(120)}
             finally{if(token==generation.get())loading=false}
-        }
-    }
-    suspend fun localResults(query:String,page:Int,token:Int){
-        val (rows,more)=withContext(Dispatchers.IO){
-            val all=mutableListOf<NexusUnifiedEntry>()
-            val registry=NexusRegistry(ctx)
-            val registered=registry.searchPage(query,page*100,100)
-            registered.forEach{all.add(NexusUnifiedEntry(it.displayName,"Verified original · "+it.mime,"Library",NexusLibraryProvider.uriFor(ctx,it.sha256),it.mime))}
-            if(page==0)NexusBookIndex(ctx).search(query,70).forEach{
-                val original=registry.find(it.sha256)
-                if(original!=null)all.add(NexusUnifiedEntry(original.displayName,"Chapter "+(it.chapter+1)+" · "+it.excerpt,"Book",NexusLibraryProvider.uriFor(ctx,it.sha256),original.mime,it.chapter))
-            }
-            var galleryMore=false
-            runCatching{
-                StandaloneRuntime.initialize(ctx)
-                val response=runCatching{StandaloneRuntime.advancedSearch(mapOf("full_text" to query,"page" to page+1,"page_size" to 100,"sort_by" to "filename","sort_direction" to "asc"))}.getOrElse{mapOf("items" to StandaloneRuntime.searchByFilename(query,page+1,100))}
-                val items=(response["items"] as? List<*>).orEmpty().filterIsInstance<Map<*,*>>()
-                galleryMore=items.size==100
-                items.forEach{item->
-                    val uri=(item["uri"]?:item["image_uri"])?.toString().orEmpty()
-                    if(uri.startsWith("content://"))all.add(NexusUnifiedEntry((item["filename"]?:item["name"])?.toString()?:"Indexed artwork","Indexed metadata","Gallery",Uri.parse(uri),"image/*"))
-                }
-            }
-            val indexed=SourceIndex.nexusPage(ctx,query,offset=page*100,limit=100,unqueuedOnly=true)
-            all.addAll(indexed.map{it.nexusEntry()})
-            all to (registered.size==100||galleryMore||indexed.size==100)
-        }
-        if(token==generation.get()){merge(rows);localPage=page;localMore=more}
-    }
-    fun nextLocal(){
-        if(localBusy||!localMore||term.trim()!=localQuery)return
-        val token=generation.get();localBusy=true
-        scope.launch{
-            try{localResults(localQuery,localPage+1,token)}
-            catch(e:Exception){if(token==generation.get())status="Local page unavailable: "+e.message.orEmpty().take(100)}
-            finally{if(token==generation.get())localBusy=false}
         }
     }
     fun execute(){
@@ -396,7 +309,6 @@ private fun NexusUnifiedSearch(
                 }else if(item.folder)status="Open authorized folders from Library / TeraBox"
                 else if(item.uri!=null)onOpen(item.uri,item.mime,item.title,item.chapter)
             }}
-            if(localMore&&term.trim()==localQuery)item{UnifiedButton("More indexed results",!localBusy){nextLocal()}}
             if(online&&moreOnline&&term.trim()==completedQuery&&onlineMode==completedMode)item{
                 UnifiedButton(if(loading)"Loading…" else "Load next provider page",!loading){nextPage()}
             }

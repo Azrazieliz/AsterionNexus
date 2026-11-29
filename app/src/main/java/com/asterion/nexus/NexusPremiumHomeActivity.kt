@@ -324,14 +324,19 @@ private fun NexusHome(
     var cloudAccountScope by rememberSaveable { mutableStateOf("") }
     val sourceAccounts=remember(section){com.openlocal.office.core.FgTeraboxClient.accounts(activity)}
     val effectiveCloudScope=cloudAccountScope.takeIf{candidate->sourceAccounts.any{it.scope==candidate}}.orEmpty()
+    val coreContext=section.startsWith("Core:")
     val cloudContext=section=="Cloud"||section=="CloudConnect"
+    val coreInLibrary=section in setOf("Core:LibraryBrowser","Core:FolderBrowser","Core:Search","Core:AdvancedSearch","Core:SemanticSearch","Core:CharacterPage","Core:SeriesPage","Core:ImageViewer","Core:Collections")
     val cloudGallery=section=="CoreGallery"&&cloudMedia
     val cloudContent=cloudMedia&&(section=="CoreGallery"||(section=="Library"&&category in listOf("Books","Videos","Assets")))
     val librarySearch=cloudContent||section=="Library"
-    val destination=when(section){
+    val destination=when{
+        coreContext->if(coreInLibrary)"Library" else "Organising"
+        else->when(section){
         "Organize","Intelligence","Activity","Taxonomy","Review","Asterion Bridges"->"Organising"
         "Modules","Search","Suggestions","Transfers"->"Downloading"
         else->"Library"
+        }
     }
     val context=when(destination){
         "Organising"->organisingContext
@@ -358,8 +363,9 @@ private fun NexusHome(
             "Downloading"->{downloadingContext=choice;onRoute(choice)}
         }
     }
-    androidx.activity.compose.BackHandler(enabled=cloudContext||showSearch){
-        if(cloudContext)select("Library",libraryContext)
+    androidx.activity.compose.BackHandler(enabled=cloudContext||coreContext||showSearch){
+        if(coreContext)select(destination,context)
+        else if(cloudContext)select("Library",libraryContext)
         else{focus.clearFocus();showSearch=false;onQuery("")}
     }
     Column(Modifier.fillMaxSize().background(CanvasColor).systemBarsPadding()){
@@ -390,7 +396,7 @@ private fun NexusHome(
                             }
                         }
                     }
-                    if(cloudContext)IconButton(onClick={select("Library",libraryContext)}){
+                    if(cloudContext||coreContext)IconButton(onClick={select(destination,context)}){
                         NexusActionMark("Back",SilverColor,22,"Back to Library")
                     }
                     if(librarySearch)IconButton(onClick={
@@ -408,14 +414,25 @@ private fun NexusHome(
                             if(destination=="Library")DropdownMenuItem(text={Text("Import file")},onClick={showMore=false;onImport()})
                             if(destination=="Library"&&context=="Videos")DropdownMenuItem(text={Text("Assemble episodes")},onClick={showMore=false;onRoute("EpisodeAssembly")})
                             if(destination=="Organising")DropdownMenuItem(text={Text("Migrate donor data")},onClick={showMore=false;showMigration=true})
-                            DropdownMenuItem(text={Text("Runtime diagnostics")},onClick={
-                                showMore=false;onRoute("Intelligence")
-                            })
+                            if(destination=="Library"){
+                                listOf("Indexed artwork" to "LibraryBrowser","Manage artwork folders" to "FolderBrowser",
+                                    "Advanced artwork search" to "AdvancedSearch","Visual similarity search" to "SemanticSearch",
+                                    "Characters" to "CharacterPage","Series" to "SeriesPage").forEach{(label,route)->
+                                    DropdownMenuItem(text={Text(label)},onClick={showMore=false;onRoute("Core:"+route)})
+                                }
+                            }
+                            if(destination=="Organising"){
+                                listOf("Recognition results" to "RecognitionResults","Fusion knowledge" to "FusionDatabase",
+                                    "Bulk operations" to "BulkOperations","Models and learning" to "PluginManager",
+                                    "Statistics" to "Statistics","Processing history" to "Logs","Settings" to "Settings").forEach{(label,route)->
+                                    DropdownMenuItem(text={Text(label)},onClick={showMore=false;onRoute("Core:"+route)})
+                                }
+                            }
                         }
                     }
                 }
                 val choices=contexts.getValue(destination)
-                if(!cloudContext)NexusSectionRail(choices,context){select(destination,it)}
+                if(!cloudContext&&!coreContext)NexusSectionRail(choices,context){select(destination,it)}
                 if(librarySearch&&showSearch){
                     LaunchedEffect(Unit){searchFocus.requestFocus()}
                     OutlinedTextField(value=query,onValueChange=onQuery,singleLine=true,
@@ -502,6 +519,7 @@ private fun NexusHome(
                                 "ReturnLibrary"->select("Library",libraryContext)
                                 "Activity","Taxonomy","Review"->select("Organising",target)
                                 "Intelligence"->onRoute("Intelligence")
+                                else->if(target.startsWith("Core:"))onRoute(target)
                             }
                         })
                 }

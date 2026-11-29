@@ -26,7 +26,7 @@ fun NexusCorePane(section:String,onRoute:(String)->Unit){
         "Taxonomy"->AppDestination.Tags
         "Review"->AppDestination.ReviewQueue
         "Intelligence"->AppDestination.PluginManager
-        else->AppDestination.Automation
+        else->if(section.startsWith("Core:"))AppDestination.valueOf(section.substringAfter(":")) else AppDestination.Automation
     }
     var active by rememberSaveable(section){mutableStateOf(root.name)}
     var bootReady by remember{mutableStateOf(AppBootstrap.isInitializationCompleted())}
@@ -46,11 +46,12 @@ fun NexusCorePane(section:String,onRoute:(String)->Unit){
     BackHandler(enabled=screen!=root){active=root.name}
     fun navigate(next:AppDestination){
         when(next){
-            AppDestination.Dashboard,AppDestination.LibraryBrowser->onRoute("CoreGallery")
+            AppDestination.Dashboard,AppDestination.LibraryBrowser->onRoute("Core:LibraryBrowser")
             AppDestination.Collections->onRoute("Collections")
             AppDestination.Automation->onRoute("Activity")
             AppDestination.ReviewQueue->onRoute("Review")
-            AppDestination.Tags,AppDestination.KnowledgePacks->onRoute("Taxonomy")
+            AppDestination.Tags->onRoute("Taxonomy")
+            AppDestination.KnowledgePacks->active=AppDestination.FusionDatabase.name
             AppDestination.Downloads->onRoute("Cloud")
             // Existing Core specialist views are contextual, not new global tabs.
             else->active=next.name
