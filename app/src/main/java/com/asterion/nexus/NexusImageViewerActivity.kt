@@ -24,7 +24,7 @@ class NexusImageViewerActivity : ComponentActivity() {
             NexusSkin{
                 var chrome by rememberSaveable{mutableStateOf(true)}
                 Box(Modifier.fillMaxSize().background(Color.Black)){
-                    NexusImageSurface(item,onTap={chrome=!chrome})
+                    NexusImageSurface(item,Modifier.fillMaxSize(),onTap={chrome=!chrome})
                     if(chrome)NexusImageChrome(item,1,1,false,
                         Modifier.align(Alignment.TopCenter).statusBarsPadding()){finish()}
                 }

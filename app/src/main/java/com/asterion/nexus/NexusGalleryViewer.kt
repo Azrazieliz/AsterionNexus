@@ -17,6 +17,13 @@ import androidx.compose.foundation.gestures.rememberTransformableState
 import androidx.compose.foundation.gestures.transformable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Surface
+import androidx.compose.foundation.Canvas
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
+import android.graphics.Rect
+import kotlinx.coroutines.delay
+import kotlin.math.roundToInt
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
@@ -73,7 +80,7 @@ internal fun NexusGalleryDialog(
     if(initial<0){LaunchedEffect(initialKey){onClose()};return}
     val pager=rememberPagerState(initialPage=initial,pageCount={items.size})
     var zoomed by remember { mutableStateOf(false) }
-    var chrome by rememberSaveable { mutableStateOf(false) }
+    var chrome by rememberSaveable { mutableStateOf(true) }
     val current=items.getOrNull(pager.currentPage)
     LaunchedEffect(pager.settledPage,items.size,hasMore,loading,failed){
         if(!loading&&!failed&&hasMore&&pager.settledPage>=items.lastIndex-3)onMore()
@@ -143,7 +150,8 @@ internal fun NexusImageSurface(item:NexusGalleryItem,modifier:Modifier=Modifier,
             else failure.message.orEmpty().ifBlank{"Original image is unavailable"})}
         finally{staging.delete()}
     }
-    val drawable=(opened as? ImageOpen.Ready)?.drawable
+    val decoded=(opened as? ImageOpen.Ready)?.decoded
+    val drawable=decoded?.drawable
     val moving=drawable as? AnimatedImageDrawable
     val bitmap=(drawable as? BitmapDrawable)?.bitmap
     DisposableEffect(moving,lifecycle){
@@ -166,13 +174,13 @@ internal fun NexusImageSurface(item:NexusGalleryItem,modifier:Modifier=Modifier,
     BoxWithConstraints(modifier.clipToBounds().background(Color.Black),contentAlignment=Alignment.Center){
         val width=constraints.maxWidth.toFloat()
         val height=constraints.maxHeight.toFloat()
-        val intrinsicW=drawable?.intrinsicWidth?.coerceAtLeast(1)?.toFloat()?:width
-        val intrinsicH=drawable?.intrinsicHeight?.coerceAtLeast(1)?.toFloat()?:height
-        val fit=min(width/intrinsicW,height/intrinsicH)
+        val intrinsicW=decoded?.width?.coerceAtLeast(1)?.toFloat()?:width.coerceAtLeast(1f)
+        val intrinsicH=decoded?.height?.coerceAtLeast(1)?.toFloat()?:height.coerceAtLeast(1f)
+        val fit=min(width.coerceAtLeast(1f)/intrinsicW,height.coerceAtLeast(1f)/intrinsicH)
         val fittedW=intrinsicW*fit
         val fittedH=intrinsicH*fit
         val transform=rememberTransformableState{zoom,delta,_->
-            val next=(scale*zoom).coerceIn(1f,max(6f,max(intrinsicW/width,intrinsicH/height)))
+            val next=(scale*zoom).coerceIn(1f,max(6f,1f/fit))
             val limitX=((fittedW*next-width)/2f).coerceAtLeast(0f)
             val limitY=((fittedH*next-height)/2f).coerceAtLeast(0f)
             scale=next
@@ -190,8 +198,39 @@ internal fun NexusImageSurface(item:NexusGalleryItem,modifier:Modifier=Modifier,
                 AndroidView(factory={ctx->android.widget.ImageView(ctx).apply{scaleType=android.widget.ImageView.ScaleType.FIT_CENTER}},
                     update={it.setImageDrawable(moving)},modifier=imageModifier)
             }
-            bitmap!=null->Box(gestures){
+            bitmap!=null&&decoded!=null->Box(gestures){
                 Image(bitmap.asImageBitmap(),item.title,imageModifier,contentScale=ContentScale.Fit)
+                val imageWidth=fittedW*scale
+                val imageHeight=fittedH*scale
+                val left=(width-imageWidth)/2+pan.x
+                val top=(height-imageHeight)/2+pan.y
+                // The fitted image remains responsive during a gesture. After a
+                // short quiet period, decode only the visible original region at
+                // its required native pixel density; never upscale a thumbnail
+                // and call it a full-resolution view.
+                val request=if(fit*scale>bitmap.width.toFloat()/decoded.width)
+                    NexusImageRegion.request(decoded.width,decoded.height,width,height,left,top,imageWidth,imageHeight)
+                    else null
+                val tile by produceState<NexusImageRegion.Tile?>(null,item.key,decoded,request){
+                    if(request==null){value=null;return@produceState}
+                    delay(140)
+                    value=try{
+                        runInterruptible(Dispatchers.IO){NexusImageRegion.decode(decoded.source,request)}
+                    }catch(cancelled:CancellationException){throw cancelled}
+                    catch(_:Exception){null}
+                    catch(_:OutOfMemoryError){null}
+                }
+                tile?.let{region->
+                    val tileImage=remember(region){region.bitmap.asImageBitmap()}
+                    Canvas(Modifier.fillMaxSize()){
+                        val x=left+imageWidth*region.request.left/region.request.targetWidth
+                        val y=top+imageHeight*region.request.top/region.request.targetHeight
+                        val right=left+imageWidth*region.request.right/region.request.targetWidth
+                        val bottom=top+imageHeight*region.request.bottom/region.request.targetHeight
+                        drawImage(tileImage,dstOffset=IntOffset(x.roundToInt(),y.roundToInt()),
+                            dstSize=IntSize((right-x).roundToInt().coerceAtLeast(1),(bottom-y).roundToInt().coerceAtLeast(1)))
+                    }
+                }
             }
             opened is ImageOpen.Failed->Column(horizontalAlignment=Alignment.CenterHorizontally,modifier=Modifier.padding(24.dp)){
                 Text((opened as ImageOpen.Failed).message,color=NexusVisual.text,fontSize=14.sp)
@@ -207,12 +246,13 @@ internal fun NexusImageSurface(item:NexusGalleryItem,modifier:Modifier=Modifier,
 
 private sealed interface ImageOpen {
     data object Loading:ImageOpen
-    data class Ready(val drawable:Drawable):ImageOpen
+    data class Ready(val decoded:NexusOriginalImage.Decoded):ImageOpen
     data class Failed(val message:String):ImageOpen
 }
 
 internal object NexusOriginalImage {
-    fun decode(context: android.content.Context, uri: Uri, staging: File): Drawable {
+    data class Decoded(val drawable:Drawable,val width:Int,val height:Int,val source:ImageDecoder.Source)
+    fun decode(context: android.content.Context, uri: Uri, staging: File): Decoded {
         val input = if (uri.authority == FgTeraboxDocumentsProvider.AUTHORITY) {
             val client = FgTeraboxDocumentsProvider.clientForUri(context, uri)
             val scope = client.metadataScope()
@@ -221,9 +261,7 @@ internal object NexusOriginalImage {
             val size = if (sizeHint > 0) sizeHint else client.fileDetails(path).optLong("size", -1)
             if (size < 1) throw IOException("Original size unavailable")
             client.requireScope(scope)
-            if (size <= 128L * 1024L * 1024L) {
-                if (context.cacheDir.usableSpace < size + 16L * 1024L * 1024L)
-                    throw IOException("Temporary image space unavailable")
+            if (context.cacheDir.usableSpace > size && context.cacheDir.usableSpace - size > 16L * 1024L * 1024L) {
                 client.open(path).use { source ->
                     staging.outputStream().use { output ->
                         val buffer = ByteArray(128 * 1024)
@@ -244,14 +282,20 @@ internal object NexusOriginalImage {
             } else ImageDecoder.createSource(context.contentResolver, uri)
         } else ImageDecoder.createSource(context.contentResolver, uri)
 
-        return ImageDecoder.decodeDrawable(input) { decoder, info, _ ->
+        var originalWidth=0
+        var originalHeight=0
+        val drawable=ImageDecoder.decodeDrawable(input) { decoder, info, _ ->
             val width = info.size.width
             val height = info.size.height
+            originalWidth=width
+            originalHeight=height
             val maxPixels = if (info.isAnimated) 3_500_000.0 else 14_000_000.0
             val maxDimension = if (info.isAnimated) 2304.0 else 6000.0
             val ratio = minOf(1.0, maxDimension / maxOf(width, height),
                 sqrt(maxPixels / (width.toDouble() * height)))
             if (ratio < 1.0) decoder.setTargetSize(maxOf(1,(width*ratio).toInt()), maxOf(1,(height*ratio).toInt()))
         }
+        check(originalWidth>0&&originalHeight>0){"Invalid image dimensions"}
+        return Decoded(drawable,originalWidth,originalHeight,input)
     }
 }
