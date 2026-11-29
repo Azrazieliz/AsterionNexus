@@ -138,20 +138,9 @@ class NexusTranslationQueue(context:Context){
         .onMalformedInput(CodingErrorAction.REPORT).onUnmappableCharacter(CodingErrorAction.REPORT)
         .decode(java.nio.ByteBuffer.wrap(bytes)).toString()
     private fun translated(text:String,engine:NexusMarianEngine,memory:NexusLoreStore.Snapshot,stop:()->Boolean):String{
-        if(!hasCjk(text))return text
-        // Preserve line and paragraph delimiters and bound context by sentences.
-        // Oversized sentence fails closed rather than silently truncating it.
-        val segments=Regex("(?<=[。！？!?\\n])").split(text)
-        return segments.joinToString(""){segment->
-            if(stop())throw InterruptedException()
-            if(!hasCjk(segment))segment
-            else{
-                val prefix=segment.takeWhile{it.isWhitespace()}
-                val suffix=segment.takeLastWhile{it.isWhitespace()}
-                val core=segment.trim()
-                val out=lore.translate(memory,engine.identity,core){engine.translate(core,stop)}
-                prefix+out+suffix
-            }
+        return NexusTranslationParagraphs.translate(text, engine::fitsContext) { passage ->
+            checkStop(stop)
+            lore.translate(memory, engine.identity + ":paragraph-v1", passage) { engine.translate(passage, stop) }
         }
     }
     private fun atomicText(file:File,text:String){
@@ -271,7 +260,7 @@ class NexusTranslationQueue(context:Context){
             checkStop(shouldStop)
             require(registry.verifyOriginal(item)){"Original source integrity failure"}
             val memory=lore.snapshot(job.sha)
-            val revision=engine.identity+":lore-v1:"+memory.policy+(if(NexusComicEdition.supports(job.mime))":comic-flat-v1" else ":prose-v2")
+            val revision=engine.identity+":lore-v1:"+memory.policy+(if(NexusComicEdition.supports(job.mime))":comic-paragraph-v2" else ":prose-paragraph-v3")
             // Revision-specific checkpoints prevent mixing old terminology or old layouts.
             val current=if(job.model==revision)job else job.copy(next=0,model=revision)
             val work=File(app.noBackupFilesDir,"nexus-translations/"+job.sha+"/"+NexusLorePolicy.digest(revision)).apply{check(isDirectory||mkdirs()||isDirectory)}

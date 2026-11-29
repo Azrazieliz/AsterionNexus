@@ -413,38 +413,7 @@ class AsterionHomeActivity:Activity(){
             Intent.ACTION_SEND->intent.getStringExtra(Intent.EXTRA_TEXT)?.let{submitInput(it)}
         }
         render()
-        // Never perform catalogue seeding, scheduler registration or cloud tree
-        // scans while constructing the first frame. Existing jobs stay persisted.
-        root.postDelayed({
-            kotlin.concurrent.thread(name="asterion-background-bootstrap"){
-                // Pausing sync must also pause catalogue seeding and source
-                // initialization; otherwise opening the app is still laggy.
-                if(!AppPower.enabled(applicationContext))return@thread
-                android.os.Process.setThreadPriority(
-                    android.os.Process.THREAD_PRIORITY_BACKGROUND)
-                runCatching{
-                    GalleryDb(applicationContext).use{it.seedCatalogOnce(applicationContext)}
-                }
-                runCatching{GalleryRequestLedger.recoverOnAppOpen(applicationContext)}
-                runCatching{AlohaDefaults.ensure(applicationContext)}
-                runCatching{SourceIndex.ensure(applicationContext)}
-                runCatching{KoikatsuFollowing.ensure(applicationContext)}
-                runCatching{RounderDispatch.ensure(applicationContext)}
-                runCatching{Mp4SeriesSync.ensure(applicationContext)}
-                runCatching{TorrentSourceBackfill.ensure(applicationContext)}
-                runCatching{DirectDownloadRetry.ensure(applicationContext)}
-                runCatching{AsterionDownloadWorker.ensure(applicationContext)}
-                if(AppPower.enabled(applicationContext)){
-                    runCatching{RounderDispatch.scanAsync(applicationContext)}
-                    if(RounderTreeScanner.tree(applicationContext)!=null)
-                        runCatching{RounderTreeScanner.scanAsync(applicationContext)}
-                }
-                runCatching{CreatorNames.seed(applicationContext)}
-                runCatching{ChapterRecovery.ensure(applicationContext)}
-                runCatching{CreatorArchiveScheduler.ensure(applicationContext)}
-                runCatching{XPhotoScheduler.ensure(applicationContext)}
-            }
-        },1100L)
+        root.postDelayed({ AcquisitionBootstrap.start(applicationContext) }, 1100L)
     }
     override fun onNewIntent(next:Intent){
         super.onNewIntent(next)
@@ -631,8 +600,10 @@ class AsterionHomeActivity:Activity(){
         row.addView(right,LinearLayout.LayoutParams(0,-2,1f).apply{leftMargin=dp(11)})
         put(body,row,12)
     }
-    private var bookMode="EPUB"
-    private var torrentMode=TorrentArea.GAMES
+    private val acquisitionState = AsterionAcquisitionPanels.State()
+    private fun acquisitionPanels() = AsterionAcquisitionPanels(this, body, acquisitionState, ::render) { uri, mime, title ->
+        com.asterion.nexus.NexusFileOpen.open(this, uri, mime, title)
+    }
     private fun renderHome(){
         section("Your library","Choose what to follow or download.")
         tileRow(
@@ -660,191 +631,10 @@ class AsterionHomeActivity:Activity(){
                 R.drawable.ic_source_koikatsu,theme.assetsLilac,"Assets")
         )
     }
-    private fun renderBooks(){
-        section("Books","EPUB novels · comics and doujin galleries as ZIP.")
-        val switches=theme.row(this)
-        val modes=listOf("NOVELS · EPUB" to "EPUB","COMICS & DOUJIN · ZIP" to "COMICS")
-        for((label,mode) in modes){
-            switches.addView(theme.chip(this,label,bookMode==mode){
-                bookMode=mode;render()
-            },LinearLayout.LayoutParams(0,-2,1f).apply{
-                rightMargin=dp(5)
-            })
-        }
-        put(body,switches,10)
-        // The primary book task remains above website/backfill management.
-        val bookUi=getSharedPreferences("asterion_books_compact_ui",MODE_PRIVATE)
-        when(bookMode){
-            "EPUB"->{
-                val archive=card()
-                put(archive,text("Download a novel · EPUB",16f,theme.white,true),0)
-                put(archive,text("All verified chapters in reading order; partial books remain queued.",12f,theme.secondary),5)
-                val link=edit("Paste a complete novel series URL")
-                put(archive,link,8)
-                put(archive,button("QUEUE COMPLETE EPUB"){
-                    val raw=link.text.toString().trim()
-                    if(!NovelEpubParser.supportedSeries(raw)){
-                        toast("Enter a supported novel series page; forum and individual chapter links are not complete books")
-                        return@button
-                    }
-                    val title=Uri.parse(raw).path.orEmpty().trim('/')
-                        .substringAfterLast('/').replace('-',' ').ifBlank{"Novel"}
-                    val added=NovelEpubService.enqueue(this,raw,title)
-                    toast(if(added)"Novel EPUB queued" else
-                        "Series already followed; use its existing Sync controls")
-                    render()
-                },9)
-                val snapshot=NovelEpubQueue(this).use{it.snapshot()}
-                put(archive,text(snapshot.complete.toString()+" EPUBs saved · "+
-                    snapshot.active+" collecting · "+snapshot.pending+" queued",
-                    12f,if(snapshot.active>0)android.graphics.Color.rgb(105,212,162)
-                        else theme.secondary),9)
-                if(snapshot.pending>0)put(archive,button("RESUME EPUB DOWNLOADS"){
-                    NovelEpubService.schedule(this)
-                    toast("EPUB queue requested; see Downloads for verified file status")
-                },5)
-                val recent=NovelEpubQueue(this).use{it.list(12)}
-                if(recent.isNotEmpty())
-                    put(archive,text("YOUR EPUB DOWNLOADS · "+recent.size,12f,
-                        theme.secondary,true),13)
-                val showAll=bookUi.getBoolean("all_recent",false)
-                for(item in recent.take(if(showAll)12 else 3)){
-                    val cached=NovelEpubService.cachedCount(this,item.url)
-                    val publisherCooling=item.state=="RETRY" &&
-                        item.error.orEmpty().contains("HTTP 429") &&
-                        item.retryAfter>System.currentTimeMillis()
-                    val key="expanded:"+item.url.hashCode()
-                    val expanded=bookUi.getBoolean(key,
-                        item.state in setOf("WAIT_LOGIN","WORKING") ||
-                            !item.error.isNullOrBlank())
-                    val stateColor=when(item.state){
-                        "DONE"->android.graphics.Color.rgb(105,212,162)
-                        "WAIT_LOGIN"->theme.danger
-                        "WORKING"->theme.white
-                        else->theme.secondary
-                    }
-                    put(archive,theme.action(this,
-                        (if(expanded)"▾ " else "▸ ")+item.title+
-                        " · "+item.state+" · "+cached+" chapters",false){
-                        bookUi.edit().putBoolean(key,!expanded).apply()
-                        render()
-                    },7)
-                    if(!expanded)continue
-                    put(archive,text("Current state: "+item.state,12f,
-                        stateColor,true),4)
-                    val control=theme.row(this)
-                    val sync=Switch(this).apply{
-                        text="Sync new chapters"
-                        textSize=12f
-                        setTextColor(theme.white)
-                        isChecked=item.syncEnabled
-                        setOnCheckedChangeListener{_,enabled->
-                            NovelEpubQueue(this@AsterionHomeActivity).use{
-                                it.setSync(item.url,enabled)
-                            }
-                            if(enabled)NovelEpubService.schedule(this@AsterionHomeActivity)
-                        }
-                    }
-                    control.addView(sync,LinearLayout.LayoutParams(0,-2,1f))
-                    control.addView(button("CHECK NEW"){
-                        if(publisherCooling){
-                            toast("Novel publisher asked for a cooldown; "+
-                                "saved chapters resume automatically after "+
-                                java.text.DateFormat.getDateTimeInstance()
-                                    .format(java.util.Date(item.retryAfter)))
-                        }else{
-                            val requested=NovelEpubQueue(this).use{
-                                it.requestedRefresh(item.url)
-                            }
-                            if(requested)NovelEpubService.schedule(this)
-                            else if(item.state=="WAIT_LOGIN")
-                                toast("Reconnect the website account")
-                            else toast("Novel already queued or running")
-                        }
-                    })
-                    put(archive,control,4)
-                    if(item.lastCheck>0L)
-                        put(archive,text("Last successful chapter check: "+
-                            java.text.DateFormat.getDateTimeInstance()
-                                .format(java.util.Date(item.lastCheck)),
-                            11f,theme.secondary),3)
-                    if(publisherCooling)
-                        put(archive,text("Publisher cooldown until "+
-                            java.text.DateFormat.getDateTimeInstance()
-                                .format(java.util.Date(item.retryAfter))+
-                            " · $cached original chapters cached",
-                            11f,theme.secondary),3)
-                    else if(!item.error.isNullOrBlank())
-                        put(archive,text(item.error.take(160),11f,theme.danger),3)
-                    if(item.state=="WAIT_LOGIN")
-                        put(archive,button("CONNECT ACCOUNT & RESUME"){
-                            startActivity(Intent(this,
-                                com.azrael.galleryflow.SiteLoginActivity::class.java)
-                                .putExtra(com.azrael.galleryflow.SiteLoginActivity.EXTRA_URL,item.url))
-                        },5)
-                    if(item.state=="DONE" && item.savedUri!=null)
-                        put(archive,button("OPEN EPUB"){
-                            runCatching{
-                                startActivity(Intent(Intent.ACTION_VIEW).apply{
-                                    setDataAndType(Uri.parse(item.savedUri),
-                                        "application/epub+zip")
-                                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                                })
-                            }.onFailure{toast("No compatible archive reader found")}
-                        },5)
-                }
-                if(recent.size>3)put(archive,button(
-                    if(showAll)"SHOW FEWER DOWNLOADS" else
-                        "VIEW ALL "+recent.size+" EPUB DOWNLOADS"){
-                    bookUi.edit().putBoolean("all_recent",!showAll).apply()
-                    render()
-                },8)
-                put(body,archive,12)
-                val lightNovelOpen=bookUi.getBoolean("light_novels",false)
-                put(body,button(if(lightNovelOpen)"HIDE LIGHT NOVEL LIBRARY"
-                    else "LIGHT NOVEL LIBRARY · MP4DIRECTS"){
-                    bookUi.edit().putBoolean("light_novels",!lightNovelOpen).apply()
-                    render()
-                },4)
-                if(lightNovelOpen)Mp4SeriesPanel.render(this,body){render()}
-            }
-            else->{
-                AsterionComicFollowing.render(this,body){render()}
-                DoujinGalleryPanel.render(this,body){render()}
-            }
-        }
-        val showSources=bookUi.getBoolean("sources",false)
-        put(body,button(if(showSources)"HIDE WEBSITE SYNC & BACKFILL"
-            else "WEBSITES · SYNC & BACKFILL"){
-            bookUi.edit().putBoolean("sources",!showSources).apply()
-            render()
-        },10)
-        if(showSources)SourceIndexPanel.render(this,body,
-            if(bookMode=="EPUB")"BOOKS" else "COMICS")
-    }
-    private fun renderTorrents(){
-        section("Torrents & Games","Search actual releases, inspect files, then transfer.")
-        val choices=listOf("GAMES" to TorrentArea.GAMES,
-            "ADULT VIDEO" to TorrentArea.ADULT,"BOOKS" to TorrentArea.BOOKS)
-        val line=theme.row(this)
-        for((label,area) in choices){
-            line.addView(theme.chip(this,label,torrentMode==area){
-                torrentMode=area;render()
-            },LinearLayout.LayoutParams(0,-2,1f).apply{rightMargin=dp(6)})
-        }
-        put(body,line,9)
-        TorrentSearchUi.render(this,body,torrentMode){render()}
-        val showingMods=getSharedPreferences("asterion_extra_categories",MODE_PRIVATE)
-            .getBoolean("mods",false)
-        put(body,button(if(showingMods)"HIDE GAME MODS"
-            else "GAME MODS & PATCHES"){
-            getSharedPreferences("asterion_extra_categories",MODE_PRIVATE)
-                .edit().putBoolean("mods",!showingMods).apply()
-            render()
-        },8)
-        if(showingMods)ContentVerticalsPanel.render(
-            this,body,ContentVerticalsPanel.Group.GAMES){render()}
-    }
+    private fun renderBooks() = acquisitionPanels().books()
+
+    private fun renderTorrents() = acquisitionPanels().torrents()
+
     private fun renderToonily(){
         section("Comics · Toonily / MangaRead",
             "Archive accessible Toonily or MangaRead chapters into one flat, ordered ZIP.")
@@ -1227,47 +1017,8 @@ class AsterionHomeActivity:Activity(){
             }
         }.onFailure{put(body,text("Library could not be read: ${it.message}",12f,theme.danger))}
     }
-    private fun renderSources(){
-        section("Monitored sources","Pixiv artists, image sites, video accounts and name searches.")
-        put(body,button("SCAN X PHOTOS"){XPhotoEngine.start(this)})
-        // The original VideoFlow watch DB and scheduler now live here.
-        UnifiedVideoFlowFeatures.sources(this,body){render()}
-        NameWatchDb(this).use{db->
-            for(w in db.list()){
-                val c=card()
-                put(c,text("NAME · ${w.name}",14f,theme.white,true),0)
-                put(c,text(if(w.source.isBlank())"Internet Archive public search"
-                    else w.source,11f,theme.secondary))
-                if(w.lastError!=null)put(c,text(w.lastError,11f,theme.danger))
-                put(c,button(if(w.enabled)"PAUSE SEARCH" else "ENABLE SEARCH"){
-                    db.setEnabled(w.id,!w.enabled);render()
-                })
-                put(body,c,9)
-            }
-        }
-        val discoveries=SearchResultsDb(this).use{it.list(60)}
-        if(discoveries.isNotEmpty()){
-            put(body,text("SEARCH RESULTS",17f,theme.white,true),21)
-            put(body,text("Candidates include original source URLs. A result is not a completed download.",12f,theme.secondary))
-            for(hit in discoveries){
-                val c=card()
-                put(c,text(hit.title,14f,theme.white,true),0)
-                put(c,text("${hit.source} · ${hit.query} · relevance ${hit.score}",
-                    11f,theme.secondary))
-                put(c,text(hit.url,11f,theme.subdued))
-                if(!hit.queued)put(c,button("QUEUE THIS VIDEO"){
-                    val added=VideoDb(this).use{it.addVideo(hit.url,hit.title)}
-                    if(added){
-                        SearchResultsDb(this).use{it.markQueued(hit.query,hit.url)}
-                        VideoEngine.launch(this,false)
-                    }
-                    toast(if(added)"Video queued" else "Already in video download history")
-                    render()
-                })
-                put(body,c,9)
-            }
-        }
-    }
+    private fun renderSources() = acquisitionPanels().sources()
+
     private fun renderSettings(){
         section("Settings","Appearance, downloads, privacy and source controls.")
         AsterionInAppUpdater.render(this,body){render()}

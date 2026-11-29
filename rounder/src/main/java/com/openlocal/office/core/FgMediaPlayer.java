@@ -111,7 +111,7 @@ public final class FgMediaPlayer implements AutoCloseable {
             }
         }
         TextView title=new TextView(activity);
-        title.setText((video?"Video Â· ":"Audio Â· ")+filename);
+        title.setText(filename);
         title.setTextColor(0xffffffff);
         title.setBackgroundColor(0xcc152039);
         title.setPadding(20,16,150,16);
@@ -261,6 +261,10 @@ public final class FgMediaPlayer implements AutoCloseable {
                 lastChromeInteraction[0]=android.os.SystemClock.uptimeMillis();
                 if(mediaNavigator!=null)mediaNavigator.navigate(1,false);
             });
+            if(mediaNavigator==null){
+                previous.setVisibility(View.GONE);
+                next.setVisibility(View.GONE);
+            }
             toggle.setOnClickListener(v->{
                 lastChromeInteraction[0]=android.os.SystemClock.uptimeMillis();
                 if(player.isPlaying())player.pause();else player.play();
@@ -483,7 +487,7 @@ public final class FgMediaPlayer implements AutoCloseable {
         }
         final int[] bufferingSequence={0};
         status.setOnClickListener(v->{
-            if(closed||player.getPlaybackState()!=Player.STATE_BUFFERING)return;
+            if(closed)return;
             status.setClickable(false);
             showMessage("Retrying video stream…");
             try{
@@ -534,10 +538,8 @@ public final class FgMediaPlayer implements AutoCloseable {
                 status.setClickable(false);
                 Log.e("FG_MEDIA","PLAYBACK_ERROR code="+error.getErrorCodeName(),error);
                 if(teraboxDirect){
-                    // A cloud file is a seekable data source. Falling back to
-                    // copyThenPlay() would silently download the entire video.
-                    showMessage("TeraBox playback unavailable: "+error.getErrorCodeName()+
-                        " · tap Back to retry");
+                    showMessage("TeraBox playback unavailable. Tap to retry.");
+                    status.setClickable(true);
                 }else if(!fallbackStarted){
                     fallbackStarted=true;copyThenPlay();
                 }else showMessage("Unable to decode or play this file: "+error.getMessage());
@@ -549,13 +551,16 @@ public final class FgMediaPlayer implements AutoCloseable {
         if(teraboxDirect)playTeraboxRanges();
         else play(original);
     }
+
+    static ProgressiveMediaSource cloudMediaSource(android.content.Context context, Uri uri) {
+        return new ProgressiveMediaSource.Factory(() -> new FgTeraboxMediaDataSource(context, uri))
+            .createMediaSource(MediaItem.fromUri(uri));
+    }
+
     private void playTeraboxRanges(){
         try{
             Log.i("FG_MEDIA","TERABOX_DIRECT_RANGE_PLAY");
-            androidx.media3.datasource.DataSource.Factory factory=
-                ()->new FgTeraboxMediaDataSource(activity,original);
-            player.setMediaSource(new ProgressiveMediaSource.Factory(factory)
-                .createMediaSource(MediaItem.fromUri(original)));
+            player.setMediaSource(cloudMediaSource(activity,original));
             player.prepare();player.play();
         }catch(Exception error){
             Log.e("FG_MEDIA","TERABOX_RANGE_PREPARE_FAILED",error);

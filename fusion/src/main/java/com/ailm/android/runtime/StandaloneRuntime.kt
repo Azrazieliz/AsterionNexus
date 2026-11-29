@@ -238,7 +238,6 @@ object StandaloneRuntime {
                     )
                     database = LocalDatabase(context.applicationContext)
                     repository = LocalRepository(database)
-                    repository.removeLegacyScanDiscoveryReviews()
                     knowledgeDatabase = KnowledgeDatabase(context.applicationContext)
                     fusionTaxonomy = FusionTaxonomyEngine(database)
                     fusionKnowledge = FusionKnowledgeReader(database)
@@ -272,6 +271,8 @@ object StandaloneRuntime {
                     // The worker must start only after all runtime collaborators
                     // (including resolutionStore) have been initialized.
                     runtimeScope.launch(Dispatchers.IO) {
+                        runCatching { repository.removeLegacyScanDiscoveryReviews() }
+                            .onFailure { Log.w("AsterionReview", "Review cleanup deferred", it) }
                         runCatching {
                             FusionMigrationBackup(appContext, database)
                                 .ensureBeforeReferenceReconcile()
@@ -317,6 +318,8 @@ object StandaloneRuntime {
                                 .onFailure { Log.w("AsterionIndexMaintenance",
                                     "Deferred optimization failed", it) }
                         }
+                        runCatching { FusionDatabaseSchema.recordIntegritySnapshot(database.writableDatabase) }
+                            .onFailure { Log.w("AsterionFusionMigration", "Deferred integrity snapshot failed", it) }
                         runCatching { scheduleArtworkPreviewWarmup() }
                             .onFailure { Log.w("AsterionPreviewWarmup",
                                 "Preview warming deferred after migration", it) }

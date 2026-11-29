@@ -46,8 +46,8 @@ public final class FgTeraboxClient {
     // Bound both count and age; disk cache remains canonical and survives restarts.
     private static final class HotPage {
         final JSONArray rows;
-        final long loadedAt;
-        HotPage(JSONArray rows,long loadedAt){this.rows=rows;this.loadedAt=loadedAt;}
+        final long fetchedAt;
+        HotPage(JSONArray rows,long fetchedAt){this.rows=rows;this.fetchedAt=fetchedAt;}
     }
     private final Map<String,HotPage> hotPages=
         new LinkedHashMap<String,HotPage>(48,0.75f,true){
@@ -55,9 +55,9 @@ public final class FgTeraboxClient {
                 return size()>32;
             }
         };
-    private void cacheHotPage(String key,JSONArray rows){
+    private void cacheHotPage(String key,JSONArray rows,long fetchedAt){
         synchronized(hotPages){
-            hotPages.put(key,new HotPage(rows,android.os.SystemClock.elapsedRealtime()));
+            hotPages.put(key,new HotPage(rows,fetchedAt));
         }
     }
     public FgTeraboxClient(Context context){this(context,null);}
@@ -109,7 +109,8 @@ public final class FgTeraboxClient {
         return account;
     }
     public void requireScope(String scope)throws IOException{
-        if(!configured()||!validScope(scope)||!scope.equals(metadataScope()))
+        if(!configured()||!validScope(scope)||!scope.equals(metadataScope())||
+            (fixedScope!=null&&!fixedScope.equals(scope)))
             throw new IOException("Cloud account changed or disconnected");
     }
     public static synchronized Account addAccount(Context context,String label,String token)throws Exception{
@@ -212,6 +213,8 @@ public final class FgTeraboxClient {
         if(low.endsWith(".mkv"))return "video/x-matroska";
         if(low.endsWith(".mov"))return "video/quicktime";
         if(low.endsWith(".m4v"))return "video/mp4";
+        if(low.endsWith(".avi"))return "video/x-msvideo";
+        if(low.endsWith(".mpg")||low.endsWith(".mpeg"))return "video/mpeg";
         if(low.endsWith(".mp3"))return "audio/mpeg";
         if(low.endsWith(".flac"))return "audio/flac";
         if(low.endsWith(".wav"))return "audio/wav";
@@ -223,7 +226,20 @@ public final class FgTeraboxClient {
         if(low.endsWith(".stl"))return "model/stl";
         if(low.endsWith(".epub"))return "application/epub+zip";
         if(low.endsWith(".cbz"))return "application/vnd.comicbook+zip";
+        if(low.endsWith(".cbr"))return "application/vnd.comicbook-rar";
         if(low.endsWith(".docx"))return "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+        if(low.endsWith(".xlsx"))return "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
+        if(low.endsWith(".pptx"))return "application/vnd.openxmlformats-officedocument.presentationml.presentation";
+        if(low.endsWith(".doc"))return "application/msword";
+        if(low.endsWith(".xls"))return "application/vnd.ms-excel";
+        if(low.endsWith(".odt"))return "application/vnd.oasis.opendocument.text";
+        if(low.endsWith(".ods"))return "application/vnd.oasis.opendocument.spreadsheet";
+        if(low.endsWith(".odp"))return "application/vnd.oasis.opendocument.presentation";
+        if(low.endsWith(".sdocx"))return "application/x-sdocx";
+        if(low.endsWith(".csv"))return "text/csv";
+        if(low.endsWith(".txt")||low.endsWith(".md"))return "text/plain";
+        if(low.endsWith(".htm")||low.endsWith(".html"))return "text/html";
+        if(low.endsWith(".rtf"))return "application/rtf";
         if(low.endsWith(".zip"))return "application/zip";
         return "application/octet-stream";
     }
@@ -712,17 +728,63 @@ public final class FgTeraboxClient {
         JSONObject result=api("/api/list",args);
         JSONArray rows=result.optJSONArray("list");
         if(rows==null)throw new IOException("TeraBox did not return a file list");
+        rememberThumbnails(rows);
+        return rows;
+    }
+
+    private void rememberThumbnails(JSONArray rows){
         for(int i=0;i<rows.length();i++){
             JSONObject item=rows.optJSONObject(i);
             if(item==null||item.optInt("isdir",0)==1)continue;
             JSONObject thumbs=item.optJSONObject("thumbs");
             if(thumbs==null)continue;
-            String url=thumbs.optString("url3",thumbs.optString("url2",""));
+            String url=thumbs.optString("url3",thumbs.optString("url2",thumbs.optString("url1","")));
             String cloudPath=item.optString("path","");
-            if(!cloudPath.isEmpty()&&(url.startsWith("https://")||
-                url.startsWith("http://")))thumbUrls.put(cloudPath,url);
+            if(!cloudPath.isEmpty()&&url.startsWith("https://"))thumbUrls.put(cloudPath,url);
         }
-        return rows;
+    }
+
+    private File directoryPageFile(String key){
+        return new File(new File(app.getFilesDir(),"terabox-directory-pages-v1"),cacheId(key)+".gz");
+    }
+
+    private long directoryEditedAt(String scope,String folder){
+        return prefs.getLong("directory_edit_"+cacheId(scope+"|"+folder),0L);
+    }
+
+    /** Cache-only lookup for instant folder rendering, including offline launches. */
+    public JSONArray cachedDirectoryPage(String folder,int page,boolean allowExpired)throws IOException{
+        final String scope=metadataScope();
+        if(scope.isEmpty())return null;
+        requireScope(scope);
+        final String key=scope+"|"+folder+"|"+page;
+        final long editedAt=directoryEditedAt(scope,folder);
+        final long now=System.currentTimeMillis();
+        synchronized(hotPages){
+            HotPage hit=hotPages.get(key);
+            if(hit!=null&&hit.fetchedAt>=editedAt&&hit.fetchedAt<=now&&
+                (allowExpired||now-hit.fetchedAt<15L*60*1000L))return hit.rows;
+        }
+        File saved=directoryPageFile(key);
+        long fetchedAt=saved.lastModified();
+        if(!saved.isFile()||fetchedAt<editedAt||fetchedAt>now||
+            (!allowExpired&&now-fetchedAt>=15L*60*1000L))return null;
+        try(java.util.zip.GZIPInputStream in=new java.util.zip.GZIPInputStream(new FileInputStream(saved))){
+            ByteArrayOutputStream out=new ByteArrayOutputStream(40*1024);
+            byte[] buffer=new byte[8192];int n;
+            while((n=in.read(buffer))!=-1){
+                if(out.size()+n>1024*1024)throw new IOException("Invalid metadata index");
+                out.write(buffer,0,n);
+            }
+            JSONArray rows=new JSONArray(out.toString("UTF-8"));
+            requireScope(scope);
+            if(fetchedAt<directoryEditedAt(scope,folder))return null;
+            rememberThumbnails(rows);
+            cacheHotPage(key,rows,fetchedAt);
+            return rows;
+        }catch(org.json.JSONException|IOException unreadable){
+            return null;
+        }
     }
     /**
      * Persist DIRECTORY METADATA only. Files and original image pixels are
@@ -730,47 +792,25 @@ public final class FgTeraboxClient {
      * page index, while new/changed entries are rechecked after the TTL.
      */
     public JSONArray listPageCached(String folder,int page)throws Exception{
+        JSONArray cached=cachedDirectoryPage(folder,page,false);
+        return cached!=null?cached:refreshDirectoryPage(folder,page);
+    }
+
+    public JSONArray refreshDirectoryPage(String folder,int page)throws Exception{
         final String scope=metadataScope();
         if(scope.isEmpty())return listPage(folder,page);
+        requireScope(scope);
         String hotKey=scope+"|"+folder+"|"+page;
-        synchronized(hotPages){
-            HotPage hit=hotPages.get(hotKey);
-            if(hit!=null&&android.os.SystemClock.elapsedRealtime()-hit.loadedAt<90000)
-                return hit.rows;
-        }
-        File dir=new File(app.getFilesDir(),"terabox-directory-pages-v1");
-        if(!dir.isDirectory()&&!dir.mkdirs())return listPage(folder,page);
-        File saved=new File(dir,cacheId(scope+"|"+folder+"|"+page)+".gz");
-        long age=System.currentTimeMillis()-saved.lastModified();
-        if(saved.isFile()&&age>=0&&age<15L*60*1000L&&saved.lastModified()>=prefs.getLong("directory_edit_"+cacheId(scope+"|"+folder),0L)){
-            try(java.util.zip.GZIPInputStream in=new java.util.zip.GZIPInputStream(
-                new FileInputStream(saved))){
-                ByteArrayOutputStream out=new ByteArrayOutputStream(40*1024);
-                byte[] buffer=new byte[8192];int n;
-                while((n=in.read(buffer))!=-1){
-                    if(out.size()+n>1024*1024)throw new IOException("Invalid metadata index");
-                    out.write(buffer,0,n);
-                }
-                JSONArray rows=new JSONArray(out.toString("UTF-8"));
-                // Restore signed thumbnail URLs supplied in the original
-                // directory listing so one filemetas call per thumbnail
-                // is never required merely because the process restarted.
-                for(int i=0;i<rows.length();i++){
-                    JSONObject item=rows.optJSONObject(i);
-                    if(item==null||item.optInt("isdir",0)!=0)continue;
-                    JSONObject thumbs=item.optJSONObject("thumbs");
-                    if(thumbs==null)continue;
-                    String url=thumbs.optString("url3",thumbs.optString("url2",""));
-                    String path=item.optString("path","");
-                    if(!path.isEmpty()&&url.startsWith("https://"))
-                        thumbUrls.put(path,url);
-                }
-                cacheHotPage(hotKey,rows);
-                return rows;
-            }catch(Exception invalid){saved.delete();}
-        }
+        long editedAt=directoryEditedAt(scope,folder);
         JSONArray latest=listPage(folder,page);
-        cacheHotPage(hotKey,latest);
+        requireScope(scope);
+        if(directoryEditedAt(scope,folder)!=editedAt)
+            throw new IOException("Cloud folder changed while loading");
+        long fetchedAt=System.currentTimeMillis();
+        cacheHotPage(hotKey,latest,fetchedAt);
+        File saved=directoryPageFile(hotKey);
+        File dir=saved.getParentFile();
+        if(!dir.isDirectory()&&!dir.mkdirs()&&!dir.isDirectory())return latest;
         byte[] bytes=latest.toString().getBytes(StandardCharsets.UTF_8);
         if(bytes.length<=1024*1024){
             File tmp=new File(dir,saved.getName()+"."+java.util.UUID.randomUUID()+".part");
@@ -778,10 +818,8 @@ public final class FgTeraboxClient {
                 new FileOutputStream(tmp))){
                 zip.write(bytes);
             }catch(Exception ex){tmp.delete();return latest;}
-            if(!tmp.renameTo(saved)){
-                if(saved.exists())saved.delete();
-                if(!tmp.renameTo(saved))tmp.delete();
-            }
+            if(!tmp.setLastModified(fetchedAt)||directoryEditedAt(scope,folder)!=editedAt||
+                !tmp.renameTo(saved))tmp.delete();
         }
         return latest;
     }
@@ -828,6 +866,10 @@ public final class FgTeraboxClient {
      */
     public InputStream openRangeStream(String path,long offset) throws Exception {
         if(offset<0)throw new IllegalArgumentException("Negative media offset");
+        return originalStream(path,offset);
+    }
+
+    private InputStream originalStream(String path,long offset)throws Exception{
         String safe=safePath(path);
         for(int attempt=0;attempt<2;attempt++){
             URL url=new URL(liveLink(safe));
@@ -841,7 +883,7 @@ public final class FgTeraboxClient {
                 c.setRequestProperty("User-Agent",
                     "Mozilla/5.0 (Linux; Android) AppleWebKit/537.36");
                 c.setRequestProperty("Referer","https://www.terabox.com/");
-                c.setRequestProperty("Range","bytes="+offset+"-");
+                if(offset>=0)c.setRequestProperty("Range","bytes="+offset+"-");
                 c.setRequestProperty("Accept-Encoding","identity");
                 String host=url.getHost().toLowerCase(Locale.ROOT);
                 if(host.equals("terabox.com")||host.endsWith(".terabox.com")||
@@ -858,13 +900,13 @@ public final class FgTeraboxClient {
                         c.disconnect();
                         continue;
                     }
-                    if((status==401||status==403)&&attempt==0){
+                    if(expiredLinkStatus(status)&&attempt==0){
                         synchronized(linkCache){linkCache.remove(safe);}
                         c.disconnect();
                         break;
                     }
-                    if(status!=206&&!(status==200&&offset==0))
-                        throw new IOException("TeraBox media range HTTP "+status);
+                    if(!(status==206&&offset>=0)&&!(status==200&&offset<=0))
+                        throw new IOException("TeraBox original stream HTTP "+status);
                     if(status==206){
                         String contentRange=c.getHeaderField("Content-Range");
                         if(contentRange==null||!contentRange.startsWith("bytes "+offset+"-"))
@@ -880,7 +922,11 @@ public final class FgTeraboxClient {
                 }catch(Exception error){c.disconnect();throw error;}
             }
         }
-        throw new IOException("TeraBox media stream authorization unavailable");
+        throw new IOException("TeraBox original stream unavailable");
+    }
+
+    private static boolean expiredLinkStatus(int status){
+        return status==401||status==403||status==404||status==410;
     }
     /**
      * Read exactly a bounded region of a TeraBox file, without a whole-file
@@ -917,7 +963,7 @@ public final class FgTeraboxClient {
                         url=new URL(url,location);
                         continue;
                     }
-                    if((status==403||status==401)&&attempt==0){
+                    if(expiredLinkStatus(status)&&attempt==0){
                         linkCache.remove(safe);
                         break;
                     }
@@ -944,44 +990,7 @@ public final class FgTeraboxClient {
         throw new IOException("TeraBox access denied or too many redirects");
     }
     public InputStream open(String path) throws Exception{
-        String link=liveLink(path);
-        URL url=new URL(link);
-        for(int redirect=0;redirect<7;redirect++){
-            if(!"https".equalsIgnoreCase(url.getProtocol()))
-                throw new IOException("Insecure cloud file redirect blocked");
-            HttpURLConnection stream=(HttpURLConnection)url.openConnection();
-            stream.setInstanceFollowRedirects(false);
-            stream.setConnectTimeout(12000);stream.setReadTimeout(50000);
-            stream.setRequestProperty("User-Agent","Mozilla/5.0 (Linux; Android) AppleWebKit/537.36");
-            stream.setRequestProperty("Referer","https://www.terabox.com/");
-            String host=url.getHost().toLowerCase(Locale.ROOT);
-            // NDUS is sent only to the official TeraBox/Dubox domains.
-            // Manual redirects prevent leaking it to arbitrary file CDNs.
-            if(host.equals("terabox.com")||host.endsWith(".terabox.com")||
-               host.equals("dubox.com")||host.endsWith(".dubox.com")||
-                   host.equals("freeterabox.com")||host.endsWith(".freeterabox.com")){
-                stream.setRequestProperty("Cookie",cookie());
-            }
-            try{
-                int code=stream.getResponseCode();
-                if(code>=300&&code<400){
-                    String location=stream.getHeaderField("Location");
-                    stream.disconnect();
-                    if(location==null||location.isEmpty())
-                        throw new IOException("Cloud file redirect has no destination");
-                    url=new URL(url,location);continue;
-                }
-                if(code<200||code>=300)throw new IOException("Cloud download HTTP "+code);
-                InputStream raw=stream.getInputStream();
-                final HttpURLConnection connected=stream;
-                return new FilterInputStream(raw){
-                    @Override public void close() throws IOException{
-                        try{super.close();}finally{connected.disconnect();}
-                    }
-                };
-            }catch(Exception e){stream.disconnect();throw e;}
-        }
-        throw new IOException("Too many cloud download redirects");
+        return originalStream(path,-1);
     }
     /**
      * Read a cloud-provided thumbnail without downloading a full image.

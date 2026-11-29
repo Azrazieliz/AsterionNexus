@@ -1,0 +1,57 @@
+package com.openlocal.office.core;
+
+import android.content.Context;
+import android.net.Uri;
+import android.view.TextureView;
+import androidx.media3.common.AudioAttributes;
+import androidx.media3.common.PlaybackException;
+import androidx.media3.common.Player;
+import androidx.media3.common.VideoSize;
+import androidx.media3.common.util.UnstableApi;
+import androidx.media3.exoplayer.DefaultLoadControl;
+import androidx.media3.exoplayer.ExoPlayer;
+import java.util.function.Consumer;
+
+/** Muted inline playback from the same original source as the full player. */
+@UnstableApi
+public final class FgMediaPreview implements AutoCloseable {
+    private final TextureView view;
+    private final ExoPlayer player;
+
+    public FgMediaPreview(Context context, Uri uri, Runnable ready, Runnable failed,
+                          Consumer<Float> aspectRatio) {
+        view = new TextureView(context);
+        view.setImportantForAccessibility(TextureView.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        player = new ExoPlayer.Builder(context)
+            .setLoadControl(new DefaultLoadControl.Builder()
+                .setBufferDurationsMs(2000, 6000, 550, 1200)
+                .setTargetBufferBytes(8 * 1024 * 1024)
+                .setPrioritizeTimeOverSizeThresholds(false)
+                .build())
+            .build();
+        player.setVideoTextureView(view);
+        player.setVolume(0f);
+        player.setAudioAttributes(AudioAttributes.DEFAULT, false);
+        player.setRepeatMode(Player.REPEAT_MODE_ONE);
+        player.addListener(new Player.Listener() {
+            @Override public void onRenderedFirstFrame() { ready.run(); }
+            @Override public void onPlayerError(PlaybackException error) { failed.run(); }
+            @Override public void onVideoSizeChanged(VideoSize size) {
+                if (size.width > 0 && size.height > 0)
+                    aspectRatio.accept(size.width * size.pixelWidthHeightRatio / size.height);
+            }
+        });
+        player.setMediaSource(FgMediaPlayer.cloudMediaSource(context, uri));
+        player.prepare();
+        player.play();
+    }
+
+    public TextureView getView() { return view; }
+    public long positionMs() { return player.getCurrentPosition(); }
+    public void pause() { player.pause(); }
+
+    @Override public void close() {
+        player.clearVideoTextureView(view);
+        player.release();
+    }
+}

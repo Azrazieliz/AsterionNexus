@@ -1,0 +1,119 @@
+package com.asterion.nexus
+
+import android.app.Activity
+import android.view.ViewGroup
+import android.widget.LinearLayout
+import android.widget.ScrollView
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.azrael.pixivdumpsync.AsterionAccountPanels
+import com.azrael.pixivdumpsync.AsterionAcquisitionPanels
+import com.azrael.pixivdumpsync.AsterionAdultHub
+import com.azrael.pixivdumpsync.AsterionCosplayGallery
+import com.azrael.pixivdumpsync.AsterionRecommendations
+import com.azrael.pixivdumpsync.AsterionUnifiedFollowing
+import com.azrael.pixivdumpsync.AssetsPanel
+import com.azrael.pixivdumpsync.NocturneDesign
+import com.azrael.pixivdumpsync.UnifiedVideoFlowFeatures
+
+internal enum class AcquisitionModule(val title: String) {
+    Pixiv("Artwork · Pixiv"),
+    Social("Social · X"),
+    Cosplay("Cosplay"),
+    Video("Videos"),
+    AdultVideo("Adult videos"),
+    AnimatedVideo("Animated videos"),
+    Books("Books and comics"),
+    Torrents("Torrents and games"),
+    Assets("3D assets"),
+    Creators("Creators"),
+    Sources("Monitored sources");
+
+    val route: String get() = "Acquire:$name"
+
+    companion object {
+        fun forRoute(route: String): AcquisitionModule? = entries.firstOrNull { it.route == route }
+    }
+}
+
+/** Keep the specialist source controls inside the Downloading navigation stack. */
+@Composable
+internal fun NexusAcquisitionModule(module: AcquisitionModule) {
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    var panel by remember(module) { mutableStateOf<AcquisitionPanelView?>(null) }
+    DisposableEffect(lifecycle, module) {
+        var paused = false
+        val listener = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_PAUSE) paused = true
+            if (event == Lifecycle.Event.ON_RESUME && paused) {
+                paused = false
+                panel?.refresh()
+            }
+        }
+        lifecycle.addObserver(listener)
+        onDispose { lifecycle.removeObserver(listener) }
+    }
+    AndroidView(
+        factory = { context -> AcquisitionPanelView(context as Activity, module).also { panel = it } },
+        modifier = Modifier.fillMaxSize(),
+        onReset = null,
+        onRelease = { if (panel === it) panel = null },
+        update = {}
+    )
+}
+
+private class AcquisitionPanelView(private val activity: Activity, private val module: AcquisitionModule) : ScrollView(activity) {
+    private val body = LinearLayout(activity).apply {
+        orientation = LinearLayout.VERTICAL
+        val inset = NocturneDesign.px(activity, 12)
+        setPadding(inset, 0, inset, inset)
+    }
+    private val panels: AsterionAcquisitionPanels = AsterionAcquisitionPanels(activity, body, AsterionAcquisitionPanels.State(), ::refresh) { uri, mime, title ->
+        NexusFileOpen.open(activity, uri, mime, title)
+    }
+
+    init {
+        isFillViewport = true
+        body.layoutParams = LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+        addView(body)
+    }
+
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        refresh()
+    }
+
+    fun refresh(): Unit = activity.runOnUiThread {
+        if (!isAttachedToWindow || activity.isFinishing || activity.isDestroyed) return@runOnUiThread
+        val position = scrollY
+        body.removeAllViews()
+        when (module) {
+            AcquisitionModule.Pixiv -> AsterionAccountPanels.pixiv(activity, body, ::refresh)
+            AcquisitionModule.Social -> AsterionUnifiedFollowing.x(activity, body, ::refresh)
+            AcquisitionModule.Cosplay -> AsterionCosplayGallery.render(activity, body, ::refresh)
+            AcquisitionModule.Video -> {
+                UnifiedVideoFlowFeatures.urlEntry(activity, body)
+                UnifiedVideoFlowFeatures.sources(activity, body, ::refresh)
+                UnifiedVideoFlowFeatures.settings(activity, body)
+            }
+            AcquisitionModule.AdultVideo -> AsterionAdultHub.render(activity, body, "ADULT", ::refresh)
+            AcquisitionModule.AnimatedVideo -> AsterionAdultHub.render(activity, body, "HENTAI", ::refresh)
+            AcquisitionModule.Books -> panels.books()
+            AcquisitionModule.Torrents -> panels.torrents()
+            AcquisitionModule.Assets -> AssetsPanel.render(activity, body, ::refresh)
+            AcquisitionModule.Creators -> AsterionRecommendations.render(activity, body, ::refresh)
+            AcquisitionModule.Sources -> panels.sources()
+        }
+        post { scrollTo(0, position) }
+    }
+}

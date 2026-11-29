@@ -41,12 +41,17 @@ def check():
     assert "NexusSectionRail(choices,context)" in shell and "FilterChip(selected=context==choice" not in shell
     assert "librarySearch&&showSearch" in shell and "splashScreen.setOnExitAnimationListener" in shell
     cloud_media=(APP/"java/com/asterion/nexus/NexusCloudMediaPane.kt").read_text(encoding="utf-8")
-    assert "client.listPageCached(path,page)" in cloud_media and "rememberLazyStaggeredGridState()" in cloud_media
-    assert "NexusFolderPolicy.directChild(path,child)" in cloud_media
+    assert "client.cachedDirectoryPage(path, page, true)" in cloud_media
+    assert "client.listPageCached(path, page)" in cloud_media and "rememberLazyStaggeredGridState()" in cloud_media
+    assert "NexusFolderPolicy.directChild(path, child)" in cloud_media
     assert "index.search(" not in cloud_media, "Directory browsing must not require global indexing"
     search=workspace.split("    fun execute(){",1)[1].split("    Column(",1)[0]
     assert "providerPage(query,requestedMode,0,token)" in search and "cloudIndexes.forEach" not in search and "localResults(" not in search
-    assert "NexusDonorModules()" in workspace and "nexus_module_context" in workspace
+    assert "NexusDonorModules(onCoreRoute)" in workspace and "nexus_module_context" not in workspace
+    modules=(APP/"java/com/asterion/nexus/NexusAcquisitionModule.kt").read_text(encoding="utf-8")
+    for panel in ["AsterionAccountPanels.pixiv", "AsterionCosplayGallery.render", "AsterionUnifiedFollowing.x",
+                  "AsterionAdultHub.render", "panels.books()", "panels.torrents()", "AssetsPanel.render"]:
+        assert panel in modules, "Original acquisition workflow missing: " + panel
     assert 'effectiveCloudScope' in shell and 'onRoute("CloudConnect")' in shell
     publication=(APP/"java/com/asterion/nexus/NexusCloudPublication.kt").read_text(encoding="utf-8")
     add=publication.split('fun addAccount(',1)[1].split('fun selectAccount(',1)[0]
@@ -68,10 +73,11 @@ def check():
     assert 'onQueryChanged(value)' in shell
     assert "FgTeraboxDocumentsProvider.PAGE_OFFSET" in workspace
     visual=(APP/"java/com/asterion/nexus/NexusVisual.kt").read_text(encoding="utf-8")
-    icon=(APP/"res/drawable/ic_asterion_nexus.xml").read_text(encoding="utf-8")
+    icon=(APP/"res/drawable-nodpi/ic_asterion_nexus.png").read_bytes()
     assert "0xFFD4D9E1" in visual, "Owner silver color is not installed"
     assert "0xFF0E1013" in visual, "Charcoal canvas is not installed"
-    assert '#D4D9E1' in icon and '#D4B47D' not in icon, "Launcher icon conflicts with approved silver palette"
+    assert icon.startswith(b"\x89PNG\r\n\x1a\n") and len(icon) > 50_000, "Approved raster launcher artwork missing"
+    assert (APP/"res/drawable/ic_nexus_splash.xml").is_file()
     assert 'aspectRatio(ratio)' in shell and 'contentScale=ContentScale.Fit' in shell, "Library must use native-ratio preview images"
     assert 'maxWidth>=680.dp->3' in shell and 'else->2' in shell, "Image-first mobile gallery width not preserved"
     assert "GoldColor" not in shell and "C_GOLD" not in workspace
@@ -109,7 +115,8 @@ def check():
     router=(APP/"java/com/asterion/nexus/NexusFileOpen.java").read_text(encoding="utf-8")
     assert 'NexusImageViewerActivity.class' in router, "Pictures must open inside Nexus"
     assert 'NexusImageViewerActivity' in [attr(x,"name").split(".")[-1] for x in application.findall("activity")], "Integrated viewer not registered"
-    assert 'boundedImage(source)' in viewer and 'rememberTransformableState' in viewer, "Safe integrated image viewer missing"
+    assert 'decodeOriginal(source, staging)' in viewer and 'rememberTransformableState' in viewer, "Safe integrated image viewer missing"
+    assert 'received != size' in viewer and 'client.open(path)' in viewer, "Cloud image viewing must use the selected original"
     assert 'case "Books":' in registry and 'case "Other":' in registry
     assert "VerticalPager(state=pager" in shell and "setVolume(0f,0f)" in shell
     assert "!pager.isScrollInProgress" in shell and "previewEnabled=false" in shell

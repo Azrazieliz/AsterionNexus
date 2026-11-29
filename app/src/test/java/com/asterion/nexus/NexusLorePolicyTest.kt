@@ -4,6 +4,33 @@ import org.junit.Test
 import org.junit.Assert.*
 
 class NexusLorePolicyTest {
+    @Test fun approvedNamesRequireAnExactWordBoundary(){
+        val terms = mapOf("凛" to "Rin")
+        assertEquals("Rin's expression changed.", NexusLorePolicy.checked("凛が振り返った。", "Rin's expression changed.", terms))
+        assertTrue(runCatching { NexusLorePolicy.checked("凛が振り返った。", "Rings glittered.", terms) }.isFailure)
+    }
+
+    @Test fun proseRetainsLineBreaksAndSharesContextBetweenSentences(){
+        val passages = mutableListOf<String>()
+        val result = NexusTranslationParagraphs.translate("  凛が来た。彼女は笑った。\r\n\tChapter 2\n", { true }) {
+            passages.add(it)
+            "Rin arrived. She smiled."
+        }
+        assertEquals(listOf("凛が来た。彼女は笑った。"), passages)
+        assertEquals("  Rin arrived. She smiled.\r\n\tChapter 2\n", result)
+    }
+
+    @Test fun splitPassagesRetainAnEnglishWordBoundary(){
+        val source = "彼女は来た。彼女は笑った。"
+        val result = NexusTranslationParagraphs.translate(source, { it.length <= 9 }) {
+            when (it) {
+                "彼女は来た。" -> "She arrived."
+                "彼女は笑った。" -> "She smiled."
+                else -> error("Unexpected model input: $it")
+            }
+        }
+        assertEquals("She arrived. She smiled.", result)
+    }
     @Test fun seriesIdentityIsExplicitAndStable(){
         assertEquals(NexusLorePolicy.seriesKey(" Saga "),NexusLorePolicy.seriesKey("SAGA"))
         assertNotEquals(NexusLorePolicy.seriesKey("Saga"),NexusLorePolicy.seriesKey("Saga 2"))

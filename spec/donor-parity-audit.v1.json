@@ -5858,5 +5858,187 @@
       }
     ]
   },
-  "release_state": "REJECTED_PENDING_FULL_PARITY"
+  "release_state": "REJECTED_PENDING_FULL_PARITY",
+  "recovery_workflows": {
+    "baseline": "7c56f1c2744f055a173836dc25132c0f695386cd",
+    "recording": {
+      "sample_interval_seconds": 0.5,
+      "observed_samples": 347,
+      "last_sample_seconds": 173
+    },
+    "state_definitions": {
+      "MISSING": "Required workflow has no implementation.",
+      "INACCESSIBLE": "Existing implementation cannot be reached through its normal Nexus entry point.",
+      "PARTIALLY_IMPLEMENTED": "At least one required step is absent, incomplete or remains unreconciled.",
+      "IMPLEMENTED_UNTESTED": "Wired source lacks the required workflow evidence from the owner environment.",
+      "TESTED_DEFECTIVE": "Workflow failed under the required acceptance conditions.",
+      "VERIFIED_FUNCTIONAL": "Required workflow passed with exact build and operation receipts.",
+      "OWNER_ACCEPTED": "Owner reviewed the physical-device behavior and accepted it."
+    },
+    "rounder_office_engines": {
+      "source_revision": "d6c9a1725a3fdc91d8e325625c25395b5e3962c4",
+      "files": [
+        {
+          "donor_path": "app/src/main/java/com/openlocal/office/core/CsvSession.java",
+          "nexus_path": "rounder/src/main/java/com/openlocal/office/core/CsvSession.java",
+          "sha256": "a5502478758dac151ba30638a9e8b96109e6598735cbd054c2bb8e2e1abe3d8d"
+        },
+        {
+          "donor_path": "app/src/main/java/com/openlocal/office/core/DocxSession.java",
+          "nexus_path": "rounder/src/main/java/com/openlocal/office/core/DocxSession.java",
+          "sha256": "8723c4d79eb9b4ecd12661276682c614d49114f4d4d1c64cbacf229fa966a9d5"
+        },
+        {
+          "donor_path": "app/src/main/java/com/openlocal/office/core/SdocxSession.java",
+          "nexus_path": "rounder/src/main/java/com/openlocal/office/core/SdocxSession.java",
+          "sha256": "80661fc9ddad72510e2364f2f9ed886d99837780242b7e3ce4ac5aab1eac3ab9"
+        },
+        {
+          "donor_path": "app/src/main/java/com/openlocal/office/core/XlsxSession.java",
+          "nexus_path": "rounder/src/main/java/com/openlocal/office/core/XlsxSession.java",
+          "sha256": "80f6299866cd303fb25f878d79f346f67a496b3b4b78e506ae13069c11c5582d"
+        }
+      ]
+    },
+    "flows": [
+      {
+        "scope": "Core",
+        "workflow": "Gallery reads the first page before diagnostics",
+        "state": "IMPLEMENTED_UNTESTED",
+        "acceptance_required": "Measure launch and usable first artwork page on the Samsung with its existing catalog."
+      },
+      {
+        "scope": "Core",
+        "workflow": "Native Fusion database, taxonomy IDs, user knowledge and ratings",
+        "state": "PARTIALLY_IMPLEMENTED",
+        "acceptance_required": "Run the existing migration against the owner-authorized donor export and compare installed records and ratings."
+      },
+      {
+        "scope": "Core",
+        "workflow": "Per-family and multi-subject recognition",
+        "state": "PARTIALLY_IMPLEMENTED",
+        "acceptance_required": "Validate the owner taxonomy and original detector on representative originals. The bundled character knowledge manifest declares incomplete coverage."
+      },
+      {
+        "scope": "Core",
+        "workflow": "Corrections, review and bounded preference learning",
+        "state": "PARTIALLY_IMPLEMENTED",
+        "acceptance_required": "Exercise persisted manual observations, independent ratings, review decisions, learning and recovery on real profiles."
+      },
+      {
+        "scope": "Core",
+        "workflow": "Folder organization, duplicates and bulk operations",
+        "state": "IMPLEMENTED_UNTESTED",
+        "acceptance_required": "Exercise exact-original analysis, scoped operations, previews, undo and paused jobs."
+      },
+      {
+        "scope": "Downloader",
+        "workflow": "Pixiv, X, cosplay, adult and animated video panels",
+        "state": "IMPLEMENTED_UNTESTED",
+        "acceptance_required": "Verify actual sessions, queries, exact original bytes, source controls and independent sync/backfill."
+      },
+      {
+        "scope": "Downloader",
+        "workflow": "External video, book and game search",
+        "state": "IMPLEMENTED_UNTESTED",
+        "acceptance_required": "Verify authorized provider search and matching results on the Samsung."
+      },
+      {
+        "scope": "Downloader",
+        "workflow": "Complete book/comic/album acquisition and TeraBox readback",
+        "state": "PARTIALLY_IMPLEMENTED",
+        "acceptance_required": "Validate actual item counts, chapter order, checksums and cloud reopen."
+      },
+      {
+        "scope": "Downloader",
+        "workflow": "Asset discovery, torrents and transfer recovery",
+        "state": "IMPLEMENTED_UNTESTED",
+        "acceptance_required": "Verify supported asset routes and selected torrent files, cancellation, retry, resume and deduplication."
+      },
+      {
+        "scope": "Downloader",
+        "workflow": "Donor account and queue migration",
+        "state": "PARTIALLY_IMPLEMENTED",
+        "acceptance_required": "Verify signed or owner-selected exports for the installed donor, including source state and completed history."
+      },
+      {
+        "scope": "Rounder",
+        "workflow": "Account-scoped directory browsing and original image stream",
+        "state": "IMPLEMENTED_UNTESTED",
+        "acceptance_required": "Compare actual TeraBox folders, artwork distribution, GIF animation and original media opening against the recording."
+      },
+      {
+        "scope": "Rounder",
+        "workflow": "Read and edit original Office formats as independent copies",
+        "state": "IMPLEMENTED_UNTESTED",
+        "acceptance_required": "Validate saved cell, paragraph and note edits, independent output and unchanged input on representative files."
+      },
+      {
+        "scope": "Rounder",
+        "workflow": "Full-screen playback, bounded folder queue, replay and resume",
+        "state": "IMPLEMENTED_UNTESTED",
+        "acceptance_required": "Verify decoder startup, seek, orientation, audio, next, replay and shuffle on the Samsung."
+      },
+      {
+        "scope": "Rounder",
+        "workflow": "Long-document and comic layouts, bookmarks and covers",
+        "state": "PARTIALLY_IMPLEMENTED",
+        "acceptance_required": "Validate the three modes, progressive rendering and saved positions for each donor format, including large cloud CBR."
+      },
+      {
+        "scope": "Rounder",
+        "workflow": "Full folder and file operations, archives and visual duplicates",
+        "state": "PARTIALLY_IMPLEMENTED",
+        "acceptance_required": "Compare installed navigation, copy, rename, create, preview recovery and safe duplicate decisions to assembled donor behavior."
+      },
+      {
+        "scope": "Rounder",
+        "workflow": "3D viewing, animation and Koikatsu specialist handoff",
+        "state": "PARTIALLY_IMPLEMENTED",
+        "acceptance_required": "Verify actual model interaction, dependencies and validated native card bytes with the accepted applications."
+      },
+      {
+        "scope": "Nexus",
+        "workflow": "Single three-destination native navigation and launcher artwork",
+        "state": "IMPLEMENTED_UNTESTED",
+        "acceptance_required": "Compare adaptive physical layouts, gesture responsiveness and legibility across all contexts."
+      },
+      {
+        "scope": "Nexus",
+        "workflow": "Unified private library search and registry across locations",
+        "state": "PARTIALLY_IMPLEMENTED",
+        "acceptance_required": "Validate Core semantic search, local content, actual cloud search and preserved per-source permissions."
+      },
+      {
+        "scope": "Nexus",
+        "workflow": "Prose translation using offline contextual passages",
+        "state": "IMPLEMENTED_UNTESTED",
+        "acceptance_required": "Verify Japanese and Korean prose quality, preserved formatting and terms across actual chapters."
+      },
+      {
+        "scope": "Nexus",
+        "workflow": "Native-resolution English comic lettering",
+        "state": "PARTIALLY_IMPLEMENTED",
+        "acceptance_required": "Verify OCR, enclosed tinted/monochrome bubbles and typography on real pages. Illustrated-background reconstruction and long-range story context need implementation and verification."
+      },
+      {
+        "scope": "Nexus",
+        "workflow": "Video assembly, editing, conversion and file repair",
+        "state": "PARTIALLY_IMPLEMENTED",
+        "acceptance_required": "Validate rendered media and recovery with representative originals, preserve unique scenes."
+      },
+      {
+        "scope": "Nexus",
+        "workflow": "Control and other specialist actions",
+        "state": "PARTIALLY_IMPLEMENTED",
+        "acceptance_required": "Validate authorized signed actions and exact receipts from the installed specialist apps."
+      },
+      {
+        "scope": "Nexus",
+        "workflow": "Signed in-place release and owner acceptance",
+        "state": "PARTIALLY_IMPLEMENTED",
+        "acceptance_required": "Existing signer confirmed. Release validation requires exact-source evidence, transfer, installation and real physical-device workflows."
+      }
+    ]
+  }
 }

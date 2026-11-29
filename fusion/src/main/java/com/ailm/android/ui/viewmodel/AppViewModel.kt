@@ -279,9 +279,26 @@ class AppViewModel : ViewModel() {
             }
 
             try {
+                val images = StandaloneRuntime.getLibraryImages(page = 1, pageSize = 200)
+                withContext(Dispatchers.Main) {
+                    if (generation != galleryGeneration) return@withContext
+                    val current = _uiState.value
+                    val selectedImageId = current.selectedImage?.resolvedImageIdOrZero() ?: 0
+                    val search = reconcileSearchResults(current.images, current.searchResults, images)
+                    _uiState.value = current.copy(
+                        loading = false,
+                        images = images,
+                        galleryLoadingMore = false,
+                        galleryHasMore = images.size >= 200,
+                        galleryPagingError = null,
+                        searchResults = search,
+                        totalResults = search.size,
+                        selectedImage = images.firstOrNull { it.resolvedImageIdOrZero() == selectedImageId }
+                            ?: current.selectedImage,
+                    )
+                }
                 val health = StandaloneRuntime.healthStatus()
                 val stats = StandaloneRuntime.libraryStatistics()
-                val images = StandaloneRuntime.getLibraryImages(page = 1, pageSize = 200)
                 val folders = StandaloneRuntime.listLibraryFolders(includeDisabled = true)
                 val scanRuns = StandaloneRuntime.scanStatistics(limit = 100)
                 val collections = StandaloneRuntime.getCollections()
@@ -296,33 +313,17 @@ class AppViewModel : ViewModel() {
                 withContext(Dispatchers.Main) {
                     if (generation != galleryGeneration) return@withContext
                     val current = _uiState.value
-                    val selectedImageId = current.selectedImage?.resolvedImageIdOrZero() ?: 0
-                    val refreshedSearchResults = reconcileSearchResults(
-                        currentImages = current.images,
-                        currentSearchResults = current.searchResults,
-                        refreshedImages = images,
-                    )
-                    val refreshedSelectedImage = if (selectedImageId > 0) {
-                        images.firstOrNull { row -> row.resolvedImageIdOrZero() == selectedImageId } ?: current.selectedImage
-                    } else {
-                        current.selectedImage
-                    }
                     _uiState.value = current.copy(
                         loading = false,
                         health = health,
                         stats = stats,
-                        images = images,
                         collectionItems = current.collectionItems,
                         collectionUri = current.collectionUri,
                         collectionTotal = current.collectionTotal,
                         collectionLoading = current.collectionLoading,
                         collectionError = current.collectionError,
-                        galleryLoadingMore = false,
-                        galleryHasMore = images.size >= 200 &&
-                            images.size < ((stats["total_images"] as? Number)?.toInt() ?: Int.MAX_VALUE),
-                        galleryPagingError = null,
-                        searchResults = refreshedSearchResults,
-                        totalResults = refreshedSearchResults.size,
+                        galleryHasMore = current.galleryHasMore &&
+                            current.images.size < ((stats["total_images"] as? Number)?.toInt() ?: Int.MAX_VALUE),
                         collections = collections,
                         libraryFolders = folders,
                         scanRuns = scanRuns,
@@ -356,7 +357,6 @@ class AppViewModel : ViewModel() {
                         scanStatus = current.scanStatus,
                         scanProgress = current.scanProgress,
                         scanDiscoveredImages = current.scanDiscoveredImages,
-                        selectedImage = refreshedSelectedImage,
                         fileOperationPreview = current.fileOperationPreview,
                         fileOperationResults = current.fileOperationResults,
                         fileOperationProgress = current.fileOperationProgress,

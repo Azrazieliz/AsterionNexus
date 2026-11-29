@@ -28,6 +28,7 @@ internal class NexusMarianEngine private constructor(
     private val env=OrtEnvironment.getEnvironment()
     private fun ids(text:String):LongArray=NexusSentencePiece.encode(source,text.toByteArray(Charsets.UTF_8))
         .map{vocabulary[String(it,Charsets.UTF_8)]?:unknown}.toLongArray()
+    fun fitsContext(text: String): Boolean = ids(text).size in 1..224
     fun translate(text:String,stop:()->Boolean):String{
         if(text.isBlank())return text
         val input=ids(text)

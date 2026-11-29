@@ -153,8 +153,6 @@ class LocalDatabase @JvmOverloads constructor(
         db.execSQL("UPDATE library_folders SET last_scan_status='interrupted' WHERE last_scan_status='running'")
         ensureVisualReferenceIndex(db)
         LocalAiSchema.ensureArtifacts(db)
-        runCatching { FusionDatabaseSchema.recordIntegritySnapshot(db) }
-            .onFailure { error -> Log.w(DB_TAG, "Fusion integrity snapshot failed", error) }
     }
 
     private fun ensureVisualReferenceIndex(db: SQLiteDatabase) = db.transaction {

@@ -169,7 +169,7 @@ fun NexusWorkspace(
 ){
     when(section){
         "EpisodeAssembly"->NexusEpisodeAssemblyPane(onLibraryRefresh)
-        "Modules"->NexusDonorModules()
+        "Modules"->NexusDonorModules(onCoreRoute)
         "Suggestions"->NexusAcquisitionCatalog(true,onLibraryRefresh)
         "Search"->NexusUnifiedSearch(onOpen,onLibraryRefresh)
         "Transfers"->NexusUnifiedTransfers(onOpen)
@@ -179,7 +179,11 @@ fun NexusWorkspace(
         "Collections"->NexusCollectionsPane(onOpen,onCoreRoute)
         "CoreGallery","Organize","Activity","Taxonomy","Review","Intelligence"->
             com.ailm.android.ui.screens.NexusCorePane(section,onCoreRoute)
-        else->if(section.startsWith("Core:"))com.ailm.android.ui.screens.NexusCorePane(section,onCoreRoute) else Unit
+        else -> {
+            val module = AcquisitionModule.forRoute(section)
+            if (module != null) key(module) { NexusAcquisitionModule(module) }
+            else if (section.startsWith("Core:")) com.ailm.android.ui.screens.NexusCorePane(section,onCoreRoute)
+        }
     }
 }
 
@@ -375,20 +379,14 @@ private suspend fun acquireNexusEntry(activity:Activity,item:NexusUnifiedEntry):
 }
 
 @Composable
-private fun NexusDonorModules(){
-    val ctx=LocalContext.current as Activity
-    val modules=listOf("Artwork / Pixiv" to "Pixiv","Social / X" to "X","Cosplay" to "Site",
-        "Videos" to "Porn","Animated videos" to "Hentai","Books / comics" to "Books",
-        "Torrents / games" to "Torrents","3D assets" to "Assets","Creators" to "CreatorDiscovery","Sources" to "Sources")
+private fun NexusDonorModules(onRoute: (String) -> Unit){
     LazyVerticalGrid(columns=GridCells.Fixed(2),contentPadding=PaddingValues(12.dp),
         horizontalArrangement=Arrangement.spacedBy(10.dp),verticalArrangement=Arrangement.spacedBy(10.dp)){
-        items(modules,key={it.second}){(label,page)->
-            Surface(modifier=Modifier.fillMaxWidth().heightIn(min=106.dp).clickable{
-                ctx.startActivity(Intent(ctx,com.azrael.pixivdumpsync.AsterionHomeActivity::class.java)
-                    .putExtra("asterion_page",page).putExtra("nexus_module_context",true))
-            },shape=RoundedCornerShape(12.dp),color=C_CARD){
+        items(AcquisitionModule.entries,key={it.name}){ module ->
+            Surface(modifier=Modifier.fillMaxWidth().heightIn(min=90.dp).clickable { onRoute(module.route) },
+                shape=RoundedCornerShape(12.dp),color=C_CARD){
                 Box(Modifier.fillMaxWidth().padding(16.dp),contentAlignment=Alignment.CenterStart){
-                    Text(label,color=C_TEXT,fontWeight=FontWeight.Medium,fontSize=16.sp)
+                    Text(module.title,color=C_TEXT,fontWeight=FontWeight.Medium,fontSize=16.sp)
                 }
             }
         }

@@ -1,7 +1,7 @@
 name: Nexus complete model-inclusive release candidate
 on:
   push:
-    branches: [work/nexus-completion-20261128b]
+    branches: [work/nexus-completion-20261128b, work/nexus-functional-parity-recovery-20261129]
   workflow_dispatch:
 permissions:
   contents: read

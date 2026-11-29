@@ -31,6 +31,8 @@ object AppBootstrap {
         // Activity recreation cannot start another 300K-artwork database
         // initializer or competing maintenance worker.
         if (!initializationStarted.compareAndSet(false, true)) return
+        initializationCompleted = false
+        initializationError = null
         val appContext = context.applicationContext
         // Initialize runtime and register workers asynchronously so application
         // startup and the splash screen are not blocked by heavy init work.
@@ -48,18 +50,12 @@ object AppBootstrap {
                         ?: failure.javaClass.simpleName
                     Log.e("AsterionStartup", "Runtime initialization failed; data preserved.", failure)
                 }
-                if (runtimeInitialized) {
-                    try {
-                        registerStartupWorkers(appContext)
-                    } catch (failure: Throwable) {
-                        // WorkManager startup is auxiliary; do not kill the
-                        // already initialized gallery.
-                        Log.e("AsterionStartup", "Deferred setup work unavailable.", failure)
-                    }
-                }
-            } finally {
+                // Release database consumers before WorkManager setup.
                 initializationCompleted = true
                 notifyInitializationListeners()
+                if (runtimeInitialized) runCatching { registerStartupWorkers(appContext) }
+                    .onFailure { Log.e("AsterionStartup", "Deferred setup work unavailable.", it) }
+            } finally {
                 executor.shutdown()
             }
         }
@@ -72,6 +68,15 @@ object AppBootstrap {
     fun isInitializationCompleted(): Boolean = initializationCompleted
 
     fun initializationFailure(): String? = initializationError
+
+    fun retryInitialization(context: Context) {
+        synchronized(this) {
+            if (initializationCompleted && !runtimeInitialized) {
+                initializationStarted.set(false)
+                initializeApplication(context)
+            }
+        }
+    }
 
     /**
      * The Compose gallery must never issue its first DB request before

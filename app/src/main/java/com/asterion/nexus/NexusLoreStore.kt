@@ -55,7 +55,11 @@ internal object NexusLorePolicy {
     fun checked(source:String,output:String,terms:Map<String,String>):String{
         require(output.isNotBlank()&&!NexusTranslationQueue.hasCjk(output)){"Translation incomplete; original-language text remains"}
         for(target in required(source,terms)){
-            require(output.contains(target,ignoreCase=false)){"Lore review required: missing approved wording '"+target.take(100)+"'"}
+            val left = if (target.first().isLetterOrDigit()) "(?<![\\p{L}\\p{M}\\p{N}])" else ""
+            val right = if (target.last().isLetterOrDigit()) "(?![\\p{L}\\p{M}\\p{N}])" else ""
+            require(Regex(left + Regex.escape(target) + right).containsMatchIn(output)) {
+                "Lore review required: missing approved wording '" + target.take(100) + "'"
+            }
         }
         return output
     }

@@ -154,6 +154,8 @@ class NexusPremiumHomeActivity : ComponentActivity() {
         // Do not block the first Library frame or automatically start media automation.
         com.ailm.android.startup.AppBootstrap.initializeApplication(applicationContext)
         lifecycleScope.launch {
+            kotlinx.coroutines.delay(1100)
+            com.azrael.pixivdumpsync.AcquisitionBootstrap.start(applicationContext)
             com.ailm.android.startup.AppBootstrap.awaitInitialization()
             if(com.ailm.android.startup.AppBootstrap.isRuntimeInitialized()){
                 kotlinx.coroutines.delay(8000)
@@ -277,7 +279,7 @@ private val IvoryColor=NexusVisual.text
 private val MutedColor=NexusVisual.muted
 
 @Composable
-private fun NexusSkin(content:@Composable ()->Unit){
+internal fun NexusSkin(content:@Composable ()->Unit){
     val palette=darkColorScheme(
         primary=SilverColor,onPrimary=CanvasColor,
         primaryContainer=PaneColor,onPrimaryContainer=IvoryColor,
@@ -326,11 +328,13 @@ private fun NexusHome(
     val effectiveCloudScope=cloudAccountScope.takeIf{candidate->sourceAccounts.any{it.scope==candidate}}.orEmpty()
     val coreContext=section.startsWith("Core:")
     val cloudContext=section=="Cloud"||section=="CloudConnect"
+    val acquisitionModule = AcquisitionModule.forRoute(section)
     val coreInLibrary=section in setOf("Core:LibraryBrowser","Core:FolderBrowser","Core:Search","Core:AdvancedSearch","Core:SemanticSearch","Core:CharacterPage","Core:SeriesPage","Core:ImageViewer","Core:Collections")
     val cloudGallery=section=="CoreGallery"&&cloudMedia
     val cloudContent=cloudMedia&&(section=="CoreGallery"||(section=="Library"&&category in listOf("Books","Videos","Assets")))
     val librarySearch=cloudContent||section=="Library"
     val destination=when{
+        acquisitionModule != null -> "Downloading"
         coreContext->if(coreInLibrary)"Library" else "Organising"
         else->when(section){
         "Organize","Intelligence","Activity","Taxonomy","Review","Asterion Bridges"->"Organising"
@@ -363,8 +367,9 @@ private fun NexusHome(
             "Downloading"->{downloadingContext=choice;onRoute(choice)}
         }
     }
-    androidx.activity.compose.BackHandler(enabled=cloudContext||coreContext||showSearch){
-        if(coreContext)select(destination,context)
+    androidx.activity.compose.BackHandler(enabled=cloudContext||coreContext||showSearch||acquisitionModule!=null){
+        if(acquisitionModule!=null)select("Downloading","Modules")
+        else if(coreContext)select(destination,context)
         else if(cloudContext)select("Library",libraryContext)
         else{focus.clearFocus();showSearch=false;onQuery("")}
     }
@@ -372,14 +377,17 @@ private fun NexusHome(
             Column(Modifier.padding(horizontal=14.dp).padding(top=5.dp)){
                 Row(Modifier.fillMaxWidth().heightIn(min=56.dp),verticalAlignment=Alignment.CenterVertically){
                     val swipeChoices=contexts.getValue(destination)
-                    Text(destination,color=IvoryColor,fontSize=25.sp,
+                    if(acquisitionModule!=null)IconButton(onClick={select("Downloading","Modules")}){
+                        NexusActionMark("Back",SilverColor,22,"Back to Downloading")
+                    }
+                    Text(acquisitionModule?.title ?: destination,color=IvoryColor,fontSize=25.sp,
                         fontWeight=FontWeight.SemiBold,letterSpacing=(-0.7).sp,
                         maxLines=1,overflow=TextOverflow.Ellipsis,
                         modifier=Modifier.weight(1f).pointerInput(destination,context){
                             var dx=0f
                             detectHorizontalDragGestures(onDragStart={dx=0f},onDragEnd={
                                 val next=swipeChoices.indexOf(context)+if(dx<0)1 else -1
-                                if(kotlin.math.abs(dx)>64.dp.toPx()&&next in swipeChoices.indices)select(destination,swipeChoices[next])
+                                if(acquisitionModule==null&&kotlin.math.abs(dx)>64.dp.toPx()&&next in swipeChoices.indices)select(destination,swipeChoices[next])
                             }){change,amount->change.consume();dx+=amount}
                         })
                     if(destination=="Library"&&!cloudContext){
@@ -432,7 +440,7 @@ private fun NexusHome(
                     }
                 }
                 val choices=contexts.getValue(destination)
-                if(!cloudContext&&!coreContext)NexusSectionRail(choices,context){select(destination,it)}
+                if(!cloudContext&&!coreContext&&acquisitionModule==null)NexusSectionRail(choices,context){select(destination,it)}
                 if(librarySearch&&showSearch){
                     LaunchedEffect(Unit){searchFocus.requestFocus()}
                     OutlinedTextField(value=query,onValueChange=onQuery,singleLine=true,
@@ -519,7 +527,7 @@ private fun NexusHome(
                                 "ReturnLibrary"->select("Library",libraryContext)
                                 "Activity","Taxonomy","Review"->select("Organising",target)
                                 "Intelligence"->onRoute("Intelligence")
-                                else->if(target.startsWith("Core:"))onRoute(target)
+                                else->if(target.startsWith("Core:")||AcquisitionModule.forRoute(target)!=null)onRoute(target)
                             }
                         })
                 }
@@ -582,7 +590,7 @@ private fun NexusSectionRail(choices:List<String>,selected:String,onSelect:(Stri
 }
 
 @Composable
-private fun NexusActionMark(name:String,tint:Color,diameter:Int,description:String?=null){
+internal fun NexusActionMark(name:String,tint:Color,diameter:Int,description:String?=null){
     val label=if(description==null)Modifier else Modifier.semantics{contentDescription=description}
     Canvas(Modifier.size(diameter.dp).then(label)){
         val u=size.width/24f

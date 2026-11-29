@@ -90,7 +90,7 @@ public final class NexusReaderActivity extends Activity {
             "application/zip".equals(type)||"application/vnd.comicbook+zip".equals(type))mode=2;
         else if(NexusRarBook.supported(type)||path.endsWith(".cbr"))mode=6;
         else if(NexusSpreadsheet.supported(type,getIntent().getStringExtra("title")))mode=7;
-        else if("text/plain".equals(type))mode=4;
+        else if("text/plain".equals(type)||NexusOfficeDocuments.readable(type,getIntent().getStringExtra("title")))mode=4;
         else mode=0;
         getWindow().setStatusBarColor(0xff0e1013);
         getWindow().setNavigationBarColor(0xff0e1013);
@@ -112,7 +112,26 @@ public final class NexusReaderActivity extends Activity {
             metadataHeading.addView(button("Extract",()->NexusArchiveOperation.show(this,source)),new LinearLayout.LayoutParams(-2,-2));
         }
         if(canonicalSha!=null&&mode!=7)metadataHeading.addView(button("Bookmark",()->bookmarkDialog()),new LinearLayout.LayoutParams(-2,-2));
-        metadataHeading.addView(button("Details",()->NexusFileDetails.show(this,source,type,heading.getText().toString())),new LinearLayout.LayoutParams(-2,-2));
+        TextView details=button(NexusOfficeDocuments.editable(type,heading.getText().toString())?"Actions":"Details",()->{});
+        details.setOnClickListener(anchor->{
+            String name=heading.getText().toString();
+            if(!NexusOfficeDocuments.editable(type,name)){
+                NexusFileDetails.show(this,source,type,name);
+                return;
+            }
+            PopupMenu actions=new PopupMenu(this,anchor);
+            actions.getMenu().add("File details").setOnMenuItemClickListener(item->{
+                NexusFileDetails.show(this,source,type,name);
+                return true;
+            });
+            actions.getMenu().add("Edit a copy").setOnMenuItemClickListener(item->{
+                NexusOfficeEditor.show(this,source,type,name,work,
+                    ()->document!=null?document:readBounded(source,24*1024*1024));
+                return true;
+            });
+            actions.show();
+        });
+        metadataHeading.addView(details,new LinearLayout.LayoutParams(-2,-2));
         view.addView(metadataHeading,new LinearLayout.LayoutParams(-1,-2));
         position=text("Opening",12);position.setTextColor(ACCENT);
         view.addView(position,new LinearLayout.LayoutParams(-1,dp(28)));
@@ -227,9 +246,7 @@ public final class NexusReaderActivity extends Activity {
                 count=spreadsheet.count();
             } else if(mode==4){
                 byte[] raw=readBounded(source,24*1024*1024);
-                plainText=java.nio.charset.StandardCharsets.UTF_8.newDecoder()
-                    .onMalformedInput(java.nio.charset.CodingErrorAction.REPORT)
-                    .decode(java.nio.ByteBuffer.wrap(raw)).toString();
+                plainText=NexusOfficeDocuments.text(raw,getIntent().getType(),getIntent().getStringExtra("title"));
                 count=(plainText.length()+32767)/32768;
             } else if(mode==3){
                 document=readBounded(source,24*1024*1024);
@@ -267,7 +284,10 @@ public final class NexusReaderActivity extends Activity {
     }
     private byte[] readBounded(Uri uri,int limit)throws IOException{
         ByteArrayOutputStream out=new ByteArrayOutputStream();
-        try(InputStream input=getContentResolver().openInputStream(uri)){
+        boolean cloud=com.openlocal.office.core.FgTeraboxDocumentsProvider.AUTHORITY.equals(uri.getAuthority());
+        long expected=cloud?com.openlocal.office.core.FgTeraboxDocumentsProvider.sizeHint(uri):-1L;
+        if(expected>limit)throw new IOException("Document exceeds the editor's size limit");
+        try(InputStream input=cloud?openCloudDocument(uri):getContentResolver().openInputStream(uri)){
             if(input==null)throw new IOException("Cannot open source");
             byte[] buf=new byte[32768];int n;
             while((n=input.read(buf))!=-1){
@@ -275,7 +295,16 @@ public final class NexusReaderActivity extends Activity {
                 out.write(buf,0,n);
             }
         }
+        if(expected>=0&&out.size()!=expected)throw new IOException("Incomplete cloud document");
         return out.toByteArray();
+    }
+
+    private InputStream openCloudDocument(Uri uri)throws IOException{
+        try{
+            com.openlocal.office.core.FgTeraboxClient client=
+                com.openlocal.office.core.FgTeraboxDocumentsProvider.clientForUri(this,uri);
+            return client.open(com.openlocal.office.core.FgTeraboxDocumentsProvider.cloudPath(uri));
+        }catch(Exception failure){throw new IOException("Could not open the cloud original",failure);}
     }
     private void bookmarkDialog(){
         if(canonicalSha==null||count<=0||mode==5||mode==7)return;

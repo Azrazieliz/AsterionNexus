@@ -19,10 +19,8 @@ import java.util.zip.ZipFile
 import java.util.zip.ZipOutputStream
 import kotlin.math.*
 
-/** Conservative native-resolution lettering reconstruction for flat, enclosed
- * monochrome bubbles. Ambiguous regions remain original and are explicitly
- * reported for review; illustrated/gradient backgrounds need an inpainting model.
- * Never modifies the source archive or claims semantic/visual acceptance. */
+/** Native-resolution lettering for confidently enclosed speech regions.
+ * Restore ink from the surrounding fill and retain ambiguous areas for review. */
 internal object NexusComicEdition {
     fun supports(mime:String)=mime in setOf("application/vnd.comicbook+zip","application/x-cbz")||NexusRarBook.supported(mime)
     private const val MAX_PIXELS=12_000_000L
@@ -35,11 +33,16 @@ internal object NexusComicEdition {
             abs(Color.green(pixel)-Color.green(color))<=tolerance&&abs(Color.blue(pixel)-Color.blue(color))<=tolerance
     private fun flat(pixel:Int):Boolean{
         val r=Color.red(pixel);val g=Color.green(pixel);val b=Color.blue(pixel)
-        return Color.alpha(pixel)==255&&minOf(r,g,b)>=200&&maxOf(r,g,b)-minOf(r,g,b)<=18
+        return Color.alpha(pixel)==255&&minOf(r,g,b)>=178&&maxOf(r,g,b)-minOf(r,g,b)<=68
     }
-    private fun neutral(pixel:Int):Boolean{
-        val r=Color.red(pixel);val g=Color.green(pixel);val b=Color.blue(pixel)
-        return Color.alpha(pixel)==255&&maxOf(r,g,b)-minOf(r,g,b)<=24
+    private fun inkOn(pixel: Int, fill: Int): Boolean {
+        if (Color.alpha(pixel) != 255) return false
+        val opacity = (Color.red(pixel) + Color.green(pixel) + Color.blue(pixel)).toFloat() /
+            (Color.red(fill) + Color.green(fill) + Color.blue(fill))
+        return opacity in 0f..0.98f &&
+            abs(Color.red(pixel) - opacity * Color.red(fill)) <= 16f &&
+            abs(Color.green(pixel) - opacity * Color.green(fill)) <= 16f &&
+            abs(Color.blue(pixel) - opacity * Color.blue(fill)) <= 16f
     }
     private fun pad(box:Rect,n:Int,w:Int,h:Int)=Rect(maxOf(0,box.left-n),maxOf(0,box.top-n),minOf(w,box.right+n),minOf(h,box.bottom+n))
     private fun perimeter(box:Rect,pixel:(Int,Int)->Int,color:Int):Boolean{
@@ -47,6 +50,18 @@ internal object NexusComicEdition {
         for(x in box.left until box.right)if(!near(pixel(x,box.top),color)||!near(pixel(x,box.bottom-1),color))return false
         for(y in box.top until box.bottom)if(!near(pixel(box.left,y),color)||!near(pixel(box.right-1,y),color))return false
         return true
+    }
+
+    private fun restoredFill(box: Rect, x: Int, y: Int, pixel: (Int, Int) -> Int): Int {
+        val across = (x - box.left).toFloat() / (box.width() - 1)
+        val down = (y - box.top).toFloat() / (box.height() - 1)
+        val left = pixel(box.left, y)
+        val right = pixel(box.right - 1, y)
+        val top = pixel(x, box.top)
+        val bottom = pixel(x, box.bottom - 1)
+        fun channel(read: (Int) -> Int) = ((read(left) * (1 - across) + read(right) * across +
+            read(top) * (1 - down) + read(bottom) * down) / 2f).roundToInt().coerceIn(0, 255)
+        return Color.rgb(channel(Color::red), channel(Color::green), channel(Color::blue))
     }
     private fun bubble(line:Line,w:Int,h:Int,pixel:(Int,Int)->Int,stop:()->Boolean):Bubble?{
         val text=line.box
@@ -112,7 +127,10 @@ internal object NexusComicEdition {
                 existing.second.add(line)
             }
             if(result.boxesDetected>result.regions.size)unresolved.put(JSONObject().put("reason","Unrecognized text regions").put("count",result.boxesDetected-result.regions.size))
-            for((safe,lines) in groups.values){
+            val rowHeight = maxOf(1, h / 80)
+            val readingOrder = groups.values.sortedWith(compareBy({ it.first.box.centerY() / rowHeight },
+                { if (language == "ja") -it.first.box.centerX() else it.first.box.centerX() }))
+            for((safe,lines) in readingOrder){
                 if(stop())throw InterruptedIOException("Comic edition paused")
                 fun reject(reason:String){for(line in lines)unresolved.put(JSONObject().put("region",line.id).put("reason",reason))}
                 if(groups.keys.any{it!=safe.box&&Rect.intersects(it,safe.box)}){reject("Overlapping bubble geometry");continue}
@@ -125,7 +143,7 @@ internal object NexusComicEdition {
                 for(y in box.top until box.bottom){
                     for(x in box.left until box.right){
                         val p=pixel(x,y)
-                        if(!near(p,safe.color)&&(!neutral(p)||masks.none{it.contains(x,y)})){unsafe=true;break}
+                        if(!near(p,safe.color)&&(!inkOn(p,restoredFill(box,x,y,pixel))||masks.none{it.contains(x,y)})){unsafe=true;break}
                     }
                     if(unsafe)break
                 }
@@ -136,9 +154,16 @@ internal object NexusComicEdition {
                 val source=ordered.joinToString(if(language=="ja")"" else " "){it.text}
                 val text=try{translate(source)}catch(e:InterruptedException){throw e}catch(e:InterruptedIOException){throw e}catch(e:Exception){reject("Translation or approved lore needs review");continue}
                 if(text.isBlank()||NexusTranslationQueue.hasCjk(text)){reject("Incomplete English text");continue}
-                val padding=maxOf(2,minOf(box.width(),box.height())/16)
-                val availableWidth=box.width()-padding*2
-                val availableHeight=box.height()-padding*2
+                val center = Rect(safe.box).apply { inset(width() / 5, height() / 6) }
+                val lettering = if (center.width() * center.height() > box.width() * box.height() &&
+                    (center.top until center.bottom).all { y ->
+                        (center.left until center.right).all { x ->
+                            near(pixel(x, y), safe.color) || (box.contains(x, y) && masks.any { it.contains(x, y) })
+                        }
+                    }) center else box
+                val padding=maxOf(2,minOf(lettering.width(),lettering.height())/16)
+                val availableWidth=lettering.width()-padding*2
+                val availableHeight=lettering.height()-padding*2
                 if(availableWidth<=0||availableHeight<=0){reject("Insufficient lettering area");continue}
                 val paint=TextPaint(Paint.ANTI_ALIAS_FLAG).apply{color=Color.BLACK;typeface=Typeface.create("sans-serif",Typeface.NORMAL)}
                 var layout:StaticLayout?=null
@@ -152,15 +177,21 @@ internal object NexusComicEdition {
                     }
                 }
                 if(layout==null){reject("English text does not fit");continue}
-                // Restore only the detected lettering rectangle; all other source pixels are untouched.
-                canvas.drawRect(box,Paint().apply{color=safe.color})
+                for (y in box.top + 1 until box.bottom - 1) {
+                    for (x in box.left + 1 until box.right - 1) {
+                        if (masks.none { it.contains(x, y) }) continue
+                        val fill = restoredFill(box, x, y, pixel)
+                        if (inkOn(pixel(x, y), fill)) out.setPixel(x, y, fill)
+                    }
+                }
                 val saved=canvas.save()
-                canvas.clipRect(box)
-                canvas.translate((box.left+padding).toFloat(),(box.top+(box.height()-layout.height)/2).toFloat())
+                canvas.clipRect(lettering)
+                canvas.translate((lettering.left+padding).toFloat(),(lettering.top+(lettering.height()-layout.height)/2).toFloat())
                 layout.draw(canvas)
                 canvas.restoreToCount(saved)
+                val changed = Rect(box).apply { union(lettering) }
                 replaced.put(JSONObject().put("regions",JSONArray(lines.map{it.id})).put("source",source).put("english",text)
-                    .put("rect",JSONArray(listOf(box.left,box.top,box.right,box.bottom))))
+                    .put("rect",JSONArray(listOf(changed.left,changed.top,changed.right,changed.bottom))))
             }
             return out to JSONObject().put("width",w).put("height",h).put("replaced",replaced).put("unresolved",unresolved)
         }catch(e:Throwable){out.recycle();throw e}

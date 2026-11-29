@@ -1,9 +1,10 @@
 package com.asterion.nexus
 
 import android.graphics.Bitmap
-import android.graphics.BitmapFactory
 import android.graphics.ImageDecoder
 import android.graphics.drawable.AnimatedImageDrawable
+import android.graphics.drawable.BitmapDrawable
+import android.graphics.drawable.Drawable
 import androidx.compose.ui.viewinterop.AndroidView
 import android.net.Uri
 import android.os.Bundle
@@ -32,8 +33,16 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.openlocal.office.core.FgTeraboxClient
+import com.openlocal.office.core.FgTeraboxDocumentsProvider
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
+import kotlinx.coroutines.runInterruptible
+import java.io.File
+import java.io.IOException
+import java.io.InterruptedIOException
+import java.util.UUID
+import kotlin.math.sqrt
 
 /**
  * Integrated original image viewer. Safe bounded decode, pinch/double-tap zoom,
@@ -50,154 +59,157 @@ class NexusImageViewerActivity : ComponentActivity() {
         val source=intent.data
         if(source==null){finish();return}
         val title=intent.getStringExtra("title") ?: "Image"
-        setContent{
-            var reload by remember { mutableIntStateOf(0) }
-            var failed by remember(source,reload){ mutableStateOf(false) }
-            val animated=intent.type.equals("image/gif",true)||title.endsWith(".gif",true)
-            val moving by produceState<AnimatedImageDrawable?>(null,source,reload){
-                if(animated)value=withContext(Dispatchers.IO){
-                    runCatching{
-                        ImageDecoder.decodeDrawable(ImageDecoder.createSource(contentResolver,source)){decoder,info,_->
-                            val w=info.size.width;val h=info.size.height
-                            val ratio=minOf(1f,1920f/maxOf(w,h))
-                            decoder.setTargetSize(maxOf(1,(w*ratio).toInt()),maxOf(1,(h*ratio).toInt()))
-                        } as? AnimatedImageDrawable
-                    }.getOrNull()
-                }
-            }
-            DisposableEffect(moving){
-                animation=moving
-                moving?.repeatCount=AnimatedImageDrawable.REPEAT_INFINITE
-                if(lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED))moving?.start()
-                onDispose{moving?.stop();if(animation===moving)animation=null}
-            }
-            val bitmap by produceState<Bitmap?>(null,source,reload){
-                value=withContext(Dispatchers.IO){
-                    runCatching { boundedImage(source) }.getOrNull()
-                }
-                failed=value==null
-            }
-            var scale by remember(source,reload){ mutableFloatStateOf(1f) }
-            var pan by remember(source,reload){ mutableStateOf(Offset.Zero) }
-            Column(Modifier.fillMaxSize().background(NexusVisual.canvas)
-                .systemBarsPadding()){
-                Row(Modifier.fillMaxWidth().heightIn(min=56.dp)
-                    .padding(horizontal=8.dp),
-                    verticalAlignment=Alignment.CenterVertically){
-                    TextButton(onClick={finish()},
-                        modifier=Modifier.heightIn(min=48.dp).widthIn(min=56.dp)){
-                        Text("←",fontSize=24.sp,color=NexusVisual.silver)
+        setContent {
+            NexusSkin {
+                var reload by remember { mutableIntStateOf(0) }
+                val opened by produceState<ImageOpen>(ImageOpen.Loading, source, reload) {
+                    value = ImageOpen.Loading
+                    val staging = File(cacheDir, "nexus-image-" + UUID.randomUUID() + ".part")
+                    try {
+                        value = ImageOpen.Ready(runInterruptible(Dispatchers.IO) { decodeOriginal(source, staging) })
+                        awaitDispose { }
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (failure: Exception) {
+                        value = ImageOpen.Failed(
+                            if (failure is ImageDecoder.DecodeException) "Original image format could not be opened"
+                            else "Original image is unavailable"
+                        )
+                    } finally {
+                        staging.delete()
                     }
-                    Text(title,color=NexusVisual.text,fontSize=15.sp,
-                        maxLines=1,overflow=TextOverflow.Ellipsis,
-                        modifier=Modifier.weight(1f))
-                    TextButton(onClick={NexusFileDetails.show(this@NexusImageViewerActivity,source,intent.type?:"image/*",title)}){
-                        Text("Details",color=NexusVisual.silver,fontSize=12.sp)
-                    }
-                    Text((scale*100f).toInt().toString()+"%",
-                        color=NexusVisual.muted,fontSize=12.sp,
-                        modifier=Modifier.padding(horizontal=10.dp))
                 }
-                BoxWithConstraints(Modifier.fillMaxWidth().weight(1f)
-                    .clipToBounds().background(NexusVisual.imageBackdrop),
-                    contentAlignment=Alignment.Center){
-                    val boundsX=constraints.maxWidth.toFloat()
-                    val boundsY=constraints.maxHeight.toFloat()
-                    val transform=rememberTransformableState{zoomChange,panChange,_->
-                        val next=(scale*zoomChange).coerceIn(1f,6f)
-                        val limitX=((next-1f)*boundsX/2f).coerceAtLeast(0f)
-                        val limitY=((next-1f)*boundsY/2f).coerceAtLeast(0f)
-                        scale=next
-                        pan=if(next<=1.01f)Offset.Zero else Offset(
-                            (pan.x+panChange.x).coerceIn(-limitX,limitX),
-                            (pan.y+panChange.y).coerceIn(-limitY,limitY))
-                    }
-                    when {
-                        moving!=null->AndroidView(
-                            factory={ctx->android.widget.ImageView(ctx).apply{scaleType=android.widget.ImageView.ScaleType.FIT_CENTER}},
-                            update={it.setImageDrawable(moving)},
-                            modifier=Modifier.fillMaxSize().graphicsLayer(scaleX=scale,scaleY=scale,translationX=pan.x,translationY=pan.y)
-                                .transformable(transform).pointerInput(source){detectTapGestures(onDoubleTap={
-                                    scale=if(scale>1.1f)1f else 2f;pan=Offset.Zero
-                                })})
-                        bitmap!=null->Image(
-                            bitmap=bitmap!!.asImageBitmap(),
-                            contentDescription=title,
-                            contentScale=ContentScale.Fit,
-                            modifier=Modifier.fillMaxSize()
-                                .graphicsLayer(
-                                    scaleX=scale,scaleY=scale,
-                                    translationX=pan.x,translationY=pan.y)
-                                .transformable(transform)
-                                .pointerInput(source){
-                                    detectTapGestures(onDoubleTap={
-                                        scale=if(scale>1.1f)1f else 2f
-                                        pan=Offset.Zero
-                                    })
-                                })
-                        failed->Column(
-                            horizontalAlignment=Alignment.CenterHorizontally){
-                            Text("Image could not be decoded",
-                                color=NexusVisual.text,fontSize=14.sp)
-                            Spacer(Modifier.height(12.dp))
-                            Button(onClick={reload++},
-                                shape=RoundedCornerShape(12.dp)){
-                                Text("Retry")
-                            }
+                val drawable = (opened as? ImageOpen.Ready)?.drawable
+                val moving = drawable as? AnimatedImageDrawable
+                val bitmap = (drawable as? BitmapDrawable)?.bitmap
+                DisposableEffect(moving) {
+                    animation = moving
+                    moving?.repeatCount = AnimatedImageDrawable.REPEAT_INFINITE
+                    if (lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED)) moving?.start()
+                    onDispose { moving?.stop(); if (animation === moving) animation = null }
+                }
+                var scale by remember(source,reload){ mutableFloatStateOf(1f) }
+                var pan by remember(source,reload){ mutableStateOf(Offset.Zero) }
+                Column(Modifier.fillMaxSize().background(NexusVisual.canvas)
+                    .systemBarsPadding()){
+                    Row(Modifier.fillMaxWidth().heightIn(min=56.dp)
+                        .padding(horizontal=8.dp),
+                        verticalAlignment=Alignment.CenterVertically){
+                        TextButton(onClick={finish()},
+                            modifier=Modifier.heightIn(min=48.dp).widthIn(min=56.dp)){
+                            Text("←",fontSize=24.sp,color=NexusVisual.silver)
                         }
-                        else->CircularProgressIndicator(color=NexusVisual.silver)
+                        Text(title,color=NexusVisual.text,fontSize=15.sp,
+                            maxLines=1,overflow=TextOverflow.Ellipsis,
+                            modifier=Modifier.weight(1f))
+                        TextButton(onClick={NexusFileDetails.show(this@NexusImageViewerActivity,source,intent.type?:"image/*",title)}){
+                            Text("Details",color=NexusVisual.silver,fontSize=12.sp)
+                        }
+                        Text((scale*100f).toInt().toString()+"%",
+                            color=NexusVisual.muted,fontSize=12.sp,
+                            modifier=Modifier.padding(horizontal=10.dp))
+                    }
+                    BoxWithConstraints(Modifier.fillMaxWidth().weight(1f)
+                        .clipToBounds().background(NexusVisual.imageBackdrop),
+                        contentAlignment=Alignment.Center){
+                        val boundsX=constraints.maxWidth.toFloat()
+                        val boundsY=constraints.maxHeight.toFloat()
+                        val transform=rememberTransformableState{zoomChange,panChange,_->
+                            val next=(scale*zoomChange).coerceIn(1f,6f)
+                            val limitX=((next-1f)*boundsX/2f).coerceAtLeast(0f)
+                            val limitY=((next-1f)*boundsY/2f).coerceAtLeast(0f)
+                            scale=next
+                            pan=if(next<=1.01f)Offset.Zero else Offset(
+                                (pan.x+panChange.x).coerceIn(-limitX,limitX),
+                                (pan.y+panChange.y).coerceIn(-limitY,limitY))
+                        }
+                        when {
+                            moving!=null->AndroidView(
+                                factory={ctx->android.widget.ImageView(ctx).apply{scaleType=android.widget.ImageView.ScaleType.FIT_CENTER}},
+                                update={it.setImageDrawable(moving)},
+                                modifier=Modifier.fillMaxSize().graphicsLayer(scaleX=scale,scaleY=scale,translationX=pan.x,translationY=pan.y)
+                                    .transformable(transform).pointerInput(source){detectTapGestures(onDoubleTap={
+                                        scale=if(scale>1.1f)1f else 2f;pan=Offset.Zero
+                                    })})
+                            bitmap!=null->Image(
+                                bitmap=bitmap.asImageBitmap(),
+                                contentDescription=title,
+                                contentScale=ContentScale.Fit,
+                                modifier=Modifier.fillMaxSize()
+                                    .graphicsLayer(
+                                        scaleX=scale,scaleY=scale,
+                                        translationX=pan.x,translationY=pan.y)
+                                    .transformable(transform)
+                                    .pointerInput(source){
+                                        detectTapGestures(onDoubleTap={
+                                            scale=if(scale>1.1f)1f else 2f
+                                            pan=Offset.Zero
+                                        })
+                                    })
+                            opened is ImageOpen.Failed->Column(
+                                horizontalAlignment=Alignment.CenterHorizontally){
+                                Text((opened as ImageOpen.Failed).message,
+                                    color=NexusVisual.text,fontSize=14.sp)
+                                Spacer(Modifier.height(12.dp))
+                                Button(onClick={reload++},
+                                    shape=RoundedCornerShape(12.dp)){
+                                    Text("Retry")
+                                }
+                            }
+                            else->CircularProgressIndicator(color=NexusVisual.silver)
+                        }
                     }
                 }
             }
         }
     }
 
-    private fun boundedImage(uri:Uri):Bitmap?{
-        val direct=runCatching{decodeDescriptor(uri)}.getOrNull()
-        if(direct!=null)return direct
-        // The range proxy is not interchangeable with a sequential original stream.
-        // Retry through the original account-bound reader, not the thumbnail URL.
-        if(uri.authority!=com.openlocal.office.core.FgTeraboxDocumentsProvider.AUTHORITY)return null
-        val source=com.openlocal.office.core.FgTeraboxDocumentsProvider.scopedFile(uri)
-        require(source.size in 1..128L*1024*1024){"Image exceeds safe temporary decoding budget"}
-        val client=com.openlocal.office.core.FgTeraboxClient.forScope(this,source.scope)
-        client.requireScope(source.scope)
-        val temp=java.io.File.createTempFile("nexus-original-",".image",cacheDir)
-        try{
-            client.open(source.path).use{input->temp.outputStream().use{output->
-                val buffer=ByteArray(65536);var count=0L
-                while(true){
-                    if(Thread.currentThread().isInterrupted)throw java.io.InterruptedIOException()
-                    val n=input.read(buffer);if(n<0)break;if(n==0)continue
-                    count+=n;require(count<=source.size){"Cloud file length changed"};output.write(buffer,0,n)
-                }
-                require(count==source.size){"Incomplete cloud original"}
-            }}
-            client.requireScope(source.scope)
-            val bounds=BitmapFactory.Options().apply{inJustDecodeBounds=true}
-            BitmapFactory.decodeFile(temp.absolutePath,bounds)
-            require(bounds.outWidth>0&&bounds.outHeight>0){"Original is not a supported image"}
-            var sample=1
-            while(bounds.outWidth/sample>4096||bounds.outHeight/sample>4096||
-                (bounds.outWidth/sample).toLong()*(bounds.outHeight/sample)>12_000_000L)sample*=2
-            return BitmapFactory.decodeFile(temp.absolutePath,BitmapFactory.Options().apply{inSampleSize=sample})
-        }finally{temp.delete()}
+    private sealed interface ImageOpen {
+        data object Loading : ImageOpen
+        data class Ready(val drawable: Drawable) : ImageOpen
+        data class Failed(val message: String) : ImageOpen
     }
 
-    private fun decodeDescriptor(uri:Uri):Bitmap?{
-        val bounds=BitmapFactory.Options().apply{inJustDecodeBounds=true}
-        contentResolver.openFileDescriptor(uri,"r")?.use{
-            BitmapFactory.decodeFileDescriptor(it.fileDescriptor,null,bounds)
-        } ?: return null
-        if(bounds.outWidth<=0||bounds.outHeight<=0)return null
-        var sample=1
-        while(bounds.outWidth/sample>3072||bounds.outHeight/sample>3072||
-            (bounds.outWidth/sample).toLong()*(bounds.outHeight/sample)>10_000_000L){
-            sample*=2
-        }
-        val decode=BitmapFactory.Options().apply{inSampleSize=sample}
-        return contentResolver.openFileDescriptor(uri,"r")?.use{
-            BitmapFactory.decodeFileDescriptor(it.fileDescriptor,null,decode)
+    private fun decodeOriginal(uri: Uri, staging: File): Drawable {
+        val input = if (uri.authority == FgTeraboxDocumentsProvider.AUTHORITY) {
+            val client = FgTeraboxDocumentsProvider.clientForUri(this, uri)
+            val scope = client.metadataScope()
+            val path = FgTeraboxDocumentsProvider.cloudPath(uri)
+            val sizeHint = FgTeraboxDocumentsProvider.sizeHint(uri)
+            val size = if (sizeHint > 0) sizeHint else client.fileDetails(path).optLong("size", -1)
+            if (size < 1) throw IOException("Original size unavailable")
+            client.requireScope(scope)
+            if (size <= 128L * 1024L * 1024L) {
+                if (cacheDir.usableSpace < size + 16L * 1024L * 1024L)
+                    throw IOException("Temporary image space unavailable")
+                client.open(path).use { source ->
+                    staging.outputStream().use { output ->
+                        val buffer = ByteArray(128 * 1024)
+                        var received = 0L
+                        while (true) {
+                            if (Thread.currentThread().isInterrupted) throw InterruptedIOException()
+                            val count = source.read(buffer)
+                            if (count < 0) break
+                            if (count > size - received) throw IOException("Cloud file length changed")
+                            output.write(buffer, 0, count)
+                            received += count
+                        }
+                        if (received != size) throw IOException("Incomplete cloud original")
+                    }
+                }
+                client.requireScope(scope)
+                ImageDecoder.createSource(staging)
+            } else ImageDecoder.createSource(contentResolver, uri)
+        } else ImageDecoder.createSource(contentResolver, uri)
+
+        return ImageDecoder.decodeDrawable(input) { decoder, info, _ ->
+            val width = info.size.width
+            val height = info.size.height
+            val maxPixels = if (info.isAnimated) 3_500_000.0 else 14_000_000.0
+            val maxDimension = if (info.isAnimated) 2304.0 else 6000.0
+            val ratio = minOf(1.0, maxDimension / maxOf(width, height),
+                sqrt(maxPixels / (width.toDouble() * height)))
+            if (ratio < 1.0) decoder.setTargetSize(maxOf(1,(width*ratio).toInt()), maxOf(1,(height*ratio).toInt()))
         }
     }
 }

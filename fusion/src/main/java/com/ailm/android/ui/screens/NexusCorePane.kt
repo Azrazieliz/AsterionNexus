@@ -19,7 +19,6 @@ import com.ailm.android.ui.viewmodel.AppViewModel
 @Composable
 fun NexusCorePane(section:String,onRoute:(String)->Unit){
     val context=LocalContext.current
-    val vm:AppViewModel=viewModel()
     val root=when(section){
         "CoreGallery"->AppDestination.LibraryBrowser
         "Collections"->AppDestination.Collections
@@ -29,19 +28,32 @@ fun NexusCorePane(section:String,onRoute:(String)->Unit){
         else->if(section.startsWith("Core:"))AppDestination.valueOf(section.substringAfter(":")) else AppDestination.Automation
     }
     var active by rememberSaveable(section){mutableStateOf(root.name)}
+    var attempt by remember { mutableIntStateOf(0) }
     var bootReady by remember{mutableStateOf(AppBootstrap.isInitializationCompleted())}
-    LaunchedEffect(Unit){
+    LaunchedEffect(attempt){
         AppBootstrap.initializeApplication(context.applicationContext)
         AppBootstrap.awaitInitialization()
         bootReady=true
     }
     if(!bootReady||!AppBootstrap.isRuntimeInitialized()){
         Box(Modifier.fillMaxSize(),contentAlignment=Alignment.Center){
-            if(!bootReady)CircularProgressIndicator()
-            else Text(AppBootstrap.initializationFailure()?:"Core runtime unavailable; saved data retained")
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                if(!bootReady) {
+                    CircularProgressIndicator()
+                    Text("Opening the artwork catalog", style = MaterialTheme.typography.bodyMedium)
+                } else {
+                    Text("The artwork catalog could not be opened", style = MaterialTheme.typography.bodyMedium)
+                    TextButton(onClick = {
+                        bootReady = false
+                        AppBootstrap.retryInitialization(context.applicationContext)
+                        attempt++
+                    }) { Text("Retry") }
+                }
+            }
         }
         return
     }
+    val vm:AppViewModel=viewModel()
     val screen=AppDestination.valueOf(active)
     BackHandler(enabled=screen!=root){active=root.name}
     fun navigate(next:AppDestination){

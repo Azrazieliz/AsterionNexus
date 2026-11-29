@@ -41,8 +41,9 @@ public final class FgRounderOriginalPreviews {
         for(byte b:hash)result.append(String.format(Locale.ROOT,"%02x",b&255));
         return result.toString();
     }
-    private File cache(String path)throws Exception{
-        String key=digest(cloud.metadataScope()+":"+path);
+    private File cache(String path,long size,long modified)throws Exception{
+        String identity=cloud.metadataScope()+":"+path;
+        String key=digest(size<0?identity:identity+":"+size+":"+modified);
         File shard=new File(new File(context.getFilesDir(),"rounder-original-preview-v1"),
             key.substring(0,2));
         if(!shard.isDirectory()&&!shard.mkdirs())
@@ -82,10 +83,14 @@ public final class FgRounderOriginalPreviews {
     }
     /** A JPEG for a still-image library card, generated from the ORIGINAL. */
     public InputStream openStill(String path)throws Exception{
+        return openStill(path,-1L,0L);
+    }
+
+    public InputStream openStill(String path,long size,long modified)throws Exception{
         if(path==null||!path.startsWith("/")||
            !FgTeraboxClient.image(path)||path.toLowerCase(Locale.ROOT).endsWith(".gif"))
             throw new IOException("Not a still-image path");
-        File cached=cache(path);
+        File cached=cache(path,size,modified);
         if(validJpeg(cached)){
             cached.setLastModified(System.currentTimeMillis());
             return new FileInputStream(cached);
