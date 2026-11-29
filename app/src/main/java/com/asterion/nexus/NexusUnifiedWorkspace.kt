@@ -169,7 +169,7 @@ fun NexusWorkspace(
 ){
     when(section){
         "EpisodeAssembly"->NexusEpisodeAssemblyPane(onLibraryRefresh)
-        "Modules"->NexusAcquisitionCatalog(false,onLibraryRefresh)
+        "Modules"->NexusDonorModules()
         "Suggestions"->NexusAcquisitionCatalog(true,onLibraryRefresh)
         "Search"->NexusUnifiedSearch(onOpen,onLibraryRefresh)
         "Transfers"->NexusUnifiedTransfers(onOpen)
@@ -191,9 +191,9 @@ private fun NexusUnifiedSearch(
     val scope=rememberCoroutineScope()
     val main=remember{Handler(Looper.getMainLooper())}
     var term by remember{mutableStateOf("")}
-    var online by remember{mutableStateOf(false)}
+    val online=true
     var onlineMode by remember{mutableStateOf(0)}
-    var status by remember{mutableStateOf("No query has been sent online.")}
+    var status by remember{mutableStateOf("")}
     var loading by remember{mutableStateOf(false)}
     var hits by remember{mutableStateOf<List<NexusUnifiedEntry>>(emptyList())}
     var providerErrors by remember{mutableStateOf<List<String>>(emptyList())}
@@ -281,7 +281,7 @@ private fun NexusUnifiedSearch(
                 filename=j.optString("filename").takeIf{it.isNotBlank()})
         }
         val prior=hits.mapNotNull{it.web}.toSet()
-        moreOnline=mode==0&&page<1000&&incoming.any{it.web !in prior}
+        moreOnline=page<1000&&incoming.any{it.web !in prior}
         hits=(hits+incoming).distinctBy{if(it.web!=null)"web:"+it.web else it.account+":"+(it.path?:it.uri?.toString()?:it.title)+":"+it.chapter}
         searchPage=page
         completedQuery=query;completedMode=mode
@@ -336,47 +336,29 @@ private fun NexusUnifiedSearch(
         val query=term.trim()
         if(query.length !in 2..180){status="Enter 2–180 characters";return}
         val token=generation.incrementAndGet()
-        loading=true;localBusy=true;hits=emptyList();providerErrors=emptyList();providerCount=0;searchPage=0;moreOnline=false;providerFilter="";completedQuery="";completedMode=-1;localPage=0;localMore=false;localQuery=query;status="Searching Nexus sources"
+        loading=true;localBusy=true;hits=emptyList();providerErrors=emptyList();providerCount=0;searchPage=0;moreOnline=false;providerFilter="";completedQuery="";completedMode=-1;localPage=0;localMore=false;localQuery=query;status="Searching external providers"
         val requestedMode=onlineMode
-        val requestedOnline=online
+        localBusy=false
         scope.launch{
-            val failures=mutableListOf<String>()
-            kotlinx.coroutines.supervisorScope{
-                val local=launch{
-                    try{localResults(query,0,token)}
-                    catch(e:Exception){failures.add("Local: "+e.message.orEmpty().take(100))}
-                    finally{if(token==generation.get())localBusy=false}
-                }
-                val remote=launch{
-                    try{withContext(Dispatchers.IO){
-                        for(tree in NexusSourceRegistry(ctx).roots()){safIndex.ensure(tree,false);safIndex.search(tree,query,"all",0,token)}
-                        cloudIndexes.forEach{index->index.ensure(false);index.search(query,"all",0,token)}
-                    }}catch(e:Exception){failures.add("Cloud/folders: "+e.message.orEmpty().take(100))}
-                }
-                val web=launch{
-                    if(requestedOnline)try{providerPage(query,requestedMode,0,token)}
-                    catch(e:Exception){failures.add("Providers: "+e.message.orEmpty().take(100))}
-                }
-                local.join();remote.join();web.join()
-            }
-            if(token==generation.get()){loading=false;status="Found "+hits.size+" matches"+if(failures.isEmpty())"" else " · "+failures.joinToString(" · ")}
+            try{
+                providerPage(query,requestedMode,0,token)
+                if(token==generation.get())status=if(providerCount==0)"No external providers responded" else "Found "+hits.size+" matches"
+            }catch(e:Exception){
+                if(e is CancellationException)throw e
+                if(token==generation.get())status="External provider search failed. Retry."
+            }finally{if(token==generation.get())loading=false}
         }
     }
-    Column(Modifier.fillMaxSize().padding(horizontal=20.dp,vertical=12.dp)){
-        UnifiedHeading("Discover",
-            "Find originals, book passages, gallery images and connected cloud files together")
-        UnifiedField(term,{term=it},"Search all indexed sources")
-        Row(verticalAlignment=Alignment.CenterVertically){
-            Checkbox(checked=online,onCheckedChange={online=it},
-                colors=CheckboxDefaults.colors(checkedColor=C_SILVER))
-            Text("Search public web too",color=C_TEXT,fontSize=12.sp,
-                modifier=Modifier.weight(1f))
-            UnifiedButton(if(loading)"Searching…" else "Search",!loading){execute()}
-        }
-        if(online)Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(6.dp)){
-            listOf(0 to "Videos",3 to "Games",4 to "Books").forEach{(mode,label)->
+    Column(Modifier.fillMaxSize().padding(horizontal=12.dp,vertical=8.dp)){
+        UnifiedField(term,{term=it},"Search downloadable media")
+        Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(6.dp)){
+            listOf(0 to "Videos",1 to "Adult videos",2 to "Animation",3 to "Games",4 to "Books").forEach{(mode,label)->
                 FilterChip(selected=onlineMode==mode,onClick={onlineMode=mode},label={Text(label)})
             }
+        }
+        Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){
+            UnifiedButton(if(loading)"Searching…" else "Search",!loading){execute()}
+            if(loading)TextButton(onClick={generation.incrementAndGet();loading=false;status="Search stopped"}){Text("Stop")}
         }
         Text(status,color=C_MUTED,fontSize=12.sp,modifier=Modifier.padding(vertical=11.dp))
         if(online&&(providerCount>0||providerErrors.isNotEmpty())){
@@ -476,6 +458,27 @@ private suspend fun acquireNexusEntry(activity:Activity,item:NexusUnifiedEntry):
             val indexed=IndexedItem(url,item.title,item.preview,source,area,item.kind,System.currentTimeMillis(),false)
             withContext(Dispatchers.Main){AuthenticatedItemDownloader.download(activity,indexed)}
             return "Native original resolution requested; access and verification pending"
+        }
+    }
+}
+
+@Composable
+private fun NexusDonorModules(){
+    val ctx=LocalContext.current as Activity
+    val modules=listOf("Artwork / Pixiv" to "Pixiv","Social / X" to "X","Cosplay" to "Site",
+        "Videos" to "Porn","Animated videos" to "Hentai","Books / comics" to "Books",
+        "Torrents / games" to "Torrents","3D assets" to "Assets","Creators" to "CreatorDiscovery","Sources" to "Sources")
+    LazyVerticalGrid(columns=GridCells.Fixed(2),contentPadding=PaddingValues(12.dp),
+        horizontalArrangement=Arrangement.spacedBy(10.dp),verticalArrangement=Arrangement.spacedBy(10.dp)){
+        items(modules,key={it.second}){(label,page)->
+            Surface(modifier=Modifier.fillMaxWidth().heightIn(min=106.dp).clickable{
+                ctx.startActivity(Intent(ctx,com.azrael.pixivdumpsync.AsterionHomeActivity::class.java)
+                    .putExtra("asterion_page",page).putExtra("nexus_module_context",true))
+            },shape=RoundedCornerShape(12.dp),color=C_CARD){
+                Box(Modifier.fillMaxWidth().padding(16.dp),contentAlignment=Alignment.CenterStart){
+                    Text(label,color=C_TEXT,fontWeight=FontWeight.Medium,fontSize=16.sp)
+                }
+            }
         }
     }
 }

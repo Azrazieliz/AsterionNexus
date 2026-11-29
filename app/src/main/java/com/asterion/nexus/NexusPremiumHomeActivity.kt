@@ -280,11 +280,16 @@ private val MutedColor=NexusVisual.muted
 private fun NexusSkin(content:@Composable ()->Unit){
     val palette=darkColorScheme(
         primary=SilverColor,onPrimary=CanvasColor,
-        secondary=Color(0xFFC1C8D2),surface=CanvasColor,onSurface=IvoryColor,
-        surfaceVariant=PaneColor,onSurfaceVariant=MutedColor,
+        primaryContainer=PaneColor,onPrimaryContainer=IvoryColor,
+        secondary=SilverColor,onSecondary=CanvasColor,secondaryContainer=PaneColor,onSecondaryContainer=IvoryColor,
+        tertiary=SilverColor,onTertiary=CanvasColor,tertiaryContainer=PaneColor,onTertiaryContainer=IvoryColor,
+        surface=CanvasColor,onSurface=IvoryColor,surfaceVariant=PaneColor,onSurfaceVariant=MutedColor,
+        surfaceContainer=PaneColor,surfaceContainerHigh=PaneColor,surfaceContainerHighest=PaneColor,
         outline=BorderColor,background=CanvasColor,onBackground=IvoryColor
     )
-    MaterialTheme(colorScheme=palette,typography=Typography(),content=content)
+    MaterialTheme(colorScheme=palette,typography=Typography()){
+        Surface(Modifier.fillMaxSize(),color=CanvasColor,contentColor=IvoryColor){content()}
+    }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -307,7 +312,7 @@ private fun NexusHome(
     )
     var libraryContext by rememberSaveable { mutableStateOf("Gallery") }
     var organisingContext by rememberSaveable { mutableStateOf("Activity") }
-    var downloadingContext by rememberSaveable { mutableStateOf("Search") }
+    var downloadingContext by rememberSaveable { mutableStateOf("Modules") }
     var showMore by remember { mutableStateOf(false) }
     var showMigration by remember { mutableStateOf(false) }
     if(showMigration)NexusMigrationDialog{showMigration=false}
@@ -392,7 +397,7 @@ private fun NexusHome(
                         showSearch=!showSearch
                         if(!showSearch){focus.clearFocus();onQuery("")}
                     }){NexusActionMark(if(showSearch)"Close" else "Search",SilverColor,22,if(showSearch)"Close search" else "Search Library")}
-                    if(destination=="Library"&&context=="Videos")TextButton(onClick={onRoute("EpisodeAssembly")}){Text("Assemble")}
+
                     if(destination=="Downloading"&&context=="Search")
                         TextButton(onClick=onAcquire){Text("Direct URL")}
                     Box{
@@ -401,6 +406,7 @@ private fun NexusHome(
                             if(destination=="Organising")DropdownMenuItem(text={Text("Automatic cloud organization")},onClick={showMore=false;NexusOrganizationActions.show(activity)})
                             if(destination=="Organising")DropdownMenuItem(text={Text("Cloud move history")},onClick={showMore=false;NexusCloudActions.history(activity)})
                             if(destination=="Library")DropdownMenuItem(text={Text("Import file")},onClick={showMore=false;onImport()})
+                            if(destination=="Library"&&context=="Videos")DropdownMenuItem(text={Text("Assemble episodes")},onClick={showMore=false;onRoute("EpisodeAssembly")})
                             if(destination=="Organising")DropdownMenuItem(text={Text("Migrate donor data")},onClick={showMore=false;showMigration=true})
                             DropdownMenuItem(text={Text("Runtime diagnostics")},onClick={
                                 showMore=false;onRoute("Intelligence")

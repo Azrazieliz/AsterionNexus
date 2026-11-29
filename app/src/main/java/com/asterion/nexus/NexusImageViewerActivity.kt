@@ -153,6 +153,38 @@ class NexusImageViewerActivity : ComponentActivity() {
     }
 
     private fun boundedImage(uri:Uri):Bitmap?{
+        val direct=runCatching{decodeDescriptor(uri)}.getOrNull()
+        if(direct!=null)return direct
+        // The range proxy is not interchangeable with a sequential original stream.
+        // Retry through the original account-bound reader, not the thumbnail URL.
+        if(uri.authority!=com.openlocal.office.core.FgTeraboxDocumentsProvider.AUTHORITY)return null
+        val source=com.openlocal.office.core.FgTeraboxDocumentsProvider.scopedFile(uri)
+        require(source.size in 1..128L*1024*1024){"Image exceeds safe temporary decoding budget"}
+        val client=com.openlocal.office.core.FgTeraboxClient.forScope(this,source.scope)
+        client.requireScope(source.scope)
+        val temp=java.io.File.createTempFile("nexus-original-",".image",cacheDir)
+        try{
+            client.open(source.path).use{input->temp.outputStream().use{output->
+                val buffer=ByteArray(65536);var count=0L
+                while(true){
+                    if(Thread.currentThread().isInterrupted)throw java.io.InterruptedIOException()
+                    val n=input.read(buffer);if(n<0)break;if(n==0)continue
+                    count+=n;require(count<=source.size){"Cloud file length changed"};output.write(buffer,0,n)
+                }
+                require(count==source.size){"Incomplete cloud original"}
+            }}
+            client.requireScope(source.scope)
+            val bounds=BitmapFactory.Options().apply{inJustDecodeBounds=true}
+            BitmapFactory.decodeFile(temp.absolutePath,bounds)
+            require(bounds.outWidth>0&&bounds.outHeight>0){"Original is not a supported image"}
+            var sample=1
+            while(bounds.outWidth/sample>4096||bounds.outHeight/sample>4096||
+                (bounds.outWidth/sample).toLong()*(bounds.outHeight/sample)>12_000_000L)sample*=2
+            return BitmapFactory.decodeFile(temp.absolutePath,BitmapFactory.Options().apply{inSampleSize=sample})
+        }finally{temp.delete()}
+    }
+
+    private fun decodeDescriptor(uri:Uri):Bitmap?{
         val bounds=BitmapFactory.Options().apply{inJustDecodeBounds=true}
         contentResolver.openFileDescriptor(uri,"r")?.use{
             BitmapFactory.decodeFileDescriptor(it.fileDescriptor,null,bounds)

@@ -41,7 +41,12 @@ def check():
     assert "NexusSectionRail(choices,context)" in shell and "FilterChip(selected=context==choice" not in shell
     assert "librarySearch&&showSearch" in shell and "splashScreen.setOnExitAnimationListener" in shell
     cloud_media=(APP/"java/com/asterion/nexus/NexusCloudMediaPane.kt").read_text(encoding="utf-8")
-    assert "override fun onProgress(raw:String){main.post" in cloud_media and "rememberLazyStaggeredGridState()" in cloud_media
+    assert "client.listPageCached(path,page)" in cloud_media and "rememberLazyStaggeredGridState()" in cloud_media
+    assert "NexusFolderPolicy.directChild(path,child)" in cloud_media
+    assert "index.search(" not in cloud_media, "Directory browsing must not require global indexing"
+    search=workspace.split("    fun execute(){",1)[1].split("    Column(",1)[0]
+    assert "providerPage(query,requestedMode,0,token)" in search and "cloudIndexes.forEach" not in search and "localResults(" not in search
+    assert "NexusDonorModules()" in workspace and "nexus_module_context" in workspace
     assert 'effectiveCloudScope' in shell and 'onRoute("CloudConnect")' in shell
     publication=(APP/"java/com/asterion/nexus/NexusCloudPublication.kt").read_text(encoding="utf-8")
     add=publication.split('fun addAccount(',1)[1].split('fun selectAccount(',1)[0]

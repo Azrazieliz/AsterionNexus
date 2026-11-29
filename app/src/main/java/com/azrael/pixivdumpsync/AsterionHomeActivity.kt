@@ -293,8 +293,9 @@ class AsterionHomeActivity:Activity(){
         window.statusBarColor=theme.background
         window.navigationBarColor=theme.background
         val requested=intent?.getStringExtra("asterion_page")
+        val contextual=intent?.getBooleanExtra("nexus_module_context",false)==true
         page=requested?.takeIf{it in setOf(
-            "Home","Pixiv","Site","Porn","Hentai","Sources","Queue","Settings")}
+            "Home","Pixiv","Site","Porn","Hentai","Sources","Queue","Settings","Books","Toonily","Torrents","Assets","Search","Recommend","CreatorDiscovery","X")}
             ?:getSharedPreferences("asterion_display",MODE_PRIVATE)
                 .getString("start_page","Home").orEmpty().takeIf{it in pages} ?: "Home"
         root=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL;setBackgroundColor(theme.background)}
@@ -308,9 +309,9 @@ class AsterionHomeActivity:Activity(){
             setOnClickListener{navigateBack()}
         }
         head.addView(backControl,LinearLayout.LayoutParams(dp(38),dp(48)))
-        head.addView(theme.brandMark(this,47),LinearLayout.LayoutParams(dp(47),dp(47)))
+        if(!contextual)head.addView(theme.brandMark(this,47),LinearLayout.LayoutParams(dp(47),dp(47)))
         val label=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL;setPadding(dp(11),0,0,0)}
-        label.addView(text("ASTERION",19f,theme.white,true))
+        if(!contextual)label.addView(text("ASTERION",19f,theme.white,true))
         pageContext=text("Downloader · Home",11f,theme.secondary)
         label.addView(pageContext)
         head.addView(label,LinearLayout.LayoutParams(0,-2,1f))
@@ -393,14 +394,15 @@ class AsterionHomeActivity:Activity(){
                 leftMargin=dp(2);rightMargin=dp(2)
             })
         }
-        root.addView(tabs)
+        if(!contextual)root.addView(tabs) else tabs.visibility=View.GONE
         // Android 15+ enforces edge-to-edge: keep the status/navigation bars clear.
         if(android.os.Build.VERSION.SDK_INT>=30){
             root.setOnApplyWindowInsetsListener{_,insets->
                 val status=insets.getInsets(android.view.WindowInsets.Type.statusBars())
                 val navigation=insets.getInsets(android.view.WindowInsets.Type.navigationBars())
                 head.setPadding(dp(14),dp(12)+status.top,dp(14),dp(12))
-                tabs.setPadding(dp(5),dp(7),dp(5),dp(7)+navigation.bottom)
+                if(contextual)body.setPadding(dp(17),dp(5),dp(17),dp(34)+navigation.bottom)
+                else tabs.setPadding(dp(5),dp(7),dp(5),dp(7)+navigation.bottom)
                 insets
             }
         }
@@ -472,9 +474,11 @@ class AsterionHomeActivity:Activity(){
     }
     @Suppress("DEPRECATION")
     override fun onBackPressed(){
-        if(history.isNotEmpty() || page!="Home")navigateBack() else super.onBackPressed()
+        if(intent?.getBooleanExtra("nexus_module_context",false)==true&&history.isEmpty())finish()
+        else if(history.isNotEmpty() || page!="Home")navigateBack() else super.onBackPressed()
     }
     private fun navigateBack(){
+        if(intent?.getBooleanExtra("nexus_module_context",false)==true&&history.isEmpty()){finish();return}
         val previous=if(history.isNotEmpty())history.removeLast() else "Home"
         if(::scroller.isInitialized)pageScroll[page]=scroller.scrollY
         page=previous
@@ -522,7 +526,7 @@ class AsterionHomeActivity:Activity(){
             emergencyLabel.contentDescription=if(isActive)
                 "Pause all downloads and sync" else "Resume downloads and sync"
         }
-        backControl.visibility=if(page in pages && history.isEmpty())View.GONE else View.VISIBLE
+        backControl.visibility=if(intent?.getBooleanExtra("nexus_module_context",false)==true)View.VISIBLE else if(page in pages && history.isEmpty())View.GONE else View.VISIBLE
         pageContext.text=when(page){
             "Queue"->"Downloads"
             "Add"->"Add source"
