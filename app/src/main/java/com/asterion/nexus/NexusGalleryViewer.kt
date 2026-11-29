@@ -140,6 +140,7 @@ internal fun NexusImageChrome(item:NexusGalleryItem,index:Int,total:Int,hasMore:
     }
 }
 
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
 internal fun NexusImageSurface(item:NexusGalleryItem,modifier:Modifier=Modifier,preview:Bitmap?=null,onTap:()->Unit,onZoom:(Boolean)->Unit={}){
     val context=LocalContext.current.applicationContext
