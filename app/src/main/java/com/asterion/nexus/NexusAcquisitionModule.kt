@@ -26,18 +26,20 @@ import com.azrael.pixivdumpsync.AssetsPanel
 import com.azrael.pixivdumpsync.NocturneDesign
 import com.azrael.pixivdumpsync.UnifiedVideoFlowFeatures
 
-internal enum class AcquisitionModule(val title: String) {
-    Pixiv("Artwork · Pixiv"),
-    Social("Social · X"),
-    Cosplay("Cosplay"),
-    Video("Videos"),
-    AdultVideo("Adult videos"),
-    AnimatedVideo("Animated videos"),
-    Books("Books and comics"),
-    Torrents("Torrents and games"),
-    Assets("3D assets"),
-    Creators("Creators"),
-    Sources("Monitored sources");
+internal enum class AcquisitionModule(val title:String, val symbol:Int) {
+    // The donor's eight primary identities and original ordering. The extra
+    // approved routes remain accessible in this same directory.
+    AdultVideo("Porn",com.azrael.pixivdumpsync.R.drawable.ic_source_video),
+    AnimatedVideo("Hentai",com.azrael.pixivdumpsync.R.drawable.ic_source_video),
+    Pixiv("Pixiv",com.azrael.pixivdumpsync.R.drawable.ic_source_pixiv),
+    Social("X",com.azrael.pixivdumpsync.R.drawable.ic_source_x),
+    Cosplay("Cosplay",com.azrael.pixivdumpsync.R.drawable.ic_source_kyora),
+    Books("Books",com.azrael.pixivdumpsync.R.drawable.ic_source_toonily),
+    Torrents("Torrents & Games",com.azrael.pixivdumpsync.R.drawable.ic_source_video),
+    Assets("3D Assets",com.azrael.pixivdumpsync.R.drawable.ic_source_koikatsu),
+    Video("Videos",com.azrael.pixivdumpsync.R.drawable.ic_videoflow),
+    Creators("Creators",com.azrael.pixivdumpsync.R.drawable.ic_source_creator),
+    Sources("Monitored sources",com.azrael.pixivdumpsync.R.drawable.ic_source_site);
 
     val route: String get() = "Acquire:$name"
 

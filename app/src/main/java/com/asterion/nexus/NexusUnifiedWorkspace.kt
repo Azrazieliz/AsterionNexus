@@ -43,6 +43,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -420,13 +421,18 @@ private suspend fun acquireNexusEntry(activity:Activity,item:NexusUnifiedEntry):
 
 @Composable
 private fun NexusDonorModules(onRoute: (String) -> Unit){
-    LazyVerticalGrid(columns=GridCells.Fixed(2),contentPadding=PaddingValues(12.dp),
-        horizontalArrangement=Arrangement.spacedBy(10.dp),verticalArrangement=Arrangement.spacedBy(10.dp)){
+    LazyVerticalGrid(columns=GridCells.Fixed(2),contentPadding=PaddingValues(horizontal=10.dp,vertical=6.dp),
+        horizontalArrangement=Arrangement.spacedBy(8.dp),verticalArrangement=Arrangement.spacedBy(8.dp)){
         items(AcquisitionModule.entries,key={it.name}){ module ->
-            Surface(modifier=Modifier.fillMaxWidth().heightIn(min=90.dp).clickable { onRoute(module.route) },
-                shape=RoundedCornerShape(12.dp),color=C_CARD){
-                Box(Modifier.fillMaxWidth().padding(16.dp),contentAlignment=Alignment.CenterStart){
-                    Text(module.title,color=C_TEXT,fontWeight=FontWeight.Medium,fontSize=16.sp)
+            Surface(modifier=Modifier.fillMaxWidth().aspectRatio(1.48f).clickable { onRoute(module.route) },
+                shape=RoundedCornerShape(18.dp),color=C_CARD){
+                Column(Modifier.fillMaxSize().padding(10.dp),horizontalAlignment=Alignment.CenterHorizontally,
+                    verticalArrangement=Arrangement.Center){
+                    Icon(painterResource(module.symbol),contentDescription=null,
+                        modifier=Modifier.size(42.dp),tint=C_SILVER)
+                    Spacer(Modifier.height(9.dp))
+                    Text(module.title,color=C_TEXT,fontWeight=FontWeight.Medium,fontSize=15.sp,
+                        maxLines=2,textAlign=androidx.compose.ui.text.style.TextAlign.Center)
                 }
             }
         }

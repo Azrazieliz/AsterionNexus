@@ -234,10 +234,17 @@ internal fun NexusCloudMediaPane(
 
     LaunchedEffect(directory) { loadPages(initial = true) }
 
-    val folders by remember(directory, query, category) { derivedStateOf {
+    val allFolders by remember(directory, query, category) { derivedStateOf {
         directory.folders.filter { query.isBlank() || it.name.contains(query, true) }
             .sortedByDescending { NexusFolderPolicy.preferredFolder(category, it.path) }
     } }
+    // The media shelf highlights actual matching roots from the account,
+    // never synthesizes folders, and keeps every other root one tap away.
+    var showAllRoots by rememberSaveable(category,accountScope,path){mutableStateOf(false)}
+    val preferredRoots=if(path=="/"&&query.isBlank()&&category!="Assets"&&category!="Assets/Files")
+        allFolders.filter{NexusFolderPolicy.preferredFolder(category,it.path)} else emptyList()
+    val canGroupRoots=preferredRoots.isNotEmpty()&&preferredRoots.size<allFolders.size
+    val folders=if(canGroupRoots&&!showAllRoots)preferredRoots else allFolders
     val rows by remember(directory, query) { derivedStateOf {
         val available = directory.files.toList()
         if (query.isBlank()) available else available.filter { it.name.contains(query, true) }
@@ -271,7 +278,10 @@ internal fun NexusCloudMediaPane(
         if(images.any{it.key==chosen}){
             NexusGalleryDialog(images,chosen,hasMore,busy,failed,
                 onMore={prefetch(rows.lastIndex,rows.size,1)},
-                onRetry={requestMore(refresh=true)},onClose={gallerySelection=null})
+                onRetry={requestMore(refresh=true)},onClose={gallerySelection=null},
+                preview={entry->rows.firstOrNull{it.key==entry.key}?.let{original->
+                    cloudPreview(original,clients,previewDispatcher,book=false)
+                }})
         }else if(!busy&&directory.next.isNotEmpty()){
             LaunchedEffect(chosen){gallerySelection=null}
         }
@@ -297,6 +307,9 @@ internal fun NexusCloudMediaPane(
                         TextButton(onClick = { searchAllFolders = true }) { Text("Search all folders") }
                     } else if (category == "Gallery") {
                         TextButton(onClick = { density = if (density >= 5) 2 else density + 1 }) { Text("$density columns") }
+                    }
+                    if(canGroupRoots)TextButton(onClick={showAllRoots=!showAllRoots}){
+                        Text(if(showAllRoots)"Media roots" else "All folders")
                     }
                     if (failed) TextButton(onClick = { requestMore(refresh = true) }) { Text("Retry") }
                     else if (hasMore && !busy) {

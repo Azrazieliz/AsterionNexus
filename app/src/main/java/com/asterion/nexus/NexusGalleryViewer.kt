@@ -74,7 +74,8 @@ internal data class NexusGalleryItem(val key:String,val uri:Uri,val mime:String,
 @Composable
 internal fun NexusGalleryDialog(
     items:List<NexusGalleryItem>, initialKey:String, hasMore:Boolean, loading:Boolean,
-    failed:Boolean, onMore:()->Unit, onRetry:()->Unit, onClose:()->Unit
+    failed:Boolean, onMore:()->Unit, onRetry:()->Unit, onClose:()->Unit,
+    preview:@Composable (NexusGalleryItem)->Bitmap?={null}
 ){
     val initial=items.indexOfFirst{it.key==initialKey}
     if(initial<0){LaunchedEffect(initialKey){onClose()};return}
@@ -92,9 +93,12 @@ internal fun NexusGalleryDialog(
                 val item=items[index]
                 // Do not decode every composed neighbour. The selected original
                 // starts as soon as the pager settles, with cancellation on exit.
+                val thumbnail=preview(item)
                 if(index==pager.currentPage)key(item.key){
-                    NexusImageSurface(item,Modifier.fillMaxSize(),
+                    NexusImageSurface(item,Modifier.fillMaxSize(),preview=thumbnail,
                         onTap={chrome=!chrome},onZoom={zoomed=it})
+                }else if(thumbnail!=null){
+                    Image(thumbnail.asImageBitmap(),item.title,Modifier.fillMaxSize(),contentScale=ContentScale.Fit)
                 }
             }
             if(chrome&&current!=null){
@@ -134,7 +138,7 @@ internal fun NexusImageChrome(item:NexusGalleryItem,index:Int,total:Int,hasMore:
 }
 
 @Composable
-internal fun NexusImageSurface(item:NexusGalleryItem,modifier:Modifier=Modifier,onTap:()->Unit,onZoom:(Boolean)->Unit={}){
+internal fun NexusImageSurface(item:NexusGalleryItem,modifier:Modifier=Modifier,preview:Bitmap?=null,onTap:()->Unit,onZoom:(Boolean)->Unit={}){
     val context=LocalContext.current.applicationContext
     val lifecycle=LocalLifecycleOwner.current.lifecycle
     var reload by remember(item.key){mutableIntStateOf(0)}
@@ -238,7 +242,9 @@ internal fun NexusImageSurface(item:NexusGalleryItem,modifier:Modifier=Modifier,
                 TextButton(onClick=onTap){Text("Viewer controls")}
             }
             else->Box(Modifier.fillMaxSize().pointerInput(item.key){detectTapGestures(onTap={onTap()})},contentAlignment=Alignment.Center){
-                CircularProgressIndicator(color=NexusVisual.silver)
+                if(preview!=null)Image(preview.asImageBitmap(),item.title,Modifier.fillMaxSize(),contentScale=ContentScale.Fit)
+                CircularProgressIndicator(Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(20.dp).size(28.dp),
+                    color=NexusVisual.silver,strokeWidth=2.dp)
             }
         }
     }
