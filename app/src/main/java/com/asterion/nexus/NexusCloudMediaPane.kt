@@ -257,13 +257,29 @@ internal fun NexusCloudMediaPane(
             more()
         }
     }
-    fun open(item: CloudMedia) { onOpen(item.uri, item.mime, item.name, -1) }
+    var gallerySelection by rememberSaveable(path,selectedIds,category,query){mutableStateOf<String?>(null)}
+    fun open(item: CloudMedia) {
+        if(category=="Gallery")gallerySelection=item.key
+        else onOpen(item.uri,item.mime,item.name,-1)
+    }
     fun details(item: CloudMedia) { NexusFileDetails.show(activity, item.uri, item.mime, item.name) }
 
+    // Keep the directory/grid composed beneath the viewer, including scroll
+    // position, original account scopes and the live metadata page cursor.
+    gallerySelection?.let{chosen->
+        val images=rows.map{NexusGalleryItem(it.key,it.uri,it.mime,it.name)}
+        if(images.any{it.key==chosen}){
+            NexusGalleryDialog(images,chosen,hasMore,busy,failed,
+                onMore={prefetch(rows.lastIndex,rows.size,1)},
+                onRetry={requestMore(refresh=true)},onClose={gallerySelection=null})
+        }else if(!busy&&directory.next.isNotEmpty()){
+            LaunchedEffect(chosen){gallerySelection=null}
+        }
+    }
+
     // Avoid scanning an unrelated large directory just because this shelf is empty.
-    LaunchedEffect(directory, busy, hasMore, rows.isEmpty(), folders.isEmpty()) {
-        if (!busy && hasMore && !failed && rows.isEmpty() && folders.isEmpty() &&
-            directory.next.values.maxOrNull() == 2) prefetch(0, 0, 1)
+    LaunchedEffect(directory, busy, hasMore, rows.isEmpty(), folders.isEmpty(), directory.next.toMap()) {
+        if (!busy && hasMore && !failed && rows.isEmpty() && folders.isEmpty() && path != "/") prefetch(0, 0, 1)
     }
 
     key(path, selectedIds.joinToString(","), category) {

@@ -1,0 +1,257 @@
+package com.asterion.nexus
+
+import android.graphics.Bitmap
+import android.graphics.ImageDecoder
+import android.graphics.drawable.AnimatedImageDrawable
+import android.graphics.drawable.BitmapDrawable
+import android.graphics.drawable.Drawable
+import androidx.compose.ui.viewinterop.AndroidView
+import android.net.Uri
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.rememberTransformableState
+import androidx.compose.foundation.gestures.transformable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.openlocal.office.core.FgTeraboxClient
+import com.openlocal.office.core.FgTeraboxDocumentsProvider
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.runInterruptible
+import java.io.File
+import java.io.IOException
+import java.io.InterruptedIOException
+import java.util.UUID
+import kotlin.math.sqrt
+
+import android.app.Activity
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.compose.ui.graphics.Color
+import androidx.compose.runtime.saveable.rememberSaveable
+import kotlin.math.min
+import kotlin.math.max
+
+internal data class NexusGalleryItem(val key:String,val uri:Uri,val mime:String,val title:String)
+
+/** One original viewer for the Gallery collection and individually opened files.
+ * Only the selected image is decoded; neighbouring pages retain their identities
+ * and use metadata-only pagination in the caller's original collection.
+ */
+@Composable
+internal fun NexusGalleryDialog(
+    items:List<NexusGalleryItem>, initialKey:String, hasMore:Boolean, loading:Boolean,
+    failed:Boolean, onMore:()->Unit, onRetry:()->Unit, onClose:()->Unit
+){
+    val initial=items.indexOfFirst{it.key==initialKey}
+    if(initial<0){LaunchedEffect(initialKey){onClose()};return}
+    val pager=rememberPagerState(initialPage=initial,pageCount={items.size})
+    var zoomed by remember { mutableStateOf(false) }
+    var chrome by rememberSaveable { mutableStateOf(false) }
+    val current=items.getOrNull(pager.currentPage)
+    LaunchedEffect(pager.settledPage,items.size,hasMore,loading,failed){
+        if(!loading&&!failed&&hasMore&&pager.settledPage>=items.lastIndex-3)onMore()
+    }
+    Dialog(onDismissRequest=onClose,properties=DialogProperties(usePlatformDefaultWidth=false,decorFitsSystemWindows=false)){
+        Box(Modifier.fillMaxSize().background(Color.Black)){
+            HorizontalPager(state=pager,modifier=Modifier.fillMaxSize(),
+                userScrollEnabled=!zoomed,key={items[it].key}){index->
+                val item=items[index]
+                // Do not decode every composed neighbour. The selected original
+                // starts as soon as the pager settles, with cancellation on exit.
+                if(index==pager.currentPage)key(item.key){
+                    NexusImageSurface(item,Modifier.fillMaxSize(),
+                        onTap={chrome=!chrome},onZoom={zoomed=it})
+                }
+            }
+            if(chrome&&current!=null){
+                NexusImageChrome(current,pager.currentPage+1,items.size,hasMore,
+                    Modifier.align(Alignment.TopCenter).statusBarsPadding(),onClose)
+            }
+            if((loading||failed)&&pager.currentPage>=items.lastIndex-1){
+                Surface(modifier=Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(12.dp),
+                    color=NexusVisual.panel,shape=RoundedCornerShape(20.dp)){
+                    if(failed)TextButton(onClick=onRetry){Text("Retry next page")}
+                    else Row(Modifier.padding(12.dp),verticalAlignment=Alignment.CenterVertically){
+                        CircularProgressIndicator(Modifier.size(18.dp),strokeWidth=2.dp)
+                        Spacer(Modifier.width(10.dp));Text("Loading more")
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun NexusImageChrome(item:NexusGalleryItem,index:Int,total:Int,hasMore:Boolean,modifier:Modifier,onClose:()->Unit){
+    val activity=LocalContext.current.let { ctx ->
+        var candidate=ctx
+        while(candidate is android.content.ContextWrapper && candidate !is Activity)candidate=candidate.baseContext
+        candidate as? Activity
+    }
+    Row(modifier.fillMaxWidth().background(Color.Black.copy(alpha=.68f)).padding(horizontal=6.dp),
+        verticalAlignment=Alignment.CenterVertically){
+        TextButton(onClick=onClose){NexusActionMark("Back",NexusVisual.silver,22,"Close viewer")}
+        Column(Modifier.weight(1f)){
+            Text(item.title,color=NexusVisual.text,maxLines=1,overflow=TextOverflow.Ellipsis,fontSize=14.sp)
+            if(total>1||hasMore)Text("$index / $total"+if(hasMore)"+" else "",color=NexusVisual.muted,fontSize=11.sp)
+        }
+        if(activity!=null)TextButton(onClick={NexusFileDetails.show(activity,item.uri,item.mime,item.title)}){Text("Details")}
+    }
+}
+
+@Composable
+internal fun NexusImageSurface(item:NexusGalleryItem,modifier:Modifier=Modifier,onTap:()->Unit,onZoom:(Boolean)->Unit={}){
+    val context=LocalContext.current.applicationContext
+    val lifecycle=LocalLifecycleOwner.current.lifecycle
+    var reload by remember(item.key){mutableIntStateOf(0)}
+    val opened by produceState<ImageOpen>(ImageOpen.Loading,item.key,item.uri,reload){
+        value=ImageOpen.Loading
+        val staging=File(context.cacheDir,"nexus-image-"+UUID.randomUUID()+".part")
+        try{
+            value=ImageOpen.Ready(runInterruptible(Dispatchers.IO){NexusOriginalImage.decode(context,item.uri,staging)})
+            awaitDispose{}
+        }catch(cancelled:CancellationException){throw cancelled}
+        catch(failure:Exception){value=ImageOpen.Failed(
+            if(failure is ImageDecoder.DecodeException)"Original image format could not be opened"
+            else failure.message.orEmpty().ifBlank{"Original image is unavailable"})}
+        finally{staging.delete()}
+    }
+    val drawable=(opened as? ImageOpen.Ready)?.drawable
+    val moving=drawable as? AnimatedImageDrawable
+    val bitmap=(drawable as? BitmapDrawable)?.bitmap
+    DisposableEffect(moving,lifecycle){
+        moving?.repeatCount=AnimatedImageDrawable.REPEAT_INFINITE
+        val observer=LifecycleEventObserver{_,event->
+            when(event){
+                Lifecycle.Event.ON_START,Lifecycle.Event.ON_RESUME->moving?.start()
+                Lifecycle.Event.ON_PAUSE,Lifecycle.Event.ON_STOP,Lifecycle.Event.ON_DESTROY->moving?.stop()
+                else->Unit
+            }
+        }
+        lifecycle.addObserver(observer)
+        if(lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED))moving?.start()
+        onDispose{lifecycle.removeObserver(observer);moving?.stop()}
+    }
+    var scale by remember(item.key,reload){mutableFloatStateOf(1f)}
+    var pan by remember(item.key,reload){mutableStateOf(Offset.Zero)}
+    LaunchedEffect(scale>1.01f){onZoom(scale>1.01f)}
+    DisposableEffect(item.key){onDispose{onZoom(false)}}
+    BoxWithConstraints(modifier.clipToBounds().background(Color.Black),contentAlignment=Alignment.Center){
+        val width=constraints.maxWidth.toFloat()
+        val height=constraints.maxHeight.toFloat()
+        val intrinsicW=drawable?.intrinsicWidth?.coerceAtLeast(1)?.toFloat()?:width
+        val intrinsicH=drawable?.intrinsicHeight?.coerceAtLeast(1)?.toFloat()?:height
+        val fit=min(width/intrinsicW,height/intrinsicH)
+        val fittedW=intrinsicW*fit
+        val fittedH=intrinsicH*fit
+        val transform=rememberTransformableState{zoom,delta,_->
+            val next=(scale*zoom).coerceIn(1f,max(6f,max(intrinsicW/width,intrinsicH/height)))
+            val limitX=((fittedW*next-width)/2f).coerceAtLeast(0f)
+            val limitY=((fittedH*next-height)/2f).coerceAtLeast(0f)
+            scale=next
+            pan=if(next<=1.01f)Offset.Zero else Offset(
+                (pan.x+delta.x).coerceIn(-limitX,limitX),(pan.y+delta.y).coerceIn(-limitY,limitY))
+        }
+        val gestures=Modifier.fillMaxSize()
+            .transformable(state=transform,canPan={scale>1.01f})
+            .pointerInput(item.key){detectTapGestures(onTap={onTap()},onDoubleTap={
+                scale=if(scale>1.1f)1f else 2f;pan=Offset.Zero
+            })}
+        val imageModifier=Modifier.fillMaxSize().graphicsLayer(scaleX=scale,scaleY=scale,translationX=pan.x,translationY=pan.y)
+        when{
+            moving!=null->Box(gestures){
+                AndroidView(factory={ctx->android.widget.ImageView(ctx).apply{scaleType=android.widget.ImageView.ScaleType.FIT_CENTER}},
+                    update={it.setImageDrawable(moving)},modifier=imageModifier)
+            }
+            bitmap!=null->Box(gestures){
+                Image(bitmap.asImageBitmap(),item.title,imageModifier,contentScale=ContentScale.Fit)
+            }
+            opened is ImageOpen.Failed->Column(horizontalAlignment=Alignment.CenterHorizontally,modifier=Modifier.padding(24.dp)){
+                Text((opened as ImageOpen.Failed).message,color=NexusVisual.text,fontSize=14.sp)
+                TextButton(onClick={reload++}){Text("Retry")}
+                TextButton(onClick=onTap){Text("Viewer controls")}
+            }
+            else->Box(Modifier.fillMaxSize().pointerInput(item.key){detectTapGestures(onTap={onTap()})},contentAlignment=Alignment.Center){
+                CircularProgressIndicator(color=NexusVisual.silver)
+            }
+        }
+    }
+}
+
+private sealed interface ImageOpen {
+    data object Loading:ImageOpen
+    data class Ready(val drawable:Drawable):ImageOpen
+    data class Failed(val message:String):ImageOpen
+}
+
+internal object NexusOriginalImage {
+    fun decode(context: android.content.Context, uri: Uri, staging: File): Drawable {
+        val input = if (uri.authority == FgTeraboxDocumentsProvider.AUTHORITY) {
+            val client = FgTeraboxDocumentsProvider.clientForUri(context, uri)
+            val scope = client.metadataScope()
+            val path = FgTeraboxDocumentsProvider.cloudPath(uri)
+            val sizeHint = FgTeraboxDocumentsProvider.sizeHint(uri)
+            val size = if (sizeHint > 0) sizeHint else client.fileDetails(path).optLong("size", -1)
+            if (size < 1) throw IOException("Original size unavailable")
+            client.requireScope(scope)
+            if (size <= 128L * 1024L * 1024L) {
+                if (context.cacheDir.usableSpace < size + 16L * 1024L * 1024L)
+                    throw IOException("Temporary image space unavailable")
+                client.open(path).use { source ->
+                    staging.outputStream().use { output ->
+                        val buffer = ByteArray(128 * 1024)
+                        var received = 0L
+                        while (true) {
+                            if (Thread.currentThread().isInterrupted) throw InterruptedIOException()
+                            val count = source.read(buffer)
+                            if (count < 0) break
+                            if (count > size - received) throw IOException("Cloud file length changed")
+                            output.write(buffer, 0, count)
+                            received += count
+                        }
+                        if (received != size) throw IOException("Incomplete cloud original")
+                    }
+                }
+                client.requireScope(scope)
+                ImageDecoder.createSource(staging)
+            } else ImageDecoder.createSource(context.contentResolver, uri)
+        } else ImageDecoder.createSource(context.contentResolver, uri)
+
+        return ImageDecoder.decodeDrawable(input) { decoder, info, _ ->
+            val width = info.size.width
+            val height = info.size.height
+            val maxPixels = if (info.isAnimated) 3_500_000.0 else 14_000_000.0
+            val maxDimension = if (info.isAnimated) 2304.0 else 6000.0
+            val ratio = minOf(1.0, maxDimension / maxOf(width, height),
+                sqrt(maxPixels / (width.toDouble() * height)))
+            if (ratio < 1.0) decoder.setTargetSize(maxOf(1,(width*ratio).toInt()), maxOf(1,(height*ratio).toInt()))
+        }
+    }
+}
