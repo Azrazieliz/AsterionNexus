@@ -151,7 +151,7 @@ class InterAppDownloadDb(context:Context):
                 putNull("cloud_original_id")
             }
             db.update("requests",retry,
-                "id=? AND state IN ('NEEDS_AUTH','ERROR','WAITING_APPROVAL')",
+                "id=? AND state IN ('NEEDS_AUTH','ERROR','WAITING_APPROVAL','CANCELLED')",
                 arrayOf(id))
         }
         return id
@@ -192,6 +192,17 @@ class InterAppDownloadDb(context:Context):
         }
         writableDatabase.update("requests",cv,"id=?",arrayOf(id))
     }
+    data class Receipt(val state:String,val downloadId:Long,val attempts:Int)
+    fun receipt(id:String,sender:String):Receipt? =
+        readableDatabase.rawQuery("SELECT state,download_id,attempts FROM requests WHERE id=? AND sender=?",
+            arrayOf(id,sender)).use { row ->
+            if(row.moveToFirst())Receipt(row.getString(0),row.getLong(1),row.getInt(2)) else null
+        }
+    fun cancelQueued(id:String,sender:String):Boolean =
+        writableDatabase.update("requests",ContentValues().apply{
+            put("state","CANCELLED");put("last_update",System.currentTimeMillis())
+        },"id=? AND sender=? AND state IN ('PENDING','RETRY','WAITING_APPROVAL')",
+            arrayOf(id,sender))==1
     fun summary():Pair<Int,Int>{
         val counts=HashMap<String,Int>()
         readableDatabase.rawQuery("SELECT state,COUNT(*) FROM requests GROUP BY state",null)
@@ -375,7 +386,17 @@ object AsterionDownloadWorker {
                 .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY)
                 .setMinimumLatency(1000).setOverrideDeadline(60_000L).build())
     }
+    private val transferLock=java.util.concurrent.locks.ReentrantLock()
+    fun cancelQueued(context:Context,id:String,sender:String):Boolean{
+        if(!transferLock.tryLock())return false
+        try{return InterAppDownloadDb(context).use{it.cancelQueued(id,sender)}}
+        finally{transferLock.unlock()}
+    }
     fun run(context:Context){
+        if(!transferLock.tryLock())return
+        try{runPending(context)}finally{transferLock.unlock()}
+    }
+    private fun runPending(context:Context){
         if(!AppPower.enabled(context))return
         InterAppDownloadDb(context).use{db->
             for(item in db.pending()){

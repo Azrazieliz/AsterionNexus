@@ -18,6 +18,8 @@ import android.os.Bundle;
 import android.os.Debug;
 import android.os.Process;
 
+import com.azrael.pixivdumpsync.NexusSignedDownloads;
+
 import org.json.JSONArray;
 import org.json.JSONObject;
 
@@ -27,12 +29,12 @@ import java.util.List;
 import java.util.Locale;
 
 /**
- * Explicit, read-only Asterion Control v1 partner endpoint.
+ * Asterion Control v1 signed partner endpoint.
  *
  * This provider does not share files, models, request bodies, secrets, private
  * app logs, or permissions. Each Binder call verifies the ORIGINAL owner Control
  * signer and package. Adding a favorite in Control cannot bypass verification.
- * Only real package/process/Android exit observations are advertised.
+ * Package diagnostics and the owning Nexus Downloader queue are exposed.
  *
  * VideoFlow database summaries expose stored counts and sanitized categories;
  * they do not attest running transfer workers or completed media.
@@ -304,11 +306,23 @@ public final class AsterionControlBridgeProvider extends ContentProvider {
             actions.put(new JSONObjectBuilder().put("name","status").put("intent","status.read").build());
             actions.put(new JSONObjectBuilder().put("name","diagnostics.summary").put("intent","diagnostics.read").build());
             actions.put(new JSONObjectBuilder().put("name","capabilities").put("intent","capabilities.read").build());
+            actions.put(new JSONObjectBuilder().put("name",NexusSignedDownloads.ACTION).put("intent","download").build());
             return reply(new JSONObjectBuilder().put("pack_version",1).put("actions",actions).build());
         }
         String requestId = extras.getString("request_id", "");
         if (!requestIdValid(requestId))
             throw new IllegalArgumentException("Invalid durable request ID");
+        int callerUid = Binder.getCallingUid();
+        if ("asterion.v1.invoke".equals(method) &&
+                NexusSignedDownloads.ACTION.equals(extras.getString("action", ""))) {
+            return reply(NexusSignedDownloads.submit(context(), callerUid, requestId,
+                extras.getString("payload_json", "")));
+        }
+        if ("asterion.v1.cancel".equals(method) || "asterion.v1.status".equals(method)) {
+            JSONObject download = NexusSignedDownloads.operation(context(), callerUid, requestId,
+                "asterion.v1.cancel".equals(method));
+            if (download != null) return reply(download);
+        }
         SharedPreferences receipts = context().getSharedPreferences(PREFS, Context.MODE_PRIVATE);
         if ("asterion.v1.cancel".equals(method))
             return reply(new JSONObjectBuilder().put("ok", false)
