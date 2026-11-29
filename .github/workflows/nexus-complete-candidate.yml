@@ -24,6 +24,8 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.13'
+      - name: Validate integrated source contract before expensive model downloads
+        run: python scripts/test_unified_nexus_contract.py
       - name: Validate full Core model
         env:
           OPENBLAS_NUM_THREADS: '1'
