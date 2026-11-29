@@ -32,6 +32,8 @@ public final class NexusReaderActivity extends Activity {
     private static final String ASSET_HOST="fg-assets.invalid";
     private final ExecutorService work=Executors.newSingleThreadExecutor();
     private WebView web;
+    private WebView continuous;
+    private boolean continuousReady;
     private ImageView image;
     private LinearLayout view;
     private TextView heading,position,prev,next;
@@ -45,9 +47,9 @@ public final class NexusReaderActivity extends Activity {
     private NexusSpreadsheet spreadsheet;
     private JSONArray archiveEntries;
     private TextView layoutButton;
+    private LinearLayout pageButtons;
     private int layoutMode=0;
     private int renderGeneration=0;
-    private boolean scrollReady=false;
     private double restoreFraction=-1;
     private int restoreChapter=-1;
     private int restoreGeneration=-1;
@@ -153,22 +155,7 @@ public final class NexusReaderActivity extends Activity {
                 try{
                     String path=uri.getPath();
                     if(path!=null&&path.startsWith("/nexus-page/")&&(mode==1||mode==2||mode==6)){
-                        int index=Integer.parseInt(path.substring("/nexus-page/".length()));
-                        if(index<0||index>=count)return denied();
-                        if(mode==1){
-                            byte[] data=Base64.decode(UniversalReader.pdfPage(NexusReaderActivity.this,source,index,1280),Base64.DEFAULT);
-                            return new WebResourceResponse("image/jpeg",null,new ByteArrayInputStream(data));
-                        }
-                        if(mode==6){
-                            NexusRarBook currentRar=rar;
-                            if(currentRar==null)return denied();
-                            return new WebResourceResponse(currentRar.mime(index),null,
-                                new ByteArrayInputStream(currentRar.page(index)));
-                        }
-                        BookArchive b=book;
-                        if(b==null)return denied();
-                        String original=Uri.parse(b.archiveEntry(index)).getEncodedPath();
-                        return b.response(original);
+                        return pageResponse(path);
                     }
                     BookArchive currentBook=book;
                     if(currentBook==null)return denied();
@@ -189,13 +176,6 @@ public final class NexusReaderActivity extends Activity {
                         }
                     });
                 }
-                if(layoutMode!=0&&!scrollReady){
-                    final int target=current;
-                    w.post(()->{if(layoutMode!=0&&!scrollReady){
-                        w.scrollTo(layoutMode==2?target*w.getWidth():0,layoutMode==1?target*w.getHeight():0);
-                        scrollReady=true;
-                    }});
-                }
             }
             @Override public boolean shouldOverrideUrlLoading(WebView w,WebResourceRequest request){
                 return true; // Internal page links never navigate to the public network.
@@ -205,19 +185,13 @@ public final class NexusReaderActivity extends Activity {
                     new ByteArrayInputStream(new byte[0]));
             }
         });
-        web.setOnScrollChangeListener((v,x,y,oldX,oldY)->{
-            if(layoutMode==0||!scrollReady||count==0)return;
-            int size=layoutMode==2?web.getWidth():web.getHeight();
-            if(size<=0)return;
-            int page=Math.max(0,Math.min(count-1,(layoutMode==2?x:y)/size));
-            if(page!=current){current=page;updatePosition();}
-        });
         image=new ImageView(this);
         image.setScaleType(ImageView.ScaleType.FIT_CENTER);image.setBackgroundColor(0xff15181d);
         view.addView(web,new LinearLayout.LayoutParams(-1,0,1));
         view.addView(image,new LinearLayout.LayoutParams(-1,0,1));
         image.setVisibility(View.GONE);
         LinearLayout row=new LinearLayout(this);row.setOrientation(LinearLayout.HORIZONTAL);
+        pageButtons=row;
         prev=button("Previous",()->display(current-1));
         LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(0,-2,1);lp.rightMargin=dp(8);
         row.addView(prev,lp);
@@ -279,8 +253,14 @@ public final class NexusReaderActivity extends Activity {
             final boolean useBookmark=requested<0&&canonical<0&&initialBookmark!=null&&initialBookmark.chapter<count;
             final int initial=Math.max(0,Math.min(count-1,requested>=0?requested:useBookmark?initialBookmark.chapter:saved));
             runOnUiThread(()->{
+                if(isDestroyed())return;
                 if(useBookmark){restoreChapter=initial;restoreFraction=initialBookmark.fraction;}
-                display(initial);
+                int savedLayout=layoutButton==null||mode==5?0:
+                    getPreferences(Context.MODE_PRIVATE).getInt(sourceKey+":layout",0);
+                layoutMode=savedLayout>=0&&savedLayout<=2?savedLayout:0;
+                updateLayoutControls();
+                if(layoutMode!=0){current=initial;updatePosition();openContinuous();}
+                else display(initial);
             });
         }catch(Exception e){
             runOnUiThread(()->position.setText("Reader failed: "+e.getClass().getSimpleName()+
@@ -328,7 +308,7 @@ public final class NexusReaderActivity extends Activity {
                             catch(Exception failure){runOnUiThread(()->{if(!isDestroyed())Toast.makeText(this,"Bookmark not saved",Toast.LENGTH_SHORT).show();});}
                         })).setNegativeButton("Close",null);
                     if(saved!=null&&saved.chapter<count)d.setNeutralButton("Go to bookmark",(dialog,which)->{
-                        if(layoutMode!=0){layoutMode=0;layoutButton.setText("Pages");web.stopLoading();}
+                        if(layoutMode!=0){layoutMode=0;closeContinuous();updateLayoutControls();}
                         restoreChapter=saved.chapter;restoreFraction=saved.fraction;
                         display(saved.chapter);
                     });
@@ -350,27 +330,94 @@ public final class NexusReaderActivity extends Activity {
             });
         }
     }
+    private void updateLayoutControls(){
+        if(layoutButton!=null)layoutButton.setText(layoutMode==0?"Pages":layoutMode==1?"Vertical":"Horizontal");
+        if(pageButtons!=null)pageButtons.setVisibility(layoutMode==0?View.VISIBLE:View.GONE);
+        getPreferences(Context.MODE_PRIVATE).edit().putInt(sourceKey+":layout",layoutMode).apply();
+    }
+    private WebResourceResponse pageResponse(String path)throws Exception{
+        int index=Integer.parseInt(path.substring("/nexus-page/".length()));
+        if(index<0||index>=count)throw new IOException("Page out of bounds");
+        if(mode==1){
+            int width=getResources().getDisplayMetrics().widthPixels;
+            byte[] data=Base64.decode(UniversalReader.pdfPage(this,source,index,width),Base64.DEFAULT);
+            return new WebResourceResponse("image/jpeg",null,new ByteArrayInputStream(data));
+        }
+        if(mode==6){
+            NexusRarBook currentRar=rar;
+            if(currentRar==null)throw new IOException("Archive unavailable");
+            return new WebResourceResponse(currentRar.mime(index),null,new ByteArrayInputStream(currentRar.page(index)));
+        }
+        BookArchive b=book;
+        if(b==null)throw new IOException("Archive unavailable");
+        WebResourceResponse response=b.response(Uri.parse(b.archiveEntry(index)).getEncodedPath());
+        if(response==null)throw new IOException("Page unavailable");
+        return response;
+    }
+    private void closeContinuous(){
+        WebView old=continuous;
+        continuous=null;continuousReady=false;
+        if(old!=null){view.removeView(old);old.stopLoading();old.destroy();}
+    }
+    private void openContinuous(){
+        closeContinuous();
+        image.setVisibility(View.GONE);web.stopLoading();web.setVisibility(View.GONE);
+        WebView reader=new WebView(this);
+        continuous=reader;
+        reader.setBackgroundColor(0xff11141a);
+        WebSettings settings=reader.getSettings();
+        // Only our generated image-window script runs here. Untrusted book
+        // markup remains in the separate JavaScript-disabled WebView.
+        settings.setJavaScriptEnabled(true);
+        settings.setAllowFileAccess(false);settings.setAllowContentAccess(false);
+        settings.setBlockNetworkLoads(true);settings.setDomStorageEnabled(false);
+        settings.setSupportZoom(true);settings.setBuiltInZoomControls(true);
+        settings.setDisplayZoomControls(false);
+        reader.setWebViewClient(new WebViewClient(){
+            @Override public WebResourceResponse shouldInterceptRequest(WebView w,WebResourceRequest request){
+                Uri uri=request.getUrl();String path=uri.getPath();
+                if("https".equals(uri.getScheme())&&ASSET_HOST.equals(uri.getHost())&&
+                    path!=null&&path.startsWith("/nexus-page/")){
+                    try{return pageResponse(path);}catch(Exception ignored){}
+                }
+                return new WebResourceResponse("text/plain","utf-8",404,"Unavailable",
+                    java.util.Collections.emptyMap(),new ByteArrayInputStream(new byte[0]));
+            }
+            @Override public boolean shouldOverrideUrlLoading(WebView w,WebResourceRequest request){return true;}
+            @Override public void onPageFinished(WebView w,String url){
+                if(continuous==w&&!isDestroyed()&&layoutMode!=0){
+                    continuousReady=true;
+                    w.evaluateJavascript("window.nexusJump("+current+")",null);
+                }
+            }
+        });
+        reader.setWebChromeClient(new WebChromeClient(){
+            @Override public void onReceivedTitle(WebView w,String title){
+                if(continuous!=w||!continuousReady||layoutMode==0||title==null||
+                    !title.startsWith("nexus-page:"))return;
+                try{
+                    int page=Integer.parseInt(title.substring("nexus-page:".length()));
+                    if(page>=0&&page<count&&page!=current){current=page;updatePosition();}
+                }catch(NumberFormatException ignored){}
+            }
+        });
+        view.addView(reader,view.indexOfChild(web),new LinearLayout.LayoutParams(-1,0,1));
+        reader.loadDataWithBaseURL("https://fg-assets.invalid/",NexusContinuousLayout.html(count,current,layoutMode==2),
+            "text/html","UTF-8",null);
+    }
     private void switchLayout(){
         if(count<=0||mode==5)return;
-        if(count>10000){position.setText("Continuous layout limited to 10,000 pages");return;}
         layoutMode=(layoutMode+1)%3;
-        layoutButton.setText(layoutMode==0?"Pages":layoutMode==1?"Vertical":"Horizontal");
         renderGeneration++;
-        scrollReady=false;
-        if(layoutMode==0){web.stopLoading();display(current);return;}
-        image.setVisibility(View.GONE);web.setVisibility(View.VISIBLE);
-        // Only local, app-generated markup. JavaScript and network remain disabled.
-        StringBuilder html=new StringBuilder("<html><meta name='viewport' content='width=device-width, initial-scale=1'><style>html,body{margin:0;background:#11141a;}body{display:flex;flex-direction:")
-            .append(layoutMode==2?"row":"column").append(";}img{flex:none;width:100vw;height:100vh;object-fit:contain;display:block;}</style>");
-        for(int i=0;i<count;i++)html.append("<img loading='lazy' src='https://fg-assets.invalid/nexus-page/").append(i).append("' alt='Page ").append(i+1).append("'>");
-        html.append("</html>");
-        web.loadDataWithBaseURL("https://fg-assets.invalid/",html.toString(),"text/html","UTF-8",null);
+        updateLayoutControls();
+        if(layoutMode==0){closeContinuous();display(current);return;}
+        openContinuous();
     }
     private void display(int requested){
         if(count==0||requested<0||requested>=count||isDestroyed())return;
         current=requested;updatePosition();
         if(layoutMode!=0){
-            if(scrollReady)web.scrollTo(layoutMode==2?requested*web.getWidth():0,layoutMode==1?requested*web.getHeight():0);
+            if(continuous!=null&&continuousReady)continuous.evaluateJavascript("window.nexusJump("+requested+")",null);
             return;
         }
         final int generation=++renderGeneration;
@@ -442,6 +489,7 @@ public final class NexusReaderActivity extends Activity {
     }
     @Override protected void onDestroy(){
         work.shutdownNow();
+        closeContinuous();
         if(web!=null){web.loadUrl("about:blank");web.destroy();}
         if(book!=null)try{book.close();}catch(Exception ignored){}
         if(rar!=null)try{rar.close();}catch(Exception ignored){}
