@@ -62,7 +62,7 @@ internal object TeraBoxRemoteOriginals {
     }
     /** A file is not cloud-verified by an HTTP 200 task submission alone. */
     fun matchingTask(records:org.json.JSONObject,
-                     expectedId:String?,expectedUrl:String):Boolean {
+                     expectedId:String?,expectedUrl:String,expectedDestination:String?=null):Boolean {
         val data=records.optJSONObject("data")?:return false
         val list=data.optJSONArray("list")?:data.optJSONArray("records")
             ?:return false
@@ -70,14 +70,16 @@ internal object TeraBoxRemoteOriginals {
             val row=list.optJSONObject(i)?:continue
             val ids=listOf(row.optString("task_id"),
                 row.optString("taskid"),row.optString("id"))
-            if(expectedId!=null && ids.any{it.isNotBlank() && it==expectedId})
-                return true
-            // Some older TeraBox remote-import responses carry no task id.
-            // Require the exact source URL and the remote destination path
-            // before independent filemeta evidence can count as a receipt.
-            if(expectedId==null && listOf(row.optString("url"),
-                row.optString("source_url"),row.optString("urls"))
-                    .any{it==expectedUrl})return true
+            val urls=listOf(row.optString("url"),row.optString("source_url"),row.optString("urls")).filter{it.isNotBlank()}
+            val destinations=listOf(row.optString("upload_to"),row.optString("save_path"),
+                row.optString("destination")).filter{it.isNotBlank()}
+            if(urls.isNotEmpty()&&expectedUrl !in urls)continue
+            if(expectedDestination!=null&&destinations.isNotEmpty()&&expectedDestination !in destinations)continue
+            if(expectedId!=null && expectedId in ids)return true
+            // A response lost after submission must not cause another remote
+            // import. Without a task ID require exact URL AND destination.
+            if(expectedId==null && expectedDestination!=null && expectedUrl in urls &&
+                expectedDestination in destinations)return true
         }
         return false
     }
@@ -142,7 +144,7 @@ internal class TeraBoxRemoteQueue(ctx:Context):
             ContentValues().apply{
                 put("state","QUEUED");put("retry_after",0L)
                 putNull("last_error");put("updated_at",System.currentTimeMillis())
-            },"id=? AND account_scope=? AND account_scope<>'' AND state IN ('PAUSED','ERROR')",arrayOf(id,scope()))>0
+            },"id=? AND account_scope=? AND account_scope<>'' AND state IN ('PAUSED','ERROR') AND task_id IS NULL",arrayOf(id,scope()))>0
     /** Already SUBMITTED remote tasks cannot honestly be cancelled here.
      * Cancelling local queue rows would only hide ongoing cloud work.
      */
@@ -152,13 +154,16 @@ internal class TeraBoxRemoteQueue(ctx:Context):
                 put("state","CANCELLED");put("updated_at",System.currentTimeMillis())
             },"id=? AND account_scope=? AND account_scope<>'' AND state IN ('QUEUED','PAUSED','ERROR')",
             arrayOf(id,scope()))>0
-    fun nextDueDelayMs(now:Long=System.currentTimeMillis()):Long? =
-        readableDatabase.rawQuery(
-            "SELECT MIN(retry_after) FROM remote_originals "+
-                "WHERE state IN ('QUEUED','SUBMITTED') AND account_scope=? AND account_scope<>''",arrayOf(scope())).use{c->
-            if(!c.moveToFirst()||c.isNull(0))null
-            else (c.getLong(0)-now).coerceAtLeast(1000L)
-        }
+    fun nextDueDelayMs(now:Long=System.currentTimeMillis()):Long? {
+        val accounts=if(app.packageName.startsWith("com.asterion.nexus"))
+            NduSettings.uploadAccounts(app).map{it.scope} else listOf(scope()).filter{it.isNotBlank()}
+        return accounts.mapNotNull{account->
+            readableDatabase.rawQuery("SELECT MIN(retry_after) FROM remote_originals "+
+                "WHERE state IN ('QUEUED','SUBMITTED') AND account_scope=? AND account_scope<>''",arrayOf(account)).use{c->
+                if(!c.moveToFirst()||c.isNull(0))null else (c.getLong(0)-now).coerceAtLeast(1000L)
+            }
+        }.minOrNull()
+    }
     override fun onCreate(db:SQLiteDatabase){
         db.execSQL("""CREATE TABLE remote_originals(
             id TEXT NOT NULL,
@@ -210,7 +215,11 @@ internal class TeraBoxRemoteQueue(ctx:Context):
         // title cannot rename the remote task's output or verify its receipt.
         val name=TeraBoxRemoteOriginals.safeName(url)
         val encrypted=DirectRetryVault.protect(url)
-        val destination=NduSettings.destination(ctx,category)+"/"+id.take(12)
+        // New Nexus jobs bind to an existing account-specific folder. If
+        // unresolved, retain the reservation and resolve in the IO worker.
+        val destination=if(ctx.packageName.startsWith("com.asterion.nexus"))
+            com.asterion.nexus.NexusPublicationFolders.configuredForJob(ctx,account,category).orEmpty()
+            else NduSettings.destination(ctx,category)+"/"+id.take(12)
         val row=ContentValues().apply{
             put("id",id);put("account_scope",account);put("url_cipher",encrypted);put("category",category)
             put("filename",name);put("destination",destination)
@@ -285,46 +294,80 @@ internal class TeraBoxRemoteQueue(ctx:Context):
      * actual source fetching; this loop sends requests and checks receipts.
      */
     fun drain(ctx:Context,limit:Int=24,stop:()->Boolean={false}):Summary{
-        if(!NduSettings.configured(ctx))return summary()
+        val nexus=ctx.packageName.startsWith("com.asterion.nexus")
+        if(!NduSettings.configured(ctx)&&!nexus)return summary()
+        if(!NduSettings.enabled(ctx)||!NduSettings.cloudOnly(ctx))return summary()
         synchronized(admission){
             if(active)return summary()
             active=true
         }
         try{
-            val session=NduSettings.session(ctx)?:return summary()
-            val account=session.scope
-            fun cancelled()=stop()||scope()!=account||!NduSettings.enabled(ctx)
+            val leases=if(nexus)NduSettings.uploadAccounts(ctx) else emptyList()
+            val session=if(nexus)null else NduSettings.session(ctx)
+            val accounts=if(nexus)leases.map{it.scope} else listOfNotNull(session?.scope)
+            for(account in accounts){
+            if(stop())break
+            val lease=leases.firstOrNull{it.scope==account}
+            fun cancelled()=stop()||!NduSettings.enabled(ctx)||!NduSettings.cloudOnly(ctx)||
+                if(lease!=null)!NduSettings.stillAuthorized(ctx,lease) else scope()!=account
             val list=pending(limit,account)
-            if(list.isEmpty())return summary()
-            val client=NduTeraboxClient(session.token,NduSettings.domain(ctx))
-            client.connect()
+            if(list.isEmpty()||cancelled())continue
+            val cloud=lease?.let{com.openlocal.office.core.FgTeraboxClient.forScope(ctx,it.browserScope)}
+            try{
+                if(lease!=null)cloud!!.requireScope(lease.browserScope)
+            }catch(_:Exception){continue}
+            val client=NduTeraboxClient(lease?.token?:session!!.token,lease?.host?:NduSettings.domain(ctx))
+            try{client.connect()}catch(_:Exception){continue}
             val records=runCatching{client.remoteImportRecords()}.getOrNull()
             var submitted=readableDatabase.rawQuery(
                 "SELECT COUNT(*) FROM remote_originals WHERE state='SUBMITTED' AND account_scope=?",
                 arrayOf(account)).use{c->if(c.moveToFirst())c.getInt(0)else 0}
             for(job in list){
                 if(cancelled())break
+                var submittedOrUncertain=job.state=="SUBMITTED"
                 try{
                     val address=DirectRetryVault.reveal(job.encryptedUrl)
                     require(TeraBoxRemoteOriginals.verifiedPublicFileLink(address) &&
                         TeraBoxRemoteOriginals.identity(address)==job.id){
                         "Encrypted cloud original identity no longer matches"
                     }
-                    val remotePath=job.destination+"/"+job.filename
+                    var destination=job.destination
+                    if(job.state=="QUEUED"&&lease!=null){
+                        if(destination.isBlank()){
+                            destination=com.asterion.nexus.NexusPublicationFolders.resolveForAccount(ctx,lease,job.category)
+                            writableDatabase.update("remote_originals",ContentValues().apply{put("destination",destination)},
+                                "id=? AND account_scope=? AND state='QUEUED' AND destination=''",arrayOf(job.id,account))
+                            destination=readableDatabase.rawQuery("SELECT destination FROM remote_originals WHERE id=? AND account_scope=?",
+                                arrayOf(job.id,account)).use{c->check(c.moveToFirst());c.getString(0)}
+                        }
+                        com.asterion.nexus.NexusPublicationFolders.requireExisting(cloud!!,lease.browserScope,destination)
+                    }
+                    val remotePath=destination+"/"+job.filename
                     if(job.state=="QUEUED"){
                         if(submitted>=MAX_REMOTE_IMPORTS)continue
+                        val reserved=readableDatabase.rawQuery(
+                            "SELECT 1 FROM remote_originals WHERE account_scope=? AND id<>? AND destination=? AND filename=? AND state IN ('SUBMITTED','VERIFIED') LIMIT 1",
+                            arrayOf(account,job.id,destination,job.filename)).use{it.moveToFirst()}
+                        check(!reserved){"Cloud destination reserved by a different original"}
                         // An existing unknown cloud file is NOT evidence of
                         // this selected URL. Never overwrite or duplicate it.
                         check(client.remoteOriginalReceipt(remotePath)==null){
                             "Cloud destination already occupied; identity unverified"
                         }
                         if(cancelled())break
-                        val ticket=client.submitRemoteOriginal(
-                            address,job.destination)
+                        // Persist uncertainty BEFORE the network write. A
+                        // process death/timeout must never re-submit the URL.
+                        val claimed=writableDatabase.update("remote_originals",ContentValues().apply{
+                            put("state","SUBMITTED");put("retry_after",System.currentTimeMillis()+60_000L)
+                            put("updated_at",System.currentTimeMillis())
+                        },"id=? AND account_scope=? AND state='QUEUED'",arrayOf(job.id,account))==1
+                        if(!claimed)continue
+                        submittedOrUncertain=true
+                        submitted++
+                        val ticket=client.submitRemoteOriginal(address,destination,createMissing=lease==null)
                         update(account,job.id,"SUBMITTED",ticket.taskId,
                             attempt=job.attempts,
                             retryAfter=System.currentTimeMillis()+60_000L)
-                        submitted++
                         continue
                     }
                     // Full cloud receipt needs a matching server-side task
@@ -332,7 +375,7 @@ internal class TeraBoxRemoteQueue(ctx:Context):
                     // per-original cloud folder. No task acceptance shortcuts.
                     val current=records?:client.remoteImportRecords()
                     val linked=TeraBoxRemoteOriginals.matchingTask(
-                        current,job.taskId,address)
+                        current,job.taskId,address,destination)
                     if(!linked){
                         update(account,job.id,"SUBMITTED",job.taskId,
                             attempt=job.attempts,
@@ -354,17 +397,14 @@ internal class TeraBoxRemoteQueue(ctx:Context):
                     val retry=minorNetwork(e) && n<=5
                     val backoff=if(retry)(15_000L shl (n-1).coerceIn(0,4))
                         else 0L
-                    // When submission has possibly succeeded, never send
-                    // the same original twice after a network failure. A
-                    // submitted task is queried, not re-submitted.
-                    if(job.state=="SUBMITTED" && !retry)
-                        submitted=(submitted-1).coerceAtLeast(0)
-                    update(account,job.id,if(job.state=="SUBMITTED" && retry)
-                            "SUBMITTED" else if(retry)"QUEUED" else "ERROR",
-                        job.taskId,error=e.message?:e.javaClass.simpleName,
-                        attempt=n,retryAfter=if(retry)
-                            System.currentTimeMillis()+backoff else 0L)
+                    // Keep potentially submitted work visible and query-only,
+                    // including after exhausted network retries.
+                    update(account,job.id,if(submittedOrUncertain)"SUBMITTED" else if(retry)"QUEUED" else "ERROR",
+                        job.taskId,error=if(submittedOrUncertain)"Awaiting remote task verification" else e.message?:e.javaClass.simpleName,
+                        attempt=n,retryAfter=if(submittedOrUncertain)System.currentTimeMillis()+maxOf(backoff,120_000L)
+                            else if(retry)System.currentTimeMillis()+backoff else 0L)
                 }
+            }
             }
             return summary()
         }finally{synchronized(admission){active=false}}

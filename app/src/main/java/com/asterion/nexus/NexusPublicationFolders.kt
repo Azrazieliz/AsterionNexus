@@ -76,18 +76,25 @@ internal object NexusPublicationFolders {
         val cloud=FgTeraboxClient.forScope(context,account.browserScope)
         fun validate(path:String)=requireExisting(cloud,account.browserScope,path)
         job.destination?.let{return validate(it)}
-        val explicit=configuredForJob(context,account.scope,job.category)
+        val selected=resolveForAccount(context,account,job.category)
+        return validate(queue.pinDestination(job,selected))
+    }
+    internal fun resolveForAccount(context:Context,account:NduSettings.UploadAccount,category:String):String{
+        check(NduSettings.stillAuthorized(context,account)){"Publication account changed"}
+        val cloud=FgTeraboxClient.forScope(context,account.browserScope)
+        fun validate(path:String)=requireExisting(cloud,account.browserScope,path)
+        val explicit=configuredForJob(context,account.scope,category)
         val selected=when{
             explicit!=null->validate(explicit)
             else->{
-                val existing=knownCandidates(job.category).mapNotNull{path->runCatching{validate(path)}.getOrNull()}.distinct()
-                check(existing.size==1){"Choose an existing TeraBox folder for "+labels.getValue(job.category)}
+                val existing=knownCandidates(category).mapNotNull{path->runCatching{validate(path)}.getOrNull()}.distinct()
+                check(existing.size==1){"Choose an existing TeraBox folder for "+labels.getValue(category)}
                 existing.single()
             }
         }
         check(NduSettings.stillAuthorized(context,account)){"Publication account changed"}
-        store(context,account.browserScope,job.category,selected)
-        return validate(queue.pinDestination(job,selected))
+        store(context,account.browserScope,category,selected)
+        return selected
     }
     fun choose(activity:Activity,scope:String,folder:String){
         val categories=labels.keys.toList()
