@@ -57,7 +57,15 @@ def check():
     add=publication.split('fun addAccount(',1)[1].split('fun selectAccount(',1)[0]
     assert 'FgTeraboxClient.addAccount(context,label,"ndus="+token)' in add and 'NduTeraboxClient' not in add
     select=publication.split('fun selectAccount(',1)[1].split('fun connect(',1)[0]
-    assert select.index('NduTeraboxClient(account.token,account.host).connect()') < select.index('binding.edit().clear()')
+    assert select.index('NduTeraboxClient(account.token,account.host).connect()') < select.index('NduSettings.activateAccount(context,browserScope)')
+    assert select.index('NexusPublicationFolders.migrateLegacy') < select.index('NduSettings.activateAccount(context,browserScope)')
+    assert 'binding.edit().clear()' not in select, "Preserve previous binding until activation succeeds"
+    assert 'NduSettings.activateAccount(context,oldBrowser)' in select, "Restore previous account after failed binding write"
+    folders=(APP/"java/com/asterion/nexus/NexusPublicationFolders.kt").read_text(encoding="utf-8")
+    assert 'job.destination?.let{return validate(it)}' in folders
+    assert 'queue.pinDestination(job,selected)' in folders
+    assert 'details.optString("path")==folder&&details.optInt("isdir",0)==1' in folders
+    assert 'client.uploadToExisting' in publication
     assert 'detectHorizontalDragGestures' in shell, "Missing contextual swipe navigation"
     assert all(x in shell for x in ['"Gallery"','"Books"','"Videos"','"Assets/Files"','"Activity"','"Taxonomy"','"Review"','"Search"','"Transfers"'])
     assert 'NexusWorkspace(section=section' in shell, "Section routing must stay in the same Activity"
@@ -115,15 +123,22 @@ def check():
     router=(APP/"java/com/asterion/nexus/NexusFileOpen.java").read_text(encoding="utf-8")
     assert 'NexusImageViewerActivity.class' in router, "Pictures must open inside Nexus"
     assert 'NexusImageViewerActivity' in [attr(x,"name").split(".")[-1] for x in application.findall("activity")], "Integrated viewer not registered"
-    assert 'decodeOriginal(source, staging)' in viewer and 'rememberTransformableState' in viewer, "Safe integrated image viewer missing"
-    assert 'received != size' in viewer and 'client.open(path)' in viewer, "Cloud image viewing must use the selected original"
+    shared=(APP/"java/com/asterion/nexus/NexusGalleryViewer.kt").read_text(encoding="utf-8")
+    assert 'NexusImageSurface(item' in viewer and 'rememberTransformableState' in shared, "One shared original viewer required"
+    assert 'NexusOriginalImage.decode(context,item.uri,staging)' in shared
+    assert 'received != size' in shared and 'client.open(path)' in shared, "Cloud image viewing must use the selected original"
+    assert 'HorizontalPager(state=pager' in shared and 'pager.settledPage' in shared
+    assert 'NexusGalleryDialog(images,chosen' in cloud_media
+    assert 'NexusImageRegion.decode(decoded.source,request)' in shared
+    assert 'finally{staging.delete()}' in shared
+    assert 'NexusArtworkMetadataActivity.open(activity,item.uri' in shared
     assert 'case "Books":' in registry and 'case "Other":' in registry
     assert "VerticalPager(state=pager" in shell and "setVolume(0f,0f)" in shell
     assert "!pager.isScrollInProgress" in shell and "previewEnabled=false" in shell
     assert "nexus_position_ms" in router and "openAt(" in router
     assert "NexusCloudContentTile(" in workspace and "cloud.openThumbnail(entry.path,folder,page)" in workspace
     assert "accountScope==cloud.metadataScope()" in workspace
-    assert "NexusFileDetails.show(" in viewer and "file_ratings" in registry
+    assert "NexusFileDetails.show(" in shared and "file_ratings" in registry
     registry_migration_regression(registry)
     assert "score BETWEEN 0 AND 100" in registry and "if(score==-1)" in registry
     taxonomy_revision_regression()
@@ -239,7 +254,23 @@ def cloud_account_regression():
     assert 'FgTeraboxClient.forScope(context,scope)' in index
     assert 'DELETE FROM objects WHERE scope<>?' not in index
     assert 'return FgTeraboxClient.forScope(context,pinned)' in provider
-    print("PASS: account-scoped ledger migration and isolation SQL fixtures")
+    # Exercise the actual v4 -> v5 migration statement on a populated ledger.
+    queue=(donor/"NduCloudQueue.kt").read_text(encoding="utf-8")
+    ddl=re.search(r'db\.execSQL\("""(CREATE TABLE jobs\(.*?)"""\)',queue,re.S).group(1)
+    migration=re.search(r'db\.execSQL\("(ALTER TABLE jobs ADD COLUMN destination_folder TEXT)"\)',queue).group(1)
+    with sqlite3.connect(":memory:") as db:
+        db.execute(ddl.replace("destination_folder TEXT,",""))
+        for account,state in (("account-a","VERIFIED"),("account-b","PENDING")):
+            db.execute("INSERT INTO jobs(category,name,content_uri,account_scope,state,remote_path) VALUES(?,?,?,?,?,?)",
+                ("images","art.png","content://local/art",account,state,"/Art/art.png" if state=="VERIFIED" else None))
+        db.execute(migration)
+        db.execute("UPDATE jobs SET destination_folder=? WHERE category=? AND content_uri=? AND account_scope=? AND destination_folder IS NULL",
+            ("/Art/Artworks","images","content://local/art","account-b"))
+        db.execute("UPDATE jobs SET destination_folder=? WHERE category=? AND content_uri=? AND account_scope=? AND destination_folder IS NULL",
+            ("/Other","images","content://local/art","account-b"))
+        assert db.execute("SELECT account_scope,state,remote_path,destination_folder FROM jobs ORDER BY account_scope").fetchall()==[
+            ("account-a","VERIFIED","/Art/art.png",None),("account-b","PENDING",None,"/Art/Artworks")]
+    print("PASS: account-scoped ledger migration, durable destinations and isolation SQL fixtures")
 
 def owner_taxonomy_regression():
     import hashlib
