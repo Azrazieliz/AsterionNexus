@@ -1,0 +1,103 @@
+package com.asterion.nexus
+
+import android.app.Activity
+import android.app.AlertDialog
+import android.content.Context
+import com.azrael.pixivdumpsync.NduCloudQueue
+import com.azrael.pixivdumpsync.NduSettings
+import com.openlocal.office.core.FgTeraboxClient
+import java.util.concurrent.Executors
+
+/** Account-specific existing directory destinations. A default donor path is
+ * never authorization to manufacture a new hierarchy in Nexus. */
+internal object NexusPublicationFolders {
+    private const val PREF="nexus_publication_folders"
+    private val worker=Executors.newSingleThreadExecutor()
+    private val labels=linkedMapOf(
+        "images" to "Artwork","kuroha" to "Pixiv","kyora" to "Cosplay","x" to "X",
+        "comics" to "Comics","books" to "Books","videos" to "Videos","games" to "Games",
+        "assets" to "3D assets","koikatsu" to "Koikatsu","torrents" to "Torrents",
+        "creators" to "Creators","originals" to "Other files")
+    private fun key(scope:String,category:String):String{
+        require(scope.matches(Regex("[0-9a-f-]{36}"))&&category in labels)
+        return scope+":"+category
+    }
+    internal fun knownCandidates(category:String):List<String> = when(category){
+        // The owner identified this existing artwork collection explicitly.
+        "images","kuroha"->listOf("/Art/Artworks")
+        "kyora"->listOf("/Art/Cosplay","/Cosplay")
+        "x"->listOf("/X")
+        "comics"->listOf("/Comics","/Books/Comics")
+        "books"->listOf("/Books")
+        "videos"->listOf("/Videos")
+        "games"->listOf("/Games")
+        "assets"->listOf("/Assets")
+        "koikatsu"->listOf("/Koikatsu","/Assets/Koikatsu")
+        "torrents"->listOf("/Torrents")
+        "creators"->listOf("/Creators")
+        else->emptyList()
+    }
+    internal fun requireExisting(cloud:FgTeraboxClient,scope:String,path:String):String{
+        val folder=NduSettings.validateDirectory(path)
+        cloud.requireScope(scope)
+        val details=cloud.fileDetails(folder)
+        check(details.optString("path")==folder&&details.optInt("isdir",0)==1){"Existing TeraBox folder unavailable"}
+        cloud.requireScope(scope)
+        return folder
+    }
+    private fun configured(context:Context,scope:String,category:String):String?=
+        context.getSharedPreferences(PREF,0).getString(key(scope,category),null)
+    private fun store(context:Context,scope:String,category:String,folder:String){
+        check(context.getSharedPreferences(PREF,0).edit().putString(key(scope,category),folder).commit()){"Folder selection not saved"}
+    }
+    internal fun forJob(context:Context,queue:NduCloudQueue,job:NduCloudQueue.Job,account:NduSettings.UploadAccount):String{
+        check(job.accountScope==account.scope&&NduSettings.stillAuthorized(context,account)){"Publication account changed"}
+        val cloud=FgTeraboxClient.forScope(context,account.browserScope)
+        fun validate(path:String)=requireExisting(cloud,account.browserScope,path)
+        job.destination?.let{return validate(it)}
+        val explicit=configured(context,account.browserScope,job.category)
+        val old=NduSettings.configuredDestination(context,job.category)
+            ?.takeIf{NduSettings.currentAccountScope(context)==account.scope}
+        val selected=when{
+            explicit!=null->validate(explicit)
+            old!=null->validate(old)
+            else->{
+                val existing=knownCandidates(job.category).mapNotNull{path->runCatching{validate(path)}.getOrNull()}.distinct()
+                check(existing.size==1){"Choose an existing TeraBox folder for "+labels.getValue(job.category)}
+                existing.single()
+            }
+        }
+        check(NduSettings.stillAuthorized(context,account)){"Publication account changed"}
+        store(context,account.browserScope,job.category,selected)
+        return validate(queue.pinDestination(job,selected))
+    }
+    fun choose(activity:Activity,scope:String,folder:String){
+        val categories=labels.keys.toList()
+        AlertDialog.Builder(activity).setTitle("Download destination")
+            .setMessage(folder)
+            .setItems(labels.values.toTypedArray()){_,index->
+                val category=categories[index]
+                val progress=AlertDialog.Builder(activity).setMessage("Checking existing folder").setCancelable(false).show()
+                worker.execute{
+                    val result=runCatching{
+                        val cloud=FgTeraboxClient.forScope(activity.applicationContext,scope)
+                        val selected=requireExisting(cloud,scope,folder)
+                        store(activity.applicationContext,scope,category,selected)
+                        val upload=NduSettings.uploadAccount(activity.applicationContext,scope)
+                        if(upload!=null)NduCloudQueue(activity.applicationContext).use{q->
+                            q.retryUnroutedCategory(upload.scope,category)
+                        }
+                        com.azrael.pixivdumpsync.NduCloudScheduler.requestImmediate(activity.applicationContext)
+                    }
+                    activity.runOnUiThread{
+                        if(!activity.isFinishing&&!activity.isDestroyed){
+                            progress.dismiss()
+                            android.widget.Toast.makeText(activity,
+                                result.fold({"Destination saved"},{it.message?:"Folder unavailable"}),
+                                android.widget.Toast.LENGTH_LONG).show()
+                        }
+                    }
+                }
+            }.setNegativeButton("Cancel",null).show()
+    }
+}

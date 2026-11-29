@@ -48,7 +48,13 @@ object NduUploadEngine {
                         try {
                             report("Uploading "+job.category+" / "+job.name)
                             val uri=Uri.parse(job.uri)
-                            val path=NduSettings.destination(context,job.category)
+                            val boundAccount=if(context.packageName.startsWith("com.asterion.nexus"))
+                                NduSettings.uploadAccounts(context).firstOrNull{it.scope==job.accountScope} else null
+                            if(context.packageName.startsWith("com.asterion.nexus"))
+                                check(boundAccount!=null){"Connect the selected TeraBox upload account"}
+                            val path=if(boundAccount!=null){
+                                com.asterion.nexus.NexusPublicationFolders.forJob(context,queue,job,boundAccount)
+                            }else NduSettings.destination(context,job.category)
                             val nexus=uri.authority==context.packageName+".library"
                             val proof=if(nexus){
                                 com.asterion.nexus.NexusCloudPublication.publish(context,client,uri,job.name,path,::cancelled){done,total->
@@ -58,7 +64,11 @@ object NduUploadEngine {
                                 report("Checking existing TeraBox copy / "+job.name)
                                 client.verifyExisting(context,uri,job.name,path,::cancelled)
                             }else{
-                                client.upload(context,uri,job.name,path,cancelled=::cancelled){
+                                if(boundAccount!=null)client.uploadToExisting(context,uri,job.name,path,cancelled=::cancelled){
+                                    done,total->
+                                    val percent=if(total>0)done*100/total else 0
+                                    report("TeraBox "+percent+"% / "+job.name)
+                                }else client.upload(context,uri,job.name,path,cancelled=::cancelled){
                                     done,total ->
                                     val percent=if(total>0)done*100/total else 0
                                     report("TeraBox "+percent+"% / "+job.name)
@@ -116,7 +126,7 @@ object NduUploadEngine {
                             it.connect();clients[account.scope]=it
                         }
                         if(stopped())break
-                        val path=NduSettings.destination(context,job.category)
+                        val path=com.asterion.nexus.NexusPublicationFolders.forJob(context,queue,job,account)
                         val proof=com.asterion.nexus.NexusCloudPublication.publishScoped(
                             context,client,Uri.parse(job.uri),job.name,path,account,::stopped){done,total->
                             report("TeraBox "+(if(total>0)done*100/total else 0)+"% / "+job.name)
@@ -125,7 +135,7 @@ object NduUploadEngine {
                         queue.completed(job,proof);uploaded++
                     }catch(t:Exception){
                         if(stopped()||t is InterruptedException)continue
-                        error=t.javaClass.simpleName
+                        error=t.message?.take(180)?:t.javaClass.simpleName
                         queue.failed(job,error?:"Publication failed")
                         if(!clients.containsKey(account.scope))failedAccounts.add(account.scope)
                     }

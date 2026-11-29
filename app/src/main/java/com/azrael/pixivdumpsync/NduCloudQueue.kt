@@ -14,10 +14,10 @@ import com.azrael.galleryflow.GalleryDb
  * upload API responses mark a file uploaded.
  */
 class NduCloudQueue(context: Context) :
-    SQLiteOpenHelper(context,"nocturne_ndus_queue.db",null,4) {
+    SQLiteOpenHelper(context,"nocturne_ndus_queue.db",null,5) {
     private val app=context.applicationContext
     data class Job(val category:String,val name:String,val uri:String,
-                   val attempts:Int,val state:String,val accountScope:String="")
+                   val attempts:Int,val state:String,val accountScope:String="",val destination:String?=null)
     data class Status(val pending:Int,val completed:Int,val lastError:String?,
                       val verificationPending:Int=0,val lastVerifiedPath:String?=null)
     override fun onCreate(db:SQLiteDatabase) {
@@ -32,11 +32,17 @@ class NduCloudQueue(context: Context) :
             remote_path TEXT,remote_size INTEGER,remote_fs_id INTEGER,
             remote_md5 TEXT,verified_at INTEGER,
             account_scope TEXT NOT NULL DEFAULT '',
+            destination_folder TEXT,
             PRIMARY KEY(category,content_uri,account_scope)
         )""")
     }
     override fun onUpgrade(db:SQLiteDatabase,oldVersion:Int,newVersion:Int) {
-        check(oldVersion in 1..3&&newVersion==4){"Unsupported upload ledger migration"}
+        check(oldVersion in 1..4&&newVersion==5){"Unsupported upload ledger migration"}
+        if(oldVersion==4){
+            // Preserve all queued jobs, account identities and existing receipts.
+            db.execSQL("ALTER TABLE jobs ADD COLUMN destination_folder TEXT")
+            return
+        }
         val columns=mutableSetOf<String>()
         db.rawQuery("PRAGMA table_info(jobs)",null).use{c->while(c.moveToNext())columns.add(c.getString(1))}
         db.execSQL("ALTER TABLE jobs RENAME TO jobs_legacy")
@@ -74,7 +80,7 @@ class NduCloudQueue(context: Context) :
         if(scope.isBlank())return emptyList()
         val result=mutableListOf<Job>()
         readableDatabase.query("jobs",
-            arrayOf("category","name","content_uri","attempts","state","account_scope"),
+            arrayOf("category","name","content_uri","attempts","state","account_scope","destination_folder"),
             "state IN ('PENDING','VERIFY_PENDING') AND retry_after<=? AND account_scope=?"+
                 (if(nexusOnly)" AND content_uri LIKE 'content://"+app.packageName+".library/original/%'" else ""),
             arrayOf(System.currentTimeMillis().toString(),scope),null,null,
@@ -82,13 +88,26 @@ class NduCloudQueue(context: Context) :
             limit.coerceIn(1,250).toString()
         ).use { c ->
             while(c.moveToNext()) result+=Job(c.getString(0),c.getString(1),
-                c.getString(2),c.getInt(3),c.getString(4),c.getString(5))
+                c.getString(2),c.getInt(3),c.getString(4),c.getString(5),if(c.isNull(6))null else c.getString(6))
         }
         return result
     }
+    /** Snapshot the resolved existing folder before uploading. A subsequent
+     * account or settings change must not redirect an in-flight job. */
+    @Synchronized internal fun pinDestination(job:Job,folder:String):String{
+        val path=NduSettings.validateDirectory(folder)
+        val args=arrayOf(job.category,job.uri,job.accountScope)
+        writableDatabase.update("jobs",ContentValues().apply{put("destination_folder",path)},
+            "category=? AND content_uri=? AND account_scope=? AND destination_folder IS NULL",args)
+        return readableDatabase.rawQuery("SELECT destination_folder FROM jobs WHERE category=? AND content_uri=? AND account_scope=?",args)
+            .use{c->check(c.moveToFirst()&&!c.isNull(0)){"Publication destination could not be retained"};c.getString(0)}
+    }
     @Synchronized fun completed(job:Job,proof:NduRemoteReceipt) {
         val suffix="/"+NduTeraboxClient.safeFileName(job.name)
-        require(proof.size>0L && proof.fsId>0L && proof.path.endsWith(suffix)){
+        val pinned=readableDatabase.rawQuery("SELECT destination_folder FROM jobs WHERE category=? AND content_uri=? AND account_scope=?",
+            arrayOf(job.category,job.uri,job.accountScope)).use{c->if(c.moveToFirst()&&!c.isNull(0))c.getString(0)else null}
+        require(proof.size>0L && proof.fsId>0L && proof.path.endsWith(suffix) &&
+            (pinned==null||proof.path==pinned+suffix)){
             "Cloud receipt does not match the queued file"
         }
         val changed=writableDatabase.update("jobs", ContentValues().apply {
@@ -145,6 +164,10 @@ class NduCloudQueue(context: Context) :
     fun retryNexusScoped(uri:String,scope:String){
         writableDatabase.execSQL("UPDATE jobs SET retry_after=0,last_error=NULL WHERE content_uri=? AND account_scope=? AND account_scope<>'' AND state IN ('PENDING','VERIFY_PENDING')",
             arrayOf(uri,scope))
+    }
+    internal fun retryUnroutedCategory(scope:String,category:String){
+        writableDatabase.execSQL("UPDATE jobs SET retry_after=0,last_error=NULL WHERE account_scope=? AND category=? AND destination_folder IS NULL AND state IN ('PENDING','VERIFY_PENDING')",
+            arrayOf(scope,category))
     }
     internal fun pendingNexus(scope:String):Int=readableDatabase.rawQuery("SELECT COUNT(*) FROM jobs WHERE account_scope=? AND state<>'VERIFIED' AND content_uri LIKE ?",arrayOf(scope,"content://"+app.packageName+".library/original/%")).use{if(it.moveToFirst())it.getInt(0)else 0}
 

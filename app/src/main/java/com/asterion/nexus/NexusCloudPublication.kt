@@ -46,9 +46,14 @@ object NexusCloudPublication {
         // Validate the new destination before touching the previous binding or queue.
         NduTeraboxClient(account.token,account.host).connect()
         val binding=context.getSharedPreferences(PREF,0)
-        binding.edit().clear().commit()
+        // Keep the previous binding intact until the validated new account
+        // is installed. While slots differ, canPublish fails closed.
+        val oldBrowser=binding.getString("browser",null)
         val uploadScope=NduSettings.activateAccount(context,browserScope)
-        check(binding.edit().putString("upload",uploadScope).putString("browser",browserScope).commit()){"Account binding failed"}
+        if(!binding.edit().putString("upload",uploadScope).putString("browser",browserScope).commit()){
+            if(!oldBrowser.isNullOrBlank())NduSettings.activateAccount(context,oldBrowser)
+            error("Account binding failed")
+        }
         NduSettings.setCloudOnly(context,true);NduSettings.setEnabled(context,true)
         recoverUnassigned(context)
         NduCloudScheduler.requestImmediate(context)
@@ -149,11 +154,16 @@ object NexusCloudPublication {
         check(!stop()){"Publication cancelled"}
         val browserScope=account.browserScope
         check(!stop()){"Cloud account authorization changed"}
-        val stageFolder=NduSettings.validateDirectory(folder+"/Nexus publishing")
-        val stageName=sha+"-"+safeName.takeLast(120)
-        val staged=runCatching{client.verifyExisting(context,uri,stageName,stageFolder,::stop)}
+        NexusPublicationFolders.requireExisting(cloud,browserScope,folder)
+        // Recover a previously staged upload if one exists, but do not
+        // create a new publishing subdirectory in the owner's hierarchy.
+        val legacyName=sha+"-"+safeName.takeLast(120)
+        val legacy=runCatching{client.verifyExisting(context,uri,legacyName,folder+"/Nexus publishing",::stop)}
             .getOrNull()?.takeIf{it.hashVerified}
-            ?:client.upload(context,uri,stageName,stageFolder,cancelled=::stop,progress=progress)
+        val stageName="nexus-"+sha+"-"+safeName.takeLast(100)
+        val staged=legacy?:runCatching{client.verifyExisting(context,uri,stageName,folder,::stop)}
+            .getOrNull()?.takeIf{it.hashVerified}
+            ?:client.uploadToExisting(context,uri,stageName,folder,cancelled=::stop,progress=progress)
         check(staged.size==item.length&&staged.fsId>0){"Remote staging identity/length mismatch"}
         check(!stop()){"Publication cancelled"}
         cloud.requireScope(browserScope)

@@ -77,6 +77,10 @@ object NduSettings {
         val fallback="/Nocturne/$folder"
         return ctx.getSharedPreferences(PREF,0).getString(key,fallback) ?: fallback
     }
+    internal fun configuredDestination(ctx:Context,category:String):String?{
+        val key=when(category){"kuroha"->KUROHA_DIR;"kyora"->KYORA_DIR;else->category+"_dir"}
+        return ctx.getSharedPreferences(PREF,0).getString(key,null)
+    }
     fun setDestination(ctx: Context, category: String, directory: String) {
         require(category in setOf("kuroha","kyora"))
         val path = validateDirectory(directory)

@@ -308,6 +308,17 @@ internal fun NexusCloudMediaPane(
                     } else if (category == "Gallery") {
                         TextButton(onClick = { density = if (density >= 5) 2 else density + 1 }) { Text("$density columns") }
                     }
+                    if(path!="/"&&activeAccount.isNotBlank()){
+                        var folderMenu by remember{mutableStateOf(false)}
+                        Box{
+                            IconButton(onClick={folderMenu=true}){NexusActionMark("More",NexusVisual.silver,20,"Folder actions")}
+                            DropdownMenu(expanded=folderMenu,onDismissRequest={folderMenu=false}){
+                                DropdownMenuItem(text={Text("Use as download destination")},onClick={
+                                    folderMenu=false;NexusPublicationFolders.choose(activity,activeAccount,path)
+                                })
+                            }
+                        }
+                    }
                     if(canGroupRoots)TextButton(onClick={showAllRoots=!showAllRoots}){
                         Text(if(showAllRoots)"Media roots" else "All folders")
                     }
