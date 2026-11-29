@@ -5,6 +5,7 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
+import android.util.LruCache
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
@@ -45,6 +46,7 @@ import com.openlocal.office.core.FgMediaPreview
 import com.openlocal.office.core.FgRounderOriginalPreviews
 import com.openlocal.office.core.FgTeraboxClient
 import com.openlocal.office.core.FgTeraboxDocumentsProvider
+import com.openlocal.office.core.KoikatsuCards
 import com.openlocal.office.core.ReaderCovers
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -68,20 +70,25 @@ private data class CloudMedia(
     val objectId: String
 ) {
     val key get() = "$scope:$path"
+    val version get() = "$key:$objectId:$size:$modified"
     val mime get() = FgTeraboxClient.mime(name)
     val uri get() = FgTeraboxDocumentsProvider.uriForAccount(scope, path, size)
     fun playbackItem() = NexusFileOpen.PlaybackItem(uri, mime, name,
         objectId.takeIf { it.isNotBlank() }?.let { "$scope:$it:$size:$modified" } ?: uri.toString())
 }
 
-private class CloudDirectory {
-    val pages = mutableStateMapOf<Pair<String, Int>, List<CloudMedia>>()
+private class CloudDirectory(private val category: String) {
+    private val pages = linkedMapOf<Pair<String, Int>, List<CloudMedia>>()
+    private val present = hashSetOf<String>()
+    private val cards = hashSetOf<String>()
+    val folders = mutableStateListOf<CloudMedia>()
+    val files = mutableStateListOf<CloudMedia>()
     val next = mutableStateMapOf<String, Int>()
     val errors = mutableStateMapOf<String, Int>()
     var busy by mutableStateOf(false)
 
-    fun update(account: String, path: String, page: Int, raw: JSONArray) {
-        pages[account to page] = buildList {
+    fun update(account: String, path: String, page: Int, raw: JSONArray, refresh: Boolean = false) {
+        val records = buildList {
             for (index in 0 until raw.length()) {
                 val entry = raw.optJSONObject(index) ?: continue
                 val child = entry.optString("path")
@@ -93,14 +100,29 @@ private class CloudDirectory {
                     child, path, size, entry.optLong("server_mtime"), page, directory, entry.optString("fs_id")))
             }
         }
+        if (refresh && page == 1) pages.keys.removeAll { it.first == account && it.second > 1 }
+        val replaced = pages.put(account to page, records)
+        if (replaced == null && !refresh) append(records)
+        else if (replaced != records || refresh) {
+            present.clear()
+            folders.clear()
+            files.clear()
+            pages.values.forEach(::append)
+        }
         next[account] = if (raw.length() >= FgTeraboxClient.pageSize()) page + 1 else 0
     }
 
-    fun rows(accounts: List<FgTeraboxClient.Account>): List<CloudMedia> =
-        accounts.flatMap { account ->
-            pages.entries.filter { it.key.first == account.scope }
-                .sortedBy { it.key.second }.flatMap { it.value }
-        }.distinctBy { it.key }
+    private fun append(records: List<CloudMedia>) {
+        val fresh = records.filter { present.add(it.key) }
+        folders.addAll(fresh.filter { it.folder })
+        files.addAll(fresh.filter { !it.folder && it.version !in cards &&
+            NexusFolderPolicy.visible(category, it.path, it.mime, false) })
+    }
+
+    fun excludeCard(item: CloudMedia) {
+        cards.add(item.version)
+        files.remove(item)
+    }
 }
 
 @OptIn(ExperimentalFoundationApi::class, kotlinx.coroutines.ExperimentalCoroutinesApi::class)
@@ -111,6 +133,7 @@ internal fun NexusCloudMediaPane(
     previewEnabled: Boolean,
     accountScope: String,
     onOpen: (Uri, String, String, Int) -> Unit,
+    onClearQuery: () -> Unit,
     onManageSources: () -> Unit
 ) {
     val context = LocalContext.current
@@ -126,6 +149,7 @@ internal fun NexusCloudMediaPane(
         mutableStateOf(preferences.getString(ownerKey, "") ?: "")
     }
     var density by rememberSaveable { mutableIntStateOf(3) }
+    var searchAllFolders by rememberSaveable(category, accountScope) { mutableStateOf(false) }
     val accountIds = accounts.map { it.scope }
     val activeAccount = folderScope.takeIf { it in accountIds }.orEmpty()
     val path = folder.takeIf { activeAccount.isNotEmpty() } ?: "/"
@@ -135,7 +159,7 @@ internal fun NexusCloudMediaPane(
     }
     val selectedIds = selected.map { it.scope }
     val labels = selected.associate { it.scope to it.label }
-    val directory = remember(path, selectedIds) { CloudDirectory() }
+    val directory = remember(path, selectedIds, category) { CloudDirectory(category) }
     val clients = remember(context, accountIds) { ConcurrentHashMap<String, FgTeraboxClient>() }
     val previewDispatcher = remember { Dispatchers.IO.limitedParallelism(4) }
     val listingDispatcher = remember { Dispatchers.IO.limitedParallelism(3) }
@@ -155,6 +179,17 @@ internal fun NexusCloudMediaPane(
     }
 
     BackHandler(enabled = path != "/" && query.isBlank(), onBack = ::up)
+    if (searchAllFolders && query.trim().length >= 2) {
+        BackHandler { searchAllFolders = false }
+        NexusFolderSearch(accounts.filter { accountScope.isEmpty() || it.scope == accountScope }, category, query,
+            onBackToFolder = { searchAllFolders = false },
+            onFolder = { target, owner ->
+                navigate(target, owner)
+                searchAllFolders = false
+                onClearQuery()
+            }, onOpen = onOpen)
+        return
+    }
 
     suspend fun loadPages(initial: Boolean = false, refresh: Boolean = false) {
         if (directory.busy || selected.isEmpty()) return
@@ -182,9 +217,7 @@ internal fun NexusCloudMediaPane(
                             val result = runInterruptible(listingDispatcher) {
                                 if (refresh) client.refreshDirectoryPage(path, page) else client.listPageCached(path, page)
                             }
-                            if (refresh && page == 1) directory.pages.keys.toList()
-                                .filter { it.first == id && it.second > 1 }.forEach { directory.pages.remove(it) }
-                            directory.update(id, path, page, result)
+                            directory.update(id, path, page, result, refresh)
                             directory.errors.remove(id)
                         } catch (cancelled: CancellationException) {
                             throw cancelled
@@ -201,34 +234,40 @@ internal fun NexusCloudMediaPane(
 
     LaunchedEffect(directory) { loadPages(initial = true) }
 
-    val allRows by remember(directory) { derivedStateOf { directory.rows(selected) } }
-    val folders = remember(allRows, query, category) {
-        allRows.filter { it.folder && (query.isBlank() || it.name.contains(query, true)) }
+    val folders by remember(directory, query, category) { derivedStateOf {
+        directory.folders.filter { query.isBlank() || it.name.contains(query, true) }
             .sortedByDescending { NexusFolderPolicy.preferredFolder(category, it.path) }
-    }
-    val rows = remember(allRows, query, category) {
-        allRows.filter {
-            !it.folder && NexusFolderPolicy.visible(category, it.path, it.mime, false) &&
-                (query.isBlank() || it.name.contains(query, true))
-        }
-    }
+    } }
+    val rows by remember(directory, query) { derivedStateOf {
+        val available = directory.files.toList()
+        if (query.isBlank()) available else available.filter { it.name.contains(query, true) }
+    } }
+    val folderHasContent = directory.folders.isNotEmpty() || directory.files.isNotEmpty()
     val hasMore = directory.next.any { (id, page) -> page > 0 && id !in directory.errors }
     val failed = directory.errors.isNotEmpty()
     val busy = directory.busy
+    val visibleCount = rows.size + folders.size
+    var lastAutoPageFrom by remember(directory, query) { mutableIntStateOf(-1) }
     fun requestMore(refresh: Boolean = false) {
         if (paging?.isActive != true) paging = scope.launch { loadPages(refresh = refresh) }
     }
     fun more() = requestMore()
+    fun prefetch(current: Int, count: Int, margin: Int) {
+        if (hasMore && !busy && current >= 0 && current >= count - margin && lastAutoPageFrom != visibleCount) {
+            lastAutoPageFrom = visibleCount
+            more()
+        }
+    }
     fun open(item: CloudMedia) { onOpen(item.uri, item.mime, item.name, -1) }
     fun details(item: CloudMedia) { NexusFileDetails.show(activity, item.uri, item.mime, item.name) }
 
     // Avoid scanning an unrelated large directory just because this shelf is empty.
     LaunchedEffect(directory, busy, hasMore, rows.isEmpty(), folders.isEmpty()) {
         if (!busy && hasMore && !failed && rows.isEmpty() && folders.isEmpty() &&
-            directory.next.values.maxOrNull() == 2) more()
+            directory.next.values.maxOrNull() == 2) prefetch(0, 0, 1)
     }
 
-    key(directory) {
+    key(path, selectedIds.joinToString(","), category) {
         Column(Modifier.fillMaxSize()) {
             if (accounts.isNotEmpty()) {
                 Row(Modifier.fillMaxWidth().padding(start = if (path == "/") 16.dp else 4.dp, end = 6.dp),
@@ -239,14 +278,19 @@ internal fun NexusCloudMediaPane(
                     Text(if (path == "/") "Folders" else path.substringAfterLast('/'),
                         Modifier.weight(1f), color = NexusVisual.text, style = MaterialTheme.typography.titleSmall,
                         maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    if (category == "Gallery") {
+                    if (query.trim().length >= 2) {
+                        TextButton(onClick = { searchAllFolders = true }) { Text("Search all folders") }
+                    } else if (category == "Gallery") {
                         TextButton(onClick = { density = if (density >= 5) 2 else density + 1 }) { Text("$density columns") }
                     }
                     if (failed) TextButton(onClick = { requestMore(refresh = true) }) { Text("Retry") }
+                    else if (hasMore && !busy && visibleCount > 0 && lastAutoPageFrom == visibleCount) {
+                        TextButton(onClick = ::more) { Text("More") }
+                    }
                 }
-                if (busy && allRows.isNotEmpty()) LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp),
+                if (busy && folderHasContent) LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp),
                     color = NexusVisual.silver, trackColor = NexusVisual.panel)
-                if (failed && allRows.isNotEmpty()) {
+                if (failed && folderHasContent) {
                     Text("Some folders could not be refreshed", color = NexusVisual.muted,
                         style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(horizontal = 16.dp))
                 }
@@ -255,7 +299,7 @@ internal fun NexusCloudMediaPane(
                 val rail = rememberLazyListState()
                 val last by remember { derivedStateOf { rail.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1 } }
                 LaunchedEffect(last, folders.size, hasMore, busy) {
-                    if (hasMore && !busy && last > 0 && last >= folders.lastIndex - 2) more()
+                    prefetch(last, folders.size, 3)
                 }
                 LazyRow(state = rail, contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
                     horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -270,7 +314,7 @@ internal fun NexusCloudMediaPane(
                 val grid = rememberLazyGridState()
                 val last by remember { derivedStateOf { grid.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1 } }
                 LaunchedEffect(last, folders.size, hasMore, busy) {
-                    if (hasMore && !busy && last >= folders.lastIndex - 3) more()
+                    prefetch(last, folders.size, 4)
                 }
                 LazyVerticalGrid(state = grid, columns = GridCells.Adaptive(148.dp), modifier = Modifier.weight(1f),
                     contentPadding = PaddingValues(12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -298,7 +342,7 @@ internal fun NexusCloudMediaPane(
                 val grid = rememberLazyStaggeredGridState()
                 val last by remember { derivedStateOf { grid.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1 } }
                 LaunchedEffect(last, rows.size, hasMore, busy) {
-                    if (hasMore && !busy && last >= rows.lastIndex - 5) more()
+                    prefetch(last, rows.size, 6)
                 }
                 LazyVerticalStaggeredGrid(state = grid, columns = StaggeredGridCells.Fixed(density),
                     modifier = Modifier.weight(1f).pointerInput(Unit) {
@@ -319,7 +363,8 @@ internal fun NexusCloudMediaPane(
                     }, contentPadding = PaddingValues(2.dp),
                     horizontalArrangement = Arrangement.spacedBy(2.dp), verticalItemSpacing = 2.dp) {
                     staggeredItems(rows, key = { it.key }) { item ->
-                        val bitmap = cloudPreview(item, clients, previewDispatcher, book = false)
+                        val bitmap = cloudPreview(item, clients, previewDispatcher, book = false,
+                            onCard = { directory.excludeCard(item) })
                         val ratio = bitmap?.let { it.width.toFloat() / it.height }?.coerceIn(0.35f, 3f) ?: 0.8f
                         Box(Modifier.fillMaxWidth().aspectRatio(ratio).background(NexusVisual.imageBackdrop)
                             .combinedClickable(onLongClick = { details(item) }, onClick = { open(item) }),
@@ -333,7 +378,7 @@ internal fun NexusCloudMediaPane(
             } else if (category == "Books") {
                 val pager = rememberPagerState(pageCount = { rows.size })
                 LaunchedEffect(pager.settledPage, rows.size, hasMore, busy) {
-                    if (hasMore && !busy && pager.settledPage >= rows.lastIndex - 2) more()
+                    prefetch(pager.settledPage, rows.size, 3)
                 }
                 HorizontalPager(state = pager, contentPadding = PaddingValues(horizontal = 18.dp), pageSpacing = 10.dp,
                     modifier = Modifier.weight(1f).fillMaxWidth(), key = { rows[it].key }) { index ->
@@ -350,7 +395,7 @@ internal fun NexusCloudMediaPane(
             } else if (category == "Videos") {
                 val pager = rememberPagerState(pageCount = { rows.size })
                 LaunchedEffect(pager.settledPage, rows.size, hasMore, busy) {
-                    if (hasMore && !busy && pager.settledPage >= rows.lastIndex - 2) more()
+                    prefetch(pager.settledPage, rows.size, 3)
                 }
                 VerticalPager(state = pager, modifier = Modifier.weight(1f).fillMaxWidth(), key = { rows[it].key }) { index ->
                     val item = rows[index]
@@ -368,7 +413,7 @@ internal fun NexusCloudMediaPane(
                 val grid = rememberLazyGridState()
                 val last by remember { derivedStateOf { grid.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1 } }
                 LaunchedEffect(last, rows.size, hasMore, busy) {
-                    if (hasMore && !busy && last >= rows.lastIndex - 5) more()
+                    prefetch(last, rows.size, 6)
                 }
                 LazyVerticalGrid(state = grid, columns = GridCells.Adaptive(140.dp), modifier = Modifier.weight(1f),
                     contentPadding = PaddingValues(8.dp), horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -404,15 +449,24 @@ private fun cloudPreview(
     item: CloudMedia,
     clients: ConcurrentHashMap<String, FgTeraboxClient>,
     dispatcher: kotlinx.coroutines.CoroutineDispatcher,
-    book: Boolean
+    book: Boolean,
+    onCard: (() -> Unit)? = null
 ): Bitmap? {
     val context = LocalContext.current
+    val classifyPng = onCard != null && item.mime == "image/png"
     val bitmap by produceState<Bitmap?>(null, item.key, item.modified, item.size) {
         value = null
         value = try {
-            runInterruptible(dispatcher) {
+            val (preview, card) = runInterruptible(dispatcher) {
                 val client = clients.computeIfAbsent(item.scope) { FgTeraboxClient.forScope(context, item.scope) }
                 client.requireScope(item.scope)
+                if (classifyPng) {
+                    val known = cloudCardTypes.get(item.version) ?: runCatching {
+                        KoikatsuCards.isCharacterCard(item.size) { offset, count -> client.readRange(item.path, offset, count) }
+                    }.getOrNull()?.also { cloudCardTypes.put(item.version, it) }
+                    client.requireScope(item.scope)
+                    if (known == true) return@runInterruptible null to true
+                }
                 val image = if (book) {
                     ReaderCovers.open(context, item.uri, item.name, item.size, item.modified).use { BitmapFactory.decodeStream(it) }
                 } else if (item.mime.startsWith("image/") || item.mime.startsWith("video/")) {
@@ -425,8 +479,10 @@ private fun cloudPreview(
                     } else null
                 } else null
                 client.requireScope(item.scope)
-                image
+                image to false
             }
+            if (card) onCard?.invoke()
+            preview
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Exception) {
@@ -435,6 +491,8 @@ private fun cloudPreview(
     }
     return bitmap
 }
+
+private val cloudCardTypes = LruCache<String, Boolean>(8192)
 
 @Composable
 private fun CloudPoster(item: CloudMedia, bitmap: Bitmap?) {

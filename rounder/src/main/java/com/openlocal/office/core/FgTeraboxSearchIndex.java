@@ -261,6 +261,7 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
         queries.execute(()->{
             if(closed)return;
             try{
+                if(boundScope!=null)cloud.requireScope(boundScope);
                 State s=state(getReadableDatabase(),scope);
                 int gen=s.active>0?s.active:s.building;
                 JSONObject reply=new JSONObject()
@@ -318,6 +319,7 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
                         }
                     }
                 }
+                if(boundScope!=null)cloud.requireScope(boundScope);
                 if(!scope.equals(connectedScope()))return;
                 reply.put("items",results).put("hasMore",more);
                 listener.onSearch(reply.toString());
@@ -325,7 +327,7 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
                 if(closed)return;
                 android.util.Log.w("FG_CLOUD_SEARCH","Query rejected",e);
                 try{listener.onSearch(new JSONObject().put("token",request)
-                    .put("scope",scope).put("items",new JSONArray())
+                    .put("scope",boundScope==null?scope:boundScope).put("items",new JSONArray())
                     .put("error",String.valueOf(e.getMessage())).toString());}
                 catch(Exception ignored){}
             }

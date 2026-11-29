@@ -46,9 +46,10 @@ object NexusFileDetails {
             }?:throw IllegalStateException("File cannot be read")
             digest.digest().joinToString(""){ "%02x".format(it.toInt() and 255) }
         }else null
-        val core=if(mime.startsWith("image/")&&(uri.authority!=com.openlocal.office.core.FgTeraboxDocumentsProvider.AUTHORITY||sha!=null)){
+        val core=if(mime.startsWith("image/")&&(uri.authority!=com.openlocal.office.core.FgTeraboxDocumentsProvider.AUTHORITY||sha!=null||
+                com.ailm.android.startup.AppBootstrap.isRuntimeInitialized())){
             StandaloneRuntime.initialize(activity.applicationContext)
-            StandaloneRuntime.nexusArtworkId(if(uri.authority==com.openlocal.office.core.FgTeraboxDocumentsProvider.AUTHORITY)"" else uri.toString(),sha)
+            StandaloneRuntime.nexusArtworkId(uri.toString(),sha)
         }else null
         return Target(sha,core)
     }
@@ -88,6 +89,13 @@ object NexusFileDetails {
         val status=TextView(activity).apply{text="Reading file metadata…"}
         val slider=SeekBar(activity).apply{max=100;progress=50;isEnabled=false}
         body.addView(info);body.addView(status);body.addView(slider)
+        if (type.startsWith("image/")) body.addView(android.widget.Button(activity).apply {
+            text = "Analyse artwork"
+            setOnClickListener {
+                dialog.dismiss()
+                NexusArtworkAnalysis.show(activity, uri, type, title ?: "Artwork")
+            }
+        })
         if(NexusArchiveOperation.available(activity,uri)||type.startsWith("image/")||uri.authority==com.openlocal.office.core.FgTeraboxDocumentsProvider.AUTHORITY){
             body.addView(android.widget.Button(activity).apply{
                 text="Add to collection"

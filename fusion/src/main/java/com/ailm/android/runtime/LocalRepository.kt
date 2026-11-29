@@ -217,19 +217,20 @@ class LocalRepository(
         tagsText: String = "",
         taxonomyText: String = "",
         metadataText: String = "",
+        detectRename: Boolean = true,
     ): ImageUpsertResult {
         if (node.isDirectory) {
             return ImageUpsertResult(imageId = 0, needsAiProcessing = false)
         }
 
         val existing = readImagePreferences(node.uri)
-            ?: findUniqueRenameCandidate(
+            ?: if (detectRename) findUniqueRenameCandidate(
                 folderUri = folderUri,
                 newUri = node.uri,
                 sizeBytes = metadata.sizeBytes ?: node.sizeBytes,
                 modifiedAtMs = metadata.modifiedAtMs ?: node.lastModifiedMs,
                 currentScanStartedAtMs = scannedAtMs,
-            )
+            ) else null
         // For unchanged files only refresh scan presence, preserving all
         // tags, dimensions, classifications, previews and FTS search tokens.
         // This is the dominant path in repeated 100k+ image scans.

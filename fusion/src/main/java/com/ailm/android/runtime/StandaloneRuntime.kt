@@ -1692,6 +1692,7 @@ object StandaloneRuntime {
         ensureInitialized()
         val imageId = payload["image_id"].toIntOrNullValue()
             ?: return mapOf("ok" to false, "status" to "invalid", "message" to "image_id is required")
+        val retainLocation = payload["retain_original_location"] == true
 
         // Remote images are materialized once per image, rather than opened
         // separately for whole-file hashing, bitmap decoding, OCR and Qwen.
@@ -1728,7 +1729,7 @@ object StandaloneRuntime {
         } else emptyMap()
 
         try {
-        automationImagePreflight(imageId, stagedRemote, sourceStage?.sha256)?.let { terminalResult ->
+        automationImagePreflight(imageId, stagedRemote, sourceStage?.sha256, retainLocation)?.let { terminalResult ->
             cleanupPreparedRemoteImage(stagedPayload)
             return terminalResult
         }
@@ -1954,7 +1955,7 @@ object StandaloneRuntime {
             val folders = (fastWorkflow["content_route_folders"] as? List<*>)
                 ?.mapNotNull { it?.toString() }.orEmpty()
             val prefix = fastWorkflow["content_route_filename_prefix"]?.toString().orEmpty()
-            val fastOrganize = if (trained && folders.firstOrNull() == "Junk" &&
+            val fastOrganize = if (!retainLocation && trained && folders.firstOrNull() == "Junk" &&
                 prefix.isNotBlank()) {
                 organizeContentCategory(imageId, folders, prefix,
                     fastWorkflow["content_route"]?.toString().orEmpty())
@@ -2138,6 +2139,7 @@ object StandaloneRuntime {
         val trainedJunk = workflow["junk_routing_calibrated"] == true &&
             workflow["content_route_terminal"] == true
         val organization = when {
+            retainLocation -> mapOf("ok" to true, "status" to "unchanged", "message" to "Original location retained.")
             combinedResponse["knowledge_reconciliation_deferred"] == true -> mapOf(
                 "ok" to true, "status" to "waiting_for_knowledge",
                 "message" to "Visual evidence retained; filing waits for Knowledge reconciliation.",
@@ -2171,7 +2173,7 @@ object StandaloneRuntime {
         // some Character Knowledge records happen to be installed.
         val waitingForReference = workflow["content_route"] ==
             ContentTriagePolicy.ROUTE_WAITING_FOR_KNOWLEDGE
-        val unresolvedRoute = hasCharacterKnowledge && !waitingForReference &&
+        val unresolvedRoute = !retainLocation && hasCharacterKnowledge && !waitingForReference &&
             organizationStatus == "unchanged"
         if (haveNativeTagEvidence) resolutionStore.resolveVisualAbstention(imageId)
         if (semanticNoTags && blockingStageFailures.isEmpty()) resolutionStore.queueReview(imageId = imageId, reviewType = "visual_abstention",
@@ -2302,6 +2304,7 @@ object StandaloneRuntime {
         imageId: Int,
         stagedRemote: File? = null,
         stagedSha256: String? = null,
+        retainLocation: Boolean = false,
     ): Map<String, Any>? {
         val record = repository.getImageRecordsByIds(listOf(imageId)).firstOrNull()
             ?: return mapOf(
@@ -2402,7 +2405,7 @@ object StandaloneRuntime {
             // Exact SHA-256 matches are the only confirmed duplicates.
             // Archive removal stays reversible and requires verified copy+hash.
             // Visual variants are handled separately without modifying originals.
-            val exactQuarantine = if (exact != null) {
+            val exactQuarantine = if (!retainLocation) {
                 organizeContentCategory(
                     imageId = imageId,
                     folderSegments = listOf("Trash", "Duplicates"),
@@ -4388,6 +4391,27 @@ object StandaloneRuntime {
         if(direct!=null)return direct
         if(sha256==null||!sha256.matches(Regex("[0-9a-f]{64}")))return null
         return unique("SELECT f.image_id FROM fusion_image_fingerprints f JOIN images i ON f.image_id=i.image_id WHERE f.sha256=? AND f.source_size_bytes=i.size_bytes LIMIT 2",arrayOf(sha256))
+    }
+
+    /** Add the selected original to the native catalogue without copying or moving it. */
+    fun nexusRegisterSelectedArtwork(uri: String, folder: String, name: String, mime: String, bytes: Long): Int {
+        ensureInitialized()
+        require(Uri.parse(uri).scheme == "content" && mime.startsWith("image/") && bytes > 0 && name.isNotBlank())
+        nexusArtworkId(uri, null)?.let { return it }
+        val timestamp = System.currentTimeMillis()
+        val ext = name.substringAfterLast('.', "").lowercase(java.util.Locale.ROOT)
+        val node = StorageNode(uri, name, false, bytes, null, folder.ifBlank { null })
+        val metadata = ScanMetadata(null, null, null, null, bytes, ext, mime, null, null, null,
+            FolderUriUtils.displayName(folder), name, timestamp)
+        val db = database.writableDatabase
+        db.beginTransactionNonExclusive()
+        try {
+            val result = repository.upsertImage(node, folder, timestamp, timestamp * 1_000_000L,
+                metadata, metadataText = buildMetadataText(node, metadata), detectRename = false)
+            check(result.imageId > 0)
+            db.setTransactionSuccessful()
+            return result.imageId
+        } finally { db.endTransaction() }
     }
 
     /** High-precision quality score, never confused with RT classification. */

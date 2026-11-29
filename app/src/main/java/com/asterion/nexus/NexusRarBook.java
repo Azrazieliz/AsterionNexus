@@ -1,10 +1,17 @@
 package com.asterion.nexus;
 
+import android.content.Context;
+import android.net.Uri;
 import com.github.junrar.Archive;
 import com.github.junrar.ArchiveOptions;
+import com.github.junrar.io.SeekableReadOnlyByteChannel;
 import com.github.junrar.rarfile.FileHeader;
 import com.github.junrar.rarfile.HostSystem;
+import com.github.junrar.volume.FileVolume;
+import com.github.junrar.volume.Volume;
 import com.openlocal.office.core.BookArchive;
+import com.openlocal.office.core.FgTeraboxClient;
+import com.openlocal.office.core.FgTeraboxDocumentsProvider;
 import java.io.*;
 import java.util.*;
 import java.util.zip.CRC32;
@@ -54,10 +61,15 @@ public final class NexusRarBook implements Closeable {
         if(n.endsWith(".avif"))return "image/avif";
         return null;
     }
-    private static int u16(RandomAccessFile r)throws IOException{
-        return r.readUnsignedByte()|(r.readUnsignedByte()<<8);
+    private static int unsignedByte(SeekableReadOnlyByteChannel r)throws IOException{
+        int value=r.read();
+        if(value<0)throw new EOFException("Truncated RAR header");
+        return value;
     }
-    private static long u32(RandomAccessFile r)throws IOException{
+    private static int u16(SeekableReadOnlyByteChannel r)throws IOException{
+        return unsignedByte(r)|(unsignedByte(r)<<8);
+    }
+    private static long u32(SeekableReadOnlyByteChannel r)throws IOException{
         return (long)u16(r)|((long)u16(r)<<16);
     }
     /** Bound every physical header before Junrar allocates its header list.
@@ -65,15 +77,19 @@ public final class NexusRarBook implements Closeable {
      * extensions. Large-header and multipart archives require a separate path. */
     static void preflight(File source)throws IOException{
         require(source.isFile()&&source.length()>7&&source.length()<=MAX_ARCHIVE,"RAR source unavailable or exceeds 1 GiB");
-        try(RandomAccessFile file=new RandomAccessFile(source,"r")){
+        SeekableReadOnlyByteChannel channel=new FileVolume(null,source).getChannel();
+        try{preflight(channel,source.length());}finally{channel.close();}
+    }
+    private static void preflight(SeekableReadOnlyByteChannel file,long length)throws IOException{
+            require(length>7&&length<=MAX_ARCHIVE,"RAR source unavailable or exceeds 1 GiB");
             byte[] marker={0x52,0x61,0x72,0x21,0x1a,0x07,0x00};
             for(byte b:marker)require(file.read()==(b&255),"Unsupported RAR generation; RAR4 required");
-            long position=7, length=file.length();int headers=0;boolean main=false,end=false;
+            long position=7;int headers=0;boolean main=false,end=false;
             while(position<length){
                 if(Thread.currentThread().isInterrupted())throw new InterruptedIOException("RAR opening cancelled");
                 require(++headers<=MAX_ENTRIES+2&&length-position>=7,"RAR header count or bounds invalid");
-                file.seek(position);u16(file);
-                int type=file.readUnsignedByte(),flags=u16(file),size=u16(file);
+                file.setPosition(position);u16(file);
+                int type=unsignedByte(file),flags=u16(file),size=u16(file);
                 require(size>=7&&size<=length-position,"RAR header length invalid");
                 if(!main){
                     require(type==0x73&&size>=13&&(flags&0x89)==0&&(flags&0x8000)==0,"Unsupported main RAR header");
@@ -93,11 +109,97 @@ public final class NexusRarBook implements Closeable {
                 if(end){require(position==length,"Trailing data after RAR end");break;}
             }
             require(main&&end,"RAR archive is incomplete");
-        }
+    }
+
+    private static ArchiveOptions archiveOptions(){
+        return ArchiveOptions.builder().maxDictionarySize(32L*1024*1024).build();
+    }
+    private static Archive localArchive(File source)throws Exception{
+        preflight(source);
+        return new Archive(source,archiveOptions());
     }
     public NexusRarBook(File source)throws Exception{
-        preflight(source);
-        archive=new Archive(source,ArchiveOptions.builder().maxDictionarySize(32L*1024*1024).build());
+        this(localArchive(source));
+    }
+
+    public static NexusRarBook scopedCloud(Context context,Uri source)throws Exception{
+        FgTeraboxDocumentsProvider.ScopedFile file=FgTeraboxDocumentsProvider.scopedFile(source);
+        FgTeraboxClient client=FgTeraboxClient.forScope(context,file.scope);
+        CloudChannel channel=new CloudChannel(client,file);
+        try{
+            preflight(channel,file.size);
+            channel.setPosition(0);
+            Archive opened=new Archive((archive,previous)->previous!=null?null:new Volume(){
+                @Override public SeekableReadOnlyByteChannel getChannel(){return channel;}
+                @Override public long getLength(){return file.size;}
+                @Override public Archive getArchive(){return archive;}
+            },archiveOptions());
+            return new NexusRarBook(opened);
+        }catch(Exception failure){channel.close();throw failure;}
+    }
+
+    private static final class CloudChannel implements SeekableReadOnlyByteChannel {
+        private static final int BLOCK=256*1024;
+        private final FgTeraboxClient client;
+        private final FgTeraboxDocumentsProvider.ScopedFile file;
+        private final Map<Long,byte[]> blocks=new LinkedHashMap<Long,byte[]>(8,0.75f,true){
+            @Override protected boolean removeEldestEntry(Map.Entry<Long,byte[]> eldest){return size()>8;}
+        };
+        private long position;
+        private boolean closed;
+
+        private CloudChannel(FgTeraboxClient client,FgTeraboxDocumentsProvider.ScopedFile file){
+            this.client=client;
+            this.file=file;
+        }
+        private byte[] block(long offset)throws IOException{
+            if(closed||Thread.currentThread().isInterrupted())throw new InterruptedIOException("RAR read cancelled");
+            client.requireScope(file.scope);
+            byte[] cached=blocks.get(offset);
+            if(cached!=null)return cached;
+            int expected=(int)Math.min(BLOCK,file.size-offset);
+            try{
+                byte[] bytes=client.readRange(file.path,offset,expected);
+                client.requireScope(file.scope);
+                if(bytes.length!=expected)throw new EOFException("Incomplete RAR byte range");
+                blocks.put(offset,bytes);
+                return bytes;
+            }catch(IOException failure){throw failure;}
+            catch(Exception failure){throw new IOException("Could not read the cloud archive",failure);}
+        }
+        @Override public long getPosition(){return position;}
+        @Override public void setPosition(long pos)throws IOException{
+            if(pos<0||pos>file.size)throw new IOException("RAR seek outside original");
+            position=pos;
+        }
+        @Override public int read()throws IOException{
+            if(position==file.size)return -1;
+            long start=position/BLOCK*BLOCK;
+            int value=block(start)[(int)(position-start)]&255;
+            position++;
+            return value;
+        }
+        @Override public int read(byte[] output,int offset,int length)throws IOException{
+            if(offset<0||length<0||offset>output.length-length)throw new IndexOutOfBoundsException();
+            if(length==0)return 0;
+            if(position==file.size)return -1;
+            int total=(int)Math.min(length,file.size-position),written=0;
+            while(written<total){
+                long start=position/BLOCK*BLOCK;
+                byte[] bytes=block(start);
+                int index=(int)(position-start);
+                int count=Math.min(bytes.length-index,total-written);
+                System.arraycopy(bytes,index,output,offset+written,count);
+                written+=count;position+=count;
+            }
+            return written;
+        }
+        @Override public int readFully(byte[] output,int length)throws IOException{return read(output,0,length);}
+        @Override public void close(){closed=true;blocks.clear();}
+    }
+
+    private NexusRarBook(Archive opened)throws Exception{
+        archive=opened;
         try{
             require(archive.getMainHeader()!=null&&!archive.getMainHeader().isMultiVolume()
                 &&!archive.getMainHeader().isSolid()&&!archive.isPasswordProtected(),"Encrypted, multipart or solid RAR unsupported");

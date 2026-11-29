@@ -79,7 +79,9 @@ import com.openlocal.office.core.FgTeraboxClient
 import com.openlocal.office.core.FgTeraboxDocumentsProvider
 import com.openlocal.office.core.FgTeraboxSearchIndex
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
@@ -171,7 +173,7 @@ fun NexusWorkspace(
         "EpisodeAssembly"->NexusEpisodeAssemblyPane(onLibraryRefresh)
         "Modules"->NexusDonorModules(onCoreRoute)
         "Suggestions"->NexusAcquisitionCatalog(true,onLibraryRefresh)
-        "Search"->NexusUnifiedSearch(onOpen,onLibraryRefresh)
+        "Search"->NexusUnifiedSearch(onLibraryRefresh)
         "Transfers"->NexusUnifiedTransfers(onOpen)
         "Asterion Bridges"->NexusPartnerPane()
         "Cloud"->NexusUnifiedCloud(onOpen,onLibraryRefresh)
@@ -189,14 +191,11 @@ fun NexusWorkspace(
 
 @Composable
 private fun NexusUnifiedSearch(
-    onOpen:(Uri,String,String,Int)->Unit,
     onLibraryRefresh:()->Unit
 ){
     val ctx=LocalContext.current
     val scope=rememberCoroutineScope()
-    val main=remember{Handler(Looper.getMainLooper())}
     var term by remember{mutableStateOf("")}
-    val online=true
     var onlineMode by remember{mutableStateOf(0)}
     var status by remember{mutableStateOf("")}
     var loading by remember{mutableStateOf(false)}
@@ -209,15 +208,11 @@ private fun NexusUnifiedSearch(
     var providerFilter by remember{mutableStateOf("")}
     var moreOnline by remember{mutableStateOf(false)}
     var acquiring by remember{mutableStateOf(false)}
-    var localPage by remember{mutableIntStateOf(0)}
-    var localMore by remember{mutableStateOf(false)}
-    var localQuery by remember{mutableStateOf("")}
-    var localBusy by remember{mutableStateOf(false)}
+    var activeSearch by remember{mutableStateOf<Job?>(null)}
     val generation=remember{AtomicInteger()}
-    fun merge(rows:List<NexusUnifiedEntry>){hits=(hits+rows).distinctBy{if(it.web!=null)"web:"+it.web else it.account+":"+(it.path?:it.uri?.toString()?:it.title)+":"+it.chapter}}
-    DisposableEffect(Unit){onDispose{generation.incrementAndGet()}}
+    DisposableEffect(Unit){onDispose{generation.incrementAndGet();activeSearch?.cancel()}}
     suspend fun providerPage(query:String,mode:Int,page:Int,token:Int){
-        val response=withContext(Dispatchers.IO){AsterionSearchHub.searchForNexus(ctx as Activity,query,mode,page)}
+        val response=runInterruptible(Dispatchers.IO){AsterionSearchHub.searchForNexus(ctx as Activity,query,mode,page)}
         if(token!=generation.get())return
         providerCount=response.optInt("searched")
         val errors=response.optJSONArray("errors")?:JSONArray()
@@ -235,17 +230,18 @@ private fun NexusUnifiedSearch(
         }
         val prior=hits.mapNotNull{it.web}.toSet()
         moreOnline=page<1000&&incoming.any{it.web !in prior}
-        hits=(hits+incoming).distinctBy{if(it.web!=null)"web:"+it.web else it.account+":"+(it.path?:it.uri?.toString()?:it.title)+":"+it.chapter}
+        hits=(hits+incoming).distinctBy{it.web}
         searchPage=page
         completedQuery=query;completedMode=mode
     }
     fun nextPage(){
-        if(loading||!moreOnline||!online||term.trim()!=completedQuery||onlineMode!=completedMode)return
+        if(loading||!moreOnline||term.trim()!=completedQuery||onlineMode!=completedMode)return
         val token=generation.get()
         loading=true
-        scope.launch{
+        activeSearch=scope.launch{
             try{providerPage(completedQuery,completedMode,searchPage+1,token);if(token==generation.get())status="Found "+hits.size+" matches · page "+(searchPage+1)}
-            catch(t:Exception){if(token==generation.get())status="Next page unavailable: "+t.message.orEmpty().take(120)}
+            catch(cancelled:CancellationException){throw cancelled}
+            catch(_:Exception){if(token==generation.get())status="Next provider page unavailable"}
             finally{if(token==generation.get())loading=false}
         }
     }
@@ -253,10 +249,10 @@ private fun NexusUnifiedSearch(
         val query=term.trim()
         if(query.length !in 2..180){status="Enter 2–180 characters";return}
         val token=generation.incrementAndGet()
-        loading=true;localBusy=true;hits=emptyList();providerErrors=emptyList();providerCount=0;searchPage=0;moreOnline=false;providerFilter="";completedQuery="";completedMode=-1;localPage=0;localMore=false;localQuery=query;status="Searching external providers"
+        activeSearch?.cancel()
+        loading=true;hits=emptyList();providerErrors=emptyList();providerCount=0;searchPage=0;moreOnline=false;providerFilter="";completedQuery="";completedMode=-1;status="Searching external providers"
         val requestedMode=onlineMode
-        localBusy=false
-        scope.launch{
+        activeSearch=scope.launch{
             try{
                 providerPage(query,requestedMode,0,token)
                 if(token==generation.get())status=if(providerCount==0)"No external providers responded" else "Found "+hits.size+" matches"
@@ -275,10 +271,10 @@ private fun NexusUnifiedSearch(
         }
         Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){
             UnifiedButton(if(loading)"Searching…" else "Search",!loading){execute()}
-            if(loading)TextButton(onClick={generation.incrementAndGet();loading=false;status="Search stopped"}){Text("Stop")}
+            if(loading)TextButton(onClick={generation.incrementAndGet();activeSearch?.cancel();loading=false;status="Search stopped"}){Text("Stop")}
         }
         Text(status,color=C_MUTED,fontSize=12.sp,modifier=Modifier.padding(vertical=11.dp))
-        if(online&&(providerCount>0||providerErrors.isNotEmpty())){
+        if(providerCount>0||providerErrors.isNotEmpty()){
             Text("$providerCount provider indexes responded · ${providerErrors.size} failures",color=C_MUTED,fontSize=12.sp)
             if(providerErrors.isNotEmpty()){
                 var expanded by remember{mutableStateOf(false)}
@@ -305,15 +301,8 @@ private fun NexusUnifiedSearch(
                         }
                     }
                 }
-                else if(item.path!=null){
-                    if(!item.folder&&item.account.isNotBlank()&&item.size>=0)
-                        onOpen(FgTeraboxDocumentsProvider.uriForAccount(item.account,item.path,item.size),
-                            item.mime,item.title,item.chapter)
-                    else status="Open cloud folders from Library / TeraBox"
-                }else if(item.folder)status="Open authorized folders from Library / TeraBox"
-                else if(item.uri!=null)onOpen(item.uri,item.mime,item.title,item.chapter)
             }}
-            if(online&&moreOnline&&term.trim()==completedQuery&&onlineMode==completedMode)item{
+            if(moreOnline&&term.trim()==completedQuery&&onlineMode==completedMode)item{
                 UnifiedButton(if(loading)"Loading…" else "Load next provider page",!loading){nextPage()}
             }
         }

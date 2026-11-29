@@ -455,7 +455,8 @@ private fun NexusHome(
             }
             if(cloudContent){
                 Box(Modifier.weight(1f).fillMaxWidth()){
-                    NexusCloudMediaPane(if(cloudGallery)"Gallery" else category,query,previewEnabled,effectiveCloudScope,onWorkspaceOpen){onRoute("CloudConnect")}
+                    NexusCloudMediaPane(if(cloudGallery)"Gallery" else category,query,previewEnabled,effectiveCloudScope,onWorkspaceOpen,
+                        onClearQuery={focus.clearFocus();showSearch=false;onQuery("")}){onRoute("CloudConnect")}
                 }
             }else if(section=="Library"){
             BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()){

@@ -16,3 +16,9 @@ The complete 173-second recording was reviewed at 0.5-second intervals, includin
 - The assembled Rounder source at `d6c9a1725a3fdc91d8e325625c25395b5e3962c4` supplies the restored DOCX, XLSX, CSV and SDOCX sessions. The reader can open the original format and reopen a verified edited copy. The donor session checksums are recorded with the parity inventory.
 - The launcher uses actual option 6 from `Premium Silver App Icon Collection.png`, SHA-256 `a41707e446d9ea2dde1f27efabeacd95689c7d4e314343c6e105dd4272b1d134`. The 445 × 445 crop at (1069, 523) was toned to near-black and silver. The corner outside the badge excludes the printed option number. The splash fades the recovered raster mark.
 - The embedded translator receives neighbouring sentences within a bounded paragraph. Comic lettering preserves native dimensions and interpolates only detected ink over confidently enclosed backgrounds. Uncertain regions and quality validation remain in the translation workflow register.
+
+## Original-file workflows
+
+- Library's **Search all folders** command queries the existing account-scoped Rounder index and resumes its progressive metadata scan. The current folder remains available independently. Downloading uses external acquisition engines, and leaving a search cancels its outstanding request.
+- The Gallery checks visible original PNGs for the donor's serialized character-card trailer using bounded byte ranges. Confirmed cards stay available through Assets/Files. The analysis action runs Core Fusion on the selected original, with its folder and original bytes retained even when Core finds a duplicate or suggests filing.
+- Cloud RAR4 comics read selected pages through the existing TeraBox range transport. The reader validates archive bounds and page checksums and loads pages on demand. Encrypted, solid, multipart and RAR5 archives still require reader support and validation.

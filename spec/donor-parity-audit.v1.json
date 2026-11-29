@@ -5921,6 +5921,12 @@
       },
       {
         "scope": "Core",
+        "workflow": "Selected original artwork analysis from Library",
+        "state": "IMPLEMENTED_UNTESTED",
+        "acceptance_required": "Run the native Fusion pipeline on existing local and cloud originals, reconcile subject/identity review and confirm the source paths and bytes are preserved."
+      },
+      {
+        "scope": "Core",
         "workflow": "Corrections, review and bounded preference learning",
         "state": "PARTIALLY_IMPLEMENTED",
         "acceptance_required": "Exercise persisted manual observations, independent ratings, review decisions, learning and recovery on real profiles."
@@ -5969,6 +5975,12 @@
       },
       {
         "scope": "Rounder",
+        "workflow": "PNG character card detection from original bytes",
+        "state": "IMPLEMENTED_UNTESTED",
+        "acceptance_required": "Check authorized mixed-folder artwork and card originals, confirm that detected cards remain accessible through Assets/Files and measure gallery scrolling latency."
+      },
+      {
+        "scope": "Rounder",
         "workflow": "Read and edit original Office formats as independent copies",
         "state": "IMPLEMENTED_UNTESTED",
         "acceptance_required": "Validate saved cell, paragraph and note edits, independent output and unchanged input on representative files."
@@ -5984,6 +5996,12 @@
         "workflow": "Long-document and comic layouts, bookmarks and covers",
         "state": "PARTIALLY_IMPLEMENTED",
         "acceptance_required": "Validate the three modes, progressive rendering and saved positions for each donor format, including large cloud CBR."
+      },
+      {
+        "scope": "Rounder",
+        "workflow": "Progressive cloud RAR4 comic reading",
+        "state": "IMPLEMENTED_UNTESTED",
+        "acceptance_required": "Open authorized CBR volumes through original byte ranges, verify page order and CRCs, and exercise layout changes, resume and connection recovery."
       },
       {
         "scope": "Rounder",
@@ -6007,7 +6025,7 @@
         "scope": "Nexus",
         "workflow": "Unified private library search and registry across locations",
         "state": "PARTIALLY_IMPLEMENTED",
-        "acceptance_required": "Validate Core semantic search, local content, actual cloud search and preserved per-source permissions."
+        "acceptance_required": "Verify explicit account-scoped all-folder results, progressive discovery and revocation. Validate Core semantic search and local content from the unified registry."
       },
       {
         "scope": "Nexus",

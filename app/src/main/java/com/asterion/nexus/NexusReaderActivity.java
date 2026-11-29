@@ -231,12 +231,17 @@ public final class NexusReaderActivity extends Activity {
             if(mode==1){
                 count=UniversalReader.pdfPages(this,source);
             } else if(mode==6){
-                if(!NexusArchiveOperation.available(this,source))
-                    throw new IOException("Import a verified offline CBR before reading");
-                NexusRegistry registry=new NexusRegistry(this);
-                NexusRegistry.Item original=registry.find(source.getLastPathSegment());
-                if(original==null||!registry.verifyOriginal(original))throw new IOException("CBR source verification failed");
-                NexusRarBook opened=new NexusRarBook(registry.original(original));
+                NexusRarBook opened;
+                if(com.openlocal.office.core.FgTeraboxDocumentsProvider.AUTHORITY.equals(source.getAuthority())){
+                    opened=NexusRarBook.scopedCloud(this,source);
+                }else{
+                    if(!NexusArchiveOperation.available(this,source))
+                        throw new IOException("Open a verified CBR original");
+                    NexusRegistry registry=new NexusRegistry(this);
+                    NexusRegistry.Item original=registry.find(source.getLastPathSegment());
+                    if(original==null||!registry.verifyOriginal(original))throw new IOException("CBR source verification failed");
+                    opened=new NexusRarBook(registry.original(original));
+                }
                 if(isDestroyed()){opened.close();return;}
                 rar=opened;count=opened.count();
             } else if(mode==7){
