@@ -190,6 +190,13 @@ class SourceIndexDb(context:Context):
         DownloadStateSignals.changed(signalContext)
         DownloadStateSignals.catalogChanged(signalContext)
     }
+    /** Preview-only publication must not write a stale history cursor or completion flag. */
+    fun recordPreview(url:String,fresh:Int){
+        writableDatabase.execSQL("UPDATE sources SET discovered=discovered+?,last_check=? WHERE url=?",
+            arrayOf(fresh.coerceAtLeast(0),System.currentTimeMillis(),url))
+        DownloadStateSignals.changed(signalContext)
+        DownloadStateSignals.catalogChanged(signalContext)
+    }
     /** A failed page must never roll back the last successful backfill cursor/count. */
     /** Remove only a disproven *generic parser* warning on a provider with
      * actual independently indexed native-gallery covers. Never clear HTTP
@@ -1151,6 +1158,41 @@ object SourceIndex {
         }
     }
 
+    data class NexusDiscoveryRefresh(val checked:Int,val failed:Int,val alreadyRunning:Boolean=false)
+
+    /** Query the genuine current listing of already enabled generic providers.
+     * Local ratings, inferred character terms and private library content are
+     * never sent to them. Preview checks cannot queue originals or move history.
+     * The caller executes this on an interruptible IO dispatcher. */
+    fun refreshNexusDiscovery(context:Context,area:String):NexusDiscoveryRefresh{
+        check(AppPower.enabled(context)){"Resume downloads first"}
+        if(!previewBusy.compareAndSet(false,true))return NexusDiscoveryRefresh(0,0,true)
+        try{
+            ensure(context)
+            val areas=when(area){"ALL"->emptySet();"VIDEOS"->setOf("VIDEOS","ADULT","HENTAI");else->setOf(area)}
+            val sources=SourceIndexDb(context).use{db->db.sources().filter{source->
+                source.enabled && source.adapter=="generic" && SiteControls.any(context,source.url) &&
+                    SourceIndexParser.safe(source.url) && !ProviderRetirement.isRetired(source.url) &&
+                    (areas.isEmpty()||source.area in areas)
+            }}
+            var checked=0;var failed=0
+            for(source in sources){
+                if(Thread.currentThread().isInterrupted)throw InterruptedException("Discovery stopped")
+                if(!AppPower.enabled(context))break
+                try{
+                    scanOne(context,source,stop={Thread.currentThread().isInterrupted},previewOnly=true)
+                    if(Thread.currentThread().isInterrupted)throw InterruptedException("Discovery stopped")
+                    checked++
+                }catch(interrupted:InterruptedException){throw interrupted}
+                catch(problem:Exception){
+                    failed++
+                    SourceIndexDb(context).use{it.failure(source.url,problem.message?:"Discovery listing unavailable")}
+                }
+            }
+            return NexusDiscoveryRefresh(checked,failed)
+        }finally{previewBusy.set(false)}
+    }
+
     /** The user may backfill one registered site without resetting unrelated
      * cursors or changing other providers' include/live preferences.
      */
@@ -1522,7 +1564,7 @@ object SourceIndex {
                 pageCount<8 && !stop())
             if(pageCount>0){
                 if(previewOnly)SourceIndexDb(context).use{db->
-                    db.update(source.url,source.cursor,null,source.discovered+fresh)
+                    db.recordPreview(source.url,fresh)
                 }
                 return
             }
@@ -1602,8 +1644,7 @@ object SourceIndex {
             // advance a historical backfill cursor or queue any downloads.
             if(previewOnly){
                 SourceIndexDb(context).use{db->
-                    db.update(source.url,source.cursor,null,
-                        source.discovered+fresh,null)
+                    db.recordPreview(source.url,fresh)
                     if(records.isEmpty()){
                         val archived=SiteControls.key(source.url)=="archivebate.com"
                         db.failure(source.url,
