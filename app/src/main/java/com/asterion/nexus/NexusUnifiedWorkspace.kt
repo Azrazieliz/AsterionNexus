@@ -43,6 +43,8 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -200,8 +202,8 @@ private fun NexusUnifiedSearch(
 ){
     val ctx=LocalContext.current
     val scope=rememberCoroutineScope()
-    var term by remember{mutableStateOf("")}
-    var onlineMode by remember{mutableStateOf(0)}
+    var term by rememberSaveable{mutableStateOf("")}
+    var onlineMode by rememberSaveable{mutableStateOf(0)}
     var status by remember{mutableStateOf("")}
     var loading by remember{mutableStateOf(false)}
     var hits by remember{mutableStateOf<List<NexusUnifiedEntry>>(emptyList())}
@@ -234,9 +236,13 @@ private fun NexusUnifiedSearch(
                 filename=j.optString("filename").takeIf{it.isNotBlank()})
         }
         if(providerCount==0 && incoming.isEmpty()) throw java.io.IOException("No provider responded")
-        moreOnline=page<Int.MAX_VALUE
-        hits=(hits+incoming).distinctBy{it.web}
-        searchPage=page
+        val previous=hits.size
+        hits=(hits+incoming).distinctBy{com.azrael.pixivdumpsync.SearchRanking.canonicalKey(it.web.orEmpty())}
+        // No endless duplicate-only pages. Partial failures retain a retry
+        // for the same cursor instead of silently skipping the failed page.
+        val added=hits.size-previous
+        moreOnline=page<Int.MAX_VALUE && (added>0||providerErrors.isNotEmpty())
+        if(added>0||providerErrors.isEmpty())searchPage=page
         completedQuery=query;completedMode=mode
     }
     fun nextPage(){
@@ -244,7 +250,7 @@ private fun NexusUnifiedSearch(
         val token=generation.get()
         loading=true
         activeSearch=scope.launch{
-            try{providerPage(completedQuery,completedMode,searchPage+1,token);if(token==generation.get())status="Found "+hits.size+" matches · page "+(searchPage+1)}
+            try{providerPage(completedQuery,completedMode,searchPage+1,token);if(token==generation.get())status="Found "+hits.size+" matches"+if(!moreOnline)" · no additional matches" else " · page "+(searchPage+1)}
             catch(cancelled:CancellationException){throw cancelled}
             catch(_:Exception){if(token==generation.get())status="Next provider page unavailable"}
             finally{if(token==generation.get())loading=false}
@@ -267,6 +273,10 @@ private fun NexusUnifiedSearch(
             }finally{if(token==generation.get())loading=false}
         }
     }
+    fun invalidateSearch(){
+        generation.incrementAndGet();activeSearch?.cancel();loading=false;hits=emptyList();providerErrors=emptyList();providerCount=0
+        moreOnline=false;providerFilter="";completedQuery="";completedMode=-1;status=""
+    }
     val focus=LocalFocusManager.current
     var modesOpen by remember{mutableStateOf(false)}
     var sourcesOpen by remember{mutableStateOf(false)}
@@ -276,7 +286,7 @@ private fun NexusUnifiedSearch(
     val shown=hits.filter{providerFilter.isBlank()||it.source==providerFilter}
     Column(Modifier.fillMaxSize()){
         Row(Modifier.fillMaxWidth().padding(horizontal=10.dp,vertical=4.dp),verticalAlignment=Alignment.CenterVertically){
-            OutlinedTextField(value=term,onValueChange={term=it},singleLine=true,
+            OutlinedTextField(value=term,onValueChange={if(it!=term){term=it;invalidateSearch()}},singleLine=true,
                 placeholder={Text("Search",color=C_MUTED)},modifier=Modifier.weight(1f),
                 shape=RoundedCornerShape(24.dp),keyboardOptions=KeyboardOptions(imeAction=ImeAction.Search),
                 keyboardActions=KeyboardActions(onSearch={if(!loading){focus.clearFocus();execute()}}),
@@ -289,7 +299,7 @@ private fun NexusUnifiedSearch(
             Box{
                 TextButton(onClick={modesOpen=true}){Text(modes.first{it.first==onlineMode}.second+" ▾")}
                 DropdownMenu(expanded=modesOpen,onDismissRequest={modesOpen=false}){
-                    modes.forEach{(mode,label)->DropdownMenuItem(text={Text(label)},onClick={onlineMode=mode;modesOpen=false})}
+                    modes.forEach{(mode,label)->DropdownMenuItem(text={Text(label)},onClick={if(onlineMode!=mode){onlineMode=mode;invalidateSearch()};modesOpen=false})}
                 }
             }
             Box(Modifier.weight(1f)){
@@ -309,8 +319,8 @@ private fun NexusUnifiedSearch(
             overflow=TextOverflow.Ellipsis,modifier=Modifier.padding(horizontal=14.dp,vertical=2.dp))
         if(loading)LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp))
         LazyVerticalGrid(columns=GridCells.Adaptive(164.dp),modifier=Modifier.weight(1f).fillMaxWidth(),
-            horizontalArrangement=Arrangement.spacedBy(2.dp),verticalArrangement=Arrangement.spacedBy(5.dp),
-            contentPadding=PaddingValues(horizontal=2.dp,vertical=4.dp)){
+            horizontalArrangement=Arrangement.spacedBy(8.dp),verticalArrangement=Arrangement.spacedBy(8.dp),
+            contentPadding=PaddingValues(horizontal=8.dp,vertical=6.dp)){
             items(shown,key={it.web!!}){item->
                 NexusSearchTile(item){
                     if(!acquiring&&item.web!=null){
@@ -326,7 +336,7 @@ private fun NexusUnifiedSearch(
             }
             if(moreOnline&&term.trim()==completedQuery&&onlineMode==completedMode)item(span={GridItemSpan(maxLineSpan)}){
                 TextButton(onClick={nextPage()},enabled=!loading,modifier=Modifier.fillMaxWidth()){
-                    Text(if(loading)"Loading…" else "Next provider page")
+                    Text(if(loading)"Loading…" else if(providerErrors.isNotEmpty())"Continue / retry providers" else "Next provider page")
                 }
             }
         }
@@ -343,22 +353,29 @@ private fun NexusUnifiedSearch(
 /** Native result previews retain their source aspect ratio. No fabricated thumbnail. */
 @Composable
 private fun NexusSearchTile(entry:NexusUnifiedEntry,action:()->Unit){
-    Column(Modifier.fillMaxWidth().clickable(onClick=action)){
-        if(!entry.preview.isNullOrBlank()){
-            key(entry.preview,entry.web){
-                AndroidView(factory={context->android.widget.ImageView(context).apply{
-                    adjustViewBounds=true
-                    scaleType=android.widget.ImageView.ScaleType.FIT_CENTER
-                    contentDescription=entry.title
-                    layoutParams=android.view.ViewGroup.LayoutParams(-1,-2)
-                    RemoteImageLoader.load(context,this,entry.preview,entry.web?:entry.origin)
-                }},modifier=Modifier.fillMaxWidth().heightIn(min=76.dp))
+    val activity=LocalContext.current as Activity
+    val video=entry.area=="VIDEOS"||entry.kind=="video"
+    val cover=entry.area in setOf("BOOKS","COMICS")
+    Surface(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).clickable(onClick=action),
+        color=C_CARD,shape=RoundedCornerShape(14.dp)){
+        Column{
+            if(video||!entry.preview.isNullOrBlank()){
+                key(entry.preview,entry.web){
+                    AndroidView(factory={context->android.widget.ImageView(context).apply{
+                        scaleType=android.widget.ImageView.ScaleType.FIT_CENTER
+                        contentDescription=entry.title
+                        if(video)com.azrael.pixivdumpsync.VideoSearchPreviews.display(activity,this,entry.preview,entry.web)
+                        else RemoteImageLoader.load(context,this,entry.preview,entry.web?:entry.origin)
+                    }},modifier=Modifier.fillMaxWidth().aspectRatio(if(video)16f/9f else if(cover) .72f else 1f)
+                        .background(NexusVisual.imageBackdrop))
+                }
+            }
+            Column(Modifier.padding(horizontal=10.dp,vertical=9.dp)){
+                Text(entry.title,color=C_TEXT,fontWeight=FontWeight.Medium,fontSize=14.sp,maxLines=2,overflow=TextOverflow.Ellipsis)
+                Spacer(Modifier.height(4.dp))
+                Text(entry.source,color=C_MUTED,fontSize=11.sp,maxLines=1,overflow=TextOverflow.Ellipsis)
             }
         }
-        Text(entry.title,color=C_TEXT,fontWeight=FontWeight.Medium,fontSize=13.sp,maxLines=2,
-            overflow=TextOverflow.Ellipsis,modifier=Modifier.padding(horizontal=7.dp,vertical=3.dp))
-        Text(entry.source,color=C_MUTED,fontSize=11.sp,maxLines=1,overflow=TextOverflow.Ellipsis,
-            modifier=Modifier.padding(horizontal=7.dp))
     }
 }
 
@@ -425,8 +442,8 @@ private fun NexusDonorModules(onRoute: (String) -> Unit){
         horizontalArrangement=Arrangement.spacedBy(8.dp),verticalArrangement=Arrangement.spacedBy(8.dp)){
         items(AcquisitionModule.entries,key={it.name}){ module ->
             Surface(modifier=Modifier.fillMaxWidth().aspectRatio(1.48f).clickable { onRoute(module.route) },
-                shape=RoundedCornerShape(18.dp),color=C_CARD){
-                Column(Modifier.fillMaxSize().padding(10.dp),horizontalAlignment=Alignment.CenterHorizontally,
+                shape=RoundedCornerShape(18.dp),color=C_CARD,border=BorderStroke(.6.dp,C_BORDER)){
+                Column(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(NexusVisual.raisedPanel,C_CARD))).padding(14.dp),horizontalAlignment=Alignment.CenterHorizontally,
                     verticalArrangement=Arrangement.Center){
                     Icon(painterResource(module.symbol),contentDescription=null,
                         modifier=Modifier.size(42.dp),tint=C_SILVER)
@@ -447,7 +464,7 @@ private fun NexusAcquisitionCatalog(suggestions:Boolean,onLibraryRefresh:()->Uni
         "COMICS" to "Comics","GAMES" to "Games","ASSETS" to "Assets",
         "CREATORS" to "Creators","COSPLAY" to "Gallery sources","X" to "Social sources",
         "KOIKATSU" to "Character assets")
-    var area by remember{mutableStateOf(if(suggestions)"ALL" else "ARTWORK")}
+    var area by rememberSaveable{mutableStateOf(if(suggestions)"ALL" else "ARTWORK")}
     var rows by remember{mutableStateOf<List<NexusUnifiedEntry>>(emptyList())}
     var providers by remember{mutableStateOf<List<IndexedSource>>(emptyList())}
     var message by remember{mutableStateOf("Loading native index")}
@@ -457,7 +474,9 @@ private fun NexusAcquisitionCatalog(suggestions:Boolean,onLibraryRefresh:()->Uni
     var catalogQuery by remember{mutableStateOf("")}
     var catalogPage by remember{mutableIntStateOf(0)}
     var sourceFilter by remember{mutableStateOf<String?>(null)}
-    var discovery by remember{mutableStateOf(true)}
+    var discovery by rememberSaveable{mutableStateOf(true)}
+    var onlineRefresh by remember{mutableStateOf<Job?>(null)}
+    var onlineMessage by remember{mutableStateOf("")}
     var discoveryHasMore by remember{mutableStateOf(false)}
     var enrollment by remember{mutableStateOf(false)}
     var directImport by remember{mutableStateOf(false)}
@@ -489,6 +508,24 @@ private fun NexusAcquisitionCatalog(suggestions:Boolean,onLibraryRefresh:()->Uni
         }.onFailure{message="Index unavailable: "+it.javaClass.simpleName}
         busy=false
     }
+    DisposableEffect(Unit){onDispose{onlineRefresh?.cancel()}}
+    fun refreshDiscovery(){
+        if(onlineRefresh?.isActive==true){onlineRefresh?.cancel();onlineMessage="Catalog refresh stopped";return}
+        val selectedArea=area
+        onlineMessage="Refreshing enabled source catalogs"
+        onlineRefresh=scope.launch{
+            try{
+                val report=runInterruptible(Dispatchers.IO){SourceIndex.refreshNexusDiscovery(ctx,selectedArea)}
+                onlineMessage=when{
+                    report.alreadyRunning->"A catalog refresh is already active"
+                    report.checked==0&&report.failed==0->"No enabled catalog sources in this category"
+                    else->"${report.checked} listings checked · ${report.failed} unavailable"
+                }
+                refresh++
+            }catch(cancelled:CancellationException){throw cancelled}
+            catch(error:Exception){onlineMessage=error.message.orEmpty().ifBlank{"Catalog refresh unavailable"}}
+        }
+    }
     if(following){
         NexusFollowingPane(area,onBack={following=false;refresh++})
         return
@@ -500,8 +537,7 @@ private fun NexusAcquisitionCatalog(suggestions:Boolean,onLibraryRefresh:()->Uni
                 FilterChip(selected=discovery,onClick={discovery=true;catalogPage=0},label={Text("Discover")})
                 FilterChip(selected=!discovery,onClick={discovery=false;catalogPage=0},label={Text("Following & previews")})
             }
-            Text(if(discovery)"Ranks unsubmitted source-index entries using local interests and Core preferences. Not a verified download list."
-                else "Existing following and saved preview recommendations.",color=C_MUTED,fontSize=12.sp)
+            Text(if(discovery)"New candidates, ranked by your preferences" else "From following and saved previews",color=C_MUTED,fontSize=12.sp)
         }
         Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(6.dp)){
             (if(suggestions)listOf("ALL" to "All")+modules else modules).forEach{(id,label)->
@@ -510,8 +546,10 @@ private fun NexusAcquisitionCatalog(suggestions:Boolean,onLibraryRefresh:()->Uni
         }
         Row(verticalAlignment=Alignment.CenterVertically){
             Text(message,color=C_MUTED,fontSize=12.sp,modifier=Modifier.weight(1f))
-            UnifiedButton("Refresh",!busy){refresh++}
+            if(suggestions&&discovery)UnifiedButton(if(onlineRefresh?.isActive==true)"Stop" else "Refresh online",!busy||onlineRefresh?.isActive==true){refreshDiscovery()}
+            else UnifiedButton("Refresh",!busy){refresh++}
         }
+        if(onlineMessage.isNotBlank())Text(onlineMessage,color=C_MUTED,fontSize=12.sp)
         if(!suggestions){
             UnifiedField(catalogQuery,{catalogQuery=it;catalogPage=0},"Find indexed source media")
             Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){
