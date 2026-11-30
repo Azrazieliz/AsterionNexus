@@ -9,6 +9,8 @@ import android.util.LruCache
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
@@ -36,6 +38,12 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -148,7 +156,7 @@ internal fun NexusCloudMediaPane(
     var folderScope by rememberSaveable(category, accountScope) {
         mutableStateOf(preferences.getString(ownerKey, "") ?: "")
     }
-    var density by rememberSaveable { mutableIntStateOf(3) }
+    var density by rememberSaveable { mutableIntStateOf(2) }
     var searchAllFolders by rememberSaveable(category, accountScope) { mutableStateOf(false) }
     val accountIds = accounts.map { it.scope }
     val activeAccount = folderScope.takeIf { it in accountIds }.orEmpty()
@@ -404,13 +412,17 @@ internal fun NexusCloudMediaPane(
                     staggeredItems(rows, key = { it.key }) { item ->
                         val bitmap = cloudPreview(item, clients, previewDispatcher, book = false,
                             onCard = { directory.excludeCard(item) })
-                        val ratio = bitmap?.let { it.width.toFloat() / it.height }?.takeIf { it.isFinite() && it > 0f } ?: 0.8f
+                        val ratio = bitmap?.let { it.width.toFloat() / it.height }?.takeIf { it.isFinite() && it > 0f }?.coerceIn(0.35f, 3.5f) ?: 0.8f
                         Box(Modifier.fillMaxWidth().aspectRatio(ratio).background(NexusVisual.imageBackdrop)
                             .combinedClickable(onLongClick = { details(item) }, onClick = { open(item) }),
                             contentAlignment = Alignment.Center) {
                             if (bitmap != null) Image(bitmap.asImageBitmap(), item.name, Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
-                            else Text(item.name, color = NexusVisual.muted, style = MaterialTheme.typography.labelSmall,
-                                maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(6.dp))
+                            else Column(Modifier.padding(12.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                                NexusMediaGlyph("image", NexusVisual.muted, Modifier.size(24.dp))
+                                Spacer(Modifier.height(6.dp))
+                                Text(item.name, color = NexusVisual.muted, style = MaterialTheme.typography.labelSmall,
+                                    maxLines = 2, overflow = TextOverflow.Ellipsis)
+                            }
                         }
                     }
                 }
@@ -422,13 +434,18 @@ internal fun NexusCloudMediaPane(
                 HorizontalPager(state = pager, contentPadding = PaddingValues(horizontal = 18.dp), pageSpacing = 10.dp,
                     modifier = Modifier.weight(1f).fillMaxWidth(), key = { rows[it].key }) { index ->
                     val item = rows[index]
-                    Column(Modifier.fillMaxSize().combinedClickable(onLongClick = { details(item) }, onClick = { open(item) }),
+                    Column(Modifier.fillMaxSize().graphicsLayer {
+                        val offset = kotlin.math.abs((pager.currentPage - index) + pager.currentPageOffsetFraction).coerceIn(0f,1f)
+                        scaleX = 1f - .08f * offset; scaleY = 1f - .08f * offset
+                    }.combinedClickable(onLongClick = { details(item) }, onClick = { open(item) }),
                         horizontalAlignment = Alignment.CenterHorizontally) {
-                        Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                        Box(Modifier.weight(1f).fillMaxWidth().padding(vertical=6.dp).clip(RoundedCornerShape(14.dp)), contentAlignment = Alignment.Center) {
                             CloudPoster(item, cloudPreview(item, clients, previewDispatcher, book = true))
                         }
                         Text(item.name, color = NexusVisual.text, maxLines = 2, overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.padding(10.dp))
+                            style=MaterialTheme.typography.titleMedium, modifier = Modifier.padding(top=10.dp,bottom=4.dp))
+                        Text("${index + 1} / ${rows.size}"+if(hasMore)"+" else "", color=NexusVisual.muted,
+                            style=MaterialTheme.typography.labelSmall, modifier=Modifier.padding(bottom=10.dp))
                     }
                 }
             } else if (category == "Videos") {
@@ -473,12 +490,37 @@ internal fun NexusCloudMediaPane(
 
 @Composable
 private fun FolderTile(item: CloudMedia, account: String?, modifier: Modifier, onOpen: () -> Unit) {
-    Surface(modifier = modifier.heightIn(min = 74.dp).clickable(onClick = onOpen),
-        color = NexusVisual.panel, shape = RoundedCornerShape(10.dp)) {
-        Column(Modifier.padding(horizontal = 14.dp, vertical = 10.dp), verticalArrangement = Arrangement.Center) {
-            Text(item.name, color = NexusVisual.text, style = MaterialTheme.typography.titleSmall,
-                maxLines = 2, overflow = TextOverflow.Ellipsis)
-            if (account != null) Text(account, color = NexusVisual.muted, style = MaterialTheme.typography.bodySmall)
+    Surface(modifier = modifier.heightIn(min = 108.dp).clickable(onClick = onOpen),
+        color = NexusVisual.panel, shape = RoundedCornerShape(16.dp),
+        border = BorderStroke(.6.dp,NexusVisual.border)) {
+        Column(Modifier.fillMaxWidth().background(Brush.verticalGradient(listOf(NexusVisual.raisedPanel,NexusVisual.panel)))
+            .padding(horizontal = 14.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            NexusMediaGlyph("folder",NexusVisual.silver,Modifier.size(29.dp))
+            Column {
+                Text(item.name, color = NexusVisual.text, style = MaterialTheme.typography.titleSmall,
+                    maxLines = 2, overflow = TextOverflow.Ellipsis)
+                if (account != null) Text(account, color = NexusVisual.muted, style = MaterialTheme.typography.labelSmall,
+                    maxLines=1,overflow=TextOverflow.Ellipsis)
+            }
+        }
+    }
+}
+
+@Composable
+private fun NexusMediaGlyph(kind:String,tint:Color,modifier:Modifier=Modifier){
+    Canvas(modifier){
+        val u=size.minDimension/24f
+        val stroke=androidx.compose.ui.graphics.drawscope.Stroke(1.6f*u,cap=androidx.compose.ui.graphics.StrokeCap.Round,join=androidx.compose.ui.graphics.StrokeJoin.Round)
+        val p=androidx.compose.ui.graphics.Path()
+        if(kind=="folder"){
+            p.moveTo(2.5f*u,6f*u);p.lineTo(9f*u,6f*u);p.lineTo(11.5f*u,9f*u);p.lineTo(21.5f*u,9f*u)
+            p.lineTo(21.5f*u,20f*u);p.lineTo(2.5f*u,20f*u);p.close()
+            drawPath(p,tint,style=stroke)
+        }else{
+            drawRoundRect(tint,topLeft=androidx.compose.ui.geometry.Offset(2f*u,3f*u),size=androidx.compose.ui.geometry.Size(20f*u,18f*u),cornerRadius=androidx.compose.ui.geometry.CornerRadius(2f*u),style=stroke)
+            p.moveTo(3f*u,18f*u);p.lineTo(9f*u,12f*u);p.lineTo(13f*u,16f*u);p.lineTo(17f*u,11f*u);p.lineTo(21f*u,16f*u)
+            drawPath(p,tint,style=stroke)
+            drawCircle(tint,1.8f*u,androidx.compose.ui.geometry.Offset(8f*u,8f*u))
         }
     }
 }
@@ -569,9 +611,16 @@ private fun CloudVideo(item: CloudMedia, poster: Bitmap?, active: Boolean, onDet
                 }, modifier = Modifier.size(minOf(maxWidth, maxHeight * ratio), minOf(maxHeight, maxWidth / ratio)),
                     onReset = null, onRelease = { preview?.close(); preview = null }, update = {})
             }
-            Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth().background(NexusVisual.panel).padding(12.dp)) {
-                Text(item.name, color = NexusVisual.text, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                if (unavailable) Text("Open to play", color = NexusVisual.muted, style = MaterialTheme.typography.bodySmall)
+            Row(Modifier.align(Alignment.BottomCenter).fillMaxWidth()
+                .background(Brush.verticalGradient(listOf(Color.Transparent,Color.Black.copy(alpha=.94f))))
+                .padding(start=18.dp,end=18.dp,top=48.dp,bottom=18.dp), verticalAlignment=Alignment.CenterVertically){
+                Column(Modifier.weight(1f)){
+                    Text(item.name,color=Color.White,fontWeight=FontWeight.Medium,fontSize=16.sp,maxLines=2,overflow=TextOverflow.Ellipsis)
+                    Text(if(ready&&!unavailable)"Muted preview" else "Open to play",color=NexusVisual.silver,style=MaterialTheme.typography.bodySmall)
+                }
+                Surface(color=Color.Black.copy(alpha=.55f),shape=RoundedCornerShape(50),border=BorderStroke(.7.dp,NexusVisual.silver.copy(alpha=.6f))){
+                    Box(Modifier.size(44.dp),contentAlignment=Alignment.Center){Text("▶",color=Color.White,fontSize=19.sp)}
+                }
             }
         }
     }
