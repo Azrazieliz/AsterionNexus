@@ -43,6 +43,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -289,7 +295,15 @@ internal fun NexusSkin(content:@Composable ()->Unit){
         surfaceContainer=PaneColor,surfaceContainerHigh=PaneColor,surfaceContainerHighest=PaneColor,
         outline=BorderColor,background=CanvasColor,onBackground=IvoryColor
     )
-    MaterialTheme(colorScheme=palette,typography=Typography()){
+    MaterialTheme(colorScheme=palette,typography=Typography(
+        headlineLarge=TextStyle(fontSize=32.sp,lineHeight=38.sp,fontWeight=FontWeight.SemiBold,letterSpacing=(-1.1).sp),
+        titleLarge=TextStyle(fontSize=23.sp,lineHeight=29.sp,fontWeight=FontWeight.SemiBold,letterSpacing=(-0.5).sp),
+        titleMedium=TextStyle(fontSize=16.sp,lineHeight=22.sp,fontWeight=FontWeight.Medium),
+        titleSmall=TextStyle(fontSize=14.sp,lineHeight=20.sp,fontWeight=FontWeight.Medium),
+        bodyLarge=TextStyle(fontSize=16.sp,lineHeight=24.sp),bodyMedium=TextStyle(fontSize=14.sp,lineHeight=21.sp),
+        bodySmall=TextStyle(fontSize=12.sp,lineHeight=18.sp),labelLarge=TextStyle(fontSize=13.sp,lineHeight=19.sp,fontWeight=FontWeight.Medium),
+        labelSmall=TextStyle(fontSize=11.sp,lineHeight=16.sp,fontWeight=FontWeight.Medium)
+    )){
         Surface(Modifier.fillMaxSize(),color=CanvasColor,contentColor=IvoryColor){content()}
     }
 }
@@ -315,6 +329,7 @@ private fun NexusHome(
     var libraryContext by rememberSaveable { mutableStateOf("Gallery") }
     var organisingContext by rememberSaveable { mutableStateOf("Activity") }
     var downloadingContext by rememberSaveable { mutableStateOf("Modules") }
+    val workspaceStates=rememberSaveableStateHolder()
     var showMore by remember { mutableStateOf(false) }
     var showMigration by remember { mutableStateOf(false) }
     if(showMigration)NexusMigrationDialog{showMigration=false}
@@ -333,6 +348,7 @@ private fun NexusHome(
     val cloudGallery=section=="CoreGallery"&&cloudMedia
     val cloudContent=cloudMedia&&(section=="CoreGallery"||(section=="Library"&&category in listOf("Books","Videos","Assets")))
     val librarySearch=cloudContent||section=="Library"
+    val episodeContext=section=="EpisodeAssembly"
     val destination=when{
         acquisitionModule != null -> "Downloading"
         coreContext->if(coreInLibrary)"Library" else "Organising"
@@ -367,20 +383,21 @@ private fun NexusHome(
             "Downloading"->{downloadingContext=choice;onRoute(choice)}
         }
     }
-    androidx.activity.compose.BackHandler(enabled=cloudContext||coreContext||showSearch||acquisitionModule!=null){
+    androidx.activity.compose.BackHandler(enabled=cloudContext||coreContext||showSearch||acquisitionModule!=null||episodeContext){
         if(acquisitionModule!=null)select("Downloading","Modules")
+        else if(episodeContext)select("Library","Videos")
         else if(coreContext)select(destination,context)
         else if(cloudContext)select("Library",libraryContext)
         else{focus.clearFocus();showSearch=false;onQuery("")}
     }
-    Column(Modifier.fillMaxSize().background(CanvasColor).systemBarsPadding()){
+    Column(Modifier.fillMaxSize().background(CanvasColor).systemBarsPadding().imePadding()){
             Column(Modifier.padding(horizontal=14.dp).padding(top=5.dp)){
                 Row(Modifier.fillMaxWidth().heightIn(min=56.dp),verticalAlignment=Alignment.CenterVertically){
                     val swipeChoices=contexts.getValue(destination)
                     if(acquisitionModule!=null)IconButton(onClick={select("Downloading","Modules")}){
                         NexusActionMark("Back",SilverColor,22,"Back to Downloading")
                     }
-                    Text(acquisitionModule?.title ?: destination,color=IvoryColor,fontSize=25.sp,
+                    Text(acquisitionModule?.title ?: if(episodeContext)"Episode assembly" else destination,color=IvoryColor,fontSize=28.sp,
                         fontWeight=FontWeight.SemiBold,letterSpacing=(-0.7).sp,
                         maxLines=1,overflow=TextOverflow.Ellipsis,
                         modifier=Modifier.weight(1f).pointerInput(destination,context){
@@ -404,7 +421,7 @@ private fun NexusHome(
                             }
                         }
                     }
-                    if(cloudContext||coreContext)IconButton(onClick={select(destination,context)}){
+                    if(cloudContext||coreContext||episodeContext)IconButton(onClick={select(destination,context)}){
                         NexusActionMark("Back",SilverColor,22,"Back to Library")
                     }
                     if(librarySearch)IconButton(onClick={
@@ -440,7 +457,7 @@ private fun NexusHome(
                     }
                 }
                 val choices=contexts.getValue(destination)
-                if(!cloudContext&&!coreContext&&acquisitionModule==null)NexusSectionRail(choices,context){select(destination,it)}
+                if(!cloudContext&&!coreContext&&!episodeContext&&acquisitionModule==null)NexusSectionRail(choices,context){select(destination,it)}
                 if(librarySearch&&showSearch){
                     LaunchedEffect(Unit){searchFocus.requestFocus()}
                     OutlinedTextField(value=query,onValueChange=onQuery,singleLine=true,
@@ -453,6 +470,7 @@ private fun NexusHome(
                 if(section=="Library"&&!cloudMedia&&(status.contains("failed",true)||status.contains("unavailable",true)))
                     Text("The selected media could not be loaded. Retry from the Library.",color=MutedColor,fontSize=12.sp)
             }
+            workspaceStates.SaveableStateProvider(section+":"+category+":"+cloudMedia+":"+effectiveCloudScope){
             if(cloudContent){
                 Box(Modifier.weight(1f).fillMaxWidth()){
                     NexusCloudMediaPane(if(cloudGallery)"Gallery" else category,query,previewEnabled,effectiveCloudScope,onWorkspaceOpen,
@@ -533,21 +551,23 @@ private fun NexusHome(
                         })
                 }
             }
-            Surface(modifier=Modifier.fillMaxWidth().padding(horizontal=16.dp,vertical=8.dp),
-                shape=RoundedCornerShape(24.dp),color=PaneColor,
-                border=BorderStroke(0.65.dp,BorderColor),shadowElevation=8.dp){
+            }
+            Surface(modifier=Modifier.fillMaxWidth().padding(horizontal=16.dp,vertical=6.dp),
+                shape=RoundedCornerShape(28.dp),color=PaneColor,
+                border=BorderStroke(0.7.dp,BorderColor),shadowElevation=12.dp){
                 Row(Modifier.fillMaxWidth().heightIn(min=66.dp).selectableGroup().padding(horizontal=5.dp,vertical=3.dp),
                     verticalAlignment=Alignment.CenterVertically){
                     destinations.forEach{name->
                         val selected=destination==name
-                        Column(Modifier.weight(1f).clip(RoundedCornerShape(19.dp))
+                        val tint by animateColorAsState(if(selected)NexusVisual.raisedPanel else Color.Transparent,tween(180),label="Navigation selection")
+                        Column(Modifier.weight(1f).clip(RoundedCornerShape(23.dp)).background(tint)
                             .selectable(selected=selected,role=Role.Tab,onClick={
                                 select(name,when(name){
                                     "Library"->libraryContext
                                     "Organising"->organisingContext
                                     else->downloadingContext
                                 })
-                            }).heightIn(min=60.dp).padding(vertical=7.dp),
+                            }).heightIn(min=56.dp).padding(vertical=5.dp),
                             horizontalAlignment=Alignment.CenterHorizontally,
                             verticalArrangement=Arrangement.Center){
                             NexusNavigationMark(name,if(selected)SilverColor else MutedColor)
@@ -555,7 +575,7 @@ private fun NexusHome(
                             Text(name,fontSize=11.sp,fontWeight=if(selected)FontWeight.SemiBold else FontWeight.Normal,
                                 color=if(selected)IvoryColor else MutedColor,maxLines=1)
                             Spacer(Modifier.height(4.dp))
-                            Box(Modifier.width(18.dp).height(2.dp).clip(RoundedCornerShape(2.dp))
+                            Box(Modifier.width(if(selected)24.dp else 12.dp).height(2.dp).clip(RoundedCornerShape(2.dp))
                                 .background(if(selected)SilverColor else Color.Transparent))
                         }
                     }
@@ -573,7 +593,8 @@ private fun NexusSectionRail(choices:List<String>,selected:String,onSelect:(Stri
             contentPadding=PaddingValues(horizontal=0.dp),horizontalArrangement=Arrangement.spacedBy(4.dp)){
             itemsIndexed(choices,key={_,value->value}){_,choice->
                 val active=choice==selected
-                Column(Modifier.heightIn(min=48.dp).clip(RoundedCornerShape(6.dp))
+                val tint by animateColorAsState(if(active)NexusVisual.raisedPanel else Color.Transparent,tween(180),label="Section selection")
+                Column(Modifier.heightIn(min=48.dp).clip(RoundedCornerShape(16.dp)).background(tint)
                     .selectable(selected=active,role=Role.Tab,onClick={onSelect(choice)})
                     .padding(horizontal=13.dp),horizontalAlignment=Alignment.CenterHorizontally,
                     verticalArrangement=Arrangement.Center){
@@ -699,7 +720,8 @@ private fun NexusVideoFeed(
                 onOpen(item,position)
             }.semantics{contentDescription="Play "+item.displayName})
             Row(Modifier.align(Alignment.BottomCenter).fillMaxWidth()
-                .background(Color.Black.copy(alpha=0.74f)).padding(16.dp),
+                .background(Brush.verticalGradient(listOf(Color.Transparent,Color.Black.copy(alpha=.94f))))
+                .padding(start=18.dp,end=18.dp,top=44.dp,bottom=18.dp),
                 verticalAlignment=Alignment.CenterVertically){
                 Column(Modifier.weight(1f)){
                     Text(item.displayName,color=Color.White,fontSize=15.sp,maxLines=2,
@@ -707,7 +729,7 @@ private fun NexusVideoFeed(
                     Text(if(ready&&!failed)"Muted preview" else "Open video",
                         color=SilverColor,fontSize=11.sp)
                 }
-                Text("▶",color=Color.White,fontSize=24.sp)
+                Text("▶",color=Color.White,fontSize=24.sp,modifier=Modifier.padding(8.dp))
             }
         }
     }
@@ -731,8 +753,11 @@ private fun NexusBookCoverFlow(
             val preview by produceState<Bitmap?>(null,item.sha256){
                 value=withContext(Dispatchers.IO){NexusContentThumbnail.load(ctx,item)}
             }
-            Box(Modifier.fillMaxSize().padding(vertical=6.dp)
-                .clip(RoundedCornerShape(8.dp)).background(NexusVisual.imageBackdrop)
+            Box(Modifier.fillMaxSize().graphicsLayer{
+                    val offset=kotlin.math.abs((pager.currentPage-index)+pager.currentPageOffsetFraction).coerceIn(0f,1f)
+                    scaleX=1f-.08f*offset;scaleY=1f-.08f*offset
+                }.padding(vertical=8.dp)
+                .clip(RoundedCornerShape(14.dp)).background(NexusVisual.imageBackdrop)
                 .clickable{onOpen(item)}.semantics{contentDescription="Open "+item.displayName},
                 contentAlignment=Alignment.Center){
                 if(preview!=null)Image(preview!!.asImageBitmap(),
