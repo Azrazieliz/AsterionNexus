@@ -1,0 +1,3 @@
+# Reference knowledge is pinned by its original byte SHA-256, not normalized JSON.
+# Preserve repository bytes identically in Windows and Linux worktrees and APKs.
+fusion/src/main/assets/nexus_reference_knowledge/** -text
