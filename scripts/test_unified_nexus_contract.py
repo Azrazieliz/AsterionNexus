@@ -119,6 +119,7 @@ def check():
     assert "seedBundledReferenceKnowledge()" in runtime
     assert "owner_taxonomy_20261128" in runtime and "parsed.tags.size == 1278" in runtime
     owner_taxonomy_regression()
+    preview_cursor_regression()
     viewer=(APP/"java/com/asterion/nexus/NexusImageViewerActivity.kt").read_text(encoding="utf-8")
     router=(APP/"java/com/asterion/nexus/NexusFileOpen.java").read_text(encoding="utf-8")
     assert 'NexusImageViewerActivity.class' in router, "Pictures must open inside Nexus"
@@ -271,6 +272,22 @@ def cloud_account_regression():
         assert db.execute("SELECT account_scope,state,remote_path,destination_folder FROM jobs ORDER BY account_scope").fetchall()==[
             ("account-a","VERIFIED","/Art/art.png",None),("account-b","PENDING",None,"/Art/Artworks")]
     print("PASS: account-scoped ledger migration, durable destinations and isolation SQL fixtures")
+
+def preview_cursor_regression():
+    # Execute the production SQL against a representative concurrent backfill
+    # state, proving a catalog preview cannot rewrite cursor/completion.
+    source=(APP/"java/com/azrael/pixivdumpsync/SourceIndex.kt").read_text(encoding="utf-8")
+    method=source.split("fun recordPreview(",1)[1].split("fun clearStaleNativePreviewError",1)[0]
+    sql=re.search(r'execSQL\("([^"\n]+)"',method).group(1)
+    db=sqlite3.connect(":memory:")
+    db.execute("CREATE TABLE sources(url TEXT PRIMARY KEY, discovered INTEGER, last_check INTEGER, cursor TEXT, history_complete INTEGER, error TEXT)")
+    db.execute("INSERT INTO sources VALUES(?,?,?,?,?,?)",("https://example.test/",22,1,"newer-backfill",1,"history issue"))
+    db.execute(sql,(3,100,"https://example.test/"))
+    assert db.execute("SELECT discovered,last_check,cursor,history_complete,error FROM sources").fetchone()==(25,100,"newer-backfill",1,"history issue")
+    discovery=source.split("fun refreshNexusDiscovery(",1)[1].split("fun scanSourceNow(",1)[0]
+    assert "previewOnly=true" in discovery and "source.enabled" in discovery and "SiteControls.any" in discovery
+    assert "submitOriginal(" not in discovery and "scanSourceNow(" not in discovery
+    print("PASS: online discovery preserves backfill state and cannot submit originals")
 
 def owner_taxonomy_regression():
     import hashlib

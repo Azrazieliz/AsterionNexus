@@ -61,6 +61,11 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.runtime.saveable.rememberSaveable
 import kotlin.math.min
 import kotlin.math.max
@@ -94,7 +99,7 @@ internal fun NexusGalleryDialog(
                 // Do not decode every composed neighbour. The selected original
                 // starts as soon as the pager settles, with cancellation on exit.
                 val thumbnail=preview(item)
-                if(index==pager.currentPage)key(item.key){
+                if(index==pager.settledPage)key(item.key){
                     NexusImageSurface(item,Modifier.fillMaxSize(),preview=thumbnail,
                         onTap={chrome=!chrome},onZoom={zoomed=it})
                 }else if(thumbnail!=null){
@@ -104,6 +109,7 @@ internal fun NexusGalleryDialog(
             if(chrome&&current!=null){
                 NexusImageChrome(current,pager.currentPage+1,items.size,hasMore,
                     Modifier.align(Alignment.TopCenter).statusBarsPadding(),onClose)
+                NexusImageActions(current,Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom=if((loading||failed)&&pager.currentPage>=items.lastIndex-1)62.dp else 12.dp))
             }
             if((loading||failed)&&pager.currentPage>=items.lastIndex-1){
                 Surface(modifier=Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(12.dp),
@@ -121,21 +127,35 @@ internal fun NexusGalleryDialog(
 
 @Composable
 internal fun NexusImageChrome(item:NexusGalleryItem,index:Int,total:Int,hasMore:Boolean,modifier:Modifier,onClose:()->Unit){
+    Row(modifier.fillMaxWidth().background(Brush.verticalGradient(listOf(Color.Black.copy(alpha=.94f),Color.Transparent)))
+        .padding(start=8.dp,end=18.dp,top=4.dp,bottom=28.dp),verticalAlignment=Alignment.CenterVertically){
+        IconButton(onClick=onClose){NexusActionMark("Back",NexusVisual.silver,24,"Close viewer")}
+        Column(Modifier.weight(1f).padding(start=6.dp)){
+            Text(item.title,color=Color.White,maxLines=2,overflow=TextOverflow.Ellipsis,
+                fontSize=15.sp,fontWeight=FontWeight.Medium)
+            if(total>1||hasMore)Text("$index / $total"+if(hasMore)"+" else "",color=NexusVisual.silver,fontSize=12.sp)
+        }
+    }
+}
+
+/** Contextual controls float over the original without consuming its viewing area.
+ * Both the collection and individual viewer use the same metadata/rating actions. */
+@Composable
+internal fun NexusImageActions(item:NexusGalleryItem,modifier:Modifier=Modifier){
     val activity=LocalContext.current.let { ctx ->
         var candidate=ctx
         while(candidate is android.content.ContextWrapper && candidate !is Activity)candidate=candidate.baseContext
         candidate as? Activity
-    }
-    Row(modifier.fillMaxWidth().background(Color.Black.copy(alpha=.68f)).padding(horizontal=6.dp),
-        verticalAlignment=Alignment.CenterVertically){
-        TextButton(onClick=onClose){NexusActionMark("Back",NexusVisual.silver,22,"Close viewer")}
-        Column(Modifier.weight(1f)){
-            Text(item.title,color=NexusVisual.text,maxLines=1,overflow=TextOverflow.Ellipsis,fontSize=14.sp)
-            if(total>1||hasMore)Text("$index / $total"+if(hasMore)"+" else "",color=NexusVisual.muted,fontSize=11.sp)
-        }
-        if(activity!=null){
-            TextButton(onClick={NexusArtworkMetadataActivity.open(activity,item.uri,item.mime,item.title)}){Text("Metadata")}
-            TextButton(onClick={NexusFileDetails.show(activity,item.uri,item.mime,item.title)}){Text("File")}
+    } ?: return
+    Surface(modifier=modifier.padding(horizontal=16.dp),shape=RoundedCornerShape(28.dp),
+        color=NexusVisual.panel.copy(alpha=.96f),border=BorderStroke(.7.dp,NexusVisual.border),
+        shadowElevation=12.dp){
+        Row(Modifier.padding(horizontal=8.dp,vertical=3.dp),verticalAlignment=Alignment.CenterVertically){
+            TextButton(onClick={NexusArtworkMetadataActivity.open(activity,item.uri,item.mime,item.title)},
+                modifier=Modifier.heightIn(min=48.dp)){Text("Artwork metadata",color=NexusVisual.text)}
+            Box(Modifier.width(1.dp).height(22.dp).background(NexusVisual.border))
+            TextButton(onClick={NexusFileDetails.show(activity,item.uri,item.mime,item.title)},
+                modifier=Modifier.heightIn(min=48.dp)){Text("File & rating",color=NexusVisual.text)}
         }
     }
 }
@@ -195,9 +215,10 @@ internal fun NexusImageSurface(item:NexusGalleryItem,modifier:Modifier=Modifier,
             pan=if(next<=1.01f)Offset.Zero else Offset(
                 (pan.x+delta.x).coerceIn(-limitX,limitX),(pan.y+delta.y).coerceIn(-limitY,limitY))
         }
+        val latestTap by rememberUpdatedState(onTap)
         val gestures=Modifier.fillMaxSize()
             .transformable(state=transform,canPan={scale>1.01f})
-            .pointerInput(item.key){detectTapGestures(onTap={onTap()},onDoubleTap={
+            .pointerInput(item.key){detectTapGestures(onTap={latestTap()},onDoubleTap={
                 scale=if(scale>1.1f)1f else 2f;pan=Offset.Zero
             })}
         val imageModifier=Modifier.fillMaxSize().graphicsLayer(scaleX=scale,scaleY=scale,translationX=pan.x,translationY=pan.y)

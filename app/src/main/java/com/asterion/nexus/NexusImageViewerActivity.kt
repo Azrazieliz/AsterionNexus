@@ -9,6 +9,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.unit.dp
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.core.view.WindowCompat
 
@@ -25,8 +26,10 @@ class NexusImageViewerActivity : ComponentActivity() {
                 var chrome by rememberSaveable{mutableStateOf(true)}
                 Box(Modifier.fillMaxSize().background(Color.Black)){
                     NexusImageSurface(item,Modifier.fillMaxSize(),onTap={chrome=!chrome})
-                    if(chrome)NexusImageChrome(item,1,1,false,
-                        Modifier.align(Alignment.TopCenter).statusBarsPadding()){finish()}
+                    if(chrome){
+                        NexusImageChrome(item,1,1,false,Modifier.align(Alignment.TopCenter).statusBarsPadding()){finish()}
+                        NexusImageActions(item,Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom=12.dp))
+                    }
                 }
             }
         }

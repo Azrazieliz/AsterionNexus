@@ -209,7 +209,7 @@ private fun NexusUnifiedSearch(
     var hits by remember{mutableStateOf<List<NexusUnifiedEntry>>(emptyList())}
     var providerErrors by remember{mutableStateOf<List<String>>(emptyList())}
     var providerCount by remember{mutableIntStateOf(0)}
-    var searchPage by remember{mutableIntStateOf(0)}
+    var searchPage by remember{mutableIntStateOf(-1)}
     var completedQuery by remember{mutableStateOf("")}
     var completedMode by remember{mutableIntStateOf(-1)}
     var providerFilter by remember{mutableStateOf("")}
@@ -261,7 +261,7 @@ private fun NexusUnifiedSearch(
         if(query.length !in 2..180){status="Enter 2–180 characters";return}
         val token=generation.incrementAndGet()
         activeSearch?.cancel()
-        loading=true;hits=emptyList();providerErrors=emptyList();providerCount=0;searchPage=0;moreOnline=false;providerFilter="";completedQuery="";completedMode=-1;status="Searching external providers"
+        loading=true;hits=emptyList();providerErrors=emptyList();providerCount=0;searchPage=-1;moreOnline=false;providerFilter="";completedQuery="";completedMode=-1;status="Searching external providers"
         val requestedMode=onlineMode
         activeSearch=scope.launch{
             try{
@@ -476,6 +476,7 @@ private fun NexusAcquisitionCatalog(suggestions:Boolean,onLibraryRefresh:()->Uni
     var sourceFilter by remember{mutableStateOf<String?>(null)}
     var discovery by rememberSaveable{mutableStateOf(true)}
     var onlineRefresh by remember{mutableStateOf<Job?>(null)}
+    var refreshingOnline by remember{mutableStateOf(false)}
     var onlineMessage by remember{mutableStateOf("")}
     var discoveryHasMore by remember{mutableStateOf(false)}
     var enrollment by remember{mutableStateOf(false)}
@@ -510,9 +511,10 @@ private fun NexusAcquisitionCatalog(suggestions:Boolean,onLibraryRefresh:()->Uni
     }
     DisposableEffect(Unit){onDispose{onlineRefresh?.cancel()}}
     fun refreshDiscovery(){
-        if(onlineRefresh?.isActive==true){onlineRefresh?.cancel();onlineMessage="Catalog refresh stopped";return}
+        if(refreshingOnline){onlineRefresh?.cancel();refreshingOnline=false;onlineMessage="Catalog refresh stopped";return}
         val selectedArea=area
         onlineMessage="Refreshing enabled source catalogs"
+        refreshingOnline=true
         onlineRefresh=scope.launch{
             try{
                 val report=runInterruptible(Dispatchers.IO){SourceIndex.refreshNexusDiscovery(ctx,selectedArea)}
@@ -524,6 +526,7 @@ private fun NexusAcquisitionCatalog(suggestions:Boolean,onLibraryRefresh:()->Uni
                 refresh++
             }catch(cancelled:CancellationException){throw cancelled}
             catch(error:Exception){onlineMessage=error.message.orEmpty().ifBlank{"Catalog refresh unavailable"}}
+            finally{refreshingOnline=false}
         }
     }
     if(following){
@@ -546,7 +549,7 @@ private fun NexusAcquisitionCatalog(suggestions:Boolean,onLibraryRefresh:()->Uni
         }
         Row(verticalAlignment=Alignment.CenterVertically){
             Text(message,color=C_MUTED,fontSize=12.sp,modifier=Modifier.weight(1f))
-            if(suggestions&&discovery)UnifiedButton(if(onlineRefresh?.isActive==true)"Stop" else "Refresh online",!busy||onlineRefresh?.isActive==true){refreshDiscovery()}
+            if(suggestions&&discovery)UnifiedButton(if(refreshingOnline)"Stop" else "Refresh online",!busy||refreshingOnline){refreshDiscovery()}
             else UnifiedButton("Refresh",!busy){refresh++}
         }
         if(onlineMessage.isNotBlank())Text(onlineMessage,color=C_MUTED,fontSize=12.sp)

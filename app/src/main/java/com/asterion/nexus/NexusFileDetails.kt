@@ -16,6 +16,28 @@ import java.util.concurrent.Executors
  */
 object NexusFileDetails {
     private val worker=Executors.newSingleThreadExecutor()
+    private val design=com.azrael.pixivdumpsync.NocturneDesign
+    private fun section(body:LinearLayout,label:String){
+        val activity=body.context
+        val heading=design.text(activity,label,15f,design.white,true).apply{
+            includeFontPadding=false
+            setPadding(0,design.px(activity,18),0,design.px(activity,8))
+        }
+        body.addView(heading,design.lp(activity))
+    }
+    private fun styleActions(body:LinearLayout){
+        val context=body.context
+        for(i in 0 until body.childCount){
+            val button=body.getChildAt(i) as? android.widget.Button?:continue
+            button.isAllCaps=false;button.textSize=14f;button.gravity=android.view.Gravity.CENTER_VERTICAL or android.view.Gravity.START
+            button.setTypeface(android.graphics.Typeface.DEFAULT,android.graphics.Typeface.NORMAL)
+            button.minHeight=design.px(context,48)
+            button.setPadding(design.px(context,14),design.px(context,10),design.px(context,14),design.px(context,10))
+            button.background=design.touch(context,design.raised,14,design.border)
+            button.setTextColor(android.content.res.ColorStateList(arrayOf(intArrayOf(-android.R.attr.state_enabled),intArrayOf()),intArrayOf(design.subdued,design.white)))
+            button.layoutParams=design.lp(context,4,4)
+        }
+    }
     private data class Target(val sha:String?,val coreId:Int?,val remote:NexusCloudOperations.Remote?=null)
     private data class Scores(val manual:Int,val pending:Int?)
     private fun identify(activity:Activity,uri:Uri,mime:String):Target {
@@ -85,10 +107,17 @@ object NexusFileDetails {
             val pad=(20*resources.displayMetrics.density).toInt()
             setPadding(pad,pad,pad,pad)
         }
-        val info=TextView(activity).apply{text=type}
-        val status=TextView(activity).apply{text="Reading file metadata…"}
-        val slider=SeekBar(activity).apply{max=100;progress=50;isEnabled=false}
-        body.addView(info);body.addView(status);body.addView(slider)
+        val info=design.text(activity,type,12f,design.secondary)
+        val status=design.text(activity,"Reading file metadata…",15f,design.white,true)
+        val slider=SeekBar(activity).apply{
+            max=100;progress=50;isEnabled=false;minHeight=design.px(activity,48)
+            contentDescription="Personal rating from zero to one hundred"
+            progressTintList=android.content.res.ColorStateList.valueOf(design.primary)
+            thumbTintList=android.content.res.ColorStateList.valueOf(design.primary)
+            progressBackgroundTintList=android.content.res.ColorStateList.valueOf(design.border)
+        }
+        body.addView(info);section(body,"Personal rating");body.addView(status);body.addView(slider)
+        section(body,"File actions")
         if(type.startsWith("image/"))body.addView(android.widget.Button(activity).apply{
             text="Artwork metadata"
             setOnClickListener{dialog.dismiss();NexusArtworkMetadataActivity.open(activity,uri,type,title?:"Artwork")}
@@ -329,6 +358,7 @@ object NexusFileDetails {
                 override fun afterTextChanged(s:android.text.Editable?){}
             })
         }
+        styleActions(body)
         var selected:Int?=null
         var saving=false
         val cancelled=java.util.concurrent.atomic.AtomicBoolean(false)
@@ -339,6 +369,10 @@ object NexusFileDetails {
         dialog=builder.create()
         dialog.setOnDismissListener{cancelled.set(true)}
         dialog.setOnShowListener{
+            dialog.window?.setBackgroundDrawable(design.shape(activity,design.surface,24,design.border))
+            listOf(AlertDialog.BUTTON_POSITIVE,AlertDialog.BUTTON_NEGATIVE,AlertDialog.BUTTON_NEUTRAL).forEach{which->
+                dialog.getButton(which)?.apply{isAllCaps=false;textSize=14f;minHeight=design.px(activity,48);setTextColor(design.primary)}
+            }
             val save=dialog.getButton(AlertDialog.BUTTON_POSITIVE)
             val neutral=dialog.getButton(AlertDialog.BUTTON_NEUTRAL)
             save.isEnabled=false;neutral.isEnabled=open!=null
