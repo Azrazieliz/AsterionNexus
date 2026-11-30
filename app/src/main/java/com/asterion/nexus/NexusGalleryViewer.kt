@@ -16,8 +16,13 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.rememberTransformableState
 import androidx.compose.foundation.gestures.transformable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Surface
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.foundation.Canvas
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
@@ -84,34 +89,79 @@ internal fun NexusGalleryDialog(
 ){
     val initial=items.indexOfFirst{it.key==initialKey}
     if(initial<0){LaunchedEffect(initialKey){onClose()};return}
-    val pager=rememberPagerState(initialPage=initial,pageCount={items.size})
-    var zoomed by remember { mutableStateOf(false) }
-    var chrome by rememberSaveable { mutableStateOf(true) }
-    val current=items.getOrNull(pager.currentPage)
-    LaunchedEffect(pager.settledPage,items.size,hasMore,loading,failed){
-        if(!loading&&!failed&&hasMore&&pager.settledPage>=items.lastIndex-3)onMore()
+    var chrome by rememberSaveable { mutableStateOf(false) }
+    var mode by rememberSaveable { mutableStateOf("Pages") }
+    var at by rememberSaveable(initialKey) { mutableIntStateOf(initial) }
+    var zoomed by remember { mutableStateOf<String?>(null) }
+    var showLayouts by remember { mutableStateOf(false) }
+    val activity=LocalContext.current as? Activity
+    val current=items.getOrNull(at)
+    LaunchedEffect(at,items.size,hasMore,loading,failed){
+        if(!loading&&!failed&&hasMore&&at>=items.lastIndex-3)onMore()
     }
     Dialog(onDismissRequest=onClose,properties=DialogProperties(usePlatformDefaultWidth=false,decorFitsSystemWindows=false)){
         Box(Modifier.fillMaxSize().background(Color.Black)){
-            HorizontalPager(state=pager,modifier=Modifier.fillMaxSize(),
-                userScrollEnabled=!zoomed,key={items[it].key}){index->
-                val item=items[index]
-                // Do not decode every composed neighbour. The selected original
-                // starts as soon as the pager settles, with cancellation on exit.
-                val thumbnail=preview(item)
-                if(index==pager.settledPage)key(item.key){
-                    NexusImageSurface(item,Modifier.fillMaxSize(),preview=thumbnail,
-                        onTap={chrome=!chrome},onZoom={zoomed=it})
-                }else if(thumbnail!=null){
-                    Image(thumbnail.asImageBitmap(),item.title,Modifier.fillMaxSize(),contentScale=ContentScale.Fit)
+            if(mode=="Pages"){
+                val pager=rememberPagerState(initialPage=at.coerceIn(items.indices),pageCount={items.size})
+                LaunchedEffect(pager){
+                    snapshotFlow{pager.settledPage}.collect{at=it}
+                }
+                HorizontalPager(state=pager,modifier=Modifier.fillMaxSize(),
+                    userScrollEnabled=zoomed==null,key={items[it].key}){index->
+                    val item=items[index]
+                    val thumbnail=preview(item)
+                    if(index==pager.settledPage)key(item.key){
+                        NexusImageSurface(item,Modifier.fillMaxSize(),preview=thumbnail,
+                            onTap={chrome=!chrome},
+                            onZoom={value->if(value)zoomed=item.key else if(zoomed==item.key)zoomed=null},
+                            onLongPress=activity?.let{owner->{NexusFileDetails.showRating(owner,item.uri,item.mime,item.title)}})
+                    }else if(thumbnail!=null){
+                        Image(thumbnail.asImageBitmap(),item.title,Modifier.fillMaxSize(),contentScale=ContentScale.Fit)
+                    }
+                }
+            }else{
+                val list=rememberLazyListState(initialFirstVisibleItemIndex=at.coerceIn(items.indices))
+                LaunchedEffect(list){snapshotFlow{list.firstVisibleItemIndex}.collect{at=it}}
+                val horizontal=mode=="Horizontal"
+                val itemContent:@Composable (Int)->Unit={index->
+                    val item=items[index]
+                    val thumbnail=preview(item)
+                    val ratio=thumbnail?.let{it.width.toFloat()/it.height}?.coerceIn(0.2f,5f)?:0.82f
+                    val dimensions=if(horizontal)Modifier.fillMaxHeight().aspectRatio(ratio,matchHeightConstraintsFirst=true)
+                        else Modifier.fillMaxWidth().aspectRatio(ratio)
+                    if(kotlin.math.abs(index-at)<=1){
+                        NexusImageSurface(item,dimensions,preview=thumbnail,onTap={chrome=!chrome},
+                            onZoom={value->if(value)zoomed=item.key else if(zoomed==item.key)zoomed=null},
+                            onLongPress=activity?.let{owner->{NexusFileDetails.showRating(owner,item.uri,item.mime,item.title)}})
+                    }else if(thumbnail!=null){
+                        Image(thumbnail.asImageBitmap(),item.title,dimensions,contentScale=ContentScale.Fit)
+                    }else Box(dimensions.background(NexusVisual.imageBackdrop))
+                }
+                if(horizontal)LazyRow(state=list,modifier=Modifier.fillMaxSize(),userScrollEnabled=zoomed==null){
+                    items(items.size,key={items[it].key}){itemContent(it)}
+                }else LazyColumn(state=list,modifier=Modifier.fillMaxSize(),userScrollEnabled=zoomed==null){
+                    items(items.size,key={items[it].key}){itemContent(it)}
                 }
             }
             if(chrome&&current!=null){
-                NexusImageChrome(current,pager.currentPage+1,items.size,hasMore,
+                NexusImageChrome(current,at+1,items.size,hasMore,
                     Modifier.align(Alignment.TopCenter).statusBarsPadding(),onClose)
-                NexusImageActions(current,Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom=if((loading||failed)&&pager.currentPage>=items.lastIndex-1)62.dp else 12.dp))
+                Box(Modifier.align(Alignment.TopEnd).statusBarsPadding().padding(top=54.dp,end=12.dp)){
+                    Surface(shape=RoundedCornerShape(20.dp),color=NexusVisual.panel){
+                        TextButton(onClick={showLayouts=true}){Text(mode)}
+                    }
+                    DropdownMenu(expanded=showLayouts,onDismissRequest={showLayouts=false}){
+                        listOf("Pages","Vertical","Horizontal").forEach{layout->
+                            DropdownMenuItem(text={Text(layout)},onClick={
+                                mode=layout;zoomed=null;showLayouts=false
+                            })
+                        }
+                    }
+                }
+                NexusImageActions(current,Modifier.align(Alignment.BottomCenter).navigationBarsPadding()
+                    .padding(bottom=if((loading||failed)&&at>=items.lastIndex-1)62.dp else 12.dp))
             }
-            if((loading||failed)&&pager.currentPage>=items.lastIndex-1){
+            if((loading||failed)&&at>=items.lastIndex-1){
                 Surface(modifier=Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(12.dp),
                     color=NexusVisual.panel,shape=RoundedCornerShape(20.dp)){
                     if(failed)TextButton(onClick=onRetry){Text("Retry next page")}
@@ -162,7 +212,7 @@ internal fun NexusImageActions(item:NexusGalleryItem,modifier:Modifier=Modifier)
 
 @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
-internal fun NexusImageSurface(item:NexusGalleryItem,modifier:Modifier=Modifier,preview:Bitmap?=null,onTap:()->Unit,onZoom:(Boolean)->Unit={}){
+internal fun NexusImageSurface(item:NexusGalleryItem,modifier:Modifier=Modifier,preview:Bitmap?=null,onTap:()->Unit,onZoom:(Boolean)->Unit={},onLongPress:(()->Unit)?=null){
     val context=LocalContext.current.applicationContext
     val lifecycle=LocalLifecycleOwner.current.lifecycle
     var reload by remember(item.key){mutableIntStateOf(0)}
@@ -216,9 +266,12 @@ internal fun NexusImageSurface(item:NexusGalleryItem,modifier:Modifier=Modifier,
                 (pan.x+delta.x).coerceIn(-limitX,limitX),(pan.y+delta.y).coerceIn(-limitY,limitY))
         }
         val latestTap by rememberUpdatedState(onTap)
+        val latestLongPress by rememberUpdatedState(onLongPress)
         val gestures=Modifier.fillMaxSize()
             .transformable(state=transform,canPan={scale>1.01f})
-            .pointerInput(item.key){detectTapGestures(onTap={latestTap()},onDoubleTap={
+            .pointerInput(item.key){detectTapGestures(onTap={latestTap()},
+                onLongPress=if(onLongPress!=null){{latestLongPress?.invoke()}}else null,
+                onDoubleTap={
                 scale=if(scale>1.1f)1f else 2f;pan=Offset.Zero
             })}
         val imageModifier=Modifier.fillMaxSize().graphicsLayer(scaleX=scale,scaleY=scale,translationX=pan.x,translationY=pan.y)

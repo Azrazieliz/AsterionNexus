@@ -8,6 +8,7 @@ import com.azrael.pixivdumpsync.NduSettings
 import com.azrael.pixivdumpsync.NduTeraboxClient
 import com.azrael.pixivdumpsync.NduRemoteReceipt
 import com.openlocal.office.core.FgTeraboxClient
+import java.io.InputStream
 
 /** Reuse the donor's durable upload ledger and verified remote receipts.
  * Local originals are retained until a separate, owner-approved cleanup policy.
@@ -23,6 +24,8 @@ object NexusCloudPublication {
             runCatching{FgTeraboxClient.forScope(context,browser).requireScope(browser)}.isSuccess
     }
     fun publicationScope(context:Context):String=if(canPublish(context))context.getSharedPreferences(PREF,0).getString("browser","").orEmpty() else ""
+    internal fun uploadScope(context:Context):String?=
+        NduSettings.currentAccountScope(context).takeIf{canPublish(context)}
     fun hasUploadAccount(context:Context,scope:String):Boolean=NduSettings.hasAccount(context,scope)
     @Synchronized fun addAccount(context:Context,label:String,input:String):FgTeraboxClient.Account{
         val token=NduSettings.parseNdus(input)
@@ -57,7 +60,7 @@ object NexusCloudPublication {
             if(!oldBrowser.isNullOrBlank())NduSettings.activateAccount(context,oldBrowser)
             error("Account binding failed")
         }
-        NduSettings.setCloudOnly(context,true);NduSettings.setEnabled(context,true)
+        NduSettings.setEnabled(context,true)
         recoverUnassigned(context)
         NduCloudScheduler.requestImmediate(context)
     }
@@ -74,12 +77,11 @@ object NexusCloudPublication {
         NduSettings.saveAccount(context,cloud.metadataScope(),token,NduSettings.accountScope(context))
         check(binding.edit().putString("upload",NduSettings.accountScope(context))
             .putString("browser",cloud.metadataScope()).commit()){"Account binding not saved"}
-        NduSettings.setCloudOnly(context,true)
         NduSettings.setEnabled(context,true)
         recoverUnassigned(context)
         NduCloudScheduler.requestImmediate(context)
     }
-    private fun recoverUnassigned(context:Context){
+    internal fun recoverUnassigned(context:Context){
         val uploadScope=NduSettings.currentAccountScope(context)
         if(!canPublish(context)||uploadScope.isBlank())return
         // Recover only Nexus-selected originals never previously assigned to
@@ -91,7 +93,10 @@ object NexusCloudPublication {
                 val page=registry.acquiredPage(offset,200)
                 for(item in page){
                     val uri=NexusLibraryProvider.uriFor(context,item.sha256)
-                    if(registry.localPresent(item)&&!queue.hasAnyPublication(uri.toString()))queue.enqueueScoped(category(item),item.displayName,uri,uploadScope)
+                    if(item.sourceKind!="nexus-translation"&&registry.localPresent(item)&&!queue.hasAnyPublication(uri.toString())){
+                        val scope=recordedUploadScope(item) ?: uploadScope
+                        queue.enqueueScoped(category(item),item.displayName,uri,scope)
+                    }
                 }
                 if(page.size<200)break
                 offset+=page.size
@@ -99,18 +104,29 @@ object NexusCloudPublication {
         }
     }
     private fun category(item:NexusRegistry.Item):String=when{
+        item.sourceKind.startsWith("downloader/")->item.sourceKind.substringAfter('/')
         item.mime.startsWith("image/")->"images"
         item.mime.startsWith("video/")->"videos"
         item.mime.contains("comic")->"comics"
         item.mime.contains("epub")||item.mime.contains("pdf")->"books"
         else->"originals"
     }
+
+    internal fun stage(context:Context,input:InputStream,name:String,mime:String,category:String,
+                       source:String,length:Long,sha:String?=null,requestedUploadScope:String?=null):NexusRegistry.Item {
+        val item=NexusRegistry(context).ingestForPublication(
+            input,name,mime,"downloader/"+category,requestedUploadScope ?: "device",source,length,sha)
+        enqueueIfConnected(context,item)
+        return item
+    }
+    private fun recordedUploadScope(item:NexusRegistry.Item):String?=
+        item.accountKey.takeIf{item.sourceKind.startsWith("downloader/")&&it.matches(Regex("[0-9a-f-]{36}"))}
+
     @Synchronized fun enqueueIfConnected(context:Context,item:NexusRegistry.Item):Boolean{
-        if(!canPublish(context))return false
+        if(item.sourceKind=="nexus-translation")return false // The current engine produces review drafts.
+        val scope=recordedUploadScope(item) ?: uploadScope(context) ?: return false
         val uri=NexusLibraryProvider.uriFor(context,item.sha256)
         return runCatching{
-            val scope=NduSettings.currentAccountScope(context)
-            check(scope.isNotBlank())
             NduCloudQueue(context).use{it.enqueueScoped(category(item),item.displayName,uri,scope)}
             NduCloudScheduler.requestImmediate(context)
             true
@@ -151,6 +167,7 @@ object NexusCloudPublication {
         // remote whole-file hash matches the original.
         val existing=runCatching{client.verifyExisting(context,uri,safeName,folder,::stop)}.getOrNull()
         if(existing?.hashVerified==true){
+            requireReadable(context,item,cloud,existing)
             recordLocation(context,item,account.browserScope,existing)
             return existing
         }
@@ -175,9 +192,19 @@ object NexusCloudPublication {
         check(!stop()){"Publication account changed before receipt"}
         val final=client.verifyExisting(context,uri,safeName,folder,::stop)
             ?:throw IllegalStateException("Remote final file not verified")
-        check(final.hashVerified||final.fsId==staged.fsId){"Remote final identity cannot be linked to staged bytes"}
+        check(final.hashVerified){"Remote final checksum is unavailable"}
+        requireReadable(context,item,cloud,final)
         recordLocation(context,item,account.browserScope,final)
         return final
+    }
+
+    private fun requireReadable(context:Context,item:NexusRegistry.Item,cloud:FgTeraboxClient,receipt:NduRemoteReceipt){
+        val length=minOf(4096L,item.length).toInt()
+        val expected=ByteArray(length)
+        NexusRegistry(context).original(item).inputStream().use{
+            java.io.DataInputStream(it).readFully(expected)
+        }
+        check(cloud.readRange(receipt.path,0,length).contentEquals(expected)){"TeraBox original cannot be read back"}
     }
     /** Donor-owned content URIs retain the same fail-on-conflict publication
      * guarantee as registered Nexus originals. No replacement of user files. */

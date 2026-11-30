@@ -12,7 +12,6 @@ import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
 import android.net.Uri
-import android.os.Environment
 import com.azrael.galleryflow.SiteSession
 import com.azrael.galleryflow.HttpClient
 import com.azrael.galleryflow.GalleryAccessGate
@@ -1710,39 +1709,6 @@ object SourceIndex {
             return false
         }
         if(!SourceIndexParser.autoOriginal(item))return false
-        if(NduSettings.cloudOnly(context)){
-            // The owner explicitly requires direct cloud acquisition; no
-            // Android DownloadManager fallback or hidden local file saves.
-            // Only already-resolved, publicly fetchable HTTPS original
-            // candidates can be handed to TeraBox's remote-import backend.
-            // A private/opaque source remains unqueued until a verified
-            // cloud-capable original is available.
-            if(!NduSettings.configured(context) ||
-                !TeraBoxRemoteOriginals.verifiedPublicFileLink(item.url))
-                return false
-            val destination=when(item.area){
-                "ADULT","HENTAI","VIDEOS"->"videos"
-                "COSPLAY"->"kyora"
-                "PIXIV"->"kuroha";"X"->"x"
-                "ARTWORK","REFERENCE"->"images"
-                "COMICS"->"comics";"BOOKS"->"books"
-                "GAMES","MODS"->"games"
-                "CREATORS"->"creators"
-                "ASSETS","STUDIO","MMD","LIVE2D","ANIMATION"->"assets"
-                "VOICE"->"originals"
-                else->"originals"
-            }
-            val explicit=item.title.takeIf{title->
-                title.matches(Regex("""(?i)[^/\\\\]{1,150}\\.(?:mp4|mkv|webm|mov|png|jpg|jpeg|gif|webp|avif|zip|epub|cbz|7z|rar|pdf|apk|blend|fbx|obj|glb|gltf|pmx|pmd|vmd|vrm|mp3|flac|m4a|wav)"""))
-            }
-            TeraBoxRemoteQueue(context).use{queue->
-                queue.enqueue(context,item.url,destination,explicit)
-            }
-            // A prior identical reservation is success: duplicates must
-            // not open a second remote task or leave source-index stuck.
-            NduCloudScheduler.requestImmediate(context)
-            return true
-        }
         if(item.area=="COMICS" && (NhentaiChapters.isGallery(item.url) ||
             MangaDexChapters.isSeries(item.url))){
             ChapterQueue(context).use{it.enqueue(item.url,item.title)}
@@ -1765,33 +1731,9 @@ object SourceIndex {
             .replace(Regex("[^A-Za-z0-9._-]"),"_").take(100)
             .ifBlank{"original_"+System.currentTimeMillis()+suffix}
         val folder=ModuleOriginalAgents.folder(item.area)
-        if(!CrossSourceDedup(context).use{it.reserve(item.url)}){
-            // Existing accepted transfers are already owned by DownloadManager.
-            // An unattached lease is different: keep that file in retry state.
-            return CrossSourceDedup(context).use{it.alreadyHandled(item.url)}
-        }
-        try{
-            val manager=context.getSystemService(DownloadManager::class.java)
-            val req=DownloadManager.Request(Uri.parse(item.url)).apply{
-                setTitle(filename)
-                setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS,
-                    "AsterionDownloader/$folder/$filename")
-                setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
-                SiteSession.cookie(item.url)?.let{addRequestHeader("Cookie",it)}
-                ResourceDownloads.privacyReferer(item.url,item.source)?.let{
-                    addRequestHeader("Referer",it)
-                }
-            }
-            val id=manager.enqueue(req)
-            CrossSourceDedup(context).use{it.attach(item.url,id)}
-            DirectDownloadTracker.record(context,id,filename,folder,item.url)
-            DirectDownloadRetry.remember(context,id,item.url,folder,filename,item.source)
-            if(id>0L)runCatching{onDirectEnqueued(id)}
-            id>0L
-        }catch(e:Exception){
-            CrossSourceDedup(context).use{it.release(item.url)}
-            throw e
-        }
+        val id=NexusDownloadStaging.enqueue(context,item.url,folder,filename,item.source)
+        if(id!=null)runCatching{onDirectEnqueued(id)}
+        id!=null||CrossSourceDedup(context).use{it.alreadyHandled(item.url)}
     }.getOrDefault(false)
     fun status(context:Context,area:String):List<IndexedSource> =
         SourceIndexDb(context).use{db->

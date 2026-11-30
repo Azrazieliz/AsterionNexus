@@ -14,7 +14,6 @@ import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
 import android.net.Uri
 import android.os.Build
-import android.os.Environment
 import com.azrael.galleryflow.SiteSession
 import com.asterion.videoflow.VideoDb
 import com.asterion.videoflow.VideoEngine
@@ -356,8 +355,7 @@ object AsterionDownloadWorker {
                                 remote.hasVerifiedReceipt(cloudId)->"COMPLETED"
                             cloudId!=null && remote.stateForId(cloudId)
                                 in setOf("ERROR","CANCELLED")->"ERROR"
-                            videoState=="done" &&
-                                !NduSettings.cloudOnly(context)->"COMPLETED"
+                            videoState=="done" && videoDb.hasPublishedNexusOriginal(context,job.url)->"COMPLETED"
                             videoState=="error"->"ERROR"
                             else->null
                         }?:continue
@@ -431,80 +429,8 @@ object AsterionDownloadWorker {
                         require(accepted){"VideoFlow did not accept the download request"}
                         db.attachVideo(item.id,original.url)
                     }else{
-                        if(NduSettings.cloudOnly(context)){
-                            // A validated cross-app request may never write to
-                            // Android Downloads. The cloud reservation is
-                            // canonical across sender applications.
-                            CloudOriginalRouting.enqueue(context,original.url,
-                                item.category,original.filename)
-                            db.attachCloud(item.id,
-                                TeraBoxRemoteOriginals.identity(original.url))
-                            db.status(item.id,"QUEUED",
-                                "Waiting for TeraBox verified original")
-                            report(context,item,"QUEUED")
-                            continue
-                        }
-                        if(!CrossSourceDedup(context).use{it.reserve(original.url)}){
-                            val claim=CrossSourceDedup(context).use{
-                                it.claim(original.url)
-                            }
-                            when{
-                                claim?.managerId!=null && claim.managerId>0L->{
-                                    db.attachTransfer(item.id,claim.managerId)
-                                    db.status(item.id,"QUEUED",
-                                        "Already tracked by an existing native transfer")
-                                    report(context,item,"QUEUED")
-                                }
-                                claim?.state=="complete"->{
-                                    db.status(item.id,"COMPLETED",
-                                        "Original was previously marked complete")
-                                    report(context,item,"COMPLETED")
-                                }
-                                else->{
-                                    db.status(item.id,"RETRY",
-                                        "Another transfer reservation is still pending",
-                                        item.attempts+1)
-                                }
-                            }
-                            continue
-                        }
-                        val filename=original.filename.take(95)
-                        val folder=when(item.category){
-                            "KOIKATSU"->"Koikatsu/Cards"
-                            "ASSETS"->"Assets";"ARTWORK"->"Images"
-                            "BOOKS"->"Books";"COMICS"->"Comics"
-                            else->"Games"
-                        }
-                        try{
-                            val dm=context.getSystemService(DownloadManager::class.java)
-                            val request=DownloadManager.Request(Uri.parse(original.url)).apply{
-                                setTitle(filename)
-                                setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS,
-                                    "AsterionDownloader/"+folder+"/"+filename)
-                                setNotificationVisibility(
-                                    DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
-                                SiteSession.cookie(original.url)?.let{
-                                    addRequestHeader("Cookie",it)
-                                }
-                                ResourceDownloads.privacyReferer(original.url,original.referer)
-                                    ?.let{addRequestHeader("Referer",it)}
-                            }
-                            val id=dm.enqueue(request)
-                            CrossSourceDedup(context).use{it.attach(original.url,id)}
-                            DirectDownloadTracker.record(context,id,filename,folder,original.url)
-                            DirectDownloadRetry.remember(context,id,original.url,folder,filename,
-                                original.referer)
-                            db.attachTransfer(item.id,id)
-                        }catch(t:Exception){
-                            // A failed enqueue must not leave an unattached claim
-                            // blocking all later requests for two hours.
-                            val claim=CrossSourceDedup(context).use{
-                                it.claim(original.url)
-                            }
-                            if(claim?.managerId==null)
-                                CrossSourceDedup(context).use{it.release(original.url)}
-                            throw t
-                        }
+                        CloudOriginalRouting.enqueue(context,original.url,item.category,original.filename)
+                        db.attachCloud(item.id,TeraBoxRemoteOriginals.identity(original.url))
                     }
                     db.status(item.id,"QUEUED","Accepted by native download engine")
                     report(context,item,"QUEUED")

@@ -57,14 +57,21 @@ object NexusCloudRetention{
         requireRemote(context,remote)
         return Proof(sha,remote,System.currentTimeMillis())
     }
-    fun evict(context:Context,proof:Proof){
+    fun evict(context:Context,proof:Proof)=evict(context,proof,false)
+
+    private fun evict(context:Context,proof:Proof,stagingOnly:Boolean){
         val registry=NexusRegistry(context)
         val item=registry.find(proof.sha)?:error("Original not registered")
         val candidate=candidates(context,proof.sha).singleOrNull{it.account==proof.remote.account&&it.fsId==proof.remote.fsId}
             ?:error("Cleanup eligibility changed")
         check(candidate.path==proof.remote.path&&candidate.md5==proof.remote.md5&&candidate.length==proof.remote.length){"Remote binding changed"}
         requireRemote(context,candidate)
-        registry.evictAfterReadback(item,candidate,proof.verifiedAt)
+        registry.evictAfterReadback(item,candidate,proof.verifiedAt,stagingOnly)
+    }
+    internal fun releaseStaging(context:Context,location:NexusRegistry.RemoteLocation,stop:()->Boolean){
+        if(stop()||!NexusRegistry(context).isPublicationStaging(location.sha256))return
+        val proof=verify(context,location.sha256,location.account,location.fsId,stop)
+        if(!stop())evict(context,proof,true)
     }
     @JvmStatic fun openEvicted(context:Context,item:NexusRegistry.Item):ParcelFileDescriptor{
         val registry=NexusRegistry(context)

@@ -250,7 +250,8 @@ object UnifiedDownloadsUi {
                         reason.contains("file hoster",ignoreCase=true)
                     }
                 val info=when(state){
-                    State.DONE->"Video · Saved on device"
+                    State.DONE->if(Uri.parse(item.savedUri.orEmpty()).authority==a.packageName+".library")
+                        "Video · TeraBox verified" else "Video · Saved on device"
                     State.FAILED->"Video · "+(item.error?:"Saved file is missing")
                     State.HELD->{
                         val reason=if(item.status=="retry_wait")
@@ -265,7 +266,8 @@ object UnifiedDownloadsUi {
                         else "Video · Paused by user; "+
                             if(bytes>0L)"$received original retained"
                             else "progress retained"
-                    State.QUEUED->"Video · Waiting for transfer worker"
+                    State.QUEUED->if(item.status=="publication_pending")"Video · Awaiting TeraBox verification"
+                        else "Video · Waiting for transfer worker"
                     State.ACTIVE->"Video · "+when {
                         bytes>0L && hlsFragments!=null->
                             "Receiving original · "+received+" · "+hlsFragments

@@ -1,13 +1,11 @@
 package com.azrael.galleryflow
 
 import android.app.Activity
-import android.app.DownloadManager
 import android.content.Context
 import android.content.Intent
 import android.graphics.Color
 import android.net.Uri
 import android.os.Bundle
-import android.os.Environment
 import android.view.ViewGroup
 import android.webkit.CookieManager
 import android.webkit.DownloadListener
@@ -287,53 +285,13 @@ class ProviderWebActivity : Activity() {
                 ?.takeIf { it in setOf("Artwork","Cosplay","Videos","Comics",
                     "Books","Games","Assets","References",
                     "Files","Audio","Adult","Creators") }
-            if(route=="Books" && !filename.endsWith(".epub",true))
-                throw IllegalArgumentException("Books only accepts EPUB originals")
-            if(route=="Comics" && !filename.endsWith(".zip",true))
-                throw IllegalArgumentException("Comics only accepts ZIP archives")
-            if(route=="Games" && Regex("(?i)\\.(?:mp4|mkv|webm|mov)$")
-                    .containsMatchIn(filename))
-                throw IllegalArgumentException("Games must contain game files, not videos")
-            if(com.azrael.pixivdumpsync.NduSettings.cloudOnly(this)){
-                com.azrael.pixivdumpsync.CloudOriginalRouting.enqueue(
-                    this,url,route?:"Files",filename)
-                return@runCatching
-            }
-            val request = DownloadManager.Request(Uri.parse(url)).apply {
-                setTitle(filename)
-                setMimeType(mimeType)
-                setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
-                addRequestHeader("User-Agent", userAgent ?: HttpClient.USER_AGENT)
-                CookieManager.getInstance().getCookie(url)?.takeIf { it.isNotBlank() }?.let {
-                    addRequestHeader("Cookie", it)
-                }
-                ResourceDownloads.privacyReferer(url,webView.url.orEmpty())?.let {
-                    addRequestHeader("Referer", it)
-                }
-                val group=route?:"Files"
-                val host=uri.host.orEmpty()
-                    .replace(Regex("[^A-Za-z0-9._-]"), "_").take(80)
-                val directory="$group/$host"
-                setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS,
-                    "AsterionDownloader/$directory/"+safeFileName(filename))
-            }
-            val manager = getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
-            val id=manager.enqueue(request)
-            val category=route?:"Files"
-            val host=uri.host.orEmpty()
-                .replace(Regex("[^A-Za-z0-9._-]"), "_").take(80)
-            com.azrael.pixivdumpsync.DirectDownloadTracker.record(
-                this,id,safeFileName(filename),category,url)
-            com.azrael.pixivdumpsync.DirectDownloadRetry.remember(
-                this,id,url,"$category/$host",safeFileName(filename),webView.url)
-        }.onSuccess {
-            Toast.makeText(
-                this,
-                if(com.azrael.pixivdumpsync.NduSettings.cloudOnly(this))
-                    "Original queued in TeraBox; awaiting remote file proof"
-                else "Original download queued in Android Downloads",
-                Toast.LENGTH_LONG
-            ).show()
+            com.azrael.pixivdumpsync.NexusDownloadStaging.enqueue(this,url,route?:"Files",
+                safeFileName(filename),webView.url,
+                CookieManager.getInstance().getCookie(url)?.takeIf{it.isNotBlank()},
+                userAgent ?: HttpClient.USER_AGENT)
+        }.onSuccess { id ->
+            Toast.makeText(this,if(id!=null)"Original queued for TeraBox" else "This original is already tracked",
+                Toast.LENGTH_LONG).show()
         }.onFailure {
             Toast.makeText(this, it.message ?: "Could not queue provider download", Toast.LENGTH_LONG).show()
         }

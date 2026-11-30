@@ -31,8 +31,10 @@ def check():
     shell=(APP/"java/com/asterion/nexus/NexusPremiumHomeActivity.kt").read_text(encoding="utf-8")
     workspace=(APP/"java/com/asterion/nexus/NexusUnifiedWorkspace.kt").read_text(encoding="utf-8")
     assert 'val destinations=listOf("Library","Organising","Downloading")' in shell, "Exactly three permanent destinations required"
-    assert 'activeSection by mutableStateOf("CoreGallery")' in shell and 'mutableStateOf(true)' in shell.split('var cloudMedia by',1)[1].split('val destination=',1)[0], "Launch into the TeraBox-backed Gallery, not account setup"
-    assert '"Library" to listOf("Gallery","Books","Videos","Collections","Assets/Files")' in shell, "Storage providers are not media categories"
+    assert 'activeSection by mutableStateOf("Home")' in shell
+    assert '"Library" to listOf("Home","Folders")' in shell, "Media filters belong to the folder view"
+    assert '"Downloading" to listOf("Suggestions","Search")' in shell
+    assert 'onSaveInstanceState(outState:Bundle)' in shell
     cloud_body=workspace.split("private fun NexusUnifiedCloud(",1)[1].split("private fun NexusCloudContentTile",1)[0]
     assert 'mediaFilter' not in cloud_body, "No nested duplicate media filter"
     assert 'addingAccount)AlertDialog(' in cloud_body, "Connection credentials must be contextual"
@@ -44,6 +46,9 @@ def check():
     assert "client.cachedDirectoryPage(path, page, true)" in cloud_media
     assert "client.listPageCached(path, page)" in cloud_media and "rememberLazyStaggeredGridState()" in cloud_media
     assert "NexusFolderPolicy.directChild(path, child)" in cloud_media
+    assert 'val folderKey = "folder:$accountScope"' in cloud_media
+    assert 'listOf("All","Images","Books","Videos","Audio","Assets")' in cloud_media
+    assert 'else onOpen(item.uri,item.mime,item.name,-1)' in cloud_media
     assert "index.search(" not in cloud_media, "Directory browsing must not require global indexing"
     search=workspace.split("    fun execute(){",1)[1].split("    Column(",1)[0]
     assert "providerPage(query,requestedMode,0,token)" in search and "cloudIndexes.forEach" not in search and "localResults(" not in search
@@ -67,7 +72,7 @@ def check():
     assert 'details.optString("path")==folder&&details.optInt("isdir",0)==1' in folders
     assert 'client.uploadToExisting' in publication
     assert 'detectHorizontalDragGestures' in shell, "Missing contextual swipe navigation"
-    assert all(x in shell for x in ['"Gallery"','"Books"','"Videos"','"Assets/Files"','"Activity"','"Taxonomy"','"Review"','"Search"','"Transfers"'])
+    assert all(x in shell for x in ['"Home"','"Folders"','"Activity"','"Taxonomy"','"Review"','"Search"','"Transfers"'])
     assert 'NexusWorkspace(section=section' in shell, "Section routing must stay in the same Activity"
     assert "startActivity(Intent(this,NexusSearchActivity::class.java))" not in shell
     assert "startActivity(Intent(this,NexusCloudActivity::class.java))" not in shell
@@ -94,12 +99,13 @@ def check():
     assert 'span={item->' in shell and 'GridItemSpan(maxLineSpan)' in shell, "Featured original gallery tile missing"
     assert 'destinations.forEach' in shell, "Permanent navigation must be generated from one registry"
     assert 'select(name,when(name)' in shell and 'onRoute("Cloud")' in shell, "Source workflows must remain reachable"
+    assert 'AnimatedVisibility(visible=!hideNavigation' in shell and 'nestedScroll(navigationScroll)' in shell
     assert 'val ratio=thumbnail?.let{' in shell, "Media tiles must preserve original aspect ratio"
     registry=(APP/"java/com/asterion/nexus/NexusRegistry.java").read_text(encoding="utf-8")
     assert 'searchPage(String query,int offset,int limit,String category)' in registry
     assert 'val chosenCategory=category' in shell and 'loadPage(reset=true)' in shell
     assert '"Audio"->m.startsWith("audio/")' in shell
-    assert 'case "Assets":' in registry and '"Assets/Files"->"Assets"' in shell
+    assert 'case "Assets":' in registry
     assert 'HorizontalPager(state=pager' in shell and 'PdfRenderer(fd)' in shell and 'ZipFile(file)' in shell
     pane=(ROOT/"fusion/src/main/java/com/ailm/android/ui/screens/NexusCorePane.kt").read_text(encoding="utf-8")
     assert '"Review"->AppDestination.ReviewQueue' in pane
@@ -110,6 +116,9 @@ def check():
     assert 'NexusCorePane(section,onCoreRoute)' in workspace
     core=(ROOT/"fusion/src/main/java/com/ailm/android/ui/screens/Screens.kt").read_text(encoding="utf-8")
     assert '(!queueLoaded || queueLoading || queueError!=null)' in core
+    review=core.split("private fun ReviewQueueScreen(",1)[1].split("\n@Composable",1)[0]
+    assert "lowRatingSuggestions" not in review
+    assert "ArtworkPreferenceSuggestions(" in core
     source=ROOT/"fusion/src/main/assets/nexus_reference_knowledge/series_1623_entries.json"
     records=json.loads(source.read_text(encoding="utf-8"))
     assert len(records)==1623
@@ -167,7 +176,7 @@ def registry_migration_regression(registry):
             db.execute(sql)
         db.execute("INSERT INTO originals VALUES(?,?,?,?)", (sha, 12, "video/mp4", 1))
         db.execute("INSERT INTO locations(sha256,source_kind,account_key,origin_key,display_name,created_at) VALUES(?,?,?,?,?,?)", (sha,"local","device","origin","Original",1))
-        methods = ["createFileRatings","createRemoteLocations","createCollections","createEvictions","createPlayback","createBookmarks","createCloudProofs"]
+        methods = ["createFileRatings","createRemoteLocations","createCollections","createEvictions","createPlayback","createBookmarks","createCloudProofs","createPublicationStaging"]
         for method in methods:
             for sql in ddl("void "+method+"("):
                 db.execute(sql)
@@ -179,8 +188,27 @@ def registry_migration_regression(registry):
         assert db.execute("SELECT display_name FROM locations").fetchall()==[("Original",)]
         assert db.execute("PRAGMA foreign_key_check").fetchall()==[]
         actual={row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-        assert {"file_ratings","remote_locations","collection_members","local_evictions","playback_progress","reader_bookmarks","remote_content_proofs"} <= actual
-    print("PASS: additive registry v1-to-v8 schema, preserved original and rating")
+        assert {"file_ratings","remote_locations","collection_members","local_evictions","playback_progress","reader_bookmarks","remote_content_proofs","publication_staging"} <= actual
+
+        staged = "b" * 64
+        cloud = "c" * 64
+        db.execute("INSERT INTO originals VALUES(?,?,?,?)", (staged, 12, "video/mp4", 2))
+        db.execute("INSERT INTO originals VALUES(?,?,?,?)", (cloud, 20, "video/mp4", 3))
+        db.execute("INSERT INTO locations(sha256,source_kind,account_key,origin_key,display_name,created_at) VALUES(?,?,?,?,?,?)",
+                   (staged,"downloader/videos","device","new-origin","Pending video",2))
+        db.execute("INSERT INTO locations(sha256,source_kind,account_key,origin_key,display_name,created_at) VALUES(?,?,?,?,?,?)",
+                   (cloud,"cloud-verified","account","cloud-origin","Cloud stream",3))
+        db.execute("INSERT INTO publication_staging VALUES(?)", (staged,))
+        device_filter = re.search(
+            r'\(deviceOnly\?"([^"\n]+)"\+\s*"([^"\n]+)":""', registry
+        )
+        assert device_filter is not None
+        device_sql = ("SELECT l.display_name FROM locations l JOIN originals o ON o.sha256=l.sha256 WHERE 1"
+                      + "".join(device_filter.groups()))
+        assert db.execute(device_sql).fetchall()==[("Original",)]
+        db.execute("DELETE FROM publication_staging WHERE sha256=?", (staged,))
+        assert sorted(db.execute(device_sql).fetchall())==[("Original",),("Pending video",)]
+    print("PASS: additive registry v1-to-v9 schema, preserved legacy original and rating, transient staging hidden on device")
 
 def taxonomy_revision_regression():
     # Execute exact SQL from the Kotlin schema using SQLite. This is a

@@ -388,6 +388,15 @@ internal class TeraBoxRemoteQueue(ctx:Context):
                             attempt=job.attempts,
                             retryAfter=System.currentTimeMillis()+60_000L)
                     }else{
+                        if(cloud!=null&&lease!=null){
+                            cloud.requireScope(lease.browserScope)
+                            val bytes=minOf(4096L,receipt.size).toInt()
+                            check(cloud.readRange(receipt.path,0,bytes).size==bytes){
+                                "Matching TeraBox original cannot be reopened"
+                            }
+                            cloud.requireScope(lease.browserScope)
+                        }
+                        if(cancelled())break
                         update(account,job.id,"VERIFIED",job.taskId,
                             receipt=receipt,attempt=job.attempts)
                         submitted=(submitted-1).coerceAtLeast(0)

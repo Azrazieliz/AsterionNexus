@@ -2,13 +2,11 @@ package com.azrael.pixivdumpsync
 
 import android.app.Activity
 import android.app.AlertDialog
-import android.app.DownloadManager
 import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.database.Cursor
 import android.net.Uri
-import android.os.Environment
 import android.provider.OpenableColumns
 import android.webkit.MimeTypeMap
 import android.widget.EditText
@@ -313,60 +311,10 @@ object ResourceDownloads {
             }else note(a,"Video already queued, held or saved in VideoFlow")
             return
         }
-        if(NduSettings.cloudOnly(a)){
-            runCatching{
-                CloudOriginalRouting.enqueue(a,url,folder,filename)
-            }.onSuccess{
-                note(a,"Original queued directly to TeraBox; remote proof pending")
-            }.onFailure{
-                note(a,"TeraBox original not queued: "+it.message.orEmpty().take(130))
-            }
-            return
-        }
-        if(!CrossSourceDedup(a).use{it.reserve(url)}){
-            note(a,"This exact original is already queued or recorded · Downloads")
-            return
-        }
-        var acceptedId=0L
-        var downloadManager:DownloadManager?=null
-        try{
-            val uri=URI(url)
-            val file=(filename?:uri.path.orEmpty().substringAfterLast('/').ifBlank{"download"})
-                .replace(Regex("[^A-Za-z0-9._-]"),"_").take(100)
-            require(folder!="Books" || file.endsWith(".epub",true)){"Books only accepts EPUB files"}
-            val d=a.getSystemService(DownloadManager::class.java)
-            downloadManager=d
-            val request=DownloadManager.Request(Uri.parse(url)).apply {
-                setTitle(file)
-                setDescription("Asterion $folder")
-                setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
-                setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS,
-                    "AsterionDownloader/$folder/$file")
-                addRequestHeader("User-Agent",com.azrael.galleryflow.HttpClient.USER_AGENT)
-                SiteSession.cookie(url)?.let{addRequestHeader("Cookie",it)}
-                if(!referer.isNullOrBlank())
-                    privacyReferer(url,referer)?.let{addRequestHeader("Referer",it)}
-            }
-            val id=d.enqueue(request)
-            acceptedId=id
-            CrossSourceDedup(a).use{it.attach(url,id)}
-            DirectDownloadTracker.record(a,id,file,folder,url)
-            DirectDownloadRetry.remember(a,id,url,folder,file,referer)
-            note(a,"Download queued: Downloads/AsterionDownloader/$folder")
-        }catch(t:Exception){
-            // A DownloadManager ID is not committed until its encrypted retry
-            // metadata, visible row, and dedup claim are all retained. Never
-            // strand an untracked OS download if any of those writes fail.
-            if(acceptedId>0L){
-                runCatching{downloadManager?.remove(acceptedId)}
-                runCatching{DirectDownloadTracker.forget(a,acceptedId)}
-                runCatching{DirectRetryVault.remove(a,acceptedId)}
-                runCatching{OriginalReceiptState.clear(a,acceptedId)}
-                runCatching{CrossSourceDedup(a).use{it.releaseById(acceptedId)}}
-            }
-            runCatching{CrossSourceDedup(a).use{it.release(url)}}
-            note(a,"Download rejected: "+t.message)
-        }
+        val name=filename ?: Uri.parse(url).lastPathSegment?.takeIf{it.isNotBlank()} ?: "Original"
+        runCatching { NexusDownloadStaging.enqueue(a,url,folder,name,referer) }
+            .onSuccess { note(a,if(it!=null) "Acquisition queued for TeraBox" else "This original is already tracked") }
+            .onFailure { note(a,"Acquisition could not be queued") }
     }
 
     fun openTorrentSource(a:Activity,url:String,folder:String="Games"){

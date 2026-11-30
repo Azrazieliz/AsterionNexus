@@ -15,7 +15,7 @@ public final class NexusRegistry {
     private static final String DB_NAME="nexus_registry_v1.sqlite";
 
     private static final class Database extends SQLiteOpenHelper {
-        Database(Context app){super(app,DB_NAME,null,8);setWriteAheadLoggingEnabled(true);}
+        Database(Context app){super(app,DB_NAME,null,9);setWriteAheadLoggingEnabled(true);}
         @Override public void onConfigure(SQLiteDatabase db){
             super.onConfigure(db);db.setForeignKeyConstraintsEnabled(true);
         }
@@ -25,7 +25,7 @@ public final class NexusRegistry {
             db.execSQL("CREATE INDEX idx_nexus_library_names ON locations(display_name COLLATE NOCASE)");
             db.execSQL("CREATE INDEX idx_nexus_library_sources ON locations(source_kind,account_key)");
             db.execSQL("CREATE TABLE jobs(job_key TEXT PRIMARY KEY,stage TEXT NOT NULL,received INTEGER NOT NULL DEFAULT 0,created_at INTEGER NOT NULL,updated_at INTEGER NOT NULL,error_code TEXT)");
-            createFileRatings(db);createRemoteLocations(db);createCollections(db);createEvictions(db);createPlayback(db);createBookmarks(db);createCloudProofs(db);
+            createFileRatings(db);createRemoteLocations(db);createCollections(db);createEvictions(db);createPlayback(db);createBookmarks(db);createCloudProofs(db);createPublicationStaging(db);
         }
         private void createFileRatings(SQLiteDatabase db){
             db.execSQL("CREATE TABLE IF NOT EXISTS file_ratings(sha256 TEXT PRIMARY KEY CHECK(length(sha256)=64),score INTEGER NOT NULL CHECK(score BETWEEN 0 AND 100),updated_at INTEGER NOT NULL)");
@@ -50,11 +50,14 @@ public final class NexusRegistry {
             db.execSQL("CREATE TABLE IF NOT EXISTS local_evictions(sha256 TEXT PRIMARY KEY REFERENCES originals(sha256),account TEXT NOT NULL,fs_id INTEGER NOT NULL,remote_md5 TEXT NOT NULL,bytes INTEGER NOT NULL,verified_at INTEGER NOT NULL,state TEXT NOT NULL CHECK(state IN ('PREPARED','EVICTED')))");
         }
         @Override public void onUpgrade(SQLiteDatabase db,int old,int current){
-            if(old<1||current!=8||old>=current)throw new IllegalStateException("Unsupported Nexus registry migration");
+            if(old<1||current!=9||old>=current)throw new IllegalStateException("Unsupported Nexus registry migration");
             if(old==1)createFileRatings(db);
             if(old<3)createRemoteLocations(db);
             if(old<4)createCollections(db);
-            createEvictions(db);createPlayback(db);createBookmarks(db);createCloudProofs(db);
+            createEvictions(db);createPlayback(db);createBookmarks(db);createCloudProofs(db);createPublicationStaging(db);
+        }
+        private void createPublicationStaging(SQLiteDatabase db){
+            db.execSQL("CREATE TABLE IF NOT EXISTS publication_staging(sha256 TEXT PRIMARY KEY REFERENCES originals(sha256))");
         }
         private void createCloudProofs(SQLiteDatabase db){
             db.execSQL("CREATE TABLE IF NOT EXISTS remote_content_proofs(account TEXT NOT NULL,fs_id INTEGER NOT NULL,sha256 TEXT NOT NULL REFERENCES originals(sha256),bytes INTEGER NOT NULL,md5 TEXT NOT NULL,verified_at INTEGER NOT NULL,PRIMARY KEY(account,fs_id))");
@@ -88,6 +91,21 @@ public final class NexusRegistry {
     public Item ingest(InputStream input,String displayName,String mime,String sourceKind,
                        String accountKey,String sourceIdentifier,long expectedLength,String expectedSha)
                        throws IOException {
+        // The signed donor archive engine has an existing ingest entry point.
+        // Apply Nexus storage policy without altering its verified page retrieval.
+        return ingest(input,displayName,mime,sourceKind,accountKey,sourceIdentifier,expectedLength,expectedSha,
+            "nexus-comic".equals(sourceKind));
+    }
+
+    public Item ingestForPublication(InputStream input,String displayName,String mime,String sourceKind,
+                       String accountKey,String sourceIdentifier,long expectedLength,String expectedSha)
+                       throws IOException {
+        return ingest(input,displayName,mime,sourceKind,accountKey,sourceIdentifier,expectedLength,expectedSha,true);
+    }
+
+    private Item ingest(InputStream input,String displayName,String mime,String sourceKind,
+                       String accountKey,String sourceIdentifier,long expectedLength,String expectedSha,
+                       boolean staging) throws IOException {
         if(sourceIdentifier==null||sourceIdentifier.isBlank())
             throw new IllegalArgumentException("Selected source identity required");
         String kind=label(sourceKind,"local").toLowerCase(Locale.ROOT);
@@ -124,7 +142,13 @@ public final class NexusRegistry {
                 ContentValues original=new ContentValues();
                 original.put("sha256",bytes.sha256);original.put("byte_length",bytes.length);
                 original.put("mime",type);original.put("verified_at",now);
-                db.insertWithOnConflict("originals",null,original,SQLiteDatabase.CONFLICT_IGNORE);
+                long inserted=db.insertWithOnConflict("originals",null,original,SQLiteDatabase.CONFLICT_IGNORE);
+                if(!bytes.file.isFile())throw new IOException("Original staging was released during intake");
+                if(staging && bytes.created && (inserted!=-1 || !hasDeviceLocation(db,bytes.sha256))){
+                    db.execSQL("INSERT OR IGNORE INTO publication_staging(sha256) VALUES(?)",new Object[]{bytes.sha256});
+                }else if(!staging){
+                    db.delete("publication_staging","sha256=?",new String[]{bytes.sha256});
+                }
                 ContentValues location=new ContentValues();
                 location.put("sha256",bytes.sha256);
                 location.put("source_kind",kind);location.put("account_key",account);
@@ -161,6 +185,14 @@ public final class NexusRegistry {
      * The owner-facing category maps to fixed SQL predicates only.
      */
     public List<Item> searchPage(String query,int offset,int limit,String category){
+        return searchPage(query,offset,limit,category,false);
+    }
+
+    public List<Item> searchDevicePage(String query,int offset,int limit,String category){
+        return searchPage(query,offset,limit,category,true);
+    }
+
+    private List<Item> searchPage(String query,int offset,int limit,String category,boolean deviceOnly){
         if(limit<1||limit>200||offset<0||offset>1000000)
             throw new IllegalArgumentException("Invalid library page");
         String needle=query==null?"":query.toLowerCase(Locale.ROOT);
@@ -186,6 +218,8 @@ public final class NexusRegistry {
             "SELECT l.id,l.sha256,l.display_name,o.mime,l.source_kind,l.account_key,o.byte_length "+
             "FROM locations l JOIN originals o ON l.sha256=o.sha256 "+
             "WHERE LOWER(l.display_name) LIKE ? ESCAPE '\\' "+restriction+
+            (deviceOnly?" AND l.source_kind<>'cloud-verified' AND NOT EXISTS (SELECT 1 FROM publication_staging s WHERE s.sha256=o.sha256)"+
+            " AND NOT EXISTS (SELECT 1 FROM local_evictions e WHERE e.sha256=o.sha256)":"")+
             " ORDER BY l.created_at DESC,l.id DESC LIMIT ? OFFSET ?",
             new String[]{"%"+needle+"%",Integer.toString(limit),Integer.toString(offset)})){
             while(c.moveToNext())found.add(item(c));
@@ -196,7 +230,7 @@ public final class NexusRegistry {
         if(offset<0||limit<1||limit>200)throw new IllegalArgumentException("Invalid staged page");
         ArrayList<Item> rows=new ArrayList<>();Database helper=new Database(app);
         try(Cursor c=helper.getReadableDatabase().rawQuery(
-            "SELECT l.id,l.sha256,l.display_name,o.mime,l.source_kind,l.account_key,o.byte_length FROM locations l JOIN originals o ON l.sha256=o.sha256 WHERE l.source_kind IN ('downloader-direct','nexus-comic','nexus-novel','nexus-assembly','nexus-video-edit','nexus-derivative','nexus-translation') ORDER BY l.id LIMIT ? OFFSET ?",
+            "SELECT l.id,l.sha256,l.display_name,o.mime,l.source_kind,l.account_key,o.byte_length FROM locations l JOIN originals o ON l.sha256=o.sha256 WHERE l.source_kind IN ('downloader-direct','nexus-comic','nexus-novel','nexus-assembly','nexus-video-edit','nexus-derivative','nexus-translation') OR EXISTS (SELECT 1 FROM publication_staging s WHERE s.sha256=o.sha256) ORDER BY l.id LIMIT ? OFFSET ?",
             new String[]{Integer.toString(limit),Integer.toString(offset)})){
             while(c.moveToNext())rows.add(item(c));
         }finally{helper.close();}
@@ -354,9 +388,40 @@ public final class NexusRegistry {
         if(item==null||!item.sha256.matches("[0-9a-f]{64}"))return false;
         return java.nio.file.Files.exists(new File(new File(privateRoot,"originals"),item.sha256).toPath(),java.nio.file.LinkOption.NOFOLLOW_LINKS);
     }
+    private boolean hasDeviceLocation(SQLiteDatabase db,String sha){
+        try(Cursor c=db.rawQuery("SELECT 1 FROM locations WHERE sha256=? AND source_kind<>'cloud-verified' LIMIT 1",new String[]{sha})){
+            return c.moveToFirst();
+        }
+    }
+    public boolean isPublicationStaging(String sha){
+        Database helper=new Database(app);
+        try{return isPublicationStaging(helper.getReadableDatabase(),sha);}
+        finally{helper.close();}
+    }
+    private boolean isPublicationStaging(SQLiteDatabase db,String sha){
+        try(Cursor c=db.rawQuery("SELECT 1 FROM publication_staging WHERE sha256=?",new String[]{sha})){
+            return c.moveToFirst();
+        }
+    }
+    public List<RemoteLocation> stagedLocations(String account,int limit){
+        if(limit<1||limit>200)throw new IllegalArgumentException("Invalid staged location limit");
+        ArrayList<RemoteLocation> rows=new ArrayList<>();
+        Database helper=new Database(app);
+        try(Cursor c=helper.getReadableDatabase().rawQuery(
+            "SELECT r.account,r.fs_id,r.path,r.bytes,r.remote_md5,r.sha256,r.pinned,r.verified_at "+
+            "FROM remote_locations r JOIN publication_staging s ON r.sha256=s.sha256 JOIN originals o ON o.sha256=r.sha256 "+
+            "WHERE r.account=? AND r.pinned=0 AND length(r.remote_md5)=32 "+
+            "AND NOT EXISTS (SELECT 1 FROM local_evictions e WHERE e.sha256=r.sha256 AND e.state='EVICTED') "+
+            "ORDER BY r.verified_at ASC LIMIT ?",new String[]{account,Integer.toString(limit)})){
+            while(c.moveToNext())rows.add(new RemoteLocation(c));
+        }finally{helper.close();}
+        return rows;
+    }
     private boolean eligibleForEviction(SQLiteDatabase db,String sha){
-        try(Cursor c=db.rawQuery("SELECT 1 FROM locations WHERE sha256=? AND source_kind NOT IN ('downloader-direct','nexus-comic','nexus-novel','nexus-assembly','nexus-video-edit','nexus-derivative','nexus-translation') LIMIT 1",new String[]{sha})){
-            if(c.moveToFirst())return false;
+        if(!isPublicationStaging(db,sha)){
+            try(Cursor c=db.rawQuery("SELECT 1 FROM locations WHERE sha256=? AND source_kind NOT IN ('downloader-direct','nexus-comic','nexus-novel','nexus-assembly','nexus-video-edit','nexus-derivative','nexus-translation') LIMIT 1",new String[]{sha})){
+                if(c.moveToFirst())return false;
+            }
         }
         try(Cursor c=db.rawQuery("SELECT 1 FROM remote_locations WHERE sha256=? AND pinned=1 LIMIT 1",new String[]{sha})){
             return !c.moveToFirst();
@@ -394,6 +459,10 @@ public final class NexusRegistry {
      * Prepare is committed before unlink so crash recovery can reopen the
      * known surviving remote identity. No physical donor file is touched. */
     void evictAfterReadback(Item item,RemoteLocation remote,long verifiedAt)throws IOException{
+        evictAfterReadback(item,remote,verifiedAt,false);
+    }
+
+    void evictAfterReadback(Item item,RemoteLocation remote,long verifiedAt,boolean stagingOnly)throws IOException{
         if(item==null||remote==null||!item.sha256.equals(remote.sha256)||remote.length!=item.length||
             !remote.md5.matches("[0-9a-f]{32}")||verifiedAt<=0||Math.abs(System.currentTimeMillis()-verifiedAt)>300000L)
             throw new IOException("Fresh complete cloud readback required");
@@ -402,6 +471,7 @@ public final class NexusRegistry {
             SQLiteDatabase db=helper.getWritableDatabase();
             db.beginTransaction();
             try{
+                if(stagingOnly&&!isPublicationStaging(db,item.sha256))throw new IOException("Device copy must be retained");
                 checkEviction(db,item,remote);
                 if(!verifyOriginal(item))throw new IOException("Local bytes failed verification");
                 ContentValues row=new ContentValues();
@@ -412,6 +482,7 @@ public final class NexusRegistry {
             }finally{db.endTransaction();}
             db.beginTransaction();
             try{
+                if(stagingOnly&&!isPublicationStaging(db,item.sha256))throw new IOException("Device copy must be retained");
                 checkEviction(db,item,remote);
                 if(!NexusOriginalStore.evictVerified(privateRoot,item.length,item.sha256))throw new IOException("Local original disappeared");
                 db.execSQL("UPDATE local_evictions SET state='EVICTED' WHERE sha256=? AND account=? AND fs_id=?",new Object[]{item.sha256,remote.account,remote.fsId});
@@ -602,6 +673,17 @@ public final class NexusRegistry {
         try(Cursor c=helper.getReadableDatabase().rawQuery(
             "SELECT l.id,l.sha256,l.display_name,o.mime,l.source_kind,l.account_key,o.byte_length FROM locations l JOIN originals o ON l.sha256=o.sha256 WHERE l.sha256=? LIMIT 1",
             new String[]{sha})){
+            return c.moveToFirst()?item(c):null;
+        }finally{helper.close();}
+    }
+
+    public Item findSourceFile(String sourceKind,String displayName){
+        Database helper=new Database(app);
+        try(Cursor c=helper.getReadableDatabase().rawQuery(
+            "SELECT l.id,l.sha256,l.display_name,o.mime,l.source_kind,l.account_key,o.byte_length "+
+            "FROM locations l JOIN originals o ON o.sha256=l.sha256 "+
+            "WHERE l.source_kind=? AND l.display_name=? ORDER BY l.id DESC LIMIT 1",
+            new String[]{sourceKind,displayName})){
             return c.moveToFirst()?item(c):null;
         }finally{helper.close();}
     }

@@ -15,8 +15,9 @@ public final class NexusOriginalStore {
         public final String sha256;
         public final long length;
         public final File file;
-        VerifiedFile(String sha256,long length,File file){
-            this.sha256=sha256;this.length=length;this.file=file;
+        public final boolean created;
+        VerifiedFile(String sha256,long length,File file,boolean created){
+            this.sha256=sha256;this.length=length;this.file=file;this.created=created;
         }
     }
     public static VerifiedFile ingest(InputStream input,File privateRoot,long expectedLength,String expectedSha256)
@@ -55,13 +56,13 @@ public final class NexusOriginalStore {
                 if(Files.exists(published.toPath(),LinkOption.NOFOLLOW_LINKS)){
                     if(!matches(published,verifiedLength,contentId))
                         throw new IOException("Existing original failed integrity verification");
-                    return new VerifiedFile(contentId,verifiedLength,published);
+                    return new VerifiedFile(contentId,verifiedLength,published,false);
                 }
                 try { Files.move(part.toPath(),published.toPath(),StandardCopyOption.ATOMIC_MOVE); }
                 catch(AtomicMoveNotSupportedException e){throw new IOException("Atomic original publication unavailable",e);}
                 if(!matches(published,verifiedLength,contentId))
                     throw new IOException("Published original failed readback verification");
-                return new VerifiedFile(contentId,verifiedLength,published);
+                return new VerifiedFile(contentId,verifiedLength,published,true);
             });
         } finally {Files.deleteIfExists(part.toPath());}
     }

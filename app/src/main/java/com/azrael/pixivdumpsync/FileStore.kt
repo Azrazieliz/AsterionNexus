@@ -1,6 +1,5 @@
 package com.azrael.pixivdumpsync
 
-import android.content.ContentValues
 import android.content.Context
 import android.net.Uri
 import android.os.Environment
@@ -25,27 +24,14 @@ object FileStore {
     private val COLLECTION_URI =
         MediaStore.Downloads.EXTERNAL_CONTENT_URI
 
-    fun exists(context: Context, filename: String): Boolean {
-        val projection = arrayOf(BaseColumns._ID)
-        val selection =
-            "${MediaStore.MediaColumns.DISPLAY_NAME}=? AND " +
-                "${MediaStore.MediaColumns.RELATIVE_PATH}=?"
-
-        for (relativeDir in storageDirectories(context)) {
-            context.contentResolver.query(
-                COLLECTION_URI,
-                projection,
-                selection,
-                arrayOf(filename, relativeDir),
-                null
-            ).use { c ->
-                if (c != null && c.moveToFirst()) return true
-            }
-        }
-        return false
-    }
+    fun exists(context: Context, filename: String): Boolean = findUri(context, filename) != null
 
     fun findUri(context: Context, filename: String): Uri? {
+        val registry=com.asterion.nexus.NexusRegistry(context)
+        registry.findSourceFile("downloader/kuroha",filename)?.let { item ->
+            if(registry.localPresent(item)||registry.verifiedCloudLocations(item.sha256).isNotEmpty())
+                return com.asterion.nexus.NexusLibraryProvider.uriFor(context,item.sha256)
+        }
         val projection = arrayOf(BaseColumns._ID)
         val selection =
             "${MediaStore.MediaColumns.DISPLAY_NAME}=? AND " +
@@ -104,68 +90,41 @@ object FileStore {
     ) {
         if (!knownMissing && exists(context, filename)) return
 
-        val resolver = context.contentResolver
-        val values = ContentValues().apply {
-            put(MediaStore.MediaColumns.DISPLAY_NAME, filename)
-            put(MediaStore.MediaColumns.MIME_TYPE, mimeFor(filename))
-            put(MediaStore.MediaColumns.RELATIVE_PATH, relativeDir(context))
-            put(MediaStore.MediaColumns.IS_PENDING, 1)
-        }
-
-        val uri = resolver.insert(COLLECTION_URI, values)
-            ?: throw IOException("MediaStore insert failed for $filename")
-
+        val conn = URL(imageUrl).openConnection() as HttpURLConnection
+        NetworkRequestRegistry.register(conn)
         try {
-            resolver.openOutputStream(uri, "w")?.use { output ->
-                val conn = URL(imageUrl).openConnection() as HttpURLConnection
-                NetworkRequestRegistry.register(conn)
-                try {
-                    conn.instanceFollowRedirects = true
-                    conn.connectTimeout = 12_000
-                    conn.readTimeout = 45_000
-                    conn.setRequestProperty("User-Agent", PixivApi.USER_AGENT)
-                    conn.setRequestProperty("Referer", referer)
-
-                    val code = conn.responseCode
-                    if (code !in 200..299) {
-                        throw IOException("Image HTTP $code")
+            conn.instanceFollowRedirects = true
+            conn.connectTimeout = 12_000
+            conn.readTimeout = 45_000
+            conn.setRequestProperty("User-Agent", PixivApi.USER_AGENT)
+            conn.setRequestProperty("Referer", referer)
+            val code = conn.responseCode
+            if (code !in 200..299) throw IOException("Image HTTP $code")
+            conn.inputStream.buffered().use { input ->
+                val guard = object : java.io.FilterInputStream(input) {
+                    override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
+                        if (SyncControl.isStopping()) throw SyncCancelledException()
+                        return super.read(buffer, offset, length)
                     }
-
-                    conn.inputStream.use { input ->
-                        val buffer = ByteArray(128 * 1024)
-                        while (true) {
-                            if (SyncControl.isStopping()) throw SyncCancelledException()
-                            val read = input.read(buffer)
-                            if (read < 0) break
-                            output.write(buffer, 0, read)
-                        }
-                    }
-                } catch (t: Throwable) {
-                    if (SyncControl.isStopping()) throw SyncCancelledException()
-                    throw t
-                } finally {
-                    NetworkRequestRegistry.unregister(conn)
-                    runCatching { conn.disconnect() }
                 }
-            } ?: throw IOException("Could not open output for $filename")
-
-            resolver.update(
-                uri,
-                ContentValues().apply {
-                    put(MediaStore.MediaColumns.IS_PENDING, 0)
-                },
-                null,
-                null
-            )
-            // Upload from the already saved MediaStore URI; no redundant copy.
-            if (NduSettings.configured(context)) {
-                runCatching {
-                    NduCloudQueue(context).use { it.enqueue("kuroha",filename,uri) }
-                }
+                val mime = mimeFor(filename)
+                input.mark(40)
+                val header = input.readNBytes(40)
+                input.reset()
+                com.azrael.galleryflow.OriginalPayloadVerifier.verify(
+                    com.azrael.galleryflow.MediaKind.IMAGE,
+                    conn.contentLengthLong.takeIf { it > 0 } ?: header.size.toLong(),
+                    header, header.size)
+                com.asterion.nexus.NexusCloudPublication.stage(
+                    context, guard, filename, mime, "kuroha", imageUrl,
+                    conn.contentLengthLong.coerceAtLeast(-1L))
             }
-        } catch (t: Throwable) {
-            resolver.delete(uri, null, null)
-            throw t
+        } catch (problem: Exception) {
+            if (SyncControl.isStopping()) throw SyncCancelledException()
+            throw problem
+        } finally {
+            NetworkRequestRegistry.unregister(conn)
+            conn.disconnect()
         }
     }
 

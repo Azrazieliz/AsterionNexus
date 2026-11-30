@@ -3,7 +3,6 @@ package com.azrael.pixivdumpsync
 import android.app.*
 import android.content.*
 import android.net.Uri
-import android.os.Environment
 import android.widget.*
 import org.json.JSONObject
 import org.jsoup.Jsoup
@@ -22,7 +21,7 @@ object AssetsPanel {
             u.host.orEmpty().lowercase(java.util.Locale.ROOT) in
                 setOf("dl.polyhaven.org","ambientcg.com")
     }.getOrDefault(false)
-    private fun download(a:Activity,id:String,files:List<Pair<String,String>>){
+    private fun download(a:Activity,files:List<Pair<String,String>>){
         val dm=a.getSystemService(DownloadManager::class.java)
         val seen=a.getSharedPreferences("asterion_assets",0)
         var queued=0
@@ -45,32 +44,13 @@ object AssetsPanel {
             }
             val original=URI(url).path.substringAfterLast('/')
             val filename=if(original.contains("."))original else path.substringAfterLast('/')
-            val directory=path.replace(Regex("[^A-Za-z0-9_./+-]"),"_").take(160)
-            runCatching{
-                val req=DownloadManager.Request(Uri.parse(url)).apply{
-                    setTitle(filename)
-                    setDescription("Poly Haven original · "+id)
-                    setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
-                    setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS,
-                        "AsterionDownloader/Assets/"+id+"/"+directory+"/"+filename)
+            runCatching{NexusDownloadStaging.enqueue(a,url,"Assets",filename,null)}
+                .onSuccess{jobId->
+                    if(jobId!=null){
+                        seen.edit().putLong(url,jobId).apply()
+                        queued++
+                    }
                 }
-                val jobId=dm.enqueue(req)
-                try {
-                    // Assets previously bypassed the ONLY unified queue
-                    // and therefore had no usable Cancel, Retry or provider
-                    // row even when hundreds of MB were transferring.
-                    DirectDownloadTracker.record(a,jobId,filename,"Assets",url)
-                    DirectDownloadRetry.remember(a,jobId,url,"Assets",filename,null)
-                    seen.edit().putLong(url,jobId).apply()
-                    queued++
-                }catch(failure:Exception){
-                    dm.remove(jobId)
-                    runCatching{DirectDownloadTracker.forget(a,jobId)}
-                    runCatching{DirectRetryVault.remove(a,jobId)}
-                    runCatching{seen.edit().remove(url).apply()}
-                    throw failure
-                }
-            }
         }
         Toast.makeText(a,queued.toString()+" original asset files queued",Toast.LENGTH_LONG).show()
     }
@@ -104,9 +84,9 @@ object AssetsPanel {
                     val picked=BooleanArray(files.size)
                     AlertDialog.Builder(a).setTitle("Select original asset files")
                         .setMultiChoiceItems(files.map{it.first}.toTypedArray(),picked){_,i,v->picked[i]=v}
-                        .setNeutralButton("ALL DEPENDENCIES"){_,_->download(a,id,files)}
+                        .setNeutralButton("ALL DEPENDENCIES"){_,_->download(a,files)}
                         .setPositiveButton("SELECTED"){_,_->
-                            download(a,id,files.filterIndexed{i,_->picked[i]})
+                            download(a,files.filterIndexed{i,_->picked[i]})
                         }.setNegativeButton("CANCEL",null).show()
                     status.text=files.size.toString()+" original files found"
                 }.onFailure{status.text="File list error: "+it.message}
@@ -371,9 +351,9 @@ object AssetsPanel {
                                 AlertDialog.Builder(a).setTitle(id+" material packs")
                                     .setMultiChoiceItems(originals.map{it.first}.toTypedArray(),
                                         selected){_,j,v->selected[j]=v}
-                                    .setNeutralButton("ALL PACKS"){_,_->download(a,id,originals)}
+                                    .setNeutralButton("ALL PACKS"){_,_->download(a,originals)}
                                     .setPositiveButton("SELECTED"){_,_->
-                                        download(a,id,originals.filterIndexed{j,_->selected[j]})
+                                        download(a,originals.filterIndexed{j,_->selected[j]})
                                     }.setNegativeButton("CANCEL",null).show()
                             },ui.lp(a,8))
                             results.addView(tile,ui.lp(a,9))

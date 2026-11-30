@@ -5,7 +5,6 @@ import android.app.DownloadManager
 import android.os.Bundle
 import android.content.Context
 import android.net.Uri
-import android.os.Environment
 import android.webkit.CookieManager
 import android.webkit.URLUtil
 import android.webkit.WebView
@@ -141,22 +140,13 @@ class AssetMarketplaceActivity:Activity(){
             }.getOrDefault(false)
             if(isActive){warn("Already queued or saved: "+name);return}
         }
-        val request=DownloadManager.Request(Uri.parse(url)).apply{
-            setTitle(name)
-            setDescription("Gumroad accessible original · Asterion Assets")
-            setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
-            val cookies=CookieManager.getInstance().getCookie(url)
-            if(!cookies.isNullOrBlank())addRequestHeader("Cookie",cookies)
-            val source=referer?.takeIf{trustedGumroad(it)}
-            if(source!=null)addRequestHeader("Referer",source)
-            setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS,
-                "AsterionDownloader/Assets/Gumroad/"+session+"/"+name)
-        }
-        runCatching{dm.enqueue(request)}
-            .onSuccess{id->
-                prefs.edit().putLong(token,id).apply()
-                warn("Original file queued: "+name+" · check Android Downloads")
-            }.onFailure{warn("Original file could not be queued: "+it.message)}
+        runCatching{
+            NexusDownloadStaging.enqueue(this,url,"Assets",name,referer?.takeIf{trustedGumroad(it)},
+                CookieManager.getInstance().getCookie(url)?.takeIf{it.isNotBlank()})
+        }.onSuccess{id->
+            if(id!=null)prefs.edit().putLong(token,id).apply()
+            warn(if(id!=null)"Original queued for TeraBox" else "This original is already tracked")
+        }.onFailure{warn("Original file could not be queued")}
     }
     override fun onDestroy(){
         if(::browser.isInitialized){browser.stopLoading();browser.destroy()}

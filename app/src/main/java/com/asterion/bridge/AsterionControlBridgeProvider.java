@@ -279,7 +279,8 @@ public final class AsterionControlBridgeProvider extends ContentProvider {
                 }
             }
         }
-        if (ctx.getPackageName().startsWith("com.azrael.pixivdumpsync")) {
+        if (ctx.getPackageName().startsWith("com.azrael.pixivdumpsync") ||
+            ctx.getPackageName().startsWith("com.asterion.nexus")) {
             JSONObject video = videoFlowEvidence(ctx);
             evidence.put("videoflow", video)
                 .put("engine_telemetry_available",

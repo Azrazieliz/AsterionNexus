@@ -4,7 +4,6 @@ import android.app.*
 import android.content.*
 import android.net.Uri
 import android.os.*
-import android.provider.MediaStore
 import android.widget.*
 import com.azrael.galleryflow.SiteSession
 import org.json.JSONObject
@@ -126,42 +125,18 @@ object KoikatsuCards {
             require(conn.responseCode==200){"HTTP "+conn.responseCode}
             val name=title.replace(Regex("[^A-Za-z0-9_. -]"),"_").take(65)
                 .ifBlank{"Koikatsu"}+".png"
-            val values=ContentValues().apply{
-                put(MediaStore.Downloads.DISPLAY_NAME,name)
-                put(MediaStore.Downloads.MIME_TYPE,"image/png")
-                put(MediaStore.Downloads.RELATIVE_PATH,
-                    "Download/AsterionDownloader/Koikatsu/Cards/")
-                put(MediaStore.Downloads.IS_PENDING,1)
-            }
-            // Stream original PNG directly to MediaStore. Large modded cards
-            // must not allocate their entire content in Android's Java heap.
-            java.io.DataInputStream(
-                BufferedInputStream(conn.inputStream,65536)).use{source->
-                val magic=ByteArray(8)
-                source.readFully(magic)
-                require(magic.contentEquals(byteArrayOf(
-                    -119,80,78,71,13,10,26,10))){
-                    "Downloaded response is not an original PNG card"
+            conn.inputStream.buffered(65536).use{input->
+                input.mark(257)
+                val header=input.readNBytes(257)
+                require(header.size==257&&header.copyOf(8).contentEquals(
+                    byteArrayOf(-119,80,78,71,13,10,26,10))){
+                    "Response is not a complete PNG card"
                 }
-                val uri=a.contentResolver.insert(
-                    MediaStore.Downloads.EXTERNAL_CONTENT_URI,values)
-                    ?:error("Cannot create Koikatsu PNG in Downloads")
-                try{
-                    val bytes=a.contentResolver.openOutputStream(uri,"w")!!.use{output->
-                        output.write(magic)
-                        8L+source.copyTo(output,65536)
-                    }
-                    require(bytes>256){"Downloaded PNG is incomplete"}
-                    a.contentResolver.update(uri,ContentValues().apply{
-                        put(MediaStore.Downloads.IS_PENDING,0)
-                    },null,null)
-                    val saved=CrossSourceDedup(a).use{it.registerFile(a,uri)}
-                    RounderDispatch.saved(a,saved,name,"Koikatsu")
-                    return saved.toString()
-                }catch(t:Throwable){
-                    a.contentResolver.delete(uri,null,null)
-                    throw t
-                }
+                input.reset()
+                val original=com.asterion.nexus.NexusCloudPublication.stage(
+                    a.applicationContext,input,name,"image/png","koikatsu",url,
+                    conn.contentLengthLong.coerceAtLeast(-1L))
+                return com.asterion.nexus.NexusLibraryProvider.uriFor(a,original.sha256).toString()
             }
         }finally{conn.disconnect()}
     }
@@ -180,7 +155,7 @@ class KoikatsuCardActivity:Activity(){
             setBackgroundColor(ui.background)
         }
         body.addView(ui.text(this,"KOIKATSU CARDS",24f,ui.white,true))
-        body.addView(ui.text(this,"Search by character name. Original PNG cards are saved to Downloads/AsterionDownloader/Koikatsu/Cards.",12f,ui.secondary),ui.lp(this,7))
+        body.addView(ui.text(this,"Search by character name. Original PNG cards are acquired for TeraBox.",12f,ui.secondary),ui.lp(this,7))
         val query=EditText(this).apply{
             hint="Character name";setSingleLine(true)
             setTextColor(ui.white);setHintTextColor(ui.secondary)

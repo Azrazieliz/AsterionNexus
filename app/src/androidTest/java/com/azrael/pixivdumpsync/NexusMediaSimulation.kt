@@ -23,7 +23,63 @@ import java.util.concurrent.atomic.AtomicBoolean
 
 /** Exercises the actual platform codec and Filament renderer using original synthetic fixtures. */
 internal object NexusMediaSimulation{
+    private fun descendants(view:View):Sequence<View> = sequence {
+        yield(view)
+        if(view is ViewGroup)for(index in 0 until view.childCount)yieldAll(descendants(view.getChildAt(index)))
+    }
+
+    private fun comicReader(instrumentation:Instrumentation,status:(String)->Unit){
+        val context=instrumentation.targetContext
+        val buffer=java.io.ByteArrayOutputStream()
+        java.util.zip.ZipOutputStream(buffer).use{archive->
+            for(page in 1..3){
+                val bitmap=Bitmap.createBitmap(240,360,Bitmap.Config.ARGB_8888)
+                bitmap.eraseColor(android.graphics.Color.rgb(24*page,115,208))
+                try{
+                    archive.putNextEntry(java.util.zip.ZipEntry("page-$page.png"))
+                    check(bitmap.compress(Bitmap.CompressFormat.PNG,100,archive))
+                    archive.closeEntry()
+                }finally{bitmap.recycle()}
+            }
+        }
+        val bytes=buffer.toByteArray()
+        val item=bytes.inputStream().use{input->
+            NexusRegistry(context).ingest(input,"Reader fixture.cbz","application/vnd.comicbook+zip",
+                "ci-media-fixture","emulator","fixture:native-reader",bytes.size.toLong(),null)
+        }
+        val activity=instrumentation.startActivitySync(Intent(context,NexusReaderActivity::class.java)
+            .setDataAndType(NexusLibraryProvider.uriFor(context,item.sha256),item.mime)
+            .putExtra("title",item.displayName).putExtra("chapter",0)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        fun waitFor(condition:(List<View>)->Boolean){
+            repeat(80){
+                var ready=false
+                instrumentation.runOnMainSync{ready=condition(descendants(activity.window.decorView).toList())}
+                if(ready)return
+                Thread.sleep(100)
+            }
+            error("Reader did not render the requested native view")
+        }
+        fun switchMode(current:String){
+            instrumentation.runOnMainSync{
+                descendants(activity.window.decorView).filterIsInstance<TextView>()
+                    .first{it.text.toString()==current}.performClick()
+            }
+        }
+        try{
+            waitFor{views->views.filterIsInstance<NexusReaderImageView>().any{it.drawable!=null&&it.isShown}}
+            switchMode("Pages")
+            waitFor{views->views.any{it is androidx.compose.ui.platform.ComposeView&&it.isShown}}
+            switchMode("Vertical")
+            waitFor{views->views.any{it is androidx.compose.ui.platform.ComposeView&&it.isShown}}
+            switchMode("Horizontal")
+            waitFor{views->views.filterIsInstance<NexusReaderImageView>().any{it.drawable!=null&&it.isShown}}
+            status("NATIVE_READER_MODES_OK exact CBZ opened and native pages / vertical / horizontal selected")
+        }finally{instrumentation.runOnMainSync{activity.finish()}}
+    }
+
     fun run(instrumentation:Instrumentation,status:(String)->Unit){
+        comicReader(instrumentation,status)
         val context=instrumentation.targetContext
         val registry=NexusRegistry(context)
         fun ingest(name:String,mime:String):NexusRegistry.Item =
@@ -50,10 +106,6 @@ internal object NexusMediaSimulation{
             .setDataAndType(uri,"model/gltf-binary").putExtra("title",model.displayName)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
         try{
-            fun descendants(v:View):Sequence<View> = sequence{
-                yield(v)
-                if(v is ViewGroup)for(i in 0 until v.childCount)yieldAll(descendants(v.getChildAt(i)))
-            }
             var surface:SurfaceView?=null
             var animated=false
             val deadline=android.os.SystemClock.elapsedRealtime()+45000

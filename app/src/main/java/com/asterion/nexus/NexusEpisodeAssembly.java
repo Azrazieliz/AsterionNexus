@@ -368,7 +368,7 @@ public final class NexusEpisodeAssembly {
             registry.job(identity,"VERIFIED",output.length(),null);
             NexusRegistry.Item result;
             try(InputStream in=new FileInputStream(output)){
-                result=registry.ingest(in,name.replaceFirst("(?i)\\.mp4$","")+".mp4","video/mp4","nexus-assembly","device",identity,output.length(),null);
+                result=registry.ingestForPublication(in,name.replaceFirst("(?i)\\.mp4$","")+".mp4","video/mp4","nexus-assembly","device",identity,output.length(),null);
             }
             for(String sha:ids)registry.linkDerivative(result.sha256,sha,"assembled_from","exact-packet-assembly");
             project.put("state","INDEXED").put("output_sha256",result.sha256).put("duration_us",offset);

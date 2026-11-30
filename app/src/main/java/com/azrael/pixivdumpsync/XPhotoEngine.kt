@@ -4,7 +4,6 @@ import android.app.*
 import android.content.*
 import android.net.Uri
 import android.os.*
-import android.provider.MediaStore
 import org.json.JSONObject
 import org.jsoup.Jsoup
 import java.net.URI
@@ -202,13 +201,7 @@ object XPhotoEngine {
                             if(pausedPhotos.contains(photo.id))
                                 throw java.util.concurrent.CancellationException("Photo paused")
                             db.change(photo.id,"done",saved)
-                            if(NduSettings.configured(context)){
-                                NduCloudQueue(context).use{it.enqueue("x",
-                                    Uri.parse(saved).lastPathSegment.orEmpty()
-                                        .ifBlank{"x_"+photo.id+".jpg"},Uri.parse(saved))}
-                                NduUploadService.launch(context)
-                            }
-                            onStatus("Saved X image "+(processed+1))
+                            onStatus("X original received · TeraBox publication pending")
                         }catch(t:Exception){
                             if(pausedPhotos.remove(photo.id) ||
                                 t is java.util.concurrent.CancellationException){
@@ -282,50 +275,30 @@ object XPhotoEngine {
         repeat(4){attempt->
             if(stop())throw java.util.concurrent.CancellationException("Photo paused")
             try{
-                val preferred=if(attempt>=2 && source.contains("name=orig"))
-                    source.replace("name=orig","name=large") else source
-                val connection=java.net.URL(preferred).openConnection().apply{
-                    connectTimeout=30000;readTimeout=45000
-                    setRequestProperty("User-Agent","Mozilla/5.0")
-                }
-                val mime=connection.contentType.orEmpty().substringBefore(';').trim()
-                require(mime.startsWith("image/")){"X server returned $mime"}
-                val values=ContentValues().apply{
-                    put(MediaStore.Downloads.DISPLAY_NAME,"$fileBase.$ext")
-                    put(MediaStore.Downloads.MIME_TYPE,mime)
-                    put(MediaStore.Downloads.RELATIVE_PATH,
-                        Environment.DIRECTORY_DOWNLOADS+"/AsterionDownloader/X/")
-                    put(MediaStore.Downloads.IS_PENDING,1)
-                }
-                val dest=context.contentResolver.insert(
-                    MediaStore.Downloads.EXTERNAL_CONTENT_URI,values)
-                    ?:error("Cannot create X image")
+                val connection=java.net.URL(source).openConnection() as java.net.HttpURLConnection
                 try{
-                    var bytes=0L
-                    connection.getInputStream().buffered().use{input->
-                        context.contentResolver.openOutputStream(dest,"w")!!.use{output->
-                            val buffer=ByteArray(65536)
-                            while(true){
-                                if(stop())throw java.util.concurrent.CancellationException(
-                                    "Photo paused")
-                                val n=input.read(buffer)
-                                if(n<0)break
-                                output.write(buffer,0,n);bytes+=n
+                    connection.connectTimeout=30000
+                    connection.readTimeout=45000
+                    connection.setRequestProperty("User-Agent","Mozilla/5.0")
+                    val mime=connection.contentType.orEmpty().substringBefore(';').trim()
+                    require(mime.startsWith("image/")){"X server returned an invalid image response"}
+                    val length=connection.contentLengthLong
+                    connection.inputStream.buffered().use{input->
+                        input.mark(129)
+                        val header=input.readNBytes(129)
+                        require(header.size==129){"X image truncated"}
+                        input.reset()
+                        val checked=object:java.io.FilterInputStream(input){
+                            override fun read(buffer:ByteArray,offset:Int,length:Int):Int{
+                                if(stop())throw java.util.concurrent.CancellationException("Photo paused")
+                                return super.read(buffer,offset,length)
                             }
                         }
+                        val item=com.asterion.nexus.NexusCloudPublication.stage(
+                            context,checked,"$fileBase.$ext",mime,"x",source,length.coerceAtLeast(-1L))
+                        return com.asterion.nexus.NexusLibraryProvider.uriFor(context,item.sha256).toString()
                     }
-                    require(bytes>128 && (connection.contentLengthLong<=0 ||
-                        bytes==connection.contentLengthLong)){"X image truncated"}
-                    context.contentResolver.update(dest,ContentValues().apply{
-                        put(MediaStore.Downloads.IS_PENDING,0)},null,null)
-                    val canonical=CrossSourceDedup(context).use{
-                        it.registerFile(context,dest)
-                    }
-                    RounderDispatch.saved(context,canonical,"$fileBase.$ext","X")
-                    return canonical.toString()
-                }catch(t:Exception){
-                    context.contentResolver.delete(dest,null,null);throw t
-                }
+                }finally{connection.disconnect()}
             }catch(t:Exception){
                 if(t is java.util.concurrent.CancellationException)throw t
                 last=t;if(attempt<3)Thread.sleep(1000L*(attempt+1))

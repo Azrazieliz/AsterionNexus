@@ -122,7 +122,7 @@ public final class NexusArchiveOperation {
                     String type=FgTeraboxClient.mime(name);
                     NexusRegistry.Item result;
                     try(InputStream input=new FileInputStream(file.file)){
-                        result=registry.ingest(input,name,type,"nexus-extraction","device",
+                        result=registry.ingestForPublication(input,name,type,"nexus-extraction","device",
                             job+":"+file.entry.path,file.entry.length,file.sha256);
                     }
                     if(!NexusOriginalStore.matches(registry.original(result),result.length,result.sha256))
@@ -140,9 +140,13 @@ public final class NexusArchiveOperation {
                 }
                 journal.put("state","INDEXED");write(receipt,journal);
                 registry.job(job,"INDEXED",bytes,null);
+                for(NexusZipExtraction.Verified file:files){
+                    NexusRegistry.Item output=registry.find(file.sha256);
+                    if(output!=null)NexusCloudPublication.INSTANCE.enqueueIfConnected(app,output);
+                }
                 final int count=registered;
                 activity.runOnUiThread(()->{if(progress.isShowing())progress.dismiss();});
-                notify(activity,"Extraction complete",count+" verified files are available in Library. Original retained.");
+                notify(activity,"Extraction complete",count+" verified files queued for TeraBox publication.");
             }catch(Exception error){
                 try{registry.job(job,"FAILED",bytes,error.getClass().getSimpleName());}catch(Exception ignored){}
                 if(receipt!=null)try{

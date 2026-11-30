@@ -31,12 +31,14 @@ if grep -Fq 'Process crashed' nexus-android-instrumentation.txt; then cat nexus-
 grep -F 'AST_SIM: NATIVE_OK' nexus-android-instrumentation.txt
 grep -F 'AST_SIM: NATIVE_206_OK' nexus-android-instrumentation.txt
 grep -F 'AST_SIM: NEXUS_ACQ_LIB_OK' nexus-android-instrumentation.txt
+grep -F 'AST_SIM: NEXUS_STORAGE_POLICY_OK' nexus-android-instrumentation.txt
 grep -F 'AST_SIM: PARALLEL_NATIVE_OK' nexus-android-instrumentation.txt
 grep -F 'AST_SIM: PYTHON_RUNTIME_OK' nexus-android-instrumentation.txt
 grep -F 'AST_SIM: EMBEDDED_OK' nexus-android-instrumentation.txt
 grep -F 'AST_SIM: DONOR_MIGRATION_OK' nexus-android-instrumentation.txt
 grep -F 'AST_SIM: CORE_LEGACY_RECOVERY_OK' nexus-android-instrumentation.txt
 grep -F 'AST_SIM: MEDIA_EXPORT_OK' nexus-android-instrumentation.txt
+grep -F 'AST_SIM: NATIVE_READER_MODES_OK' nexus-android-instrumentation.txt
 grep -F 'AST_SIM: GLTF_RENDER_OK' nexus-android-instrumentation.txt
 grep -F 'AST_SIM: COMIC_LETTERING_OK' nexus-android-instrumentation.txt
 grep -F 'AST_SIM: SERIES_LORE_OK' nexus-android-instrumentation.txt

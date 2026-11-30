@@ -23,9 +23,10 @@ class NexusImageViewerActivity : ComponentActivity() {
         window.navigationBarColor=android.graphics.Color.TRANSPARENT
         setContent{
             NexusSkin{
-                var chrome by rememberSaveable{mutableStateOf(true)}
+                var chrome by rememberSaveable{mutableStateOf(false)}
                 Box(Modifier.fillMaxSize().background(Color.Black)){
-                    NexusImageSurface(item,Modifier.fillMaxSize(),onTap={chrome=!chrome})
+                    NexusImageSurface(item,Modifier.fillMaxSize(),onTap={chrome=!chrome},
+                        onLongPress={NexusFileDetails.showRating(this@NexusImageViewerActivity,item.uri,item.mime,item.title)})
                     if(chrome){
                         NexusImageChrome(item,1,1,false,Modifier.align(Alignment.TopCenter).statusBarsPadding()){finish()}
                         NexusImageActions(item,Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom=12.dp))

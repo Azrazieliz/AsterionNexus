@@ -1,0 +1,167 @@
+package com.asterion.nexus
+
+import android.app.Activity
+import android.content.Context
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
+import com.azrael.pixivdumpsync.AsterionContentSuggestions
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+private val homeShortcuts = linkedMapOf(
+    "Folders" to "Browse folders",
+    "Suggestions" to "Discover",
+    "Review" to "Review",
+    "Collections" to "Collections"
+)
+
+@Composable
+internal fun NexusLibraryHome(
+    modifier: Modifier,
+    refresh: Boolean,
+    onRoute: (String) -> Unit,
+    onRead: (NexusRegistry.Item, Int) -> Unit,
+    onWatch: (NexusRegistry.Item, Long) -> Unit
+) {
+    val activity = LocalContext.current as Activity
+    val registry = remember(activity) { NexusRegistry(activity) }
+    val prefs = remember(activity) { activity.getSharedPreferences("nexus_home", Context.MODE_PRIVATE) }
+    var customization by remember { mutableStateOf(false) }
+    var shortcuts by remember { mutableStateOf(prefs.getStringSet("shortcuts", homeShortcuts.keys).orEmpty().toSet()) }
+    var recommendations by remember { mutableStateOf(prefs.getBoolean("recommendations", true)) }
+    var continuation by remember { mutableStateOf(prefs.getBoolean("continuation", true)) }
+    var status by remember { mutableStateOf("") }
+    var active by remember { mutableStateOf<String?>(null) }
+    val tasks = rememberCoroutineScope()
+    val reading by produceState(emptyList<NexusRegistry.Item>(), refresh, continuation) {
+        value = if (continuation) withContext(Dispatchers.IO) {
+            runCatching { registry.collectionPage("continue_reading", "", 0, 4) }.getOrDefault(emptyList())
+        } else emptyList()
+    }
+    val watching by produceState(emptyList<NexusRegistry.Item>(), refresh, continuation) {
+        value = if (continuation) withContext(Dispatchers.IO) {
+            runCatching { registry.collectionPage("continue_watching", "", 0, 4) }.getOrDefault(emptyList())
+        } else emptyList()
+    }
+    val picks by produceState(emptyList<NexusUnifiedEntry>(), refresh, recommendations) {
+        value = if (recommendations) withContext(Dispatchers.IO) {
+            runCatching {
+                AsterionContentSuggestions.discoveryPage(activity, "ALL", 0).picks.take(6).map {
+                    NexusUnifiedEntry(it.title, it.reason, it.source, web = it.url,
+                        preview = it.preview, area = it.area, kind = it.kind, origin = it.source)
+                }
+            }.getOrDefault(emptyList())
+        } else emptyList()
+    }
+    LazyColumn(modifier, contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        item {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text("Home", Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
+                Column {
+                    TextButton(onClick = { customization = true }) { Text("Customize") }
+                    DropdownMenu(expanded = customization, onDismissRequest = { customization = false }) {
+                        homeShortcuts.forEach { (key, label) ->
+                            DropdownMenuItem(text = { Text(label) }, trailingIcon = {
+                                Checkbox(checked = key in shortcuts, onCheckedChange = null)
+                            }, onClick = {
+                                shortcuts = if (key in shortcuts) shortcuts - key else shortcuts + key
+                                prefs.edit().putStringSet("shortcuts", shortcuts).apply()
+                            })
+                        }
+                        DropdownMenuItem(text = { Text("Continue reading and watching") }, trailingIcon = {
+                            Checkbox(checked = continuation, onCheckedChange = null)
+                        }, onClick = {
+                            continuation = !continuation
+                            prefs.edit().putBoolean("continuation", continuation).apply()
+                        })
+                        DropdownMenuItem(text = { Text("Recommendations") }, trailingIcon = {
+                            Checkbox(checked = recommendations, onCheckedChange = null)
+                        }, onClick = {
+                            recommendations = !recommendations
+                            prefs.edit().putBoolean("recommendations", recommendations).apply()
+                        })
+                    }
+                }
+            }
+        }
+        if (shortcuts.isNotEmpty()) item {
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                items(homeShortcuts.keys.filter { it in shortcuts }) { route ->
+                    OutlinedButton(onClick = { onRoute(route) }) { Text(homeShortcuts.getValue(route)) }
+                }
+            }
+        }
+        if (reading.isNotEmpty()) {
+            item { Text("Continue reading", style = MaterialTheme.typography.titleMedium) }
+            items(reading, key = { "reading:${it.sha256}" }) { entry ->
+                Text(entry.displayName, modifier = Modifier.fillMaxWidth().clickable {
+                    tasks.launch {
+                        val page = withContext(Dispatchers.IO) { registry.readingPosition(entry.sha256) }
+                        onRead(entry, page)
+                    }
+                }.padding(vertical = 12.dp))
+            }
+        }
+        if (watching.isNotEmpty()) {
+            item { Text("Continue watching", style = MaterialTheme.typography.titleMedium) }
+            items(watching, key = { "watching:${it.sha256}" }) { entry ->
+                Text(entry.displayName, modifier = Modifier.fillMaxWidth().clickable {
+                    tasks.launch {
+                        val position = withContext(Dispatchers.IO) { registry.playbackPosition(entry.sha256) }
+                        onWatch(entry, position)
+                    }
+                }.padding(vertical = 12.dp))
+            }
+        }
+        if (picks.isNotEmpty()) {
+            item { Text("Recommended", style = MaterialTheme.typography.titleMedium) }
+            items(picks, key = { "pick:${it.web}" }) { pick ->
+                NexusSearchTile(pick) {
+                    if (active == null) tasks.launch {
+                        active = pick.web
+                        status = "Resolving original"
+                        try {
+                            status = withContext(Dispatchers.IO) { acquireNexusEntry(activity, pick) }
+                        } catch (cancelled: CancellationException) {
+                            throw cancelled
+                        } catch (failure: Exception) {
+                            status = failure.message ?: "Acquisition unavailable"
+                        } finally {
+                            active = null
+                        }
+                    }
+                }
+            }
+        }
+        if (status.isNotBlank()) item { Text(status, style = MaterialTheme.typography.bodySmall) }
+    }
+}

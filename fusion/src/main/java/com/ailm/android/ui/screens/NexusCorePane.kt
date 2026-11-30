@@ -25,7 +25,7 @@ fun NexusCorePane(section:String,onRoute:(String)->Unit){
     val context=LocalContext.current
     val root=when(section){
         "CoreGallery"->AppDestination.LibraryBrowser
-        "Collections"->AppDestination.Collections
+        "Collections","Preference suggestions"->AppDestination.Collections
         "Taxonomy"->AppDestination.Tags
         "Review"->AppDestination.ReviewQueue
         "Intelligence"->AppDestination.PluginManager
@@ -73,7 +73,8 @@ fun NexusCorePane(section:String,onRoute:(String)->Unit){
             else->active=next.name
         }
     }
-    ScreenScaffold(destination=screen,onNavigate=::navigate,appViewModel=vm)
+    ScreenScaffold(destination=screen,onNavigate=::navigate,appViewModel=vm,
+        artworkSuggestionsOnly=section=="Preference suggestions"&&screen==root)
 }
 
 /** Native Core metadata, corrections and learned ratings for the exact opened

@@ -99,9 +99,14 @@ object NexusFileDetails {
     @JvmStatic fun showWithOpen(activity:Activity,uri:Uri,mime:String?,title:String?,open:Runnable){
         showInternal(activity,uri,mime,title,open)
     }
-    private fun showInternal(activity:Activity,uri:Uri,mime:String?,title:String?,open:Runnable?){
+    @JvmStatic fun showRating(activity:Activity,uri:Uri,mime:String?,title:String?){
+        showInternal(activity,uri,mime,title,null,ratingOnly=true)
+    }
+    private fun showInternal(activity:Activity,uri:Uri,mime:String?,title:String?,open:Runnable?,
+                             ratingOnly:Boolean=false){
         val type=mime?:activity.contentResolver.getType(uri)?:"application/octet-stream"
         lateinit var dialog:AlertDialog
+        var target:Target?=null
         val body=LinearLayout(activity).apply{
             orientation=LinearLayout.VERTICAL
             val pad=(20*resources.displayMetrics.density).toInt()
@@ -116,7 +121,9 @@ object NexusFileDetails {
             thumbTintList=android.content.res.ColorStateList.valueOf(design.primary)
             progressBackgroundTintList=android.content.res.ColorStateList.valueOf(design.border)
         }
-        body.addView(info);section(body,"Personal rating");body.addView(status);body.addView(slider)
+        if(!ratingOnly)body.addView(info)
+        section(body,"Personal rating");body.addView(status);body.addView(slider)
+        if(!ratingOnly){
         section(body,"File actions")
         if(type.startsWith("image/"))body.addView(android.widget.Button(activity).apply{
             text="Artwork metadata"
@@ -300,7 +307,6 @@ object NexusFileDetails {
                 })
             }
         }
-        var target:Target?=null
         if(type.startsWith("image/")){
             val similar=android.widget.Button(activity).apply{
                 text="Find similar artwork";isEnabled=false
@@ -359,6 +365,7 @@ object NexusFileDetails {
             })
         }
         styleActions(body)
+        }
         var selected:Int?=null
         var saving=false
         val cancelled=java.util.concurrent.atomic.AtomicBoolean(false)

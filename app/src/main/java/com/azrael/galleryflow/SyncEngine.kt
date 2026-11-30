@@ -496,8 +496,6 @@ class SyncEngine(private val context: Context) {
             fun commitSaved(item: MediaRef, fresh: DownloadResult) {
                 val duplicate = db.findCompleteByHash(fresh.sha256)
                 if (duplicate != null && files.exists(duplicate.contentUri)) {
-                    if(duplicate.contentUri!=fresh.contentUri)
-                        files.delete(fresh.contentUri)
                     db.markMediaComplete(
                         item,
                         fresh.copy(
@@ -510,14 +508,6 @@ class SyncEngine(private val context: Context) {
                 } else {
                     db.markMediaComplete(item, fresh)
                     stats.mediaDownloaded++
-                    if (com.azrael.pixivdumpsync.NduSettings.configured(context)) {
-                        runCatching {
-                            com.azrael.pixivdumpsync.NduCloudQueue(context).use {
-                                it.enqueue("kyora", fresh.filename,
-                                    android.net.Uri.parse(fresh.contentUri))
-                            }
-                        }
-                    }
                     flow.mediaDownloaded(entity, meta, item, fresh)
                 }
             }
@@ -568,8 +558,7 @@ class SyncEngine(private val context: Context) {
                                 }else if(GalleryOriginalSetPolicy.archiveNeedsRecovery(
                                         media,records,valid)){
                                     try{
-                                        val recovered=files.recoverArchiveMembers(
-                                            entity,meta,media,existing)
+                                        val recovered=files.recoverArchiveMembers(media,existing)
                                         for(member in recovered){
                                             db.upsertMedia(entity.entityId,member.media)
                                             commitSaved(member.media,member.result)
@@ -594,7 +583,7 @@ class SyncEngine(private val context: Context) {
                             (position + 1) + "/" + mediaItems.size)
                         db.markMediaDownloading(media)
                         scheduled += media to workers.submit<DownloadOutcome> {
-                            downloadWithRetry(files, entity, meta, media)
+                            downloadWithRetry(files, meta, media)
                         }
                     }
                     var rateLimited = false
@@ -763,13 +752,13 @@ class SyncEngine(private val context: Context) {
         }
     }
 
-    private fun downloadWithRetry(files: MediaStoreFiles, entity: EntityRecord,
+    private fun downloadWithRetry(files: MediaStoreFiles,
                                   meta: GalleryMeta, media: MediaRef): DownloadOutcome {
         var last: Throwable? = null
         for (attempt in 0..3) {
             if (!SyncControl.checkpoint()) throw SyncCancelledException()
             try {
-                return files.download(entity, meta, media)
+                return files.download(meta, media)
             } catch (e: HttpStatusException) {
                 if (e.code !in listOf(408, 429, 500, 502, 503, 504)) throw e
                 last = e

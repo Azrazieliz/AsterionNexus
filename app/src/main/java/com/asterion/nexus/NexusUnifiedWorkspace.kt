@@ -179,14 +179,14 @@ fun NexusWorkspace(
     when(section){
         "EpisodeAssembly"->NexusEpisodeAssemblyPane(onLibraryRefresh)
         "Modules"->NexusDonorModules(onCoreRoute)
-        "Suggestions"->NexusAcquisitionCatalog(true,onLibraryRefresh)
+        "Suggestions"->NexusAcquisitionCatalog(true,onLibraryRefresh){onCoreRoute(AcquisitionModule.Creators.route)}
         "Search"->NexusUnifiedSearch(onLibraryRefresh)
         "Transfers"->NexusUnifiedTransfers(onOpen)
         "Asterion Bridges"->NexusPartnerPane()
         "Cloud"->NexusUnifiedCloud(onOpen,onLibraryRefresh)
         "CloudConnect"->NexusUnifiedCloud(onOpen,onLibraryRefresh,true){onCoreRoute("ReturnLibrary")}
         "Collections"->NexusCollectionsPane(onOpen,onCoreRoute)
-        "CoreGallery","Organize","Activity","Taxonomy","Review","Intelligence"->
+        "CoreGallery","Organize","Activity","Taxonomy","Review","Intelligence","Preference suggestions"->
             com.ailm.android.ui.screens.NexusCorePane(section,onCoreRoute)
         else -> {
             val module = AcquisitionModule.forRoute(section)
@@ -352,7 +352,7 @@ private fun NexusUnifiedSearch(
 
 /** Native result previews retain their source aspect ratio. No fabricated thumbnail. */
 @Composable
-private fun NexusSearchTile(entry:NexusUnifiedEntry,action:()->Unit){
+internal fun NexusSearchTile(entry:NexusUnifiedEntry,action:()->Unit){
     val activity=LocalContext.current as Activity
     val video=entry.area=="VIDEOS"||entry.kind=="video"
     val cover=entry.area in setOf("BOOKS","COMICS")
@@ -385,7 +385,7 @@ private fun IndexedItem.nexusEntry()=NexusUnifiedEntry(title,
 
 /** Every candidate either reaches an existing original resolver/queue or reports
  * why it cannot be submitted. No browser launch is used as a download result. */
-private suspend fun acquireNexusEntry(activity:Activity,item:NexusUnifiedEntry):String{
+internal suspend fun acquireNexusEntry(activity:Activity,item:NexusUnifiedEntry):String{
     val url=requireNotNull(item.web){"No original source selected"}
     require(url.startsWith("https://")||url.startsWith("magnet:?",true)){"Only HTTPS or supported torrent originals"}
     check(com.azrael.pixivdumpsync.AppPower.enabled(activity)){"Resume downloads first"}
@@ -425,8 +425,10 @@ private suspend fun acquireNexusEntry(activity:Activity,item:NexusUnifiedEntry):
             return NexusCloudPublication.status(activity,result)
         }
         NexusProviderDispatch.Route.PUBLIC_FILE->{
-            check(CloudOriginalRouting.enqueue(activity,url,area,item.filename)){"Cloud request not accepted"}
-            return "Remote original requested; verification pending"
+            val name=item.filename ?: Uri.parse(url).lastPathSegment ?: item.title
+            val accepted=com.azrael.pixivdumpsync.NexusDownloadStaging.enqueue(
+                activity.applicationContext,url,area,name,source.takeIf{it.isNotBlank()})
+            return if(accepted!=null) "Acquisition queued for TeraBox" else "This original is already tracked"
         }
         NexusProviderDispatch.Route.AUTHORIZED_ITEM->{
             val indexed=IndexedItem(url,item.title,item.preview,source,area,item.kind,System.currentTimeMillis(),false)
@@ -457,7 +459,7 @@ private fun NexusDonorModules(onRoute: (String) -> Unit){
 }
 
 @Composable
-private fun NexusAcquisitionCatalog(suggestions:Boolean,onLibraryRefresh:()->Unit){
+private fun NexusAcquisitionCatalog(suggestions:Boolean,onLibraryRefresh:()->Unit,onCreators:()->Unit){
     val ctx=LocalContext.current as Activity
     val scope=rememberCoroutineScope()
     val modules=listOf("ARTWORK" to "Artwork","VIDEOS" to "Videos","BOOKS" to "Books",
@@ -534,13 +536,14 @@ private fun NexusAcquisitionCatalog(suggestions:Boolean,onLibraryRefresh:()->Uni
         return
     }
     Column(Modifier.fillMaxSize().padding(horizontal=16.dp,vertical=10.dp)){
-        UnifiedHeading(if(suggestions)"Suggestions" else "Modules","Native source engines")
         if(suggestions){
-            Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){
-                FilterChip(selected=discovery,onClick={discovery=true;catalogPage=0},label={Text("Discover")})
-                FilterChip(selected=!discovery,onClick={discovery=false;catalogPage=0},label={Text("Following & previews")})
+            Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(6.dp),
+                verticalAlignment=Alignment.CenterVertically){
+                FilterChip(selected=discovery,onClick={discovery=true;catalogPage=0},label={Text("For you")})
+                FilterChip(selected=!discovery,onClick={discovery=false;catalogPage=0},label={Text("Following")})
+                Spacer(Modifier.weight(1f))
+                TextButton(onClick=onCreators){Text("Creators")}
             }
-            Text(if(discovery)"New candidates, ranked by your preferences" else "From following and saved previews",color=C_MUTED,fontSize=12.sp)
         }
         Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(6.dp)){
             (if(suggestions)listOf("ALL" to "All")+modules else modules).forEach{(id,label)->
@@ -605,7 +608,7 @@ private fun NexusAcquisitionCatalog(suggestions:Boolean,onLibraryRefresh:()->Uni
                     }
                 }
             }
-            items(rows){entry->UnifiedEntryCard(entry){
+            items(rows){entry->NexusSearchTile(entry){
                 if(!acquiring){
                     acquiring=true;message="Resolving selected original"
                     scope.launch{

@@ -5,7 +5,7 @@ import java.util.Locale
 /** Remote directories are authoritative; no global file-type flattening.
  * A folder must remain reachable even if its contents are not media for this tab. */
 internal object NexusFolderPolicy {
-    private val comicFolders = setOf("manga", "manhwa", "manhua", "comics", "webtoons", "graphic novels")
+    private val comicFolders = setOf("manga", "manhwa", "manhua", "comics", "webtoons", "graphic novels", "doujin", "doujinshi")
     private val bookFolders = comicFolders + setOf("books", "ebooks", "novels", "light novels", "web novels", "literature")
     private val artFolders = setOf("art", "artwork", "artworks", "illustrations", "gallery", "pixiv", "cosplay", "photography", "fan art")
     private val videoFolders = setOf("video", "videos", "anime", "films", "movies", "episodes", "tv shows")
@@ -27,11 +27,12 @@ internal object NexusFolderPolicy {
         val name = names.lastOrNull().orEmpty()
         val ext = name.substringAfterLast('.', "").lowercase(Locale.ROOT)
         return when(category){
-            "Gallery" -> mime.startsWith("image/")
+            "Gallery","Images" -> mime.startsWith("image/")
             "Books" -> mime == "application/epub+zip" || ext in bookExt ||
                 ext in proseExt && parents.any { it in bookFolders } ||
                 ext == "zip" && parents.any { it in comicFolders }
             "Videos"->mime.startsWith("video/")
+            "Audio"->mime.startsWith("audio/")
             else->true
         }
     }

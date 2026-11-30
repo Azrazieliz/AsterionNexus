@@ -3,7 +3,6 @@ package com.asterion.videoflow
 import android.app.*
 import android.content.*
 import android.os.*
-import android.provider.MediaStore
 import android.os.Environment
 import android.net.Uri
 import android.media.MediaMetadataRetriever
@@ -16,7 +15,6 @@ import dev.ffmpegkit_maintained.ytdlp.YtDlp
 
 class FullVersionUnavailable(message:String):Exception(message)
 /** Selected public original handed to TeraBox; NOT a saved-file receipt. */
-private class CloudOriginalQueued(val cloudId:String):Exception()
 
 
 object VideoEngine {
@@ -263,33 +261,15 @@ object VideoEngine {
                     }
                     if(stopRequests.contains(next.id))
                         throw java.util.concurrent.CancellationException("Paused")
-                    if(!db.completeClaim(next.id,next.lease,uri)){
-                        runCatching{
-                            context.contentResolver.delete(android.net.Uri.parse(uri),null,null)
-                        }
+                    if(!db.completePublicationClaim(next.id,next.lease,uri))
                         throw java.util.concurrent.CancellationException(
-                            "Transfer cancelled or superseded before final receipt")
+                            "Transfer cancelled or superseded before publication")
+                    VideoTransferJournal.record(context,next.id,"publication_pending")
+                    val registry=com.asterion.nexus.NexusRegistry(context)
+                    registry.find(android.net.Uri.parse(uri).lastPathSegment)?.let{original->
+                        com.asterion.nexus.NexusCloudPublication.enqueueIfConnected(context,original)
                     }
-                    VideoTransferJournal.record(context,next.id,"saved")
-                    // The MediaStore receipt was committed already. A cloud
-                    // handoff failure must not mark that actual saved original
-                    // as FAILED, nor restart its download on the next retry.
-                    if(com.azrael.pixivdumpsync.NduSettings.cloudOnly(context) &&
-                        com.azrael.pixivdumpsync.NduSettings.configured(context)){
-                        runCatching{
-                            com.azrael.pixivdumpsync.NduCloudQueue(context).use{queue->
-                                queue.enqueue("videos",
-                                    android.net.Uri.parse(uri).lastPathSegment.orEmpty()
-                                        .ifBlank{"video_"+next.id+".mp4"},
-                                    android.net.Uri.parse(uri))
-                            }
-                            com.azrael.pixivdumpsync.NduUploadService.launch(context)
-                        }.onFailure{
-                            android.util.Log.w("AsterionVideo",
-                                "Verified local original saved; cloud upload pending",it)
-                        }
-                    }
-                    onStatus("Saved ${next.title}")
+                    onStatus("Received ${next.title} · TeraBox publication pending")
                 } catch(t:Throwable) {
                     // Preserve VM-fatal conditions, but convert extractor JNI
                     // linkage errors into a durable per-file error instead of
@@ -318,12 +298,6 @@ object VideoEngine {
                         VideoTransferJournal.record(context,next.id,
                             "native_deferred","Primary extractor required")
                         onStatus("Selected original returned to primary extractor")
-                    }else if(t is CloudOriginalQueued){
-                        if(db.completeCloudClaim(next.id,next.lease,t.cloudId)){
-                            VideoTransferJournal.record(context,next.id,
-                                "cloud_pending","TeraBox remote original submitted")
-                            onStatus("Queued in TeraBox; awaiting original-file receipt")
-                        }else onStatus("Cloud handoff superseded by queue state")
                     }else if(t is FullVersionUnavailable) {
                         db.update(next.id,"full_only_hold",error=t.message)
                         VideoTransferJournal.record(context,next.id,"held")
@@ -703,8 +677,7 @@ object VideoEngine {
         }
         fun <T> publisherResult(inspect:()->T):Result<T> =
             runCatching{inspectPublisher(inspect)}.onFailure{
-                if(it is CloudOriginalQueued ||
-                    it is java.util.concurrent.CancellationException ||
+                if(it is java.util.concurrent.CancellationException ||
                     it is VirtualMachineError || it is ThreadDeath)throw it
             }
         // The third-party Java request wrapper silently discards several
@@ -718,26 +691,6 @@ object VideoEngine {
             if(stopRequests.contains(item.id))
                 throw java.util.concurrent.CancellationException("Video paused")
             checkSourceConnectionBudget()
-            if(com.azrael.pixivdumpsync.NduSettings.cloudOnly(context)){
-                // Selected publisher URL only. Cloud-only NEVER transfers
-                // video files, HLS fragments or .part files to Android.
-                if(!com.azrael.pixivdumpsync.NduSettings.configured(context))
-                    throw FullVersionUnavailable(
-                        "Connect TeraBox to download this original")
-                if(!com.azrael.pixivdumpsync.TeraBoxRemoteOriginals
-                        .verifiedPublicFileLink(link))
-                    throw FullVersionUnavailable(
-                        "Selected player is not a public HTTPS original "+
-                        "eligible for TeraBox remote import; no device fallback")
-                val id=com.azrael.pixivdumpsync.TeraBoxRemoteOriginals
-                    .identity(link)
-                com.azrael.pixivdumpsync.TeraBoxRemoteQueue(context).use{
-                    it.enqueue(context,link,"videos")
-                }
-                com.azrael.pixivdumpsync.NduCloudScheduler
-                    .requestImmediate(context)
-                throw CloudOriginalQueued(id)
-            }
             // A user can connect the selected external video host (VOE,
             // Streamtape or the first-party JAVIDEO player) independently
             // of the publisher. Its own session must be used by yt-dlp;
@@ -1110,7 +1063,7 @@ object VideoEngine {
             val received=VideoPayloadBytes.count(parent)
             if(received<=0L)
                 throw java.io.IOException("No original media bytes received")
-            // Saved=100% is set only after the verified MediaStore receipt.
+            // Saved=100% is set only after verified TeraBox publication.
         }
         // For Eporner use the verified publisher's own embed first. Never
         // silently bypass an age/login requirement or send cookies cross-site.
@@ -1377,7 +1330,7 @@ object VideoEngine {
                     // Serve its same-ID, correctly signed DASH video/audio
                     // as local playlists to our EXISTING yt-dlp engine.
                     // Never claim an original until the staged, muxed video
-                    // passes the normal payload and MediaStore validators.
+                    // passes the normal payload and integrity validators.
                     try{
                         val original=inspectPublisher {
                             DsysavSelectedOriginal.resolve(context,item.url)
@@ -1654,7 +1607,7 @@ object VideoEngine {
                         // A metadata parser can reject an otherwise playable
                         // page. Explicitly selected downloads get a real transfer
                         // attempt through the original engine, with final byte,
-                        // container and MediaStore verification unchanged.
+                        // container and integrity verification unchanged.
                         // Automatic discovery still requires its existing policy.
                         if(userRequested &&
                             !VideoTransferLimits.preparationBudgetExceeded(
@@ -1819,54 +1772,26 @@ object VideoEngine {
                 throw FullVersionUnavailable(fullness.reason)
             }
         }
-        val values=ContentValues().apply {
-            put(MediaStore.Downloads.DISPLAY_NAME,name)
-            put(MediaStore.Downloads.MIME_TYPE,when(file.extension.lowercase()){
-                "mp4"->"video/mp4";"webm"->if(audioOnly)"audio/webm" else "video/webm"
-                "mkv"->"video/x-matroska";"ts"->"video/mp2t"
-                "m4a"->"audio/mp4";"mp3"->"audio/mpeg"
-                "flac"->"audio/flac";"opus"->"audio/ogg";else->"video/*"
-            })
-            put(MediaStore.Downloads.RELATIVE_PATH,Environment.DIRECTORY_DOWNLOADS+"/VideoFlow/")
-            put(MediaStore.Downloads.IS_PENDING,1)
+        val mime=when(file.extension.lowercase()){
+            "mp4"->"video/mp4"
+            "webm"->if(audioOnly)"audio/webm" else "video/webm"
+            "mkv"->"video/x-matroska"
+            "ts"->"video/mp2t"
+            "m4a"->"audio/mp4"
+            "mp3"->"audio/mpeg"
+            "flac"->"audio/flac"
+            "opus"->"audio/ogg"
+            else->"application/octet-stream"
         }
-        val uri=context.contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI,values)
-            ?: error("Cannot create Downloads/VideoFlow file")
-        try {
-            VideoTransferJournal.record(context,item.id,
-                "verifying","Checking copied original file integrity")
-            // The original staging file remains private until the destination
-            // has the SAME content hash. Verify the actual MediaStore bytes,
-            // not just the size or the staging file's successful playback.
-            val stagedHash=context.contentResolver.openOutputStream(uri,"w")
-                ?.use{output->
-                    file.inputStream().buffered().use{input->
-                        NativeMediaReceipt.copyAndDigest(input,output)
-                    }
-                } ?:error("Cannot write public video destination")
-            val size=context.contentResolver.openAssetFileDescriptor(uri,"r")
-                ?.use { it.length } ?: -1
-            if(size>=0 && size!=file.length())
-                error("Video MediaStore copy length differs from selected original")
-            val copied=context.contentResolver.openInputStream(uri)
-                ?.use{input->NativeMediaReceipt.matchesSavedCopy(input,stagedHash)}
-                ?:false
-            if(!copied)
-                error("Video MediaStore SHA-256 mismatch; refusing saved receipt")
-            DownloaderEventJournal.record(context,item.id,
-                "mediastore_verified","sha256_match",file.length())
-            val published=context.contentResolver.update(uri,
-                ContentValues().apply{put(MediaStore.Downloads.IS_PENDING,0)},null,null)
-            check(published==1){
-                "Video bytes were received but Android Downloads publication failed"
-            }
-            parent.listFiles()?.forEach { it.delete() }
-            parent.delete()
-            return uri.toString()
-        } catch(t:Exception) {
-            context.contentResolver.delete(uri,null,null)
-            throw t
+        check(!stopRequests.contains(item.id)&&db.ownsClaim(item.id,item.lease)){"Transfer claim released"}
+        val original=file.inputStream().buffered().use{input->
+            com.asterion.nexus.NexusRegistry(context).ingestForPublication(
+                input,name,mime,"downloader/videos","device",item.url,file.length(),null)
         }
+        DownloaderEventJournal.record(context,item.id,"staging_verified","sha256_match",file.length())
+        parent.listFiles()?.forEach { it.delete() }
+        parent.delete()
+        return com.asterion.nexus.NexusLibraryProvider.uriFor(context,original.sha256).toString()
         } finally {
             connectedCookies?.delete()
         }

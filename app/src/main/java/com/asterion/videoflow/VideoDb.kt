@@ -419,6 +419,32 @@ class VideoDb(context: Context): SQLiteOpenHelper(context, "videoflow.sqlite", n
             "id=? AND lease=? AND state='running'",
             arrayOf(id.toString(),lease.toString()))==1
     }
+    fun completePublicationClaim(id:Long,lease:Long,uri:String):Boolean =
+        writableDatabase.update("videos",ContentValues().apply{
+            put("state","publication_pending")
+            put("progress",0)
+            put("saved_uri",uri)
+            putNull("error")
+            put("retry_after",0L)
+            put("updated",System.currentTimeMillis())
+        },"id=? AND lease=? AND state='running'",arrayOf(id.toString(),lease.toString()))==1
+
+    fun markPublished(uri:String) {
+        writableDatabase.update("videos",ContentValues().apply{
+            put("state","done")
+            put("progress",100)
+            putNull("error")
+            put("updated",System.currentTimeMillis())
+        },"saved_uri=? AND state='publication_pending'",arrayOf(uri))
+    }
+
+    fun hasPublishedNexusOriginal(context:Context,url:String):Boolean {
+        val saved=verifiedLocalVideoUriForUrl(url) ?: return false
+        val uri=android.net.Uri.parse(saved)
+        if(uri.authority!=context.packageName+".library")return false
+        val sha=uri.lastPathSegment ?: return false
+        return com.asterion.nexus.NexusRegistry(context).verifiedCloudLocations(sha).isNotEmpty()
+    }
     fun listVideos(limit: Int = 100): List<Video> {
         val out=ArrayList<Video>()
         readableDatabase.rawQuery("SELECT id,url,title,state,progress,saved_uri,error,watch_id,updated FROM videos ORDER BY CASE state WHEN 'running' THEN 0 WHEN 'queued' THEN 1 ELSE 2 END, updated DESC LIMIT ${limit.coerceIn(1,1000)}", null).use { c ->
@@ -432,7 +458,7 @@ class VideoDb(context: Context): SQLiteOpenHelper(context, "videoflow.sqlite", n
     fun listVideosForTab(tab:String,limit:Int=300):List<Video>{
         val where=when(tab){
             "Active"->" WHERE state='running'"
-            "Queued"->" WHERE state='queued'"
+            "Queued"->" WHERE state IN ('queued','publication_pending')"
             "Saved"->" WHERE state='done'"
             "Held"->" WHERE state IN ('full_only_hold','retry_wait')"
             "Paused"->" WHERE state='paused'"

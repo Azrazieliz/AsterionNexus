@@ -3,7 +3,6 @@ package com.azrael.pixivdumpsync
 import android.app.DownloadManager
 import android.content.Context
 import android.net.Uri
-import android.os.Environment
 import android.util.JsonReader
 import android.util.JsonToken
 import org.json.JSONArray
@@ -280,19 +279,12 @@ object CreatorArchiveDownloads {
                 }?:false
                 if(active){skipped++;continue}
             }
-            val folder="AsterionDownloader/"+kind.folder+"/"+post.creator.host.name.lowercase(Locale.ROOT)+"/"+post.creator.service+"/"+post.creator.id
             val name="${post.id}_${index+1}_${filename(file.title)}"
             try{
-                val request=DownloadManager.Request(Uri.parse(file.url)).apply{
-                    setTitle(name)
-                    setDescription("${post.creator.host.title} · ${post.creator.name}")
-                    setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
-                    setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS,"$folder/$name")
-                }
-                val id=manager.enqueue(request)
-                pref.edit().putLong(token,id).apply()
-                queued++
-            }catch(e:Exception){failed++}
+                val id=NexusDownloadStaging.enqueue(context,file.url,kind.folder,name,null)
+                if(id!=null){pref.edit().putLong(token,id).apply();queued++}
+                else skipped++
+            }catch(_:Exception){failed++}
         }
         return Result(queued,skipped,failed,deferred)
     }

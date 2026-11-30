@@ -8,12 +8,9 @@ import android.app.job.JobService
 import android.content.ComponentName
 import android.content.Context
 import android.net.Uri
-import android.os.Environment
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
-import com.azrael.galleryflow.SiteSession
-import com.azrael.galleryflow.HttpClient
 import org.json.JSONObject
 import java.security.KeyStore
 import javax.crypto.Cipher
@@ -27,7 +24,8 @@ internal object DirectRetryVault {
     private const val PREF="asterion_direct_retry_private"
     private const val ALIAS="asterion-download-retry-aes-gcm-v1"
     data class Request(val id:Long,val url:String,val folder:String,val name:String,
-        val referer:String?,val attempts:Int,val after:Long)
+        val referer:String?,val attempts:Int,val after:Long,val staged:Boolean=false,
+        val uploadScope:String?=null)
     private fun key():SecretKey{
         val keys=KeyStore.getInstance("AndroidKeyStore").apply{load(null)}
         (keys.getKey(ALIAS,null) as? SecretKey)?.let{return it}
@@ -59,9 +57,11 @@ internal object DirectRetryVault {
             put("url",request.url);put("folder",request.folder)
             put("name",request.name);put("referer",request.referer?:"")
             put("attempts",request.attempts);put("after",request.after)
+            put("staged",request.staged)
+            if(request.uploadScope!=null)put("upload_scope",request.uploadScope)
         }
-        ctx.getSharedPreferences(PREF,0).edit()
-            .putString(request.id.toString(),encrypt(obj.toString())).apply()
+        check(ctx.getSharedPreferences(PREF,0).edit()
+            .putString(request.id.toString(),encrypt(obj.toString())).commit()){"Retry record could not be saved"}
     }
     fun remove(ctx:Context,id:Long){
         ctx.getSharedPreferences(PREF,0).edit().remove(id.toString()).apply()
@@ -74,7 +74,8 @@ internal object DirectRetryVault {
                 val obj=JSONObject(decrypt(value as String))
                 Request(id,obj.getString("url"),obj.getString("folder"),
                     obj.getString("name"),obj.optString("referer").takeIf{it.isNotBlank()},
-                    obj.optInt("attempts"),obj.optLong("after"))
+                    obj.optInt("attempts"),obj.optLong("after"),obj.optBoolean("staged"),
+                    obj.optString("upload_scope").takeIf{it.isNotBlank()})
             }.getOrNull()
         }.sortedByDescending{it.id}.take(250)
     }
@@ -110,9 +111,9 @@ object DirectDownloadRetry {
             .build())
     }
     fun remember(ctx:Context,id:Long,url:String,folder:String,
-                 name:String,referer:String?){
+                 name:String,referer:String?,staged:Boolean=false,uploadScope:String?=null){
         if(id<=0||!SearchRanking.validUrl(url))return
-        DirectRetryVault.remember(ctx,DirectRetryVault.Request(id,url,folder,name,referer,0,0))
+        DirectRetryVault.remember(ctx,DirectRetryVault.Request(id,url,folder,name,referer,0,0,staged,uploadScope))
         scheduleStallCheck(ctx)
     }
     /** Stop a selected OS-owned transfer, not the entire download engine.
@@ -186,6 +187,8 @@ object DirectDownloadRetry {
      * periodic retry poll. A transport-successful HTML error is not saved.
      */
     fun validateCompleted(ctx:Context,id:Long):Boolean {
+        if(!inFlight.add(id))return false
+        try {
         val record=DirectRetryVault.all(ctx).firstOrNull{it.id==id}
             ?:return false
         val manager=ctx.getSystemService(DownloadManager::class.java)
@@ -194,12 +197,27 @@ object DirectDownloadRetry {
         }?:return false
         val receipt=OriginalFileReceipt.verify(ctx,manager,id,
             record.name,done.total)
-        OriginalReceiptState.set(ctx,id,
-            if(receipt.valid)"VERIFIED" else "INVALID")
-        if(!receipt.valid)return false
-        CrossSourceDedup(ctx).use{it.completeById(id)}
-        DirectRetryVault.remove(ctx,id)
-        return true
+        if(!receipt.valid){
+            OriginalReceiptState.set(ctx,id,"INVALID")
+            return false
+        }
+        return finishVerified(ctx,manager,record,receipt.bytes)
+        } finally { inFlight.remove(id) }
+    }
+
+    private fun finishVerified(ctx:Context,manager:DownloadManager,record:DirectRetryVault.Request,length:Long):Boolean{
+        if(record.staged){
+            // Until the verified copy is registered in the publication ledger,
+            // the OS file and encrypted retry record remain available.
+            if(!runCatching{NexusDownloadStaging.commitVerified(ctx,manager,record,length)}.isSuccess)
+                return false
+            OriginalReceiptState.set(ctx,record.id,"DISMISSED")
+            runCatching{manager.remove(record.id)}
+            DirectDownloadTracker.forget(ctx,record.id)
+        }else OriginalReceiptState.set(ctx,record.id,"VERIFIED")
+        CrossSourceDedup(ctx).use{it.completeById(record.id)}
+        DirectRetryVault.remove(ctx,record.id)
+        return !record.staged
     }
     /** Turn a genuine 150-second zero-byte OS transfer into a durable,
      * explicitly retryable failure. Stalled jobs never reserve both module
@@ -272,9 +290,7 @@ object DirectDownloadRetry {
                 OriginalFileReceipt.verify(ctx,manager,record.id,record.name,state.total)
                 else null
             if(receipt?.valid==true){
-                OriginalReceiptState.set(ctx,record.id,"VERIFIED")
-                DirectRetryVault.remove(ctx,record.id)
-                CrossSourceDedup(ctx).use{it.completeById(record.id)}
+                finishVerified(ctx,manager,record,receipt.bytes)
                 continue
             }
             // Old builds queued isolated Cosplay photos through the OS,
@@ -349,20 +365,7 @@ object DirectDownloadRetry {
                     record.attempts,record.after,now,forceId==record.id)
             if(!due)continue
             try{
-                val request=DownloadManager.Request(Uri.parse(record.url)).apply{
-                    setTitle(record.name)
-                    setNotificationVisibility(
-                        DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
-                    setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS,
-                        "AsterionDownloader/"+record.folder+"/"+record.name)
-                    addRequestHeader("User-Agent",HttpClient.USER_AGENT)
-                    SiteSession.cookie(record.url)?.let{addRequestHeader("Cookie",it)}
-                    record.referer?.let{
-                        ResourceDownloads.privacyReferer(record.url,it)?.let{header->
-                            addRequestHeader("Referer",header)
-                        }
-                    }
-                }
+                val request=NexusDownloadStaging.request(ctx,record.url,record.name,record.referer)
                 // Do not destroy the failed transfer until the replacement is queued,
                 // tracked, encrypted and bound to its existing deduplication claim.
                 val id=manager.enqueue(request)
@@ -370,6 +373,7 @@ object DirectDownloadRetry {
                     DirectDownloadTracker.record(ctx,id,record.name,record.folder,record.url)
                     OriginalReceiptState.set(ctx,id,"UNVERIFIED")
                     DirectRetryVault.remember(ctx,record.copy(id=id,
+                        staged=true,
                         attempts=record.attempts+1,
                         after=now+DirectRetryPolicy.backoffMs(
                             record.attempts,state.reason)))
@@ -383,7 +387,7 @@ object DirectDownloadRetry {
                     DirectRetryVault.remove(ctx,id)
                     continue
                 }
-                manager.remove(record.id)
+                if(record.staged || state.bytes<=0L)manager.remove(record.id)
                 DirectDownloadTracker.forget(ctx,record.id)
                 DirectRetryVault.remove(ctx,record.id)
                 OriginalReceiptState.clear(ctx,record.id)

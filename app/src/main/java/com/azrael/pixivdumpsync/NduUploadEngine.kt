@@ -8,6 +8,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 /** Shared direct upload worker for foreground app use and scheduled retries. */
 object NduUploadEngine {
     private val inProgress=AtomicBoolean(false)
+    private val recoveredStaging=AtomicBoolean(false)
     data class Result(val uploaded:Int,val attempted:Int,val pending:Int,
                       val connectionError:String?=null)
 
@@ -103,6 +104,11 @@ object NduUploadEngine {
     private fun drainScopedNexus(context:Context,maximum:Int,durationMs:Long,
                                  stop:()->Boolean,report:(String)->Unit,nexusOnly:Boolean):Result{
         val begin=SystemClock.elapsedRealtime()
+        if(com.asterion.nexus.NexusCloudPublication.canPublish(context)&&
+            recoveredStaging.compareAndSet(false,true)){
+            runCatching{com.asterion.nexus.NexusCloudPublication.recoverUnassigned(context)}
+                .onFailure{recoveredStaging.set(false)}
+        }
         val accounts=NduSettings.uploadAccounts(context)
         var uploaded=0
         var attempted=0
@@ -140,6 +146,8 @@ object NduUploadEngine {
                         if(stopped())break
                         queue.completed(job,proof)
                         if(!nexus)RounderOutbox(context).use{it.ack(uri,proof)}
+                        if(nexus&&job.category=="videos")
+                            runCatching{com.asterion.videoflow.VideoDb(context).use{it.markPublished(job.uri)}}
                         uploaded++
                     }catch(t:Exception){
                         if(stopped()||t is InterruptedException)continue
@@ -149,6 +157,21 @@ object NduUploadEngine {
                     }
                 }
                 if(!advanced)break
+            }
+            val registry=com.asterion.nexus.NexusRegistry(context)
+            for(account in accounts){
+                if(cancelled())break
+                fun stopped()=cancelled()||!NduSettings.stillAuthorized(context,account)
+                for(location in registry.stagedLocations(account.browserScope,32)){
+                    if(stopped())break
+                    val uri=com.asterion.nexus.NexusLibraryProvider.uriFor(context,location.sha256).toString()
+                    if(queue.hasPendingPublication(uri))continue
+                    if(!queue.hasAnyPublication(uri))continue
+                    runCatching{
+                        com.asterion.videoflow.VideoDb(context).use{it.markPublished(uri)}
+                        com.asterion.nexus.NexusCloudRetention.releaseStaging(context,location,::stopped)
+                    }
+                }
             }
             val pending=accounts.sumOf{queue.pendingScoped(it.scope,nexusOnly)}
             return Result(uploaded,attempted,pending,error)

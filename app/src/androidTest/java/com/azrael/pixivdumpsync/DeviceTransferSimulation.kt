@@ -165,7 +165,7 @@ class DeviceTransferSimulation:Instrumentation() {
                     .digest(payload).joinToString(""){ "%02x".format(it.toInt() and 255) }
                 val registry=NexusRegistry(context)
                 val entry=completed.inputStream().use{input->
-                    registry.ingest(input,"Nexus emulator original.mp4",
+                    registry.ingestForPublication(input,"Nexus emulator original.mp4",
                         "video/mp4","android-fixture","emulator",url,
                         payload.size.toLong(),originalSha)
                 }
@@ -175,6 +175,10 @@ class DeviceTransferSimulation:Instrumentation() {
                 val persisted=NexusRegistry(context).search("Nexus emulator original",10)
                     .singleOrNull{it.sha256==originalSha}
                     ?:error("Nexus original not discoverable after registry reopening")
+                check(NexusRegistry(context).isPublicationStaging(originalSha))
+                check(NexusRegistry(context).searchDevicePage("Nexus emulator original",0,10,"All").isEmpty()){
+                    "Unpublished temporary bytes appeared as an On device library file"
+                }
                 check(NexusOriginalStore.matches(
                     NexusRegistry(context).original(persisted),
                     payload.size.toLong(),originalSha
@@ -196,6 +200,11 @@ class DeviceTransferSimulation:Instrumentation() {
                 check(repeated.sha256==entry.sha256){
                     "Repeated acquisition produced a different content identity"
                 }
+                check(NexusRegistry(context).searchDevicePage("Nexus emulator original",0,10,"All")
+                    .singleOrNull()?.sha256==originalSha){
+                    "An explicitly imported device file was hidden as publication staging"
+                }
+                status("NEXUS_STORAGE_POLICY_OK private staging omitted from On device / explicit import retained")
                 status("NEXUS_ACQ_LIB_OK "+entry.length+" exact source bytes / SHA256="+
                     entry.sha256+" / indexed / uri readback / persisted / deduplicated")
 

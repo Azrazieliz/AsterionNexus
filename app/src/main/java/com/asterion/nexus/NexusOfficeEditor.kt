@@ -171,9 +171,10 @@ internal object NexusOfficeEditor {
                         val registry = NexusRegistry(activity.applicationContext)
                         val mime = FgTeraboxClient.mime(fileName)
                         val item = ByteArrayInputStream(bytes).use {
-                            registry.ingest(it, fileName, mime, "office-edit", "reader", original.toString(), bytes.size.toLong(), null)
+                            registry.ingestForPublication(it, fileName, mime, "office-edit", "reader", original.toString(), bytes.size.toLong(), null)
                         }
                         check(registry.verifyOriginal(item)) { "Edited file integrity could not be verified" }
+                        NexusCloudPublication.enqueueIfConnected(activity.applicationContext,item)
                         item
                     }
                     activity.runOnUiThread {

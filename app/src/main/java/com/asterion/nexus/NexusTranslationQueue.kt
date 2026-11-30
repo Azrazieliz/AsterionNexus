@@ -281,7 +281,7 @@ class NexusTranslationQueue(context:Context){
                 val ext=when(job.mime){"text/plain"->".txt";NexusDocxEdition.MIME->".docx";else->if(NexusComicEdition.supports(job.mime))".cbz" else ".epub"}
                 val title=item.displayName.substringBeforeLast('.')+(if(NexusComicEdition.supports(job.mime))" — English lettering review draft" else if(job.mime=="application/pdf")" — English reading draft" else " — English draft")+ext
                 val outputMime=when(job.mime){"text/plain"->"text/plain";NexusDocxEdition.MIME->NexusDocxEdition.MIME;else->if(NexusComicEdition.supports(job.mime))"application/vnd.comicbook+zip" else "application/epub+zip"}
-                val edition=output.inputStream().use{registry.ingest(it,title,outputMime,"nexus-translation","device",
+                val edition=output.inputStream().use{registry.ingestForPublication(it,title,outputMime,"nexus-translation","device",
                     item.sha256+":"+revision+":draft-v2",output.length(),null)}
                 require(registry.verifyOriginal(edition))
                 registry.linkDerivative(edition.sha256,item.sha256,"translated_from",revision)
