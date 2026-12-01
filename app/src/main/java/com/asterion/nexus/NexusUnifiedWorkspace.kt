@@ -182,7 +182,7 @@ fun NexusWorkspace(
         "EpisodeAssembly"->NexusEpisodeAssemblyPane(onLibraryRefresh)
         "Modules"->NexusDonorModules(onCoreRoute)
         "Suggestions"->NexusAcquisitionCatalog(true,onLibraryRefresh){onCoreRoute("Modules")}
-        "Indexed sources"->NexusAcquisitionCatalog(false,onLibraryRefresh){onCoreRoute("Modules")}
+        "Indexed sources"->NexusAcquisitionCatalog(false,onLibraryRefresh,"ARTWORK"){onCoreRoute("Modules")}
         "Creators"->NexusFollowingPane("ALL",onManageSpecialist=onCoreRoute){onCoreRoute("Suggestions")}
         "Search"->NexusUnifiedSearch(onLibraryRefresh)
         "Transfers"->NexusUnifiedTransfers(onOpen)
@@ -198,7 +198,9 @@ fun NexusWorkspace(
             com.ailm.android.ui.screens.NexusCorePane(section,onCoreRoute)
         else -> {
             val module = AcquisitionModule.forRoute(section)
-            if (module != null) key(module) { NexusAcquisitionModule(module) }
+            if(section.startsWith("Indexed sources:"))key(section){
+                NexusAcquisitionCatalog(false,onLibraryRefresh,section.substringAfter(':')){onCoreRoute("Modules")}
+            }else if (module != null) key(module) { NexusAcquisitionModule(module) }
             else if (section.startsWith("Core:")) com.ailm.android.ui.screens.NexusCorePane(section,onCoreRoute)
         }
     }
@@ -747,14 +749,14 @@ private fun NexusDonorModules(onRoute: (String) -> Unit){
 }
 
 @Composable
-private fun NexusAcquisitionCatalog(suggestions:Boolean,onLibraryRefresh:()->Unit,onCreators:()->Unit){
+private fun NexusAcquisitionCatalog(suggestions:Boolean,onLibraryRefresh:()->Unit,initialArea:String="ARTWORK",onCreators:()->Unit){
     val ctx=LocalContext.current as Activity
     val scope=rememberCoroutineScope()
-    val modules=listOf("ARTWORK" to "Artwork","VIDEOS" to "Videos","BOOKS" to "Books",
+    val modules=listOf("ADULT" to "Adult videos","HENTAI" to "Animation","ARTWORK" to "Artwork","VIDEOS" to "Videos","BOOKS" to "Books",
         "COMICS" to "Comics","GAMES" to "Games","ASSETS" to "Assets",
         "CREATORS" to "Creators","COSPLAY" to "Gallery sources","X" to "Social sources",
         "KOIKATSU" to "Character assets")
-    var area by rememberSaveable{mutableStateOf(if(suggestions)"ALL" else "ARTWORK")}
+    var area by rememberSaveable(initialArea){mutableStateOf(if(suggestions)"ALL" else initialArea)}
     var rows by remember{mutableStateOf<List<NexusUnifiedEntry>>(emptyList())}
     var providers by remember{mutableStateOf<List<IndexedSource>>(emptyList())}
     var message by remember{mutableStateOf("Loading native index")}
@@ -795,8 +797,7 @@ private fun NexusAcquisitionCatalog(suggestions:Boolean,onLibraryRefresh:()->Uni
         try{
         val (entries,sources,more)=withContext(Dispatchers.IO){
             if(suggestions){
-                val page=if(discovery)AsterionContentSuggestions.discoveryPage(ctx,area,catalogPage)
-                    else AsterionContentSuggestions.DiscoveryPage(AsterionContentSuggestions.picks(ctx,area),false)
+                val page=AsterionContentSuggestions.discoveryPage(ctx,area,catalogPage)
                 Triple(page.picks.map{
                     NexusUnifiedEntry(it.title,it.reason,it.source,web=it.url,
                         preview=it.preview,area=it.area,kind=it.kind,origin=it.origin,
@@ -898,7 +899,7 @@ private fun NexusAcquisitionCatalog(suggestions:Boolean,onLibraryRefresh:()->Uni
                 }
             }
             if(rows.isEmpty()&&!busy&&!discoveryHasMore)item(span=StaggeredGridItemSpan.FullLine){
-                Text("No matching recommendations yet",color=C_MUTED,modifier=Modifier.padding(12.dp))
+                Text(if(suggestions)"No additional relevant suggestions" else "No indexed files match",color=C_MUTED,modifier=Modifier.padding(12.dp))
             }
             if(suggestions&&discovery&&discoveryHasMore)item(span=StaggeredGridItemSpan.FullLine){
                 TextButton(enabled=!busy,onClick={emptyPageCount=0;catalogPage++},modifier=Modifier.fillMaxWidth()){
@@ -918,9 +919,7 @@ private fun NexusAcquisitionCatalog(suggestions:Boolean,onLibraryRefresh:()->Uni
             NexusFloatingAction("Filter","Content filter"){filtersOpen=true}
             DropdownMenu(expanded=filtersOpen,onDismissRequest={filtersOpen=false}){
                 if(suggestions){
-                    DropdownMenuItem(text={Text("For you")},onClick={filtersOpen=false;discovery=true;catalogPage=0})
-                    DropdownMenuItem(text={Text("Following")},onClick={filtersOpen=false;discovery=false;catalogPage=0})
-                    HorizontalDivider()
+                    // Suggestions has one incremental discovery scope, not a second monitored feed.
                 }
                 (if(suggestions)listOf("ALL" to "All content")+modules else modules).forEach{(id,label)->
                     DropdownMenuItem(text={Text(label)},onClick={
@@ -933,7 +932,6 @@ private fun NexusAcquisitionCatalog(suggestions:Boolean,onLibraryRefresh:()->Uni
             NexusFloatingAction("More","Content and source options"){controls=true}
             DropdownMenu(expanded=controls,onDismissRequest={controls=false}){
                 if(suggestions){
-                    DropdownMenuItem(text={Text("Followed creators")},onClick={controls=false;onCreators()})
                     DropdownMenuItem(text={Text(if(refreshingOnline)"Stop refresh" else "Refresh discovery")},enabled=!busy||refreshingOnline,onClick={
                         controls=false;catalogPage=0;refreshDiscovery()
                     })
