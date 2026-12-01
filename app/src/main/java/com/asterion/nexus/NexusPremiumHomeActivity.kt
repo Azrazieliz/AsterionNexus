@@ -449,7 +449,7 @@ private fun NexusHome(
         coreContext->if(coreInLibrary)"Library" else "Organising"
         else->when(section){
         "Organize","Intelligence","Activity","Taxonomy","Review","Asterion Bridges"->"Organising"
-        "Modules","Search","Suggestions","Transfers"->"Downloading"
+        "Modules","Search","Suggestions","Transfers","Creators"->"Downloading"
         else->"Library"
         }
     }
@@ -470,8 +470,8 @@ private fun NexusHome(
         }
     }
     androidx.activity.compose.BackHandler(enabled=cloudContext||coreContext||showSearch||acquisitionModule!=null||
-        episodeContext||section in setOf("Collections","Preference suggestions","Modules","Transfers","Taxonomy","Asterion Bridges")){
-        if(acquisitionModule!=null||section in setOf("Modules","Transfers"))select("Downloading",downloadingContext)
+        episodeContext||section in setOf("Collections","Preference suggestions","Modules","Transfers","Creators","Taxonomy","Asterion Bridges")){
+        if(acquisitionModule!=null||section in setOf("Modules","Transfers","Creators"))select("Downloading",downloadingContext)
         else if(episodeContext)select("Library","Folders")
         else if(section in setOf("Taxonomy","Asterion Bridges"))select("Organising",organisingContext)
         else if(section in setOf("Collections","Preference suggestions"))select("Library",libraryContext)
@@ -507,7 +507,7 @@ private fun NexusHome(
                     if(acquisitionModule!=null)IconButton(onClick={select("Downloading",downloadingContext)}){
                         NexusActionMark("Back",SilverColor,22,"Back to Downloading")
                     }
-                    Text(acquisitionModule?.title ?: if(episodeContext)"Episode assembly" else destination,color=IvoryColor,fontSize=23.sp,
+                    Text(acquisitionModule?.title ?: when{episodeContext->"Episode assembly";section=="Creators"->"Creators";else->destination},color=IvoryColor,fontSize=23.sp,
                         fontWeight=FontWeight.SemiBold,letterSpacing=(-0.7).sp,
                         maxLines=1,overflow=TextOverflow.Ellipsis,
                         modifier=Modifier.weight(1f).pointerInput(destination,context){
@@ -582,7 +582,7 @@ private fun NexusHome(
                     }
                 }
                 val choices=contexts.getValue(destination)
-                if(!cloudContext&&!coreContext&&!episodeContext&&acquisitionModule==null)NexusSectionRail(choices,context){select(destination,it)}
+                if(!cloudContext&&!coreContext&&!episodeContext&&acquisitionModule==null&&section!="Creators")NexusSectionRail(choices,context){select(destination,it)}
                 if(librarySearch&&showSearch){
                     LaunchedEffect(Unit){searchFocus.requestFocus()}
                     OutlinedTextField(value=query,onValueChange=onQuery,singleLine=true,
@@ -726,6 +726,8 @@ private fun NexusHome(
                                 "Cloud"->onRoute("Cloud")
                                 "ReturnLibrary"->select("Library",libraryContext)
                                 "Activity","Taxonomy","Review"->select("Organising",target)
+                                "Creators"->onRoute("Creators")
+                                "Suggestions","Search"->select("Downloading",target)
                                 "Intelligence"->onRoute("Intelligence")
                                 else->if(target.startsWith("Core:")||AcquisitionModule.forRoute(target)!=null)onRoute(target)
                             }
