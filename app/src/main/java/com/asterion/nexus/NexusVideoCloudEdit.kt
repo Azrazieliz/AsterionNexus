@@ -25,10 +25,7 @@ object NexusVideoCloudEdit{
                 .setPositiveButton("Close",null).show()
             return
         }
-        AlertDialog.Builder(a).setTitle(if(assemble)"Assemble selected episodes" else "Edit cloud original")
-            .setMessage(if(assemble)"Verify the selected originals and open the assembly timeline."
-                else "Verify the original and open the editing timeline.")
-            .setNegativeButton("Cancel",null).setPositiveButton("Continue"){_,_->
+        fun prepare(autoExport:Boolean){
                 val stop=AtomicBoolean(false)
                 val dialog=AlertDialog.Builder(a).setTitle("Verifying video").setMessage("Checking cloud identity…").setCancelable(false).setNegativeButton("Stop",null).show()
                 val worker=Thread{
@@ -47,13 +44,21 @@ object NexusVideoCloudEdit{
                         if(stop.get()||a.isDestroyed||a.isFinishing)return@runOnUiThread
                         dialog.dismiss()
                         result.onSuccess{ids->
-                            NexusVideoEditActivity.open(a,ids,files.first().name(),assemble)
+                            val title=if(assemble)files.first().name().substringBeforeLast('.')+" — compilation" else files.first().name()
+                            NexusVideoEditActivity.open(a,ids,title,assemble,autoExport)
                         }.onFailure{AlertDialog.Builder(a).setMessage(it.message?:"Cloud verification failed")
                             .setPositiveButton("Close",null).show()}
                     }
                 }
                 dialog.getButton(AlertDialog.BUTTON_NEGATIVE).setOnClickListener{stop.set(true);worker.interrupt();dialog.dismiss()}
                 worker.start()
-            }.show()
+        }
+        val choices=AlertDialog.Builder(a).setTitle(if(assemble)"Assemble selected episodes" else "Edit cloud original")
+            .setMessage(if(assemble)"Use the selected episode order. Remove only verified redundant edges; keep uncertain footage and original files."
+                else "Verify the original and open the editing timeline.")
+            .setNegativeButton("Cancel",null)
+            .setPositiveButton(if(assemble)"Assemble" else "Continue"){_,_->prepare(assemble)}
+        if(assemble)choices.setNeutralButton("Edit timeline"){_,_->prepare(false)}
+        choices.show()
     }
 }
