@@ -309,6 +309,12 @@ class NexusTranslationQueue(context:Context){
         }}catch(e:InterruptedException){update(job.sha,"queued","Interrupted safely; will resume")}
         catch(e:InterruptedIOException){update(job.sha,"queued","Interrupted safely; will resume")}
         catch(e:NexusCloudRetention.SourceUnavailable){update(job.sha,"waiting_remote","Waiting for the verified TeraBox original")}
+        catch(e:OutOfMemoryError){
+            // Preserve the last completed page/checkpoint instead of losing
+            // the entire worker. Do not retry the same allocation in a loop.
+            update(job.sha,"failed","Insufficient working memory for this page; original and completed checkpoints retained")
+            return false
+        }
         catch(e:Exception){update(job.sha,"failed",e.message?.take(160)?:e.javaClass.simpleName)}
         return pending()!=null
     }
