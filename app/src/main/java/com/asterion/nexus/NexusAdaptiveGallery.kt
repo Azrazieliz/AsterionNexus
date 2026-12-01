@@ -1,0 +1,120 @@
+package com.asterion.nexus
+
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.calculateZoom
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.runtime.*
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.unit.dp
+import kotlin.math.abs
+
+/** Row composition is driven by actual preview proportions, not fixed lanes.
+ * The catalogue remains the source of order and identity. No original is
+ * decoded or acquired merely to establish a gallery layout. */
+internal object NexusGalleryRows {
+    data class Row(val start:Int,val end:Int,val sum:Float)
+    fun ratio(value:Float):Float=if(value.isFinite()&&value>0f)value.coerceIn(.18f,8f) else 1f
+    fun plan(values:List<Float>,density:Int):List<Row>{
+        val target=density.coerceIn(2,5).toFloat()
+        val rows=ArrayList<Row>()
+        var first=0
+        while(first<values.size){
+            val initial=ratio(values[first])
+            val wide=if(density<=3)1.45f else target*.9f
+            if(initial>=wide){
+                rows.add(Row(first,first+1,initial));first++;continue
+            }
+            var end=first+1
+            var sum=initial
+            while(end<values.size&&end-first<7){
+                val next=ratio(values[end])
+                if(next>=wide&&sum>=target*.65f)break
+                if(sum>=target*.8f&&abs(sum-target)<=abs(sum+next-target))break
+                sum+=next;end++
+                if(sum>=target)break
+            }
+            rows.add(Row(first,end,sum));first=end
+        }
+        return rows
+    }
+}
+
+@Composable
+internal fun <T> NexusAdaptiveGallery(
+    entries:List<T>,
+    density:Int,
+    onDensity:(Int)->Unit,
+    modifier:Modifier=Modifier,
+    keyOf:(T)->String,
+    initialRatio:(T)->Float={1f},
+    onVisible:(Int)->Unit={},
+    footer:@Composable ()->Unit={},
+    cell:@Composable (T,Modifier,(Float)->Unit)->Unit
+){
+    val ratios=remember{mutableStateMapOf<String,Float>()}
+    val keys=entries.map(keyOf)
+    // Keep measurements only for this catalogue. Versioned keys invalidate
+    // replaced originals; new metadata pages do not reset known proportions.
+    LaunchedEffect(keys){
+        val current=keys.toHashSet()
+        ratios.keys.toList().filterNot{it in current}.forEach{ratios.remove(it)}
+    }
+    val proportions=entries.map{NexusGalleryRows.ratio(ratios[keyOf(it)]?:initialRatio(it))}
+    val rows=remember(proportions,density){NexusGalleryRows.plan(proportions,density)}
+    val list=rememberLazyListState()
+    val onVisibleCurrent by rememberUpdatedState(onVisible)
+    val updateDensity by rememberUpdatedState(onDensity)
+    val currentDensity by rememberUpdatedState(density)
+    LaunchedEffect(list,rows){
+        snapshotFlow{
+            val last=list.layoutInfo.visibleItemsInfo.lastOrNull()?.index?:-1
+            rows.getOrNull(last)?.end?.minus(1)?:if(last>=rows.size)entries.lastIndex else -1
+        }.collect{onVisibleCurrent(it)}
+    }
+    BoxWithConstraints(modifier.fillMaxWidth()){
+        val width=maxWidth
+        LazyColumn(state=list,modifier=Modifier.fillMaxSize().pointerInput(Unit){
+            awaitEachGesture{
+                var zoom=1f
+                do{
+                    val event=awaitPointerEvent()
+                    if(event.changes.count{it.pressed}>=2){
+                        zoom*=event.calculateZoom()
+                        if(zoom>=1.24f||zoom<=.81f){
+                            updateDensity((currentDensity+if(zoom>=1.24f)-1 else 1).coerceIn(2,5))
+                            zoom=1f
+                        }
+                        event.changes.forEach{it.consume()}
+                    }
+                }while(event.changes.any{it.pressed})
+            }
+        },verticalArrangement=Arrangement.spacedBy(1.dp),contentPadding=PaddingValues(0.dp)){
+            items(count=rows.size,key={index->"row:"+keys[rows[index].start]}){index->
+                val row=rows[index]
+                val count=row.end-row.start
+                val available=(width-1.dp*(count-1)).coerceAtLeast(1.dp)
+                val naturalHeight=available/row.sum
+                // An incomplete portrait row must not stretch to screen height.
+                // A single landscape can use the entire width.
+                val cap=if(count==1&&row.sum>=1.45f)width*.72f else width/density.coerceIn(2,5)*1.45f
+                val height=naturalHeight.coerceAtMost(cap)
+                Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(1.dp)){
+                    for(i in row.start until row.end){
+                        val item=entries[i]
+                        val id=keys[i]
+                        key(id){
+                            cell(item,Modifier.width((height*proportions[i]).coerceAtLeast(1.dp)).height(height)){measured->
+                                val value=NexusGalleryRows.ratio(measured)
+                                if(abs((ratios[id]?:initialRatio(item))-value)>.015f)ratios[id]=value
+                            }
+                        }
+                    }
+                }
+            }
+            item(key="gallery-footer"){footer()}
+        }
+    }
+}
