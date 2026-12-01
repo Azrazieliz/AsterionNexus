@@ -356,7 +356,6 @@ private fun NexusHome(
     onWorkspaceOpen:(Uri,String,String,Int)->Unit
 ){
     val activity=LocalContext.current as Activity
-    val destinations=listOf("Library","Organising","Downloading")
     val contexts=mapOf(
         "Library" to listOf("Home","Folders"),
         "Organising" to listOf("Activity","Review"),
@@ -426,9 +425,7 @@ private fun NexusHome(
     }
     if(showMigration)NexusMigrationDialog{showMigration=false}
     var cloudMedia by rememberSaveable { mutableStateOf(navigationPrefs.getBoolean("cloud_media",true)) }
-    var showLocation by remember { mutableStateOf(false) }
     var showSearch by rememberSaveable { mutableStateOf(query.isNotBlank()) }
-    var localFilter by remember{mutableStateOf(false)}
     var localMediaDeck by rememberSaveable{mutableStateOf(true)}
     val focus=LocalFocusManager.current
     val searchFocus=remember{FocusRequester()}
@@ -664,7 +661,7 @@ private fun NexusHome(
                     DropdownMenuItem(text={Text("Library · Home")},onClick={go("Library","Home")})
                     DropdownMenuItem(text={Text("Organising")},onClick={go("Organising","Activity")})
                     DropdownMenuItem(text={Text("Review")},onClick={go("Organising","Review")})
-                    DropdownMenuItem(text={Text("Downloading · Modules")},onClick={go("Downloading","Modules")})
+                    DropdownMenuItem(text={Text("Downloading")},onClick={go("Downloading","Modules")})
                     DropdownMenuItem(text={Text("Discover")},onClick={go("Downloading","Suggestions")})
                     DropdownMenuItem(text={Text("External search")},onClick={go("Downloading","Search")})
                     DropdownMenuItem(text={Text("Followed creators")},onClick={go("Downloading","Creators")})
@@ -703,7 +700,6 @@ private fun NexusHome(
                                 DropdownMenuItem(text={Text("Assemble episodes")},onClick={showMore=false;onRoute("EpisodeAssembly")})
                             }
                             if(destination=="Downloading"){
-                                DropdownMenuItem(text={Text("Provider modules")},onClick={showMore=false;select("Downloading","Modules")})
                                 DropdownMenuItem(text={Text("Acquisition activity")},onClick={showMore=false;onRoute("Transfers")})
                             }
                             if(destination=="Organising")DropdownMenuItem(text={Text("Migrate donor data")},onClick={showMore=false;showMigration=true})
@@ -736,33 +732,6 @@ private fun NexusHome(
 }
 
 @Composable
-private fun NexusSectionRail(choices:List<String>,selected:String,onSelect:(String)->Unit){
-    val state=rememberLazyListState()
-    LaunchedEffect(selected,choices){val i=choices.indexOf(selected);if(i>=0)state.animateScrollToItem((i-1).coerceAtLeast(0))}
-    Column(Modifier.fillMaxWidth()){
-        LazyRow(state=state,modifier=Modifier.fillMaxWidth().selectableGroup(),
-            contentPadding=PaddingValues(horizontal=0.dp),horizontalArrangement=Arrangement.spacedBy(4.dp)){
-            itemsIndexed(choices,key={_,value->value}){_,choice->
-                val active=choice==selected
-                val tint by animateColorAsState(if(active)NexusVisual.raisedPanel else Color.Transparent,tween(180),label="Section selection")
-                Column(Modifier.heightIn(min=44.dp).clip(RoundedCornerShape(12.dp)).background(tint)
-                    .selectable(selected=active,role=Role.Tab,onClick={onSelect(choice)})
-                    .padding(horizontal=13.dp),horizontalAlignment=Alignment.CenterHorizontally,
-                    verticalArrangement=Arrangement.Center){
-                    Spacer(Modifier.height(3.dp))
-                    Text(if(choice=="Suggestions")"Discover" else choice,fontSize=13.sp,fontWeight=if(active)FontWeight.SemiBold else FontWeight.Normal,
-                        color=if(active)IvoryColor else MutedColor,maxLines=1)
-                    Spacer(Modifier.height(9.dp))
-                    Box(Modifier.width(24.dp).height(2.dp).clip(RoundedCornerShape(3.dp))
-                        .background(if(active)SilverColor else Color.Transparent))
-                }
-            }
-        }
-        HorizontalDivider(color=BorderColor.copy(alpha=0.48f),thickness=0.5.dp)
-    }
-}
-
-@Composable
 internal fun NexusActionMark(name:String,tint:Color,diameter:Int,description:String?=null){
     val label=if(description==null)Modifier else Modifier.semantics{contentDescription=description}
     Canvas(Modifier.size(diameter.dp).then(label)){
@@ -778,30 +747,6 @@ internal fun NexusActionMark(name:String,tint:Color,diameter:Int,description:Str
             "Back"->{line(20f,12f,4f,12f);line(4f,12f,11f,5f);line(4f,12f,11f,19f)}
             "Chevron"->{line(4f,8f,12f,16f);line(12f,16f,20f,8f)}
             else->{for(y in listOf(5f,12f,19f))drawCircle(tint,1.8f*u,androidx.compose.ui.geometry.Offset(12f*u,y*u))}
-        }
-    }
-}
-
-/** Functional, coherent navigation pictograms; launcher identity is owner-selected separately. */
-@Composable
-private fun NexusNavigationMark(name:String,tint:Color){
-    Canvas(Modifier.size(24.dp)){
-        val u=size.width/24f
-        fun line(x1:Float,y1:Float,x2:Float,y2:Float){
-            drawLine(tint,androidx.compose.ui.geometry.Offset(x1*u,y1*u),
-                androidx.compose.ui.geometry.Offset(x2*u,y2*u),1.6f*u,
-                cap=androidx.compose.ui.graphics.StrokeCap.Round)
-        }
-        fun rect(x:Float,y:Float,w:Float,h:Float){
-            drawRoundRect(tint,androidx.compose.ui.geometry.Offset(x*u,y*u),
-                androidx.compose.ui.geometry.Size(w*u,h*u),
-                androidx.compose.ui.geometry.CornerRadius(1.3f*u),
-                style=androidx.compose.ui.graphics.drawscope.Stroke(1.6f*u))
-        }
-        when(name){
-            "Library"->{rect(3f,3f,7f,17f);rect(12f,3f,7f,17f);line(6.5f,7f,6.5f,15f);line(15.5f,7f,15.5f,15f)}
-            "Organising"->{rect(8f,3f,8f,5f);rect(2f,16f,8f,5f);rect(14f,16f,8f,5f);line(12f,8f,12f,12f);line(6f,12f,18f,12f);line(6f,12f,6f,16f);line(18f,12f,18f,16f)}
-            else->{line(12f,3f,12f,15f);line(7f,10f,12f,15f);line(17f,10f,12f,15f);line(4f,17f,4f,21f);line(4f,21f,20f,21f);line(20f,21f,20f,17f)}
         }
     }
 }
