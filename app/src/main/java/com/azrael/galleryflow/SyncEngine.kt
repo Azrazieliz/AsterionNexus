@@ -20,8 +20,8 @@ internal object GalleryBackfillBudget {
  * prove EVERY requested original, not every unrelated legacy scrape row.
  */
 internal object GalleryOriginalSetPolicy {
-    fun complete(requested:Set<String>,valid:Set<String>):Boolean =
-        requested.isNotEmpty() && requested.all{it in valid}
+    fun complete(requested:Set<String>,valid:Set<String>,verifiedIndependentMember:Boolean=false):Boolean =
+        (requested.isNotEmpty()||verifiedIndependentMember)&&requested.all{it in valid}
 
     fun archiveMemberIds(archive:MediaRef,records:List<MediaRecord>):Set<String> {
         val prefix="archive:"+archive.normalizedUrl+"#"
@@ -54,8 +54,14 @@ internal object GalleryOriginalSetPolicy {
             it.filename.orEmpty().matches(
                 Regex("""(?i)^.*\.(?:jpg|jpeg|png|gif|webp|avif)$"""))
         }
+        val videos=verified.count{
+            it.filename.orEmpty().matches(Regex("""(?i)^.*\.(?:mp4|m4v|mkv|webm|mov|avi|ts)$"""))
+        }
+        // A saved container does not establish that its required members
+        // were extracted. An empty extracted-member set needs recovery.
         return (archive.expectedArchivePhotos?.let{photos!=it}
             ?: (archive.provider=="4KHD" && photos==0)) ||
+            (archive.archiveVideosOnly&&videos==0) ||
             members.any{it !in valid}
     }
 }
@@ -710,7 +716,7 @@ class SyncEngine(private val context: Context) {
                     mediaItems.none{it.kind==MediaKind.VIDEO}){
                     val verified=runCatching{
                         com.asterion.videoflow.VideoDb(context).use{
-                            it.verifiedLocalVideoForUrl(meta.canonicalUrl)
+                            it.hasPublishedNexusOriginal(context,meta.canonicalUrl)
                         }
                     }.getOrDefault(false)
                     CosplayTeleVideoCompleteness.audit(meta.expectedVideoCount,
@@ -752,7 +758,8 @@ class SyncEngine(private val context: Context) {
                 }
             }
             val diskComplete=officialArchiveComplete &&
-                GalleryOriginalSetPolicy.complete(requiredIds,validIds) &&
+                GalleryOriginalSetPolicy.complete(requiredIds,validIds,
+                    verifiedIndependentMember=missingVideos?.let{it.expectedVideos>0&&it.complete}==true) &&
                 (missingVideos?.complete!=false)
 
             if (!SyncControl.checkpoint()) {
