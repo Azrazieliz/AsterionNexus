@@ -236,6 +236,18 @@ object NexusFileDetails {
                 }
             })
         }
+        if(uri.authority==FgTeraboxDocumentsProvider.AUTHORITY&&NexusBookIndex.supported(type)){
+            body.addView(android.widget.Button(activity).apply{
+                text="Offline translation & book tools"
+                setOnClickListener{
+                    dialog.dismiss()
+                    NexusCloudActions.withVerifiedOriginal(activity,uri,title?:"Book",type){item->
+                        showInternal(activity,NexusLibraryProvider.uriFor(activity,item.sha256),
+                            item.mime,item.displayName,open)
+                    }
+                }
+            })
+        }
         if(NexusArchiveOperation.available(activity,uri)&&NexusBookIndex.supported(type)){
             body.addView(android.widget.Button(activity).apply{
                 text="Offline translation"
