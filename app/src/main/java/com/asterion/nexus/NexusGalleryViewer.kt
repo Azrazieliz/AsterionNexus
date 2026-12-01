@@ -13,8 +13,11 @@ import androidx.activity.compose.setContent
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.gestures.rememberTransformableState
-import androidx.compose.foundation.gestures.transformable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculateZoom
+import androidx.compose.foundation.gestures.calculatePan
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
@@ -290,23 +293,38 @@ internal fun NexusImageSurface(item:NexusGalleryItem,modifier:Modifier=Modifier,
     BoxWithConstraints(modifier.clipToBounds().background(Color.Black),contentAlignment=Alignment.Center){
         val width=constraints.maxWidth.toFloat()
         val height=constraints.maxHeight.toFloat()
-        val intrinsicW=decoded?.width?.coerceAtLeast(1)?.toFloat()?:width.coerceAtLeast(1f)
-        val intrinsicH=decoded?.height?.coerceAtLeast(1)?.toFloat()?:height.coerceAtLeast(1f)
+        val intrinsicW=(decoded?.width?:preview?.width)?.coerceAtLeast(1)?.toFloat()?:width.coerceAtLeast(1f)
+        val intrinsicH=(decoded?.height?:preview?.height)?.coerceAtLeast(1)?.toFloat()?:height.coerceAtLeast(1f)
         val fit=min(width.coerceAtLeast(1f)/intrinsicW,height.coerceAtLeast(1f)/intrinsicH)
         val fittedW=intrinsicW*fit
         val fittedH=intrinsicH*fit
-        val transform=rememberTransformableState{zoom,delta,_->
+        val applyTransform by rememberUpdatedState(newValue={zoom:Float,delta:Offset->
             val next=(scale*zoom).coerceIn(1f,max(6f,1f/fit))
             val limitX=((fittedW*next-width)/2f).coerceAtLeast(0f)
             val limitY=((fittedH*next-height)/2f).coerceAtLeast(0f)
             scale=next
             pan=if(next<=1.01f)Offset.Zero else Offset(
                 (pan.x+delta.x).coerceIn(-limitX,limitX),(pan.y+delta.y).coerceIn(-limitY,limitY))
-        }
+        })
         val latestTap by rememberUpdatedState(onTap)
         val latestLongPress by rememberUpdatedState(onLongPress)
         val gestures=Modifier.fillMaxSize()
-            .transformable(state=transform,canPan={scale>1.01f})
+            .pointerInput(item.key){
+                awaitEachGesture{
+                    awaitFirstDown(requireUnconsumed=false,pass=PointerEventPass.Initial)
+                    do{
+                        val event=awaitPointerEvent(PointerEventPass.Initial)
+                        val pressed=event.changes.count{it.pressed}
+                        if(pressed>=2||(pressed==1&&scale>1.01f)){
+                            val zoom=if(pressed>=2)event.calculateZoom() else 1f
+                            val delta=event.calculatePan()
+                            if(zoom.isFinite()&&zoom>0f)applyTransform(zoom,delta)
+                            // Consume motion before parent pager/list handles it.
+                            event.changes.filter{it.position!=it.previousPosition}.forEach{it.consume()}
+                        }
+                    }while(event.changes.any{it.pressed})
+                }
+            }
             .pointerInput(item.key){detectTapGestures(onTap={latestTap()},
                 onLongPress=if(onLongPress!=null){{latestLongPress?.invoke()}}else null,
                 onDoubleTap={
@@ -357,8 +375,8 @@ internal fun NexusImageSurface(item:NexusGalleryItem,modifier:Modifier=Modifier,
                 TextButton(onClick={reload++}){Text("Retry")}
                 TextButton(onClick=onTap){Text("Viewer controls")}
             }
-            else->Box(Modifier.fillMaxSize().pointerInput(item.key){detectTapGestures(onTap={onTap()})},contentAlignment=Alignment.Center){
-                if(preview!=null)Image(preview.asImageBitmap(),item.title,Modifier.fillMaxSize(),contentScale=ContentScale.Fit)
+            else->Box(gestures,contentAlignment=Alignment.Center){
+                if(preview!=null)Image(preview.asImageBitmap(),item.title,imageModifier,contentScale=ContentScale.Fit)
                 CircularProgressIndicator(Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(20.dp).size(28.dp),
                     color=NexusVisual.silver,strokeWidth=2.dp)
             }

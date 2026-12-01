@@ -99,7 +99,7 @@ internal fun NexusLibraryHome(
                 })
             }
         }},confirmButton={TextButton(onClick=onCloseCustomization){Text("Close")}})
-    LazyVerticalStaggeredGrid(modifier=modifier,columns=StaggeredGridCells.Adaptive(144.dp),
+    LazyVerticalStaggeredGrid(modifier=modifier,columns=StaggeredGridCells.Fixed(2),
         contentPadding=PaddingValues(0.dp),horizontalArrangement=Arrangement.spacedBy(2.dp),
         verticalItemSpacing=2.dp){
         if (reading.isNotEmpty()) {

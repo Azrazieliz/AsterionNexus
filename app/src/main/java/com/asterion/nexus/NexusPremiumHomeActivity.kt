@@ -103,6 +103,18 @@ class NexusPremiumHomeActivity : ComponentActivity() {
     private var directDialog by mutableStateOf(false)
     private var category by mutableStateOf("All")
     private var activeSection by mutableStateOf("Home")
+    private val routeHistory=mutableStateListOf<String>()
+    private fun navigate(route:String){
+        if(route==activeSection)return
+        routeHistory.add(activeSection)
+        if(routeHistory.size>40)routeHistory.removeAt(0)
+        activeSection=route
+    }
+    private fun returnToPrevious():Boolean{
+        if(routeHistory.isEmpty())return false
+        activeSection=routeHistory.removeAt(routeHistory.lastIndex)
+        return true
+    }
     private var previewEnabled by mutableStateOf(false)
     private val batch=80
     private val navigation by lazy { getSharedPreferences("nexus_library_navigation",MODE_PRIVATE) }
@@ -117,6 +129,7 @@ class NexusPremiumHomeActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         activeSection=savedInstanceState?.getString("nexus_section") ?:
             navigation.getString("section","Home").orEmpty().ifBlank{"Home"}
+        routeHistory.addAll(savedInstanceState?.getStringArrayList("nexus_route_history").orEmpty())
         category=savedInstanceState?.getString("nexus_category") ?:
             navigation.getString("category","All").orEmpty().ifBlank{"All"}
         query=savedInstanceState?.getString("nexus_query") ?: navigation.getString("query","").orEmpty()
@@ -158,7 +171,8 @@ class NexusPremiumHomeActivity : ComponentActivity() {
                             NexusFileOpen.open(this,uri,item.mime,item.displayName)
                         }.onFailure{error="Cannot open file: "+it.javaClass.simpleName}
                     },
-                    onRoute={activeSection=it},
+                    onRoute=::navigate,
+                    onReturn=::returnToPrevious,
                     previewEnabled=previewEnabled,
                     onOpenAt={item,position->
                         runCatching{NexusFileOpen.openAt(this,NexusLibraryProvider.uriFor(this,item.sha256),
@@ -223,6 +237,7 @@ class NexusPremiumHomeActivity : ComponentActivity() {
 
     override fun onSaveInstanceState(outState:Bundle){
         outState.putString("nexus_section",activeSection)
+        outState.putStringArrayList("nexus_route_history",ArrayList(routeHistory))
         outState.putString("nexus_category",category)
         outState.putString("nexus_query",query)
         super.onSaveInstanceState(outState)
@@ -356,7 +371,7 @@ private fun NexusHome(
     records:List<NexusRegistry.Item>,section:String,query:String,onQuery:(String)->Unit,
     category:String,onCategory:(String)->Unit,loading:Boolean,hasMore:Boolean,status:String,
     onMore:()->Unit,onImport:()->Unit,onAcquire:()->Unit,
-    onOpen:(NexusRegistry.Item)->Unit,onRoute:(String)->Unit,
+    onOpen:(NexusRegistry.Item)->Unit,onRoute:(String)->Unit,onReturn:()->Boolean,
     previewEnabled:Boolean,onOpenAt:(NexusRegistry.Item,Long)->Unit,
     onLibraryRefresh:()->Unit,
     onWorkspaceOpen:(Uri,String,String,Int)->Unit
@@ -491,8 +506,8 @@ private fun NexusHome(
         }
     }
     // Navigation is an on-demand overlay. No section header, tab strip or
-    // bottom bar consumes the content viewport. Back at a root or a deliberate
-    // inward swipe from the upper-left corner reveals the same controls.
+    // bottom bar consumes the content viewport. A deliberate corner swipe
+    // reveals navigation; Android Back returns to the preceding workspace.
     androidx.activity.compose.BackHandler{
         when{
             showMore->showMore=false
@@ -512,7 +527,9 @@ private fun NexusHome(
             section in setOf("Collections","Preference suggestions")->select("Library",libraryContext)
             coreContext->select(destination,context)
             cloudContext->select("Library",libraryContext)
-            else->showMore=true
+            else->if(!onReturn()){
+                if(section!="Home")onRoute("Home") else activity.finish()
+            }
         }
     }
     val openNavigation by rememberUpdatedState(newValue={chromeVisible=true;showMore=true})
@@ -691,11 +708,16 @@ private fun NexusHome(
                     }
                 }else NexusFloatingAction("Review","Review"){select("Organising","Review")}
                 Box{
-                    NexusFloatingAction("Menu","Navigate"){showMore=true}
+                    NexusFloatingAction("Menu","Switch workspace"){showMore=true}
                     DropdownMenu(expanded=showMore,onDismissRequest={showMore=false}){
-                        DropdownMenuItem(text={Text("Library")},onClick={showMore=false;select("Library","Folders")})
-                        DropdownMenuItem(text={Text("Organising")},onClick={showMore=false;select("Organising","Activity")})
-                        DropdownMenuItem(text={Text("Downloading")},onClick={showMore=false;select("Downloading","Modules")})
+                        DropdownMenuItem(text={Text("Library")},onClick={showMore=false;select("Library",libraryContext)})
+                        DropdownMenuItem(text={Text("Organising")},onClick={showMore=false;select("Organising",organisingContext)})
+                        DropdownMenuItem(text={Text("Downloading")},onClick={showMore=false;select("Downloading",downloadingContext)})
+                        HorizontalDivider()
+                        contexts.getValue(destination).forEach{choice->
+                            DropdownMenuItem(text={Text(choice,fontWeight=if(choice==context)FontWeight.SemiBold else FontWeight.Normal)},
+                                onClick={showMore=false;select(destination,choice)})
+                        }
                     }
                 }
                 Box{
@@ -1058,7 +1080,7 @@ private fun NexusAcquireDialog(onCancel:()->Unit,onConfirm:(String)->Unit){
 }
 
 internal object NexusContentThumbnail {
-    private val cache=object:LruCache<String,Bitmap>(20*1024*1024){
+    private val cache=object:LruCache<String,Bitmap>(32*1024*1024){
         override fun sizeOf(key:String,value:Bitmap)=value.byteCount
     }
     private fun sampledImage(open:()->java.io.InputStream?):Bitmap?{
@@ -1067,7 +1089,7 @@ internal object NexusContentThumbnail {
         source.use{BitmapFactory.decodeStream(it,null,bounds)}
         if(bounds.outWidth<=0||bounds.outHeight<=0)return null
         var sample=1
-        while(bounds.outWidth/sample>640||bounds.outHeight/sample>840)sample*=2
+        while(bounds.outWidth/sample>1080||bounds.outHeight/sample>1440)sample*=2
         return open()?.use{BitmapFactory.decodeStream(it,null,
             BitmapFactory.Options().apply{inSampleSize=sample})}
     }
@@ -1082,7 +1104,7 @@ internal object NexusContentThumbnail {
             }else if(item.mime.startsWith("video/")){
                 MediaMetadataRetriever().use{retriever->
                     retriever.setDataSource(context,uri)
-                    retriever.getScaledFrameAtTime(900000L,MediaMetadataRetriever.OPTION_CLOSEST_SYNC,640,840)
+                    retriever.getScaledFrameAtTime(900000L,MediaMetadataRetriever.OPTION_CLOSEST_SYNC,1080,1440)
                 }
             }else if(item.mime.startsWith("audio/")){
                 MediaMetadataRetriever().use{retriever->
@@ -1101,7 +1123,7 @@ internal object NexusContentThumbnail {
                 val pdf=try{android.graphics.pdf.PdfRenderer(fd)}catch(error:Exception){fd.close();throw error}
                 pdf.use{renderer->
                     if(renderer.pageCount==0)null else renderer.openPage(0).use{page->
-                        val scale=minOf(640f/page.width,840f/page.height)
+                        val scale=minOf(1080f/page.width,1440f/page.height)
                         Bitmap.createBitmap(max(1,(page.width*scale).toInt()),
                             max(1,(page.height*scale).toInt()),Bitmap.Config.ARGB_8888).also{bitmap->
                             bitmap.eraseColor(android.graphics.Color.WHITE)
@@ -1125,8 +1147,8 @@ internal object NexusContentThumbnail {
                 }
             }else null
             if(image!=null){
-                val result=if(image.width>640||image.height>840){
-                    val ratio=minOf(640f/image.width,840f/image.height)
+                val result=if(image.width>1080||image.height>1440){
+                    val ratio=minOf(1080f/image.width,1440f/image.height)
                     Bitmap.createScaledBitmap(image,
                         max(1,(image.width*ratio).toInt()),
                         max(1,(image.height*ratio).toInt()),true).also{

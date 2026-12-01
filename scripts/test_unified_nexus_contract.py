@@ -30,18 +30,20 @@ def check():
     assert len(application.findall("activity"))>1, "Native readers/workers must stay registered"
     shell=(APP/"java/com/asterion/nexus/NexusPremiumHomeActivity.kt").read_text(encoding="utf-8")
     workspace=(APP/"java/com/asterion/nexus/NexusUnifiedWorkspace.kt").read_text(encoding="utf-8")
-    nav=shell.split('NexusFloatingAction("Menu","Navigate")',1)[1].split('NexusFloatingAction("More","Current view options")',1)[0]
+    nav=shell.split('NexusFloatingAction("Menu","Switch workspace")',1)[1].split('NexusFloatingAction("More","Current view options")',1)[0]
     assert re.findall(r'DropdownMenuItem\(text=\{Text\("([^"]+)"\)\}',nav)==["Library","Organising","Downloading"], "Exactly three primary destinations in the contextual navigation menu required"
     assert 'NavigationBar(' not in shell and 'NexusSectionRail(' not in shell, "No permanently reserved navigation bar or tab rail"
     assert 'activeSection by mutableStateOf("Home")' in shell
     assert '"Library" to listOf("Home","Folders")' in shell, "Media filters belong to the folder view"
     assert '"Downloading" to listOf("Modules","Suggestions","Search","Creators","Transfers")' in shell
     assert 'onSaveInstanceState(outState:Bundle)' in shell
+    assert 'GridCells.Fixed(2)' in workspace and 'StaggeredGridCells.Fixed(2)' in workspace
+    assert 'routeHistory.removeAt(routeHistory.lastIndex)' in shell and 'onReturn=::returnToPrevious' in shell
     cloud_body=workspace.split("private fun NexusUnifiedCloud(",1)[1].split("private fun NexusCloudContentTile",1)[0]
     assert 'mediaFilter' not in cloud_body, "No nested duplicate media filter"
     assert 'addingAccount)AlertDialog(' in cloud_body, "Connection credentials must be contextual"
     assert 'TeraBox session (ndus)' not in cloud_body
-    assert 'NexusFloatingAction("Menu","Navigate")' in shell and 'navGlyph' not in shell
+    assert 'NexusFloatingAction("Menu","Switch workspace")' in shell and 'navGlyph' not in shell
     assert 'DropdownMenu(expanded=showMore' in shell and "FilterChip(selected=context==choice" not in shell
     assert "librarySearch&&showSearch" in shell and "splashScreen.setOnExitAnimationListener" in shell
     cloud_media=(APP/"java/com/asterion/nexus/NexusCloudMediaPane.kt").read_text(encoding="utf-8")
@@ -74,7 +76,7 @@ def check():
     assert 'details.optString("path")==folder&&details.optInt("isdir",0)==1' in folders
     assert 'client.uploadToExisting' in publication
     assert 'awaitFirstDown(requireUnconsumed=false' in shell and 'delta.x>=64.dp.toPx()' in shell and 'openNavigation();break' in shell, "Missing contextual corner-swipe navigation"
-    assert 'CustomAccessibilityAction("Open navigation")' in shell and 'else->showMore=true' in shell, "Navigation must also be reachable without the corner gesture"
+    assert 'CustomAccessibilityAction("Open navigation")' in shell and 'else->if(!onReturn())' in shell, "Navigation must also be reachable without the corner gesture"
     assert all(x in shell for x in ['"Home"','"Folders"','"Activity"','"Taxonomy"','"Review"','"Search"','"Transfers"'])
     assert 'NexusWorkspace(section=section' in shell, "Section routing must stay in the same Activity"
     assert "startActivity(Intent(this,NexusSearchActivity::class.java))" not in shell
@@ -140,7 +142,7 @@ def check():
     assert 'NexusImageViewerActivity.class' in router, "Pictures must open inside Nexus"
     assert 'NexusImageViewerActivity' in [attr(x,"name").split(".")[-1] for x in application.findall("activity")], "Integrated viewer not registered"
     shared=(APP/"java/com/asterion/nexus/NexusGalleryViewer.kt").read_text(encoding="utf-8")
-    assert 'NexusImageSurface(item' in viewer and 'rememberTransformableState' in shared, "One shared original viewer required"
+    assert 'NexusImageSurface(item' in viewer and 'event.calculateZoom()' in shared and 'PointerEventPass.Initial' in shared, "One shared original viewer required"
     assert 'NexusOriginalImage.decode(context,item.uri,staging,viewport)' in shared
     assert 'ImageDecoder.createSource(context.contentResolver,uri)' in shared
     assert 'received != size' in shared and 'client.open(path)' in shared, "Cloud image viewing must use the selected original"

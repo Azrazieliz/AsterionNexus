@@ -580,7 +580,7 @@ private fun NexusUnifiedSearch(
         LaunchedEffect(lastResult,shown.size,loading,moreOnline,nextPageFailed){
             if(lastResult>=0&&lastResult>=shown.lastIndex-3&&moreOnline&&!loading&&!nextPageFailed)nextPage()
         }
-        LazyVerticalStaggeredGrid(state=resultGrid,columns=StaggeredGridCells.Adaptive(164.dp),modifier=Modifier.weight(1f).fillMaxWidth(),
+        LazyVerticalStaggeredGrid(state=resultGrid,columns=StaggeredGridCells.Fixed(2),modifier=Modifier.weight(1f).fillMaxWidth(),
             horizontalArrangement=Arrangement.spacedBy(4.dp),verticalItemSpacing=4.dp,
             contentPadding=PaddingValues(horizontal=4.dp,vertical=6.dp)){
             staggeredItems(shown,key={it.web!!},span={entry->
@@ -732,17 +732,23 @@ internal suspend fun acquireNexusEntry(activity:Activity,item:NexusUnifiedEntry)
 
 @Composable
 private fun NexusDonorModules(onRoute: (String) -> Unit){
-    LazyVerticalGrid(columns=GridCells.Adaptive(112.dp),contentPadding=PaddingValues(4.dp),
-        horizontalArrangement=Arrangement.spacedBy(2.dp),verticalArrangement=Arrangement.spacedBy(2.dp)){
+    LazyVerticalGrid(columns=GridCells.Fixed(2),contentPadding=PaddingValues(start=14.dp,end=14.dp,top=12.dp,bottom=76.dp),
+        horizontalArrangement=Arrangement.spacedBy(12.dp),verticalArrangement=Arrangement.spacedBy(12.dp)){
         items(AcquisitionModule.primary,key={it.name}){ module ->
-            Column(Modifier.fillMaxWidth().heightIn(min=86.dp).clickable { onRoute(module.route) }
-                .padding(8.dp),horizontalAlignment=Alignment.CenterHorizontally,
-                verticalArrangement=Arrangement.Center){
-                Icon(painterResource(module.symbol),contentDescription=null,
-                    modifier=Modifier.size(30.dp),tint=C_SILVER)
-                Spacer(Modifier.height(5.dp))
-                Text(module.title,color=C_TEXT,fontWeight=FontWeight.Medium,fontSize=13.sp,
-                    maxLines=2,textAlign=androidx.compose.ui.text.style.TextAlign.Center)
+            Surface(modifier=Modifier.fillMaxWidth().heightIn(min=116.dp)
+                .clip(RoundedCornerShape(18.dp)).clickable { onRoute(module.route) },
+                shape=RoundedCornerShape(18.dp),color=C_CARD,border=BorderStroke(.7.dp,NexusVisual.border)){
+                Column(Modifier.fillMaxWidth().padding(16.dp),
+                    verticalArrangement=Arrangement.spacedBy(12.dp)){
+                    Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
+                        Icon(painterResource(module.symbol),contentDescription=null,
+                            modifier=Modifier.size(32.dp),tint=C_SILVER)
+                        Spacer(Modifier.weight(1f))
+                        NexusActionMark("Chevron",C_SILVER,16)
+                    }
+                    Text(module.title,color=C_TEXT,fontWeight=FontWeight.SemiBold,fontSize=16.sp,
+                        maxLines=2,overflow=TextOverflow.Ellipsis)
+                }
             }
         }
     }
@@ -866,7 +872,7 @@ private fun NexusAcquisitionCatalog(suggestions:Boolean,onLibraryRefresh:()->Uni
             if(suggestions&&discovery&&discoveryHasMore&&!busy&&loadedKey==feedKey&&
                 emptyPageCount<3&&(rows.isEmpty()||lastFeed>=rows.lastIndex-4&&lastFeed>=0))catalogPage++
         }
-        LazyVerticalStaggeredGrid(state=feed,columns=StaggeredGridCells.Adaptive(164.dp),
+        LazyVerticalStaggeredGrid(state=feed,columns=StaggeredGridCells.Fixed(2),
             modifier=Modifier.weight(1f).fillMaxWidth(),contentPadding=PaddingValues(vertical=6.dp),
             horizontalArrangement=Arrangement.spacedBy(4.dp),verticalItemSpacing=4.dp){
             staggeredItems(rows,key={it.web?:it.title},span={entry->
@@ -1270,7 +1276,7 @@ private fun decodeCloudPreview(input:java.io.InputStream):Bitmap?{
     BitmapFactory.decodeByteArray(bytes,0,bytes.size,bounds)
     if(bounds.outWidth<=0||bounds.outHeight<=0)return null
     var sample=1
-    while(bounds.outWidth/sample>800||bounds.outHeight/sample>1000)sample*=2
+    while(bounds.outWidth/sample>1080||bounds.outHeight/sample>1440)sample*=2
     return BitmapFactory.decodeByteArray(bytes,0,bytes.size,
         BitmapFactory.Options().apply{inSampleSize=sample})
 }
@@ -1298,7 +1304,7 @@ private fun NexusCloudContentTile(
                             if(accountScope==cloud.metadataScope())bitmap else null
                         }
                     }else if(entry.uri!=null){
-                        ctx.contentResolver.loadThumbnail(entry.uri,android.util.Size(640,840),null)
+                        ctx.contentResolver.loadThumbnail(entry.uri,android.util.Size(1080,1440),null)
                     }else null
                 }.getOrNull()
             }finally{cloudPreviewSlots.release()}
@@ -1573,7 +1579,7 @@ private fun NexusUnifiedCloud(
         }
         if(status.isNotBlank()&&!addingAccount)Text(status,color=C_MUTED,fontSize=12.sp,modifier=Modifier.padding(vertical=8.dp))
         if(selectedTree!=null||accounts.isNotEmpty())
-        LazyVerticalGrid(columns=GridCells.Adaptive(146.dp),
+        LazyVerticalGrid(columns=GridCells.Fixed(2),
             modifier=Modifier.weight(1f).fillMaxWidth(),
             horizontalArrangement=Arrangement.spacedBy(5.dp),verticalArrangement=Arrangement.spacedBy(5.dp)){
             if(selectedTree!=null&&currentDocument!=null){

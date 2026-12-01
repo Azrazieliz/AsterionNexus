@@ -367,7 +367,7 @@ internal fun NexusCloudMediaPane(
                 LaunchedEffect(last, folders.size, hasMore, busy) {
                     prefetch(last, folders.size, 4)
                 }
-                LazyVerticalGrid(state = grid, columns = GridCells.Adaptive(148.dp), modifier = Modifier.weight(1f),
+                LazyVerticalGrid(state = grid, columns = GridCells.Fixed(2), modifier = Modifier.weight(1f),
                     contentPadding = PaddingValues(12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     items(folders, key = { it.key }) { item ->
