@@ -1158,6 +1158,23 @@ object BrowserPageFetch {
                                         '<div id="kt_player"></div><script>'+
                                         scripts[0]+'</script></main></body></html>';
                             }
+                            // A selected JAV Guru STREAM button opens its own
+                            // first-party /searcho/ JS wrapper before the LU/SB
+                            // hoster. Preserve that wrapper's actual HTML
+                            // (not generic video tags); the strict token
+                            // parser still requires the selected script and
+                            // its matching data-* element.
+                            if(publisher==='jav.guru' &&
+                                currentPath==='/searcho/' &&
+                                /^\\?[a-z]{2}=[a-f0-9]{10,150}(?:&bg=[^&]{1,400})?$/i
+                                    .test(location.search)){
+                                const html=document.documentElement.outerHTML;
+                                if(html.length>100 && html.length<400000 &&
+                                    html.includes('activate_real_stream') &&
+                                    html.includes('fullToken.rev()') &&
+                                    html.includes('window.cfg'))
+                                    return html;
+                            }
                             // Jav Guru's real shortcode player is not a normal
                             // iframe. The old synthetic DOM omitted its article
                             // ID, data-localize keys and inline iframe_url JSON,
