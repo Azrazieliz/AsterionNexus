@@ -312,83 +312,8 @@ internal fun NexusCloudMediaPane(
     }
 
     key(path, selectedIds.joinToString(","), category) {
-        Column(Modifier.fillMaxSize()) {
-            if (accounts.isNotEmpty()) {
-                Row(Modifier.fillMaxWidth().padding(start = if (path == "/") 16.dp else 4.dp, end = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically) {
-                    if (path != "/") IconButton(onClick = ::up) {
-                        NexusActionMark("Back", NexusVisual.silver, 20, "Parent folder")
-                    }
-                    var breadcrumbs by remember { mutableStateOf(false) }
-                    Box(Modifier.weight(1f)){
-                        TextButton(onClick={breadcrumbs=true},contentPadding=PaddingValues(horizontal=8.dp)){
-                            Text(if(path=="/")"Folders" else path.substringAfterLast('/'),
-                                color=NexusVisual.text,style=MaterialTheme.typography.titleSmall,
-                                maxLines=1,overflow=TextOverflow.Ellipsis)
-                        }
-                        DropdownMenu(expanded=breadcrumbs,onDismissRequest={breadcrumbs=false}){
-                            DropdownMenuItem(text={Text("Folders")},onClick={breadcrumbs=false;navigate("/","")})
-                            val parts=path.split('/').filter(String::isNotBlank)
-                            parts.forEachIndexed{index,part->
-                                DropdownMenuItem(text={Text(part)},onClick={
-                                    breadcrumbs=false;navigate("/"+parts.take(index+1).joinToString("/"),activeAccount)
-                                })
-                            }
-                        }
-                    }
-                    if(query.trim().length>=2){
-                        TextButton(onClick={searchAllFolders=true}){Text("Search all folders")}
-                    }else{
-                        var mediaMenu by remember { mutableStateOf(false) }
-                        Box{
-                            TextButton(onClick={mediaMenu=true}){Text(if(category=="All")"Filter" else category)}
-                            DropdownMenu(expanded=mediaMenu,onDismissRequest={mediaMenu=false}){
-                                listOf("All","Images","Books","Videos","Audio","Assets").forEach{filter->
-                                    DropdownMenuItem(text={Text(if(filter=="All")"All files" else filter)},onClick={
-                                        mediaMenu=false;selectedKeys=emptyList();onCategory(filter)
-                                    })
-                                }
-                                HorizontalDivider()
-                                DropdownMenuItem(text={Text(if(coverView)"Book files" else "Book cover deck")},onClick={
-                                    mediaMenu=false;selectedKeys=emptyList();coverView=!coverView;onCategory("Books")
-                                })
-                                DropdownMenuItem(text={Text(if(videoFeed)"Video files" else "Video playback feed")},onClick={
-                                    mediaMenu=false;selectedKeys=emptyList();videoFeed=!videoFeed;onCategory("Videos")
-                                })
-                            }
-                        }
-                    }
-                    if(path!="/"&&activeAccount.isNotBlank()){
-                        var folderMenu by remember{mutableStateOf(false)}
-                        Box{
-                            IconButton(onClick={folderMenu=true}){NexusActionMark("More",NexusVisual.silver,20,"Folder actions")}
-                            DropdownMenu(expanded=folderMenu,onDismissRequest={folderMenu=false}){
-                                DropdownMenuItem(text={Text("Use as download destination")},onClick={
-                                    folderMenu=false;NexusPublicationFolders.choose(activity,activeAccount,path)
-                                })
-                            }
-                        }
-                    }
-                    if (failed) TextButton(onClick = { requestMore(refresh = true) }) { Text("Retry") }
-                }
-                if(selectedFiles.isNotEmpty()){
-                    Row(Modifier.fillMaxWidth().padding(horizontal=10.dp),verticalAlignment=Alignment.CenterVertically){
-                        Text("${selectedFiles.size} selected",Modifier.weight(1f),color=NexusVisual.text)
-                        if(selectedFiles.size==1)TextButton(onClick={details(selectedFiles.single())}){Text("Actions")}
-                        else if(selectedFiles.all{it.mime.startsWith("video/")})
-                            TextButton(onClick={NexusVideoCloudEdit.openAssembly(activity,selectedFiles.map{it.playbackItem()})}){
-                                Text("Assemble")
-                            }
-                        TextButton(onClick={selectedKeys=emptyList()}){Text("Clear")}
-                    }
-                }
-                if (busy && folderHasContent) LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp),
-                    color = NexusVisual.silver, trackColor = NexusVisual.panel)
-                if (failed && folderHasContent) {
-                    Text("Some folders could not be refreshed", color = NexusVisual.muted,
-                        style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(horizontal = 16.dp))
-                }
-            }
+        Box(Modifier.fillMaxSize()){
+        Column(Modifier.fillMaxSize()){
             if (folders.isNotEmpty() && rows.isNotEmpty()) {
                 val rail = rememberLazyListState()
                 val last by remember { derivedStateOf { rail.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1 } }
@@ -541,6 +466,71 @@ internal fun NexusCloudMediaPane(
                     }
                 }
             }
+        }
+        if(accounts.isNotEmpty()&&LocalNexusChromeVisible.current){
+            NexusFloatingPill(Modifier.align(Alignment.TopStart).statusBarsPadding().padding(start=6.dp,top=6.dp)){
+                if(selectedFiles.isNotEmpty()){
+                    NexusFloatingAction("Close","Clear selection"){selectedKeys=emptyList()}
+                    Box{
+                        var selectionMenu by remember{mutableStateOf(false)}
+                        NexusFloatingAction("Review","Selection actions"){selectionMenu=true}
+                        DropdownMenu(expanded=selectionMenu,onDismissRequest={selectionMenu=false}){
+                            DropdownMenuItem(text={Text("${selectedFiles.size} selected")},enabled=false,onClick={})
+                            DropdownMenuItem(text={Text("Select all loaded files")},onClick={selectionMenu=false;selectedKeys=rows.map{it.key}})
+                            if(selectedFiles.size==1)DropdownMenuItem(text={Text("File actions")},onClick={selectionMenu=false;details(selectedFiles.single())})
+                            if(selectedFiles.size>1&&selectedFiles.all{it.mime.startsWith("video/")})
+                                DropdownMenuItem(text={Text("Assemble")},onClick={
+                                    selectionMenu=false;NexusVideoCloudEdit.openAssembly(activity,selectedFiles.map{it.playbackItem()})
+                                })
+                        }
+                    }
+                }else{
+                    Box{
+                        var folderMenu by remember{mutableStateOf(false)}
+                        NexusFloatingAction("Folder","Folder path and actions"){folderMenu=true}
+                        DropdownMenu(expanded=folderMenu,onDismissRequest={folderMenu=false}){
+                            if(path!="/")DropdownMenuItem(text={Text("Parent folder")},onClick={folderMenu=false;up()})
+                            DropdownMenuItem(text={Text("Root")},onClick={folderMenu=false;navigate("/","")})
+                            val parts=path.split('/').filter(String::isNotBlank)
+                            parts.forEachIndexed{index,part->
+                                DropdownMenuItem(text={Text(part)},onClick={
+                                    folderMenu=false;navigate("/"+parts.take(index+1).joinToString("/"),activeAccount)
+                                })
+                            }
+                            if(path!="/"&&activeAccount.isNotBlank())DropdownMenuItem(text={Text("Use as download destination")},onClick={
+                                folderMenu=false;NexusPublicationFolders.choose(activity,activeAccount,path)
+                            })
+                            DropdownMenuItem(text={Text("Refresh folder")},onClick={folderMenu=false;requestMore(refresh=true)})
+                        }
+                    }
+                    Box{
+                        var mediaMenu by remember{mutableStateOf(false)}
+                        NexusFloatingAction("Filter","Media filter and layout"){mediaMenu=true}
+                        DropdownMenu(expanded=mediaMenu,onDismissRequest={mediaMenu=false}){
+                            if(query.trim().length>=2)DropdownMenuItem(text={Text("Search all folders")},onClick={mediaMenu=false;searchAllFolders=true})
+                            listOf("All","Images","Books","Videos","Audio","Assets").forEach{filter->
+                                DropdownMenuItem(text={Text(if(filter=="All")"All files" else filter)},onClick={
+                                    mediaMenu=false;selectedKeys=emptyList();onCategory(filter)
+                                })
+                            }
+                            HorizontalDivider()
+                            DropdownMenuItem(text={Text(if(coverView)"Book files" else "Book cover deck")},onClick={
+                                mediaMenu=false;coverView=!coverView;onCategory("Books")
+                            })
+                            DropdownMenuItem(text={Text(if(videoFeed)"Video files" else "Video playback feed")},onClick={
+                                mediaMenu=false;videoFeed=!videoFeed;onCategory("Videos")
+                            })
+                        }
+                    }
+                }
+            }
+        }
+        if(busy&&folderHasContent)LinearProgressIndicator(Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(2.dp),
+            color=NexusVisual.silver,trackColor=NexusVisual.panel)
+        if(failed)NexusFloatingPill(Modifier.align(Alignment.BottomStart).navigationBarsPadding().padding(8.dp)){
+            TextButton(onClick={requestMore(refresh=true)}){Text("Retry folder")}
+        }
+
         }
     }
 }
