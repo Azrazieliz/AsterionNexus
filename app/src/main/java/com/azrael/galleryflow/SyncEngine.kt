@@ -240,7 +240,10 @@ class SyncEngine(private val context: Context) {
                     "to reconcile history without an unbounded CHECK NEW scan.")
                 val newest = galleries.firstOrNull()?.stableId
                 if (entity.liveCursor.isNullOrBlank()) {
-                    if(targeted && galleries.isNotEmpty()){
+                    if(galleries.isNotEmpty()){
+                        // Initial sync of an already authorized source must
+                        // process its newest album, not silently skip it.
+                        // Existing tag, source and original validation stays intact.
                         val latest=galleries.first()
                         if(processGallery(entity,latest,adapter,db,files,flow,stats,progress,
                                 exactSelection=exactAlbumRequest,
@@ -250,14 +253,15 @@ class SyncEngine(private val context: Context) {
                         }else{
                             db.queueRetry(latest,"Initial new-album check incomplete")
                             stats.incompleteGalleries++
+                            db.setEntityError(entity.source,entity.entityId,"Initial album incomplete; retry retained")
                         }
                     }else{
-                        db.setLiveCursor(entity.source, entity.entityId, newest)
-                        progress(entity.displayName + ": Live baseline established")
+                        db.setEntityError(entity.source,entity.entityId,"No albums returned")
                     }
                     continue
                 }
                 val newOnes = galleries.takeWhile { it.stableId != entity.liveCursor }
+                var incomplete=false
                 for (gallery in newOnes.asReversed()) {
                     if (!SyncControl.checkpoint()) return
                     if(!targeted &&
@@ -269,10 +273,16 @@ class SyncEngine(private val context: Context) {
                                 entity.source==SourceId.COSPLAYTELE)) {
                         db.setLiveCursor(entity.source, entity.entityId, gallery.stableId)
                     } else {
+                        if(!SyncControl.isStopping()){
+                            db.queueRetry(gallery,"Live album incomplete")
+                            db.setEntityError(entity.source,entity.entityId,"Album incomplete; retry retained")
+                            stats.incompleteGalleries++
+                        }
+                        incomplete=true
                         break
                     }
                 }
-                db.setEntityError(entity.source, entity.entityId, null)
+                if(!incomplete&&!SyncControl.isStopping())db.setEntityError(entity.source, entity.entityId, null)
             } catch (t: Throwable) {
                 if (SyncControl.isStopping()) return
                 stats.errors++
