@@ -18,6 +18,18 @@ class AsterionContentSuggestionsTest {
         assertTrue(results.first().reason.contains("Core preferences"))
         assertEquals("Other landscape",results.last().title)
     }
+    @Test fun externalDiscoveryRetainsOriginalRouteAndLearnsPublicSearch(){
+        val candidate=IndexedItem("https://example.com/book.epub","Collected Essays",null,
+            "https://example.com","BOOKS","epub",1L,false,"Collected Essays.epub",
+            "https://example.com/catalogue","Example publisher","Example Author",listOf("Example Author"))
+        val pick=AsterionContentSuggestions.rankDiscovery(listOf(candidate),emptyList(),emptyList()).single()
+        assertTrue(pick.relevance>0)
+        assertTrue(pick.reason.contains("Related to your search"))
+        assertEquals(candidate.filename,pick.filename)
+        assertEquals(candidate.referer,pick.origin)
+        assertEquals(candidate.providerName,pick.source)
+        assertEquals(candidate.creators,pick.creators)
+    }
     @Test fun recommendationModulesPreserveOriginalContentClassification(){
         val cases=mapOf(
             "COSPLAY" to "COSPLAY",
