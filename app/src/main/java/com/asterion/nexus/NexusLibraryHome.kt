@@ -78,7 +78,7 @@ internal fun NexusLibraryHome(
     val picks by produceState(emptyList<NexusUnifiedEntry>(), refresh, recommendations, recommendationChanges) {
         value = if (recommendations) withContext(Dispatchers.IO) {
             runCatching {
-                AsterionContentSuggestions.discoveryPage(activity, "ALL", 0).picks.take(6).map {
+                AsterionContentSuggestions.homeRecommendations(activity).take(6).map {
                     NexusUnifiedEntry(it.title, it.reason, it.source, web = it.url,
                         preview = it.preview, area = it.area, kind = it.kind, origin = it.source)
                 }
