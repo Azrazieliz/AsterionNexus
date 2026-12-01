@@ -70,6 +70,8 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -500,11 +502,12 @@ private fun NexusHome(
     }
     val openNavigation by rememberUpdatedState(newValue={showMore=true})
     Box(Modifier.fillMaxSize().background(CanvasColor).systemBarsPadding().imePadding()
+        .semantics{customActions=listOf(CustomAccessibilityAction("Open navigation"){showMore=true;true})}
         .pointerInput(Unit){
             awaitEachGesture{
                 val down=awaitFirstDown(requireUnconsumed=false,pass=androidx.compose.ui.input.pointer.PointerEventPass.Initial)
                 // Observe a narrow corner, not the general scroll/swipe surface.
-                if(down.position.x<=28.dp.toPx()&&down.position.y<=40.dp.toPx()){
+                if(down.position.x<=52.dp.toPx()&&down.position.y<=40.dp.toPx()){
                     val origin=down.position
                     do{
                         val event=awaitPointerEvent(androidx.compose.ui.input.pointer.PointerEventPass.Initial)
