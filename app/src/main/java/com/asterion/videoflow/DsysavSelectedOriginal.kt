@@ -66,6 +66,19 @@ internal object DsysavSelectedOriginal {
             SecretKeySpec(KEY,"AES"),IvParameterSpec(IV))
         return cipher.doFinal(input)
     }
+    internal data class HttpSignatureInput(val parameters:String,val canonical:String)
+    /** HTTP Message Signatures cover the actual POST URI, not the
+     * encrypted payload's logical /videos/search route. */
+    internal fun httpSignatureInput(created:Long,id:String,contentDigest:String):HttpSignatureInput {
+        require(id.isNotBlank() && !id.contains('"') && !id.contains('\n'))
+        val params="(\\"@method\\" \\"@target-uri\\" \\"content-digest\\" "+
+            "\\"@created\\");created=$created;keyid=\\"$id\\";alg=\\"hmac-sha256\\""
+        val canonical="\\"@method\\": POST\\n\\"@target-uri\\": $API\\n"+
+            "content-digest: $contentDigest\\n\\"@created\\": $created\\n"+
+            "\\"@signature-params\\": $params"
+        return HttpSignatureInput(params,canonical)
+    }
+
     private fun post(context:Context,article:String,route:String,
                      params:JSONObject,config:JSONObject?=null):String {
         val payload=JSONObject(params.toString())
@@ -103,11 +116,9 @@ internal object DsysavSelectedOriginal {
                     throw IOException("DSYSAV selected API signing configuration missing")
                 val created=System.currentTimeMillis()/1000L
                 val contentDigest="sha-256=:"+base(digest("SHA-256",body))+":"
-                val sigParams="(\"@method\" \"@target-uri\" \"content-digest\" "+
-                    "\"@created\");created=$created;keyid=\"$signId\";alg=\"hmac-sha256\""
-                val signingText="\"@method\": POST\n\"@target-uri\": $API\n"+
-                    "content-digest: $contentDigest\n\"@created\": $created\n"+
-                    "\"@signature-params\": $sigParams"
+                val signature=httpSignatureInput(created,signId,contentDigest)
+                val sigParams=signature.parameters
+                val signingText=signature.canonical
                 val mac=Mac.getInstance("HmacSHA256")
                 mac.init(SecretKeySpec(signKey.toByteArray(Charsets.UTF_8),
                     "HmacSHA256"))
