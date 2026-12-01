@@ -79,6 +79,23 @@ class NexusTranslationQueue(context:Context){
             .setPersisted(true).setRequiredNetworkType(JobInfo.NETWORK_TYPE_NONE)
             .setRequiresBatteryNotLow(true).setRequiresStorageNotLow(true).setMinimumLatency(5000L).build())
     }
+    data class ActivityEntry(val sha:String,val name:String,val language:String,val state:String,
+        val next:Int,val total:Int,val detail:String)
+    /** A bounded view of the existing durable translation queue. */
+    fun activityPage(limit:Int=16):List<ActivityEntry>{
+        require(limit in 1..100)
+        val helper=DB(app)
+        val rows=try{
+            helper.readableDatabase.rawQuery("SELECT sha,language,state,next,total,error FROM jobs "+
+                "WHERE state<>'deferred_language' ORDER BY CASE WHEN state IN ('running','queued') THEN 0 "+
+                "WHEN state IN ('failed','waiting_remote','blocked_engine','language_review','blocked_layout','paused') THEN 1 ELSE 2 END,updated DESC LIMIT ?",
+                arrayOf(limit.toString())).use{c->
+                buildList{while(c.moveToNext())add(ActivityEntry(c.getString(0),"",c.getString(1),c.getString(2),
+                    c.getInt(3),c.getInt(4),c.getString(5).orEmpty()))}
+            }
+        }finally{helper.close()}
+        return rows.map{row->row.copy(name=registry.find(row.sha)?.displayName?:"Unavailable original")}
+    }
     fun status(sha:String):String{
         val helper=DB(app)
         try{helper.readableDatabase.rawQuery("SELECT state,next,total,error,output,language FROM jobs WHERE sha=?",arrayOf(sha)).use{c->
