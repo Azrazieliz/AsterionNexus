@@ -76,16 +76,14 @@ class MediaStoreFiles(private val context: Context, private val http: HttpClient
 
     fun download(gallery: GalleryMeta, media: MediaRef): DownloadOutcome {
         if (!SyncControl.checkpoint()) throw SyncCancelledException()
-        if(media.kind==MediaKind.ARCHIVE)
-            SyncControl.updateMessage("Resolving selected archive · "+gallery.title.take(90))
+        SyncControl.updateMessage("Resolving original file · "+gallery.title.take(90))
         val resolved = if (media.provider.equals("SoraFolder", ignoreCase = true)) {
             SoraFolderWebResolver(context).resolve(media.url)
         } else {
             http.resolveDownloadUrl(media.url, media.referer, media.provider)
         }
         val resolvedReferer = GalleryArchiveRefererPolicy.preferred(media)
-        if(media.kind==MediaKind.ARCHIVE)
-            SyncControl.updateMessage("Opening selected archive · "+gallery.title.take(90))
+        SyncControl.updateMessage("Opening original file · "+gallery.title.take(90))
         openWithFallback(media, resolved, resolvedReferer).use { response ->
             val responseMime = response.contentType?.lowercase()
             if (media.kind == MediaKind.ARCHIVE && responseMime?.startsWith("text/html") == true) {
@@ -103,6 +101,7 @@ class MediaStoreFiles(private val context: Context, private val http: HttpClient
             val ext = extensionFor(mime, dispositionName ?: response.finalUrl, media.kind)
             val filename = FlatStoragePolicy.filename(media, ext)
 
+            SyncControl.updateMessage("Receiving original bytes · "+gallery.title.take(90))
             val file = tempOriginal()
             val digest = MessageDigest.getInstance("SHA-256")
             var bytes = 0L
@@ -125,13 +124,13 @@ class MediaStoreFiles(private val context: Context, private val http: HttpClient
                         }
                         digest.update(buffer, 0, read)
                         bytes += read
-                        if(media.kind==MediaKind.ARCHIVE){
+                        if(media.kind!=MediaKind.IMAGE){
                             val now=android.os.SystemClock.elapsedRealtime()
                             if(now-lastProgress>=2000L){
                                 lastProgress=now
                                 val total=if(response.contentLength>0)
                                     " / "+(response.contentLength/1048576L)+" MiB" else ""
-                                SyncControl.updateMessage("Archive transfer · "+
+                                SyncControl.updateMessage("Original transfer · "+
                                     (bytes/1048576L)+" MiB"+total+" · "+gallery.title.take(60))
                             }
                         }
@@ -147,12 +146,13 @@ class MediaStoreFiles(private val context: Context, private val http: HttpClient
                     SyncControl.updateMessage("Verifying and extracting selected archive · "+gallery.title.take(90))
                 extracted=when{
                     media.kind!=MediaKind.ARCHIVE->emptyList()
-                    isZip(filename,mime)->extractZip(media,{file.inputStream()})
-                    isRar(filename,mime)->extractRar(media,{file.inputStream()})
+                    isZip(filename,mime)->extractZip(media,{file.inputStream()},verifiedFile=file)
+                    isRar(filename,mime)->extractRar(media,{file.inputStream()},verifiedFile=file)
                     media.archiveVideosOnly||media.expectedArchivePhotos!=null->
                         throw AdapterException("Archive format is not supported: $filename")
                     else->emptyList()
                 }
+                SyncControl.updateMessage("Saving verified original for cloud publication · "+gallery.title.take(70))
                 val accepted=stage(primary,media)
                 val members=extracted.map{ExtractedDownload(it.media,stage(it.staged,it.media))}
                 return DownloadOutcome(accepted,members)
@@ -260,12 +260,14 @@ class MediaStoreFiles(private val context: Context, private val http: HttpClient
     }
 
     private fun extractZip(
-        archive:MediaRef,open:()->java.io.InputStream,expectedHash:String?=null
+        archive:MediaRef,open:()->java.io.InputStream,expectedHash:String?=null,verifiedFile:File?=null
     ):List<StagedMember>{
-        val temp = File.createTempFile("galleryflow_", ".zip", context.cacheDir)
+        require(verifiedFile==null||expectedHash==null){"Previously saved archives require hash revalidation"}
+        // Freshly verified bytes already reside in a private seekable file.
+        val temp = verifiedFile ?: File.createTempFile("galleryflow_", ".zip", context.cacheDir)
         val createdFiles = mutableListOf<File>()
         try {
-            copyArchiveToTemp(open,temp,expectedHash)
+            if(verifiedFile==null)copyArchiveToTemp(open,temp,expectedHash)
             val zip = ZipFile(temp)
             if (zip.isEncrypted) {
                 val password = archive.archivePassword?.takeIf { it.isNotBlank() }
@@ -321,17 +323,18 @@ class MediaStoreFiles(private val context: Context, private val http: HttpClient
             createdFiles.forEach { it.delete() }
             throw t
         } finally {
-            runCatching { temp.delete() }
+            if(verifiedFile==null)runCatching { temp.delete() }
         }
     }
 
     private fun extractRar(
-        archive:MediaRef,open:()->java.io.InputStream,expectedHash:String?=null
+        archive:MediaRef,open:()->java.io.InputStream,expectedHash:String?=null,verifiedFile:File?=null
     ):List<StagedMember>{
-        val temp = File.createTempFile("galleryflow_", ".rar", context.cacheDir)
+        require(verifiedFile==null||expectedHash==null){"Previously saved archives require hash revalidation"}
+        val temp = verifiedFile ?: File.createTempFile("galleryflow_", ".rar", context.cacheDir)
         val createdFiles = mutableListOf<File>()
         try {
-            copyArchiveToTemp(open,temp,expectedHash)
+            if(verifiedFile==null)copyArchiveToTemp(open,temp,expectedHash)
 
             val password = archive.archivePassword?.takeIf { it.isNotBlank() }
             val rar = if (password == null) Archive(temp) else Archive(temp, password)
@@ -392,7 +395,7 @@ class MediaStoreFiles(private val context: Context, private val http: HttpClient
             createdFiles.forEach { it.delete() }
             throw t
         } finally {
-            runCatching { temp.delete() }
+            if(verifiedFile==null)runCatching { temp.delete() }
         }
     }
 
