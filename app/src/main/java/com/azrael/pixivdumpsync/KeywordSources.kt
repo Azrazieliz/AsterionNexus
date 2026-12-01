@@ -510,10 +510,14 @@ object KeywordSources {
 
     fun searchDetailed(context:Context,keyword:String,
                        area:VideoSearchArea=VideoSearchArea.PORN,
-                       indexPage:Int=0):SearchOutcome {
+                       indexPage:Int=0,externalOnly:Boolean=false):SearchOutcome {
         require(keyword.trim().isNotBlank()){"Enter a search term"}
         require(indexPage>=0){"Negative search page"}
-        val providers=searchProviders(context,area)
+        val registered=if(externalOnly)NexusSourceScope.registeredHosts(context) else emptySet()
+        val providers=searchProviders(context,area).filterNot{provider->
+            externalOnly&&provider.kind==SearchProviderKind.HTML&&
+                NexusSourceScope.covered(registered,provider.url.replace("{query}","sample").replace("{name}","sample"))
+        }
         val tasks=ArrayList<Pair<String,()->List<RankedHit>>>()
         // Internet indexes are PRIMARY. Individual provider adapters are
         // optional enrichment, never an allowlist or a prerequisite for search.
