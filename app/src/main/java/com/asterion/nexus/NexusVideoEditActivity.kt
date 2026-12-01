@@ -57,7 +57,10 @@ class NexusVideoEditActivity:Activity(){
             val restored=(0 until a.length()).map{i->
                 val j=a.getJSONObject(i)
                 val src=sources.getValue(j.getString("sha")).source
-                Row(src,j.getString("start"),j.getString("end"),src.audioTracks.firstOrNull()?.index?:-1)
+                val savedAudio=j.optInt("audio_track",src.audioTracks.firstOrNull()?.index?:-1)
+                val audio=if(savedAudio==-1||src.audioTracks.any{it.index==savedAudio})savedAudio
+                    else src.audioTracks.firstOrNull()?.index?:-1
+                Row(src,j.getString("start"),j.getString("end"),audio)
             }
             titleField.setText(d.optString("title",titleField.text.toString()))
             resolution.setSelection(d.optInt("resolution").coerceIn(0,4))
