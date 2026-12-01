@@ -46,7 +46,7 @@ def check():
     assert "librarySearch&&showSearch" in shell and "splashScreen.setOnExitAnimationListener" in shell
     cloud_media=(APP/"java/com/asterion/nexus/NexusCloudMediaPane.kt").read_text(encoding="utf-8")
     assert "client.cachedDirectoryPage(path, page, true)" in cloud_media
-    assert "client.listPageCached(path, page)" in cloud_media and "rememberLazyStaggeredGridState()" in cloud_media
+    assert "client.listPageCached(path, page)" in cloud_media and "NexusAdaptiveGallery(rows,density,{density=it}" in cloud_media, "Directory pagination and adaptive rendering required"
     assert "NexusFolderPolicy.directChild(path, child)" in cloud_media
     assert 'val folderKey = "folder:$accountScope"' in cloud_media
     assert 'listOf("All","Images","Books","Videos","Audio","Assets")' in cloud_media
@@ -325,8 +325,18 @@ def preview_cursor_regression():
     db.execute(sql,(3,100,"https://example.test/"))
     assert db.execute("SELECT discovered,last_check,cursor,history_complete,error FROM sources").fetchone()==(25,100,"newer-backfill",1,"history issue")
     discovery=source.split("fun refreshNexusDiscovery(",1)[1].split("fun scanSourceNow(",1)[0]
-    assert "previewOnly=true" in discovery and "source.enabled" in discovery and "SiteControls.any" in discovery
-    assert "submitOriginal(" not in discovery and "scanSourceNow(" not in discovery
+    assert "AppPower.enabled(context)" in discovery and "AsterionSearchHub.refreshPublicDiscovery(context,area,force=true" in discovery
+    hub=(APP/"java/com/azrael/pixivdumpsync/AsterionSearchHub.kt").read_text(encoding="utf-8")
+    refresh=hub.split("fun refreshPublicDiscovery(",1)[1].split("fun searchForNexus(",1)[0]
+    assert "dueDiscoverySeeds(modes" in refresh and "saveManualHistory=false,externalOnly=true" in refresh
+    assert "externalResults(context,search(" in refresh and "saveDiscovery(context,seed.term,seed.mode,answer)" in refresh
+    assert "NexusSourceScope.registeredHosts(context)" in hub and "NexusSourceScope.covered(hosts,it.url,it.referer)" in hub
+    save=hub.split("fun saveDiscovery(",1)[1].split("fun refreshPublicDiscovery(",1)[0]
+    assert "ProviderRetirement.isRetired(url)" in save and "it.upsertDiscovery(items)" in save
+    upsert=source.split("fun upsertDiscovery(",1)[1].split("\n    }",1)[0]
+    assert 'put("discovery_only",1)' in upsert and '"url=? AND discovery_only=1"' in upsert
+    for part in (discovery,refresh,save,upsert):
+        assert not any(token in part for token in ("submitOriginal(","scanSourceNow(","addVideo(","VideoEngine.launch(","ResourceDownloads.")), "Public discovery must not submit acquisition"
     print("PASS: online discovery preserves backfill state and cannot submit originals")
 
 def owner_taxonomy_regression():
