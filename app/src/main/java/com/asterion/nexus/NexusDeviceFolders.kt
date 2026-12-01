@@ -166,7 +166,7 @@ internal fun NexusDeviceFolders(
             var problem by remember(treeText,id,refresh){mutableStateOf("")}
             var columns by rememberSaveable{mutableIntStateOf(3)}
             var selected by rememberSaveable(treeText,id){mutableStateOf(emptyList<String>())}
-            val grid=key(treeText,id){rememberLazyStaggeredGridState()}
+            var last by remember(treeText,id){mutableIntStateOf(-1)}
             LaunchedEffect(treeText,id,refresh,offset){
                 if(!next)return@LaunchedEffect
                 busy=true
@@ -181,7 +181,6 @@ internal fun NexusDeviceFolders(
             }
             val shown=rows.filter{it.folder||NexusFolderPolicy.visible(category,it.name,it.mime,false)}
                 .filter{query.isBlank()||it.name.contains(query.trim(),ignoreCase=true)}
-            val last by remember{derivedStateOf{grid.layoutInfo.visibleItemsInfo.lastOrNull()?.index?:-1}}
             LaunchedEffect(last,shown.size,busy,next){
                 if(!busy&&next&&rows.isNotEmpty()&&(shown.isEmpty()||last>=shown.lastIndex-3))offset+=96
             }
@@ -193,36 +192,20 @@ internal fun NexusDeviceFolders(
                 TextButton(onClick={refresh++}){Text("Retry")}
             }
             Box(Modifier.weight(1f).fillMaxWidth()){
-            LazyVerticalStaggeredGrid(state=grid,columns=StaggeredGridCells.Fixed(columns),
-                modifier=Modifier.fillMaxSize().pointerInput(Unit){
-                    awaitEachGesture{
-                        var zoom=1f
-                        do{
-                            val event=awaitPointerEvent()
-                            if(event.changes.count{it.pressed}>=2){
-                                zoom*=event.calculateZoom()
-                                if(zoom>=1.24f||zoom<=.81f){
-                                    columns=(columns+if(zoom>=1.24f)-1 else 1).coerceIn(2,5);zoom=1f
-                                }
-                                event.changes.forEach{it.consume()}
-                            }
-                        }while(event.changes.any{it.pressed})
-                    }
-                },horizontalArrangement=Arrangement.spacedBy(2.dp),verticalItemSpacing=2.dp){
-                deviceItems(shown,key={it.id}){row->
-                    DeviceTile(row,row.id in selected,onLong={if(!row.folder)toggle(row)},onOpen={
+            key(treeText,id){
+            NexusAdaptiveGallery(shown,columns,{columns=it},Modifier.fillMaxSize(),
+                keyOf={it.uri.toString()+":"+it.modified+":"+it.size},
+                initialRatio={if(it.folder)1.3f else if(it.mime.startsWith("video/"))16f/9f else if(it.mime.startsWith("image/"))1f else 3.8f},
+                onVisible={last=it},
+                footer={
+                    if(shown.isEmpty()&&!busy&&!next&&problem.isBlank())Text("No matching files",color=NexusVisual.muted,modifier=Modifier.padding(12.dp))
+                    if(next&&!busy)TextButton(onClick={offset+=96},modifier=Modifier.fillMaxWidth()){Text("More files")}
+                }){row,cellSize,onRatio->
+                    DeviceTile(row,row.id in selected,cellSize,onRatio,onLong={if(!row.folder)toggle(row)},onOpen={
                         if(row.folder){selected=emptyList();history=history+row.id;names=names+row.name}
                         else if(selected.isNotEmpty())toggle(row)
                         else onOpen(row.uri,row.mime,row.name,-1)
                     })
-                }
-                if(shown.isEmpty()&&!busy&&!next&&problem.isBlank())item(span=StaggeredGridItemSpan.FullLine){
-                    Box(Modifier.fillMaxWidth().padding(32.dp),contentAlignment=Alignment.Center){
-                        Text("No matching files",color=NexusVisual.muted)
-                    }
-                }
-                if(next&&!busy)item(span=StaggeredGridItemSpan.FullLine){
-                    TextButton(onClick={offset+=96},modifier=Modifier.fillMaxWidth()){Text("More files")}
                 }
             }
             if(selected.isNotEmpty())NexusFloatingPill(Modifier.align(Alignment.BottomStart).navigationBarsPadding().padding(8.dp)){
@@ -265,7 +248,7 @@ internal fun NexusDeviceFolders(
 private val localPreviewSlots=Dispatchers.IO.limitedParallelism(2)
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun DeviceTile(row:DeviceChild,selected:Boolean,onLong:()->Unit,onOpen:()->Unit){
+private fun DeviceTile(row:DeviceChild,selected:Boolean,cellSize:Modifier,onRatio:(Float)->Unit,onLong:()->Unit,onOpen:()->Unit){
     val context=LocalContext.current
     val preview by produceState<Bitmap?>(null,row.uri,row.modified,row.size){
         if(!row.folder)value=withContext(localPreviewSlots){
@@ -276,9 +259,8 @@ private fun DeviceTile(row:DeviceChild,selected:Boolean,onLong:()->Unit,onOpen:(
             }else null
         }
     }
-    val ratio=preview?.let{it.width.toFloat()/it.height.coerceAtLeast(1)}?.coerceIn(.35f,3.8f)
-        ?:if(row.folder)1.3f else if(row.mime.startsWith("video/"))16f/9f else .85f
-    Box(Modifier.fillMaxWidth().aspectRatio(ratio).background(NexusVisual.imageBackdrop)
+    preview?.let{bitmap->SideEffect{onRatio(bitmap.width.toFloat()/bitmap.height.coerceAtLeast(1))}}
+    Box(cellSize.background(NexusVisual.imageBackdrop)
         .combinedClickable(onClick=onOpen,onLongClick=onLong),contentAlignment=Alignment.Center){
         if(preview!=null)Image(preview!!.asImageBitmap(),row.name,Modifier.fillMaxSize(),contentScale=ContentScale.Fit)
         else Column(Modifier.padding(9.dp),horizontalAlignment=Alignment.CenterHorizontally){
