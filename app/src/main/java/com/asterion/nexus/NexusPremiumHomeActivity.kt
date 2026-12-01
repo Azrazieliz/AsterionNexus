@@ -511,7 +511,7 @@ private fun NexusHome(
     val scrollObserver=remember{
         object:NestedScrollConnection{
             override fun onPreScroll(available:Offset,source:NestedScrollSource):Offset{
-                if(kotlin.math.abs(available.y)>1f){
+                if(kotlin.math.abs(available.y)>1f||kotlin.math.abs(available.x)>1f){
                     chromeVisible=false;scrollEpoch++
                 }
                 return Offset.Zero
@@ -520,8 +520,8 @@ private fun NexusHome(
     }
     LaunchedEffect(scrollEpoch){if(scrollEpoch>0){kotlinx.coroutines.delay(750L);chromeVisible=true}}
     LaunchedEffect(section){chromeVisible=true;showStorage=false;showTools=false;toolGroup=""}
-    val mediaWorkspace=section in setOf("Home","Library","CoreGallery","Suggestions")
-    CompositionLocalProvider(LocalNexusChromeVisible provides (chromeVisible||showMore||showTools||showStorage)){
+    val mediaWorkspace=section in setOf("Home","Library","CoreGallery","Suggestions","Collections","Preference suggestions")
+    CompositionLocalProvider(LocalNexusChromeVisible provides (!showSearch&&(chromeVisible||showMore||showTools||showStorage))){
     Box(Modifier.fillMaxSize().background(CanvasColor).imePadding().nestedScroll(scrollObserver)
         .semantics{customActions=listOf(CustomAccessibilityAction("Open navigation"){showMore=true;true})}
         .pointerInput(Unit){
@@ -650,7 +650,7 @@ private fun NexusHome(
         // toolbar or modal command board. Controls are restored after scrolling.
         val controlsModifier=if(mediaWorkspace)Modifier.align(Alignment.TopEnd).statusBarsPadding().padding(top=6.dp,end=8.dp)
             else Modifier.align(Alignment.BottomEnd).navigationBarsPadding().padding(end=8.dp,bottom=8.dp)
-        AnimatedVisibility(visible=chromeVisible||showMore||showTools||showStorage,
+        AnimatedVisibility(visible=(!librarySearch||!showSearch)&&(chromeVisible||showMore||showTools||showStorage),
             modifier=controlsModifier,enter=fadeIn(tween(100)),exit=fadeOut(tween(120))){
             NexusFloatingPill{
                 if(destination=="Library")Box{
