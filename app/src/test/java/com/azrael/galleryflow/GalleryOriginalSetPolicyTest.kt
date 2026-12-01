@@ -40,6 +40,21 @@ class GalleryOriginalSetPolicyTest {
         assertFalse(GalleryOriginalSetPolicy.complete(
             setOf("selected-photo-02"),setOf("stale-photo")))
     }
+    @Test fun independentlyVerifiedMemberCanCompleteAnOtherwiseEmptyManifest(){
+        assertFalse(GalleryOriginalSetPolicy.complete(emptySet(),emptySet()))
+        assertTrue(GalleryOriginalSetPolicy.complete(emptySet(),emptySet(),verifiedIndependentMember=true))
+        assertFalse(GalleryOriginalSetPolicy.complete(setOf("required"),emptySet(),verifiedIndependentMember=true))
+    }
+    @Test fun missingVideoOnlyArchiveMembersRequireRecovery(){
+        val url="https://example.test/album.zip"
+        val archive=MediaRef(SourceId.COSPLAYTELE,"archive","album",0,url,url,url,kind=MediaKind.ARCHIVE,
+            archiveVideosOnly=true)
+        assertTrue(GalleryOriginalSetPolicy.archiveNeedsRecovery(archive,emptyList(),emptySet()))
+        val member=MediaRecord(archive.source,"member","album","site",0,"archive:"+url+"#video.mp4",
+            "content://media/1","video.mp4",TransferState.COMPLETE,null,null,null)
+        assertTrue(GalleryOriginalSetPolicy.archiveNeedsRecovery(archive,listOf(member),emptySet()))
+        assertFalse(GalleryOriginalSetPolicy.archiveNeedsRecovery(archive,listOf(member),setOf("member")))
+    }
     @Test fun deduplicatedVerifiedFileCanStillCompleteItsOwnOriginal(){
         assertTrue(GalleryOriginalSetPolicy.complete(
             setOf("a","b"),setOf("a","b","historic-unrelated")))
