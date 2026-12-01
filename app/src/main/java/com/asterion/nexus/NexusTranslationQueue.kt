@@ -300,6 +300,10 @@ class NexusTranslationQueue(context:Context){
                 registry.linkDerivative(edition.sha256,item.sha256,"translated_from",revision)
                 val review=if(NexusComicEdition.supports(job.mime))ZipFile(output).use{zip->val report=org.json.JSONObject(zip.getInputStream(zip.getEntry("nexus-review.json")).bufferedReader().use{it.readText()});"Lettering draft: "+report.getInt("replaced_bubbles")+" bubbles replaced; "+report.getInt("unresolved")+" unresolved records; visual QA required"} else "English draft; native fidelity and layout QA pending"
                 update(job.sha,"draft_verified",review,output=edition.sha256)
+                // Publish the independent, visibly labelled draft through the
+                // established verified cloud ledger. This is not a quality
+                // acceptance claim and never overwrites the original edition.
+                NexusCloudPublication.enqueueIfConnected(app,edition)
                 work.deleteRecursively()
             }else update(job.sha,"queued")
         }}catch(e:InterruptedException){update(job.sha,"queued","Interrupted safely; will resume")}
