@@ -79,7 +79,7 @@ internal object DsysavSelectedOriginal {
         val body=JSONObject().put("sign",sign).put("nonce",nonce)
             .put("timestamp",timestamp).put("data",data)
             .toString().toByteArray(Charsets.UTF_8)
-        val conn=(NetworkRoute.javaProxy(context,article)?.let{
+        val conn=(NetworkRoute.javaProxyForSelected(context,article,API)?.let{
             URL(API).openConnection(it)
         }?:URL(API).openConnection()) as HttpURLConnection
         try {
@@ -105,7 +105,7 @@ internal object DsysavSelectedOriginal {
                 val contentDigest="sha-256=:"+base(digest("SHA-256",body))+":"
                 val sigParams="(\"@method\" \"@target-uri\" \"content-digest\" "+
                     "\"@created\");created=$created;keyid=\"$signId\";alg=\"hmac-sha256\""
-                val signingText="\"@method\": POST\n\"@target-uri\": $route\n"+
+                val signingText="\"@method\": POST\n\"@target-uri\": $API\n"+
                     "content-digest: $contentDigest\n\"@created\": $created\n"+
                     "\"@signature-params\": $sigParams"
                 val mac=Mac.getInstance("HmacSHA256")
