@@ -586,16 +586,11 @@ internal fun NexusSearchTile(entry:NexusUnifiedEntry,onDismissRecommendation:(()
                         .background(NexusVisual.imageBackdrop))
                 }
             }
-            Column(Modifier.padding(horizontal=10.dp,vertical=9.dp)){
-                Text(entry.title,color=C_TEXT,fontWeight=FontWeight.Medium,fontSize=14.sp,maxLines=2,overflow=TextOverflow.Ellipsis)
-                if(entry.creators.isNotEmpty()){
-                    Spacer(Modifier.height(4.dp))
-                    Text(entry.creators.joinToString(", "),color=C_MUTED,fontSize=11.sp,maxLines=1,overflow=TextOverflow.Ellipsis)
-                }
-                if(onDismissRecommendation!=null&&entry.detail.isNotBlank()){
-                    Text(entry.detail,color=C_MUTED,fontSize=11.sp,maxLines=2,overflow=TextOverflow.Ellipsis)
-                }
-            }
+            // Never reserve a caption panel beneath visual content. Identity,
+            // source, title and recommendation explanation remain in details.
+            // Nonvisual records still need a compact readable identifier.
+            if(entry.preview.isNullOrBlank())Text(entry.title,color=C_TEXT,fontSize=12.sp,
+                maxLines=2,overflow=TextOverflow.Ellipsis,modifier=Modifier.padding(6.dp))
         }
         DropdownMenu(expanded=menu,onDismissRequest={menu=false}){
             DropdownMenuItem(text={Text("Source details")},onClick={menu=false;details=true})
@@ -680,19 +675,17 @@ internal suspend fun acquireNexusEntry(activity:Activity,item:NexusUnifiedEntry)
 
 @Composable
 private fun NexusDonorModules(onRoute: (String) -> Unit){
-    LazyVerticalGrid(columns=GridCells.Fixed(2),contentPadding=PaddingValues(horizontal=10.dp,vertical=6.dp),
-        horizontalArrangement=Arrangement.spacedBy(8.dp),verticalArrangement=Arrangement.spacedBy(8.dp)){
+    LazyVerticalGrid(columns=GridCells.Adaptive(112.dp),contentPadding=PaddingValues(4.dp),
+        horizontalArrangement=Arrangement.spacedBy(2.dp),verticalArrangement=Arrangement.spacedBy(2.dp)){
         items(AcquisitionModule.entries,key={it.name}){ module ->
-            Surface(modifier=Modifier.fillMaxWidth().aspectRatio(1.48f).clickable { onRoute(module.route) },
-                shape=RoundedCornerShape(18.dp),color=C_CARD,border=BorderStroke(.6.dp,C_BORDER)){
-                Column(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(NexusVisual.raisedPanel,C_CARD))).padding(14.dp),horizontalAlignment=Alignment.CenterHorizontally,
-                    verticalArrangement=Arrangement.Center){
-                    Icon(painterResource(module.symbol),contentDescription=null,
-                        modifier=Modifier.size(42.dp),tint=C_SILVER)
-                    Spacer(Modifier.height(9.dp))
-                    Text(module.title,color=C_TEXT,fontWeight=FontWeight.Medium,fontSize=15.sp,
-                        maxLines=2,textAlign=androidx.compose.ui.text.style.TextAlign.Center)
-                }
+            Column(Modifier.fillMaxWidth().heightIn(min=86.dp).clickable { onRoute(module.route) }
+                .padding(8.dp),horizontalAlignment=Alignment.CenterHorizontally,
+                verticalArrangement=Arrangement.Center){
+                Icon(painterResource(module.symbol),contentDescription=null,
+                    modifier=Modifier.size(30.dp),tint=C_SILVER)
+                Spacer(Modifier.height(5.dp))
+                Text(module.title,color=C_TEXT,fontWeight=FontWeight.Medium,fontSize=13.sp,
+                    maxLines=2,textAlign=androidx.compose.ui.text.style.TextAlign.Center)
             }
         }
     }
