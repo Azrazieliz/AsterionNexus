@@ -187,14 +187,22 @@ object XPhotoEngine {
                 // Drain existing downloads FIRST: the previous order scanned
                 // hundreds of remote accounts before touching 2,300+ queued photos.
                 var processed=0
+                var publicationDeferred=false
                 val deadline=android.os.SystemClock.elapsedRealtime()+90000L
                 fun drainQueued(max:Int){
                     while(AppPower.enabled(context) && processed<max &&
                         android.os.SystemClock.elapsedRealtime()<deadline){
-                        val photo=db.next()?:break
+                        val photo=db.next(targetSource)?:break
+                        val uploadScope=try{
+                            com.asterion.nexus.NexusCloudPublication.artworkIngressScope(context,"x")
+                        }catch(deferred:com.asterion.nexus.ArtworkIngressDeferred){
+                            publicationDeferred=true
+                            onStatus(deferred.message.orEmpty())
+                            break
+                        }
                         db.change(photo.id,"running")
                         try{
-                            val saved=fetchPhoto(context,photo.photo){
+                            val saved=fetchPhoto(context,photo.photo,uploadScope){
                                 pausedPhotos.contains(photo.id) ||
                                 !AppPower.enabled(context)
                             }
@@ -251,13 +259,13 @@ object XPhotoEngine {
                 drainQueued(60)
                 // Continue in a later durable worker pass, not as an endless
                 // foreground freeze when thousands of media jobs are pending.
-                if(AppPower.enabled(context) && db.next()!=null)
-                    XPhotoScheduler.requestImmediate(context,true)
+                if(!publicationDeferred && AppPower.enabled(context) && db.next(targetSource)!=null)
+                    XPhotoScheduler.requestImmediate(context,true,targetSource)
 
             }
         }finally{working.set(false)}
     }
-    private fun fetchPhoto(context:Context,source:String,
+    private fun fetchPhoto(context:Context,source:String,uploadScope:String,
                            stop:()->Boolean={false}):String {
         val remote=URI(source)
         require(remote.scheme=="https" && remote.host=="pbs.twimg.com" &&
@@ -295,7 +303,7 @@ object XPhotoEngine {
                             }
                         }
                         val item=com.asterion.nexus.NexusCloudPublication.stage(
-                            context,checked,"$fileBase.$ext",mime,"x",source,length.coerceAtLeast(-1L))
+                            context,checked,"$fileBase.$ext",mime,"x",source,length.coerceAtLeast(-1L),requestedUploadScope=uploadScope)
                         return com.asterion.nexus.NexusLibraryProvider.uriFor(context,item.sha256).toString()
                     }
                 }finally{connection.disconnect()}

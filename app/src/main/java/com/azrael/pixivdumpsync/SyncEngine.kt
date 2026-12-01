@@ -23,6 +23,8 @@ class SyncEngine(private val context: Context) {
         var errors: Int = 0
     )
 
+    private val artworkDeferred=AtomicReference<String?>(null)
+
     private enum class WorkResult {
         DONE,
         SKIPPED,
@@ -64,6 +66,7 @@ class SyncEngine(private val context: Context) {
             return stats
         }
 
+        artworkDeferred.set(null)
         // Historical Kuroha file scanning has been superseded by the
         // planned Nexus Fusion inventory. Pixiv runs immediately against
         // its own durable work/page database; never delay Backfill on SAF.
@@ -122,7 +125,7 @@ class SyncEngine(private val context: Context) {
                 )
             }
 
-            finalMessage = if (SyncControl.snapshot().stopping) {
+            finalMessage = artworkDeferred.get() ?: if (SyncControl.snapshot().stopping) {
                 "Stopped"
             } else {
                 "${modeLabel(mode)} complete"
@@ -840,14 +843,20 @@ class SyncEngine(private val context: Context) {
             }
 
             if (!onDisk) {
-                FileStore.saveImage(
-                    context = context,
-                    imageUrl = imageUrl,
-                    filename = filename,
-                    referer = "https://www.pixiv.net/artworks/$id",
-                    knownMissing = true
-                )
-                stats.pagesDownloaded++
+                try{
+                    FileStore.saveImage(
+                        context = context,
+                        imageUrl = imageUrl,
+                        filename = filename,
+                        referer = "https://www.pixiv.net/artworks/$id",
+                        knownMissing = true
+                    )
+                    stats.pagesDownloaded++
+                }catch(deferred:com.asterion.nexus.ArtworkIngressDeferred){
+                    artworkDeferred.compareAndSet(null,deferred.message)
+                    SyncControl.stop()
+                    return WorkResult.STOPPED
+                }
             }
 
             db.markPageSaved(

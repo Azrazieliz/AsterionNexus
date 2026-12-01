@@ -90,6 +90,7 @@ object FileStore {
     ) {
         if (!knownMissing && exists(context, filename)) return
 
+        val uploadScope=com.asterion.nexus.NexusCloudPublication.artworkIngressScope(context,"kuroha")
         val conn = URL(imageUrl).openConnection() as HttpURLConnection
         NetworkRequestRegistry.register(conn)
         try {
@@ -117,7 +118,7 @@ object FileStore {
                     header, header.size)
                 com.asterion.nexus.NexusCloudPublication.stage(
                     context, guard, filename, mime, "kuroha", imageUrl,
-                    conn.contentLengthLong.coerceAtLeast(-1L))
+                    conn.contentLengthLong.coerceAtLeast(-1L),requestedUploadScope=uploadScope)
             }
         } catch (problem: Exception) {
             if (SyncControl.isStopping()) throw SyncCancelledException()

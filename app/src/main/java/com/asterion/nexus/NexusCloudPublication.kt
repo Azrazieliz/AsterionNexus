@@ -11,6 +11,8 @@ import com.azrael.pixivdumpsync.NduUploadEngine
 import com.openlocal.office.core.FgTeraboxClient
 import java.io.InputStream
 
+internal class ArtworkIngressDeferred(message:String):java.io.IOException(message)
+
 /** Reuse the donor's durable upload ledger and verified remote receipts.
  * Local originals are retained until a separate, owner-approved cleanup policy.
  */
@@ -112,6 +114,38 @@ object NexusCloudPublication {
         item.mime.contains("epub")||item.mime.contains("pdf")||
             (item.sourceKind=="nexus-translation"&&NexusBookIndex.supported(item.mime))->"books"
         else->"originals"
+    }
+
+    // Automatic artwork synchronisation may not fill the phone while
+    // publication is blocked. These are transient backpressure thresholds,
+    // not limits on the cloud catalogue or the number of followed creators.
+    private val verifiedArtworkFolders=mutableMapOf<String,Long>()
+    @Synchronized internal fun artworkIngressScope(context:Context,category:String):String{
+        require(category=="x"||category=="kuroha")
+        val scope=uploadScope(context)?:throw ArtworkIngressDeferred("Artwork sync waiting for a connected TeraBox publication account")
+        val usage=NexusRegistry(context).artworkStagingUsage()
+        if(usage[0]>=32||usage[1]>=128L*1024*1024){
+            NduCloudScheduler.requestImmediate(context)
+            throw ArtworkIngressDeferred("Artwork sync waiting for pending TeraBox publications; no new originals fetched")
+        }
+        val browser=publicationScope(context)
+        val account=NduSettings.uploadAccount(context,browser)
+            ?:throw ArtworkIngressDeferred("Artwork sync waiting for an authorized TeraBox account")
+        val key=scope+":"+category
+        val now=android.os.SystemClock.elapsedRealtime()
+        if(now-(verifiedArtworkFolders[key]?:-120000L)>=60000L){
+            try{
+                check(account.scope==scope)
+                NexusPublicationFolders.resolveForAccount(context,account,category)
+                verifiedArtworkFolders[key]=now
+            }catch(failure:Exception){
+                verifiedArtworkFolders.remove(key)
+                throw ArtworkIngressDeferred("Artwork sync waiting for a verified existing TeraBox destination")
+            }
+        }
+        if(uploadScope(context)!=scope||!NduSettings.stillAuthorized(context,account))
+            throw ArtworkIngressDeferred("Artwork publication account changed; retry after reconnecting")
+        return scope
     }
 
     internal fun stage(context:Context,input:InputStream,name:String,mime:String,category:String,

@@ -249,6 +249,15 @@ public final class NexusRegistry {
         return rows;
     }
 
+    public long[] artworkStagingUsage(){
+        Database helper=new Database(app);
+        try(Cursor c=helper.getReadableDatabase().rawQuery(
+            "SELECT COUNT(*),COALESCE(SUM(o.byte_length),0) FROM publication_staging s JOIN originals o ON o.sha256=s.sha256 WHERE o.mime LIKE 'image/%' AND NOT EXISTS (SELECT 1 FROM local_evictions e WHERE e.sha256=s.sha256 AND e.state='EVICTED')",null)){
+            if(c.moveToFirst())return new long[]{c.getLong(0),c.getLong(1)};
+            return new long[]{0,0};
+        }finally{helper.close();}
+    }
+
     public List<Item> publicationStaging(int limit){
         if(limit<1||limit>200)throw new IllegalArgumentException("Invalid staged page limit");
         ArrayList<Item> rows=new ArrayList<>();
