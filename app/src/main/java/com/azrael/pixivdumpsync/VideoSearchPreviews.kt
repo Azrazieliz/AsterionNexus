@@ -211,11 +211,7 @@ object VideoSearchPreviews {
                 val bytes=connection.getInputStream().use{input->
                     val buffer=java.io.ByteArrayOutputStream()
                     val chunk=ByteArray(16384)
-                    while(buffer.size()<2_000_000){
-                        val n=input.read(chunk,0,minOf(chunk.size,2_000_000-buffer.size()))
-                        if(n<0)break
-                        buffer.write(chunk,0,n)
-                    }
+                    ThumbnailPayloadLimit.copy(input,buffer,2_000_000L)
                     buffer.toByteArray()
                 }
                 require(bytes.size in 200..2_000_000)
@@ -226,8 +222,10 @@ object VideoSearchPreviews {
                 require(mime.startsWith("image/") || jpeg || png || webp){
                     "Publisher returned HTML/challenge instead of poster bytes"
                 }
-                // Two-megabyte JPEGs can expand to enormous Android bitmaps;
-                // decode dimensions first and scale to the 85dp preview card.
+                // The current UI includes full-width media cards. Keep a
+                // useful display-sized decode of the publisher-supplied image,
+                // without altering its contents or access restrictions.
+                // The existing byte and memory-cache bounds still apply.
                 val bounds=BitmapFactory.Options().apply{inJustDecodeBounds=true}
                 BitmapFactory.decodeByteArray(bytes,0,bytes.size,bounds)
                 require(bounds.outWidth in 1..20_000 &&
@@ -235,7 +233,7 @@ object VideoSearchPreviews {
                     "Invalid or oversized image header"
                 }
                 var sample=1
-                while(maxOf(bounds.outWidth,bounds.outHeight)/sample>350)
+                while(maxOf(bounds.outWidth,bounds.outHeight)/sample>768)
                     sample*=2
                 BitmapFactory.decodeByteArray(bytes,0,bytes.size,
                     BitmapFactory.Options().apply{
