@@ -69,13 +69,13 @@ internal fun NexusLibraryHome(
     modifier: Modifier,
     refresh: Boolean,
     onRoute: (String) -> Unit,
-    onRead: (Uri, String, String, Int) -> Unit
+    onRead: (Uri, String, String, Int) -> Unit,
+    customization:Boolean=false,
+    onCloseCustomization:()->Unit={}
 ) {
     val activity = LocalContext.current as Activity
     val registry = remember(activity) { NexusRegistry(activity) }
     val prefs = remember(activity) { activity.getSharedPreferences("nexus_home", Context.MODE_PRIVATE) }
-    var customization by remember { mutableStateOf(false) }
-    var shortcuts by remember { mutableStateOf(prefs.getStringSet("shortcuts", homeShortcuts.keys).orEmpty().toSet()) }
     var recommendations by remember { mutableStateOf(prefs.getBoolean("recommendations", true)) }
     var continuation by remember { mutableStateOf(prefs.getBoolean("continuation", true)) }
     var recommendationChanges by remember { mutableStateOf(0) }
@@ -104,47 +104,26 @@ internal fun NexusLibraryHome(
             }.getOrDefault(emptyList())
         } else emptyList()
     }
-    LazyColumn(modifier, contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        item {
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Spacer(Modifier.weight(1f))
-                Column {
-                    TextButton(onClick = { customization = true }) { Text("Customize") }
-                    DropdownMenu(expanded = customization, onDismissRequest = { customization = false }) {
-                        homeShortcuts.forEach { (key, label) ->
-                            DropdownMenuItem(text = { Text(label) }, trailingIcon = {
-                                Checkbox(checked = key in shortcuts, onCheckedChange = null)
-                            }, onClick = {
-                                shortcuts = if (key in shortcuts) shortcuts - key else shortcuts + key
-                                prefs.edit().putStringSet("shortcuts", shortcuts).apply()
-                            })
-                        }
-                        DropdownMenuItem(text = { Text("Continue reading and watching") }, trailingIcon = {
-                            Checkbox(checked = continuation, onCheckedChange = null)
-                        }, onClick = {
-                            continuation = !continuation
-                            prefs.edit().putBoolean("continuation", continuation).apply()
-                        })
-                        DropdownMenuItem(text = { Text("Recommendations") }, trailingIcon = {
-                            Checkbox(checked = recommendations, onCheckedChange = null)
-                        }, onClick = {
-                            recommendations = !recommendations
-                            prefs.edit().putBoolean("recommendations", recommendations).apply()
-                        })
-                    }
-                }
+    if(customization)androidx.compose.material3.AlertDialog(
+        onDismissRequest=onCloseCustomization,
+        title={Text("Home content")},
+        text={Column{
+            Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
+                Text("Continue reading and watching",Modifier.weight(1f))
+                androidx.compose.material3.Switch(checked=continuation,onCheckedChange={
+                    continuation=it;prefs.edit().putBoolean("continuation",it).apply()
+                })
             }
-        }
-        if (shortcuts.isNotEmpty()) item {
-            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                items(homeShortcuts.keys.filter { it in shortcuts }) { route ->
-                    OutlinedButton(onClick = { onRoute(route) }) { Text(homeShortcuts.getValue(route)) }
-                }
+            Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
+                Text("Recommendations",Modifier.weight(1f))
+                androidx.compose.material3.Switch(checked=recommendations,onCheckedChange={
+                    recommendations=it;prefs.edit().putBoolean("recommendations",it).apply()
+                })
             }
-        }
+        }},confirmButton={TextButton(onClick=onCloseCustomization){Text("Close")}})
+    LazyColumn(modifier,contentPadding=PaddingValues(0.dp),
+        verticalArrangement=Arrangement.spacedBy(3.dp)){
         if (reading.isNotEmpty()) {
-            item { Text("Continue reading", style = MaterialTheme.typography.titleMedium) }
             item {
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     items(reading, key = { "reading:${it.uri()}" }) { entry ->
@@ -156,7 +135,6 @@ internal fun NexusLibraryHome(
             }
         }
         if (watching.isNotEmpty()) {
-            item { Text("Continue watching", style = MaterialTheme.typography.titleMedium) }
             item {
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     items(watching, key = { "watching:${it.uri()}" }) { entry ->
@@ -182,7 +160,6 @@ internal fun NexusLibraryHome(
             }
         }
         if (picks.isNotEmpty()) {
-            item { Text("Recommended", style = MaterialTheme.typography.titleMedium) }
             item {
                 LazyRow(horizontalArrangement=Arrangement.spacedBy(10.dp)) {
                     items(picks,key={"pick:${it.web}"}){pick->
@@ -215,6 +192,11 @@ internal fun NexusLibraryHome(
             }
         }
         if (status.isNotBlank()) item { Text(status, style = MaterialTheme.typography.bodySmall) }
+        if(reading.isEmpty()&&watching.isEmpty()&&picks.isEmpty())item{
+            Box(Modifier.fillMaxWidth().padding(12.dp),contentAlignment=Alignment.Center){
+                Text("No recent content",style=MaterialTheme.typography.bodySmall,color=NexusVisual.muted)
+            }
+        }
     }
 }
 
