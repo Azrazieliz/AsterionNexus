@@ -11,11 +11,11 @@ object NexusVideoInputs{
     const val LIMIT=8L*1024*1024*1024
     private var leases=0
     private fun dir(context:Context)=File(context.cacheDir,"nexus-video-inputs")
-    @Synchronized fun begin(context:Context){if(leases==0)dir(context).deleteRecursively();leases++}
-    @Synchronized fun end(context:Context){if(leases>0)leases--;if(leases==0)dir(context).deleteRecursively()}
+    @JvmStatic @Synchronized fun begin(context:Context){if(leases==0)dir(context).deleteRecursively();leases++}
+    @JvmStatic @Synchronized fun end(context:Context){if(leases>0)leases--;if(leases==0)dir(context).deleteRecursively()}
     @JvmStatic @Synchronized fun file(context:Context,item:NexusRegistry.Item):File{
         val registry=NexusRegistry(context)
-        if(registry.localPresent(item)){
+        if(registry.localPresent(item)&&!registry.isPublicationStaging(item.sha256)){
             check(registry.verifyOriginal(item)){"Local original failed verification"}
             return registry.original(item)
         }
@@ -31,7 +31,8 @@ object NexusVideoInputs{
         check(item.length<=LIMIT-used&&folder.usableSpace>=item.length+256L*1024*1024){"Insufficient temporary storage for selected cloud videos (8 GiB session limit)"}
         val part=File.createTempFile("source-",".part",folder)
         try{
-            ParcelFileDescriptor.AutoCloseInputStream(NexusCloudRetention.openEvicted(context,item)).use{input->
+            val original=NexusLibraryProvider.uriFor(context,item.sha256)
+            (context.contentResolver.openInputStream(original)?:throw IOException("Verified video source unavailable")).use{input->
                 part.outputStream().use{output->
                     val bytes=ByteArray(262144);var count=0L
                     while(true){
