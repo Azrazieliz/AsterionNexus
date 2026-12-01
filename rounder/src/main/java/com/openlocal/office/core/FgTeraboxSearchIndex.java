@@ -27,6 +27,8 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
         void onProgress(String response);
     }
     private static final int LIMIT=96;
+    private static final long REFRESH_MS=24L*60*60*1000L;
+    private static final ConcurrentHashMap<String,java.util.concurrent.locks.ReentrantLock> SCAN_LOCKS=new ConcurrentHashMap<>();
     private final FgTeraboxClient cloud;
     private final Context context;
     private final String boundScope;
@@ -42,7 +44,7 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
         this(context,cloud,null,listener);
     }
     public FgTeraboxSearchIndex(Context context,FgTeraboxClient cloud,String scope,Listener listener) {
-        super(context.getApplicationContext(),"rounder-terabox-search-v1.db",null,3);
+        super(context.getApplicationContext(),"rounder-terabox-search-v1.db",null,4);
         this.cloud=cloud;
         this.context=context.getApplicationContext();
         this.boundScope=scope;
@@ -50,7 +52,7 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
         setWriteAheadLoggingEnabled(true);
     }
     @Override public void onCreate(SQLiteDatabase db) {
-        db.execSQL("CREATE TABLE accounts (scope TEXT PRIMARY KEY, active INTEGER NOT NULL DEFAULT 0, building INTEGER NOT NULL DEFAULT 0, indexed INTEGER NOT NULL DEFAULT 0, error TEXT)");
+        db.execSQL("CREATE TABLE accounts (scope TEXT PRIMARY KEY, active INTEGER NOT NULL DEFAULT 0, building INTEGER NOT NULL DEFAULT 0, indexed INTEGER NOT NULL DEFAULT 0, error TEXT, completed_at INTEGER NOT NULL DEFAULT 0)");
         db.execSQL("CREATE TABLE objects (scope TEXT NOT NULL, generation INTEGER NOT NULL, path TEXT NOT NULL, name TEXT NOT NULL, needle TEXT NOT NULL, kind TEXT NOT NULL, folder INTEGER NOT NULL, size INTEGER, modified INTEGER, parent TEXT NOT NULL, checksum TEXT, listing_page INTEGER NOT NULL DEFAULT 1, preview_missing INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(scope,generation,path))");
         db.execSQL("CREATE INDEX objects_lookup ON objects(scope,generation,needle)");
         db.execSQL("CREATE INDEX objects_type ON objects(scope,generation,kind)");
@@ -77,19 +79,21 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
             db.execSQL("DELETE FROM pending");
             db.execSQL("UPDATE accounts SET active=0,building=0,indexed=0,error=NULL");
         }
+        // Keep the existing searchable generation during the first refresh.
+        if(oldVersion<4)db.execSQL("ALTER TABLE accounts ADD COLUMN completed_at INTEGER NOT NULL DEFAULT 0");
     }
     private static final class State {
         int active,building;
-        long indexed;
+        long indexed,completedAt;
         String error="";
     }
     private static State state(SQLiteDatabase db,String scope) {
         State s=new State();
-        try(Cursor c=db.rawQuery("SELECT active,building,indexed,error FROM accounts WHERE scope=?",
+        try(Cursor c=db.rawQuery("SELECT active,building,indexed,error,completed_at FROM accounts WHERE scope=?",
                 new String[]{scope})){
             if(c.moveToFirst()){
                 s.active=c.getInt(0);s.building=c.getInt(1);
-                s.indexed=c.getLong(2);s.error=c.isNull(3)?"":c.getString(3);
+                s.indexed=c.getLong(2);s.error=c.isNull(3)?"":c.getString(3);s.completedAt=c.getLong(4);
             }
         }
         return s;
@@ -117,7 +121,14 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
         if(!force && System.currentTimeMillis()<retryAfter.getOrDefault(scope,0L))return;
         if(!running.add(scope))return;
         scanner.execute(()->{
-            try{scan(scope,force);}
+            // A second view of the same account must not race the durable
+            // generation or delete its pending scan tasks.
+            java.util.concurrent.locks.ReentrantLock lease=SCAN_LOCKS.computeIfAbsent(scope,k->new java.util.concurrent.locks.ReentrantLock());
+            boolean acquired=false;
+            try{
+                lease.lockInterruptibly();acquired=true;
+                if(!closed)scan(scope,force);
+            }
             catch(Exception e){
                 if(closed)return;
                 android.util.Log.w("FG_CLOUD_SEARCH","Index interrupted: "+e.getClass().getSimpleName());
@@ -127,7 +138,7 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
                         new Object[]{String.valueOf(e.getMessage()),scope});
                     progress(scope,true);
                 }catch(Exception ignored){}
-            }finally{running.remove(scope);}
+            }finally{if(acquired)lease.unlock();running.remove(scope);}
         });
     }
     private void scan(String scope,boolean force)throws Exception {
@@ -136,14 +147,19 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
         FgTeraboxClient scoped=FgTeraboxClient.forScope(context,scope);
         // Every query and write is scoped. Preserve sibling account indexes.
         State s=state(db,scope);
-        if(s.building==0 && s.active>0 && !force){progress(scope,true);return;}
+        long now=System.currentTimeMillis();
+        boolean fresh=s.completedAt>0&&s.completedAt<=now&&now-s.completedAt<REFRESH_MS;
+        if(s.building==0 && s.active>0 && !force && fresh){progress(scope,true);return;}
         int generation=s.building;
-        if(force||generation==0) {
+        // Resume an interrupted scan even when a view explicitly requests
+        // a refresh. Restarting it on every retry could starve large libraries.
+        if(generation==0) {
             generation=Math.max(s.active,s.building)+1;
             db.beginTransactionNonExclusive();
             try{
-                db.execSQL("INSERT OR REPLACE INTO accounts(scope,active,building,indexed,error) VALUES(?,?,?,?,NULL)",
-                    new Object[]{scope,s.active,generation,0});
+                db.execSQL("INSERT OR REPLACE INTO accounts(scope,active,building,indexed,error,completed_at) VALUES(?,?,?,?,NULL,?)",
+                    new Object[]{scope,s.active,generation,0,s.completedAt});
+                db.execSQL("DELETE FROM objects WHERE scope=? AND generation<>?",new Object[]{scope,s.active});
                 db.execSQL("DELETE FROM pending WHERE scope=?",new Object[]{scope});
                 db.execSQL("INSERT INTO pending(scope,generation,path,page) VALUES(?,?,?,?)",
                     new Object[]{scope,generation,"/",1});
@@ -157,7 +173,7 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
                 throw new java.io.IOException("TeraBox account disconnected or changed");
             // A failed metadata page is retried on the next scan, at this exact
             // folder/page. Cursor is persisted after each committed page.
-            JSONArray rows=scoped.listPageCached(task.path,task.page);
+            JSONArray rows=(s.active>0?scoped.refreshDirectoryPage(task.path,task.page):scoped.listPageCached(task.path,task.page));
             if(!scope.equals(connectedScope()))throw new java.io.IOException("Cloud account changed");
             if(rows==null)throw new java.io.IOException("Cloud directory page is unavailable");
             writePage(db,scope,generation,task,rows);
@@ -165,8 +181,8 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
         }
         db.beginTransactionNonExclusive();
         try{
-            db.execSQL("UPDATE accounts SET active=?,building=0,error=NULL WHERE scope=?",
-                new Object[]{generation,scope});
+            db.execSQL("UPDATE accounts SET active=?,building=0,error=NULL,completed_at=? WHERE scope=? AND building=?",
+                new Object[]{generation,System.currentTimeMillis(),scope,generation});
             db.execSQL("DELETE FROM objects WHERE scope=? AND generation<>?",
                 new Object[]{scope,generation});
             db.setTransactionSuccessful();
@@ -198,7 +214,10 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
                     // Reject malformed descendants to prevent cross-tree recursion.
                     String parent=task.path.equals("/")?"/":task.path;
                     String prefix=parent.equals("/")?"/":parent+"/";
-                    if(!path.startsWith(prefix)||path.equals(parent))continue;
+                    if(!path.startsWith(prefix)||path.equals(parent)||
+                        path.substring(prefix.length()).isEmpty()||
+                        path.substring(prefix.length()).contains("/")||
+                        path.endsWith("/.")||path.endsWith("/..")||path.indexOf('\\')>=0)continue;
                     String kind=folder?"folder":category(name);
                     put.clearBindings();
                     put.bindString(1,scope);
@@ -322,7 +341,7 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
                 if(boundScope!=null)cloud.requireScope(boundScope);
                 if(!scope.equals(connectedScope()))return;
                 reply.put("items",results).put("hasMore",more);
-                listener.onSearch(reply.toString());
+                if(listener!=null)listener.onSearch(reply.toString());
             }catch(Exception e){
                 if(closed)return;
                 android.util.Log.w("FG_CLOUD_SEARCH","Query rejected",e);
@@ -339,6 +358,7 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
         lastProgressMs=now;
         try{
             State s=state(getReadableDatabase(),scope);
+            if(listener==null)return;
             listener.onProgress(new JSONObject().put("scope",scope)
                 .put("indexed",s.indexed).put("building",s.building!=0)
                 .put("error",s.error).toString());
