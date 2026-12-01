@@ -2204,18 +2204,20 @@ object StandaloneRuntime {
         // some Character Knowledge records happen to be installed.
         val waitingForReference = workflow["content_route"] ==
             ContentTriagePolicy.ROUTE_WAITING_FOR_KNOWLEDGE
-        val unresolvedRoute = !retainLocation && hasCharacterKnowledge && !waitingForReference &&
-            organizationStatus == "unchanged"
+        val missingDestination = organizationStatus == "destination_missing"
+        val unresolvedRoute = !retainLocation && (missingDestination ||
+            (hasCharacterKnowledge && !waitingForReference && organizationStatus == "unchanged"))
         if (haveNativeTagEvidence) resolutionStore.resolveVisualAbstention(imageId)
         if (semanticNoTags && blockingStageFailures.isEmpty()) resolutionStore.queueReview(imageId = imageId, reviewType = "visual_abstention",
             reason = "Visual analysis finished without supported observations.",
             payload = mapOf("stage" to "native_visual_tagger"))
         val needsReview = semanticNoTags || workflow["queued_for_review"] == true || unresolvedRoute ||
             (workflow["canonical_profile_complete"] != true && !trainedJunk)
-        if (unresolvedRoute && workflow["queued_for_review"] != true) {
+        if (unresolvedRoute && (missingDestination || workflow["queued_for_review"] != true)) {
             resolutionStore.queueReview(
                 imageId = imageId, reviewType = "organization_unresolved",
-                reason = "No verified character or content route; original retained for review.",
+                reason = if (missingDestination) organization["message"].toString()
+                    else "No verified character or content route. Original retained for review.",
                 payload = mapOf("organization" to organization),
             )
         }
@@ -2801,11 +2803,7 @@ object StandaloneRuntime {
         pathPlan.folderSegments.forEach { rawSegment ->
             val safeSegment = safeAutomationPathSegment(rawSegment)
             targetFolder = getOrCreateAutomationFolder(targetFolder, safeSegment)
-                ?: return mapOf(
-                    "ok" to false,
-                    "status" to "folder_failed",
-                    "message" to "Unable to create automation folder '" + safeSegment + "'.",
-                )
+                ?: return unavailableAutomationFolder(pathPlan.folderSegments,safeSegment)
             safeFolderSegments += safeSegment
         }
         val relativeFolder = safeFolderSegments.joinToString("/")
@@ -2882,11 +2880,7 @@ object StandaloneRuntime {
         folderSegments.forEach { raw ->
             val safe = safeAutomationPathSegment(raw)
             targetFolder = getOrCreateAutomationFolder(targetFolder, safe)
-                ?: return mapOf(
-                    "ok" to false,
-                    "status" to "folder_failed",
-                    "message" to "Unable to create automation folder '" + safe + "'.",
-                )
+                ?: return unavailableAutomationFolder(folderSegments,safe)
             safeSegments += safe
         }
 
@@ -2924,6 +2918,14 @@ object StandaloneRuntime {
 
     }
 
+    private fun unavailableAutomationFolder(path: List<String>,name: String):Map<String,Any> {
+        if(nexusCloudArtworkMover==null)return mapOf("ok" to false,"status" to "folder_failed",
+            "message" to "Unable to create automation folder '" + name + "'.")
+        val proposed=path.joinToString("/") { safeAutomationPathSegment(it) }
+        return mapOf("ok" to true,"status" to "destination_missing","folder" to proposed,
+            "message" to "Proposed folder "+proposed+". The original stays in its current folder.")
+    }
+
     private fun getOrCreateAutomationFolder(parentUri: String, rawName: String): String? =
         synchronized(automationRoutingLock) {
             val name = safeAutomationPathSegment(rawName)
@@ -2936,8 +2938,9 @@ object StandaloneRuntime {
                 arrayOf(parentUri, normalizedName),
             ).use { cursor -> if (cursor.moveToFirst()) cursor.getString(0) else null }
             val found = if (previous != null && storageProvider.exists(previous)) previous else {
-                storageProvider.findDirectory(parentUri, name)?.uri
-                    ?: storageProvider.createFolder(parentUri, name).takeIf { it.ok }?.uri
+                storageProvider.findDirectory(parentUri, name)?.uri ?: if (nexusCloudArtworkMover == null) {
+                    storageProvider.createFolder(parentUri, name).takeIf { it.ok }?.uri
+                } else null
             }
             if (found != null) {
                 db.execSQL(

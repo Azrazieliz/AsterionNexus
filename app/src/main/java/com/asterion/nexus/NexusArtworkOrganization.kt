@@ -65,17 +65,12 @@ object NexusArtworkOrganization{
         }
         throw IOException("Complete destination listing unavailable")
     }
-    private fun folder(cloud:FgTeraboxClient,parent:String,segment:String,stop:()->Boolean):String{
+    private fun existingFolder(cloud:FgTeraboxClient,parent:String,segment:String,stop:()->Boolean):String?{
         require(segment.isNotBlank()&&segment.length<=96&&!segment.contains('/')&&!segment.contains('\\')&&segment!="."&&segment!="..")
         val matches=children(cloud,parent,stop).filter{it.first.equals(segment,true)}
         if(matches.size==1&&matches[0].second)return parent+"/"+matches[0].first
         check(matches.isEmpty()){"Destination folder conflicts with existing content"}
-        if(stop())throw InterruptedIOException("Artwork organization paused")
-        val target=NexusCloudOperations.target(parent,segment)
-        cloud.createDirectory(target)
-        val confirmed=children(cloud,parent,stop).filter{it.first.equals(segment,true)}
-        check(confirmed.size==1&&confirmed[0].second){"Created cloud folder could not be verified"}
-        return parent+"/"+confirmed[0].first
+        return null
     }
     private fun shaAndMd5(cloud:FgTeraboxClient,remote:NexusCloudOperations.Remote,stop:()->Boolean):Pair<String,String>{
         val sha=MessageDigest.getInstance("SHA-256");val md5=MessageDigest.getInstance("MD5")
@@ -111,7 +106,15 @@ object NexusArtworkOrganization{
             val (sha,md5)=shaAndMd5(cloud,remote,::stop)
             check(sha==r.sha&&md5==remote.md5){"Cloud bytes no longer match Core analysis"}
             var target=config.destination
-            for(segment in r.folders)target=folder(cloud,target,segment,::stop)
+            for((index,segment) in r.folders.withIndex()){
+                val existing=existingFolder(cloud,target,segment,::stop)
+                if(existing==null){
+                    val proposed=r.folders.drop(index).fold(target,NexusCloudOperations::target)
+                    return mapOf("ok" to true,"status" to "destination_missing","folder" to proposed,
+                        "message" to "Proposed folder "+proposed+". The original stays in its current folder.")
+                }
+                target=existing
+            }
             val names=children(cloud,target,::stop).map{it.first}
             val counter=sequence(names,r.prefix,r.extension)
             val filename=r.prefix+" "+counter+"."+r.extension

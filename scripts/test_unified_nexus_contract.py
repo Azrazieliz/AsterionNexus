@@ -159,6 +159,11 @@ def check():
     assert 'NexusEpisodeAssemblyPane(onLibraryRefresh)' in workspace
     assert 'MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4' in assembly and 'evidence.verify(actual)' in assembly
     assert 'NexusOriginalStore.matches(original,item.length,item.sha256)' in assembly
+    artwork_routing=(APP/"java/com/asterion/nexus/NexusArtworkOrganization.kt").read_text(encoding="utf-8")
+    assert 'existingFolder(cloud,target,segment,::stop)' in artwork_routing
+    assert '"destination_missing"' in artwork_routing and "cloud.createDirectory" not in artwork_routing
+    assert 'organizationStatus == "destination_missing"' in runtime
+    assert '?: if (nexusCloudArtworkMover == null)' in runtime
     print("PASS: one Nexus launcher; approved navigation; native transfer routes; real cover flow; taxonomy revision SQL fixture")
 
 def registry_migration_regression(registry):
