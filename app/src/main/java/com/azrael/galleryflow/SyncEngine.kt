@@ -121,12 +121,18 @@ class SyncEngine(private val context: Context) {
                     targetEntityId,targetSiteHost,targetSiteSource)
                 }
             }
+            // A selected request is complete only on its own receipts.
+            // Keep any subsequent scheduled live work out of that result.
+            val targeted=targetEntityId!=null||targetSiteHost!=null||
+                targetSiteSource!=null||targetGalleryUrl!=null
+            val queuedLiveStats=if(targeted)Stats() else stats
             while (!SyncControl.isStopping() && SyncControl.takePendingLive()) {
                 SyncControl.setMode(SyncMode.LIVE)
                 progress("Running queued Live Sync…")
-                runLive(db, files, flow, stats, progress)
+                runLive(db, files, flow, queuedLiveStats, progress)
             }
-            if (!SyncControl.isStopping() && stats.mediaDownloaded > 0 &&
+            val downloaded=stats.mediaDownloaded>0||queuedLiveStats.mediaDownloaded>0
+            if (!SyncControl.isStopping() && downloaded &&
                 com.azrael.pixivdumpsync.NduSettings.configured(context)) {
                 runCatching {
                     com.azrael.pixivdumpsync.NduUploadService.launch(context)
@@ -477,9 +483,6 @@ class SyncEngine(private val context: Context) {
         return try {
             SyncControl.updateMessage("Reading album manifest · "+ref.title.take(90))
             val (meta, mediaItems) = adapter.fetchGallery(ref)
-            require(mediaItems.isNotEmpty()||meta.expectedVideoCount?.let{it>0}==true){
-                "No original media returned by the album"
-            }
             // The original 37-photo Cosplay selection had 54 media rows
             // because recommendation thumbnails were assigned to the album.
             // Reconcile only if the publisher's explicit image count agrees
@@ -510,6 +513,9 @@ class SyncEngine(private val context: Context) {
                 stats.galleriesSkippedTags++
                 progress("Skipped tag '$excluded' • " + meta.title)
                 return true // Advance Live cursor without downloading any files.
+            }
+            require(mediaItems.isNotEmpty()||meta.expectedVideoCount?.let{it>0}==true){
+                "No original media returned by the album"
             }
             var allComplete = true
             var transferError:String?=null
