@@ -235,7 +235,7 @@ private fun ContinuationPreview(entry:NexusRegistry.Continuation,video:Boolean,e
                     else com.openlocal.office.core.ReaderCovers.open(context,uri,entry.name(),file.size,0L)
                         .use{BitmapFactory.decodeStream(it)}
                 }else {
-                    val item=NexusRegistry(context).find(entry.identity())
+                    val item=NexusRegistry(context).find(uri.lastPathSegment)
                     item?.let{NexusContentThumbnail.load(context,it)}
                 }
             }.getOrNull()
@@ -251,7 +251,7 @@ private fun ContinuationPreview(entry:NexusRegistry.Continuation,video:Boolean,e
             if(video)Text("▶",Modifier.align(Alignment.Center),color=androidx.compose.ui.graphics.Color.White,fontSize=26.sp)
         }
         val progress=(entry.position().toDouble()/entry.total().coerceAtLeast(1L)).coerceIn(0.0,1.0).toFloat()
-        LinearProgressIndicator(progress={progress},modifier=Modifier.fillMaxWidth().height(2.dp),
+        if(entry.total()>0)LinearProgressIndicator(progress={progress},modifier=Modifier.fillMaxWidth().height(2.dp),
             color=NexusVisual.silver,trackColor=NexusVisual.panel)
         Text(entry.name(),Modifier.padding(horizontal=2.dp,vertical=5.dp),fontWeight=FontWeight.Medium,
             fontSize=13.sp,maxLines=2,overflow=TextOverflow.Ellipsis,color=NexusVisual.text)
