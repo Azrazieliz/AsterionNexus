@@ -18,7 +18,7 @@ public final class NexusRegistry {
     private static final String DB_NAME="nexus_registry_v1.sqlite";
 
     private static final class Database extends SQLiteOpenHelper {
-        Database(Context app){super(app,DB_NAME,null,10);setWriteAheadLoggingEnabled(true);}
+        Database(Context app){super(app,DB_NAME,null,11);setWriteAheadLoggingEnabled(true);}
         @Override public void onConfigure(SQLiteDatabase db){
             super.onConfigure(db);db.setForeignKeyConstraintsEnabled(true);
         }
@@ -28,7 +28,11 @@ public final class NexusRegistry {
             db.execSQL("CREATE INDEX idx_nexus_library_names ON locations(display_name COLLATE NOCASE)");
             db.execSQL("CREATE INDEX idx_nexus_library_sources ON locations(source_kind,account_key)");
             db.execSQL("CREATE TABLE jobs(job_key TEXT PRIMARY KEY,stage TEXT NOT NULL,received INTEGER NOT NULL DEFAULT 0,created_at INTEGER NOT NULL,updated_at INTEGER NOT NULL,error_code TEXT)");
-            createFileRatings(db);createRemoteLocations(db);createCollections(db);createEvictions(db);createPlayback(db);createBookmarks(db);createCloudProofs(db);createPublicationStaging(db);createCloudProgress(db);
+            createFileRatings(db);createRemoteLocations(db);createCollections(db);createEvictions(db);createPlayback(db);createBookmarks(db);createCloudProofs(db);createPublicationStaging(db);createCloudProgress(db);createOrganizationReview(db);
+        }
+        private void createOrganizationReview(SQLiteDatabase db){
+            db.execSQL("CREATE TABLE IF NOT EXISTS organization_review(account TEXT NOT NULL,path TEXT NOT NULL,fs_id INTEGER NOT NULL,bytes INTEGER NOT NULL,reason TEXT NOT NULL,proposed_folder TEXT NOT NULL,state TEXT NOT NULL DEFAULT 'pending',updated_at INTEGER NOT NULL,PRIMARY KEY(account,path))");
+            db.execSQL("CREATE INDEX IF NOT EXISTS idx_organization_review_pending ON organization_review(state,updated_at,account)");
         }
         private void createFileRatings(SQLiteDatabase db){
             db.execSQL("CREATE TABLE IF NOT EXISTS file_ratings(sha256 TEXT PRIMARY KEY CHECK(length(sha256)=64),score INTEGER NOT NULL CHECK(score BETWEEN 0 AND 100),updated_at INTEGER NOT NULL)");
@@ -53,11 +57,11 @@ public final class NexusRegistry {
             db.execSQL("CREATE TABLE IF NOT EXISTS local_evictions(sha256 TEXT PRIMARY KEY REFERENCES originals(sha256),account TEXT NOT NULL,fs_id INTEGER NOT NULL,remote_md5 TEXT NOT NULL,bytes INTEGER NOT NULL,verified_at INTEGER NOT NULL,state TEXT NOT NULL CHECK(state IN ('PREPARED','EVICTED')))");
         }
         @Override public void onUpgrade(SQLiteDatabase db,int old,int current){
-            if(old<1||current!=10||old>=current)throw new IllegalStateException("Unsupported Nexus registry migration");
+            if(old<1||current!=11||old>=current)throw new IllegalStateException("Unsupported Nexus registry migration");
             if(old==1)createFileRatings(db);
             if(old<3)createRemoteLocations(db);
             if(old<4)createCollections(db);
-            createEvictions(db);createPlayback(db);createBookmarks(db);createCloudProofs(db);createPublicationStaging(db);createCloudProgress(db);
+            createEvictions(db);createPlayback(db);createBookmarks(db);createCloudProofs(db);createPublicationStaging(db);createCloudProgress(db);createOrganizationReview(db);
         }
         private void createCloudProgress(SQLiteDatabase db){
             db.execSQL("CREATE TABLE IF NOT EXISTS cloud_progress(scope TEXT NOT NULL,kind TEXT NOT NULL,identity TEXT NOT NULL,uri TEXT NOT NULL,mime TEXT NOT NULL,name TEXT NOT NULL,position INTEGER NOT NULL,total INTEGER NOT NULL,updated_at INTEGER NOT NULL,PRIMARY KEY(scope,kind,identity),UNIQUE(scope,kind,uri),CHECK(position>=0 AND position<total))");
@@ -864,6 +868,55 @@ public final class NexusRegistry {
         try{if(localPresent(recorded))helper.getWritableDatabase().delete("local_evictions","sha256=?",new String[]{recorded.sha256});}finally{helper.close();}
         return result;
     }
+    public record OrganizationReview(String account,String path,long fsId,long bytes,String reason,String proposedFolder,long updatedAt) {}
+    /** Exact account/path exceptions; repeated scans never inflate the queue.
+     * A dismissal applies only to the same identity and reason. */
+    public void noteOrganizationReview(String account,String path,long fsId,long bytes,String reason,String proposedFolder){
+        if(account==null||account.isBlank()||path==null||!path.startsWith("/")||
+            fsId<=0||bytes<0||reason==null||reason.isBlank())return;
+        Database helper=new Database(app);
+        try{
+            SQLiteDatabase db=helper.getWritableDatabase();
+            db.beginTransaction();
+            try{
+                ContentValues row=new ContentValues();
+                row.put("account",account);row.put("path",path);row.put("fs_id",fsId);row.put("bytes",bytes);
+                row.put("reason",reason);row.put("proposed_folder",proposedFolder==null?"":proposedFolder);
+                row.put("updated_at",System.currentTimeMillis());row.put("state","pending");
+                boolean same=false;
+                try(Cursor c=db.rawQuery("SELECT fs_id,bytes,reason,proposed_folder FROM organization_review WHERE account=? AND path=?",new String[]{account,path})){
+                    same=c.moveToFirst()&&c.getLong(0)==fsId&&c.getLong(1)==bytes&&reason.equals(c.getString(2))&&row.getAsString("proposed_folder").equals(c.getString(3));
+                }
+                if(!same)db.insertWithOnConflict("organization_review",null,row,SQLiteDatabase.CONFLICT_REPLACE);
+                db.setTransactionSuccessful();
+            }finally{db.endTransaction();}
+        }finally{helper.close();}
+    }
+    public List<OrganizationReview> organizationReviews(int limit,int offset){
+        if(limit<1||limit>200||offset<0)throw new IllegalArgumentException("Invalid review page");
+        ArrayList<OrganizationReview> rows=new ArrayList<>();
+        Database helper=new Database(app);
+        try(Cursor c=helper.getReadableDatabase().rawQuery(
+            "SELECT account,path,fs_id,bytes,reason,proposed_folder,updated_at FROM organization_review WHERE state='pending' ORDER BY updated_at DESC,account,path LIMIT ? OFFSET ?",new String[]{Integer.toString(limit),Integer.toString(offset)})){
+            while(c.moveToNext())rows.add(new OrganizationReview(c.getString(0),c.getString(1),c.getLong(2),c.getLong(3),c.getString(4),c.getString(5),c.getLong(6)));
+        }finally{helper.close();}
+        return rows;
+    }
+    public void dismissOrganizationReview(OrganizationReview row){
+        Database helper=new Database(app);
+        try{
+            ContentValues values=new ContentValues();values.put("state","dismissed");
+            helper.getWritableDatabase().update("organization_review",values,
+                "account=? AND path=? AND fs_id=? AND bytes=? AND reason=? AND proposed_folder=?",
+                new String[]{row.account(),row.path(),Long.toString(row.fsId()),Long.toString(row.bytes()),row.reason(),row.proposedFolder()});
+        }finally{helper.close();}
+    }
+    public void resolveOrganizationReview(String account,String path,long fsId){
+        Database helper=new Database(app);
+        try{helper.getWritableDatabase().delete("organization_review","account=? AND path=? AND fs_id=?",
+            new String[]{account,path,Long.toString(fsId)});}finally{helper.close();}
+    }
+
     public void job(String sourceIdentifier,String stage,long received,String errorCode){
         if(!Set.of("QUEUED","RECEIVING","BYTES_COMPLETE","VERIFIED","INDEXED","FAILED")
             .contains(stage))throw new IllegalArgumentException("Unknown job stage");
