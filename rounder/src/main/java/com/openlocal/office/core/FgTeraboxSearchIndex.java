@@ -285,7 +285,7 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
                 int gen=s.active>0?s.active:s.building;
                 JSONObject reply=new JSONObject()
                     .put("token",request).put("scope",scope)
-                    .put("building",s.building!=0).put("indexed",s.indexed)
+                    .put("building",s.building!=0).put("indexed",s.indexed).put("generation",gen)
                     .put("error",s.error).put("offset",Math.max(0,offset));
                 JSONArray results=new JSONArray();
                 boolean more=false;
@@ -361,7 +361,7 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
             if(listener==null)return;
             listener.onProgress(new JSONObject().put("scope",scope)
                 .put("indexed",s.indexed).put("building",s.building!=0)
-                .put("error",s.error).toString());
+                .put("generation",s.active>0?s.active:s.building).put("error",s.error).toString());
         }catch(Exception ignored){}
     }
 
