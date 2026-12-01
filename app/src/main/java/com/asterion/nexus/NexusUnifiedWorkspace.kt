@@ -825,15 +825,15 @@ private fun NexusAcquisitionCatalog(suggestions:Boolean,onLibraryRefresh:()->Uni
     fun refreshDiscovery(){
         if(refreshingOnline){onlineRefresh?.cancel();refreshingOnline=false;onlineMessage="Catalog refresh stopped";return}
         val selectedArea=area
-        onlineMessage="Refreshing source catalogues and discovery topics"
+        onlineMessage="Checking external discovery topics"
         refreshingOnline=true
         onlineRefresh=scope.launch{
             try{
                 val report=runInterruptible(Dispatchers.IO){SourceIndex.refreshNexusDiscovery(ctx,selectedArea)}
                 onlineMessage=when{
                     report.alreadyRunning->"A catalog refresh is already active"
-                    report.checked==0&&report.failed==0->"No enabled catalog sources in this category"
-                    else->"${report.checked} source checks · ${report.failed} unavailable"
+                    report.checked==0&&report.failed==0->"No saved external topics in this category"
+                    else->"${report.checked} topic checks · ${report.failed} unavailable"
                 }
                 refresh++
             }catch(cancelled:CancellationException){throw cancelled}
