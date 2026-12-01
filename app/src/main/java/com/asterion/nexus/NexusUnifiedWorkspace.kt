@@ -791,70 +791,10 @@ private fun NexusAcquisitionCatalog(suggestions:Boolean,onLibraryRefresh:()->Uni
         return
     }
 
-    Column(Modifier.fillMaxSize().padding(horizontal=6.dp,vertical=4.dp)){
-        if(suggestions){
-            Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(4.dp),
-                verticalAlignment=Alignment.CenterVertically){
-                FilterChip(selected=discovery,onClick={discovery=true;catalogPage=0},label={Text("For you")})
-                FilterChip(selected=!discovery,onClick={discovery=false;catalogPage=0},label={Text("Following")})
-                Spacer(Modifier.weight(1f))
-                TextButton(onClick=onCreators){Text("Creators")}
-            }
-        }
-        Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
-            Box{
-                TextButton(onClick={filtersOpen=true}){
-                    Text(if(area=="ALL")"All content" else modules.firstOrNull{it.first==area}?.second?:area)
-                    Text(" ▾")
-                }
-                DropdownMenu(expanded=filtersOpen,onDismissRequest={filtersOpen=false}){
-                    (if(suggestions)listOf("ALL" to "All content")+modules else modules).forEach{(id,label)->
-                        DropdownMenuItem(text={Text(label)},onClick={
-                            filtersOpen=false;area=id;catalogPage=0;sourceFilter=null
-                        })
-                    }
-                }
-            }
-            Spacer(Modifier.weight(1f))
-            if(suggestions)Box{
-                IconButton(onClick={controls=true}){NexusActionMark("More",C_SILVER,20,"Discovery options")}
-                DropdownMenu(expanded=controls,onDismissRequest={controls=false}){
-                    DropdownMenuItem(text={Text("Provider settings")},onClick={
-                        controls=false
-                        com.azrael.pixivdumpsync.SourceIndexPanel.showStatus(ctx,
-                            if(area=="ALL")modules.map{it.first} else listOf(area),"Discovery sources")
-                    })
-                    DropdownMenuItem(text={Text("Followed creators")},onClick={controls=false;onCreators()})
-                    DropdownMenuItem(text={Text("Refresh discovery")},enabled=!busy&&!refreshingOnline,onClick={
-                        controls=false;catalogPage=0;refreshDiscovery()
-                    })
-                }
-            }
-        }
-        Row(verticalAlignment=Alignment.CenterVertically){
-            Text(message,color=C_MUTED,fontSize=12.sp,modifier=Modifier.weight(1f),maxLines=2)
-            if(suggestions&&discovery)TextButton(onClick={refreshDiscovery()},enabled=!busy||refreshingOnline){
-                Text(if(refreshingOnline)"Stop refresh" else "Refresh")
-            }else TextButton(onClick={refresh++},enabled=!busy){Text("Refresh")}
-            if(!suggestions)Box{
-                IconButton(onClick={controls=true}){NexusActionMark("More",C_SILVER,20,"Source actions")}
-                DropdownMenu(expanded=controls,onDismissRequest={controls=false}){
-                    DropdownMenuItem(text={Text("Register source")},onClick={controls=false;enrollment=true})
-                    DropdownMenuItem(text={Text("Manage sources")},onClick={controls=false;com.azrael.pixivdumpsync.SourceIndexPanel.showStatus(ctx,listOf(area),modules.firstOrNull{it.first==area}?.second?:area)})
-                    DropdownMenuItem(text={Text("Acquire link")},onClick={controls=false;directImport=true})
-                    if(area in setOf("GAMES","BOOKS","VIDEOS","ASSETS","KOIKATSU"))
-                        DropdownMenuItem(text={Text("Import torrent")},onClick={controls=false;torrentPicker.launch(arrayOf("application/x-bittorrent","application/octet-stream"))})
-                    DropdownMenuItem(text={Text("Following")},onClick={controls=false;following=true})
-                }
-            }
-        }
-        if(busy||refreshingOnline||acquiring)LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp))
-        if(onlineMessage.isNotBlank())Text(onlineMessage,color=C_MUTED,fontSize=12.sp)
-        if(!suggestions){
-            UnifiedField(catalogQuery,{catalogQuery=it;catalogPage=0},"Find indexed source media")
-            // Source controls are contextual; discovery is not a provider command board.
-            if(sourceFilter!=null)TextButton(onClick={sourceFilter=null;catalogPage=0}){Text("Clear selected source filter")}
-        }
+    var localSearch by rememberSaveable{mutableStateOf(false)}
+    Box(Modifier.fillMaxSize()){
+    Column(Modifier.fillMaxSize()){
+        if(!suggestions&&localSearch)UnifiedField(catalogQuery,{catalogQuery=it;catalogPage=0},"Find indexed source media")
         val feed=key(feedKey){rememberLazyStaggeredGridState()}
         val lastFeed by remember(feed){derivedStateOf{feed.layoutInfo.visibleItemsInfo.lastOrNull()?.index?:-1}}
         LaunchedEffect(lastFeed,rows.size,discoveryHasMore,busy,feedKey){
@@ -945,6 +885,52 @@ private fun NexusAcquisitionCatalog(suggestions:Boolean,onLibraryRefresh:()->Uni
             }
         }
     }
+    if(LocalNexusChromeVisible.current)NexusFloatingPill(Modifier.align(Alignment.TopStart).statusBarsPadding().padding(start=6.dp,top=6.dp)){
+        Box{
+            NexusFloatingAction("Filter","Content filter"){filtersOpen=true}
+            DropdownMenu(expanded=filtersOpen,onDismissRequest={filtersOpen=false}){
+                if(suggestions){
+                    DropdownMenuItem(text={Text("For you")},onClick={filtersOpen=false;discovery=true;catalogPage=0})
+                    DropdownMenuItem(text={Text("Following")},onClick={filtersOpen=false;discovery=false;catalogPage=0})
+                    HorizontalDivider()
+                }
+                (if(suggestions)listOf("ALL" to "All content")+modules else modules).forEach{(id,label)->
+                    DropdownMenuItem(text={Text(label)},onClick={
+                        filtersOpen=false;area=id;catalogPage=0;sourceFilter=null
+                    })
+                }
+            }
+        }
+        Box{
+            NexusFloatingAction("More","Content and source options"){controls=true}
+            DropdownMenu(expanded=controls,onDismissRequest={controls=false}){
+                if(suggestions){
+                    DropdownMenuItem(text={Text("Followed creators")},onClick={controls=false;onCreators()})
+                    DropdownMenuItem(text={Text(if(refreshingOnline)"Stop refresh" else "Refresh discovery")},enabled=!busy||refreshingOnline,onClick={
+                        controls=false;catalogPage=0;refreshDiscovery()
+                    })
+                }else{
+                    DropdownMenuItem(text={Text("Search indexed media")},onClick={controls=false;localSearch=!localSearch})
+                    if(sourceFilter!=null)DropdownMenuItem(text={Text("Clear source filter")},onClick={controls=false;sourceFilter=null;catalogPage=0})
+                    DropdownMenuItem(text={Text("Register source")},onClick={controls=false;enrollment=true})
+                    DropdownMenuItem(text={Text("Acquire link")},onClick={controls=false;directImport=true})
+                    if(area in setOf("GAMES","BOOKS","VIDEOS","ASSETS","KOIKATSU"))
+                        DropdownMenuItem(text={Text("Import torrent")},onClick={controls=false;torrentPicker.launch(arrayOf("application/x-bittorrent","application/octet-stream"))})
+                    DropdownMenuItem(text={Text("Following")},onClick={controls=false;following=true})
+                    DropdownMenuItem(text={Text("Refresh")},onClick={controls=false;refresh++})
+                }
+                DropdownMenuItem(text={Text("Manage sources")},onClick={
+                    controls=false;com.azrael.pixivdumpsync.SourceIndexPanel.showStatus(ctx,
+                        if(area=="ALL")modules.map{it.first} else listOf(area),"Sources")
+                })
+                if(message.isNotBlank())DropdownMenuItem(text={Text(message)},enabled=false,onClick={})
+                if(onlineMessage.isNotBlank())DropdownMenuItem(text={Text(onlineMessage)},enabled=false,onClick={})
+            }
+        }
+    }
+    if(busy||refreshingOnline||acquiring)LinearProgressIndicator(Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(2.dp))
+    }
+
     if(directImport){
         var address by remember{mutableStateOf("")}
         var name by remember{mutableStateOf("")}
