@@ -1028,6 +1028,20 @@ object SourceIndex {
     private val busy=AtomicBoolean(false)
     private val previewBusy=AtomicBoolean(false)
     private val previewDbLock=Any()
+    // Manual index requests survive an occupied worker and process restarts.
+    // These are catalogue requests, not grants to acquire additional media.
+    private const val REQUESTS="nexus_pending_source_checks_v1"
+    private fun requests(context:Context)=context.getSharedPreferences(REQUESTS,Context.MODE_PRIVATE)
+    private fun pendingChecks(context:Context):List<Pair<String,Long>> =
+        requests(context).all.mapNotNull{(address,value)->
+            (value as? Long)?.let{address to it}
+        }.sortedBy{it.second}
+    private fun finishCheck(context:Context,address:String,stamp:Long){
+        val prefs=requests(context)
+        synchronized(prefs){
+            if(prefs.getLong(address,-1L)==stamp)prefs.edit().remove(address).commit()
+        }
+    }
     private val extra=listOf(
         Triple("Patreon","https://www.patreon.com/","CREATORS"),
         Triple("FANBOX","https://www.fanbox.cc/","CREATORS"),
@@ -1143,6 +1157,7 @@ object SourceIndex {
     }
     /** A complete provider round is not the same as its historical backfill ending. */
     fun needsCatchup(context:Context):Boolean {
+        if(pendingChecks(context).isNotEmpty())return true
         // Discovered pages and old outstanding non-user transfers are not
         // permission to reschedule an infinite catch-up loop.
         return SourceIndexDb(context).use{db->
@@ -1283,30 +1298,9 @@ object SourceIndex {
         check(AppPower.enabled(context)){"Resume downloads first"}
         if(!previewBusy.compareAndSet(false,true))return NexusDiscoveryRefresh(0,0,true)
         try{
-            ensure(context)
-            val areas=when(area){"ALL"->emptySet();"VIDEOS"->setOf("VIDEOS","ADULT","HENTAI");else->setOf(area)}
-            val sources=SourceIndexDb(context).use{db->db.sources().filter{source->
-                source.enabled && source.adapter=="generic" && SiteControls.any(context,source.url) &&
-                    SourceIndexParser.safe(source.url) && !ProviderRetirement.isRetired(source.url) &&
-                    (areas.isEmpty()||source.area in areas)
-            }}
-            var checked=0;var failed=0
-            for(source in sources){
-                if(Thread.currentThread().isInterrupted)throw InterruptedException("Discovery stopped")
-                if(!AppPower.enabled(context))break
-                try{
-                    scanOne(context,source,stop={Thread.currentThread().isInterrupted},previewOnly=true)
-                    if(Thread.currentThread().isInterrupted)throw InterruptedException("Discovery stopped")
-                    checked++
-                }catch(interrupted:InterruptedException){throw interrupted}
-                catch(problem:Exception){
-                    failed++
-                    SourceIndexDb(context).use{it.failure(source.url,problem.message?:"Discovery listing unavailable")}
-                }
-            }
             val externalReport=AsterionSearchHub.refreshPublicDiscovery(context,area,force=true,
                 stop={Thread.currentThread().isInterrupted})
-            return NexusDiscoveryRefresh(checked+externalReport.first,failed+externalReport.second)
+            return NexusDiscoveryRefresh(externalReport.first,externalReport.second)
         }finally{previewBusy.set(false)}
     }
 
@@ -1314,27 +1308,25 @@ object SourceIndex {
      * cursors or changing other providers' include/live preferences.
      */
     fun scanSourceNow(context:Context,address:String,manual:Boolean=false) {
-        if(ProviderRetirement.isRetired(address) || !AppPower.enabled(context))return
-        thread(name="asterion-source-specific-backfill"){
-            if(!busy.compareAndSet(false,true))return@thread
-            try {
-                val source=SourceIndexDb(context).use{db->
-                    db.sources().firstOrNull{it.url==address}
-                }?:return@thread
-                if(!manual && (!source.enabled || source.adapter!="generic"))
-                    return@thread
-                // Explicit site-wide scans are not tied to the Sync switch.
-                // They preserve every previously saved cursor and result.
-                runCatching{scanOne(context,source,manual=manual)}.onFailure{error->
-                    SourceIndexDb(context).use{db->
-                        db.failure(address,error.message?:"Source-specific backfill failed")
-                    }
-                }
-            }finally{
-                busy.set(false)
-                if(AppPower.enabled(context))scheduleCatchup(context,force=true)
+        val app=context.applicationContext
+        if(ProviderRetirement.isRetired(address) || !AppPower.enabled(app))return
+        val source=SourceIndexDb(app).use{db->db.sources().firstOrNull{it.url==address}}
+            ?:return
+        if(!manual && (!source.enabled || source.adapter!="generic"))return
+        if(!manual){
+            scanNow(app,source.area)
+            return
+        }
+        val prefs=requests(app)
+        synchronized(prefs){
+            check(prefs.edit().putLong(address,System.currentTimeMillis()).commit()){
+                "Source request could not be saved"
             }
         }
+        // Persist and schedule before attempting immediate execution: an
+        // existing worker may own busy, and Android may terminate this process.
+        scheduleCatchup(app,force=true)
+        thread(name="asterion-source-specific-backfill"){scan(app)}
     }
     fun scanNow(context:Context,area:String?=null){
         if(!AppPower.enabled(context))return
@@ -1362,6 +1354,25 @@ object SourceIndex {
         if(!busy.compareAndSet(false,true))return false
         try {
             BackfillPerformance.backgroundWorker()
+            if(area==null){
+                for((address,stamp) in pendingChecks(context).take(4)){
+                    if(stop()||Thread.currentThread().isInterrupted||!AppPower.enabled(context))return true
+                    val source=SourceIndexDb(context).use{db->db.sources().firstOrNull{it.url==address}}
+                    if(source==null||ProviderRetirement.isRetired(address)){
+                        finishCheck(context,address,stamp);continue
+                    }
+                    try{
+                        scanOne(context,source,stop=stop,manual=true)
+                    }catch(cancelled:InterruptedException){
+                        Thread.currentThread().interrupt();return true
+                    }catch(error:Exception){
+                        if(stop()||Thread.currentThread().isInterrupted)return true
+                        SourceIndexDb(context).use{db->db.failure(address,error.message?:"Source-specific check failed")}
+                    }
+                    if(stop()||Thread.currentThread().isInterrupted||!AppPower.enabled(context))return true
+                    finishCheck(context,address,stamp)
+                }
+            }
             val all=SourceIndexDb(context).use{it.sources().filter{source->
                 source.enabled && SiteControls.any(context,source.url) &&
                     source.adapter=="generic" &&
