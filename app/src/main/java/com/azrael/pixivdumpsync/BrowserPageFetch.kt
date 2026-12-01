@@ -1109,10 +1109,13 @@ object BrowserPageFetch {
                                         '.recommendations,.ads,.advertisement,.sidebar,[data-ad]'));
                                 if(match && nodes.length===1){
                                     const player=nodes[0].querySelector('video');
-                                    const source=nodes[0].getAttribute('data-src') ||
-                                        player?.currentSrc ||
-                                        player?.getAttribute('src') ||
-                                        player?.querySelector('source[src]')?.getAttribute('src') || '';
+                                    const sources=[
+                                        nodes[0].getAttribute('data-src'),
+                                        player?.currentSrc,
+                                        player?.getAttribute('src'),
+                                        player?.querySelector('source[src]')?.getAttribute('src')
+                                    ];
+                                    for(const source of sources.filter(Boolean)){
                                     try{
                                         const link=new URL(source,location.href);
                                         const valid=link.protocol==='https:' &&
@@ -1135,6 +1138,7 @@ object BrowserPageFetch {
                                                 ' data-src="'+esc(link.href)+'"></div>'+
                                                 '</main></body></html>';
                                     }catch(_){}
+                                    }
                                 }
                             }
                             // The original PimpBunny KVS flashvars contains a
