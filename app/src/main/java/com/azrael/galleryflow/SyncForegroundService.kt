@@ -17,7 +17,7 @@ import java.util.concurrent.Future
 internal object GalleryCompletionPolicy {
     fun completed(job:GalleryRequestLedger.Request,
                   result:SyncEngine.Stats,stopping:Boolean):Boolean {
-        if(stopping || result.errors>0 || result.incompleteGalleries>0)
+        if(stopping || result.interrupted || result.errors>0 || result.incompleteGalleries>0)
             return false
         if(job.albumUrl!=null)
             return result.galleriesCompleted>0
@@ -48,6 +48,10 @@ class SyncForegroundService : Service() {
     @Volatile private var currentRun: Future<*>? = null
     @Volatile private var activeRequest:GalleryRequestLedger.Request?=null
     private val pending=ArrayDeque<GalleryRequestLedger.Request>()
+    private val main=android.os.Handler(android.os.Looper.getMainLooper())
+    private var workerGeneration=0L
+    private var latestStartId=0
+    private var destroyed=false
 
     override fun onCreate() {
         super.onCreate()
@@ -57,6 +61,7 @@ class SyncForegroundService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        latestStartId=startId
         // A scheduled background restart can be denied foreground-service
         // promotion by Android. Preserve the durable queue and return safely:
         // an uncaught exception here used to kill the whole app in background.
@@ -72,7 +77,7 @@ class SyncForegroundService : Service() {
             ACTION_PAUSE->{SyncControl.pause();notifyNow();return START_NOT_STICKY}
             ACTION_RESUME->{SyncControl.resume();notifyNow();return START_NOT_STICKY}
             ACTION_STOP->{
-                synchronized(pending){pending.clear()}
+                synchronized(pending){workerGeneration++;pending.clear()}
                 GalleryRequestLedger.clear(this)
                 SyncControl.stop()
                 currentRun?.cancel(true)
@@ -108,14 +113,14 @@ class SyncForegroundService : Service() {
             .filterNot{it.retired}
             .distinctBy{it.signature()}
         synchronized(pending){
-            if(currentRun?.isDone==false){
+            if(currentRun!=null){
                 for(job in jobs){
-                    if(job==activeRequest)continue
+                    if(job.signature()==activeRequest?.signature())continue
                     if(requested!=null && job.signature()==requested.signature() &&
                         job.albumUrl!=null){
-                        pending.remove(job)
+                        pending.removeAll{it.signature()==job.signature()}
                         pending.addFirst(job)
-                    }else if(job !in pending)pending.addLast(job)
+                    }else if(pending.none{it.signature()==job.signature()})pending.addLast(job)
                 }
                 notifyNow()
                 return START_NOT_STICKY
@@ -126,69 +131,61 @@ class SyncForegroundService : Service() {
                 return START_NOT_STICKY
             }
             pending.clear()
-            pending.addAll(jobs.drop(1))
-            activeRequest=jobs.first()
-            currentRun=executor.submit{
-                try{
-                    var next:GalleryRequestLedger.Request?=jobs.first()
-                    while(next!=null &&
-                        com.azrael.pixivdumpsync.AppPower.enabled(applicationContext)){
-                        val job=next
-                        if(job!=null){
-                            val result=SyncEngine(applicationContext).run(job.mode,
-                                targetEntityId=job.entityId,
-                                targetSiteHost=job.siteHost,
-                                targetSiteSource=job.siteSource,
-                                targetGalleryUrl=job.albumUrl,
-                                targetGalleryTitle=job.albumTitle){notifyNow()}
-                            // A selected album is not a completed download
-                            // merely because the worker returned. Retain its
-                            // exact original request through network errors,
-                            // mismatched counts and partial files. The retry
-                            // ledger preserves individual failed originals.
-                            // A previously queued SITE-WIDE check used
-                            // to be marked complete unconditionally, even
-                            // when the native engine never acquired its lock,
-                            // resolved no album, or every transfer failed.
-                            // Retain failed requests and expose an error,
-                            // not a false "scheduled successfully" receipt.
-                            val verified=GalleryCompletionPolicy.completed(
-                                job,result,SyncControl.isStopping())
-                            if(verified){
-                                GalleryRequestLedger.completed(applicationContext,job)
-                            }else{
-                                android.util.Log.w("AsterionGallerySync",
-                                    "Kyora request retained: "+
-                                    job.siteHost.orEmpty()+" "+
-                                    "entities="+result.entities+
-                                    " galleries="+result.galleriesSeen+
-                                    " completed="+result.galleriesCompleted+
-                                    " errors="+result.errors+
-                                    " incomplete="+result.incompleteGalleries)
-                            }
-                        }
-                        next=synchronized(pending){
-                            val following=if(pending.isEmpty())null
-                                else pending.removeFirst()
-                            activeRequest=following
-                            following
-                        }
+            pending.addAll(jobs)
+            startDrainLocked()
+        }
+        return START_NOT_STICKY
+    }
+
+    /** Called on the main thread under the pending monitor. Keep the worker
+     * reference until main-thread finalization so a start racing the last
+     * item cannot be erased by the old worker's finally block. */
+    private fun startDrainLocked(){
+        if(destroyed||pending.isEmpty()||currentRun!=null)return
+        val token=++workerGeneration
+        activeRequest=pending.removeFirst()
+        val first=requireNotNull(activeRequest)
+        currentRun=executor.submit{
+            try{
+                var next:GalleryRequestLedger.Request?=first
+                while(next!=null&&!Thread.currentThread().isInterrupted&&
+                    com.azrael.pixivdumpsync.AppPower.enabled(applicationContext)){
+                    val job=next
+                    val result=SyncEngine(applicationContext).run(job.mode,
+                        targetEntityId=job.entityId,targetSiteHost=job.siteHost,
+                        targetSiteSource=job.siteSource,targetGalleryUrl=job.albumUrl,
+                        targetGalleryTitle=job.albumTitle){notifyNow()}
+                    if(GalleryCompletionPolicy.completed(job,result,SyncControl.isStopping())){
+                        GalleryRequestLedger.completed(applicationContext,job)
+                    }else{
+                        android.util.Log.w("AsterionGallerySync",
+                            "Request retained: "+job.siteHost.orEmpty()+
+                            " errors="+result.errors+" incomplete="+result.incompleteGalleries)
                     }
-                }finally{
+                    if(result.interrupted)break
+                    next=synchronized(pending){
+                        if(token!=workerGeneration)null
+                        else (if(pending.isEmpty())null else pending.removeFirst()).also{activeRequest=it}
+                    }
+                }
+            }finally{
+                main.post{
                     synchronized(pending){
-                        pending.clear()
+                        if(destroyed||token!=workerGeneration)return@post
                         activeRequest=null
                         currentRun=null
+                        if(pending.isNotEmpty()&&com.azrael.pixivdumpsync.AppPower.enabled(applicationContext)){
+                            startDrainLocked()
+                        }else{
+                            pending.clear()
+                            stopForeground(STOP_FOREGROUND_REMOVE)
+                            getSystemService(NotificationManager::class.java).cancel(NOTIFICATION_ID)
+                            stopSelfResult(latestStartId)
+                        }
                     }
-                    runCatching{notifyNow()}
-                    stopForeground(STOP_FOREGROUND_REMOVE)
-                    getSystemService(NotificationManager::class.java)
-                        .cancel(NOTIFICATION_ID)
-                    stopSelf()
                 }
             }
         }
-        return START_NOT_STICKY
     }
 
     /** Android 15+ will crash dataSync services that exceed the foreground
@@ -198,13 +195,13 @@ class SyncForegroundService : Service() {
     override fun onTimeout(startId:Int,fgsType:Int){
         SyncControl.stop()
         currentRun?.cancel(true)
-        synchronized(pending){pending.clear()}
+        synchronized(pending){workerGeneration++;pending.clear()}
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
     }
 
     override fun onDestroy(){
-        synchronized(pending){pending.clear()}
+        synchronized(pending){destroyed=true;workerGeneration++;pending.clear()}
         currentRun?.cancel(true)
         executor.shutdownNow()
         super.onDestroy()
