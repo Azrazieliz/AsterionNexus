@@ -1005,7 +1005,7 @@ object BrowserPageFetch {
                                         host==='voe.sx' &&
                                         /^\/e\/[A-Za-z0-9_-]{6,80}\/?$/.test(u.pathname);
                                 if(publisher==='uncensoredhentai.xxx')
-                                    return /^\/(?:watch|video)\//.test(currentPath) &&
+                                    return /^\/(?:watch|videos?)\//.test(currentPath) &&
                                         host==='nhplayer.com' &&
                                         /^\/v\/[A-Za-z0-9]{8,40}\/?$/.test(u.pathname);
                                 if(publisher==='fullporner.com')
