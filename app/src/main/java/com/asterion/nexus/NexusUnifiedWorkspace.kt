@@ -126,10 +126,6 @@ data class NexusUnifiedEntry(
     val queued:Boolean=false,
     val creators:List<String> = emptyList()
 )
-@Composable private fun UnifiedHeading(title:String,subtitle:String){
-    Text(title,color=C_TEXT,fontSize=23.sp,fontWeight=FontWeight.SemiBold)
-    Spacer(Modifier.height(8.dp))
-}
 @Composable private fun UnifiedField(value:String,change:(String)->Unit,hint:String,secret:Boolean=false){
     OutlinedTextField(value=value,onValueChange=change,label={Text(hint)},singleLine=true,
         visualTransformation=if(secret)androidx.compose.ui.text.input.PasswordVisualTransformation()
@@ -312,16 +308,12 @@ private fun NexusCombinedReview(onCoreRoute:(String)->Unit,onOpen:(Uri,String,St
         catch(e:Exception){problem=e.message.orEmpty().ifBlank{"Review unavailable"}}
         finally{busy=false}
     }
-    Column(Modifier.fillMaxSize()){
-        Row(Modifier.fillMaxWidth().padding(horizontal=16.dp,vertical=4.dp),
-            horizontalArrangement=Arrangement.spacedBy(8.dp)){
-            FilterChip(selected=!files,onClick={files=false},label={Text("Recognition")})
-            FilterChip(selected=files,onClick={files=true;refresh++},label={Text("File organization")})
-        }
-        if(!files)Box(Modifier.weight(1f).fillMaxWidth()){
+    var reviewMenu by remember{mutableStateOf(false)}
+    Box(Modifier.fillMaxSize()){
+        if(!files)Box(Modifier.fillMaxSize()){
             com.ailm.android.ui.screens.NexusCorePane("Review",onCoreRoute)
-        }else LazyColumn(Modifier.weight(1f).fillMaxWidth(),
-            contentPadding=PaddingValues(horizontal=16.dp,vertical=8.dp),
+        }else LazyColumn(Modifier.fillMaxSize(),
+            contentPadding=PaddingValues(horizontal=4.dp,vertical=4.dp),
             verticalArrangement=Arrangement.spacedBy(8.dp)){
             if(problem.isNotBlank())item{Text(problem,color=C_MUTED)}
             if(rows.isEmpty()&&!busy)item{Text("No pending file organization decisions",color=C_MUTED)}
@@ -372,6 +364,15 @@ private fun NexusCombinedReview(onCoreRoute:(String)->Unit,onOpen:(Uri,String,St
                     TextButton(enabled=!busy&&offset>0,onClick={offset=(offset-50).coerceAtLeast(0)}){Text("Previous")}
                     TextButton(enabled=!busy&&rows.size==50,onClick={offset+=50}){Text("Next")}
                     TextButton(enabled=!busy,onClick={refresh++}){Text("Refresh")}
+                }
+            }
+        }
+        if(LocalNexusChromeVisible.current)NexusFloatingPill(Modifier.align(Alignment.TopStart).padding(6.dp)){
+            Box{
+                NexusFloatingAction("Filter","Review type"){reviewMenu=true}
+                DropdownMenu(expanded=reviewMenu,onDismissRequest={reviewMenu=false}){
+                    DropdownMenuItem(text={Text("Recognition")},onClick={reviewMenu=false;files=false})
+                    DropdownMenuItem(text={Text("File organization")},onClick={reviewMenu=false;files=true;refresh++})
                 }
             }
         }
