@@ -581,7 +581,9 @@ public final class NexusRegistry {
             return c.moveToFirst()?c.getLong(0):-1L;
         }finally{helper.close();}
     }
-    public record Continuation(Uri uri,String mime,String name,String identity,long position,long updatedAt) {}
+    public record Continuation(Uri uri,String mime,String name,String identity,long position,long updatedAt,long total) {
+        public Continuation(Uri uri,String mime,String name,String identity,long position,long updatedAt){this(uri,mime,name,identity,position,updatedAt,0);}
+    }
 
     /** Direct TeraBox browsing has scoped original IDs even before a SHA is registered. */
     public void noteCloudProgress(Uri uri,String mime,String name,String identity,boolean video,long position,long total){
@@ -616,24 +618,25 @@ public final class NexusRegistry {
         ArrayList<Continuation> result=new ArrayList<>();
         String table=watching?"playback_progress":"reading_progress";
         String position=watching?"position_ms":"position";
+        String total=watching?"duration_ms":"total";
         String filter=watching?"o.mime LIKE 'video/%' AND p.position_ms>0":"p.position<p.total-1";
         Database helper=new Database(app);
         try{
             SQLiteDatabase db=helper.getReadableDatabase();
-            try(Cursor c=db.rawQuery("SELECT p.sha256,o.mime,l.display_name,p."+position+",p.updated_at FROM "+table+
+            try(Cursor c=db.rawQuery("SELECT p.sha256,o.mime,l.display_name,p."+position+",p.updated_at,p."+total+" FROM "+table+
                 " p JOIN originals o ON o.sha256=p.sha256 JOIN locations l ON l.id=(SELECT MIN(id) FROM locations WHERE sha256=p.sha256)"+
                 " WHERE "+filter+" ORDER BY p.updated_at DESC LIMIT ?",new String[]{Integer.toString(limit)})){
                 while(c.moveToNext()){
                     Uri uri=NexusLibraryProvider.uriFor(app,c.getString(0));
-                    result.add(new Continuation(uri,c.getString(1),c.getString(2),uri.toString(),c.getLong(3),c.getLong(4)));
+                    result.add(new Continuation(uri,c.getString(1),c.getString(2),uri.toString(),c.getLong(3),c.getLong(4),c.getLong(5)));
                 }
             }
             for(FgTeraboxClient.Account account:FgTeraboxClient.accounts(app)){
                 String cloudFilter=watching?"mime LIKE 'video/%' AND position>0":"position<total-1";
-                try(Cursor c=db.rawQuery("SELECT uri,mime,name,identity,position,updated_at FROM cloud_progress"+
+                try(Cursor c=db.rawQuery("SELECT uri,mime,name,identity,position,updated_at,total FROM cloud_progress"+
                     " WHERE kind=? AND scope=? AND "+cloudFilter+" ORDER BY updated_at DESC LIMIT ?",
                     new String[]{watching?"watch":"read",account.scope,Integer.toString(limit)})){
-                    while(c.moveToNext())result.add(new Continuation(Uri.parse(c.getString(0)),c.getString(1),c.getString(2),c.getString(3),c.getLong(4),c.getLong(5)));
+                    while(c.moveToNext())result.add(new Continuation(Uri.parse(c.getString(0)),c.getString(1),c.getString(2),c.getString(3),c.getLong(4),c.getLong(5),c.getLong(6)));
                 }
             }
         }finally{helper.close();}
