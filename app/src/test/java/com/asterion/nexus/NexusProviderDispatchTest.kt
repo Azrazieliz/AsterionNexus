@@ -14,6 +14,13 @@ class NexusProviderDispatchTest {
     @Test fun galleryDoesNotBecomeIsolatedImage(){
         assertEquals(NexusProviderDispatch.Route.GALLERY,NexusProviderDispatch.route("https://example.org/gallery/1","COSPLAY","image",null,false))
     }
+    @Test fun wikisourceExportUsesVerifiedDirectStaging(){
+        val url="https://ws-export.wmcloud.org/?lang=en&format=epub&page=Example"
+        assertEquals(NexusProviderDispatch.Route.PUBLIC_FILE,
+            NexusProviderDispatch.route(url,"BOOKS","epub","Example.epub",false))
+        assertEquals(NexusProviderDispatch.Route.AUTHORIZED_ITEM,
+            NexusProviderDispatch.route(url+"&token=secret","BOOKS","epub","Example.epub",false))
+    }
     @Test fun nonHttpsIsRejected(){
         assertThrows(IllegalArgumentException::class.java){NexusProviderDispatch.route("http://example.org/file.zip","ASSETS","",null,false)}
     }
