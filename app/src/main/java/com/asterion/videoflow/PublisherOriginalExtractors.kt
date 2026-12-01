@@ -225,8 +225,11 @@ internal object PublisherOriginalExtractors {
                     .map{Candidate(it,selected,host)}
             }
         }
-        if(host=="xchina.co" &&
-            doc.select("#video-player[data-src]").isNotEmpty()){
+        if(host=="xchina.co"){
+            // Recorded selected route: /video/<hex> -> the main player's
+            // /hls/<same-hex>/master.m3u8. A 200/empty JS shell or a
+            // related HTML5 clip is NOT permission to fall through to the
+            // generic article-video scraper. Only the exact player counts.
             // Current selected xChina articles identify their real HLS
             // original in #video-player[data-src], NOT a <video> element.
             // Publisher observed /video/<hex> -> /hls/<same-hex>/master.m3u8.
