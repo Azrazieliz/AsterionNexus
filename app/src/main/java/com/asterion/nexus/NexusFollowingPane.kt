@@ -136,18 +136,17 @@ internal fun NexusFollowingPane(area:String,onManageSpecialist:((String)->Unit)?
         }
     }
     if(specialist.isNotEmpty()){
-        Column(Modifier.fillMaxSize()){
-            Row(Modifier.fillMaxWidth().padding(horizontal=8.dp),verticalAlignment=Alignment.CenterVertically){
-                IconButton(onClick={back()}){NexusActionMark("Back",NexusVisual.silver,20,"Back")}
-                Text(providers[specialist]?:specialist,modifier=Modifier.weight(1f),fontSize=16.sp)
-                TextButton(onClick={refresh++}){Text("Refresh")}
-            }
+        Box(Modifier.fillMaxSize()){
             key(specialist,refresh){
                 AndroidView(factory={context->LinearLayout(context).apply{
                     orientation=LinearLayout.VERTICAL
                     if(specialist=="COSPLAY")AsterionUnifiedFollowing.kyora(a,this,{refresh++},true)
                     else CreatorArchiveUi.render(a,this)
-                }},modifier=Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()))
+                }},modifier=Modifier.fillMaxSize().verticalScroll(rememberScrollState()))
+            }
+            NexusFloatingPill(Modifier.align(Alignment.TopStart).padding(6.dp)){
+                NexusFloatingAction("Back","Back to creators"){back()}
+                NexusFloatingAction("More","Refresh provider"){refresh++}
             }
         }
         return
@@ -178,10 +177,6 @@ internal fun NexusFollowingPane(area:String,onManageSpecialist:((String)->Unit)?
                 if(onManageSpecialist!=null)DropdownMenuItem(text={Text("Character asset settings")},onClick={options=false;manage("KOIKATSU")})
                 DropdownMenuItem(text={Text("Refresh")},onClick={options=false;refresh++})
             }
-        }
-        if(selectedProvider!="ALL")Row(verticalAlignment=Alignment.CenterVertically){
-            Text(providers[selectedProvider]?:selectedProvider,modifier=Modifier.weight(1f),color=NexusVisual.muted,fontSize=12.sp)
-            if(area=="ALL")TextButton(onClick={selectedProvider="ALL"}){Text("Clear filter")}
         }
         if(loading||busy)LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp))
         if(message.isNotEmpty())Text(message,style=MaterialTheme.typography.bodySmall,modifier=Modifier.padding(vertical=4.dp))
