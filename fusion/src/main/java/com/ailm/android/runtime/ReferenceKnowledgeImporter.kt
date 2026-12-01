@@ -132,6 +132,57 @@ internal object SeriesAliasPlanner {
 }
 
 internal object ReferenceKnowledgeParser {
+    /** Convert the owner's Characters worksheet to the established additive Core format. */
+    fun characterWorkbook(rows: List<List<String>>): String {
+        val result = JSONArray()
+        val idPattern = Regex("CH\\d{6}(?:-\\d+)?")
+        require(rows.size in 2..50_001) { "Invalid Characters worksheet length" }
+        val columns = rows.first().mapIndexed { index, value -> value.trim() to index }.toMap()
+        val required = setOf("Character_ID", "Series_Code", "Name", "Aliases", "Type", "Parent_ID", "Validation")
+        require(columns.keys.containsAll(required)) { "Unrecognized Characters worksheet headings" }
+        val attributeColumns = listOf("Hair_IDs", "Eye_IDs", "Skin_IDs", "Sex_ID", "Age_ID", "Body_IDs", "Species_IDs")
+        val featureId = Regex("[A-Z]{2,6}\\d{2,4}(?:-\\d+)?")
+        val metadataColumns = listOf("Series", "Form", "Sheet", "Sources", "Validation", "Parent_ID", "Aliases")
+        val seen = hashSetOf<String>()
+        for (rowIndex in 1 until rows.size) {
+            val row = rows[rowIndex]
+            fun cell(name: String): String = columns[name]?.let { row.getOrNull(it)?.trim() }.orEmpty()
+            fun ids(name: String): List<String> = featureId.findAll(cell(name)).map { it.value }.distinct().toList()
+            val id = cell("Character_ID")
+            if (id.isBlank() && cell("Name").isBlank()) continue
+            require(idPattern.matches(id) && seen.add(id) && cell("Name").isNotBlank()) {
+                "Invalid or repeated character at worksheet row ${rowIndex + 1}"
+            }
+            val kind = cell("Type").lowercase(Locale.ROOT)
+            require(kind == "identity" || kind == "transformation") { "$id has an unknown entry type" }
+            val parent = cell("Parent_ID").takeUnless { it in setOf("", "—", "-") }.orEmpty()
+            require((parent.isBlank() || idPattern.matches(parent)) && parent != id &&
+                (kind != "transformation" || parent.isNotBlank())) { "$id has an invalid workbook relationship" }
+            val status = cell("Validation")
+            require(status == "OK" || status.startsWith("REVIEW")) { "$id has an unknown evidence status" }
+            val metadata = JSONObject().put("workbook_review_required", (status != "OK").toString())
+            metadataColumns.forEach { name -> metadata.put("workbook_$name", cell(name)) }
+            // Preserve workbook relationships verbatim. The Core graph accepts
+            // transformation links, using the workbook's explicit entry type.
+            val nativeParent = parent.takeIf { kind == "transformation" }.orEmpty()
+            result.put(JSONObject()
+                .put("character_id", id)
+                .put("canonical_name", cell("Name"))
+                .put("primary_series_code", cell("Series_Code"))
+                .put("entry_type", kind)
+                .put("parent_character_id", nativeParent)
+                .put("identity_group_id", nativeParent.ifBlank { id })
+                .put("aliases", JSONArray(cell("Aliases").split('|', ';').map { it.trim() }
+                    .filter { it.isNotBlank() && it != "—" && it != "-" }.distinct()))
+                .put("attribute_ids", JSONArray(attributeColumns.flatMap(::ids).distinct()))
+                .put("canonical_weapon_ids", JSONArray(ids("Weapon_IDs")))
+                .put("canonical_outfit_ids", JSONArray(ids("Outfit_IDs")))
+                .put("metadata", metadata))
+        }
+        require(result.length() > 0) { "No canonical character rows in workbook" }
+        return result.toString()
+    }
+
     fun looksLikeReferenceDocument(filename: String, raw: String): Boolean {
         return runCatching {
             collectObjects(raw).any { obj ->

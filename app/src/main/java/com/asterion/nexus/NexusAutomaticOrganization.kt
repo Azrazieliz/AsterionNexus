@@ -10,6 +10,9 @@ import java.util.Locale
  * registered ingress folders. Reuse Rounder's route authority and Nexus's
  * reversible move path; never use the legacy unjournaled organizer. */
 object NexusAutomaticOrganization {
+    private val sourceIds=FgRounderSources.IDS.toList()
+    private val sourceKinds=setOf("book","comic","pdf","audio","midi","video","document")
+    private val independentContainers=setOf("epub","cbz","cbr","cb7","pdf")
     data class Source(val id:String,val name:String,val root:String,val enabled:Boolean)
     data class Cycle(val scanned:Int,val moved:Int,val review:Int,val deferred:Int,val message:String)
     private fun prefs(c:Context)=c.getSharedPreferences("nexus_automatic_organization_v1",Context.MODE_PRIVATE)
@@ -28,13 +31,13 @@ object NexusAutomaticOrganization {
             for(i in 0 until profiles.length()){
                 val j=profiles.getJSONObject(i)
                 val id=j.getString("id")
-                if(id in setOf("downloader","sound","converter"))rows.add(Source(id,j.getString("name"),j.optString("root"),prefs(c).getBoolean(key(account,id)+":enabled",false)))
+                if(id in sourceIds)rows.add(Source(id,j.getString("name"),j.optString("root"),prefs(c).getBoolean(key(account,id)+":enabled",false)))
             }
         }
         return rows
     }
     fun configure(c:Context,account:String,id:String,root:String,enable:Boolean){
-        require(id in setOf("downloader","sound","converter"))
+        require(id in sourceIds)
         // Pause before waiting on a running cycle. Never change its source root mid-cycle.
         check(prefs(c).edit().putBoolean(key(account,id)+":enabled",false).commit())
         if(!enable){NexusOrganizationJob.schedule(c);return}
@@ -52,10 +55,7 @@ object NexusAutomaticOrganization {
     fun anyEnabled(c:Context)=prefs(c).all.any{it.key.endsWith(":enabled")&&it.value==true}
     fun lastStatus(c:Context,account:String):String=prefs(c).getString(account+":status","No automatic cycle recorded").orEmpty()
     internal fun standalone(name:String):Boolean{
-        val ext=name.substringAfterLast('.',"").lowercase(Locale.ROOT)
-        // No loose 3D meshes, packages, project files, installers, artwork
-        // needing identity classification, or dependent sidecar formats.
-        return ext in setOf("epub","cbz","cbr","pdf","mp3","m4a","flac","wav","ogg","opus","aac","mid","midi","mp4","mkv","webm","mov","m4v","txt","docx","xlsx","pptx","odt","ods","csv","md","rtf")
+        return FgRounderSources.classify(name) in sourceKinds
     }
     @Synchronized fun run(c:Context,account:String,stop:()->Boolean):Cycle{
         var scanned=0;var moved=0;var review=0;var deferred=0
@@ -63,7 +63,7 @@ object NexusAutomaticOrganization {
         val settings=prefs(c)
         val blocked=NexusCloudOperations.priorMoves(c,account).toMutableSet()
         scoped(c,account){client,sources->
-            for(id in listOf("downloader","sound","converter")){
+            for(id in sourceIds){
                 val base=key(account,id)
                 if(stop()||!settings.getBoolean(base+":enabled",false))continue
                 val root=sources.root(id)
@@ -102,7 +102,7 @@ object NexusAutomaticOrganization {
                         val ext=name.substringAfterLast('.',"").lowercase(Locale.ROOT)
                         val kind=FgRounderSources.classify(name)
                         val identityAsset=kind=="image"||kind=="model"
-                        if((!standalone(name)&&!identityAsset)||(!completeSiblings&&ext !in setOf("epub","cbz","cbr","pdf"))||
+                        if((kind !in sourceKinds&&!identityAsset)||(!completeSiblings&&ext !in independentContainers)||
                             name.substringBeforeLast('.').lowercase(Locale.ROOT) in sidecarStems){review++;continue}
                         val route=sources.route(path)
                         if(route==null||route.source!=id||path.startsWith(route.destination+"/")){deferred++;continue}

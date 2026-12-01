@@ -1060,6 +1060,39 @@ object StandaloneRuntime {
             ?: emptyList()
     }
 
+    fun importCharacterWorkbook(name: String, rows: List<List<String>>): List<Map<String, Any>> {
+        ensureInitialized()
+        val source = name.removeSuffix(".xlsx").removeSuffix(".XLSX") + "-characters.json"
+        return importReferenceDocuments(mapOf(source to ReferenceKnowledgeParser.characterWorkbook(rows)), source)
+    }
+
+    private fun importReferenceDocuments(documents: Map<String, String>, sourceName: String): List<Map<String, Any>> {
+        val result = ReferenceKnowledgeImporter(knowledgeDatabase).importDocuments(documents, sourceName)
+        if (result["ok"] != true) return listOf(result)
+        val reconciliation = runCatching {
+            documents.forEach { (filename, raw) -> persistReferenceKnowledgeArtifact(filename, raw) }
+            FusionMigrationBackup(appContext, database).ensureBeforeReferenceReconcile()
+            val report = FusionReferenceMigration(database, knowledgeDatabase).reconcile()
+            check(report["ok"] == true) {
+                "Fusion reconciliation incomplete: tags=${report["missing_tags"]}, " +
+                    "characters=${report["missing_characters"]}, features=${report["missing_features"]}"
+            }
+            fusionTaxonomy.invalidateCache()
+            fusionKnowledge.refreshCharacterAliasIndex()
+            resolutionStore.resetWaitingForKnowledge()
+            repository.rebuildSearchIndex()
+        }
+        if (reconciliation.isSuccess) {
+            fusionMigrationProblem = null
+            return listOf(result)
+        }
+        val failure = reconciliation.exceptionOrNull()
+        fusionMigrationProblem = failure?.message ?: "Knowledge reconciliation requires review"
+        Log.e("AsterionFusionMigration", "Reference Knowledge accepted but Fusion reconciliation failed", failure)
+        return listOf(result, mapOf("ok" to false, "stage" to "fusion_reconciliation",
+            "message" to fusionMigrationProblem.orEmpty(), "sources_preserved" to documents.size))
+    }
+
     fun importKnowledgePackDocuments(uris: List<Uri>): List<Map<String, Any>> {
         ensureInitialized()
         if (uris.isEmpty()) return emptyList()
@@ -1110,43 +1143,7 @@ object StandaloneRuntime {
             } else {
                 "selected-reference-jsons"
             }
-            val result = ReferenceKnowledgeImporter(knowledgeDatabase)
-                .importDocuments(rawReferenceDocuments, sourceName)
-            referenceResults += result
-            if (result["ok"] == true) {
-                rawReferenceDocuments.forEach { (filename, raw) ->
-                    persistReferenceKnowledgeArtifact(filename, raw)
-                }
-                val reconciliation = runCatching {
-                    FusionMigrationBackup(appContext, database).ensureBeforeReferenceReconcile()
-                    val report = FusionReferenceMigration(database, knowledgeDatabase).reconcile()
-                    check(report["ok"] == true) {
-                        "Fusion reconciliation incomplete: " +
-                            "tags=${report["missing_tags"]}, " +
-                            "characters=${report["missing_characters"]}, " +
-                            "features=${report["missing_features"]}"
-                    }
-                    report
-                }
-                reconciliation.onSuccess {
-                    fusionTaxonomy.invalidateCache()
-                    fusionKnowledge.refreshCharacterAliasIndex()
-                    resolutionStore.resetWaitingForKnowledge()
-                    repository.rebuildSearchIndex()
-                    fusionMigrationProblem = null
-                }.onFailure { error ->
-                    fusionMigrationProblem = error.message ?: "Knowledge reconciliation requires review"
-                    Log.e("AsterionFusionMigration",
-                        "Reference Knowledge accepted but Fusion reconciliation failed", error)
-                    // Never show an import as completely successful if Fusion
-                    // remains stale, and do not enable unattended organization.
-                    referenceResults += mapOf(
-                        "ok" to false, "stage" to "fusion_reconciliation",
-                        "message" to fusionMigrationProblem.orEmpty(),
-                        "sources_preserved" to rawReferenceDocuments.size,
-                    )
-                }
-            }
+            referenceResults += importReferenceDocuments(rawReferenceDocuments, sourceName)
         }
 
         if (ordinaryUris.isEmpty()) return referenceResults

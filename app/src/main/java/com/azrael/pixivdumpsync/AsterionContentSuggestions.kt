@@ -2,12 +2,16 @@ package com.azrael.pixivdumpsync
 
 import android.app.Activity
 import android.app.AlertDialog
+import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.widget.*
 import com.azrael.galleryflow.GalleryDb
 import com.asterion.videoflow.VideoDb
 import com.asterion.videoflow.VideoEngine
+import com.asterion.nexus.NexusOriginalStore
+import com.asterion.nexus.NexusRegistry
+import org.json.JSONObject
 import java.text.Normalizer
 import java.util.Locale
 import kotlin.concurrent.thread
@@ -32,10 +36,11 @@ object AsterionContentSuggestions {
             .split(Regex("[^\\p{L}\\p{N}]+"))
             .filter{it.length>=3 && it !in noise}.toSet()
     internal fun relevance(interests:List<String>,title:String):Pair<Int,String>{
+        return relevanceWords(interests.asSequence().flatMap{words(it).asSequence()}.toSet(),title)
+    }
+    private fun relevanceWords(interests:Set<String>,title:String):Pair<Int,String>{
         val target=words(title)
-        if(target.isEmpty())return 0 to ""
-        val matches=interests.asSequence().flatMap{words(it).asSequence()}
-            .distinct().filter{it in target}.toList()
+        val matches=interests.filter{it in target}
         if(matches.isEmpty())return 0 to ""
         return (matches.size*14+if(matches.size>1)8 else 0) to
             "Related: "+matches.take(3).joinToString(", ")
@@ -56,14 +61,42 @@ object AsterionContentSuggestions {
             .distinct().take(240)
     }
     data class DiscoveryPage(val picks:List<Pick>,val hasMore:Boolean)
-    internal fun rankDiscovery(items:List<IndexedItem>,interests:List<String>,coreTerms:List<String>):List<Pick>{
-        return items.asSequence().filter{!it.queued}.map{x->
-            val (followScore,followReason)=relevance(interests,x.title)
-            val (coreScore,coreReason)=relevance(coreTerms,x.title)
+    internal data class Choice(val identity:String,val title:String,val accepted:Boolean,val updatedAt:Long)
+
+    private fun feedback(context:Context)=context.getSharedPreferences("nexus_discovery_feedback",Context.MODE_PRIVATE)
+
+    fun noteRecommendation(context:Context,url:String,title:String,accepted:Boolean){
+        val identity=SearchRanking.canonicalKey(url)
+        if(identity.isBlank()||title.isBlank())return
+        val row=JSONObject().put("identity",identity).put("title",title.take(240))
+            .put("accepted",accepted).put("updated",System.currentTimeMillis())
+        feedback(context).edit().putString(NexusOriginalStore.sourceKey(identity),row.toString()).apply()
+    }
+
+    private fun choices(context:Context):List<Choice> = feedback(context).all.values.mapNotNull { raw ->
+        if(raw !is String)return@mapNotNull null
+        runCatching{
+            val row=JSONObject(raw)
+            Choice(row.getString("identity"),row.getString("title"),row.getBoolean("accepted"),row.getLong("updated"))
+        }.getOrNull()
+    }
+
+    internal fun rankDiscovery(items:List<IndexedItem>,interests:List<String>,coreTerms:List<String>,
+        libraryTerms:List<String> = emptyList(),feedback:List<Choice> = emptyList()):List<Pick>{
+        val follow=interests.flatMap(::words).toSet()
+        val core=coreTerms.flatMap(::words).toSet()
+        val library=(libraryTerms+feedback.asSequence().filter{it.accepted}
+            .sortedByDescending{it.updatedAt}.take(120).map{it.title}.toList()).flatMap(::words).toSet()
+        val dismissed=feedback.asSequence().filter{!it.accepted}.map{it.identity}.toSet()
+        return items.asSequence().filter{!it.queued&&SearchRanking.canonicalKey(it.url) !in dismissed}.map{x->
+            val (followScore,followReason)=relevanceWords(follow,x.title)
+            val (coreScore,coreReason)=relevanceWords(core,x.title)
+            val libraryScore=relevanceWords(library,x.title).first
             val reason=listOf(followReason.takeIf{followScore>0},
-                coreReason.takeIf{coreScore>0}?.replace("Related: ","Core preferences: "))
-                .filterNotNull().joinToString(" · ").ifBlank{"Unsubmitted indexed candidate"}
-            Pick(x.title,x.url,x.preview,x.area,x.kind,x.source,reason,followScore+coreScore)
+                coreReason.takeIf{coreScore>0}?.replace("Related: ","Core preferences: "),
+                "Related to your library activity".takeIf{libraryScore>0})
+                .filterNotNull().joinToString(" · ")
+            Pick(x.title,x.url,x.preview,x.area,x.kind,x.source,reason,followScore+coreScore+libraryScore)
         }.distinctBy{SearchRanking.canonicalKey(it.url)}
             .sortedWith(compareByDescending<Pick>{it.relevance}.thenByDescending{it.preview!=null})
             .toList()
@@ -90,7 +123,13 @@ object AsterionContentSuggestions {
             com.ailm.android.runtime.StandaloneRuntime.initialize(a.applicationContext)
             com.ailm.android.runtime.StandaloneRuntime.nexusRecommendationTerms()
         }.getOrDefault(emptyList())
-        return DiscoveryPage(rankDiscovery(remaining,following(a),core),indexed.size==pageSize)
+        val library=runCatching{
+            val registry=NexusRegistry(a)
+            registry.recentContinuation(true,8).map{it.name().substringBeforeLast('.')}+
+                registry.recentContinuation(false,8).map{it.name().substringBeforeLast('.')}+
+                registry.collectionPage("local_rating","80",0,16).map{it.displayName.substringBeforeLast('.')}
+        }.getOrDefault(emptyList())
+        return DiscoveryPage(rankDiscovery(remaining,following(a),core,library,choices(a)),indexed.size==pageSize)
     }
 
     fun picks(a:Activity,mode:String="ALL"):List<Pick>{
@@ -181,9 +220,11 @@ object AsterionContentSuggestions {
         val dedup=(sources+saved+native).distinctBy{SearchRanking.canonicalKey(it.url)}
             .sortedWith(compareByDescending<Pick>{it.relevance}
                 .thenByDescending{it.preview!=null}.thenBy{it.title})
+        val dismissed=choices(a).asSequence().filter{!it.accepted}.map{it.identity}.toSet()
         // Diversify sources: no single source may overwhelm the recommendations.
         val seen=HashMap<String,Int>()
         return dedup.filter{item->
+            if(SearchRanking.canonicalKey(item.url) in dismissed)return@filter false
             val host=runCatching{Uri.parse(item.source).host.orEmpty()}
                 .getOrDefault("").ifBlank{item.source}
             val key=host+"|"+item.area

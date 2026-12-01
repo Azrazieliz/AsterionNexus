@@ -15,6 +15,7 @@ import android.os.Looper
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.compose.foundation.*
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.lazy.LazyRow
@@ -93,6 +94,7 @@ class NexusPremiumHomeActivity : ComponentActivity() {
     private var activeSection by mutableStateOf("Home")
     private var previewEnabled by mutableStateOf(false)
     private val batch=80
+    private val navigation by lazy { getSharedPreferences("nexus_library_navigation",MODE_PRIVATE) }
 
     private val openDocument=registerForActivityResult(
         ActivityResultContracts.OpenDocument()
@@ -102,8 +104,10 @@ class NexusPremiumHomeActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState:Bundle?){
         super.onCreate(savedInstanceState)
-        activeSection=savedInstanceState?.getString("nexus_section") ?: "Home"
-        category=savedInstanceState?.getString("nexus_category") ?: "All"
+        activeSection=savedInstanceState?.getString("nexus_section") ?:
+            navigation.getString("section","Home").orEmpty().ifBlank{"Home"}
+        category=savedInstanceState?.getString("nexus_category") ?:
+            navigation.getString("category","All").orEmpty().ifBlank{"All"}
         query=savedInstanceState?.getString("nexus_query").orEmpty()
         if(intent?.action==com.ailm.android.MainActivity.ACTION_OPEN_AUTOMATION)activeSection="Activity"
         window.statusBarColor=0xff0e1013.toInt()
@@ -192,6 +196,11 @@ class NexusPremiumHomeActivity : ComponentActivity() {
         previewEnabled=true
         com.azrael.pixivdumpsync.AuthenticatedItemDownloader.resumeIfConnected(this)
         if(records.isNotEmpty())loadPage(reset=true)
+    }
+
+    override fun onStop(){
+        navigation.edit().putString("section",activeSection).putString("category",category).apply()
+        super.onStop()
     }
 
     override fun onPause(){previewEnabled=false;super.onPause()}
@@ -349,6 +358,41 @@ private fun NexusHome(
     val workspaceStates=rememberSaveableStateHolder()
     var showMore by remember { mutableStateOf(false) }
     var showMigration by remember { mutableStateOf(false) }
+    var knowledgeImport by remember { mutableStateOf<String?>(null) }
+    var importingKnowledge by remember { mutableStateOf(false) }
+    val knowledgeScope=rememberCoroutineScope()
+    val characterWorkbook=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()){uri->
+        if(uri!=null&&!importingKnowledge){
+            importingKnowledge=true
+            knowledgeScope.launch{
+                try{
+                    knowledgeImport=kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO){
+                        val resolver=activity.contentResolver
+                        val name=resolver.query(uri,arrayOf(android.provider.OpenableColumns.DISPLAY_NAME),null,null,null)?.use{
+                            if(it.moveToFirst())it.getString(0) else null
+                        }?:"Character Knowledge"
+                        val rows=resolver.openInputStream(uri)?.use { NexusSpreadsheet.characterRows(it) }
+                            ?:error("The selected workbook could not be opened")
+                        val results=com.ailm.android.runtime.StandaloneRuntime.importCharacterWorkbook(name,rows)
+                        val failure=results.firstOrNull{it["ok"]!=true}
+                        if(failure!=null)failure["message"]?.toString()?.take(320)?:"Character import unavailable"
+                        else {
+                            val receipt=results.first()
+                            "Added ${receipt["characters_imported"]} characters. Preserved ${receipt["characters_preserved"]} existing records."+
+                                (receipt["character_conflicts_review"] as? Number)?.toInt()?.takeIf{it>0}
+                                    ?.let{" Kept existing fields in $it conflicting records."}.orEmpty()
+                        }
+                    }
+                }catch(cancelled:kotlinx.coroutines.CancellationException){throw cancelled}
+                catch(failure:Exception){knowledgeImport=failure.message?.take(320)?:"Character import unavailable"}
+                finally{importingKnowledge=false}
+            }
+        }
+    }
+    knowledgeImport?.let{ result ->
+        AlertDialog(onDismissRequest={knowledgeImport=null},title={Text("Character Knowledge")},text={Text(result)},
+            confirmButton={TextButton(onClick={knowledgeImport=null}){Text("Close")}})
+    }
     if(showMigration)NexusMigrationDialog{showMigration=false}
     var cloudMedia by rememberSaveable { mutableStateOf(true) }
     var showLocation by remember { mutableStateOf(false) }
@@ -487,6 +531,11 @@ private fun NexusHome(
                             }
                             if(destination=="Organising"){
                                 DropdownMenuItem(text={Text("Taxonomy")},onClick={showMore=false;onRoute("Taxonomy")})
+                                DropdownMenuItem(text={Text(if(importingKnowledge)"Importing Character Knowledge…" else "Import Character Knowledge")},
+                                    enabled=!importingKnowledge,onClick={
+                                        showMore=false
+                                        characterWorkbook.launch(arrayOf(NexusSpreadsheet.XLSX,"application/zip","application/x-zip-compressed"))
+                                    })
                                 DropdownMenuItem(text={Text("Asterion integrations")},onClick={showMore=false;onRoute("Asterion Bridges")})
                                 listOf("Recognition results" to "RecognitionResults","Fusion knowledge" to "FusionDatabase",
                                     "Bulk operations" to "BulkOperations","Models and learning" to "PluginManager",

@@ -151,6 +151,11 @@ object NexusFileDetails {
         section(body,"Personal rating");body.addView(status);body.addView(slider)
         if(!ratingOnly){
         section(body,"File actions")
+        if(type in setOf("application/zip","application/vnd.comicbook+zip","application/x-cbz")&&
+            NexusArchiveOperation.extractable(activity,uri))body.addView(android.widget.Button(activity).apply{
+            text="Extract archive"
+            setOnClickListener{dialog.dismiss();NexusArchiveOperation.show(activity,uri,title?:"Archive",type)}
+        })
         if(type.startsWith("image/"))body.addView(android.widget.Button(activity).apply{
             text="Artwork metadata"
             setOnClickListener{dialog.dismiss();NexusArtworkMetadataActivity.open(activity,uri,type,title?:"Artwork")}

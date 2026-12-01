@@ -119,8 +119,9 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
             layoutButton=button("Pages",()->switchLayout());
             metadataHeading.addView(layoutButton,new LinearLayout.LayoutParams(-2,-2));
         }
-        if(mode==2&&NexusArchiveOperation.available(this,source)){
-            metadataHeading.addView(button("Extract",()->NexusArchiveOperation.show(this,source)),new LinearLayout.LayoutParams(-2,-2));
+        if(mode==2&&NexusArchiveOperation.extractable(this,source)){
+            metadataHeading.addView(button("Extract",()->NexusArchiveOperation.show(this,source,
+                heading.getText().toString(),type==null?"application/zip":type)),new LinearLayout.LayoutParams(-2,-2));
         }
         if(canonicalSha!=null&&mode!=7)metadataHeading.addView(button("Bookmark",()->bookmarkDialog()),new LinearLayout.LayoutParams(-2,-2));
         TextView details=button(NexusOfficeDocuments.editable(type,heading.getText().toString())?"Actions":"Details",()->{});

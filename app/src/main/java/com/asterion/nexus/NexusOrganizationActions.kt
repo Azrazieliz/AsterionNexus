@@ -54,7 +54,7 @@ object NexusOrganizationActions{
     private fun artwork(a:Activity,scope:String,label:String){
         val config=NexusArtworkOrganization.settings(a,scope)
         val layout=LinearLayout(a).apply{orientation=LinearLayout.VERTICAL;val p=(18*resources.displayMetrics.density).toInt();setPadding(p,p,p,p)}
-        layout.addView(TextView(a).apply{text="Use Core's verified character and content routing. Only artwork analyzed by Core inside this ingress folder is eligible. The destination root must already exist; canonical subfolders may be created. No overwrite or deletion."})
+        layout.addView(TextView(a).apply{text="Use Core's verified character and content routing for this ingress folder. Nexus moves files into existing folders and suggests missing destinations for review."})
         val source=EditText(a).apply{hint="Existing artwork ingress folder";setText(config.source);setSingleLine()}
         val destination=EditText(a).apply{hint="Existing organized artwork root";setText(config.destination);setSingleLine()}
         layout.addView(source);layout.addView(destination)

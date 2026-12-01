@@ -374,12 +374,16 @@ private fun NexusUnifiedSearch(
 
 
 /** Native result previews retain their source aspect ratio. No fabricated thumbnail. */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
-internal fun NexusSearchTile(entry:NexusUnifiedEntry,action:()->Unit){
+internal fun NexusSearchTile(entry:NexusUnifiedEntry,onDismissRecommendation:(()->Unit)?=null,action:()->Unit){
     val activity=LocalContext.current as Activity
     val video=entry.area=="VIDEOS"||entry.kind=="video"
     val cover=entry.area in setOf("BOOKS","COMICS")
-    Surface(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).clickable(onClick=action),
+    var menu by remember(entry.web){mutableStateOf(false)}
+    val dismiss=onDismissRecommendation?.let{{menu=true}}
+    Surface(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).combinedClickable(
+        onClick=action,onLongClick=dismiss,onLongClickLabel="Recommendation options"),
         color=C_CARD,shape=RoundedCornerShape(14.dp)){
         Column{
             if(video||!entry.preview.isNullOrBlank()){
@@ -398,6 +402,16 @@ internal fun NexusSearchTile(entry:NexusUnifiedEntry,action:()->Unit){
                 Spacer(Modifier.height(4.dp))
                 Text(entry.creators.takeIf{it.isNotEmpty()}?.joinToString(", ")?:entry.source,
                     color=C_MUTED,fontSize=11.sp,maxLines=1,overflow=TextOverflow.Ellipsis)
+                if(onDismissRecommendation!=null&&entry.detail.isNotBlank()){
+                    Text(entry.detail,color=C_MUTED,fontSize=11.sp,maxLines=2,overflow=TextOverflow.Ellipsis)
+                }
+            }
+        }
+        if(onDismissRecommendation!=null){
+            DropdownMenu(expanded=menu,onDismissRequest={menu=false}){
+                DropdownMenuItem(text={Text("Dismiss recommendation")},onClick={
+                    menu=false;onDismissRecommendation()
+                })
             }
         }
     }
@@ -417,7 +431,7 @@ internal suspend fun acquireNexusEntry(activity:Activity,item:NexusUnifiedEntry)
     val source=item.origin.takeIf{SourceIndexParser.safe(it)}?:url
     val plan=NexusProviderDispatch.route(url,area,item.kind,item.filename,item.queued)
     when(plan){
-        NexusProviderDispatch.Route.ALREADY_TRACKED->return "Already submitted · see Transfers for verified status"
+        NexusProviderDispatch.Route.ALREADY_TRACKED->return "Already submitted. Check Acquisition activity for publication status."
         NexusProviderDispatch.Route.TORRENT->{
             val folder=when(area){"VIDEOS"->"Videos";"BOOKS"->"Books";"ASSETS","KOIKATSU"->"Assets";else->"Games"}
             withContext(Dispatchers.Main){ResourceDownloads.route(activity,url,folder)}
@@ -636,16 +650,33 @@ private fun NexusAcquisitionCatalog(suggestions:Boolean,onLibraryRefresh:()->Uni
                     }
                 }
             }
-            items(rows){entry->NexusSearchTile(entry){
-                if(!acquiring){
-                    acquiring=true;message="Resolving selected original"
-                    scope.launch{
-                        try{message=withContext(Dispatchers.IO){acquireNexusEntry(ctx,entry)};onLibraryRefresh()}
-                        catch(e:Exception){message="Not acquired: "+e.message.orEmpty().take(150)}
-                        finally{acquiring=false}
+            items(rows){entry->
+                val source=entry.web
+                val dismiss:(()->Unit)?=if(suggestions&&source!=null){
+                    {
+                        AsterionContentSuggestions.noteRecommendation(ctx,source,entry.title,false)
+                        rows=rows.filterNot{it.web==source}
+                    }
+                }else null
+                NexusSearchTile(entry,onDismissRecommendation=dismiss){
+                    if(!acquiring){
+                        acquiring=true;message="Resolving selected original"
+                        scope.launch{
+                            try{
+                                message=withContext(Dispatchers.IO){
+                                    if(suggestions&&source!=null)AsterionContentSuggestions.noteRecommendation(ctx,source,entry.title,true)
+                                    acquireNexusEntry(ctx,entry)
+                                }
+                                onLibraryRefresh()
+                                if(suggestions)refresh++
+                            }
+                            catch(cancelled:CancellationException){throw cancelled}
+                            catch(e:Exception){message="Not acquired: "+e.message.orEmpty().take(150)}
+                            finally{acquiring=false}
+                        }
                     }
                 }
-            }}
+            }
             if(rows.isEmpty()&&!busy)item{Text("No indexed candidates",color=C_MUTED)}
             if(!suggestions||discovery)item{
                 Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){

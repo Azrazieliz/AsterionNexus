@@ -21,6 +21,7 @@ object AssetsPanel {
             u.host.orEmpty().lowercase(java.util.Locale.ROOT) in
                 setOf("dl.polyhaven.org","ambientcg.com")
     }.getOrDefault(false)
+    private data class Original(val path:String,val url:String,val dependencies:List<Original> = emptyList())
     private fun download(a:Activity,files:List<Pair<String,String>>){
         val dm=a.getSystemService(DownloadManager::class.java)
         val seen=a.getSharedPreferences("asterion_assets",0)
@@ -59,22 +60,32 @@ object AssetsPanel {
             val output=runCatching{
                 require(id.matches(Regex("[A-Za-z0-9_-]{2,120}"))){"Invalid asset ID"}
                 val root=JSONObject(fetch("https://api.polyhaven.com/files/"+id))
-                val files=ArrayList<Pair<String,String>>()
+                val files=ArrayList<Original>()
                 fun walk(obj:JSONObject,path:String,depth:Int){
                     if(depth>9||files.size>=160)return
                     if(obj.has("url")){
                         val url=obj.optString("url")
-                        if(safe(url))files+=path to url
-                        // A model file can carry an "include" object listing
-                        // required textures and buffers. Do not stop traversal
-                        // just because the parent has its own downloadable URL.
+                        if(safe(url)){
+                            val include=obj.optJSONObject("include")
+                            val dependencies=include?.keys()?.asSequence()?.mapNotNull{relative->
+                                val segments=relative.split('/')
+                                if(segments.size>8||segments.any{it=="."||it==".."||
+                                            !it.matches(Regex("[A-Za-z0-9_.+ -]{1,120}"))})return@mapNotNull null
+                                val metadata=include?.optJSONObject(relative)?:return@mapNotNull null
+                                val source=metadata.optString("url")
+                                if(!safe(source))return@mapNotNull null
+                                Original(relative,source)
+                            }?.toList().orEmpty()
+                            require(include==null||dependencies.size==include.length()){"Invalid or unavailable original dependencies"}
+                            files+=Original(path,url,dependencies)
+                        }
                     }
                     for(key in obj.keys()){
-                        if(key.matches(Regex("[A-Za-z0-9_.+-]{1,80}")))
+                        if(key!="include"&&key.matches(Regex("[A-Za-z0-9_.+-]{1,80}")))
                             obj.optJSONObject(key)?.let{walk(it,path+"/"+key,depth+1)}
                     }
                 }
-                walk(root,"",0);files.distinctBy{it.second}
+                walk(root,"",0);files.distinctBy{it.url}
             }
             a.runOnUiThread{
                 if(a.isFinishing || a.isDestroyed || !status.isAttachedToWindow)
@@ -82,11 +93,17 @@ object AssetsPanel {
                 output.onSuccess{files->
                     if(files.isEmpty()){status.text="No publicly downloadable files";return@onSuccess}
                     val picked=BooleanArray(files.size)
+                    fun acquire(selection:List<Original>){
+                        val originals=selection.flatMap{listOf(it)+it.dependencies}.distinctBy{it.url}
+                        download(a,originals.map{it.path to it.url})
+                    }
                     AlertDialog.Builder(a).setTitle("Select original asset files")
-                        .setMultiChoiceItems(files.map{it.first}.toTypedArray(),picked){_,i,v->picked[i]=v}
-                        .setNeutralButton("ALL DEPENDENCIES"){_,_->download(a,files)}
+                        .setMultiChoiceItems(files.map{file->
+                            if(file.dependencies.isEmpty())file.path else "${file.path} (${file.dependencies.size} dependencies)"
+                        }.toTypedArray(),picked){_,i,v->picked[i]=v}
+                        .setNeutralButton("ALL ORIGINALS"){_,_->acquire(files)}
                         .setPositiveButton("SELECTED"){_,_->
-                            download(a,files.filterIndexed{i,_->picked[i]})
+                            acquire(files.filterIndexed{i,_->picked[i]})
                         }.setNegativeButton("CANCEL",null).show()
                     status.text=files.size.toString()+" original files found"
                 }.onFailure{status.text="File list error: "+it.message}

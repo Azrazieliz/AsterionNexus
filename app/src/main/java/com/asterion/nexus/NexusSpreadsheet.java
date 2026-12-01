@@ -45,6 +45,58 @@ public final class NexusSpreadsheet {
         if(result.pages.isEmpty())throw new IOException("No supported worksheet");
         return result;
     }
+    static List<List<String>> characterRows(byte[] data)throws Exception{
+        if(data==null||data.length==0||data.length>24*1024*1024)throw new IOException("Spreadsheet size limit");
+        NexusSpreadsheet result=new NexusSpreadsheet();
+        result.parseWorkbook(data,"Characters");
+        if(result.sheets.size()!=1)throw new IOException("Expected exactly one Characters worksheet");
+        Sheet sheet=result.sheets.get(0);
+        if(sheet.rows.isEmpty()||sheet.rows.lastKey()>50_001)throw new IOException("Invalid Characters worksheet length");
+        List<List<String>> rows=new ArrayList<>(sheet.rows.size());
+        for(var row:sheet.rows.values()){
+            if(row.lastKey()>256)throw new IOException("Character worksheet column limit");
+            List<String> values=new ArrayList<>(Collections.nCopies(row.lastKey(),""));
+            for(var entry:row.entrySet()){
+                Cell cell=entry.getValue();
+                if(!cell.formula.isEmpty())throw new IOException("Character worksheet contains formulas");
+                values.set(entry.getKey()-1,cell.text);
+            }
+            rows.add(values);
+        }
+        return rows;
+    }
+    static List<List<String>> characterRows(InputStream input)throws Exception{
+        // Inspect only the selected workbook or its top-level owner checkpoint.
+        byte[] source=input.readNBytes(24*1024*1024+1);
+        if(source.length==0||source.length>24*1024*1024)throw new IOException("Knowledge source size limit");
+        byte[] workbook=null;
+        try(ZipInputStream zip=new ZipInputStream(new ByteArrayInputStream(source))){
+            byte[] buffer=new byte[32768];
+            long expanded=0;
+            int count=0;
+            for(ZipEntry entry;(entry=zip.getNextEntry())!=null;){
+                if(++count>10000)throw new IOException("Knowledge archive entry limit");
+                String name=entry.getName();
+                if(name.equals("xl/workbook.xml"))return characterRows(source);
+                boolean candidate=!entry.isDirectory()&&name.toLowerCase(Locale.ROOT).endsWith(".xlsx");
+                if(candidate&&workbook!=null)throw new IOException("Select a checkpoint with one canonical workbook");
+                ByteArrayOutputStream part=candidate?new ByteArrayOutputStream():null;
+                for(int n;(n=zip.read(buffer))!=-1;){
+                    if(Thread.currentThread().isInterrupted())throw new InterruptedIOException("Knowledge import interrupted");
+                    if(n==0)continue;
+                    expanded+=n;
+                    if(expanded>MAX_TOTAL)throw new IOException("Knowledge archive expansion limit");
+                    if(part!=null){
+                        if(n>24*1024*1024-part.size())throw new IOException("Character workbook size limit");
+                        part.write(buffer,0,n);
+                    }
+                }
+                if(part!=null)workbook=part.toByteArray();
+            }
+        }
+        if(workbook==null)throw new IOException("No character workbook in the selected file");
+        return characterRows(workbook);
+    }
     private static Map<String,byte[]> unzip(byte[] data)throws IOException{
         Map<String,byte[]> parts=new HashMap<>();
         Set<String> seen=new HashSet<>();
@@ -97,6 +149,9 @@ public final class NexusSpreadsheet {
     }
     private static String tag(String local,String qualified){return local.isEmpty()?qualified:local;}
     private void parseWorkbook(byte[] raw)throws Exception{
+        parseWorkbook(raw,null);
+    }
+    private void parseWorkbook(byte[] raw,String selected)throws Exception{
         Map<String,byte[]> parts=unzip(raw);
         Map<String,String> relationships=new HashMap<>();
         parse(parts.get("xl/_rels/workbook.xml.rels"),new DefaultHandler(){
@@ -122,6 +177,7 @@ public final class NexusSpreadsheet {
                 if(id==null)id=a.getValue("r:id");
                 String name=a.getValue("name");
                 if(name==null||id==null||!relationships.containsKey(id))throw new SAXException("Unresolved worksheet");
+                if(selected!=null&&!selected.equals(name))return;
                 String state=a.getValue("state");
                 ordered.add(new String[]{name+("hidden".equals(state)||"veryHidden".equals(state)?" (hidden)":""),relationships.get(id)});
             }

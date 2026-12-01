@@ -60,6 +60,7 @@ internal fun NexusLibraryHome(
     var shortcuts by remember { mutableStateOf(prefs.getStringSet("shortcuts", homeShortcuts.keys).orEmpty().toSet()) }
     var recommendations by remember { mutableStateOf(prefs.getBoolean("recommendations", true)) }
     var continuation by remember { mutableStateOf(prefs.getBoolean("continuation", true)) }
+    var recommendationChanges by remember { mutableStateOf(0) }
     var status by remember { mutableStateOf("") }
     var active by remember { mutableStateOf<String?>(null) }
     var opening by remember { mutableStateOf(false) }
@@ -74,7 +75,7 @@ internal fun NexusLibraryHome(
             runCatching { registry.recentContinuation(true, 4) }.getOrDefault(emptyList())
         } else emptyList()
     }
-    val picks by produceState(emptyList<NexusUnifiedEntry>(), refresh, recommendations) {
+    val picks by produceState(emptyList<NexusUnifiedEntry>(), refresh, recommendations, recommendationChanges) {
         value = if (recommendations) withContext(Dispatchers.IO) {
             runCatching {
                 AsterionContentSuggestions.discoveryPage(activity, "ALL", 0).picks.take(6).map {
@@ -156,12 +157,19 @@ internal fun NexusLibraryHome(
         if (picks.isNotEmpty()) {
             item { Text("Recommended", style = MaterialTheme.typography.titleMedium) }
             items(picks, key = { "pick:${it.web}" }) { pick ->
-                NexusSearchTile(pick) {
+                NexusSearchTile(pick,onDismissRecommendation={
+                    pick.web?.let { AsterionContentSuggestions.noteRecommendation(activity,it,pick.title,false) }
+                    recommendationChanges++
+                }) {
                     if (active == null) tasks.launch {
                         active = pick.web
                         status = "Resolving original"
                         try {
-                            status = withContext(Dispatchers.IO) { acquireNexusEntry(activity, pick) }
+                            status = withContext(Dispatchers.IO) {
+                                pick.web?.let { AsterionContentSuggestions.noteRecommendation(activity,it,pick.title,true) }
+                                acquireNexusEntry(activity, pick)
+                            }
+                            recommendationChanges++
                         } catch (cancelled: CancellationException) {
                             throw cancelled
                         } catch (failure: Exception) {

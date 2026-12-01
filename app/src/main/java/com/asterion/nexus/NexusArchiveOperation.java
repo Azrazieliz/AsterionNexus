@@ -7,6 +7,7 @@ import android.net.Uri;
 import android.util.AtomicFile;
 import android.widget.*;
 import com.openlocal.office.core.FgTeraboxClient;
+import com.openlocal.office.core.FgTeraboxDocumentsProvider;
 import org.json.*;
 import java.io.*;
 import java.nio.charset.StandardCharsets;
@@ -24,8 +25,19 @@ public final class NexusArchiveOperation {
         return uri!=null&&(context.getPackageName()+".library").equals(uri.getAuthority())
             &&uri.getPathSegments().size()==2&&"original".equals(uri.getPathSegments().get(0));
     }
-    private static NexusRegistry.Item source(Context app,Uri uri)throws IOException{
-        if(!available(app,uri))throw new IOException("Import a verified offline archive first");
+    public static boolean extractable(Context context,Uri uri){
+        return available(context,uri)||uri!=null&&FgTeraboxDocumentsProvider.AUTHORITY.equals(uri.getAuthority());
+    }
+    private static NexusRegistry.Item source(Context app,Uri uri,String name,String mime,AtomicBoolean cancelled)throws IOException{
+        if(FgTeraboxDocumentsProvider.AUTHORITY.equals(uri.getAuthority())){
+            NexusRegistry registry=new NexusRegistry(app);
+            String known=NexusCloudIdentity.INSTANCE.known(app,uri);
+            NexusRegistry.Item item=known==null?null:registry.find(known);
+            if(item!=null)return item;
+            return NexusCloudIdentity.INSTANCE.verify(app,uri,name,mime,
+                ()->cancelled.get()||Thread.currentThread().isInterrupted(),(done,total)->kotlin.Unit.INSTANCE);
+        }
+        if(!available(app,uri))throw new IOException("Verified archive unavailable");
         NexusRegistry.Item item=new NexusRegistry(app).find(uri.getLastPathSegment());
         if(item==null)throw new IOException("Verified archive unavailable");
         return item;
@@ -48,15 +60,21 @@ public final class NexusArchiveOperation {
                     .setPositiveButton("Close",null).show();
         });
     }
-    public static void show(Activity activity,Uri uri){
+    public static void show(Activity activity,Uri uri,String name,String mime){
         Context app=activity.getApplicationContext();
-        if(!available(app,uri)){notify(activity,"Extract archive","Open a verified archive first.");return;}
-        Toast.makeText(activity,"Inspecting archive",Toast.LENGTH_SHORT).show();
+        if(!extractable(app,uri)){notify(activity,"Extract archive","Open a verified archive first.");return;}
+        AtomicBoolean cancelled=new AtomicBoolean();
+        AlertDialog loading=new AlertDialog.Builder(activity).setTitle("Extract archive")
+            .setMessage("Reading the selected original to list its contents")
+            .setNegativeButton("Cancel",(dialog,which)->cancelled.set(true)).create();
+        loading.setOnCancelListener(dialog->cancelled.set(true));
+        loading.show();
         WORK.execute(()->{
             try{
-                NexusRegistry.Item original=source(app,uri);
+                NexusRegistry.Item original=source(app,uri,name,mime,cancelled);
                 NexusZipExtraction.Plan plan;
-                try(NexusCloudRetention.ProcessingFile input=NexusCloudRetention.processingFile(app,original,()->false)){
+                try(NexusCloudRetention.ProcessingFile input=NexusCloudRetention.processingFile(app,original,
+                        cancelled::get)){
                     plan=NexusZipExtraction.inspect(input.getFile());
                 }
                 StringBuilder summary=new StringBuilder()
@@ -67,12 +85,19 @@ public final class NexusArchiveOperation {
                 if(plan.files.size()>30)summary.append("… ").append(plan.files.size()-30).append(" more\n");
                 summary.append("\nVerified files will be queued for TeraBox. The original archive is retained.");
                 activity.runOnUiThread(()->{
-                    if(activity.isFinishing()||activity.isDestroyed())return;
+                    if(activity.isFinishing()||activity.isDestroyed()||cancelled.get())return;
+                    loading.dismiss();
                     new AlertDialog.Builder(activity).setTitle("Extract verified files")
                         .setMessage(summary.toString()).setNegativeButton("Cancel",null)
                         .setPositiveButton("Extract",(dialog,which)->begin(activity,original)).show();
                 });
-            }catch(Exception e){notify(activity,"Archive unavailable",String.valueOf(e.getMessage()));}
+            }catch(Exception e){
+                activity.runOnUiThread(()->{
+                    if(activity.isFinishing()||activity.isDestroyed()||cancelled.get())return;
+                    loading.dismiss();
+                    notify(activity,"Archive unavailable",String.valueOf(e.getMessage()));
+                });
+            }
         });
     }
     private static void begin(Activity activity,NexusRegistry.Item original){
