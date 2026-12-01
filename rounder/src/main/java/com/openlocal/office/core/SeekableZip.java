@@ -22,6 +22,8 @@ public final class SeekableZip implements Closeable {
     private static final int ZIP64_END_SIG=0x06064b50;
     private final java.io.FileDescriptor fd;
     private final long length;
+    private final int maximumEntries;
+    private final long maximumDirectoryBytes;
     private volatile boolean closed=false;
     private final LinkedHashMap<String,Record> records=new LinkedHashMap<>();
     private final ArrayList<ZipEntry> order=new ArrayList<>();
@@ -34,6 +36,15 @@ public final class SeekableZip implements Closeable {
         ZipEntry entry;
     }
     public SeekableZip(ParcelFileDescriptor handle) throws IOException {
+        this(handle,250000,120L*1024*1024);
+    }
+    /** A preview can use a substantially smaller index budget than an
+     * explicitly opened reader. Both use the same validated ZIP64 parser. */
+    public SeekableZip(ParcelFileDescriptor handle,int maximumEntries,long maximumDirectoryBytes) throws IOException {
+        if(maximumEntries<1||maximumEntries>250000||maximumDirectoryBytes<1||
+           maximumDirectoryBytes>120L*1024*1024)throw new IOException("Invalid ZIP index budget");
+        this.maximumEntries=maximumEntries;
+        this.maximumDirectoryBytes=maximumDirectoryBytes;
         fd=handle.getFileDescriptor();
         try {length=Os.lseek(fd,0L,OsConstants.SEEK_END);}
         catch(ErrnoException e){throw new IOException("This cloud provider offers a streaming-only document",e);}
@@ -115,7 +126,7 @@ public final class SeekableZip implements Closeable {
             if(u32(zip64,0)!=ZIP64_END_SIG)throw new IOException("Missing ZIP64 directory");
             entries=u64(zip64,32);dirSize=u64(zip64,40);dirOffset=u64(zip64,48);
         }
-        if(entries>250000||dirSize>120L*1024*1024)
+        if(entries>maximumEntries||dirSize>maximumDirectoryBytes)
             throw new IOException("Archive index exceeds supported safety limits");
         if(dirOffset<0||dirSize<0||dirOffset>length||dirSize>length-dirOffset)
             throw new IOException("Archive central directory is incomplete");
@@ -162,6 +173,7 @@ public final class SeekableZip implements Closeable {
             r.packed=packed;r.unpacked=unpacked;r.localOffset=local;
             r.entry=new ZipEntry(name);
             r.entry.setSize(unpacked);
+            r.entry.setCompressedSize(packed);
             records.put(name,r);order.add(r.entry);
             p=(int)next;
         }
