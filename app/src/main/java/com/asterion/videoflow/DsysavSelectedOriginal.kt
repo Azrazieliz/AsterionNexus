@@ -53,6 +53,18 @@ internal object DsysavSelectedOriginal {
             uri.path.orEmpty().endsWith(".mpd",ignoreCase=true) &&
             !uri.path.orEmpty().contains("..")
     }
+    /** The selected publisher may renew query signatures on the same MPD
+     * between discovery and the actual transfer. Preserve the recorded
+     * selected resource identity while using the freshly signed URL.
+     * A changed path or host is never silently accepted. */
+    internal fun sameSelectedMpd(previous:String,renewed:String):Boolean {
+        if(!verifiedMpd(previous)||!verifiedMpd(renewed))return false
+        val a=runCatching{URI(previous)}.getOrNull()?:return false
+        val b=runCatching{URI(renewed)}.getOrNull()?:return false
+        return a.scheme==b.scheme && a.host==b.host &&
+            a.port==b.port && a.rawPath==b.rawPath
+    }
+
     private fun digest(algorithm:String,bytes:ByteArray):ByteArray =
         MessageDigest.getInstance(algorithm).digest(bytes)
     private fun hex(bytes:ByteArray)=bytes.joinToString("") {
