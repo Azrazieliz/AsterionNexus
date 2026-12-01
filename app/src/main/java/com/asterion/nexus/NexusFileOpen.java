@@ -35,15 +35,13 @@ public final class NexusFileOpen {
             NexusSpreadsheet.supported(resolved,title)||NexusOfficeDocuments.readable(resolved,title)){
             intent=new Intent(activity,NexusReaderActivity.class);
         }else{
-            final String externalType=resolved;
             final Intent external=new Intent(Intent.ACTION_VIEW).setDataAndType(uri,resolved);
             external.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
-            NexusFileDetails.showWithOpen(activity,uri,resolved,title,()->{
-                try{activity.startActivity(external);}
-                catch(android.content.ActivityNotFoundException error){
-                    new android.app.AlertDialog.Builder(activity).setMessage("No compatible viewer installed for "+externalType).setPositiveButton("Close",null).show();
-                }
-            });
+            try{activity.startActivity(external);}
+            catch(android.content.ActivityNotFoundException unavailable){
+                android.widget.Toast.makeText(activity,"No compatible viewer installed",android.widget.Toast.LENGTH_SHORT).show();
+                NexusFileDetails.show(activity,uri,resolved,title);
+            }
             return;
         }
         intent.setDataAndType(uri,resolved);

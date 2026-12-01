@@ -54,6 +54,7 @@ public final class FgMediaPlayer implements AutoCloseable {
     private boolean video;
     private volatile File transientMediaFile;
     private final boolean teraboxDirect;
+    private final boolean nexusOriginal;
     private final Runnable onExit;
     // Persistent player mode survives switching to the next video.
     // 0 = Play Next, 1 = Replay, 2 = Shuffle without immediate repetition.
@@ -70,6 +71,7 @@ public final class FgMediaPlayer implements AutoCloseable {
         this.video=video;this.onExit=onExit;
         this.mediaNavigator=mediaNavigator;
         teraboxDirect=FgTeraboxDocumentsProvider.AUTHORITY.equals(original.getAuthority());
+        nexusOriginal=(activity.getPackageName()+".library").equals(original.getAuthority());
         previousOrientation=activity.getRequestedOrientation();
         previousSystemUi=activity.getWindow().getDecorView().getSystemUiVisibility();
         int flags=activity.getWindow().getAttributes().flags;
@@ -491,8 +493,9 @@ public final class FgMediaPlayer implements AutoCloseable {
             status.setClickable(false);
             showMessage("Retrying video stream…");
             try{
-                if(teraboxDirect)playTeraboxRanges();
-                else play(original);
+                long position=positionMs();
+                if(teraboxDirect)playTeraboxRanges(position);
+                else play(original,position);
             }catch(Exception retryError){
                 showMessage("Video stream retry failed. Reopen the file.");
             }
@@ -540,6 +543,9 @@ public final class FgMediaPlayer implements AutoCloseable {
                 if(teraboxDirect){
                     showMessage("TeraBox playback unavailable. Tap to retry.");
                     status.setClickable(true);
+                }else if(nexusOriginal){
+                    showMessage("Original playback unavailable. Tap to retry.");
+                    status.setClickable(true);
                 }else if(!fallbackStarted){
                     fallbackStarted=true;copyThenPlay();
                 }else showMessage("Unable to decode or play this file: "+error.getMessage());
@@ -548,8 +554,8 @@ public final class FgMediaPlayer implements AutoCloseable {
         // TeraBox supports seekable native ranges. Other selected Android
         // documents use their granted file URI; progressive fallback is
         // activated only if the media decoder reports an actual failure.
-        if(teraboxDirect)playTeraboxRanges();
-        else play(original);
+        if(teraboxDirect)playTeraboxRanges(0L);
+        else play(original,0L);
     }
 
     static ProgressiveMediaSource cloudMediaSource(android.content.Context context, Uri uri) {
@@ -557,10 +563,10 @@ public final class FgMediaPlayer implements AutoCloseable {
             .createMediaSource(MediaItem.fromUri(uri));
     }
 
-    private void playTeraboxRanges(){
+    private void playTeraboxRanges(long position){
         try{
             Log.i("FG_MEDIA","TERABOX_DIRECT_RANGE_PLAY");
-            player.setMediaSource(cloudMediaSource(activity,original));
+            player.setMediaSource(cloudMediaSource(activity,original),position);
             player.prepare();player.play();
         }catch(Exception error){
             Log.e("FG_MEDIA","TERABOX_RANGE_PREPARE_FAILED",error);
@@ -701,16 +707,19 @@ public final class FgMediaPlayer implements AutoCloseable {
             status.setVisibility(shown.isEmpty()?View.GONE:View.VISIBLE);
         });
     }
-    private void play(Uri uri){
+    private void play(Uri uri,long position){
         if(closed)return;
         try{
             Log.i("FG_MEDIA","PLAY_START "+uri.getScheme()+" "+uri.getAuthority());
-            player.setMediaItem(MediaItem.fromUri(uri));
+            player.setMediaItem(MediaItem.fromUri(uri),position);
             player.prepare();
             player.play();
         }catch(Exception e){
             Log.e("FG_MEDIA","MEDIA_PREPARE_FAILED",e);
-            if(!fallbackStarted){fallbackStarted=true;copyThenPlay();}
+            if(nexusOriginal){
+                showMessage("Original playback unavailable. Tap to retry.");
+                status.setClickable(true);
+            }else if(!fallbackStarted){fallbackStarted=true;copyThenPlay();}
             else showMessage("Playback failed: "+e.getMessage());
         }
     }

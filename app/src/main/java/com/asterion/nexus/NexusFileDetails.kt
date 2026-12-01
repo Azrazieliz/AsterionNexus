@@ -2,11 +2,15 @@ package com.asterion.nexus
 
 import android.app.Activity
 import android.app.AlertDialog
+import android.graphics.BitmapFactory
 import android.net.Uri
+import android.provider.OpenableColumns
+import android.text.format.Formatter
 import android.widget.LinearLayout
 import android.widget.SeekBar
 import android.widget.TextView
 import com.ailm.android.runtime.StandaloneRuntime
+import com.openlocal.office.core.FgTeraboxDocumentsProvider
 import java.security.MessageDigest
 import java.util.concurrent.Executors
 
@@ -16,6 +20,7 @@ import java.util.concurrent.Executors
  */
 object NexusFileDetails {
     private val worker=Executors.newSingleThreadExecutor()
+    private val metadataWorker=Executors.newFixedThreadPool(2)
     private val design=com.azrael.pixivdumpsync.NocturneDesign
     private fun section(body:LinearLayout,label:String){
         val activity=body.context
@@ -101,6 +106,27 @@ object NexusFileDetails {
     }
     @JvmStatic fun showRating(activity:Activity,uri:Uri,mime:String?,title:String?){
         showInternal(activity,uri,mime,title,null,ratingOnly=true)
+    }
+    private fun describe(activity:Activity,uri:Uri,type:String):String {
+        val resolver=activity.contentResolver
+        val size=runCatching {
+            if(uri.authority==FgTeraboxDocumentsProvider.AUTHORITY){
+                FgTeraboxDocumentsProvider.sizeHint(uri)
+            }else{
+                resolver.query(uri,arrayOf(OpenableColumns.SIZE),null,null,null)?.use { cursor ->
+                    if(cursor.moveToFirst()&&!cursor.isNull(0))cursor.getLong(0) else -1L
+                }?:-1L
+            }
+        }.getOrDefault(-1L)
+        val geometry=if(type.startsWith("image/")) runCatching {
+            val bounds=BitmapFactory.Options().apply { inJustDecodeBounds=true }
+            resolver.openFileDescriptor(uri,"r")?.use { handle ->
+                BitmapFactory.decodeFileDescriptor(handle.fileDescriptor,null,bounds)
+            }
+            if(bounds.outWidth<=0||bounds.outHeight<=0)null else "${bounds.outWidth} × ${bounds.outHeight} px"
+        }.getOrNull() else null
+        return listOfNotNull(geometry,size.takeIf { it>=0L }?.let { Formatter.formatFileSize(activity,it) },type)
+            .joinToString(" · ")
     }
     private fun showInternal(activity:Activity,uri:Uri,mime:String?,title:String?,open:Runnable?,
                              ratingOnly:Boolean=false){
@@ -379,6 +405,12 @@ object NexusFileDetails {
         dialog=builder.create()
         dialog.setOnDismissListener{cancelled.set(true)}
         dialog.setOnShowListener{
+            if(!ratingOnly)metadataWorker.execute {
+                val description=describe(activity,uri,type)
+                activity.runOnUiThread {
+                    if(dialog.isShowing&&!activity.isFinishing&&!activity.isDestroyed)info.text=description
+                }
+            }
             dialog.window?.setBackgroundDrawable(design.shape(activity,design.surface,24,design.border))
             listOf(AlertDialog.BUTTON_POSITIVE,AlertDialog.BUTTON_NEGATIVE,AlertDialog.BUTTON_NEUTRAL).forEach{which->
                 dialog.getButton(which)?.apply{isAllCaps=false;textSize=14f;minHeight=design.px(activity,48);setTextColor(design.primary)}
@@ -454,7 +486,7 @@ object NexusFileDetails {
                     identity to read(activity,identity)
                 }
                 activity.runOnUiThread{
-                    if(!dialog.isShowing||activity.isFinishing)return@runOnUiThread
+                    if(!dialog.isShowing||activity.isFinishing||activity.isDestroyed)return@runOnUiThread
                     result.onSuccess{(identity,scores)->
                         target=identity
                         slider.progress=if(scores.manual>=0)scores.manual else scores.pending?:50

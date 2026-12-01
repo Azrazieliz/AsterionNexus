@@ -12,6 +12,9 @@ import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
 import android.net.Uri
+import android.os.Handler
+import android.os.Looper
+import android.util.Log
 import com.azrael.galleryflow.SiteSession
 import com.azrael.galleryflow.HttpClient
 import com.azrael.galleryflow.GalleryAccessGate
@@ -907,7 +910,7 @@ internal object SourceIndexParser {
 
 object SourceIndex {
     private const val RECURRING_ID=48531
-    private const val CATCHUP_ID=48532
+    internal const val CATCHUP_ID=48532
     private const val STATE="asterion_source_index_cursor"
     private val busy=AtomicBoolean(false)
     private val previewBusy=AtomicBoolean(false)
@@ -1239,11 +1242,11 @@ object SourceIndex {
             }
         }
     }
-    fun scan(context:Context,area:String?=null,stop:()->Boolean={false}) {
-        if(!AppPower.enabled(context)||!busy.compareAndSet(false,true))return
-        BackfillPerformance.backgroundWorker()
+    fun scan(context:Context,area:String?=null,stop:()->Boolean={false}):Boolean {
+        if(stop()||!AppPower.enabled(context))return true
+        if(!busy.compareAndSet(false,true))return false
         try {
-            val pref=context.getSharedPreferences(STATE,0)
+            BackfillPerformance.backgroundWorker()
             val all=SourceIndexDb(context).use{it.sources().filter{source->
                 source.enabled && SiteControls.any(context,source.url) &&
                     source.adapter=="generic" &&
@@ -1256,10 +1259,9 @@ object SourceIndex {
             val tasks=all.map{source->
                 BackfillAgents.submit(context,"source:"+source.url){
                     if(!stop() && AppPower.enabled(context))
-                        runCatching{scanOne(context,source)}.onFailure{
-                            SourceIndexDb(context).use{db->
-                                db.failure(source.url,
-                                    it.message?:"Source unavailable")
+                        runCatching{scanOne(context,source,stop)}.onFailure{
+                            if(!stop())SourceIndexDb(context).use{db->
+                                db.failure(source.url,it.message?:"Source unavailable")
                             }
                         }
                 }
@@ -1267,8 +1269,13 @@ object SourceIndex {
             // Waiting happens on an existing background worker, never UI.
             for(task in tasks){
                 if(stop() || !AppPower.enabled(context))break
-                runCatching{task.get()}
+                try{task.get()}
+                catch(interrupted:InterruptedException){Thread.currentThread().interrupt();return true}
+                catch(failed:java.util.concurrent.ExecutionException){
+                    Log.w("AsterionSourceIndex","Provider task unavailable",failed.cause)
+                }
             }
+            if(stop()||!AppPower.enabled(context))return true
             // Persist every discovered original, but bound actual Android
             // DownloadManager submissions in one scheduler pass. The remaining
             // originals keep their durable unqueued state for catch-up.
@@ -1289,6 +1296,7 @@ object SourceIndex {
                         "Detail is outside its approved source"
                     }
                     val doc=fetchPage(context,source,item.url)
+                    if(stop()||!AppPower.enabled(context))return true
                     val checkedAt=System.currentTimeMillis()
                     val files=(SiteBackfillProfiles.galleryOriginals(doc,item,checkedAt)+
                         SourceIndexParser.detailOriginals(doc,item,checkedAt))
@@ -1300,7 +1308,7 @@ object SourceIndex {
                     // A request accepted by VideoFlow is NOT counted as a
                     // confirmed complete original file.
                     val routed=if(files.isEmpty() && videoPage){
-                        val added=VideoDb(context).use{it.addVideo(item.url,item.title)}
+                        val added=VideoDb(context).use{it.addVideo(item.url,item.title,origin="website")}
                         if(added)VideoEngine.launch(context,false)
                         added || VideoDb(context).use{it.hasVideo(item.url)}
                     }else false
@@ -1316,21 +1324,23 @@ object SourceIndex {
                         db.detailsFinished(item.url)
                     }
                 }.onFailure{failure->
-                    SourceIndexDb(context).use{db->db.detailsFailed(item.url,
+                    if(!stop())SourceIndexDb(context).use{db->db.detailsFailed(item.url,
                         failure.message?:"Post detail unavailable")}
                 }
             }
             // Dispatch up to two asynchronous original queues per module,
             // with atomic per-file claims and persisted due-time retries.
+            if(stop()||!AppPower.enabled(context))return true
             ModuleOriginalAgents.startAll(context,area)
             // Use the established six-hour source scheduler for followed
             // creator profile and creator-designated hub discovery as well.
             // This is separate from post/media download identities.
             if(area==null && !stop() && AppPower.enabled(context))
                 CreatorLinkDiscovery.scan(context,stop)
+            return true
         }finally{
             busy.set(false)
-            if(AppPower.enabled(context)){
+            if(!stop()&&AppPower.enabled(context)){
                 if(needsCatchup(context))scheduleCatchup(context)
                 else nextRetryMs(context)?.let{scheduleCatchup(context,delayMs=it)}
             }
@@ -1543,6 +1553,7 @@ object SourceIndex {
                 val result=runCatching{
                     VerifiedSiteCatalogApi.fetch(context,source,cursor)
                 }.getOrNull()
+                if(stop()||Thread.currentThread().isInterrupted)return
                 if(result==null || (pageCount==0 && result.media.isEmpty()))
                     break
                 synchronized(previewDbLock){
@@ -1591,6 +1602,7 @@ object SourceIndex {
             val address=pages[index++]
             if(!visited.add(address))continue
             var doc=fetchPage(context,source,address)
+            if(stop()||Thread.currentThread().isInterrupted)return
             // A JS-only website may reply HTTP 200 with no actual content.
             // Re-read the authorized browser DOM before treating it as empty.
             if((SiteSession.bound(context,address) ||
@@ -1601,6 +1613,7 @@ object SourceIndex {
                     .getOrNull()
                 if(!browser.isNullOrBlank())doc=Jsoup.parse(browser,address)
             }
+            if(stop()||Thread.currentThread().isInterrupted)return
             val landing=doc.location()
             require(SourceIndexParser.safe(landing) &&
                 SourceIndexParser.sameSite(source.url,landing)){
@@ -1757,27 +1770,46 @@ object SourceIndex {
 }
 
 class SourceIndexJob:JobService() {
-    private val stopped=AtomicBoolean(false)
+    private class Run {
+        val stopped=AtomicBoolean(false)
+        var worker:Thread?=null
+        fun stop(){stopped.set(true);worker?.interrupt()}
+    }
+    private val active=mutableMapOf<Int,Run>()
+    private val main=Handler(Looper.getMainLooper())
     override fun onStartJob(params:JobParameters):Boolean {
-        stopped.set(false)
-        thread(name="asterion-source-index-job"){
-            try{SourceIndex.scan(applicationContext){stopped.get()}}
-            finally{
-                jobFinished(params,false)
-                if(!stopped.get() && params.jobId==48532){
-                    if(SourceIndex.needsCatchup(applicationContext))
-                        SourceIndex.scheduleCatchup(applicationContext,force=true)
-                    else SourceIndex.nextRetryMs(applicationContext)?.let{
-                        SourceIndex.scheduleCatchup(applicationContext,
-                            force=true,delayMs=it)
-                    }
+        val run=Run()
+        active.put(params.jobId,run)?.stop()
+        run.worker=thread(name="asterion-source-index-job"){
+            var retry=true
+            var catchupDelay:Long?=null
+            try{
+                retry=!SourceIndex.scan(applicationContext){run.stopped.get()}
+                if(!retry&&!run.stopped.get()&&params.jobId==SourceIndex.CATCHUP_ID&&AppPower.enabled(applicationContext)){
+                    catchupDelay=if(SourceIndex.needsCatchup(applicationContext))30_000L
+                    else SourceIndex.nextRetryMs(applicationContext)
+                }
+            }catch(failure:Exception){
+                retry=true
+                if(!run.stopped.get())Log.w("AsterionSourceIndex","Background discovery run unavailable",failure)
+            }finally{
+                main.post{
+                    if(active[params.jobId]!==run||run.stopped.get())return@post
+                    active.remove(params.jobId)
+                    jobFinished(params,retry)
+                    catchupDelay?.let{SourceIndex.scheduleCatchup(applicationContext,force=true,delayMs=it)}
                 }
             }
         }
         return true
     }
     override fun onStopJob(params:JobParameters):Boolean{
-        stopped.set(true)
+        active.remove(params.jobId)?.stop()
         return true
+    }
+    override fun onDestroy(){
+        active.values.forEach{it.stop()}
+        active.clear()
+        super.onDestroy()
     }
 }

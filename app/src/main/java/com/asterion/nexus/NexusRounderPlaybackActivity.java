@@ -10,6 +10,7 @@ import android.os.Looper;
 import android.widget.Toast;
 import androidx.core.content.IntentCompat;
 import com.openlocal.office.core.FgMediaPlayer;
+import com.openlocal.office.core.FgTeraboxDocumentsProvider;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.ThreadLocalRandom;
@@ -18,6 +19,8 @@ public final class NexusRounderPlaybackActivity extends Activity {
     private FgMediaPlayer player;
     private List<NexusFileOpen.PlaybackItem> queue = List.of();
     private int index;
+    private long lastSavedOffset = -1L;
+    private long lastSavedDuration = -1L;
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final Runnable checkpoint = new Runnable() {
         @Override public void run() {
@@ -72,6 +75,8 @@ public final class NexusRounderPlaybackActivity extends Activity {
 
     private void open(long start) {
         NexusFileOpen.PlaybackItem item = queue.get(index);
+        lastSavedOffset = -1L;
+        lastSavedDuration = -1L;
         player = new FgMediaPlayer(this, item.uri(), item.name(), !item.mime().startsWith("audio/"),
             this::finish, queue.size() > 1 ? this::navigate : null,
             () -> NexusFileDetails.show(this, item.uri(), item.mime(), item.name()));
@@ -106,9 +111,15 @@ public final class NexusRounderPlaybackActivity extends Activity {
 
     private long resumePosition(NexusFileOpen.PlaybackItem item) {
         String sha = retainedSha(item.uri());
-        if (sha != null) {
-            try { return Math.max(0L, new NexusRegistry(this).playbackPosition(sha)); }
-            catch (RuntimeException unavailable) { return 0L; }
+        try {
+            NexusRegistry registry = new NexusRegistry(this);
+            if (sha != null) return Math.max(0L, registry.playbackPosition(sha));
+            if (FgTeraboxDocumentsProvider.AUTHORITY.equals(item.uri().getAuthority())) {
+                long position = registry.cloudPlaybackPosition(item.uri(), item.identity());
+                if (position >= 0L) return position;
+            }
+        } catch (RuntimeException unavailable) {
+            // Legacy URI progress remains available during database recovery.
         }
         return getSharedPreferences("nexus_reader_playback", MODE_PRIVATE)
             .getLong(NexusOriginalStore.sourceKey(item.identity()), 0L);
@@ -119,15 +130,24 @@ public final class NexusRounderPlaybackActivity extends Activity {
         long duration = player.durationMs(), position = player.positionMs();
         if (duration <= 0 || position < 0 || position > duration) return;
         long offset = duration - position <= Math.min(3000L, duration / 20L) ? 0L : position;
+        if (offset == lastSavedOffset && duration == lastSavedDuration) return;
+        lastSavedOffset = offset;
+        lastSavedDuration = duration;
         NexusFileOpen.PlaybackItem item = queue.get(index);
         String sha = retainedSha(item.uri());
-        if (sha != null) {
-            try { new NexusRegistry(this).notePlaybackProgress(sha, offset, duration); }
-            catch (RuntimeException unavailable) { /* Keep playback usable during catalog recovery. */ }
-        } else {
-            getSharedPreferences("nexus_reader_playback", MODE_PRIVATE).edit()
-                .putLong(NexusOriginalStore.sourceKey(item.identity()), offset).apply();
+        try {
+            NexusRegistry registry = new NexusRegistry(this);
+            if (sha != null) {
+                registry.notePlaybackProgress(sha, offset, duration);
+                return;
+            }
+            if (FgTeraboxDocumentsProvider.AUTHORITY.equals(item.uri().getAuthority()))
+                registry.noteCloudProgress(item.uri(), item.mime(), item.name(), item.identity(), true, offset, duration);
+        } catch (RuntimeException unavailable) {
+            // Keep playback usable during database recovery.
         }
+        getSharedPreferences("nexus_reader_playback", MODE_PRIVATE).edit()
+            .putLong(NexusOriginalStore.sourceKey(item.identity()), offset).apply();
     }
 
     @Override public void onResume() {

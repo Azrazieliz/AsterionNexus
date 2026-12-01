@@ -22,6 +22,7 @@ import android.view.ViewGroup
 import android.widget.TextView
 import androidx.compose.ui.unit.IntSize
 import com.asterion.nexus.*
+import com.openlocal.office.core.FgTeraboxDocumentsProvider
 import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -159,6 +160,22 @@ internal object NexusMediaSimulation{
             }
         val a=ingest("clip-a.mp4","video/mp4")
         val b=ingest("clip-b.mp4","video/mp4")
+        registry.notePlaybackProgress(a.sha256, 750L, 2000L)
+        check(registry.recentContinuation(true, 4).any { row ->
+            row.uri() == NexusLibraryProvider.uriFor(context, a.sha256) && row.position() == 750L
+        }) { "Registered video did not appear in playback continuation" }
+        val firstScope = "9ef4f787-09a1-418e-9ef7-7824db860865"
+        val secondScope = "139b932f-e8a9-4dda-9405-29a3eebd0038"
+        val cloud = FgTeraboxDocumentsProvider.uriForAccount(firstScope, "/clip.mp4", 4096L)
+        val other = FgTeraboxDocumentsProvider.uriForAccount(secondScope, "/clip.mp4", 4096L)
+        registry.noteCloudProgress(cloud,"video/mp4","Clip.mp4","clip-v1",true,1250L,2000L)
+        check(registry.cloudPlaybackPosition(cloud,"clip-v1")==1250L)
+        check(registry.cloudPlaybackPosition(cloud,"different-object")==-1L)
+        check(registry.cloudPlaybackPosition(other,"clip-v1")==-1L)
+        check(registry.recentContinuation(true, 4).none { it.uri() == cloud || it.uri() == other })
+        registry.noteCloudProgress(cloud,"video/mp4","Clip.mp4","clip-v2",true,0L,2000L)
+        check(registry.cloudPlaybackPosition(cloud,"clip-v1")==-1L)
+        status("PLAYBACK_CONTINUATION_OK verified registered offset, version replacement and scoped isolation")
         NexusVideoInputs.begin(context)
         try{
             val clips=listOf(NexusVideoExport.Clip(a.sha256,250,1750),NexusVideoExport.Clip(b.sha256,0,1500))

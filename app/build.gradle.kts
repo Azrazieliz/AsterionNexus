@@ -41,8 +41,8 @@ android {
         externalNativeBuild { cmake { targets += listOf("asterioncwd", "nexus_sentencepiece").filter { it == "asterioncwd" || file("src/main/cpp/third_party/sentencepiece/CMakeLists.txt").isFile } } }
         minSdk = 30
         targetSdk = 35
-        versionCode = 10003
-        versionName = "0.1.2"
+        versionCode = 10004
+        versionName = "0.1.3"
 
         testInstrumentationRunner = "com.azrael.pixivdumpsync.DeviceTransferSimulation"
     }

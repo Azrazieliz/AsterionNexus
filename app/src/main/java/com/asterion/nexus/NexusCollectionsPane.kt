@@ -163,7 +163,7 @@ internal fun NexusCollectionsPane(onOpen:(Uri,String,String,Int)->Unit,onCoreRou
         }else{
             LaunchedEffect(chosen.id){load(true)}
             val collectionRule=if(chosen.kind=="manual")"manual" to chosen.id else registryKind(chosen.rule)
-            if(collectionRule!=null)TextButton(enabled=!busy,onClick={
+            if(collectionRule!=null&&entries.count{it.mime.startsWith("video/")}>=2)TextButton(enabled=!busy,onClick={
                 busy=true
                 scope.launch{
                     try{
@@ -187,15 +187,15 @@ internal fun NexusCollectionsPane(onOpen:(Uri,String,String,Int)->Unit,onCoreRou
                                 .setNegativeButton("Cancel",null)
                                 .setPositiveButton("Prepare assembly"){_,_->
                                     val ids=videos.filterIndexed{i,_->checked[i]}.map{it.sha256}
-                                    if(ids.isNotEmpty())NexusVideoEditActivity.open(ctx,ids,chosen.name,automatic=true)
-                                    else status="Select at least one video"
+                                    if(ids.size>=2)NexusVideoEditActivity.open(ctx,ids,chosen.name,automatic=true)
+                                    else status="Select at least two videos"
                                 }.create()
                             dialog.show()
                         }
                     }catch(e:Exception){status=e.message?:"Collection scan failed"}
                     finally{busy=false}
                 }
-            }){Text("Assemble selected videos · review order in editor")}
+            }){Text("Assemble videos")}
 
             if(entries.isEmpty()&&!busy&&status.isEmpty())Text("No matching indexed items",modifier=Modifier.padding(16.dp))
             if(entries.isNotEmpty()){

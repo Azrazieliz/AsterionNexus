@@ -12,7 +12,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -42,6 +42,7 @@ internal class NexusContinuousReader(
     context: Context,
     count: Int,
     initial: Int,
+    initialOffset: Int,
     horizontal: Boolean,
     decoder: Decoder,
     onPosition: PositionListener
@@ -55,13 +56,13 @@ internal class NexusContinuousReader(
     }
 
     private val slots = Semaphore(2)
+    private val list = LazyListState(initial, initialOffset)
     private var target by mutableStateOf(initial to 0)
     val view = ComposeView(context).apply {
         setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnDetachedFromWindow)
         setContent {
-            val list = rememberLazyListState(initialFirstVisibleItemIndex = initial)
             LaunchedEffect(target) {
-                if (list.firstVisibleItemIndex != target.first) list.scrollToItem(target.first)
+                if (target.second != 0) list.scrollToItem(target.first)
             }
             LaunchedEffect(list) {
                 snapshotFlow { list.firstVisibleItemIndex }.collect { onPosition.changed(it) }
@@ -86,6 +87,8 @@ internal class NexusContinuousReader(
     fun jump(index: Int) {
         target = index to target.second + 1
     }
+
+    fun scrollOffset() = list.firstVisibleItemScrollOffset
 
     @Composable
     private fun Page(index: Int, viewportPixels: Int, horizontal: Boolean, decoder: Decoder) {

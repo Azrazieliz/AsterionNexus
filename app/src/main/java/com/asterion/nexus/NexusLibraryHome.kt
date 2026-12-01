@@ -2,6 +2,7 @@ package com.asterion.nexus
 
 import android.app.Activity
 import android.content.Context
+import android.net.Uri
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -31,6 +32,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import com.azrael.pixivdumpsync.AsterionContentSuggestions
+import com.openlocal.office.core.FgTeraboxClient
+import com.openlocal.office.core.FgTeraboxDocumentsProvider
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -48,8 +51,7 @@ internal fun NexusLibraryHome(
     modifier: Modifier,
     refresh: Boolean,
     onRoute: (String) -> Unit,
-    onRead: (NexusRegistry.Item, Int) -> Unit,
-    onWatch: (NexusRegistry.Item, Long) -> Unit
+    onRead: (Uri, String, String, Int) -> Unit
 ) {
     val activity = LocalContext.current as Activity
     val registry = remember(activity) { NexusRegistry(activity) }
@@ -60,15 +62,16 @@ internal fun NexusLibraryHome(
     var continuation by remember { mutableStateOf(prefs.getBoolean("continuation", true)) }
     var status by remember { mutableStateOf("") }
     var active by remember { mutableStateOf<String?>(null) }
+    var opening by remember { mutableStateOf(false) }
     val tasks = rememberCoroutineScope()
-    val reading by produceState(emptyList<NexusRegistry.Item>(), refresh, continuation) {
+    val reading by produceState(emptyList<NexusRegistry.Continuation>(), refresh, continuation) {
         value = if (continuation) withContext(Dispatchers.IO) {
-            runCatching { registry.collectionPage("continue_reading", "", 0, 4) }.getOrDefault(emptyList())
+            runCatching { registry.recentContinuation(false, 4) }.getOrDefault(emptyList())
         } else emptyList()
     }
-    val watching by produceState(emptyList<NexusRegistry.Item>(), refresh, continuation) {
+    val watching by produceState(emptyList<NexusRegistry.Continuation>(), refresh, continuation) {
         value = if (continuation) withContext(Dispatchers.IO) {
-            runCatching { registry.collectionPage("continue_watching", "", 0, 4) }.getOrDefault(emptyList())
+            runCatching { registry.recentContinuation(true, 4) }.getOrDefault(emptyList())
         } else emptyList()
     }
     val picks by produceState(emptyList<NexusUnifiedEntry>(), refresh, recommendations) {
@@ -122,22 +125,30 @@ internal fun NexusLibraryHome(
         }
         if (reading.isNotEmpty()) {
             item { Text("Continue reading", style = MaterialTheme.typography.titleMedium) }
-            items(reading, key = { "reading:${it.sha256}" }) { entry ->
-                Text(entry.displayName, modifier = Modifier.fillMaxWidth().clickable {
-                    tasks.launch {
-                        val page = withContext(Dispatchers.IO) { registry.readingPosition(entry.sha256) }
-                        onRead(entry, page)
-                    }
+            items(reading, key = { "reading:${it.uri()}" }) { entry ->
+                Text(entry.name(), modifier = Modifier.fillMaxWidth().clickable {
+                    onRead(entry.uri(), entry.mime(), entry.name(), entry.position().toInt())
                 }.padding(vertical = 12.dp))
             }
         }
         if (watching.isNotEmpty()) {
             item { Text("Continue watching", style = MaterialTheme.typography.titleMedium) }
-            items(watching, key = { "watching:${it.sha256}" }) { entry ->
-                Text(entry.displayName, modifier = Modifier.fillMaxWidth().clickable {
+            items(watching, key = { "watching:${it.uri()}" }) { entry ->
+                Text(entry.name(), modifier = Modifier.fillMaxWidth().clickable(enabled = !opening) {
+                    opening = true
+                    status = ""
                     tasks.launch {
-                        val position = withContext(Dispatchers.IO) { registry.playbackPosition(entry.sha256) }
-                        onWatch(entry, position)
+                        try {
+                            withContext(Dispatchers.IO) { checkPlaybackSource(activity, entry) }
+                            val original = NexusFileOpen.PlaybackItem(entry.uri(), entry.mime(), entry.name(), entry.identity())
+                            NexusFileOpen.openPlaybackQueue(activity, listOf(original), 0, entry.position())
+                        } catch (cancelled: CancellationException) {
+                            throw cancelled
+                        } catch (failure: Exception) {
+                            status = failure.message ?: "Could not resume this video"
+                        } finally {
+                            opening = false
+                        }
                     }
                 }.padding(vertical = 12.dp))
             }
@@ -163,5 +174,24 @@ internal fun NexusLibraryHome(
             }
         }
         if (status.isNotBlank()) item { Text(status, style = MaterialTheme.typography.bodySmall) }
+    }
+}
+
+private fun checkPlaybackSource(context: Context, entry: NexusRegistry.Continuation) {
+    val uri = entry.uri()
+    if (uri.authority != FgTeraboxDocumentsProvider.AUTHORITY) return
+    val file = FgTeraboxDocumentsProvider.scopedFile(uri)
+    val client = FgTeraboxClient.forScope(context, file.scope)
+    val metadata = client.fileDetails(file.path)
+    val expected = entry.identity().split(':')
+    val revisionMatches = if (expected.size == 4 && expected[0] == file.scope) {
+        val modified = metadata.optLong("server_mtime", 0L)
+        metadata.optString("fs_id") == expected[1] &&
+            (modified == 0L || expected[3] == "0" || modified.toString() == expected[3])
+    } else true
+    client.requireScope(file.scope)
+    check(metadata.optString("path") == file.path && metadata.optInt("isdir", 0) == 0 &&
+        metadata.optLong("size", -1L) == file.size && revisionMatches) {
+        "The original changed. Open the current file from Library."
     }
 }
