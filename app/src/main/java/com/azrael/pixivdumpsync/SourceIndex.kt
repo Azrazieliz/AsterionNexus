@@ -1295,9 +1295,9 @@ object SourceIndex {
                     SourceIndexDb(context).use{it.failure(source.url,problem.message?:"Discovery listing unavailable")}
                 }
             }
-            val public=AsterionSearchHub.refreshPublicDiscovery(context,area,force=true,
+            val externalReport=AsterionSearchHub.refreshPublicDiscovery(context,area,force=true,
                 stop={Thread.currentThread().isInterrupted})
-            return NexusDiscoveryRefresh(checked+public.first,failed+public.second)
+            return NexusDiscoveryRefresh(checked+externalReport.first,failed+externalReport.second)
         }finally{previewBusy.set(false)}
     }
 
