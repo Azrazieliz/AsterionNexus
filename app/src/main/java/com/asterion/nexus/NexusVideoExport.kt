@@ -93,7 +93,7 @@ object NexusVideoExport {
         if(prior!=null){
             if(prior?.optString("state")=="INDEXED"){
                 val item=registry.find(prior.optString("output_sha256"))
-                if(item!=null&&registry.verifyOriginal(item))return item
+                if(item!=null&&runCatching{NexusCloudRetention.requireProcessingSource(context,item)}.isSuccess)return item
             }
         }
         var preserveComplete=false
