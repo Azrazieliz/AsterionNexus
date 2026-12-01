@@ -48,4 +48,15 @@ class AsterionContentSuggestionsTest {
             assertEquals("Misrouted "+source,expected,
                 AsterionContentSuggestions.suggestionArea(source))
     }
+
+    @Test fun catalogueEvidenceUsesAllPreferenceFamiliesAndIsBounded(){
+        val result=AsterionContentSuggestions.catalogueTerms(
+            (1..50).map{"Character "+it},listOf("Followed creator"),
+            listOf("Rated library"),listOf("Accepted work"))
+        assertTrue(result.size<=12)
+        assertTrue(result.any{it.first=="followed creator"})
+        assertTrue(result.any{it.first=="rated library"})
+        assertTrue(result.any{it.first=="accepted work"})
+        assertTrue(result.any{it.first=="character 1"})
+    }
 }
