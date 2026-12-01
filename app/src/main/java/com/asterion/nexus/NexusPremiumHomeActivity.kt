@@ -426,6 +426,8 @@ private fun NexusHome(
     var cloudMedia by rememberSaveable { mutableStateOf(navigationPrefs.getBoolean("cloud_media",true)) }
     var showLocation by remember { mutableStateOf(false) }
     var showSearch by rememberSaveable { mutableStateOf(query.isNotBlank()) }
+    var localFilter by remember{mutableStateOf(false)}
+    var localMediaDeck by rememberSaveable{mutableStateOf(true)}
     val focus=LocalFocusManager.current
     val searchFocus=remember{FocusRequester()}
     var cloudAccountScope by rememberSaveable { mutableStateOf(navigationPrefs.getString("cloud_account_scope","").orEmpty()) }
@@ -505,7 +507,7 @@ private fun NexusHome(
                     if(acquisitionModule!=null)IconButton(onClick={select("Downloading",downloadingContext)}){
                         NexusActionMark("Back",SilverColor,22,"Back to Downloading")
                     }
-                    Text(acquisitionModule?.title ?: if(episodeContext)"Episode assembly" else destination,color=IvoryColor,fontSize=28.sp,
+                    Text(acquisitionModule?.title ?: if(episodeContext)"Episode assembly" else destination,color=IvoryColor,fontSize=23.sp,
                         fontWeight=FontWeight.SemiBold,letterSpacing=(-0.7).sp,
                         maxLines=1,overflow=TextOverflow.Ellipsis,
                         modifier=Modifier.weight(1f).pointerInput(destination,context){
@@ -538,7 +540,7 @@ private fun NexusHome(
                     }){NexusActionMark(if(showSearch)"Close" else "Search",SilverColor,22,if(showSearch)"Close search" else "Search Library")}
 
                     if(destination=="Downloading"&&context=="Search")
-                        TextButton(onClick=onAcquire){Text("Direct URL")}
+                        IconButton(onClick=onAcquire){NexusActionMark("Add",SilverColor,22,"Acquire direct URL")}
                     Box{
                         IconButton(onClick={showMore=true}){NexusActionMark("More",SilverColor,22,"More actions")}
                         DropdownMenu(expanded=showMore,onDismissRequest={showMore=false}){
@@ -590,8 +592,28 @@ private fun NexusHome(
                         modifier=Modifier.fillMaxWidth().padding(vertical=5.dp).focusRequester(searchFocus),
                         shape=RoundedCornerShape(15.dp))
                 }
-                if(section=="Library"&&!cloudMedia&&(status.contains("failed",true)||status.contains("unavailable",true)))
-                    Text("The selected media could not be loaded. Retry from the Library.",color=MutedColor,fontSize=12.sp)
+                if(section=="Library"&&!cloudMedia){
+                    Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
+                        Box(Modifier.weight(1f)){
+                            TextButton(onClick={localFilter=true}){
+                                Text(if(category=="All")"All files" else category,fontSize=13.sp)
+                                Spacer(Modifier.width(6.dp));NexusActionMark("Chevron",MutedColor,12)
+                            }
+                            DropdownMenu(expanded=localFilter,onDismissRequest={localFilter=false}){
+                                listOf("All","Images","Books","Videos","Audio","Assets","Other").forEach{kind->
+                                    DropdownMenuItem(text={Text(if(kind=="All")"All files" else kind)},onClick={
+                                        localFilter=false;onCategory(kind)
+                                    })
+                                }
+                            }
+                        }
+                        if(category=="Books"||category=="Videos")TextButton(onClick={localMediaDeck=!localMediaDeck}){
+                            Text(if(localMediaDeck)"Files" else if(category=="Books")"Covers" else "Playback feed")
+                        }
+                    }
+                    if(status.contains("failed",true)||status.contains("unavailable",true))
+                        Text("The selected media could not be loaded. Retry from the Library.",color=MutedColor,fontSize=12.sp)
+                }
             }
             workspaceStates.SaveableStateProvider(section+":"+cloudMedia+":"+effectiveCloudScope){
             if(section=="Home"){
@@ -611,7 +633,8 @@ private fun NexusHome(
                         onClearQuery={focus.clearFocus();showSearch=false;onQuery("")}){onRoute("CloudConnect")}
                 }
             }else if(section=="Library"){
-            BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()){
+            NexusDeviceFolders(category,query,Modifier.weight(1f).fillMaxWidth(),onWorkspaceOpen){
+            BoxWithConstraints(Modifier.fillMaxSize()){
                 val defaultColumns=when{
                     maxWidth>=1180.dp->5
                     maxWidth>=920.dp->4
@@ -633,11 +656,11 @@ private fun NexusHome(
                 val visible=records.filter{categoryMatch(it.mime,category)}
                 val lastVisible by remember{derivedStateOf{galleryState.layoutInfo.visibleItemsInfo.lastOrNull()?.index?:-1}}
                 LaunchedEffect(lastVisible,visible.size,hasMore,loading,category){
-                    if(lastVisible>=0&&lastVisible>=visible.lastIndex-5&&hasMore&&!loading&&category !in setOf("Videos","Books"))onMore()
+                    if(lastVisible>=0&&lastVisible>=visible.lastIndex-5&&hasMore&&!loading&&(!localMediaDeck||category !in setOf("Videos","Books")))onMore()
                 }
-                if(category=="Videos"&&visible.isNotEmpty()){
+                if(category=="Videos"&&localMediaDeck&&visible.isNotEmpty()){
                     NexusVideoFeed(visible,previewEnabled,onOpenAt,hasMore,loading,onMore)
-                }else if(category=="Books"&&visible.isNotEmpty()){
+                }else if(category=="Books"&&localMediaDeck&&visible.isNotEmpty()){
                     NexusBookCoverFlow(visible,onOpen,hasMore,loading,onMore)
                 }else Column(Modifier.fillMaxSize()){
                     if(selected.isNotEmpty()){
@@ -691,6 +714,7 @@ private fun NexusHome(
                         }
                     }
                 }
+            }
             }
             } else {
                 Box(Modifier.weight(1f).fillMaxWidth()){
@@ -754,7 +778,7 @@ private fun NexusSectionRail(choices:List<String>,selected:String,onSelect:(Stri
             itemsIndexed(choices,key={_,value->value}){_,choice->
                 val active=choice==selected
                 val tint by animateColorAsState(if(active)NexusVisual.raisedPanel else Color.Transparent,tween(180),label="Section selection")
-                Column(Modifier.heightIn(min=48.dp).clip(RoundedCornerShape(16.dp)).background(tint)
+                Column(Modifier.heightIn(min=44.dp).clip(RoundedCornerShape(12.dp)).background(tint)
                     .selectable(selected=active,role=Role.Tab,onClick={onSelect(choice)})
                     .padding(horizontal=13.dp),horizontalAlignment=Alignment.CenterHorizontally,
                     verticalArrangement=Arrangement.Center){
@@ -782,6 +806,8 @@ internal fun NexusActionMark(name:String,tint:Color,diameter:Int,description:Str
         when(name){
             "Search"->{drawCircle(tint,6.7f*u,androidx.compose.ui.geometry.Offset(10.3f*u,10.3f*u),style=androidx.compose.ui.graphics.drawscope.Stroke(1.8f*u));line(15.3f,15.3f,21f,21f)}
             "Close"->{line(5f,5f,19f,19f);line(19f,5f,5f,19f)}
+            "Add"->{line(12f,4f,12f,20f);line(4f,12f,20f,12f)}
+            "Folder"->{line(3f,6f,10f,6f);line(10f,6f,13f,9f);line(13f,9f,21f,9f);line(21f,9f,21f,20f);line(21f,20f,3f,20f);line(3f,20f,3f,6f)}
             "Back"->{line(20f,12f,4f,12f);line(4f,12f,11f,5f);line(4f,12f,11f,19f)}
             "Chevron"->{line(4f,8f,12f,16f);line(12f,16f,20f,8f)}
             else->{for(y in listOf(5f,12f,19f))drawCircle(tint,1.8f*u,androidx.compose.ui.geometry.Offset(12f*u,y*u))}
