@@ -81,7 +81,7 @@ public final class NexusBookIndex {
         return "application/vnd.comicbook+zip".equalsIgnoreCase(mime)||"application/x-cbz".equalsIgnoreCase(mime);
     }
     private boolean seedExisting(){
-        android.content.SharedPreferences prefs=app.getSharedPreferences("nexus_book_seed_v3",0);
+        android.content.SharedPreferences prefs=app.getSharedPreferences("nexus_book_seed_v4",0);
         NexusRegistry.BookSeedPage page=new NexusRegistry(app).bookCandidatesAfter(prefs.getLong("cursor",0),100);
         for(NexusRegistry.Item item:page.items)enqueueRecord(item);
         if(!prefs.edit().putLong("cursor",page.cursor).commit())throw new IllegalStateException("Book seed cursor not saved");
