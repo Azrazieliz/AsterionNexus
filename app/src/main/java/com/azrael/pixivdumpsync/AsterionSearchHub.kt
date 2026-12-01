@@ -86,7 +86,7 @@ object AsterionSearchHub {
             Found(hit.optString("name"),link,"PeerTube",hit.optString("thumbnailUrl"))
         }
     }
-    private fun search(context:Context,term:String,mode:Int,indexPage:Int=0,pagedCatalog:Boolean=false,saveManualHistory:Boolean=true):Reply {
+    private fun search(context:Context,term:String,mode:Int,indexPage:Int=0,pagedCatalog:Boolean=false,saveManualHistory:Boolean=true,externalOnly:Boolean=false):Reply {
         val ctx=context.applicationContext
         if(mode==COMICS){
             val titles=MangaDexChapters.searchTitles(term,indexPage)
@@ -140,7 +140,7 @@ object AsterionSearchHub {
             val completion=java.util.concurrent.ExecutorCompletionService<
                 Triple<VideoSearchArea,SearchOutcome?,String?>>(workers)
             for(area in areas)completion.submit(java.util.concurrent.Callable{
-                runCatching{KeywordSources.searchDetailed(ctx,term,area,indexPage)}
+                runCatching{KeywordSources.searchDetailed(ctx,term,area,indexPage,externalOnly)}
                     .fold({Triple(area,it,null)},{
                         Triple(area,null,(it.message?:it.javaClass.simpleName).take(130))
                     })
@@ -212,6 +212,13 @@ object AsterionSearchHub {
         3->"GAMES";4->"BOOKS";COMICS->"COMICS";MODELS->"ASSETS";else->"VIDEOS"
     }
 
+    private fun externalResults(context:Context,answer:Reply):Reply{
+        val hosts=NexusSourceScope.registeredHosts(context)
+        return answer.copy(results=answer.results.filterNot{
+            NexusSourceScope.covered(hosts,it.url,it.referer)
+        })
+    }
+
     private fun saveDiscovery(context:Context,term:String,mode:Int,answer:Reply):Int{
         val now=System.currentTimeMillis()
         val items=answer.results.mapNotNull{hit->
@@ -246,7 +253,7 @@ object AsterionSearchHub {
             for(seed in seeds){
                 if(stop()||Thread.currentThread().isInterrupted||!AppPower.enabled(context))break
                 try{
-                    val answer=search(context,seed.term,seed.mode,saveManualHistory=false)
+                    val answer=externalResults(context,search(context,seed.term,seed.mode,saveManualHistory=false,externalOnly=true))
                     if(stop()||Thread.currentThread().isInterrupted)break
                     saveDiscovery(context,seed.term,seed.mode,answer)
                     val success=answer.searched>0
@@ -270,7 +277,7 @@ object AsterionSearchHub {
         val requested=term.trim()
         require(requested.length in 2..180) { "Search query must contain 2–180 characters" }
         require(mode in 0..MODELS && page >= 0) { "Unsupported source search mode/page" }
-        val answer=search(a,requested,mode,page,pagedCatalog=true)
+        val answer=externalResults(a,search(a,requested,mode,page,pagedCatalog=true,saveManualHistory=false,externalOnly=true))
         runCatching{
             saveDiscovery(a.applicationContext,requested,mode,answer)
             if(page==0)SourceIndexDb(a).use{it.rememberDiscoverySearch(mode,requested,answer.searched>0)}
