@@ -108,7 +108,10 @@ object AsterionAdultHub {
      * only this Adult/Hentai section after the next section is prepared.
      */
     @Suppress("UNUSED_PARAMETER")
-    fun render(a:Activity,parent:LinearLayout,area:String,refresh:()->Unit,websitesOnly:Boolean=false){
+    fun render(a:Activity,parent:LinearLayout,area:String,refresh:()->Unit)=
+        render(a,parent,area,refresh,false)
+
+    fun render(a:Activity,parent:LinearLayout,area:String,refresh:()->Unit,websitesOnly:Boolean){
         require(area in setOf("ADULT","HENTAI"))
         val surface=LinearLayout(a).apply{orientation=LinearLayout.VERTICAL}
         parent.addView(surface)
