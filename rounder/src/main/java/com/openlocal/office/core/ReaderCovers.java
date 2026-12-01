@@ -118,7 +118,7 @@ public final class ReaderCovers {
                 }
                 if(selected!=null&&selected.getSize()<=7L*1024*1024){
                     try(InputStream image=zip.getInputStream(selected)){
-                        return BitmapFactory.decodeStream(image);
+                        return decodeBoundedCover(image,selected.getSize());
                     }
                 }
             }catch(Exception error){
@@ -154,7 +154,7 @@ public final class ReaderCovers {
                         image.write(bytes,0,count);
                     }
                     byte[] content=image.toByteArray();
-                    Bitmap bitmap=BitmapFactory.decodeByteArray(content,0,content.length);
+                    Bitmap bitmap=decodeBoundedCover(content);
                     if(bitmap!=null)return bitmap;
                 }else{
                     // Skip data, but never exceed the bounded provider reads.
@@ -166,6 +166,30 @@ public final class ReaderCovers {
                 notAvailable.getMessage());
         }
         return null;
+    }
+    private static Bitmap decodeBoundedCover(InputStream image,long expected)throws IOException{
+        if(expected<0||expected>7L*1024*1024)return null;
+        ByteArrayOutputStream data=new ByteArrayOutputStream((int)Math.min(expected,128*1024));
+        byte[] buffer=new byte[32768];int n;
+        while((n=image.read(buffer))!=-1){
+            if(data.size()+n>7*1024*1024)return null;
+            data.write(buffer,0,n);
+        }
+        return decodeBoundedCover(data.toByteArray());
+    }
+    private static Bitmap decodeBoundedCover(byte[] content){
+        BitmapFactory.Options bounds=new BitmapFactory.Options();
+        bounds.inJustDecodeBounds=true;
+        BitmapFactory.decodeByteArray(content,0,content.length,bounds);
+        if(bounds.outWidth<=0||bounds.outHeight<=0)return null;
+        int sample=1;
+        while(bounds.outWidth/sample>760||bounds.outHeight/sample>1240){
+            if(sample>1<<20)return null;
+            sample*=2;
+        }
+        BitmapFactory.Options options=new BitmapFactory.Options();
+        options.inSampleSize=sample;options.inPreferredConfig=Bitmap.Config.RGB_565;
+        return BitmapFactory.decodeByteArray(content,0,content.length,options);
     }
     private static boolean rasterEntry(String name){
         String n=name.toLowerCase(Locale.ROOT);
