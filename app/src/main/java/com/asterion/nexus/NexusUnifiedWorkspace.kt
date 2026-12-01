@@ -398,6 +398,7 @@ private fun NexusUnifiedSearch(
     var providerFilter by remember{mutableStateOf("")}
     var creatorFilter by remember{mutableStateOf("")}
     var moreOnline by remember{mutableStateOf(false)}
+    var nextPageFailed by remember{mutableStateOf(false)}
     var acquiring by remember{mutableStateOf(false)}
     var activeSearch by remember{mutableStateOf<Job?>(null)}
     val generation=remember{AtomicInteger()}
@@ -407,7 +408,7 @@ private fun NexusUnifiedSearch(
         if(token!=generation.get())return
         providerCount=response.optInt("searched")
         val errors=response.optJSONArray("errors")?:JSONArray()
-        providerErrors=(0 until errors.length()).map{errors.optString(it)}.filter{it.isNotBlank()}
+        providerErrors=(0 until errors.length()).map{errors.optString(it)}.filter{it.isNotBlank()}.distinct()
         val a=response.optJSONArray("items")?:JSONArray()
         val incoming=(0 until a.length()).mapNotNull{i->
             val j=a.optJSONObject(i)?:return@mapNotNull null
@@ -441,14 +442,31 @@ private fun NexusUnifiedSearch(
         searchPage=page
         completedQuery=query;completedMode=mode
     }
+    fun resultStatus():String{
+        val sources=hits.map{it.source}.distinct().size
+        val count=hits.size.toString()+" matches · "+sources+" contributing sources"
+        return when{
+            providerCount==0->"Search unavailable"
+            providerErrors.isNotEmpty()->count+" · incomplete source coverage"
+            else->count
+        }
+    }
     fun nextPage(){
         if(loading||!moreOnline||term.trim()!=completedQuery||onlineMode!=completedMode)return
         val token=generation.get()
-        loading=true
+        loading=true;nextPageFailed=false
         activeSearch=scope.launch{
-            try{providerPage(completedQuery,completedMode,searchPage+1,token);if(token==generation.get())status="Found "+hits.size+" matches"+if(!moreOnline)" · no additional matches" else " · page "+(searchPage+1)}
+            try{
+                providerPage(completedQuery,completedMode,searchPage+1,token)
+                if(token==generation.get())status=resultStatus()
+            }
             catch(cancelled:CancellationException){throw cancelled}
-            catch(_:Exception){if(token==generation.get())status="Next provider page unavailable"}
+            catch(_:Exception){
+                if(token==generation.get()){
+                    nextPageFailed=true
+                    status="Next page unavailable · existing results retained"
+                }
+            }
             finally{if(token==generation.get())loading=false}
         }
     }
@@ -457,12 +475,12 @@ private fun NexusUnifiedSearch(
         if(query.length !in 2..180){status="Enter 2–180 characters";return}
         val token=generation.incrementAndGet()
         activeSearch?.cancel()
-        loading=true;hits=emptyList();providerErrors=emptyList();providerCount=0;searchPage=-1;moreOnline=false;providerFilter="";creatorFilter="";completedQuery="";completedMode=-1;status="Searching external providers"
+        loading=true;hits=emptyList();providerErrors=emptyList();providerCount=0;searchPage=-1;moreOnline=false;nextPageFailed=false;providerFilter="";creatorFilter="";completedQuery="";completedMode=-1;status="Searching external providers"
         val requestedMode=onlineMode
         activeSearch=scope.launch{
             try{
                 providerPage(query,requestedMode,0,token)
-                if(token==generation.get())status=if(providerCount==0)"No external providers responded" else "Found "+hits.size+" matches"
+                if(token==generation.get())status=resultStatus()
             }catch(e:Exception){
                 if(e is CancellationException)throw e
                 if(token==generation.get())status="External provider search failed. Retry."
@@ -471,7 +489,7 @@ private fun NexusUnifiedSearch(
     }
     fun invalidateSearch(){
         generation.incrementAndGet();activeSearch?.cancel();loading=false;hits=emptyList();providerErrors=emptyList();providerCount=0
-        moreOnline=false;providerFilter="";creatorFilter="";completedQuery="";completedMode=-1;status=""
+        moreOnline=false;nextPageFailed=false;providerFilter="";creatorFilter="";completedQuery="";completedMode=-1;status=""
     }
     val focus=LocalFocusManager.current
     var modesOpen by remember{mutableStateOf(false)}
@@ -502,7 +520,7 @@ private fun NexusUnifiedSearch(
                                 HorizontalDivider()
                                 DropdownMenuItem(text={Text("Filter results")},onClick={modesOpen=false;sourcesOpen=true})
                             }
-                            if(providerErrors.isNotEmpty())DropdownMenuItem(text={Text("Source status")},onClick={modesOpen=false;diagnostics=true})
+                            if(completedQuery.isNotBlank()||providerErrors.isNotEmpty())DropdownMenuItem(text={Text("Source status")},onClick={modesOpen=false;diagnostics=true})
                             if(status.isNotBlank())DropdownMenuItem(text={Text(status)},enabled=false,onClick={})
                         }
                         DropdownMenu(expanded=sourcesOpen,onDismissRequest={sourcesOpen=false}){
@@ -524,8 +542,8 @@ private fun NexusUnifiedSearch(
             modifier=Modifier.padding(8.dp))
         val resultGrid=rememberLazyStaggeredGridState()
         val lastResult by remember{derivedStateOf{resultGrid.layoutInfo.visibleItemsInfo.lastOrNull()?.index?:-1}}
-        LaunchedEffect(lastResult,shown.size,loading,moreOnline){
-            if(lastResult>=0&&lastResult>=shown.lastIndex-3&&moreOnline&&!loading)nextPage()
+        LaunchedEffect(lastResult,shown.size,loading,moreOnline,nextPageFailed){
+            if(lastResult>=0&&lastResult>=shown.lastIndex-3&&moreOnline&&!loading&&!nextPageFailed)nextPage()
         }
         LazyVerticalStaggeredGrid(state=resultGrid,columns=StaggeredGridCells.Adaptive(164.dp),modifier=Modifier.weight(1f).fillMaxWidth(),
             horizontalArrangement=Arrangement.spacedBy(4.dp),verticalItemSpacing=4.dp,
@@ -547,14 +565,16 @@ private fun NexusUnifiedSearch(
             }
             if(moreOnline&&term.trim()==completedQuery&&onlineMode==completedMode)item(span=StaggeredGridItemSpan.FullLine){
                 TextButton(onClick={nextPage()},enabled=!loading,modifier=Modifier.fillMaxWidth()){
-                    Text(if(loading)"Loading…" else "More results")
+                    Text(if(loading)"Loading…" else if(nextPageFailed)"Retry next page" else "More results")
                 }
             }
         }
     }
     if(diagnostics)AlertDialog(onDismissRequest={diagnostics=false},title={Text("Search sources")},
         text={Column(Modifier.heightIn(max=420.dp).verticalScroll(rememberScrollState())){
-            Text("$providerCount provider indexes responded")
+            Text("$providerCount search routes responded")
+            Text("${hits.map{it.source}.distinct().size} sources contributed visible matches")
+            if(providerErrors.isNotEmpty())Text("Results are incomplete",color=MaterialTheme.colorScheme.error)
             providerErrors.forEach{Text(it,color=C_MUTED,modifier=Modifier.padding(top=8.dp))}
         }},confirmButton={TextButton(onClick={diagnostics=false}){Text("Close")}})
 
