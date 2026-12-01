@@ -186,12 +186,103 @@ fun NexusWorkspace(
         "Cloud"->NexusUnifiedCloud(onOpen,onLibraryRefresh)
         "CloudConnect"->NexusUnifiedCloud(onOpen,onLibraryRefresh,true){onCoreRoute("ReturnLibrary")}
         "Collections"->NexusCollectionsPane(onOpen,onCoreRoute)
-        "CoreGallery","Organize","Activity","Taxonomy","Review","Intelligence","Preference suggestions"->
+        "Review"->NexusCombinedReview(onCoreRoute,onOpen)
+        "CoreGallery","Organize","Activity","Taxonomy","Intelligence","Preference suggestions"->
             com.ailm.android.ui.screens.NexusCorePane(section,onCoreRoute)
         else -> {
             val module = AcquisitionModule.forRoute(section)
             if (module != null) key(module) { NexusAcquisitionModule(module) }
             else if (section.startsWith("Core:")) com.ailm.android.ui.screens.NexusCorePane(section,onCoreRoute)
+        }
+    }
+}
+
+/** One Review destination, with existing Core recognition and file-level
+ * organization exceptions. Neither view contains subjective ratings. */
+@Composable
+private fun NexusCombinedReview(onCoreRoute:(String)->Unit,onOpen:(Uri,String,String,Int)->Unit){
+    val activity=LocalContext.current as Activity
+    val registry=remember(activity){NexusRegistry(activity)}
+    val scope=rememberCoroutineScope()
+    var files by rememberSaveable{mutableStateOf(false)}
+    var refresh by remember{mutableIntStateOf(0)}
+    var offset by rememberSaveable{mutableIntStateOf(0)}
+    var busy by remember{mutableStateOf(false)}
+    var problem by remember{mutableStateOf("")}
+    var rows by remember{mutableStateOf<List<NexusRegistry.OrganizationReview>>(emptyList())}
+    LaunchedEffect(files,refresh,offset){
+        if(!files)return@LaunchedEffect
+        busy=true
+        try{
+            rows=withContext(Dispatchers.IO){registry.organizationReviews(50,offset)}
+            if(rows.isEmpty()&&offset>0)offset=(offset-50).coerceAtLeast(0)
+            problem=""
+        }catch(e:CancellationException){throw e}
+        catch(e:Exception){problem=e.message.orEmpty().ifBlank{"Review unavailable"}}
+        finally{busy=false}
+    }
+    Column(Modifier.fillMaxSize()){
+        Row(Modifier.fillMaxWidth().padding(horizontal=16.dp,vertical=4.dp),
+            horizontalArrangement=Arrangement.spacedBy(8.dp)){
+            FilterChip(selected=!files,onClick={files=false},label={Text("Recognition")})
+            FilterChip(selected=files,onClick={files=true;refresh++},label={Text("File organization")})
+        }
+        if(!files)Box(Modifier.weight(1f).fillMaxWidth()){
+            com.ailm.android.ui.screens.NexusCorePane("Review",onCoreRoute)
+        }else LazyColumn(Modifier.weight(1f).fillMaxWidth(),
+            contentPadding=PaddingValues(horizontal=16.dp,vertical=8.dp),
+            verticalArrangement=Arrangement.spacedBy(8.dp)){
+            if(problem.isNotBlank())item{Text(problem,color=C_MUTED)}
+            if(rows.isEmpty()&&!busy)item{Text("No pending file organization decisions",color=C_MUTED)}
+            items(rows,key={it.account()+":"+it.path()}){row->
+                Card(colors=CardDefaults.cardColors(containerColor=C_CARD)){
+                    Column(Modifier.fillMaxWidth().padding(12.dp)){
+                        Text(row.path().substringAfterLast('/'),fontWeight=FontWeight.Medium,color=C_TEXT)
+                        Text(row.path(),fontSize=12.sp,color=C_MUTED)
+                        Text(row.reason(),color=C_TEXT)
+                        if(row.proposedFolder().isNotBlank())
+                            Text("Proposed folder: "+row.proposedFolder(),fontSize=12.sp,color=C_MUTED)
+                        Row(horizontalArrangement=Arrangement.spacedBy(6.dp)){
+                            TextButton(enabled=!busy,onClick={
+                                scope.launch{
+                                    busy=true
+                                    try{
+                                        val current=withContext(Dispatchers.IO){
+                                            NexusCloudOperations.inspect(activity.applicationContext,row.account(),row.path())
+                                        }
+                                        if(current.fsId!=row.fsId()||current.bytes!=row.bytes()){
+                                            withContext(Dispatchers.IO){registry.resolveOrganizationReview(row.account(),row.path(),row.fsId())}
+                                            refresh++;problem="The file changed; review will be refreshed by the next cycle"
+                                        }else{
+                                            val name=row.path().substringAfterLast('/')
+                                            val uri=FgTeraboxDocumentsProvider.uriForAccount(row.account(),row.path(),row.bytes())
+                                            NexusFileDetails.show(activity,uri,FgTeraboxClient.mime(name),name)
+                                        }
+                                    }catch(e:CancellationException){throw e}
+                                    catch(e:Exception){problem=e.message.orEmpty().ifBlank{"Original unavailable"}}
+                                    finally{busy=false}
+                                }
+                            }){Text("Review file")}
+                            TextButton(enabled=!busy,onClick={
+                                scope.launch{
+                                    busy=true
+                                    try{withContext(Dispatchers.IO){registry.dismissOrganizationReview(row)};refresh++}
+                                    catch(e:CancellationException){throw e}
+                                    catch(e:Exception){problem="Could not save decision"}
+                                    finally{busy=false}
+                                }
+                            }){Text("Dismiss")}
+                        }
+                    }
+                }
+            }
+            item{
+                Row(verticalAlignment=Alignment.CenterVertically){
+                    TextButton(enabled=!busy&&offset>0,onClick={offset=(offset-50).coerceAtLeast(0)}){Text("Previous")}
+                    TextButton(enabled=!busy&&rows.size==50,onClick={offset+=50}){Text("Next")}
+                    TextButton(enabled=!busy,onClick={refresh++}){Text("Refresh")}
+                }
+            }
         }
     }
 }
