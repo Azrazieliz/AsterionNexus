@@ -40,7 +40,7 @@ internal object PeerTubeResultPolicy {
 object AsterionSearchHub {
     internal const val COMICS=5
     internal const val MODELS=6
-    private val ui=NocturneDesign
+    private val ui by lazy { NocturneDesign }
     private val modes=listOf("All videos","Adult videos","Hentai videos","Games / visual novels","EPUB books")
     private data class Found(val title:String,val url:String,val source:String,
                              val thumbnail:String="",val filename:String="",val detail:String="",val kind:String="",
@@ -86,8 +86,8 @@ object AsterionSearchHub {
             Found(hit.optString("name"),link,"PeerTube",hit.optString("thumbnailUrl"))
         }
     }
-    private fun search(a:Activity,term:String,mode:Int,indexPage:Int=0,pagedCatalog:Boolean=false):Reply {
-        val ctx=a.applicationContext
+    private fun search(context:Context,term:String,mode:Int,indexPage:Int=0,pagedCatalog:Boolean=false):Reply {
+        val ctx=context.applicationContext
         if(mode==COMICS){
             val titles=MangaDexChapters.searchTitles(term,indexPage)
             return Reply(titles.titles.map{Found(it.title,it.url,"MangaDex",it.cover,
@@ -207,16 +207,74 @@ object AsterionSearchHub {
         }
         return Reply(unique,errors,checked+peerCompleted)
     }
-    /** Nexus read-only discovery API: real existing provider search, no substitute results.
-     * A public network search must be explicitly initiated by the owner.
-     * Hits represent candidates; receipt verification happens only after transfer.
-     */
+    private val publicDiscoveryBusy=java.util.concurrent.atomic.AtomicBoolean(false)
+    private fun modeArea(mode:Int)=when(mode){
+        3->"GAMES";4->"BOOKS";COMICS->"COMICS";MODELS->"ASSETS";else->"VIDEOS"
+    }
+
+    private fun saveDiscovery(context:Context,term:String,mode:Int,answer:Reply):Int{
+        val now=System.currentTimeMillis()
+        val items=answer.results.mapNotNull{hit->
+            val url=hit.url.trim()
+            val supported=url.startsWith("https://")&&SourceIndexParser.safe(url)||
+                (url.startsWith("magnet:?xt=urn:btih:",true)&&mode==3)
+            if(!supported||hit.title.isBlank()||ProviderRetirement.isRetired(url))return@mapNotNull null
+            val referer=hit.referer.takeIf{it.startsWith("https://")&&SourceIndexParser.safe(it)}
+            IndexedItem(url,hit.title,hit.thumbnail.takeIf{it.startsWith("https://")&&SourceIndexParser.safe(it)},
+                referer?:url,modeArea(mode),hit.kind.ifBlank{"video"},now,false,
+                hit.filename.takeIf{it.isNotBlank()},referer,hit.source,term,hit.creators)
+        }.distinctBy{SearchRanking.canonicalKey(it.url)}
+        return SourceIndexDb(context).use{it.upsertDiscovery(items)}
+    }
+
+    /** Continue explicitly searched public topics in the existing source job.
+     * Private library contents, ratings, inferred character names and local
+     * Core terms are not disclosed to public providers. No result here
+     * submits an acquisition or claims that the original is available. */
+    internal fun refreshPublicDiscovery(context:Context,area:String,force:Boolean,
+        stop:()->Boolean):Pair<Int,Int>{
+        if(!AppPower.enabled(context)||stop()||!publicDiscoveryBusy.compareAndSet(false,true))return 0 to 0
+        try{
+            val modes=when(area){
+                "ALL"->(0..MODELS).toList()
+                "VIDEOS","ADULT","HENTAI"->listOf(0,1,2)
+                "GAMES"->listOf(3);"BOOKS"->listOf(4);"COMICS"->listOf(COMICS);"ASSETS"->listOf(MODELS)
+                else->emptyList()
+            }
+            val seeds=SourceIndexDb(context).use{it.dueDiscoverySeeds(modes,if(force)2 else 1,force)}
+            var checked=0;var failed=0
+            for(seed in seeds){
+                if(stop()||Thread.currentThread().isInterrupted||!AppPower.enabled(context))break
+                try{
+                    val answer=search(context,seed.term,seed.mode)
+                    if(stop()||Thread.currentThread().isInterrupted)break
+                    saveDiscovery(context,seed.term,seed.mode,answer)
+                    val success=answer.searched>0
+                    SourceIndexDb(context).use{it.finishDiscoverySeed(seed,success)}
+                    if(success)checked++ else failed++
+                }catch(interrupted:InterruptedException){
+                    Thread.currentThread().interrupt();break
+                }catch(error:Exception){
+                    if(stop()||Thread.currentThread().isInterrupted)break
+                    SourceIndexDb(context).use{it.finishDiscoverySeed(seed,false)}
+                    failed++
+                }
+            }
+            return checked to failed
+        }finally{publicDiscoveryBusy.set(false)}
+    }
+    /** Nexus read-only discovery API. Explicit public searches become
+     * reusable topic seeds for background discovery. */
     @JvmStatic
     fun searchForNexus(a:Activity,term:String,mode:Int,page:Int=0):JSONObject {
         val requested=term.trim()
         require(requested.length in 2..180) { "Search query must contain 2–180 characters" }
         require(mode in 0..MODELS && page >= 0) { "Unsupported source search mode/page" }
         val answer=search(a,requested,mode,page,pagedCatalog=true)
+        runCatching{
+            saveDiscovery(a.applicationContext,requested,mode,answer)
+            if(page==0)SourceIndexDb(a).use{it.rememberDiscoverySearch(mode,requested,answer.searched>0)}
+        }.onFailure{android.util.Log.w("NexusDiscovery","Public search could not be indexed",it)}
         val rows=JSONArray()
         for(hit in answer.results){
             rows.put(JSONObject().put("title",hit.title)
@@ -548,7 +606,12 @@ object AsterionSearchHub {
                 " · previous results remain visible"
             cancelSearch.visibility=android.view.View.VISIBLE
             searchWorker=thread(name="asterion-federated-search"){
-                val found=runCatching{search(a,term,selectedAtStart)}
+                val found=runCatching{search(a,term,selectedAtStart).also{answer->
+                    runCatching{
+                        saveDiscovery(a.applicationContext,term,selectedAtStart,answer)
+                        SourceIndexDb(a).use{it.rememberDiscoverySearch(selectedAtStart,term,answer.searched>0)}
+                    }.onFailure{android.util.Log.w("NexusDiscovery","Public search could not be indexed",it)}
+                }}
                 a.runOnUiThread{
                     if(a.isFinishing||a.isDestroyed ||
                         searchVersion.get()!=version)return@runOnUiThread
