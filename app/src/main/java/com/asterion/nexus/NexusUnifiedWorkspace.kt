@@ -392,6 +392,7 @@ private fun NexusUnifiedSearch(
     var hits by remember{mutableStateOf<List<NexusUnifiedEntry>>(emptyList())}
     var providerErrors by remember{mutableStateOf<List<String>>(emptyList())}
     var providerCount by remember{mutableIntStateOf(0)}
+    var coverageByPage by remember{mutableStateOf<Map<Int,List<String>>>(emptyMap())}
     var searchPage by remember{mutableIntStateOf(-1)}
     var completedQuery by remember{mutableStateOf("")}
     var completedMode by remember{mutableIntStateOf(-1)}
@@ -406,9 +407,14 @@ private fun NexusUnifiedSearch(
     suspend fun providerPage(query:String,mode:Int,page:Int,token:Int){
         val response=runInterruptible(Dispatchers.IO){AsterionSearchHub.searchForNexus(ctx as Activity,query,mode,page)}
         if(token!=generation.get())return
-        providerCount=response.optInt("searched")
+        val responded=response.optInt("searched")
         val errors=response.optJSONArray("errors")?:JSONArray()
-        providerErrors=(0 until errors.length()).map{errors.optString(it)}.filter{it.isNotBlank()}.distinct()
+        val pageErrors=(0 until errors.length()).map{errors.optString(it)}.filter{it.isNotBlank()}.distinct()
+        coverageByPage=coverageByPage+(page to pageErrors)
+        providerErrors=coverageByPage.entries.sortedBy{it.key}.flatMap{(number,failures)->
+            failures.map{"Page "+(number+1)+": "+it}
+        }
+        providerCount=maxOf(providerCount,responded)
         val a=response.optJSONArray("items")?:JSONArray()
         val incoming=(0 until a.length()).mapNotNull{i->
             val j=a.optJSONObject(i)?:return@mapNotNull null
@@ -423,7 +429,7 @@ private fun NexusUnifiedSearch(
                 filename=j.optString("filename").takeIf{it.isNotBlank()},
                 creators=(0 until creators.length()).map{creators.optString(it)}.filter{it.isNotBlank()})
         }
-        if(providerCount==0 && incoming.isEmpty()) throw java.io.IOException("No provider responded")
+        if(responded==0 && incoming.isEmpty()) throw java.io.IOException("No provider responded on page "+(page+1))
         val previous=hits.size
         val indexed=hits.associateByTo(linkedMapOf()){com.azrael.pixivdumpsync.SearchRanking.canonicalKey(it.web.orEmpty())}
         for(result in incoming){
@@ -439,7 +445,7 @@ private fun NexusUnifiedSearch(
         // Video indexes which ignore their offset end at a duplicate-only page.
         val added=hits.size-previous
         moreOnline=response.optBoolean("has_more") && (mode>=3||added>0)
-        searchPage=page
+        searchPage=maxOf(searchPage,page)
         completedQuery=query;completedMode=mode
     }
     fun resultStatus():String{
@@ -475,7 +481,7 @@ private fun NexusUnifiedSearch(
         if(query.length !in 2..180){status="Enter 2–180 characters";return}
         val token=generation.incrementAndGet()
         activeSearch?.cancel()
-        loading=true;hits=emptyList();providerErrors=emptyList();providerCount=0;searchPage=-1;moreOnline=false;nextPageFailed=false;providerFilter="";creatorFilter="";completedQuery="";completedMode=-1;status="Searching external providers"
+        loading=true;hits=emptyList();providerErrors=emptyList();coverageByPage=emptyMap();providerCount=0;searchPage=-1;moreOnline=false;nextPageFailed=false;providerFilter="";creatorFilter="";completedQuery="";completedMode=-1;status="Searching external providers"
         val requestedMode=onlineMode
         activeSearch=scope.launch{
             try{
@@ -487,8 +493,34 @@ private fun NexusUnifiedSearch(
             }finally{if(token==generation.get())loading=false}
         }
     }
+    fun retryIncomplete(){
+        if(loading||completedQuery.isBlank()||completedQuery!=term.trim()||onlineMode!=completedMode)return
+        val retryPages=coverageByPage.filterValues{it.isNotEmpty()}.keys.sorted()
+        if(retryPages.isEmpty())return
+        val token=generation.get()
+        val originalPage=searchPage
+        val originalMore=moreOnline
+        val requestedQuery=completedQuery
+        val requestedMode=completedMode
+        loading=true;nextPageFailed=false
+        activeSearch=scope.launch{
+            try{
+                for(page in retryPages.take(4)){
+                    if(token!=generation.get())break
+                    try{providerPage(requestedQuery,requestedMode,page,token)}
+                    catch(cancelled:CancellationException){throw cancelled}
+                    catch(_:Exception){/* Existing results and unresolved routes stay visible. */}
+                }
+                if(token==generation.get()){
+                    searchPage=maxOf(originalPage,searchPage)
+                    moreOnline=originalMore||moreOnline
+                    status=resultStatus()
+                }
+            }finally{if(token==generation.get())loading=false}
+        }
+    }
     fun invalidateSearch(){
-        generation.incrementAndGet();activeSearch?.cancel();loading=false;hits=emptyList();providerErrors=emptyList();providerCount=0
+        generation.incrementAndGet();activeSearch?.cancel();loading=false;hits=emptyList();providerErrors=emptyList();coverageByPage=emptyMap();providerCount=0
         moreOnline=false;nextPageFailed=false;providerFilter="";creatorFilter="";completedQuery="";completedMode=-1;status=""
     }
     val focus=LocalFocusManager.current
@@ -576,7 +608,10 @@ private fun NexusUnifiedSearch(
             Text("${hits.map{it.source}.distinct().size} sources contributed visible matches")
             if(providerErrors.isNotEmpty())Text("Results are incomplete",color=MaterialTheme.colorScheme.error)
             providerErrors.forEach{Text(it,color=C_MUTED,modifier=Modifier.padding(top=8.dp))}
-        }},confirmButton={TextButton(onClick={diagnostics=false}){Text("Close")}})
+        }},confirmButton={
+            TextButton(enabled=!loading&&completedQuery.isNotBlank()&&coverageByPage.values.any{it.isNotEmpty()},
+                onClick={diagnostics=false;retryIncomplete()}){Text("Retry incomplete search")}
+        },dismissButton={TextButton(onClick={diagnostics=false}){Text("Close")}})
 
 }
 
