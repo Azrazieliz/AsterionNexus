@@ -56,6 +56,41 @@ object NexusCloudActions {
                 progress.getButton(AlertDialog.BUTTON_NEGATIVE).setOnClickListener{stop.set(true);future.cancel(true);progress.dismiss()}
             }.show()
     }
+    /** Open the same existing processing tools for an exact cloud original.
+     * Hashing is streamed and cancellable; the file is not pinned or exported. */
+    fun withVerifiedOriginal(a:Activity,uri:Uri,title:String,mime:String,complete:(NexusRegistry.Item)->Unit){
+        val stop=java.util.concurrent.atomic.AtomicBoolean(false)
+        val progress=AlertDialog.Builder(a).setTitle("Preparing cloud original")
+            .setMessage("Checking existing file identity").setCancelable(false)
+            .setNegativeButton("Stop",null).show()
+        val future=worker.submit{
+            val result=runCatching{
+                val context=a.applicationContext
+                val registry=NexusRegistry(context)
+                val existing=NexusCloudIdentity.known(context,uri)?.let{registry.find(it)}
+                val item=existing?:NexusCloudIdentity.verify(context,uri,title,mime,
+                    {stop.get()||a.isDestroyed||a.isFinishing}){read,total->
+                    a.runOnUiThread{
+                        if(active(a)&&progress.isShowing)progress.setMessage(
+                            android.text.format.Formatter.formatFileSize(a,read)+" / "+
+                            android.text.format.Formatter.formatFileSize(a,total))
+                    }
+                }
+                check(!stop.get()&&!Thread.currentThread().isInterrupted){"Operation stopped"}
+                if(NexusBookIndex.supported(item.mime))NexusBookIndex(context).enqueue(item)
+                item
+            }
+            a.runOnUiThread{
+                if(!active(a)||stop.get())return@runOnUiThread
+                progress.dismiss()
+                result.onSuccess(complete).onFailure{error(a,it.message.orEmpty().ifBlank{it.javaClass.simpleName})}
+            }
+        }
+        progress.getButton(AlertDialog.BUTTON_NEGATIVE).setOnClickListener{
+            stop.set(true);future.cancel(true);progress.dismiss()
+        }
+    }
+
     fun move(a:Activity,uri:Uri){
         val file=runCatching{FgTeraboxDocumentsProvider.scopedFile(uri)}.getOrElse{error(a,"Scoped cloud file required");return}
         run(a,"Inspect selected cloud file",{NexusCloudOperations.inspect(a.applicationContext,file.scope,file.path)}){remote->
