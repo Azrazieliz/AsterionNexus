@@ -485,44 +485,42 @@ private fun NexusUnifiedSearch(
             (creatorFilter.isBlank()||creatorFilter in it.creators)
     }
     Column(Modifier.fillMaxSize()){
-        Row(Modifier.fillMaxWidth().padding(horizontal=10.dp,vertical=4.dp),verticalAlignment=Alignment.CenterVertically){
+        Row(Modifier.fillMaxWidth().padding(horizontal=5.dp,vertical=2.dp),verticalAlignment=Alignment.CenterVertically){
             OutlinedTextField(value=term,onValueChange={if(it!=term){term=it;invalidateSearch()}},singleLine=true,
                 placeholder={Text("Search",color=C_MUTED)},modifier=Modifier.weight(1f),
                 shape=RoundedCornerShape(24.dp),keyboardOptions=KeyboardOptions(imeAction=ImeAction.Search),
                 keyboardActions=KeyboardActions(onSearch={if(!loading){focus.clearFocus();execute()}}),
-                trailingIcon={TextButton(onClick={
-                    if(loading){generation.incrementAndGet();activeSearch?.cancel();loading=false;status="Search stopped"}
-                    else{focus.clearFocus();execute()}
-                }){Text(if(loading)"Stop" else "Search")}})
+                trailingIcon={Row(verticalAlignment=Alignment.CenterVertically){
+                    Box{
+                        NexusFloatingAction("Filter","Search type and filters"){modesOpen=true}
+                        DropdownMenu(expanded=modesOpen,onDismissRequest={modesOpen=false}){
+                            modes.forEach{(mode,label)->DropdownMenuItem(text={Text(label)},onClick={
+                                if(onlineMode!=mode){onlineMode=mode;invalidateSearch()};modesOpen=false
+                            })}
+                            if(providers.isNotEmpty()){
+                                HorizontalDivider()
+                                DropdownMenuItem(text={Text("Filter results")},onClick={modesOpen=false;sourcesOpen=true})
+                            }
+                            if(providerErrors.isNotEmpty())DropdownMenuItem(text={Text("Source status")},onClick={modesOpen=false;diagnostics=true})
+                            if(status.isNotBlank())DropdownMenuItem(text={Text(status)},enabled=false,onClick={})
+                        }
+                        DropdownMenu(expanded=sourcesOpen,onDismissRequest={sourcesOpen=false}){
+                            DropdownMenuItem(text={Text("Clear filters")},onClick={
+                                providerFilter="";creatorFilter="";sourcesOpen=false
+                            })
+                            providers.forEach{provider->DropdownMenuItem(text={Text(provider)},onClick={providerFilter=provider;sourcesOpen=false})}
+                            creators.forEach{creator->DropdownMenuItem(text={Text(creator)},onClick={creatorFilter=creator;sourcesOpen=false})}
+                        }
+                    }
+                    NexusFloatingAction(if(loading)"Close" else "Search",if(loading)"Stop search" else "Search"){
+                        if(loading){generation.incrementAndGet();activeSearch?.cancel();loading=false;status="Search stopped"}
+                        else{focus.clearFocus();execute()}
+                    }
+                }})
         }
-        Row(Modifier.fillMaxWidth().padding(horizontal=8.dp),verticalAlignment=Alignment.CenterVertically){
-            Box{
-                TextButton(onClick={modesOpen=true}){Text(modes.first{it.first==onlineMode}.second+" ▾")}
-                DropdownMenu(expanded=modesOpen,onDismissRequest={modesOpen=false}){
-                    modes.forEach{(mode,label)->DropdownMenuItem(text={Text(label)},onClick={if(onlineMode!=mode){onlineMode=mode;invalidateSearch()};modesOpen=false})}
-                }
-            }
-            Box(Modifier.weight(1f)){
-                TextButton(onClick={sourcesOpen=true},enabled=providers.isNotEmpty()){
-                    Text(creatorFilter.ifBlank{providerFilter}.ifBlank{"Filter"}+" ▾",maxLines=1,overflow=TextOverflow.Ellipsis)
-                }
-                DropdownMenu(expanded=sourcesOpen,onDismissRequest={sourcesOpen=false}){
-                    DropdownMenuItem(text={Text("Clear filters")},onClick={
-                        providerFilter="";creatorFilter="";sourcesOpen=false
-                    })
-                    providers.forEach{provider->DropdownMenuItem(
-                        text={Text(provider)},onClick={providerFilter=provider;sourcesOpen=false})}
-                    creators.forEach{creator->DropdownMenuItem(
-                        text={Text(creator)},onClick={creatorFilter=creator;sourcesOpen=false})}
-                }
-            }
-            if(providerErrors.isNotEmpty()){
-                TextButton(onClick={diagnostics=true}){Text("Source status")}
-            }
-        }
-        if(status.isNotBlank())Text(status,color=C_MUTED,fontSize=11.sp,maxLines=2,
-            overflow=TextOverflow.Ellipsis,modifier=Modifier.padding(horizontal=14.dp,vertical=2.dp))
         if(loading)LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp))
+        if(shown.isEmpty()&&!loading&&status.isNotBlank())Text(status,color=C_MUTED,fontSize=12.sp,
+            modifier=Modifier.padding(8.dp))
         val resultGrid=rememberLazyStaggeredGridState()
         val lastResult by remember{derivedStateOf{resultGrid.layoutInfo.visibleItemsInfo.lastOrNull()?.index?:-1}}
         LaunchedEffect(lastResult,shown.size,loading,moreOnline){
@@ -792,6 +790,15 @@ private fun NexusAcquisitionCatalog(suggestions:Boolean,onLibraryRefresh:()->Uni
     }
 
     var localSearch by rememberSaveable{mutableStateOf(false)}
+    var providerOptions by remember{mutableStateOf(false)}
+    var chosenProvider by remember{mutableStateOf<String?>(null)}
+    val currentProvider=providers.firstOrNull{it.url==chosenProvider}
+    val liveSync=currentProvider?.let{provider->remember(provider.url,refresh){mutableStateOf(SiteControls.sync(ctx,provider.url))}}
+    LaunchedEffect(message,onlineMessage){
+        val detail=message.ifBlank{onlineMessage}
+        if(detail.isNotBlank()&&!busy&&!acquiring&&!refreshingOnline)
+            android.widget.Toast.makeText(ctx,detail,android.widget.Toast.LENGTH_SHORT).show()
+    }
     Box(Modifier.fillMaxSize()){
     Column(Modifier.fillMaxSize()){
         if(!suggestions&&localSearch)UnifiedField(catalogQuery,{catalogQuery=it;catalogPage=0},"Find indexed source media")
@@ -804,42 +811,6 @@ private fun NexusAcquisitionCatalog(suggestions:Boolean,onLibraryRefresh:()->Uni
         LazyVerticalStaggeredGrid(state=feed,columns=StaggeredGridCells.Adaptive(164.dp),
             modifier=Modifier.weight(1f).fillMaxWidth(),contentPadding=PaddingValues(vertical=6.dp),
             horizontalArrangement=Arrangement.spacedBy(4.dp),verticalItemSpacing=4.dp){
-            if(!suggestions&&catalogPage==0&&sourceFilter==null&&catalogQuery.isBlank())staggeredItems(providers,key={it.url},span={StaggeredGridItemSpan.FullLine}){provider->
-                var live by remember(provider.url,refresh){mutableStateOf(SiteControls.sync(ctx,provider.url))}
-                Card(colors=CardDefaults.cardColors(containerColor=C_CARD)){
-                    Column(Modifier.fillMaxWidth().padding(12.dp)){
-                        Text(provider.name,color=C_TEXT,fontWeight=FontWeight.Medium)
-                        Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){
-                            TextButton(onClick={sourceFilter=provider.url;catalogPage=0}){Text("Browse items")}
-                            TextButton(onClick={ctx.startActivity(Intent(ctx,com.azrael.galleryflow.SiteLoginActivity::class.java).putExtra(com.azrael.galleryflow.SiteLoginActivity.EXTRA_URL,provider.url))}){Text("Account")}
-                        }
-                        Text(provider.discovered.toString()+" indexed · "+(provider.error?:
-                            if(provider.historyComplete)"History complete" else "History not complete"),color=C_MUTED,fontSize=12.sp)
-                        Row(verticalAlignment=Alignment.CenterVertically){
-                            Text("Live sync",color=C_TEXT,modifier=Modifier.weight(1f))
-                            Switch(checked=live,onCheckedChange={enabled->
-                                scope.launch{
-                                    runCatching{withContext(Dispatchers.IO){
-                                        SiteControls.setSync(ctx,provider.url,enabled)
-                                        SiteControls.applyToEngines(ctx,provider.url)
-                                    }}.onSuccess{live=enabled}
-                                        .onFailure{message="Sync change failed"}
-                                }
-                            })
-                            Spacer(Modifier.width(8.dp))
-                            UnifiedButton("Backfill"){
-                                scope.launch{
-                                    runCatching{withContext(Dispatchers.IO){
-                                        if(area=="COSPLAY")ApprovedCosplayActions.backfill(ctx,provider.url)
-                                        else{SourceIndex.scanSourceNow(ctx,provider.url,true);"Backfill requested; refresh for actual status"}
-                                    }}.onSuccess{message=it}
-                                        .onFailure{message="Backfill request failed"}
-                                }
-                            }
-                        }
-                    }
-                }
-            }
             staggeredItems(rows,key={it.web?:it.title},span={entry->
                 if(entry.area=="VIDEOS"||entry.kind=="video")StaggeredGridItemSpan.FullLine else StaggeredGridItemSpan.SingleLane
             }){entry->
@@ -912,6 +883,9 @@ private fun NexusAcquisitionCatalog(suggestions:Boolean,onLibraryRefresh:()->Uni
                 }else{
                     DropdownMenuItem(text={Text("Search indexed media")},onClick={controls=false;localSearch=!localSearch})
                     if(sourceFilter!=null)DropdownMenuItem(text={Text("Clear source filter")},onClick={controls=false;sourceFilter=null;catalogPage=0})
+                    if(providers.isNotEmpty())DropdownMenuItem(text={Text("Provider options")},onClick={
+                        controls=false;chosenProvider=null;providerOptions=true
+                    })
                     DropdownMenuItem(text={Text("Register source")},onClick={controls=false;enrollment=true})
                     DropdownMenuItem(text={Text("Acquire link")},onClick={controls=false;directImport=true})
                     if(area in setOf("GAMES","BOOKS","VIDEOS","ASSETS","KOIKATSU"))
@@ -925,6 +899,38 @@ private fun NexusAcquisitionCatalog(suggestions:Boolean,onLibraryRefresh:()->Uni
                 })
                 if(message.isNotBlank())DropdownMenuItem(text={Text(message)},enabled=false,onClick={})
                 if(onlineMessage.isNotBlank())DropdownMenuItem(text={Text(onlineMessage)},enabled=false,onClick={})
+            }
+            DropdownMenu(expanded=providerOptions,onDismissRequest={providerOptions=false;chosenProvider=null}){
+                if(currentProvider==null){
+                    providers.forEach{provider->DropdownMenuItem(text={Text(provider.name)},onClick={chosenProvider=provider.url})}
+                }else{
+                    val provider=currentProvider
+                    DropdownMenuItem(text={Text("Back to providers")},onClick={chosenProvider=null})
+                    DropdownMenuItem(text={Text(provider.name)},enabled=false,onClick={})
+                    DropdownMenuItem(text={Text("Browse items")},onClick={providerOptions=false;sourceFilter=provider.url;catalogPage=0})
+                    DropdownMenuItem(text={Text("Account")},onClick={
+                        providerOptions=false;ctx.startActivity(Intent(ctx,com.azrael.galleryflow.SiteLoginActivity::class.java).putExtra(com.azrael.galleryflow.SiteLoginActivity.EXTRA_URL,provider.url))
+                    })
+                    DropdownMenuItem(text={Text(if(liveSync?.value==true)"Pause live sync" else "Enable live sync")},onClick={
+                        providerOptions=false
+                        val enabled=liveSync?.value!=true
+                        scope.launch{
+                            runCatching{withContext(Dispatchers.IO){
+                                SiteControls.setSync(ctx,provider.url,enabled);SiteControls.applyToEngines(ctx,provider.url)
+                            }}.onSuccess{liveSync?.value=enabled;refresh++}.onFailure{message="Sync change failed"}
+                        }
+                    })
+                    DropdownMenuItem(text={Text("Backfill")},onClick={
+                        providerOptions=false
+                        scope.launch{
+                            runCatching{withContext(Dispatchers.IO){
+                                if(area=="COSPLAY")ApprovedCosplayActions.backfill(ctx,provider.url)
+                                else{SourceIndex.scanSourceNow(ctx,provider.url,true);"Backfill requested"}
+                            }}.onSuccess{message=it}.onFailure{message="Backfill request failed"}
+                        }
+                    })
+                    DropdownMenuItem(text={Text(provider.discovered.toString()+" indexed · "+(provider.error?:if(provider.historyComplete)"History complete" else "History not complete"))},enabled=false,onClick={})
+                }
             }
         }
     }
