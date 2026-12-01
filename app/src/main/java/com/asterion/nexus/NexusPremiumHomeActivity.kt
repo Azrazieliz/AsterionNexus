@@ -459,7 +459,7 @@ private fun NexusHome(
         coreContext->if(coreInLibrary)"Library" else "Organising"
         else->when(section){
         "Organize","Intelligence","Activity","Taxonomy","Review","Asterion Bridges"->"Organising"
-        "Modules","Search","Suggestions","Transfers","Creators"->"Downloading"
+        "Modules","Search","Suggestions","Transfers","Creators","Indexed sources"->"Downloading"
         else->"Library"
         }
     }
@@ -755,9 +755,9 @@ private fun NexusHome(
                                 }
                                 "Downloading"->{
                                     if(section!="Modules")DropdownMenuItem(text={Text("Modules")},onClick={done{select("Downloading","Modules")}})
-                                    if(section!="Suggestions")DropdownMenuItem(text={Text("Discover")},onClick={done{select("Downloading","Suggestions")}})
+                                    if(section!="Suggestions")DropdownMenuItem(text={Text("Suggestions")},onClick={done{select("Downloading","Suggestions")}})
                                     DropdownMenuItem(text={Text("Acquire direct URL")},onClick={done(onAcquire)})
-                                    DropdownMenuItem(text={Text("Followed creators")},onClick={done{select("Downloading","Creators")}})
+                                    DropdownMenuItem(text={Text("Indexed providers")},onClick={done{onRoute("Indexed sources")}})
                                     DropdownMenuItem(text={Text("Acquisition activity")},onClick={done{select("Downloading","Transfers")}})
                                 }
                                 else->{
