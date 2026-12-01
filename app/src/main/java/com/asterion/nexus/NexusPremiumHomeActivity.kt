@@ -579,7 +579,7 @@ private fun NexusHome(
                 }
                 var columns by rememberSaveable{mutableIntStateOf(defaultColumns)}
                 var selected by rememberSaveable{mutableStateOf(emptyList<Long>())}
-                val galleryState=rememberLazyStaggeredGridState()
+                var lastVisible by remember{mutableIntStateOf(-1)}
                 val visibleRecords=records.filter{categoryMatch(it.mime,category)}
                 LaunchedEffect(visibleRecords.map{it.locationId}){
                     selected=selected.filter{id->visibleRecords.any{it.locationId==id}}
@@ -591,7 +591,6 @@ private fun NexusHome(
                     NexusFileDetails.show(activity,NexusLibraryProvider.uriFor(activity,item.sha256),item.mime,item.displayName)
                 }
                 val visible=records.filter{categoryMatch(it.mime,category)}
-                val lastVisible by remember{derivedStateOf{galleryState.layoutInfo.visibleItemsInfo.lastOrNull()?.index?:-1}}
                 LaunchedEffect(lastVisible,visible.size,hasMore,loading,category){
                     if(lastVisible>=0&&lastVisible>=visible.lastIndex-5&&hasMore&&!loading&&(!localMediaDeck||category !in setOf("Videos","Books")))onMore()
                 }
@@ -599,55 +598,29 @@ private fun NexusHome(
                     NexusVideoFeed(visible,previewEnabled,onOpenAt,hasMore,loading,onMore)
                 }else if(category=="Books"&&localMediaDeck&&visible.isNotEmpty()){
                     NexusBookCoverFlow(visible,onOpen,hasMore,loading,onMore)
-                }else Column(Modifier.fillMaxSize()){
-                    if(selected.isNotEmpty()){
-                        val chosen=visible.filter{it.locationId in selected}
-                        Row(Modifier.fillMaxWidth().padding(horizontal=10.dp),verticalAlignment=Alignment.CenterVertically){
-                            Text("${chosen.size} selected",Modifier.weight(1f),color=IvoryColor)
-                            if(chosen.size==1)TextButton(onClick={details(chosen.single())}){Text("Actions")}
-                            if(chosen.size>1&&chosen.all{it.mime.startsWith("video/")}){
-                                TextButton(onClick={
-                                    val ordered=selected.mapNotNull{id->chosen.firstOrNull{it.locationId==id}}
-                                    NexusVideoEditActivity.open(activity,ordered.map{it.sha256},"Compilation",true,true)
-                                }){Text("Assemble")}
-                            }
-                            TextButton(onClick={selected=emptyList()}){Text("Clear")}
-                        }
-                    }
-                    LazyVerticalStaggeredGrid(state=galleryState,columns=StaggeredGridCells.Fixed(columns),
-                        modifier=Modifier.weight(1f).fillMaxWidth().pointerInput(Unit){
-                            awaitEachGesture{
-                                var zoom=1f
-                                do{
-                                    val event=awaitPointerEvent()
-                                    if(event.changes.count{it.pressed}>=2){
-                                        zoom*=event.calculateZoom()
-                                        if(zoom>=1.24f||zoom<=.81f){
-                                            columns=(columns+if(zoom>=1.24f)-1 else 1).coerceIn(2,5)
-                                            zoom=1f
-                                        }
-                                        event.changes.forEach{it.consume()}
-                                    }
-                                }while(event.changes.any{it.pressed})
-                            }
-                        },
-                        contentPadding=PaddingValues(bottom=12.dp),
-                        horizontalArrangement=Arrangement.spacedBy(2.dp),verticalItemSpacing=2.dp){
-                        staggeredItems(visible,key={it.locationId}){item->
-                            NexusContentCard(item,selected=item.locationId in selected,onLongClick={choose(item)}){
+                }else Box(Modifier.fillMaxSize()){
+                    NexusAdaptiveGallery(visible,columns,{columns=it},Modifier.fillMaxSize(),
+                        keyOf={it.locationId.toString()+":"+it.sha256},
+                        initialRatio={item->if(item.mime.startsWith("video/"))16f/9f else if(item.mime.startsWith("image/"))1f else 3.8f},
+                        onVisible={lastVisible=it},footer={
+                            if(visible.isEmpty())Text("No matching indexed files",fontSize=13.sp,color=MutedColor,modifier=Modifier.padding(12.dp))
+                            if(loading)LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp))
+                            if(hasMore&&!loading)TextButton(onClick=onMore,modifier=Modifier.fillMaxWidth()){Text("More files")}
+                        }){item,cellSize,onRatio->
+                            NexusContentCard(item,selected=item.locationId in selected,cellSize=cellSize,onRatio=onRatio,onLongClick={choose(item)}){
                                 if(selected.isNotEmpty())choose(item) else onOpen(item)
                             }
-                        }
-                        if(visible.isEmpty())item(span=StaggeredGridItemSpan.FullLine){
-                            Box(Modifier.fillMaxWidth().padding(vertical=65.dp),contentAlignment=Alignment.Center){
-                                Text("No matching indexed files",fontSize=15.sp,color=MutedColor)
-                            }
-                        }
-                        if(loading)item(span=StaggeredGridItemSpan.FullLine){
-                            LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp))
-                        }
-                        if(hasMore&&!loading)item(span=StaggeredGridItemSpan.FullLine){
-                            TextButton(onClick=onMore,modifier=Modifier.fillMaxWidth()){Text("More files")}
+                    }
+                    if(selected.isNotEmpty())NexusFloatingPill(Modifier.align(Alignment.BottomStart).navigationBarsPadding().padding(8.dp)){
+                        val chosen=visible.filter{it.locationId in selected}
+                        NexusFloatingAction("Close","Clear selection"){selected=emptyList()}
+                        NexusFloatingAction("Review","Select all loaded files"){selected=visible.map{it.locationId}}
+                        if(chosen.size==1)NexusFloatingAction("More","File actions"){details(chosen.single())}
+                        if(chosen.size>1&&chosen.all{it.mime.startsWith("video/")}){
+                            TextButton(onClick={
+                                val ordered=selected.mapNotNull{id->chosen.firstOrNull{it.locationId==id}}
+                                NexusVideoEditActivity.open(activity,ordered.map{it.sha256},"Compilation",true,true)
+                            }){Text("Assemble")}
                         }
                     }
                 }
@@ -959,7 +932,8 @@ private fun NexusBookCoverFlow(
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun NexusContentCard(
-    item:NexusRegistry.Item,featured:Boolean=false,selected:Boolean=false,onLongClick:(()->Unit)?=null,onClick:()->Unit
+    item:NexusRegistry.Item,featured:Boolean=false,selected:Boolean=false,
+    cellSize:Modifier?=null,onRatio:(Float)->Unit={},onLongClick:(()->Unit)?=null,onClick:()->Unit
 ){
     val context=LocalContext.current
     val thumbnail by produceState<Bitmap?>(null,item.sha256){
@@ -974,15 +948,16 @@ private fun NexusContentCard(
         val native=it.width.toFloat()/it.height.coerceAtLeast(1)
         native.coerceIn(.35f,3.8f)
     } ?: if(video)16f/9f else if(item.mime.contains("epub")||item.mime.contains("comic")||item.mime.contains("pdf")) .70f else .88f
+    thumbnail?.let{bitmap->SideEffect{onRatio(bitmap.width.toFloat()/bitmap.height.coerceAtLeast(1))}}
     Card(
-        modifier=Modifier.fillMaxWidth().combinedClickable(onClick=onClick,onLongClick=onLongClick)
+        modifier=(cellSize?:Modifier.fillMaxWidth()).combinedClickable(onClick=onClick,onLongClick=onLongClick)
             .semantics{contentDescription="Open "+item.displayName},
         shape=RoundedCornerShape(2.dp),
         colors=CardDefaults.cardColors(containerColor=PaneColor)
     ){
         Column{
             Box(
-                Modifier.fillMaxWidth().aspectRatio(ratio)
+                (if(cellSize!=null)Modifier.fillMaxSize() else Modifier.fillMaxWidth().aspectRatio(ratio))
                     .background(NexusVisual.imageBackdrop),
                 contentAlignment=Alignment.Center
             ){
@@ -992,17 +967,8 @@ private fun NexusContentCard(
                         modifier=Modifier.fillMaxSize(),
                         contentScale=ContentScale.Fit)
                 }else{
-                    Text(
-                        when {
-                            video->"VIDEO"
-                            image->"IMAGE"
-                            item.mime.contains("pdf")->"PDF"
-                            item.mime.contains("epub")->"EPUB"
-                            item.mime.startsWith("audio/")->"AUDIO"
-                            else->item.mime.substringBefore('/').uppercase()
-                        },
-                        color=SilverColor,fontSize=if(featured)16.sp else 12.sp,
-                        fontWeight=FontWeight.Medium,letterSpacing=1.5.sp)
+                    Text(item.displayName,color=SilverColor,fontSize=12.sp,maxLines=3,
+                        overflow=TextOverflow.Ellipsis,modifier=Modifier.padding(6.dp))
                 }
                 if(selected)Surface(Modifier.align(Alignment.TopEnd).padding(5.dp),
                     shape=RoundedCornerShape(14.dp),color=NexusVisual.raisedPanel){
@@ -1023,7 +989,7 @@ private fun NexusContentCard(
                 }
             }
             // File labels stay readable but never overwhelm the visual gallery.
-            if(!image||thumbnail==null)Column(Modifier.padding(horizontal=8.dp,vertical=7.dp)){
+            if(cellSize==null&&(!image||thumbnail==null))Column(Modifier.padding(horizontal=8.dp,vertical=7.dp)){
                 Text(item.displayName,color=IvoryColor,fontSize=12.sp,
                     fontWeight=FontWeight.Medium,maxLines=1,
                     overflow=TextOverflow.Ellipsis)
