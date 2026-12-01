@@ -19,6 +19,13 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.compose.foundation.*
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.calculateZoom
+import androidx.compose.foundation.lazy.staggeredgrid.LazyVerticalStaggeredGrid
+import androidx.compose.foundation.lazy.staggeredgrid.StaggeredGridCells
+import androidx.compose.foundation.lazy.staggeredgrid.items as staggeredItems
+import androidx.compose.foundation.lazy.staggeredgrid.StaggeredGridItemSpan
+import androidx.compose.foundation.lazy.staggeredgrid.rememberLazyStaggeredGridState
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -605,59 +612,82 @@ private fun NexusHome(
                 }
             }else if(section=="Library"){
             BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()){
-                val columns=when{
+                val defaultColumns=when{
                     maxWidth>=1180.dp->5
                     maxWidth>=920.dp->4
-                    maxWidth>=680.dp->3
-                    else->2
+                    else->3
+                }
+                var columns by rememberSaveable{mutableIntStateOf(defaultColumns)}
+                var selected by rememberSaveable{mutableStateOf(emptyList<Long>())}
+                val galleryState=rememberLazyStaggeredGridState()
+                val visibleRecords=records.filter{categoryMatch(it.mime,category)}
+                LaunchedEffect(visibleRecords.map{it.locationId}){
+                    selected=selected.filter{id->visibleRecords.any{it.locationId==id}}
+                }
+                val choose:(NexusRegistry.Item)->Unit={item->
+                    selected=if(item.locationId in selected)selected-item.locationId else selected+item.locationId
+                }
+                val details:(NexusRegistry.Item)->Unit={item->
+                    NexusFileDetails.show(activity,NexusLibraryProvider.uriFor(activity,item.sha256),item.mime,item.displayName)
                 }
                 val visible=records.filter{categoryMatch(it.mime,category)}
-                // First visual original becomes the wide gallery feature; no
-                // fake artwork, file duplication or alternate data source.
-                val hero=visible.firstOrNull{
-                    it.mime.startsWith("image/")||it.mime.startsWith("video/")
+                val lastVisible by remember{derivedStateOf{galleryState.layoutInfo.visibleItemsInfo.lastOrNull()?.index?:-1}}
+                LaunchedEffect(lastVisible,visible.size,hasMore,loading,category){
+                    if(lastVisible>=0&&lastVisible>=visible.lastIndex-5&&hasMore&&!loading&&category !in setOf("Videos","Books"))onMore()
                 }
                 if(category=="Videos"&&visible.isNotEmpty()){
                     NexusVideoFeed(visible,previewEnabled,onOpenAt,hasMore,loading,onMore)
                 }else if(category=="Books"&&visible.isNotEmpty()){
                     NexusBookCoverFlow(visible,onOpen,hasMore,loading,onMore)
-                }else LazyVerticalGrid(
-                    columns=GridCells.Fixed(columns),
-                    modifier=Modifier.fillMaxSize(),
-                    contentPadding=PaddingValues(start=3.dp,end=3.dp,top=3.dp,bottom=18.dp),
-                    horizontalArrangement=Arrangement.spacedBy(4.dp),
-                    verticalArrangement=Arrangement.spacedBy(4.dp)
-                ){
-                    items(visible,key={it.locationId},
-                        span={item->
-                            if(item.locationId==hero?.locationId&&columns<=3)
-                                GridItemSpan(maxLineSpan)
-                            else GridItemSpan(1)
-                        }){item->
-                        NexusContentCard(item,
-                            featured=item.locationId==hero?.locationId&&columns<=3){
-                            onOpen(item)
+                }else Column(Modifier.fillMaxSize()){
+                    if(selected.isNotEmpty()){
+                        val chosen=visible.filter{it.locationId in selected}
+                        Row(Modifier.fillMaxWidth().padding(horizontal=10.dp),verticalAlignment=Alignment.CenterVertically){
+                            Text("${chosen.size} selected",Modifier.weight(1f),color=IvoryColor)
+                            if(chosen.size==1)TextButton(onClick={details(chosen.single())}){Text("Actions")}
+                            if(chosen.size>1&&chosen.all{it.mime.startsWith("video/")}){
+                                TextButton(onClick={
+                                    val ordered=selected.mapNotNull{id->chosen.firstOrNull{it.locationId==id}}
+                                    NexusVideoEditActivity.open(activity,ordered.map{it.sha256},"Compilation",true,true)
+                                }){Text("Assemble")}
+                            }
+                            TextButton(onClick={selected=emptyList()}){Text("Clear")}
                         }
                     }
-                    if(visible.isEmpty()){
-                        item(span={GridItemSpan(maxLineSpan)}){
-                            Column(Modifier.fillMaxWidth().padding(vertical=65.dp),
-                                horizontalAlignment=Alignment.CenterHorizontally){
-                                Text("No matching indexed files",fontSize=17.sp,color=IvoryColor)
-                                Text("Import a file or select an original source",
-                                    fontSize=13.sp,color=MutedColor,
-                                    modifier=Modifier.padding(top=6.dp))
+                    LazyVerticalStaggeredGrid(state=galleryState,columns=StaggeredGridCells.Fixed(columns),
+                        modifier=Modifier.weight(1f).fillMaxWidth().pointerInput(Unit){
+                            awaitEachGesture{
+                                var zoom=1f
+                                do{
+                                    val event=awaitPointerEvent()
+                                    if(event.changes.count{it.pressed}>=2){
+                                        zoom*=event.calculateZoom()
+                                        if(zoom>=1.24f||zoom<=.81f){
+                                            columns=(columns+if(zoom>=1.24f)-1 else 1).coerceIn(2,5)
+                                            zoom=1f
+                                        }
+                                        event.changes.forEach{it.consume()}
+                                    }
+                                }while(event.changes.any{it.pressed})
+                            }
+                        },
+                        contentPadding=PaddingValues(bottom=12.dp),
+                        horizontalArrangement=Arrangement.spacedBy(2.dp),verticalItemSpacing=2.dp){
+                        staggeredItems(visible,key={it.locationId}){item->
+                            NexusContentCard(item,selected=item.locationId in selected,onLongClick={choose(item)}){
+                                if(selected.isNotEmpty())choose(item) else onOpen(item)
                             }
                         }
-                    }
-                    if(hasMore){
-                        item(span={GridItemSpan(maxLineSpan)}){
-                            OutlinedButton(onClick=onMore,
-                                modifier=Modifier.fillMaxWidth().heightIn(min=50.dp),
-                                enabled=!loading,
-                                shape=RoundedCornerShape(14.dp)){
-                                Text(if(loading)"Loading" else "Load more indexed items")
+                        if(visible.isEmpty())item(span=StaggeredGridItemSpan.FullLine){
+                            Box(Modifier.fillMaxWidth().padding(vertical=65.dp),contentAlignment=Alignment.Center){
+                                Text("No matching indexed files",fontSize=15.sp,color=MutedColor)
                             }
+                        }
+                        if(loading)item(span=StaggeredGridItemSpan.FullLine){
+                            LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp))
+                        }
+                        if(hasMore&&!loading)item(span=StaggeredGridItemSpan.FullLine){
+                            TextButton(onClick=onMore,modifier=Modifier.fillMaxWidth()){Text("More files")}
                         }
                     }
                 }
@@ -907,9 +937,10 @@ private fun NexusBookCoverFlow(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun NexusContentCard(
-    item:NexusRegistry.Item,featured:Boolean=false,onClick:()->Unit
+    item:NexusRegistry.Item,featured:Boolean=false,selected:Boolean=false,onLongClick:(()->Unit)?=null,onClick:()->Unit
 ){
     val context=LocalContext.current
     val thumbnail by produceState<Bitmap?>(null,item.sha256){
@@ -922,15 +953,13 @@ private fun NexusContentCard(
     val visual=image||video
     val ratio=thumbnail?.let{
         val native=it.width.toFloat()/it.height.coerceAtLeast(1)
-        native.coerceIn(if(featured)0.85f else 0.70f,
-                        if(featured)2.2f else 1.25f)
-    } ?: if(featured)1.62f else 0.82f
+        native.coerceIn(.35f,3.8f)
+    } ?: if(video)16f/9f else if(item.mime.contains("epub")||item.mime.contains("comic")||item.mime.contains("pdf")) .70f else .88f
     Card(
-        modifier=Modifier.fillMaxWidth().clickable(onClick=onClick)
+        modifier=Modifier.fillMaxWidth().combinedClickable(onClick=onClick,onLongClick=onLongClick)
             .semantics{contentDescription="Open "+item.displayName},
-        shape=RoundedCornerShape(7.dp),
-        colors=CardDefaults.cardColors(containerColor=PaneColor),
-        border=BorderStroke(0.5.dp,BorderColor)
+        shape=RoundedCornerShape(2.dp),
+        colors=CardDefaults.cardColors(containerColor=PaneColor)
     ){
         Column{
             Box(
@@ -956,6 +985,10 @@ private fun NexusContentCard(
                         color=SilverColor,fontSize=if(featured)16.sp else 12.sp,
                         fontWeight=FontWeight.Medium,letterSpacing=1.5.sp)
                 }
+                if(selected)Surface(Modifier.align(Alignment.TopEnd).padding(5.dp),
+                    shape=RoundedCornerShape(14.dp),color=NexusVisual.raisedPanel){
+                    Text("✓",Modifier.padding(horizontal=7.dp,vertical=2.dp),color=NexusVisual.silver)
+                }
                 if(video){
                     Box(Modifier.align(Alignment.Center)
                         .background(Color.Black.copy(alpha=0.46f),
@@ -971,12 +1004,12 @@ private fun NexusContentCard(
                 }
             }
             // File labels stay readable but never overwhelm the visual gallery.
-            Column(Modifier.padding(horizontal=8.dp,vertical=7.dp)){
+            if(!image||thumbnail==null)Column(Modifier.padding(horizontal=8.dp,vertical=7.dp)){
                 Text(item.displayName,color=IvoryColor,fontSize=12.sp,
                     fontWeight=FontWeight.Medium,maxLines=1,
                     overflow=TextOverflow.Ellipsis)
                 if(!visual){
-                    Text(item.sourceKind+" · "+formatSize(item.length),
+                    Text(formatSize(item.length),
                         color=MutedColor,fontSize=11.sp,
                         modifier=Modifier.padding(top=3.dp),
                         maxLines=1,overflow=TextOverflow.Ellipsis)
