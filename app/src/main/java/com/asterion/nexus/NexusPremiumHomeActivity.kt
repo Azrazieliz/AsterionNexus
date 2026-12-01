@@ -455,7 +455,7 @@ private fun NexusHome(
     val librarySearch=cloudContent||section=="Library"
     val episodeContext=section=="EpisodeAssembly"
     val destination=when{
-        acquisitionModule != null -> "Downloading"
+        acquisitionModule != null || section.startsWith("Indexed sources:") -> "Downloading"
         coreContext->if(coreInLibrary)"Library" else "Organising"
         else->when(section){
         "Organize","Intelligence","Activity","Taxonomy","Review","Asterion Bridges"->"Organising"
@@ -502,7 +502,11 @@ private fun NexusHome(
             specialistOrigin.isNotBlank()&&(acquisitionModule!=null||coreContext||episodeContext||cloudContext)->{
                 val previous=specialistOrigin;specialistOrigin="";onRoute(previous)
             }
-            acquisitionModule!=null||section in setOf("Transfers","Creators")->select("Downloading","Modules")
+            section.startsWith("Indexed sources:")->{
+                val previous=specialistOrigin;specialistOrigin=""
+                onRoute(previous.ifBlank{"Modules"})
+            }
+            acquisitionModule!=null||section in setOf("Transfers","Creators","Indexed sources")->select("Downloading","Modules")
             episodeContext->select("Library","Folders")
             section in setOf("Taxonomy","Asterion Bridges")->select("Organising","Activity")
             section in setOf("Collections","Preference suggestions")->select("Library",libraryContext)
@@ -757,7 +761,10 @@ private fun NexusHome(
                                     if(section!="Modules")DropdownMenuItem(text={Text("Modules")},onClick={done{select("Downloading","Modules")}})
                                     if(section!="Suggestions")DropdownMenuItem(text={Text("Suggestions")},onClick={done{select("Downloading","Suggestions")}})
                                     DropdownMenuItem(text={Text("Acquire direct URL")},onClick={done(onAcquire)})
-                                    DropdownMenuItem(text={Text("Indexed providers")},onClick={done{onRoute("Indexed sources")}})
+                                    DropdownMenuItem(text={Text("Indexed providers")},onClick={done{
+                                        specialistOrigin=section
+                                        onRoute(acquisitionModule?.indexedArea?.let{"Indexed sources:"+it}?:"Indexed sources")
+                                    }})
                                     DropdownMenuItem(text={Text("Acquisition activity")},onClick={done{select("Downloading","Transfers")}})
                                 }
                                 else->{
