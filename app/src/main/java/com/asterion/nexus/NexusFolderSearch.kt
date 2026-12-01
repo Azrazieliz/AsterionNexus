@@ -205,22 +205,10 @@ internal fun NexusFolderSearch(
     val building = searches.any { it.building }
     val searching = searches.any { it.loading }
     val failed = searches.size != accounts.size || searches.any { it.unavailable }
-    Column(Modifier.fillMaxSize().padding(horizontal = 12.dp)) {
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            TextButton(onClick = onBackToFolder) { Text("Current folder") }
-            Spacer(Modifier.weight(1f))
-            if (searches.any { it.catalogueChanged }) {
-                TextButton(onClick = { searches.forEach { it.search(query.trim()) } }) { Text("Update results") }
-            }
-            if (!building && !searching) TextButton(onClick = {
-                searches.forEach(ScopedFolderSearch::refreshCatalogue)
-            }) { Text(if (failed) "Retry" else "Refresh catalogue") }
-        }
-        if (building || searching) {
-            LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp))
-            Text(if (building) "Searching indexed folders as the catalog builds" else "Searching TeraBox folders",
-                color = NexusVisual.muted, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(8.dp))
-        }
+    var options by remember { mutableStateOf(false) }
+    Box(Modifier.fillMaxSize()){
+    Column(Modifier.fillMaxSize().padding(horizontal = 4.dp)) {
+        if (building || searching) LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp))
         if (failed) Text("Some accounts are unavailable", color = NexusVisual.muted,
             style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(8.dp))
         if (results.isEmpty() && !searching && !building && !failed && searches.none { it.hasMore }) {
@@ -248,5 +236,18 @@ internal fun NexusFolderSearch(
                 TextButton(onClick = { searches.forEach(ScopedFolderSearch::more) }) { Text("Load more results") }
             }
         }
+    }
+    NexusFloatingPill(Modifier.align(Alignment.BottomStart).padding(6.dp)){
+        NexusFloatingAction("Folder","Return to current folder",onBackToFolder)
+        Box{
+            NexusFloatingAction("More","Catalogue search options"){options=true}
+            androidx.compose.material3.DropdownMenu(expanded=options,onDismissRequest={options=false}){
+                if(searches.any{it.catalogueChanged})androidx.compose.material3.DropdownMenuItem(
+                    text={Text("Update results")},onClick={options=false;searches.forEach{it.search(query.trim())}})
+                androidx.compose.material3.DropdownMenuItem(text={Text(if(failed)"Retry" else "Refresh catalogue")},
+                    enabled=!building&&!searching,onClick={options=false;searches.forEach(ScopedFolderSearch::refreshCatalogue)})
+            }
+        }
+    }
     }
 }
