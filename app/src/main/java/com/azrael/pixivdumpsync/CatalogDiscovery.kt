@@ -232,6 +232,7 @@ object CatalogDiscovery {
                 "Wikisource" to {searchWikisource(title)})
         val pool=Executors.newFixedThreadPool(providers.size)
         val work=ExecutorCompletionService<Pair<List<CatalogHit>,String?>>(pool)
+        val outstanding=linkedMapOf<java.util.concurrent.Future<Pair<List<CatalogHit>,String?>>,String>()
         val all=ArrayList<CatalogHit>()
         val failures=ArrayList<String>()
         var completed=0
@@ -241,23 +242,36 @@ object CatalogDiscovery {
         // completed provider result even when a different source hangs.
         val deadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(32)
         try {
-            for((name,fn) in providers) work.submit(Callable{
-                try{fn() to null}
-                catch(e:Exception){emptyList<CatalogHit>() to (name+": "+(e.message?:e.javaClass.simpleName))}
-            })
+            for((name,fn) in providers){
+                val future=work.submit(Callable{
+                    try{fn() to null}
+                    catch(e:Exception){emptyList<CatalogHit>() to (name+": "+(e.message?:e.javaClass.simpleName))}
+                })
+                outstanding[future]=name
+            }
+            fun consume(future:java.util.concurrent.Future<Pair<List<CatalogHit>,String?>>){
+                val name=outstanding.remove(future)?:return
+                completed++
+                try{
+                    val (hits,error)=future.get()
+                    all+=hits
+                    if(error!=null)failures+=error else successful++
+                }catch(interrupted:InterruptedException){throw interrupted}
+                catch(error:Exception){failures+=name+": "+(error.cause?.message?:error.message?:error.javaClass.simpleName)}
+            }
             while(completed<providers.size){
                 val remaining=deadline-System.nanoTime()
                 if(remaining<=0L)break
                 val future=work.poll(remaining,TimeUnit.NANOSECONDS)?:break
-                val (hits,error)=future.get()
-                completed++
-                all+=hits
-                if(error!=null)failures+=error
-                else successful++
+                consume(future)
             }
-            if(completed<providers.size)
-                failures+=(providers.size-completed).toString()+
-                    " catalog sources exceeded the shared 32-second deadline"
+            for(future in outstanding.keys.toList()){
+                if(future.isDone&&!future.isCancelled)consume(future)
+            }
+            outstanding.forEach{(future,name)->
+                failures+=name+": catalogue deadline exceeded"
+                future.cancel(true)
+            }
         }finally{pool.shutdownNow()}
         val results=all.filter{if(games)it.kind==CatalogKind.TORRENT else
             it.kind==CatalogKind.EPUB}
