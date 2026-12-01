@@ -1007,8 +1007,11 @@ class AppViewModel : ViewModel() {
     }
 
     /** Lightweight status heartbeat: no 250-task, model, Fusion or cache scans. */
+    private val heartbeatActive=java.util.concurrent.atomic.AtomicBoolean(false)
     fun refreshAutomationHeartbeat() {
+        if(!heartbeatActive.compareAndSet(false,true))return
         runIoAction {
+            try {
             val status = StandaloneRuntime.automationStatus()
             // The verified-backup / FTS repair job runs after startup.
             // Refresh readiness while Organize is visible so its button
@@ -1028,6 +1031,7 @@ class AppViewModel : ViewModel() {
                     aiOverview = _uiState.value.aiOverview + status + readiness,
                 )
             }
+            } finally { heartbeatActive.set(false) }
         }
     }
 

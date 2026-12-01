@@ -654,6 +654,7 @@ private fun NexusHome(
                                 "Suggestions","Search","Modules","Transfers"->select("Downloading",target)
                                 "Intelligence"->onRoute("Intelligence")
                                 else->if(target.startsWith("Core:")||AcquisitionModule.forRoute(target)!=null)openSpecialist(target)
+                                else android.widget.Toast.makeText(activity,"Unavailable destination: "+target,android.widget.Toast.LENGTH_LONG).show()
                             }
                         })
                 }

@@ -652,10 +652,16 @@ private fun cloudPreview(
                     val thumbnail = runCatching {
                         client.openThumbnail(item.path, item.parent, item.listingPage).use { BitmapFactory.decodeStream(it) }
                     }.getOrNull()
-                    thumbnail ?: if (item.mime.startsWith("image/") && !item.mime.equals("image/gif", true)) {
-                        FgRounderOriginalPreviews(context, client).openStill(item.path, item.size, item.modified)
-                            .use { BitmapFactory.decodeStream(it) }
-                    } else null
+                    // Prefer genuine source detail for small stills, not upscaled CDN pixels.
+                    // Keep the server preview on failure and never fetch an unbounded original for a tile.
+                    if (item.mime.startsWith("image/") && !item.mime.equals("image/gif", true) &&
+                        item.size in 1L..(16L*1024*1024) && (thumbnail==null || maxOf(thumbnail.width,thumbnail.height)<1080)) {
+                        val sharper=runCatching {
+                            FgRounderOriginalPreviews(context, client).openStill(item.path, item.size, item.modified)
+                                .use { BitmapFactory.decodeStream(it) }
+                        }.getOrNull()
+                        if(sharper!=null && (thumbnail==null || sharper.width.toLong()*sharper.height>thumbnail.width.toLong()*thumbnail.height)) sharper else thumbnail
+                    } else thumbnail
                 } else null
                 client.requireScope(item.scope)
                 if(image!=null&&image.allocationByteCount<=8*1024*1024)cloudPreviewCache.put(cacheKey,image)

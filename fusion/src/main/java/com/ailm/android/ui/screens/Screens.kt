@@ -2923,7 +2923,8 @@ private fun ReviewSourcePreview(
     item: Map<String, Any>,
     onOpenOriginal: (String) -> Unit,
 ) {
-    val uri = item["path"]?.toString().orEmpty()
+    val visual=ArtworkPreviewSources.fromImage(item)
+    val uri=visual.original ?: item["path"]?.toString()?.takeIf{it.isNotBlank()} ?: ""
     val name = artworkDisplayTitle(item)
     val tagged = (item["canonical_tag_count"] as? Number)?.toInt() ?: 0
     val tagNames = item["canonical_tags"]?.toString().orEmpty()
@@ -2935,12 +2936,17 @@ private fun ReviewSourcePreview(
     if (uri.isNotBlank()) {
         // Reuse durable thumbnail/cache; never load full cloud resolution first.
         ImageTile(
-            model = uri,
+            model = visual.preferred ?: uri,
+            fallbackModel = uri,
+            artworkSource = uri,
+            showRetry = true,
             contentDescription = "Artwork under review",
             modifier = Modifier.fillMaxWidth().height(320.dp).clickable { onOpenOriginal(uri) },
             contentScale = ContentScale.Fit,
             preferPreview = true,
         )
+    } else {
+        Text("Original location unavailable. Refresh Review before correcting visual observations.",color=MaterialTheme.colorScheme.error)
     }
     Text(
         if (organized) "File organization recorded" else "Original file retained; not renamed or moved while awaiting review",

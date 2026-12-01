@@ -17,6 +17,7 @@ import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.calculatePan
+import androidx.compose.foundation.gestures.calculateCentroid
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -298,13 +299,16 @@ internal fun NexusImageSurface(item:NexusGalleryItem,modifier:Modifier=Modifier,
         val fit=min(width.coerceAtLeast(1f)/intrinsicW,height.coerceAtLeast(1f)/intrinsicH)
         val fittedW=intrinsicW*fit
         val fittedH=intrinsicH*fit
-        val applyTransform by rememberUpdatedState(newValue={zoom:Float,delta:Offset->
+        val applyTransform by rememberUpdatedState(newValue={zoom:Float,delta:Offset,anchor:Offset->
             val next=(scale*zoom).coerceIn(1f,max(6f,1f/fit))
             val limitX=((fittedW*next-width)/2f).coerceAtLeast(0f)
             val limitY=((fittedH*next-height)/2f).coerceAtLeast(0f)
+            val factor=next/scale
+            val focal=anchor-Offset(width/2f,height/2f)
+            val shifted=focal+(pan-focal)*factor+delta
             scale=next
             pan=if(next<=1.01f)Offset.Zero else Offset(
-                (pan.x+delta.x).coerceIn(-limitX,limitX),(pan.y+delta.y).coerceIn(-limitY,limitY))
+                shifted.x.coerceIn(-limitX,limitX),shifted.y.coerceIn(-limitY,limitY))
         })
         val latestTap by rememberUpdatedState(onTap)
         val latestLongPress by rememberUpdatedState(onLongPress)
@@ -318,7 +322,8 @@ internal fun NexusImageSurface(item:NexusGalleryItem,modifier:Modifier=Modifier,
                         if(pressed>=2||(pressed==1&&scale>1.01f)){
                             val zoom=if(pressed>=2)event.calculateZoom() else 1f
                             val delta=event.calculatePan()
-                            if(zoom.isFinite()&&zoom>0f)applyTransform(zoom,delta)
+                            val anchor=event.calculateCentroid(useCurrent=false)
+                            if(zoom.isFinite()&&zoom>0f&&anchor.x.isFinite()&&anchor.y.isFinite())applyTransform(zoom,delta,anchor)
                             // Consume motion before parent pager/list handles it.
                             event.changes.filter{it.position!=it.previousPosition}.forEach{it.consume()}
                         }
@@ -327,8 +332,8 @@ internal fun NexusImageSurface(item:NexusGalleryItem,modifier:Modifier=Modifier,
             }
             .pointerInput(item.key){detectTapGestures(onTap={latestTap()},
                 onLongPress=if(onLongPress!=null){{latestLongPress?.invoke()}}else null,
-                onDoubleTap={
-                scale=if(scale>1.1f)1f else 2f;pan=Offset.Zero
+                onDoubleTap={anchor->
+                applyTransform(if(scale>1.1f)1f/scale else 2f,Offset.Zero,anchor)
             })}
         val imageModifier=Modifier.fillMaxSize().graphicsLayer(scaleX=scale,scaleY=scale,translationX=pan.x,translationY=pan.y)
         when{
@@ -350,7 +355,8 @@ internal fun NexusImageSurface(item:NexusGalleryItem,modifier:Modifier=Modifier,
                     NexusImageRegion.request(decoded.width,decoded.height,width,height,left,top,imageWidth,imageHeight)
                     else null
                 val tile by produceState<NexusImageRegion.Tile?>(null,item.key,decoded,request){
-                    if(request==null){value=null;return@produceState}
+                    value=null
+                    if(request==null)return@produceState
                     delay(140)
                     value=try{
                         runInterruptible(Dispatchers.IO){NexusImageRegion.decode(decoded.source,request)}
@@ -358,7 +364,7 @@ internal fun NexusImageSurface(item:NexusGalleryItem,modifier:Modifier=Modifier,
                     catch(_:Exception){null}
                     catch(_:OutOfMemoryError){null}
                 }
-                tile?.let{region->
+                tile?.takeIf{it.request==request}?.let{region->
                     val tileImage=remember(region){region.bitmap.asImageBitmap()}
                     Canvas(Modifier.fillMaxSize()){
                         val x=left+imageWidth*region.request.left/region.request.targetWidth
