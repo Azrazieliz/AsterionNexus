@@ -2937,11 +2937,10 @@ private fun ReviewSourcePreview(
         ImageTile(
             model = uri,
             contentDescription = "Artwork under review",
-            modifier = Modifier.fillMaxWidth().height(280.dp),
+            modifier = Modifier.fillMaxWidth().height(320.dp).clickable { onOpenOriginal(uri) },
             contentScale = ContentScale.Fit,
             preferPreview = true,
         )
-        TextButton(onClick = { onOpenOriginal(uri) }) { Text("Open original image") }
     }
     Text(
         if (organized) "File organization recorded" else "Original file retained; not renamed or moved while awaiting review",
@@ -2965,6 +2964,10 @@ private fun ReviewSourcePreview(
         "LI" to "Lighting", "OF" to "Clothing", "WP" to "Item",
         "AC" to "Activity", "RT" to "Content",
     )
+    var showTechnical by rememberSaveable(item["image_id"]?.toString().orEmpty()) {
+        mutableStateOf(false)
+    }
+    if(showTechnical){
     Text(
         if (tagged > 0) tagged.toString() + " visual tags saved" else "No reliable visual tags yet",
         style = MaterialTheme.typography.titleSmall,
@@ -3001,11 +3004,8 @@ private fun ReviewSourcePreview(
             }
         }
     }
-    // Technical family matrices are useful for diagnostics, not for the
-    // primary consumer-facing Review card.
-    var showTechnical by rememberSaveable(item["image_id"]?.toString().orEmpty()) {
-        mutableStateOf(false)
     }
+    // Known tags and technical evidence are accessible, not mandatory review fields.
     TextButton(onClick = { showTechnical = !showTechnical }) {
         Text(if (showTechnical) "Hide analysis details" else "Analysis details")
     }
@@ -3407,6 +3407,7 @@ private fun ReviewQueueScreen(
     }
     val visibleItems = if (pageStarts.isEmpty()) items else olderItems
     var confirmDiscardAll by rememberSaveable { mutableStateOf(false) }
+    var batchOptions by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) {
         onRefreshQueue()
     }
@@ -3417,8 +3418,8 @@ private fun ReviewQueueScreen(
         modifier = Modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
-            .padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+            .padding(horizontal=8.dp,vertical=6.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         if(queueError!=null){
             Text(queueError,color=MaterialTheme.colorScheme.error)
@@ -3472,48 +3473,54 @@ private fun ReviewQueueScreen(
             val firstRequiredFamily = canonicalMissing.firstOrNull().orEmpty()
             var showAllFamilyOptions by rememberSaveable(id) { mutableStateOf(false) }
             var manualPickerOpen by rememberSaveable(id) { mutableStateOf(false) }
+            var showTagEditing by rememberSaveable(id){mutableStateOf(false)}
+            var showNote by rememberSaveable(id){mutableStateOf(reviewNote.isNotBlank())}
             LaunchedEffect(id, firstRequiredFamily) {
                 if (firstRequiredFamily.isNotBlank()) onFamilySelect(firstRequiredFamily)
             }
-            LaunchedEffect(id, manualTagQuery) {
-                delay(180)
-                onTagSuggest(manualTagQuery)
+            LaunchedEffect(id, manualTagQuery,showTagEditing) {
+                if(showTagEditing&&manualTagQuery.isNotBlank()){
+                    delay(180)
+                    onTagSuggest(manualTagQuery)
+                }
             }
 
-            Text("Item " + (boundedIndex + 1) + " of " + visibleItems.size, style = MaterialTheme.typography.labelLarge)
+            val reason = item["reason"]?.toString().orEmpty()
+            Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
+                Text(when(reviewType){
+                    "character_resolution"->"Confirm character identity"
+                    "duplicate_candidate"->"Possible duplicate"
+                    "visual_variant"->"Related artwork"
+                    "junk_candidate"->"Confirm routing"
+                    "visual_observation_review","visual_tag_role"->"Confirm visual details"
+                    "runtime_failure","organization_failure","organization_unresolved"->"Resolve incomplete processing"
+                    else->"Review decision"
+                },modifier=Modifier.weight(1f),style=MaterialTheme.typography.titleMedium)
+                Text((boundedIndex+1).toString()+" / "+visibleItems.size,style=MaterialTheme.typography.labelMedium)
+            }
+            if(reason.isNotBlank())Text(reason,style=MaterialTheme.typography.bodyMedium)
             if (isJunkReview) {
                 val kind = runCatching {
                     org.json.JSONObject(item["payload_json"]?.toString().orEmpty())
                         .optString("junk_kind", "junk")
                 }.getOrDefault("junk")
                 Text(
-                    "Junk suggestion ($kind). Approve to move it to Junk using verified relocation; " +
-                        "reject to keep it where it is. The first cases teach the classifier " +
-                        "when to route similar evidence automatically.",
+                    "Proposed Junk category: $kind. Confirm the move or keep the original in place.",
                     style = MaterialTheme.typography.bodyMedium,
                 )
             }
             Card(modifier = Modifier.fillMaxWidth()) {
-                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    ReviewSourcePreview(item = item, onOpenOriginal = { imageUri ->
+                Column(modifier = Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    val currentImageId = (item["image_id"] as? Number)?.toInt() ?: 0
+                    ReviewSourcePreview(item = item, onOpenOriginal = {
                         openImageError = ""
-                        try {
-                            context.startActivity(Intent(Intent.ACTION_VIEW).apply {
-                                setDataAndType(Uri.parse(imageUri), "image/*")
-                                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                            })
-                        } catch (_: Exception) {
-                            openImageError = "No external image viewer can open this source. Use the preview above."
-                        }
+                        if(currentImageId>0)onOpenImageById(currentImageId)
+                        else openImageError="Original identity is not yet linked. Preview retained."
                     })
                     if (openImageError.isNotBlank()) Text(openImageError, color = MaterialTheme.colorScheme.error)
                     if (referencedId > 0) TextButton(onClick = {
                         onOpenImageById(referencedId)
                     }) { Text("View referenced image #$referencedId") }
-                    val currentImageId = (item["image_id"] as? Number)?.toInt() ?: 0
-                    if (currentImageId > 0) TextButton(onClick = {
-                        onOpenImageById(currentImageId)
-                    }) { Text("Open reviewed artwork") }
                     if (reviewType == "visual_tag_role" && currentImageId > 0) {
                         val roles = remember(item["payload_json"]) {
                             runCatching { org.json.JSONObject(item["payload_json"].toString())
@@ -3572,9 +3579,7 @@ private fun ReviewQueueScreen(
                         Text("Next required: $firstRequiredFamily",
                             style = MaterialTheme.typography.titleMedium,
                             color = MaterialTheme.colorScheme.primary)
-                        Text("Select the observed canonical attribute. The next " +
-                            "family unlocks after this one is saved.",
-                            style = MaterialTheme.typography.bodySmall)
+                        Text("Choose the observed value.",style=MaterialTheme.typography.bodySmall)
                         val candidateOptions = familyOptions
                             .filter { option ->
                                 option["id"]?.startsWith(firstRequiredFamily) == true &&
@@ -3596,7 +3601,7 @@ private fun ReviewQueueScreen(
                                 val label = option["name"].orEmpty()
                                 AssistChip(onClick = {
                                     onReviewTagChange(currentImageId, code, true, selectedSubjectIndex)
-                                }, label = { Text("$label · $code") })
+                                }, label = { Text(label.ifBlank{code}) })
                             }
                             if (!showAllFamilyOptions && candidateOptions.size > 12) {
                                 TextButton(onClick = { showAllFamilyOptions = true }) {
@@ -3608,9 +3613,12 @@ private fun ReviewQueueScreen(
                             "No native Fusion values loaded. Search by canonical name below.",
                             style = MaterialTheme.typography.bodySmall)
                     }
-                    if (currentImageId > 0) {
+                    if(currentImageId>0)TextButton(onClick={showTagEditing=!showTagEditing}){
+                        Text(if(showTagEditing)"Hide other tags" else "Correct other tags")
+                    }
+                    if (currentImageId > 0 && showTagEditing) {
                         TextButton(onClick = { manualPickerOpen = true }, enabled = !busy) {
-                            Text("Add another Fusion tag · choose family first")
+                            Text("Add a canonical tag")
                         }
                         if (manualPickerOpen) {
                             CanonicalTagPicker(
@@ -3636,11 +3644,7 @@ private fun ReviewQueueScreen(
                             else currentTags.filter {
                                 it.substringBefore(':').trim().uppercase() in selectedTagIds
                             }
-                        Text("Correct canonical tags — image #$currentImageId",
-                            style = MaterialTheme.typography.titleMedium)
-                        Text("HC hair color · HL hair length · HS hairstyle · EC eye color · " +
-                                "BH height · BS breast size. Other families retain their canonical IDs.",
-                            style = MaterialTheme.typography.bodySmall)
+                        Text("Existing tags",style=MaterialTheme.typography.titleSmall)
                         displayedTags.forEach { record ->
                             val tagId = record.substringBefore(':').trim().uppercase()
                             if (Regex("[A-Z]{2}[0-9]{2,}(?:-[0-9]+)*").matches(tagId)) {
@@ -3706,10 +3710,6 @@ private fun ReviewQueueScreen(
                             canonicalMissing.joinToString(" · "),
                             color = MaterialTheme.colorScheme.primary,
                             style = MaterialTheme.typography.bodyMedium)
-                    }
-                    val reason = item["reason"]?.toString().orEmpty()
-                    if (reason.isNotBlank()) {
-                        Text(reason, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error)
                     }
                     if (isQwenVisualReview) {
                         val payloadJson = item["payload_json"]?.toString().orEmpty()
@@ -3797,10 +3797,8 @@ private fun ReviewQueueScreen(
                         ) {
                             Text("Apply correction")
                         }
-                    } else {
-                        // Never dump arbitrarily large raw model JSON into
-                        // the actionable review surface. Diagnostics remain
-                        // available in the dedicated AI workbench.
+                    } else if(showTagEditing) {
+                        // Metadata remains contextual, not a required confirmation.
                         item.entries
                             .filter { it.key in setOf(
                                 "image_id", "review_type", "automation_state",
@@ -3814,7 +3812,10 @@ private fun ReviewQueueScreen(
                             }
                     }
 
-                    OutlinedTextField(
+                    TextButton(onClick={showNote=!showNote}){
+                        Text(if(showNote)"Hide correction note" else "Add correction note")
+                    }
+                    if(showNote)OutlinedTextField(
                         value = reviewNote,
                         onValueChange = { reviewNote = it.take(1000) },
                         label = { Text("Your correction or explanation") },
@@ -3827,7 +3828,7 @@ private fun ReviewQueueScreen(
                     )
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        TextButton(onClick = { onSaveNote(id, reviewNote) },
+                        if(showNote)TextButton(onClick = { onSaveNote(id, reviewNote) },
                             enabled = !busy && reviewNote.isNotBlank()) {
                             Text("Save explanation")
                         }
@@ -3877,26 +3878,33 @@ private fun ReviewQueueScreen(
                     AssistChip(onClick = { currentIndex = (boundedIndex + 1).coerceAtMost(visibleItems.lastIndex) },
                         enabled = boundedIndex < visibleItems.lastIndex, label = { Text("Next unresolved") })
                 }
-                if (!isCharacterReview && !isQwenVisualReview) {
-                    Button(onClick = {
-                        onResolveMany(visibleItems.drop(boundedIndex)
-                            .filter { it["review_type"] !in setOf(
-                                "visual_observation_review", "visual_variant", "character_resolution",
-                            ) }
-                            .map { row -> row.reviewItemId() }, "approve")
-                    }, enabled = !busy) { Text("Accept Remaining") }
-                }
-                Button(onClick = {
-                    onResolveMany(visibleItems.drop(boundedIndex).filter { item ->
-                        item["review_type"] !in setOf(
-                            "character_resolution", "runtime_failure",
-                            "visual_observation_review", "organization_unresolved",
-                            "organization_failure",
-                        )
-                    }.map { it.reviewItemId() }, "reject")
-                }, enabled = !busy) { Text("Reject optional remaining") }
-                Button(onClick = { confirmDiscardAll = true }, enabled = !busy) {
-                    Text("Discard everything from Review")
+                Box{
+                    TextButton(onClick={batchOptions=true}){Text("More")}
+                    DropdownMenu(expanded=batchOptions,onDismissRequest={batchOptions=false}){
+                        if (!isCharacterReview && !isQwenVisualReview) {
+                            DropdownMenuItem(text={Text("Accept eligible remaining")},enabled=!busy,onClick={
+                                batchOptions=false
+                                onResolveMany(visibleItems.drop(boundedIndex)
+                                    .filter { it["review_type"] !in setOf(
+                                        "visual_observation_review", "visual_variant", "character_resolution",
+                                    ) }
+                                    .map { row -> row.reviewItemId() }, "approve")
+                            })
+                        }
+                        DropdownMenuItem(text={Text("Reject optional remaining")},enabled=!busy,onClick={
+                            batchOptions=false
+                            onResolveMany(visibleItems.drop(boundedIndex).filter { row ->
+                                row["review_type"] !in setOf(
+                                    "character_resolution", "runtime_failure",
+                                    "visual_observation_review", "organization_unresolved",
+                                    "organization_failure",
+                                )
+                            }.map { it.reviewItemId() }, "reject")
+                        })
+                        DropdownMenuItem(text={Text("Discard all Review notices")},enabled=!busy,onClick={
+                            batchOptions=false;confirmDiscardAll=true
+                        })
+                    }
                 }
             }
         }
