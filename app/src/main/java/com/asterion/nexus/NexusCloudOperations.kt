@@ -175,6 +175,9 @@ object NexusCloudOperations {
         try{note(context,client,move,former,wanted)}
         catch(e:Exception){return state(context,move,if(undo)"UNDO_UNKNOWN" else "UNKNOWN","Verified remote move; catalog reconciliation required")}
         NexusRegistry(context).job("nexus-cloud-move:"+move.id,"INDEXED",move.original.bytes,null)
+        // Clear only the exact old-file review after verified relocation.
+        // Rollback restores the source; a subsequent scan can raise a new decision.
+        if(!undo)NexusRegistry(context).resolveOrganizationReview(move.original.account,move.original.path,move.original.fsId)
         return state(context,move,if(undo)"ROLLED_BACK" else "MOVED")
     }
     @Synchronized fun reconcile(context:Context,id:String):Move{
