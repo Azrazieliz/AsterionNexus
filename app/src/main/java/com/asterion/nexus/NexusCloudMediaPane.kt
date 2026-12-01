@@ -608,6 +608,8 @@ private fun cloudPreview(
                     client.requireScope(item.scope)
                     if (known == true) return@runInterruptible null to true
                 }
+                val cacheKey=item.version+if(book)":book" else ":media"
+                cloudPreviewCache.get(cacheKey)?.let{return@runInterruptible it to false}
                 val image = if (book) {
                     ReaderCovers.open(context, item.uri, item.name, item.size, item.modified).use { BitmapFactory.decodeStream(it) }
                 } else if (item.mime.startsWith("image/") || item.mime.startsWith("video/")) {
@@ -620,6 +622,7 @@ private fun cloudPreview(
                     } else null
                 } else null
                 client.requireScope(item.scope)
+                if(image!=null&&image.allocationByteCount<=4*1024*1024)cloudPreviewCache.put(cacheKey,image)
                 image to false
             }
             if (card) onCard?.invoke()
@@ -638,6 +641,10 @@ private fun cloudPreview(
 }
 
 private val cloudCardTypes = LruCache<String, Boolean>(8192)
+// Only decoded thumbnails in a bounded in-memory cache, never cloud originals.
+private val cloudPreviewCache=object:LruCache<String,Bitmap>(24*1024*1024){
+    override fun sizeOf(key:String,value:Bitmap):Int=value.allocationByteCount.coerceAtLeast(1)
+}
 
 @Composable
 private fun CloudPoster(item: CloudMedia, bitmap: Bitmap?) {
