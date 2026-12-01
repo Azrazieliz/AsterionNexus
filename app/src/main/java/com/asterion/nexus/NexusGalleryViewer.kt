@@ -123,7 +123,18 @@ internal fun NexusGalleryDialog(
                 }
             }else{
                 val list=rememberLazyListState(initialFirstVisibleItemIndex=at.coerceIn(items.indices))
-                LaunchedEffect(list){snapshotFlow{list.firstVisibleItemIndex}.collect{at=it}}
+                // The first visible item may be a tiny remnant of the
+                // previous image. Track the item occupying the largest
+                // part of the viewport, including the metadata/rating target.
+                LaunchedEffect(list){
+                    snapshotFlow{
+                        val info=list.layoutInfo
+                        info.visibleItemsInfo.maxByOrNull{entry->
+                            (minOf(entry.offset+entry.size,info.viewportEndOffset)-
+                                maxOf(entry.offset,info.viewportStartOffset)).coerceAtLeast(0)
+                        }?.index?:list.firstVisibleItemIndex
+                    }.collect{at=it}
+                }
                 val horizontal=mode=="Horizontal"
                 val itemContent:@Composable (Int)->Unit={index->
                     val item=items[index]
@@ -131,7 +142,7 @@ internal fun NexusGalleryDialog(
                     val ratio=thumbnail?.let{it.width.toFloat()/it.height}?.coerceIn(0.2f,5f)?:0.82f
                     val dimensions=if(horizontal)Modifier.fillMaxHeight().aspectRatio(ratio,matchHeightConstraintsFirst=true)
                         else Modifier.fillMaxWidth().aspectRatio(ratio)
-                    if(kotlin.math.abs(index-at)<=1){
+                    if(index==at||zoomed==item.key){
                         NexusImageSurface(item,dimensions,preview=thumbnail,onTap={chrome=!chrome},
                             onZoom={value->if(value)zoomed=item.key else if(zoomed==item.key)zoomed=null},
                             onLongPress=activity?.let{owner->{NexusFileDetails.showRating(owner,item.uri,item.mime,item.title)}})
