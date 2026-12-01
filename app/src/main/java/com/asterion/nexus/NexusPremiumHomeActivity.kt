@@ -388,6 +388,11 @@ private fun NexusHome(
     }
     val workspaceStates=rememberSaveableStateHolder()
     var showMore by rememberSaveable { mutableStateOf(false) }
+    var showStorage by remember{mutableStateOf(false)}
+    var showTools by remember{mutableStateOf(false)}
+    var toolGroup by remember{mutableStateOf("")}
+    var chromeVisible by remember{mutableStateOf(true)}
+    var scrollEpoch by remember{mutableIntStateOf(0)}
     var customizeHome by rememberSaveable { mutableStateOf(false) }
     var showMigration by remember { mutableStateOf(false) }
     var knowledgeImport by remember { mutableStateOf<String?>(null) }
@@ -487,6 +492,8 @@ private fun NexusHome(
     androidx.activity.compose.BackHandler{
         when{
             showMore->showMore=false
+            showStorage->showStorage=false
+            showTools->{showTools=false;toolGroup=""}
             showSearch->{focus.clearFocus();showSearch=false;onQuery("")}
             specialistOrigin.isNotBlank()&&(acquisitionModule!=null||coreContext||episodeContext||cloudContext)->{
                 val previous=specialistOrigin;specialistOrigin="";onRoute(previous)
@@ -500,8 +507,22 @@ private fun NexusHome(
             else->showMore=true
         }
     }
-    val openNavigation by rememberUpdatedState(newValue={showMore=true})
-    Box(Modifier.fillMaxSize().background(CanvasColor).systemBarsPadding().imePadding()
+    val openNavigation by rememberUpdatedState(newValue={chromeVisible=true;showMore=true})
+    val scrollObserver=remember{
+        object:NestedScrollConnection{
+            override fun onPreScroll(available:Offset,source:NestedScrollSource):Offset{
+                if(kotlin.math.abs(available.y)>1f){
+                    chromeVisible=false;scrollEpoch++
+                }
+                return Offset.Zero
+            }
+        }
+    }
+    LaunchedEffect(scrollEpoch){if(scrollEpoch>0){kotlinx.coroutines.delay(750L);chromeVisible=true}}
+    LaunchedEffect(section){chromeVisible=true;showStorage=false;showTools=false;toolGroup=""}
+    val mediaWorkspace=section in setOf("Home","Library","CoreGallery","Suggestions")
+    CompositionLocalProvider(LocalNexusChromeVisible provides (chromeVisible||showMore||showTools||showStorage)){
+    Box(Modifier.fillMaxSize().background(CanvasColor).imePadding().nestedScroll(scrollObserver)
         .semantics{customActions=listOf(CustomAccessibilityAction("Open navigation"){showMore=true;true})}
         .pointerInput(Unit){
             awaitEachGesture{
@@ -520,7 +541,7 @@ private fun NexusHome(
                 }
             }
         }){
-        Column(Modifier.fillMaxSize()){
+        Column(Modifier.fillMaxSize().then(if(!mediaWorkspace||showSearch)Modifier.systemBarsPadding() else Modifier)){
             if(librarySearch&&showSearch){
                 LaunchedEffect(Unit){searchFocus.requestFocus()}
                 OutlinedTextField(value=query,onValueChange=onQuery,singleLine=true,
@@ -652,85 +673,137 @@ private fun NexusHome(
             }
             }
         }
-        // The small transient dialog contains the full original navigation
-        // and settings. It is not a permanent application surface.
-        if(showMore)Dialog(onDismissRequest={showMore=false}){
-            Surface(shape=RoundedCornerShape(16.dp),color=PaneColor){
-                Column(Modifier.fillMaxWidth().heightIn(max=560.dp).verticalScroll(rememberScrollState()).padding(vertical=4.dp)){
-                    fun go(target:String,choice:String){
-                        showMore=false;select(target,choice)
-                    }
-                    DropdownMenuItem(text={Text("Library · Folders")},onClick={go("Library","Folders")})
-                    DropdownMenuItem(text={Text("Library · Home")},onClick={go("Library","Home")})
-                    DropdownMenuItem(text={Text("Organising")},onClick={go("Organising","Activity")})
-                    DropdownMenuItem(text={Text("Review")},onClick={go("Organising","Review")})
-                    DropdownMenuItem(text={Text("Downloading")},onClick={go("Downloading","Modules")})
-                    DropdownMenuItem(text={Text("Discover")},onClick={go("Downloading","Suggestions")})
-                    DropdownMenuItem(text={Text("External search")},onClick={go("Downloading","Search")})
-                    DropdownMenuItem(text={Text("Followed creators")},onClick={go("Downloading","Creators")})
-                    HorizontalDivider()
-                    if(destination=="Library"){
-                        if(section=="Home")DropdownMenuItem(text={Text("Customize Home")},onClick={showMore=false;customizeHome=true})
-                        DropdownMenuItem(text={Text("Search Library")},onClick={
-                            showMore=false
-                            if(!librarySearch)select("Library","Folders")
-                            showSearch=true
-                        })
+        // Only small, independently anchored menus; no permanent reserved
+        // toolbar or modal command board. Controls are restored after scrolling.
+        val controlsModifier=if(mediaWorkspace)Modifier.align(Alignment.TopEnd).statusBarsPadding().padding(top=6.dp,end=8.dp)
+            else Modifier.align(Alignment.BottomEnd).navigationBarsPadding().padding(end=8.dp,bottom=8.dp)
+        AnimatedVisibility(visible=chromeVisible||showMore||showTools||showStorage,
+            modifier=controlsModifier,enter=fadeIn(tween(100)),exit=fadeOut(tween(120))){
+            NexusFloatingPill{
+                if(destination=="Library")Box{
+                    NexusFloatingAction("Cloud","Storage"){showStorage=true}
+                    DropdownMenu(expanded=showStorage,onDismissRequest={showStorage=false}){
                         DropdownMenuItem(text={Text("All TeraBox accounts")},onClick={
-                            showMore=false;cloudMedia=true;cloudAccountScope="";select("Library","Folders")
+                            showStorage=false;cloudMedia=true;cloudAccountScope="";select("Library","Folders")
                         })
                         sourceAccounts.forEach{account->DropdownMenuItem(text={Text(account.label)},onClick={
-                            showMore=false;cloudMedia=true;cloudAccountScope=account.scope;select("Library","Folders")
+                            showStorage=false;cloudMedia=true;cloudAccountScope=account.scope;select("Library","Folders")
                         })}
-                        DropdownMenuItem(text={Text("On device")},onClick={showMore=false;cloudMedia=false;select("Library","Folders")})
-                        DropdownMenuItem(text={Text("Manage accounts")},onClick={showMore=false;openSpecialist("CloudConnect")})
-                        if(section=="Library"&&!cloudMedia){
-                            listOf("All","Images","Books","Videos","Audio","Assets","Other").forEach{kind->
-                                DropdownMenuItem(text={Text(if(kind=="All")"All files" else kind)},onClick={showMore=false;onCategory(kind)})
-                            }
-                            if(category=="Books"||category=="Videos")DropdownMenuItem(
-                                text={Text(if(localMediaDeck)"Files" else if(category=="Books")"Covers" else "Playback feed")},
-                                onClick={showMore=false;localMediaDeck=!localMediaDeck})
-                        }
+                        DropdownMenuItem(text={Text("On device")},onClick={showStorage=false;cloudMedia=false;select("Library","Folders")})
+                        DropdownMenuItem(text={Text("Manage accounts")},onClick={showStorage=false;openSpecialist("CloudConnect")})
                     }
-                    if(destination=="Downloading")DropdownMenuItem(text={Text("Acquire direct URL")},onClick={showMore=false;onAcquire()})
-                            if(destination=="Organising")DropdownMenuItem(text={Text("Automatic cloud organization")},onClick={showMore=false;NexusOrganizationActions.show(activity)})
-                            if(destination=="Organising")DropdownMenuItem(text={Text("Cloud move history")},onClick={showMore=false;NexusCloudActions.history(activity)})
-                            if(destination=="Library")DropdownMenuItem(text={Text("Import file")},onClick={showMore=false;onImport()})
-                            if(destination=="Library"){
-                                DropdownMenuItem(text={Text("Collections")},onClick={showMore=false;onRoute("Collections")})
-                                DropdownMenuItem(text={Text("Artwork preference suggestions")},onClick={showMore=false;onRoute("Preference suggestions")})
-                                DropdownMenuItem(text={Text("Assemble episodes")},onClick={showMore=false;onRoute("EpisodeAssembly")})
+                }
+                if(destination=="Library"||destination=="Downloading"){
+                    NexusFloatingAction("Search",if(destination=="Library")"Search Library" else "External search"){
+                        if(destination=="Library"){
+                            if(!librarySearch)select("Library","Folders")
+                            showSearch=true
+                        }else select("Downloading","Search")
+                    }
+                }else NexusFloatingAction("Review","Review"){select("Organising","Review")}
+                Box{
+                    NexusFloatingAction("Menu","Navigate"){showMore=true}
+                    DropdownMenu(expanded=showMore,onDismissRequest={showMore=false}){
+                        DropdownMenuItem(text={Text("Library")},onClick={showMore=false;select("Library","Folders")})
+                        DropdownMenuItem(text={Text("Organising")},onClick={showMore=false;select("Organising","Activity")})
+                        DropdownMenuItem(text={Text("Downloading")},onClick={showMore=false;select("Downloading","Modules")})
+                    }
+                }
+                Box{
+                    NexusFloatingAction("More","Current view options"){toolGroup="";showTools=true}
+                    DropdownMenu(expanded=showTools,onDismissRequest={showTools=false;toolGroup=""}){
+                        fun done(action:()->Unit){showTools=false;toolGroup="";action()}
+                        if(toolGroup.isNotEmpty()){
+                            DropdownMenuItem(text={Text("Back")},onClick={toolGroup=""})
+                        }
+                        when(toolGroup){
+                            "filters"->{
+                                listOf("All","Images","Books","Videos","Audio","Assets","Other").forEach{kind->
+                                    DropdownMenuItem(text={Text(if(kind=="All")"All files" else kind)},onClick={done{onCategory(kind)}})
+                                }
+                                if(category=="Books"||category=="Videos")DropdownMenuItem(
+                                    text={Text(if(localMediaDeck)"Files" else if(category=="Books")"Covers" else "Playback feed")},
+                                    onClick={done{localMediaDeck=!localMediaDeck}})
                             }
-                            if(destination=="Downloading"){
-                                DropdownMenuItem(text={Text("Acquisition activity")},onClick={showMore=false;onRoute("Transfers")})
+                            "library"->{
+                                DropdownMenuItem(text={Text("Import file")},onClick={done(onImport)})
+                                DropdownMenuItem(text={Text("Collections")},onClick={done{onRoute("Collections")}})
+                                DropdownMenuItem(text={Text("Assemble episodes")},onClick={done{onRoute("EpisodeAssembly")}})
+                                DropdownMenuItem(text={Text("Artwork preference suggestions")},onClick={done{onRoute("Preference suggestions")}})
+                                DropdownMenuItem(text={Text("Artwork tools")},onClick={toolGroup="artwork"})
                             }
-                            if(destination=="Organising")DropdownMenuItem(text={Text("Migrate donor data")},onClick={showMore=false;showMigration=true})
-                            if(destination=="Library"){
+                            "artwork"->{
                                 listOf("Indexed artwork" to "LibraryBrowser","Manage artwork folders" to "FolderBrowser",
                                     "Advanced artwork search" to "AdvancedSearch","Visual similarity search" to "SemanticSearch",
                                     "Characters" to "CharacterPage","Series" to "SeriesPage").forEach{(label,route)->
-                                    DropdownMenuItem(text={Text(label)},onClick={showMore=false;openSpecialist("Core:"+route)})
+                                    DropdownMenuItem(text={Text(label)},onClick={done{openSpecialist("Core:"+route)}})
                                 }
                             }
-                            if(destination=="Organising"){
-                                DropdownMenuItem(text={Text("Taxonomy")},onClick={showMore=false;onRoute("Taxonomy")})
+                            "knowledge"->{
+                                DropdownMenuItem(text={Text("Taxonomy")},onClick={done{onRoute("Taxonomy")}})
                                 DropdownMenuItem(text={Text(if(importingKnowledge)"Importing Character Knowledge…" else "Import Character Knowledge")},
-                                    enabled=!importingKnowledge,onClick={
-                                        showMore=false
+                                    enabled=!importingKnowledge,onClick={done{
                                         characterWorkbook.launch(arrayOf(NexusSpreadsheet.XLSX,"application/zip","application/x-zip-compressed"))
-                                    })
-                                DropdownMenuItem(text={Text("Asterion integrations")},onClick={showMore=false;onRoute("Asterion Bridges")})
+                                    }})
                                 listOf("Recognition results" to "RecognitionResults","Fusion knowledge" to "FusionDatabase",
-                                    "Bulk operations" to "BulkOperations","Models and learning" to "PluginManager",
-                                    "Statistics" to "Statistics","Processing history" to "Logs","Settings" to "Settings").forEach{(label,route)->
-                                    DropdownMenuItem(text={Text(label)},onClick={showMore=false;openSpecialist("Core:"+route)})
+                                    "Models and learning" to "PluginManager","Statistics" to "Statistics").forEach{(label,route)->
+                                    DropdownMenuItem(text={Text(label)},onClick={done{openSpecialist("Core:"+route)}})
                                 }
                             }
-                    DropdownMenuItem(text={Text("Close")},onClick={showMore=false})
+                            "processing"->{
+                                DropdownMenuItem(text={Text("Automatic cloud organization")},onClick={done{NexusOrganizationActions.show(activity)}})
+                                DropdownMenuItem(text={Text("Cloud move history")},onClick={done{NexusCloudActions.history(activity)}})
+                                DropdownMenuItem(text={Text("Migrate donor data")},onClick={done{showMigration=true}})
+                                DropdownMenuItem(text={Text("Asterion integrations")},onClick={done{onRoute("Asterion Bridges")}})
+                                listOf("Bulk operations" to "BulkOperations","Processing history" to "Logs","Settings" to "Settings").forEach{(label,route)->
+                                    DropdownMenuItem(text={Text(label)},onClick={done{openSpecialist("Core:"+route)}})
+                                }
+                            }
+                            else->when(destination){
+                                "Library"->{
+                                    DropdownMenuItem(text={Text(if(section=="Home")"Browse folders" else "Home")},onClick={done{
+                                        select("Library",if(section=="Home")"Folders" else "Home")
+                                    }})
+                                    if(section=="Home")DropdownMenuItem(text={Text("Customize Home")},onClick={done{customizeHome=true}})
+                                    if(section=="Library"&&!cloudMedia)DropdownMenuItem(text={Text("Filter / layout")},onClick={toolGroup="filters"})
+                                    DropdownMenuItem(text={Text("Library tools")},onClick={toolGroup="library"})
+                                }
+                                "Downloading"->{
+                                    if(section!="Modules")DropdownMenuItem(text={Text("Modules")},onClick={done{select("Downloading","Modules")}})
+                                    if(section!="Suggestions")DropdownMenuItem(text={Text("Discover")},onClick={done{select("Downloading","Suggestions")}})
+                                    DropdownMenuItem(text={Text("Acquire direct URL")},onClick={done(onAcquire)})
+                                    DropdownMenuItem(text={Text("Followed creators")},onClick={done{select("Downloading","Creators")}})
+                                    DropdownMenuItem(text={Text("Acquisition activity")},onClick={done{select("Downloading","Transfers")}})
+                                }
+                                else->{
+                                    DropdownMenuItem(text={Text("Processing activity")},onClick={done{select("Organising","Activity")}})
+                                    DropdownMenuItem(text={Text("Knowledge")},onClick={toolGroup="knowledge"})
+                                    DropdownMenuItem(text={Text("Processing tools")},onClick={toolGroup="processing"})
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }
+    }
+    }
+}
+
+internal val LocalNexusChromeVisible=staticCompositionLocalOf{true}
+
+@Composable
+internal fun NexusFloatingPill(modifier:Modifier=Modifier,content:@Composable RowScope.()->Unit){
+    Surface(modifier=modifier,shape=RoundedCornerShape(28.dp),
+        color=NexusVisual.panel.copy(alpha=.96f),shadowElevation=5.dp){
+        Row(verticalAlignment=Alignment.CenterVertically,content=content)
+    }
+}
+
+@Composable
+internal fun NexusFloatingAction(name:String,description:String,onClick:()->Unit){
+    IconButton(onClick=onClick,modifier=Modifier.size(44.dp)){
+        NexusActionMark(name,NexusVisual.text,21,description)
     }
 }
 
@@ -743,6 +816,11 @@ internal fun NexusActionMark(name:String,tint:Color,diameter:Int,description:Str
             androidx.compose.ui.geometry.Offset(x1*u,y1*u),androidx.compose.ui.geometry.Offset(x2*u,y2*u),
             1.8f*u,cap=androidx.compose.ui.graphics.StrokeCap.Round)
         when(name){
+            "Menu"->{for(y in listOf(6f,12f,18f))line(4f,y,20f,y)}
+            "Filter"->{line(4f,5f,20f,5f);line(7f,12f,17f,12f);line(10f,19f,14f,19f)}
+            "Review"->{line(4f,12f,9f,17f);line(9f,17f,20f,6f)}
+            "Info"->{drawCircle(tint,9f*u,androidx.compose.ui.geometry.Offset(12f*u,12f*u),style=androidx.compose.ui.graphics.drawscope.Stroke(1.7f*u));line(12f,11f,12f,17f);drawCircle(tint,1.1f*u,androidx.compose.ui.geometry.Offset(12f*u,7f*u))}
+            "Cloud"->{val p=androidx.compose.ui.graphics.Path().apply{moveTo(6f*u,19f*u);cubicTo(0f*u,19f*u,1f*u,9f*u,7f*u,10f*u);cubicTo(7f*u,2f*u,18f*u,2f*u,18f*u,11f*u);cubicTo(24f*u,11f*u,24f*u,19f*u,18f*u,19f*u);close()};drawPath(p,tint,style=androidx.compose.ui.graphics.drawscope.Stroke(1.7f*u))}
             "Search"->{drawCircle(tint,6.7f*u,androidx.compose.ui.geometry.Offset(10.3f*u,10.3f*u),style=androidx.compose.ui.graphics.drawscope.Stroke(1.8f*u));line(15.3f,15.3f,21f,21f)}
             "Close"->{line(5f,5f,19f,19f);line(19f,5f,5f,19f)}
             "Add"->{line(12f,4f,12f,20f);line(4f,12f,20f,12f)}
