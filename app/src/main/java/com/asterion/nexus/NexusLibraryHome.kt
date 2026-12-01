@@ -28,7 +28,12 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.lazy.staggeredgrid.LazyVerticalStaggeredGrid
+import androidx.compose.foundation.lazy.staggeredgrid.StaggeredGridCells
+import androidx.compose.foundation.lazy.staggeredgrid.StaggeredGridItemSpan
+import androidx.compose.foundation.lazy.staggeredgrid.items as staggeredItems
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.material3.Checkbox
@@ -56,13 +61,6 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-
-private val homeShortcuts = linkedMapOf(
-    "Folders" to "Browse folders",
-    "Suggestions" to "Discover",
-    "Review" to "Review",
-    "Collections" to "Collections"
-)
 
 @Composable
 internal fun NexusLibraryHome(
@@ -121,10 +119,11 @@ internal fun NexusLibraryHome(
                 })
             }
         }},confirmButton={TextButton(onClick=onCloseCustomization){Text("Close")}})
-    LazyColumn(modifier,contentPadding=PaddingValues(0.dp),
-        verticalArrangement=Arrangement.spacedBy(3.dp)){
+    LazyVerticalStaggeredGrid(modifier=modifier,columns=StaggeredGridCells.Adaptive(144.dp),
+        contentPadding=PaddingValues(0.dp),horizontalArrangement=Arrangement.spacedBy(2.dp),
+        verticalItemSpacing=2.dp){
         if (reading.isNotEmpty()) {
-            item {
+            item(span=StaggeredGridItemSpan.FullLine) {
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     items(reading, key = { "reading:${it.uri()}" }) { entry ->
                         ContinuationPreview(entry,false,true) {
@@ -135,7 +134,7 @@ internal fun NexusLibraryHome(
             }
         }
         if (watching.isNotEmpty()) {
-            item {
+            item(span=StaggeredGridItemSpan.FullLine) {
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     items(watching, key = { "watching:${it.uri()}" }) { entry ->
                         ContinuationPreview(entry,true,!opening) {
@@ -159,40 +158,31 @@ internal fun NexusLibraryHome(
                 }
             }
         }
-        if (picks.isNotEmpty()) {
-            item {
-                LazyRow(horizontalArrangement=Arrangement.spacedBy(10.dp)) {
-                    items(picks,key={"pick:${it.web}"}){pick->
-                        Box(Modifier.width(if(pick.area=="VIDEOS")252.dp else 164.dp)){
-                            NexusSearchTile(pick,onDismissRecommendation={
-                    pick.web?.let { AsterionContentSuggestions.noteRecommendation(activity,it,pick.title,false) }
-                    recommendationChanges++
-                }) {
-                    if (active == null) tasks.launch {
-                        active = pick.web
-                        status = "Resolving original"
-                        try {
-                            status = withContext(Dispatchers.IO) {
-                                pick.web?.let { AsterionContentSuggestions.noteRecommendation(activity,it,pick.title,true) }
-                                acquireNexusEntry(activity, pick)
-                            }
-                            recommendationChanges++
-                        } catch (cancelled: CancellationException) {
-                            throw cancelled
-                        } catch (failure: Exception) {
-                            status = failure.message ?: "Acquisition unavailable"
-                        } finally {
-                            active = null
+        staggeredItems(picks,key={"pick:${it.web}"},span={pick->
+            if(pick.area=="VIDEOS"||pick.kind=="video")StaggeredGridItemSpan.FullLine
+            else StaggeredGridItemSpan.SingleLane
+        }){pick->
+            NexusSearchTile(pick,onDismissRecommendation={
+                pick.web?.let{AsterionContentSuggestions.noteRecommendation(activity,it,pick.title,false)}
+                recommendationChanges++
+            }){
+                if(active==null)tasks.launch{
+                    active=pick.web
+                    status="Resolving original"
+                    try{
+                        status=withContext(Dispatchers.IO){
+                            pick.web?.let{AsterionContentSuggestions.noteRecommendation(activity,it,pick.title,true)}
+                            acquireNexusEntry(activity,pick)
                         }
-                    }
-                            }
-                        }
-                    }
+                        recommendationChanges++
+                    }catch(cancelled:CancellationException){throw cancelled}
+                    catch(failure:Exception){status=failure.message?:"Acquisition unavailable"}
+                    finally{active=null}
                 }
             }
         }
-        if (status.isNotBlank()) item { Text(status, style = MaterialTheme.typography.bodySmall) }
-        if(reading.isEmpty()&&watching.isEmpty()&&picks.isEmpty())item{
+        if (status.isNotBlank()) item(span=StaggeredGridItemSpan.FullLine) { Text(status, style = MaterialTheme.typography.bodySmall) }
+        if(reading.isEmpty()&&watching.isEmpty()&&picks.isEmpty())item(span=StaggeredGridItemSpan.FullLine){
             Box(Modifier.fillMaxWidth().padding(12.dp),contentAlignment=Alignment.Center){
                 Text("No recent content",style=MaterialTheme.typography.bodySmall,color=NexusVisual.muted)
             }
@@ -201,9 +191,11 @@ internal fun NexusLibraryHome(
 }
 
 /** Actual existing media covers, never a downloaded library duplicate. */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun ContinuationPreview(entry:NexusRegistry.Continuation,video:Boolean,enabled:Boolean,onOpen:()->Unit){
     val context=LocalContext.current
+    val activity=context as Activity
     val preview by produceState<Bitmap?>(null,entry.identity(),entry.uri(),entry.position()){
         value=withContext(Dispatchers.IO){
             runCatching{
@@ -223,20 +215,22 @@ private fun ContinuationPreview(entry:NexusRegistry.Continuation,video:Boolean,e
             }.getOrNull()
         }
     }
-    Column(Modifier.width(if(video)252.dp else 142.dp).clip(RoundedCornerShape(10.dp))
-        .clickable(enabled=enabled,onClick=onOpen)){
-        Box(Modifier.fillMaxWidth().aspectRatio(if(video)16f/9f else .70f)
+    Column(Modifier.width(if(video)252.dp else 142.dp).clip(RoundedCornerShape(3.dp))
+        .combinedClickable(enabled=enabled,onClick=onOpen,onLongClick={
+            NexusFileDetails.show(activity,entry.uri(),entry.mime(),entry.name())
+        })){
+        val previewSize=if(preview!=null)Modifier.aspectRatio(if(video)16f/9f else .70f)
+            else Modifier.height(72.dp)
+        Box(Modifier.fillMaxWidth().then(previewSize)
             .background(NexusVisual.imageBackdrop),contentAlignment=Alignment.Center){
             if(preview!=null)Image(preview!!.asImageBitmap(),entry.name(),Modifier.fillMaxSize(),contentScale=ContentScale.Fit)
-            else Text(if(video)"Video" else entry.name().substringAfterLast('.',"Book").uppercase(),
+            else Text(entry.name(),Modifier.padding(6.dp),maxLines=3,overflow=TextOverflow.Ellipsis,
                 color=NexusVisual.muted,fontSize=12.sp)
-            if(video)Text("▶",Modifier.align(Alignment.Center),color=androidx.compose.ui.graphics.Color.White,fontSize=26.sp)
+            if(video&&preview!=null)Text("▶",Modifier.align(Alignment.Center),color=androidx.compose.ui.graphics.Color.White,fontSize=26.sp)
         }
         val progress=(entry.position().toDouble()/entry.total().coerceAtLeast(1L)).coerceIn(0.0,1.0).toFloat()
         if(entry.total()>0)LinearProgressIndicator(progress={progress},modifier=Modifier.fillMaxWidth().height(2.dp),
             color=NexusVisual.silver,trackColor=NexusVisual.panel)
-        Text(entry.name(),Modifier.padding(horizontal=2.dp,vertical=5.dp),fontWeight=FontWeight.Medium,
-            fontSize=13.sp,maxLines=2,overflow=TextOverflow.Ellipsis,color=NexusVisual.text)
     }
 }
 
