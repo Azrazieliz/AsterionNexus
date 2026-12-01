@@ -5,22 +5,26 @@ import android.net.Uri
 import android.os.ParcelFileDescriptor
 import com.openlocal.office.core.FgTeraboxClient
 import com.openlocal.office.core.FgTeraboxDocumentsProvider
+import java.io.Closeable
+import java.io.File
 import java.io.IOException
 import java.io.InterruptedIOException
 import java.security.MessageDigest
+import java.util.function.BooleanSupplier
 
 /** Only an independently read-back remote SHA-256 can authorize removal
  * of a staged local acquisition. Remote path, account, fsId and checksum
  * are checked again at confirmation and every subsequent remote reopen. */
 object NexusCloudRetention{
     data class Proof internal constructor(val sha:String,val remote:NexusRegistry.RemoteLocation,val verifiedAt:Long)
+    class SourceUnavailable(cause:Throwable?=null):IOException("Verified TeraBox original is temporarily unavailable",cause)
+    class ProcessingFile internal constructor(val file:File,private val temporary:Boolean):Closeable{
+        override fun close(){if(temporary)file.delete()}
+    }
     fun candidates(context:Context,sha:String):List<NexusRegistry.RemoteLocation>{
         val registry=NexusRegistry(context)
         val item=registry.find(sha)?:return emptyList()
         if(!registry.localPresent(item))return emptyList()
-        // Book processing still depends on a local verified original; do not
-        // discard it merely because cloud publication succeeded.
-        if(NexusBookIndex.supported(item.mime))return emptyList()
         val authorized=FgTeraboxClient.accounts(context).map{it.scope}.toSet()
         return registry.cleanupCandidates(sha).filter{it.account in authorized}
     }
@@ -73,18 +77,94 @@ object NexusCloudRetention{
         val proof=verify(context,location.sha256,location.account,location.fsId,stop)
         if(!stop())evict(context,proof,true)
     }
+    private fun locations(registry:NexusRegistry,item:NexusRegistry.Item)=
+        (listOfNotNull(registry.evictedLocation(item))+registry.verifiedCloudLocations(item.sha256))
+            .distinctBy{it.account to it.fsId}
+    private fun uri(remote:NexusRegistry.RemoteLocation)=
+        FgTeraboxDocumentsProvider.uriForAccount(remote.account,remote.path,remote.length)
+
+    @JvmStatic fun requireProcessingSource(context:Context,item:NexusRegistry.Item){
+        val registry=NexusRegistry(context)
+        if(registry.localPresent(item)){
+            if(registry.verifyOriginal(item))return
+            if(registry.localPresent(item))throw IOException("Local original failed integrity verification")
+        }
+        val recorded=locations(registry,item)
+        if(recorded.isEmpty())throw IOException("Verified original unavailable")
+        var failure:Exception?=null
+        for(remote in recorded)try{
+            val client=requireRemote(context,remote)
+            val count=minOf(4096L,item.length).toInt()
+            check(count>0&&client.readRange(remote.path,0,count).size==count){"Cloud original returned incomplete bytes"}
+            return
+        }catch(error:Exception){failure=error}
+        throw SourceUnavailable(failure)
+    }
+
+    @JvmStatic fun openRar(context:Context,item:NexusRegistry.Item):NexusRarBook{
+        val registry=NexusRegistry(context)
+        if(registry.localPresent(item))try{
+            check(registry.verifyOriginal(item)){"CBR source verification failed"}
+            return NexusRarBook(registry.original(item))
+        }catch(error:Exception){if(registry.localPresent(item))throw error}
+        val recorded=locations(registry,item)
+        if(recorded.isEmpty())throw IOException("Verified CBR original unavailable")
+        var failure:Exception?=null
+        var archiveError:Exception?=null
+        for(remote in recorded){
+            try{requireRemote(context,remote)}
+            catch(error:Exception){failure=error;continue}
+            try{return NexusRarBook.scopedCloud(context,uri(remote))}
+            catch(error:Exception){archiveError=error}
+        }
+        archiveError?.let{throw IOException("Could not read the verified TeraBox CBR original",it)}
+        throw SourceUnavailable(failure)
+    }
+
+    /** File-based adapters get a short-lived verified input. The original can
+     * finish publication and release its own staging file while they work. */
+    @JvmStatic fun processingFile(context:Context,item:NexusRegistry.Item,stop:BooleanSupplier):ProcessingFile{
+        val registry=NexusRegistry(context)
+        if(registry.localPresent(item)&&!registry.isPublicationStaging(item.sha256)){
+            check(registry.verifyOriginal(item)){"Local original failed integrity verification"}
+            return ProcessingFile(registry.original(item),false)
+        }
+        if(stop.asBoolean||Thread.currentThread().isInterrupted)throw InterruptedIOException("Original intake cancelled")
+        val cache=context.cacheDir
+        require(item.length>0&&item.length<=cache.usableSpace-64L*1024*1024){"Insufficient temporary storage for the selected original"}
+        val temp=File.createTempFile("nexus-processing-",".part",cache)
+        try {
+            val original=NexusLibraryProvider.uriFor(context,item.sha256)
+            context.contentResolver.openInputStream(original)?.use{input->
+                temp.outputStream().use{output->
+                    val buffer=ByteArray(256*1024)
+                    var received=0L
+                    while(true){
+                        if(stop.asBoolean||Thread.currentThread().isInterrupted)throw InterruptedIOException("Original intake cancelled")
+                        val count=input.read(buffer)
+                        if(count<0)break
+                        if(count>item.length-received)throw IOException("Original size changed")
+                        output.write(buffer,0,count)
+                        received+=count
+                    }
+                    check(received==item.length){"Could not read the complete original"}
+                }
+            }?:throw IOException("Verified original stream unavailable")
+            check(NexusOriginalStore.matches(temp,item.length,item.sha256)){"Temporary original hash mismatch"}
+            return ProcessingFile(temp,true)
+        }catch(error:Exception){temp.delete();throw error}
+    }
+
     @JvmStatic fun openEvicted(context:Context,item:NexusRegistry.Item):ParcelFileDescriptor{
         val registry=NexusRegistry(context)
-        val locations=(listOfNotNull(registry.evictedLocation(item))+registry.verifiedCloudLocations(item.sha256)).distinctBy{it.account to it.fsId}
-        for(remote in locations){
+        for(remote in locations(registry,item)){
             val opened=runCatching{
                 requireRemote(context,remote)
-                val uri=FgTeraboxDocumentsProvider.uriForAccount(remote.account,remote.path,remote.length)
-                context.contentResolver.openFileDescriptor(uri,"r")
+                context.contentResolver.openFileDescriptor(uri(remote),"r")
             }.getOrNull()
             if(opened!=null)return opened
         }
-        throw IOException("No accessible verified cloud-only location")
+        throw SourceUnavailable()
     }
     fun restore(context:Context,item:NexusRegistry.Item):NexusRegistry.Item{
         val registry=NexusRegistry(context)

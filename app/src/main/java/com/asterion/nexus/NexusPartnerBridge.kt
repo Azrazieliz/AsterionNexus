@@ -199,13 +199,13 @@ object NexusPartnerBridge {
         NexusCloudPublication.enqueueIfConnected(c,saved)
         return finish(c,op,"VERIFIED","Independent output SHA-256 verified")
     }
-    /** Only an explicitly advertised asset contract and a selected verified
-     * local original can be handed to the target. No generic action runner. */
+    /** Hand over one selected verified original through an explicitly
+     * advertised asset contract and a signer-bound read lease. */
     @Synchronized fun send(c:Context,partner:Partner,selected:Action,item:NexusRegistry.Item):Operation{
         approved(c,partner.pkg,partner.signer)
         val action=capabilities(c,partner).singleOrNull{it.name==selected.name&&supports(it,item)}
             ?:error("Compatible asset capability no longer advertised")
-        check(NexusRegistry(c).verifyOriginal(item)){"Selected original failed verification"}
+        NexusCloudRetention.requireProcessingSource(c,item)
         val id=UUID.randomUUID().toString()
         val expires=System.currentTimeMillis()+MAX_LEASE_MS
         val op=persist(c,Operation(id,partner.pkg,partner.signer,action.name,item.sha256,item.mime,expires,"SUBMITTED",""))

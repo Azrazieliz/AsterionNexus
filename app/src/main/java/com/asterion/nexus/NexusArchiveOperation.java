@@ -30,12 +30,6 @@ public final class NexusArchiveOperation {
         if(item==null)throw new IOException("Verified archive unavailable");
         return item;
     }
-    private static File checked(NexusRegistry registry,NexusRegistry.Item item)throws IOException{
-        File file=registry.original(item);
-        if(!NexusOriginalStore.matches(file,item.length,item.sha256))
-            throw new IOException("Archive source failed SHA-256 verification");
-        return file;
-    }
     private static void write(AtomicFile file,JSONObject value)throws IOException{
         FileOutputStream out=null;
         try{
@@ -56,20 +50,22 @@ public final class NexusArchiveOperation {
     }
     public static void show(Activity activity,Uri uri){
         Context app=activity.getApplicationContext();
-        if(!available(app,uri)){notify(activity,"Extract archive","Import a verified offline archive first.");return;}
+        if(!available(app,uri)){notify(activity,"Extract archive","Open a verified archive first.");return;}
         Toast.makeText(activity,"Inspecting archive",Toast.LENGTH_SHORT).show();
         WORK.execute(()->{
             try{
-                NexusRegistry registry=new NexusRegistry(app);
                 NexusRegistry.Item original=source(app,uri);
-                NexusZipExtraction.Plan plan=NexusZipExtraction.inspect(checked(registry,original));
+                NexusZipExtraction.Plan plan;
+                try(NexusCloudRetention.ProcessingFile input=NexusCloudRetention.processingFile(app,original,()->false)){
+                    plan=NexusZipExtraction.inspect(input.getFile());
+                }
                 StringBuilder summary=new StringBuilder()
                     .append(plan.files.size()).append(" files · ")
                     .append(android.text.format.Formatter.formatFileSize(app,plan.bytes)).append(" expanded\n\n");
                 for(int i=0;i<Math.min(plan.files.size(),30);i++)
                     summary.append(plan.files.get(i).path).append('\n');
                 if(plan.files.size()>30)summary.append("… ").append(plan.files.size()-30).append(" more\n");
-                summary.append("\nDestination: verified local Library assets. Original archive retained. Nested archives remain unopened.");
+                summary.append("\nVerified files will be queued for TeraBox. The original archive is retained.");
                 activity.runOnUiThread(()->{
                     if(activity.isFinishing()||activity.isDestroyed())return;
                     new AlertDialog.Builder(activity).setTitle("Extract verified files")
@@ -94,21 +90,26 @@ public final class NexusArchiveOperation {
             AtomicFile receipt=null;JSONObject journal=new JSONObject();
             try{
                 registry.job(job,"QUEUED",0,null);
-                File archive=checked(registry,original);
-                NexusZipExtraction.Plan plan=NexusZipExtraction.inspect(archive);
-                if(cancelled.get())throw new InterruptedIOException("Extraction cancelled");
-                File root=new File(app.getFilesDir(),"nexus-extractions");
-                if(!root.isDirectory()&&!root.mkdirs())throw new IOException("Receipt directory unavailable");
-                receipt=new AtomicFile(new File(root,original.sha256+".json"));
+                NexusZipExtraction.Plan plan;
+                List<NexusZipExtraction.Verified> files;
                 JSONArray entries=new JSONArray();
-                journal.put("version",1).put("archive_sha256",original.sha256)
-                    .put("archive_name",original.displayName).put("archive_bytes",original.length)
-                    .put("state","VERIFYING").put("member_count",plan.files.size()).put("members",entries);
-                write(receipt,journal);
-                stage=Files.createTempDirectory(app.getCacheDir().toPath(),"nexus-extract-").toFile();
-                registry.job(job,"RECEIVING",0,null);
-                List<NexusZipExtraction.Verified> files=NexusZipExtraction.stage(archive,stage,plan,cancelled::get);
-                checked(registry,original);
+                try(NexusCloudRetention.ProcessingFile input=NexusCloudRetention.processingFile(app,original,cancelled::get)){
+                    File archive=input.getFile();
+                    plan=NexusZipExtraction.inspect(archive);
+                    if(cancelled.get())throw new InterruptedIOException("Extraction cancelled");
+                    File root=new File(app.getFilesDir(),"nexus-extractions");
+                    if(!root.isDirectory()&&!root.mkdirs())throw new IOException("Receipt directory unavailable");
+                    receipt=new AtomicFile(new File(root,original.sha256+".json"));
+                    journal.put("version",1).put("archive_sha256",original.sha256)
+                        .put("archive_name",original.displayName).put("archive_bytes",original.length)
+                        .put("state","VERIFYING").put("member_count",plan.files.size()).put("members",entries);
+                    write(receipt,journal);
+                    stage=Files.createTempDirectory(app.getCacheDir().toPath(),"nexus-extract-").toFile();
+                    registry.job(job,"RECEIVING",0,null);
+                    files=NexusZipExtraction.stage(archive,stage,plan,cancelled::get);
+                    if(!NexusOriginalStore.matches(archive,original.length,original.sha256))
+                        throw new IOException("Archive source changed during extraction");
+                }
                 registry.job(job,"BYTES_COMPLETE",plan.bytes,null);
                 registry.job(job,"VERIFIED",plan.bytes,null);
                 for(NexusZipExtraction.Verified file:files){
@@ -146,7 +147,7 @@ public final class NexusArchiveOperation {
                 }
                 final int count=registered;
                 activity.runOnUiThread(()->{if(progress.isShowing())progress.dismiss();});
-                notify(activity,"Extraction complete",count+" verified files queued for TeraBox publication.");
+                notify(activity,"Extraction complete",count+" files verified. Check activity for TeraBox publication.");
             }catch(Exception error){
                 try{registry.job(job,"FAILED",bytes,error.getClass().getSimpleName());}catch(Exception ignored){}
                 if(receipt!=null)try{

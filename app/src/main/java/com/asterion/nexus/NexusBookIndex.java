@@ -103,6 +103,18 @@ public final class NexusBookIndex {
         }finally{helper.close();}
     }
     public void schedule(){schedule(false);}
+    public void retryUnavailableCloudSources(){
+        DB helper=new DB(app);
+        int changed;
+        try{
+            ContentValues values=new ContentValues();
+            values.put("state","queued");values.putNull("error");
+            changed=helper.getWritableDatabase().update("books",values,
+                "state='waiting_remote' AND updated<=?",
+                new String[]{Long.toString(System.currentTimeMillis()-120000L)});
+        }finally{helper.close();}
+        if(changed>0)schedule();
+    }
     void schedule(boolean continuation){
         JobScheduler scheduler=(JobScheduler)app.getSystemService(Context.JOB_SCHEDULER_SERVICE);
         if(scheduler==null||(!continuation&&scheduler.getPendingJob(JOB_ID)!=null))return;
@@ -138,17 +150,14 @@ public final class NexusBookIndex {
         NexusRegistry.Item source=new NexusRegistry(app).find(pending.sha);
         if(source==null){mark(pending.sha,"failed","Original registry item is unavailable",-1,-1);return seedMore||cjkMore||translationMore||hasQueued();}
         if(!supported(source.mime)){
-            mark(pending.sha,"unsupported","No verified local-text reader",-1,-1);
+            mark(pending.sha,"unsupported","No verified text reader",-1,-1);
             return seedMore||cjkMore||translationMore||hasQueued();
         }
         mark(pending.sha,"running","",pending.next,-1);
         try{
-            // Ingestion already verified the full source; do not rehash a
-            // multi-GiB book on every two-page OCR continuation. Check the
-            // immutable registered file exists, and hash at start/end.
             NexusRegistry registry=new NexusRegistry(app);
-            registry.original(source);
-            if(pending.next==0&&!registry.verifyOriginal(source))throw new IOException("Recorded source bytes failed verification");
+            if(pending.next==0||!registry.localPresent(source))
+                NexusCloudRetention.requireProcessingSource(app,source);
             if(source.mime.equals("application/epub+zip"))indexEpub(pending,stop);
             else if("text/plain".equalsIgnoreCase(source.mime))indexPlainText(pending,stop);
             else if("application/pdf".equalsIgnoreCase(source.mime))indexPdf(pending,stop);
@@ -158,6 +167,8 @@ public final class NexusBookIndex {
         }catch(Exception error){
             if(stop.get()||Thread.currentThread().isInterrupted()){
                 mark(pending.sha,"queued","Interrupted safely; will resume",-1,-1);
+            }else if(error instanceof NexusCloudRetention.SourceUnavailable){
+                mark(pending.sha,"waiting_remote","Waiting for the verified TeraBox original",-1,-1);
             }else if(error instanceof NexusBookOcr.EngineUnavailable){
                 mark(pending.sha,"blocked_ocr","Compatible native offline OCR model unavailable",-1,-1);
             }else{
@@ -189,7 +200,7 @@ public final class NexusBookIndex {
     private void indexPlainText(Pending p,AtomicBoolean stop)throws Exception {
         NexusRegistry.Item item=new NexusRegistry(app).find(p.sha);
         if(item==null)throw new IOException("Text original unavailable");
-        try(Reader reader=new InputStreamReader(new FileInputStream(new NexusRegistry(app).original(item)),
+        try(Reader reader=new InputStreamReader(openSource(item),
                 java.nio.charset.StandardCharsets.UTF_8.newDecoder()
                     .onMalformedInput(java.nio.charset.CodingErrorAction.REPORT)
                     .onUnmappableCharacter(java.nio.charset.CodingErrorAction.REPORT))){
@@ -285,7 +296,7 @@ public final class NexusBookIndex {
         NexusRegistry registry=new NexusRegistry(app);
         NexusRegistry.Item source=registry.find(p.sha);
         if(source==null)throw new IOException("CBR original unavailable");
-        try(NexusRarBook book=new NexusRarBook(registry.original(source))){
+        try(NexusRarBook book=NexusCloudRetention.openRar(app,source)){
             int count=book.count();
             if(count<=0||count>MAX_CHAPTERS)throw new IOException("Comic page count unsupported");
             int processed=0;
@@ -307,7 +318,9 @@ public final class NexusBookIndex {
     }
     private void finishCoverage(String sha,int count)throws IOException{
         NexusRegistry registry=new NexusRegistry(app);
-        if(!registry.verifyOriginal(registry.find(sha)))throw new IOException("Source failed final integrity verification");
+        NexusRegistry.Item source=registry.find(sha);
+        if(source==null)throw new IOException("Source unavailable after indexing");
+        NexusCloudRetention.requireProcessingSource(app,source);
         DB helper=new DB(app);
         int uncertain;
         try(Cursor c=helper.getReadableDatabase().rawQuery(
@@ -316,23 +329,29 @@ public final class NexusBookIndex {
         }finally{helper.close();}
         mark(sha,uncertain==0?"complete":"partial",uncertain==0?"":uncertain+" pages/sections have unvalidated OCR or incomplete text coverage",count,count);
     }
-    private static byte[] readDocx(File f,int limit)throws IOException {
-        if(f.length()<=0||f.length()>limit)
+    private InputStream openSource(NexusRegistry.Item item)throws IOException{
+        InputStream input=app.getContentResolver().openInputStream(NexusLibraryProvider.uriFor(app,item.sha256));
+        if(input==null)throw new IOException("Verified original unavailable");
+        return input;
+    }
+    private byte[] readDocx(NexusRegistry.Item item,int limit)throws IOException {
+        if(item.length<=0||item.length>limit)
             throw new IOException("DOCX exceeds bounded offline text-index limit");
-        try(FileInputStream in=new FileInputStream(f)){
-            ByteArrayOutputStream out=new ByteArrayOutputStream((int)f.length());
+        try(InputStream in=openSource(item)){
+            ByteArrayOutputStream out=new ByteArrayOutputStream((int)item.length);
             byte[] buf=new byte[32768];int n;
             while((n=in.read(buf))!=-1){
-                if(n>limit-out.size())throw new IOException("DOCX source expanded unexpectedly");
+                if(n>item.length-out.size())throw new IOException("DOCX source expanded unexpectedly");
                 out.write(buf,0,n);
             }
+            if(out.size()!=item.length)throw new IOException("DOCX source was incomplete");
             return out.toByteArray();
         }
     }
     private void indexDocx(Pending p,AtomicBoolean stop)throws Exception {
         NexusRegistry.Item item=new NexusRegistry(app).find(p.sha);
         if(item==null)throw new IOException("DOCX original no longer indexed");
-        byte[] source=readDocx(new NexusRegistry(app).original(item),24*1024*1024);
+        byte[] source=readDocx(item,24*1024*1024);
         int blocks=RichDocxPreview.blockCount(source);
         int chunks=(blocks+35)/36;
         if(chunks<=0||chunks>MAX_CHAPTERS)throw new IOException("Document block count invalid");

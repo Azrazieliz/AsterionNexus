@@ -50,7 +50,6 @@ internal object NexusRasterEdition{
     }
     internal interface Pages:Closeable{val count:Int;fun page(i:Int):Bitmap}
     internal fun open(context:Context,item:NexusRegistry.Item,native:Boolean=false):Pages{
-        val registry=NexusRegistry(context)
         val uri=NexusLibraryProvider.uriFor(context,item.sha256)
         if(item.mime=="application/pdf"){
             val fd=context.contentResolver.openFileDescriptor(uri,"r")?:error("PDF original unavailable")
@@ -67,7 +66,7 @@ internal object NexusRasterEdition{
             }
         }
         if(NexusRarBook.supported(item.mime)){
-            val rar=NexusRarBook(registry.original(item))
+            val rar=NexusCloudRetention.openRar(context,item)
             return object:Pages{
                 override val count=rar.count()
                 override fun page(i:Int)=raster(rar.page(i),native)

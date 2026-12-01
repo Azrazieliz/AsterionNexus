@@ -45,10 +45,17 @@ public final class NexusLibraryProvider extends ContentProvider {
         catch(IllegalArgumentException problem){throw new FileNotFoundException(problem.getMessage());}
         NexusRegistry registry=new NexusRegistry(getContext());
         try{
-            if(registry.localPresent(item))return ParcelFileDescriptor.open(registry.original(item),ParcelFileDescriptor.MODE_READ_ONLY);
-            // Partner grants never gain cloud credentials or remote access.
-            if(!"original".equals(uri.getPathSegments().get(0)))throw new IOException("Local granted bytes unavailable");
-            return NexusCloudRetention.openEvicted(getContext(),item);
+            if(registry.localPresent(item))try{
+                return ParcelFileDescriptor.open(registry.original(item),ParcelFileDescriptor.MODE_READ_ONLY);
+            }catch(IOException changed){
+                if(registry.localPresent(item))throw changed;
+            }
+            // `find` already verifies the package signer and expiring grant.
+            // Only Nexus opens the authorized cloud location. The reader gets
+            // a read-only descriptor for the selected verified original.
+            long identity=android.os.Binder.clearCallingIdentity();
+            try{return NexusCloudRetention.openEvicted(getContext(),item);}
+            finally{android.os.Binder.restoreCallingIdentity(identity);}
         }catch(Exception problem){throw new FileNotFoundException("Verified original unavailable: "+problem.getClass().getSimpleName());}
     }
     @Override public Uri insert(Uri uri,ContentValues values){

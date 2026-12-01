@@ -164,14 +164,17 @@ object NexusFileDetails {
                 setOnClickListener{NexusCloudActions.move(activity,uri)}
             })
         }
+        if(NexusArchiveOperation.available(activity,uri)||
+            uri.authority==com.openlocal.office.core.FgTeraboxDocumentsProvider.AUTHORITY){
+            body.addView(android.widget.Button(activity).apply{
+                text="Send to specialist"
+                setOnClickListener{NexusPartnerActions.show(activity,uri,title?:"File",type)}
+            })
+        }
         if(NexusArchiveOperation.available(activity,uri)){
             body.addView(android.widget.Button(activity).apply{
                 text="Local storage and cloud copy"
                 setOnClickListener{NexusRetentionActions.show(activity,uri)}
-            })
-            body.addView(android.widget.Button(activity).apply{
-                text="Send to specialist"
-                setOnClickListener{NexusPartnerActions.show(activity,uri)}
             })
             body.addView(android.widget.Button(activity).apply{
                 text="Related editions and outputs"

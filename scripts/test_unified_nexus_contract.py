@@ -106,7 +106,8 @@ def check():
     assert 'val chosenCategory=category' in shell and 'loadPage(reset=true)' in shell
     assert '"Audio"->m.startsWith("audio/")' in shell
     assert 'case "Assets":' in registry
-    assert 'HorizontalPager(state=pager' in shell and 'PdfRenderer(fd)' in shell and 'ZipFile(file)' in shell
+    assert 'HorizontalPager(state=pager' in shell and 'PdfRenderer(fd)' in shell
+    assert 'BookArchive(context,uri,false)' in shell and 'NexusCloudRetention.openRar(context,item)' in shell
     pane=(ROOT/"fusion/src/main/java/com/ailm/android/ui/screens/NexusCorePane.kt").read_text(encoding="utf-8")
     assert '"Review"->AppDestination.ReviewQueue' in pane
     assert '"Taxonomy"->AppDestination.Tags' in pane
@@ -135,7 +136,8 @@ def check():
     assert 'NexusImageViewerActivity' in [attr(x,"name").split(".")[-1] for x in application.findall("activity")], "Integrated viewer not registered"
     shared=(APP/"java/com/asterion/nexus/NexusGalleryViewer.kt").read_text(encoding="utf-8")
     assert 'NexusImageSurface(item' in viewer and 'rememberTransformableState' in shared, "One shared original viewer required"
-    assert 'NexusOriginalImage.decode(context,item.uri,staging)' in shared
+    assert 'NexusOriginalImage.decode(context,item.uri,staging,viewport)' in shared
+    assert 'ImageDecoder.createSource(context.contentResolver,uri)' in shared
     assert 'received != size' in shared and 'client.open(path)' in shared, "Cloud image viewing must use the selected original"
     assert 'HorizontalPager(state=pager' in shared and 'pager.settledPage' in shared
     assert 'NexusGalleryDialog(images,chosen' in cloud_media

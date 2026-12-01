@@ -11,6 +11,7 @@ import com.asterion.videoflow.VideoExtractorVersion
 import com.asterion.nexus.NexusRegistry
 import com.asterion.nexus.NexusOriginalStore
 import com.asterion.nexus.NexusLibraryProvider
+import com.asterion.nexus.NexusCloudRetention
 import java.security.MessageDigest
 import com.chaquo.python.Python
 import java.io.File
@@ -181,6 +182,15 @@ class DeviceTransferSimulation:Instrumentation() {
                 }
                 check(NexusRegistry(context).searchDevicePage("Nexus emulator original",0,10,"All").isEmpty()){
                     "Unpublished temporary bytes appeared as an On device library file"
+                }
+                val processing=NexusCloudRetention.processingFile(context,persisted){false}
+                val processed=processing.file
+                processing.use{
+                    check(processed!=NexusRegistry(context).original(persisted))
+                    check(NexusOriginalStore.matches(processed,persisted.length,originalSha))
+                }
+                check(!processed.exists()&&NexusRegistry(context).localPresent(persisted)){
+                    "Processing input cleanup removed the publication stage or retained a temporary copy"
                 }
                 check(NexusOriginalStore.matches(
                     NexusRegistry(context).original(persisted),

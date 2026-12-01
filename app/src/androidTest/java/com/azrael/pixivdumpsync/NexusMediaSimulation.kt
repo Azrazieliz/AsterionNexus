@@ -22,6 +22,7 @@ import android.view.ViewGroup
 import android.widget.TextView
 import androidx.compose.ui.unit.IntSize
 import com.asterion.nexus.*
+import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
 
 /** Exercises the actual platform codec and Filament renderer using original synthetic fixtures. */

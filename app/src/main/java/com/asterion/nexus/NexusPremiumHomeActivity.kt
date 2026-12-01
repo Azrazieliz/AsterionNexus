@@ -951,42 +951,45 @@ internal object NexusContentThumbnail {
     private val cache=object:LruCache<String,Bitmap>(20*1024*1024){
         override fun sizeOf(key:String,value:Bitmap)=value.byteCount
     }
+    private fun sampledImage(open:()->java.io.InputStream?):Bitmap?{
+        val bounds=BitmapFactory.Options().apply{inJustDecodeBounds=true}
+        val source=open()?:return null
+        source.use{BitmapFactory.decodeStream(it,null,bounds)}
+        if(bounds.outWidth<=0||bounds.outHeight<=0)return null
+        var sample=1
+        while(bounds.outWidth/sample>640||bounds.outHeight/sample>840)sample*=2
+        return open()?.use{BitmapFactory.decodeStream(it,null,
+            BitmapFactory.Options().apply{inSampleSize=sample})}
+    }
     @Synchronized fun load(context:android.content.Context,item:NexusRegistry.Item):Bitmap?{
         if(!item.mime.startsWith("image/")&&!item.mime.startsWith("video/")&&!item.mime.startsWith("audio/")&&
             !item.mime.contains("pdf")&&!item.mime.contains("comic")&&!item.mime.contains("epub"))return null
         cache.get(item.sha256)?.let{return it}
         return runCatching{
-            val file=NexusRegistry(context).original(item)
+            val uri=NexusLibraryProvider.uriFor(context,item.sha256)
             val image=if(item.mime.startsWith("image/")){
-                val opts=BitmapFactory.Options().apply{inJustDecodeBounds=true}
-                BitmapFactory.decodeFile(file.path,opts)
-                val down=max(1,max(opts.outWidth/640,opts.outHeight/840))
-                BitmapFactory.decodeFile(file.path,
-                    BitmapFactory.Options().apply{inSampleSize=down})
+                sampledImage{context.contentResolver.openInputStream(uri)}
             }else if(item.mime.startsWith("video/")){
                 MediaMetadataRetriever().use{retriever->
-                    retriever.setDataSource(file.path)
+                    retriever.setDataSource(context,uri)
                     retriever.getScaledFrameAtTime(900000L,MediaMetadataRetriever.OPTION_CLOSEST_SYNC,640,840)
                 }
             }else if(item.mime.startsWith("audio/")){
                 MediaMetadataRetriever().use{retriever->
-                    retriever.setDataSource(file.path)
+                    retriever.setDataSource(context,uri)
                     retriever.embeddedPicture?.takeIf{it.size<=16*1024*1024}?.let{data->
-                        val bounds=BitmapFactory.Options().apply{inJustDecodeBounds=true}
-                        BitmapFactory.decodeByteArray(data,0,data.size,bounds)
-                        var sample=1
-                        while(bounds.outWidth/sample>640||bounds.outHeight/sample>840)sample*=2
-                        BitmapFactory.decodeByteArray(data,0,data.size,BitmapFactory.Options().apply{inSampleSize=sample})
+                        sampledImage{data.inputStream()}
                     }
                 }
             }else if(item.mime.contains("epub")){
                 com.openlocal.office.core.ReaderCovers.open(context,
-                    NexusLibraryProvider.uriFor(context,item.sha256),item.displayName,item.length,0L).use{
+                    uri,item.displayName,item.length,0L).use{
                     BitmapFactory.decodeStream(it)
                 }
             }else if(item.mime.contains("pdf")){
-                val fd=android.os.ParcelFileDescriptor.open(file,android.os.ParcelFileDescriptor.MODE_READ_ONLY)
-                android.graphics.pdf.PdfRenderer(fd).use{renderer->
+                val fd=context.contentResolver.openFileDescriptor(uri,"r")?:return@runCatching null
+                val pdf=try{android.graphics.pdf.PdfRenderer(fd)}catch(error:Exception){fd.close();throw error}
+                pdf.use{renderer->
                     if(renderer.pageCount==0)null else renderer.openPage(0).use{page->
                         val scale=minOf(640f/page.width,840f/page.height)
                         Bitmap.createBitmap(max(1,(page.width*scale).toInt()),
@@ -996,16 +999,18 @@ internal object NexusContentThumbnail {
                         }
                     }
                 }
+            }else if(NexusRarBook.supported(item.mime)){
+                NexusCloudRetention.openRar(context,item).use{archive->
+                    if(archive.count()==0)null else{
+                        val first=archive.page(0)
+                        sampledImage{first.inputStream()}
+                    }
+                }
             }else if(item.mime.contains("comic")){
-                java.util.zip.ZipFile(file).use{zip->
-                    val entry=zip.entries().asSequence().filter{!it.isDirectory&&it.size in 1..16777216L&&
-                        it.name.substringAfterLast('.').lowercase() in setOf("jpg","jpeg","png","webp")}
-                        .minWithOrNull(compareBy<java.util.zip.ZipEntry>{it.name.replace(Regex("\\d+")){m->m.value.padStart(16,'0')}})
-                    entry?.let{chosen->
-                        val opts=BitmapFactory.Options().apply{inJustDecodeBounds=true}
-                        zip.getInputStream(chosen).use{BitmapFactory.decodeStream(it,null,opts)}
-                        val sample=max(1,max(opts.outWidth/640,opts.outHeight/840))
-                        zip.getInputStream(chosen).use{BitmapFactory.decodeStream(it,null,BitmapFactory.Options().apply{inSampleSize=sample})}
+                com.openlocal.office.core.BookArchive(context,uri,false).use{archive->
+                    if(archive.imageCount()==0)null else{
+                        val first=Uri.parse(archive.archiveEntry(0)).encodedPath
+                        sampledImage{archive.response(first)?.data}
                     }
                 }
             }else null

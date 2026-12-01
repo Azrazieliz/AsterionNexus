@@ -73,6 +73,8 @@ class NduCloudJobService : JobService() {
                     val staged=NduUploadEngine.drain(this,8,8*60_000L,
                         stop={Thread.currentThread().isInterrupted||!AppPower.enabled(this)},scopedAll=true)
                     if(staged.pending>0)nextRemoteDue=minOf(nextRemoteDue?:120_000L,120_000L)
+                    runCatching{com.asterion.nexus.NexusBookIndex(this).retryUnavailableCloudSources()}
+                    runCatching{com.asterion.nexus.NexusTranslationQueue(this).retryUnavailableCloudSources()}
                 }
             } finally {
                 if(!Thread.currentThread().isInterrupted &&

@@ -216,8 +216,8 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
                         throw new IOException("Open a verified CBR original");
                     NexusRegistry registry=new NexusRegistry(this);
                     NexusRegistry.Item original=registry.find(source.getLastPathSegment());
-                    if(original==null||!registry.verifyOriginal(original))throw new IOException("CBR source verification failed");
-                    opened=new NexusRarBook(registry.original(original));
+                    if(original==null)throw new IOException("CBR source verification failed");
+                    opened=NexusCloudRetention.openRar(this,original);
                 }
                 if(isDestroyed()){opened.close();return;}
                 rar=opened;count=opened.count();

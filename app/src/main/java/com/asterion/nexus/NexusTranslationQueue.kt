@@ -97,10 +97,18 @@ class NexusTranslationQueue(context:Context){
                 if(c.moveToFirst()&&c.getString(1)!="und"&&(NexusRasterEdition.supports(c.getString(0))||c.getString(0)==NexusDocxEdition.MIME))
                     db.execSQL("UPDATE jobs SET state='queued',error=NULL,updated=? WHERE sha=? AND state='blocked_layout'",arrayOf(System.currentTimeMillis(),sha))
             }
-            db.execSQL("UPDATE jobs SET state='queued',error=NULL,updated=? WHERE sha=? AND language IN ('ja','ko') AND state IN ('blocked_engine','failed','paused')",arrayOf(System.currentTimeMillis(),sha))
+            db.execSQL("UPDATE jobs SET state='queued',error=NULL,updated=? WHERE sha=? AND language IN ('ja','ko') AND state IN ('blocked_engine','failed','paused','waiting_remote')",arrayOf(System.currentTimeMillis(),sha))
         }
         finally{helper.close()}
         schedule()
+    }
+    internal fun retryUnavailableCloudSources(){
+        val helper=DB(app)
+        val changed=try{
+            helper.writableDatabase.update("jobs",ContentValues().apply{put("state","queued");putNull("error")},
+                "state='waiting_remote' AND updated<=?",arrayOf((System.currentTimeMillis()-120_000L).toString()))
+        }finally{helper.close()}
+        if(changed>0)schedule()
     }
     fun regenerate(sha:String){
         val helper=DB(app)
@@ -258,26 +266,31 @@ class NexusTranslationQueue(context:Context){
         catch(e:LinkageError){update(job.sha,"blocked_engine","Native tokenizer unavailable");return pending()!=null}
         try{engine.use{
             checkStop(shouldStop)
-            require(registry.verifyOriginal(item)){"Original source integrity failure"}
+            NexusCloudRetention.requireProcessingSource(app,item)
             val memory=lore.snapshot(job.sha)
             val revision=engine.identity+":lore-v1:"+memory.policy+(if(NexusComicEdition.supports(job.mime))":comic-paragraph-v2" else ":prose-paragraph-v3")
             // Revision-specific checkpoints prevent mixing old terminology or old layouts.
             val current=if(job.model==revision)job else job.copy(next=0,model=revision)
             val work=File(app.noBackupFilesDir,"nexus-translations/"+job.sha+"/"+NexusLorePolicy.digest(revision)).apply{check(isDirectory||mkdirs()||isDirectory)}
             update(job.sha,"running",next=current.next,model=revision)
-            val source=registry.original(item)
             val output=when(job.mime){
-                "text/plain"->txt(source,work,current,engine,memory,shouldStop)
-                "application/epub+zip"->epub(source,work,current,engine,memory,shouldStop)
+                "text/plain","application/epub+zip",NexusDocxEdition.MIME->
+                    NexusCloudRetention.processingFile(app,item,shouldStop).use{input->
+                        when(job.mime){
+                            "text/plain"->txt(input.file,work,current,engine,memory,shouldStop)
+                            "application/epub+zip"->epub(input.file,work,current,engine,memory,shouldStop)
+                            else->NexusDocxEdition.step(input.file,work,current.next,job.sha,revision,shouldStop,{translated(it,engine,memory,shouldStop)},{next,total->update(job.sha,"running",next=next,total=total,model=revision)})
+                        }
+                    }
                 "application/pdf"->NexusPdfTextEdition.step(app,item,work,current.next,job.language,revision,shouldStop,{translated(it,engine,memory,shouldStop)},{next,total->update(job.sha,"running",next=next,total=total,model=revision)})
-                NexusDocxEdition.MIME->NexusDocxEdition.step(source,work,current.next,job.sha,revision,shouldStop,{translated(it,engine,memory,shouldStop)},{next,total->update(job.sha,"running",next=next,total=total,model=revision)})
                 else->if(NexusComicEdition.supports(job.mime))NexusComicEdition.step(app,item,work,current.next,job.language,revision,shouldStop,{translated(it,engine,memory,shouldStop)},{next,total->update(job.sha,"running",next=next,total=total,model=revision)})
                     else if(NexusRasterEdition.supports(job.mime))NexusRasterEdition.step(app,item,work,current.next,job.language,revision,shouldStop,{translated(it,engine,memory,shouldStop)},{next,total->update(job.sha,"running",next=next,total=total,model=revision)}) else error("Unsupported layout adapter")
             }
             if(output!=null){
                 checkStop(shouldStop)
                 require(lore.snapshot(job.sha).policy==memory.policy){"Lore changed during translation; retry using the updated glossary"}
-                require(registry.verifyOriginal(item)&&output.length()>0){"Source or edition integrity failure"}
+                NexusCloudRetention.requireProcessingSource(app,item)
+                require(output.length()>0){"Edition integrity failure"}
                 val ext=when(job.mime){"text/plain"->".txt";NexusDocxEdition.MIME->".docx";else->if(NexusComicEdition.supports(job.mime))".cbz" else ".epub"}
                 val title=item.displayName.substringBeforeLast('.')+(if(NexusComicEdition.supports(job.mime))" — English lettering review draft" else if(job.mime=="application/pdf")" — English reading draft" else " — English draft")+ext
                 val outputMime=when(job.mime){"text/plain"->"text/plain";NexusDocxEdition.MIME->NexusDocxEdition.MIME;else->if(NexusComicEdition.supports(job.mime))"application/vnd.comicbook+zip" else "application/epub+zip"}
@@ -291,6 +304,7 @@ class NexusTranslationQueue(context:Context){
             }else update(job.sha,"queued")
         }}catch(e:InterruptedException){update(job.sha,"queued","Interrupted safely; will resume")}
         catch(e:InterruptedIOException){update(job.sha,"queued","Interrupted safely; will resume")}
+        catch(e:NexusCloudRetention.SourceUnavailable){update(job.sha,"waiting_remote","Waiting for the verified TeraBox original")}
         catch(e:Exception){update(job.sha,"failed",e.message?.take(160)?:e.javaClass.simpleName)}
         return pending()!=null
     }
