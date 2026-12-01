@@ -50,9 +50,7 @@ class RequestedVideoProviderRoutesTest {
     @Test fun newSelectedPublisherParsersRequireOneExactPlayerMedia(){
         val selected=listOf(
             "https://pimpbunny.com/videos/selected-scene-123",
-            "https://en.xchina.co/video/6b00b2b6032b1",
-            "https://www.bubblecum.lol/video/selected-scene-example/",
-            "https://avple.tv/watch/selected-scene-123"
+            "https://www.bubblecum.lol/video/selected-scene-example/"
         )
         val player="""<main>
             <div class="video-player">
@@ -71,10 +69,8 @@ class RequestedVideoProviderRoutesTest {
     @Test fun newPublishersRejectUnattributedJsonLdAndGlobalMediaMetadata(){
         val selected=listOf(
             "https://pimpbunny.com/videos/selected-scene-123",
-            "https://en.xchina.co/video/6b00b2b6032b1",
-            "https://www.bubblecum.lol/video/selected-scene-example/",
-
-            "https://avple.tv/watch/selected-scene-123")
+            "https://www.bubblecum.lol/video/selected-scene-example/"
+        )
         val unrelatedMeta="""<head>
           <script type="application/ld+json">{
             "@type":"VideoObject",
@@ -96,6 +92,20 @@ class RequestedVideoProviderRoutesTest {
                     "<video src='https://media.example.net/selected-full.mp4'>"+
                     "</video></div></main>").map{it.url})
         }
+    }
+
+    @Test fun strictAndRetiredRoutesCannotPromoteGenericPlayerMedia(){
+        val html="""<main><div class="video-player">
+            <video src="https://media.example.net/unattributed.mp4"></video>
+            </div></main>"""
+        for(page in listOf(
+            "https://en.xchina.co/video/6b00b2b6032b1",
+            "https://avple.tv/watch/selected-scene-123"
+        )){
+            assertTrue("Do not treat a generic clip as a selected original: "+page,
+                PublisherOriginalExtractors.fromHtml(page,html).isEmpty())
+        }
+        assertTrue(ProviderRetirement.isRetired("https://avple.tv/watch/selected-scene-123"))
     }
 
     @Test fun providerHtmlParsingCannotTreatAProfileOrThumbnailAsOriginal(){
