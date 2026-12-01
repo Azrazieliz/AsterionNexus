@@ -1,6 +1,8 @@
 package com.ailm.android.ui.screens
 
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.background
@@ -32,6 +34,11 @@ import com.ailm.android.ui.viewmodel.AppViewModel
  */
 @Composable
 fun NexusCorePane(section:String,onRoute:(String)->Unit){
+    NexusCorePane(section,onRoute,{})
+}
+
+@Composable
+fun NexusCorePane(section:String,onRoute:(String)->Unit,activityExtras:@Composable ()->Unit){
     val context=LocalContext.current
     val root=when(section){
         "CoreGallery"->AppDestination.LibraryBrowser
@@ -69,7 +76,7 @@ fun NexusCorePane(section:String,onRoute:(String)->Unit){
     }
     val vm:AppViewModel=viewModel()
     if(section=="Activity"){
-        NexusAutomationActivity(vm,onRoute)
+        NexusAutomationActivity(vm,onRoute,activityExtras)
         return
     }
     val screen=AppDestination.valueOf(active)
@@ -94,7 +101,7 @@ fun NexusCorePane(section:String,onRoute:(String)->Unit){
 /** Media processing activity uses the existing Core job and checkpoint APIs.
  * Specialist settings remain contextual; no separate scheduler or review state. */
 @Composable
-private fun NexusAutomationActivity(vm:AppViewModel,onRoute:(String)->Unit){
+private fun NexusAutomationActivity(vm:AppViewModel,onRoute:(String)->Unit,activityExtras:@Composable ()->Unit){
     val context=LocalContext.current
     val state by vm.uiState.collectAsState()
     val info=state.aiOverview
@@ -109,6 +116,17 @@ private fun NexusAutomationActivity(vm:AppViewModel,onRoute:(String)->Unit){
     val reviews=count("pending_review_count")
     var menu by remember{mutableStateOf(false)}
     var stopConfirm by remember{mutableStateOf(false)}
+    var pendingRetry by rememberSaveable{mutableStateOf(false)}
+    val notifications=rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()){
+        vm.startLibraryAutomation(context,failedOnly=pendingRetry)
+    }
+    fun start(failedOnly:Boolean=false){
+        pendingRetry=failedOnly
+        if(android.os.Build.VERSION.SDK_INT>=33&&
+            androidx.core.content.ContextCompat.checkSelfPermission(context,android.Manifest.permission.POST_NOTIFICATIONS)!=android.content.pm.PackageManager.PERMISSION_GRANTED)
+            notifications.launch(android.Manifest.permission.POST_NOTIFICATIONS)
+        else vm.startLibraryAutomation(context,failedOnly=failedOnly)
+    }
     LaunchedEffect(vm){
         while(true){
             vm.refreshAutomationHeartbeat()
@@ -140,7 +158,7 @@ private fun NexusAutomationActivity(vm:AppViewModel,onRoute:(String)->Unit){
                     DropdownMenu(expanded=menu,onDismissRequest={menu=false}){
                         if(running)DropdownMenuItem(text={Text("Stop processing")},onClick={menu=false;stopConfirm=true})
                         if(!running&&ready&&count("failed")>0)
-                            DropdownMenuItem(text={Text("Retry failed files")},onClick={menu=false;vm.startLibraryAutomation(context,failedOnly=true)})
+                            DropdownMenuItem(text={Text("Retry failed files")},onClick={menu=false;start(true)})
                         DropdownMenuItem(text={Text("Automation settings")},onClick={menu=false;onRoute("Core:Automation")})
                         DropdownMenuItem(text={Text("Processing history")},onClick={menu=false;onRoute("Core:Logs")})
                     }
@@ -177,7 +195,7 @@ private fun NexusAutomationActivity(vm:AppViewModel,onRoute:(String)->Unit){
                 }else if(ready){
                     Button(onClick={
                         if(paused)vm.resumeLibraryAutomation(context)
-                        else vm.startLibraryAutomation(context)
+                        else start()
                     }){Text(if(paused)"Resume" else "Organise")}
                 }else TextButton(onClick={onRoute("Core:Automation")}){Text("Resolve processing setup")}
                 if(reviews>0)TextButton(onClick={onRoute("Review")}){Text("$reviews to review")}
@@ -191,12 +209,16 @@ private fun NexusAutomationActivity(vm:AppViewModel,onRoute:(String)->Unit){
             val reason=info["automation_readiness_message"]?.toString().orEmpty()
             if(reason.isNotBlank())Text(reason,style=MaterialTheme.typography.bodyMedium)
         }
+        if(!state.errorMessage.isNullOrBlank())item{
+            Text(state.errorMessage.orEmpty(),color=MaterialTheme.colorScheme.error,style=MaterialTheme.typography.bodyMedium)
+        }
         if(count("failed")>0||count("skipped")>0)item{
             Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(12.dp)){
                 if(count("failed")>0)Text("${count("failed")} incomplete",color=MaterialTheme.colorScheme.error)
                 if(count("skipped")>0)Text("${count("skipped")} deferred",color=MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
+        item{activityExtras()}
     }
     if(stopConfirm)AlertDialog(onDismissRequest={stopConfirm=false},title={Text("Stop organisation?")},
         text={Text("Completed work and saved checkpoints are retained.")},
