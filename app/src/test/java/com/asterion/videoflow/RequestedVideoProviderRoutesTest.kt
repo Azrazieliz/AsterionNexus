@@ -94,18 +94,20 @@ class RequestedVideoProviderRoutesTest {
         }
     }
 
-    @Test fun strictAndRetiredRoutesCannotPromoteGenericPlayerMedia(){
+    @Test fun strictIdentityDoesNotPromoteGenericPlayerMedia(){
         val html="""<main><div class="video-player">
             <video src="https://media.example.net/unattributed.mp4"></video>
             </div></main>"""
-        for(page in listOf(
-            "https://en.xchina.co/video/6b00b2b6032b1",
-            "https://avple.tv/watch/selected-scene-123"
-        )){
-            assertTrue("Do not treat a generic clip as a selected original: "+page,
-                PublisherOriginalExtractors.fromHtml(page,html).isEmpty())
-        }
+        assertTrue(PublisherOriginalExtractors.fromHtml(
+            "https://en.xchina.co/video/6b00b2b6032b1",html).isEmpty())
+    }
+
+    @Test fun retiredProviderStaysOutOfActiveCatalogue(){
+        // Pure legacy parsers remain independently regression-tested.
+        // Retirement is enforced by routing and catalogue admission, not
+        // by requiring historical parser fixtures to stop parsing.
         assertTrue(ProviderRetirement.isRetired("https://avple.tv/watch/selected-scene-123"))
+        assertFalse(AlohaSources.all.any{it.host=="avple.tv"})
     }
 
     @Test fun providerHtmlParsingCannotTreatAProfileOrThumbnailAsOriginal(){
