@@ -418,8 +418,9 @@ internal fun NexusSearchTile(entry:NexusUnifiedEntry,onDismissRecommendation:(()
 }
 
 private fun IndexedItem.nexusEntry()=NexusUnifiedEntry(title,
-    if(queued)"Already submitted to native engine" else kind,source,web=url,
-    preview=preview,area=area,kind=kind,origin=source,queued=queued)
+    if(queued)"Already submitted to native engine" else kind,providerName?:source,web=url,
+    preview=preview,area=area,kind=kind,origin=referer?:source,queued=queued,
+    filename=filename,creators=creators)
 
 /** Every candidate either reaches an existing original resolver/queue or reports
  * why it cannot be submitted. No browser launch is used as a download result. */
@@ -542,7 +543,8 @@ private fun NexusAcquisitionCatalog(suggestions:Boolean,onLibraryRefresh:()->Uni
                     else AsterionContentSuggestions.DiscoveryPage(AsterionContentSuggestions.picks(ctx,area),false)
                 Triple(page.picks.map{
                     NexusUnifiedEntry(it.title,it.reason,it.source,web=it.url,
-                        preview=it.preview,area=it.area,kind=it.kind,origin=it.source)
+                        preview=it.preview,area=it.area,kind=it.kind,origin=it.origin,
+                        filename=it.filename,creators=it.creators)
                 },emptyList<IndexedSource>(),page.hasMore)
             }else{
                 Triple(SourceIndex.nexusPage(ctx,catalogQuery,area,sourceFilter,catalogPage*100,100).map{it.nexusEntry()},SourceIndex.status(ctx,area),false)
@@ -557,7 +559,7 @@ private fun NexusAcquisitionCatalog(suggestions:Boolean,onLibraryRefresh:()->Uni
     fun refreshDiscovery(){
         if(refreshingOnline){onlineRefresh?.cancel();refreshingOnline=false;onlineMessage="Catalog refresh stopped";return}
         val selectedArea=area
-        onlineMessage="Refreshing enabled source catalogs"
+        onlineMessage="Refreshing source catalogues and discovery topics"
         refreshingOnline=true
         onlineRefresh=scope.launch{
             try{
@@ -565,7 +567,7 @@ private fun NexusAcquisitionCatalog(suggestions:Boolean,onLibraryRefresh:()->Uni
                 onlineMessage=when{
                     report.alreadyRunning->"A catalog refresh is already active"
                     report.checked==0&&report.failed==0->"No enabled catalog sources in this category"
-                    else->"${report.checked} listings checked · ${report.failed} unavailable"
+                    else->"${report.checked} source checks · ${report.failed} unavailable"
                 }
                 refresh++
             }catch(cancelled:CancellationException){throw cancelled}
