@@ -80,7 +80,8 @@ internal fun NexusLibraryHome(
             runCatching {
                 AsterionContentSuggestions.homeRecommendations(activity).take(6).map {
                     NexusUnifiedEntry(it.title, it.reason, it.source, web = it.url,
-                        preview = it.preview, area = it.area, kind = it.kind, origin = it.source)
+                        preview = it.preview, area = it.area, kind = it.kind, origin = it.origin,
+                        filename = it.filename, creators = it.creators)
                 }
             }.getOrDefault(emptyList())
         } else emptyList()
