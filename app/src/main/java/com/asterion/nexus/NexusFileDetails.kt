@@ -43,6 +43,56 @@ object NexusFileDetails {
             button.layoutParams=design.lp(context,4,4)
         }
     }
+    /** Preserve every existing action/listener. Put operations most relevant
+     * to this selected media first; other commands expand in the same sheet. */
+    private fun groupActions(body:LinearLayout,type:String){
+        val activity=body.context
+        val actions=(0 until body.childCount).mapNotNull{body.getChildAt(it) as? android.widget.Button}
+        if(actions.isEmpty())return
+        actions.forEach{body.removeView(it)}
+        val primary=when{
+            type.startsWith("image/")->setOf("Artwork metadata","Analyse artwork","Find similar artwork")
+            type.startsWith("video/")->setOf("Edit cloud video / transcode","Edit video / transcode")
+            NexusBookIndex.supported(type)->setOf("Offline translation","Offline translation & book tools")
+            else->setOf("Extract archive")
+        }
+        val remaining=actions.toMutableList()
+        actions.filter{it.text.toString() in primary}.forEach{button->body.addView(button);remaining.remove(button)}
+        fun group(label:String,labels:Set<String>){
+            val children=remaining.filter{it.text.toString() in labels}
+            if(children.isEmpty())return
+            remaining.removeAll(children)
+            val panel=LinearLayout(activity).apply{
+                orientation=LinearLayout.VERTICAL
+                visibility=android.view.View.GONE
+            }
+            val header=android.widget.Button(activity).apply{
+                text=label+"  +"
+                isAllCaps=false
+                gravity=android.view.Gravity.CENTER_VERTICAL or android.view.Gravity.START
+                textSize=14f
+                minHeight=design.px(activity,48)
+                setPadding(design.px(activity,14),0,design.px(activity,14),0)
+                background=design.touch(activity,design.surface,12,design.border)
+                setTextColor(design.primary)
+                setOnClickListener{
+                    val expanded=panel.visibility==android.view.View.VISIBLE
+                    panel.visibility=if(expanded)android.view.View.GONE else android.view.View.VISIBLE
+                    text=label+if(expanded)"  +" else "  −"
+                }
+            }
+            children.forEach{panel.addView(it)}
+            body.addView(header,design.lp(activity,4,4))
+            body.addView(panel,design.lp(activity))
+        }
+        group("Organise",setOf("Add to collection","Move or rename","Confirm cosplay identity","Confirm model identity"))
+        group("Media tools",setOf("Extract archive","Media inspection","Extract audio track","Extract video frame","Resize or convert","Edit cloud video / transcode","Edit video / transcode"))
+        group("Book tools",setOf("Offline translation","Offline translation & book tools","Series lore & terminology","Book index"))
+        group("Related files and integrations",setOf("Send to specialist","Related editions and outputs","Find similar artwork"))
+        group("Storage and integrity",setOf("Verify cloud identity","Pin offline","Local storage and cloud copy","Verify or recover original"))
+        if(remaining.isNotEmpty())group("Other file actions",remaining.map{it.text.toString()}.toSet())
+    }
+
     private data class Target(val sha:String?,val coreId:Int?,val remote:NexusCloudOperations.Remote?=null)
     private data class Scores(val manual:Int,val pending:Int?)
     private fun identify(activity:Activity,uri:Uri,mime:String):Target {
@@ -411,6 +461,7 @@ object NexusFileDetails {
             })
         }
         styleActions(body)
+        groupActions(body,type)
         }
         var selected:Int?=null
         var saving=false
