@@ -80,7 +80,6 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.withTimeoutOrNull
-import com.asterion.videoflow.NexusWebAcquisition
 import com.openlocal.office.core.FgSearchIndex
 import com.openlocal.office.core.FgTeraboxClient
 import com.openlocal.office.core.FgTeraboxDocumentsProvider
@@ -118,7 +117,8 @@ data class NexusUnifiedEntry(
     val origin:String="",
     val filename:String?=null,
     val account:String="",
-    val queued:Boolean=false
+    val queued:Boolean=false,
+    val creators:List<String> = emptyList()
 )
 @Composable private fun UnifiedHeading(title:String,subtitle:String){
     Text(title,color=C_TEXT,fontSize=23.sp,fontWeight=FontWeight.SemiBold)
@@ -213,6 +213,7 @@ private fun NexusUnifiedSearch(
     var completedQuery by remember{mutableStateOf("")}
     var completedMode by remember{mutableIntStateOf(-1)}
     var providerFilter by remember{mutableStateOf("")}
+    var creatorFilter by remember{mutableStateOf("")}
     var moreOnline by remember{mutableStateOf(false)}
     var acquiring by remember{mutableStateOf(false)}
     var activeSearch by remember{mutableStateOf<Job?>(null)}
@@ -229,20 +230,32 @@ private fun NexusUnifiedSearch(
             val j=a.optJSONObject(i)?:return@mapNotNull null
             val url=j.optString("url")
             if(!url.startsWith("https://")&&!url.startsWith("magnet:"))return@mapNotNull null
+            val creators=j.optJSONArray("creators")?:JSONArray()
             NexusUnifiedEntry(j.optString("title",url),j.optString("detail",""),
                 j.optString("source","Web"),web=url,preview=j.optString("thumbnail").takeIf{it.isNotBlank()},
-                area=when(mode){3->"GAMES";4->"BOOKS";else->"VIDEOS"},
+                area=when(mode){3->"GAMES";4->"BOOKS";AsterionSearchHub.COMICS->"COMICS";AsterionSearchHub.MODELS->"ASSETS";else->"VIDEOS"},
                 kind=j.optString("kind").ifBlank{if(mode==0)"video" else ""},
-                filename=j.optString("filename").takeIf{it.isNotBlank()})
+                origin=j.optString("referer"),
+                filename=j.optString("filename").takeIf{it.isNotBlank()},
+                creators=(0 until creators.length()).map{creators.optString(it)}.filter{it.isNotBlank()})
         }
         if(providerCount==0 && incoming.isEmpty()) throw java.io.IOException("No provider responded")
         val previous=hits.size
-        hits=(hits+incoming).distinctBy{com.azrael.pixivdumpsync.SearchRanking.canonicalKey(it.web.orEmpty())}
-        // No endless duplicate-only pages. Partial failures retain a retry
-        // for the same cursor instead of silently skipping the failed page.
+        val indexed=hits.associateByTo(linkedMapOf()){com.azrael.pixivdumpsync.SearchRanking.canonicalKey(it.web.orEmpty())}
+        for(result in incoming){
+            val key=com.azrael.pixivdumpsync.SearchRanking.canonicalKey(result.web.orEmpty())
+            val prior=indexed[key]
+            indexed[key]=prior?.copy(
+                preview=prior.preview?:result.preview,
+                creators=(prior.creators+result.creators).distinct()
+            )?:result
+        }
+        hits=indexed.values.toList()
+        // A provider with an actual cursor can have an empty filtered page.
+        // Video indexes which ignore their offset end at a duplicate-only page.
         val added=hits.size-previous
-        moreOnline=page<Int.MAX_VALUE && (added>0||providerErrors.isNotEmpty())
-        if(added>0||providerErrors.isEmpty())searchPage=page
+        moreOnline=response.optBoolean("has_more") && (mode>=3||added>0)
+        searchPage=page
         completedQuery=query;completedMode=mode
     }
     fun nextPage(){
@@ -261,7 +274,7 @@ private fun NexusUnifiedSearch(
         if(query.length !in 2..180){status="Enter 2–180 characters";return}
         val token=generation.incrementAndGet()
         activeSearch?.cancel()
-        loading=true;hits=emptyList();providerErrors=emptyList();providerCount=0;searchPage=-1;moreOnline=false;providerFilter="";completedQuery="";completedMode=-1;status="Searching external providers"
+        loading=true;hits=emptyList();providerErrors=emptyList();providerCount=0;searchPage=-1;moreOnline=false;providerFilter="";creatorFilter="";completedQuery="";completedMode=-1;status="Searching external providers"
         val requestedMode=onlineMode
         activeSearch=scope.launch{
             try{
@@ -275,15 +288,20 @@ private fun NexusUnifiedSearch(
     }
     fun invalidateSearch(){
         generation.incrementAndGet();activeSearch?.cancel();loading=false;hits=emptyList();providerErrors=emptyList();providerCount=0
-        moreOnline=false;providerFilter="";completedQuery="";completedMode=-1;status=""
+        moreOnline=false;providerFilter="";creatorFilter="";completedQuery="";completedMode=-1;status=""
     }
     val focus=LocalFocusManager.current
     var modesOpen by remember{mutableStateOf(false)}
     var sourcesOpen by remember{mutableStateOf(false)}
     var diagnostics by remember{mutableStateOf(false)}
-    val modes=listOf(0 to "Videos",1 to "Adult videos",2 to "Animation",3 to "Games",4 to "Books")
+    val modes=listOf(0 to "Videos",1 to "Adult videos",2 to "Adult animation",3 to "Games",4 to "Books",
+        AsterionSearchHub.COMICS to "Comics",AsterionSearchHub.MODELS to "3D assets")
     val providers=hits.map{it.source}.distinct().sorted()
-    val shown=hits.filter{providerFilter.isBlank()||it.source==providerFilter}
+    val creators=hits.flatMap{it.creators}.distinct().sorted()
+    val shown=hits.filter{
+        (providerFilter.isBlank()||it.source==providerFilter) &&
+            (creatorFilter.isBlank()||creatorFilter in it.creators)
+    }
     Column(Modifier.fillMaxSize()){
         Row(Modifier.fillMaxWidth().padding(horizontal=10.dp,vertical=4.dp),verticalAlignment=Alignment.CenterVertically){
             OutlinedTextField(value=term,onValueChange={if(it!=term){term=it;invalidateSearch()}},singleLine=true,
@@ -304,15 +322,20 @@ private fun NexusUnifiedSearch(
             }
             Box(Modifier.weight(1f)){
                 TextButton(onClick={sourcesOpen=true},enabled=providers.isNotEmpty()){
-                    Text((providerFilter.ifBlank{"All sources"})+" ▾",maxLines=1,overflow=TextOverflow.Ellipsis)
+                    Text(creatorFilter.ifBlank{providerFilter}.ifBlank{"Filter"}+" ▾",maxLines=1,overflow=TextOverflow.Ellipsis)
                 }
                 DropdownMenu(expanded=sourcesOpen,onDismissRequest={sourcesOpen=false}){
-                    (listOf("")+providers).forEach{provider->DropdownMenuItem(
-                        text={Text(provider.ifBlank{"All sources"})},onClick={providerFilter=provider;sourcesOpen=false})}
+                    DropdownMenuItem(text={Text("Clear filters")},onClick={
+                        providerFilter="";creatorFilter="";sourcesOpen=false
+                    })
+                    providers.forEach{provider->DropdownMenuItem(
+                        text={Text(provider)},onClick={providerFilter=provider;sourcesOpen=false})}
+                    creators.forEach{creator->DropdownMenuItem(
+                        text={Text(creator)},onClick={creatorFilter=creator;sourcesOpen=false})}
                 }
             }
-            if(providerCount>0||providerErrors.isNotEmpty()){
-                TextButton(onClick={diagnostics=true}){Text(if(providerErrors.isEmpty())"Sources" else "${providerErrors.size} errors")}
+            if(providerErrors.isNotEmpty()){
+                TextButton(onClick={diagnostics=true}){Text("Source status")}
             }
         }
         if(status.isNotBlank())Text(status,color=C_MUTED,fontSize=11.sp,maxLines=2,
@@ -336,7 +359,7 @@ private fun NexusUnifiedSearch(
             }
             if(moreOnline&&term.trim()==completedQuery&&onlineMode==completedMode)item(span={GridItemSpan(maxLineSpan)}){
                 TextButton(onClick={nextPage()},enabled=!loading,modifier=Modifier.fillMaxWidth()){
-                    Text(if(loading)"Loading…" else if(providerErrors.isNotEmpty())"Continue / retry providers" else "Next provider page")
+                    Text(if(loading)"Loading…" else "More results")
                 }
             }
         }
@@ -373,7 +396,8 @@ internal fun NexusSearchTile(entry:NexusUnifiedEntry,action:()->Unit){
             Column(Modifier.padding(horizontal=10.dp,vertical=9.dp)){
                 Text(entry.title,color=C_TEXT,fontWeight=FontWeight.Medium,fontSize=14.sp,maxLines=2,overflow=TextOverflow.Ellipsis)
                 Spacer(Modifier.height(4.dp))
-                Text(entry.source,color=C_MUTED,fontSize=11.sp,maxLines=1,overflow=TextOverflow.Ellipsis)
+                Text(entry.creators.takeIf{it.isNotEmpty()}?.joinToString(", ")?:entry.source,
+                    color=C_MUTED,fontSize=11.sp,maxLines=1,overflow=TextOverflow.Ellipsis)
             }
         }
     }
@@ -389,7 +413,6 @@ internal suspend fun acquireNexusEntry(activity:Activity,item:NexusUnifiedEntry)
     val url=requireNotNull(item.web){"No original source selected"}
     require(url.startsWith("https://")||url.startsWith("magnet:?",true)){"Only HTTPS or supported torrent originals"}
     check(com.azrael.pixivdumpsync.AppPower.enabled(activity)){"Resume downloads first"}
-    check(NexusCloudPublication.canPublish(activity)){"Connect the same TeraBox browsing and upload account first"}
     val area=item.area.uppercase(java.util.Locale.ROOT)
     val source=item.origin.takeIf{SourceIndexParser.safe(it)}?:url
     val plan=NexusProviderDispatch.route(url,area,item.kind,item.filename,item.queued)
@@ -417,15 +440,20 @@ internal suspend fun acquireNexusEntry(activity:Activity,item:NexusUnifiedEntry)
             return "Complete comic requested; verification pending"
         }
         NexusProviderDispatch.Route.NATIVE_VIDEO->{
-            check(withContext(Dispatchers.Main){SelectedVideoRouter.request(activity,url,item.title,area)}){"Selected video route unavailable"}
-            return "Native video selection requested; check Transfers for verified outcome"
+            if(com.asterion.videoflow.HentaiHavenEpisodeSource.isSeries(url)){
+                check(withContext(Dispatchers.Main){SelectedVideoRouter.request(activity,url,item.title,area)}){"Selected series is unavailable"}
+                return "Choose an episode from this series"
+            }
+            return SelectedVideoRouter.enqueueOriginal(activity.applicationContext,url,item.title)
         }
         NexusProviderDispatch.Route.WEB_VIDEO->{
-            val result=NexusWebAcquisition.acquireSelected(activity,url)
-            return NexusCloudPublication.status(activity,result)
+            return SelectedVideoRouter.enqueueOriginal(activity.applicationContext,url,item.title)
         }
-        NexusProviderDispatch.Route.PUBLIC_FILE->{
-            val name=item.filename ?: Uri.parse(url).lastPathSegment ?: item.title
+        NexusProviderDispatch.Route.PUBLIC_FILE,NexusProviderDispatch.Route.MODEL_ORIGINAL->{
+            val suggested=item.filename ?: Uri.parse(url).lastPathSegment ?: item.title
+            val name=if(plan==NexusProviderDispatch.Route.MODEL_ORIGINAL)
+                com.azrael.pixivdumpsync.ModelOriginalPayloadFormat.filename(activity.applicationContext,url,item.title,suggested)
+                else suggested
             val accepted=com.azrael.pixivdumpsync.NexusDownloadStaging.enqueue(
                 activity.applicationContext,url,area,name,source.takeIf{it.isNotBlank()})
             return if(accepted!=null) "Acquisition queued for TeraBox" else "This original is already tracked"

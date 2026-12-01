@@ -38,11 +38,15 @@ internal object PeerTubeResultPolicy {
 
 /** Exact content-type searches with downloadable-result previews, not site-launch buttons. */
 object AsterionSearchHub {
+    internal const val COMICS=5
+    internal const val MODELS=6
     private val ui=NocturneDesign
     private val modes=listOf("All videos","Adult videos","Hentai videos","Games / visual novels","EPUB books")
     private data class Found(val title:String,val url:String,val source:String,
-                             val thumbnail:String="",val filename:String="",val detail:String="",val kind:String="")
-    private data class Reply(val results:List<Found>,val errors:List<String>,val searched:Int)
+                             val thumbnail:String="",val filename:String="",val detail:String="",val kind:String="",
+                             val referer:String="",val creators:List<String> = emptyList())
+    private data class Reply(val results:List<Found>,val errors:List<String>,val searched:Int,
+                             val hasMore:Boolean=results.isNotEmpty())
     private fun preferences(a:Activity)=a.getSharedPreferences("asterion_unified_search",0)
     private fun stored(a:Activity,mode:Int):List<Found> = runCatching{
         val prefs=preferences(a)
@@ -84,6 +88,20 @@ object AsterionSearchHub {
     }
     private fun search(a:Activity,term:String,mode:Int,indexPage:Int=0,pagedCatalog:Boolean=false):Reply {
         val ctx=a.applicationContext
+        if(mode==COMICS){
+            val titles=MangaDexChapters.searchTitles(term,indexPage)
+            return Reply(titles.titles.map{Found(it.title,it.url,"MangaDex",it.cover,
+                detail=it.creators.joinToString(", "),kind="comic_series",creators=it.creators)},
+                emptyList(),1,titles.hasMore)
+        }
+        if(mode==MODELS){
+            if(indexPage>0)return Reply(emptyList(),emptyList(),0,false)
+            val models=OpenWebModelSearch.findDetailed(term)
+            val results=models.candidates.map{Found(it.title,it.url,it.host,it.thumbnail.orEmpty(),
+                CatalogDiscovery.safeFilename(it.title,it.format),it.format.uppercase(java.util.Locale.ROOT),
+                "model",it.referer.orEmpty())}
+            return Reply(results,models.errors,models.successful,false)
+        }
         if(mode>=3){
             val catalog=if(pagedCatalog)CatalogDiscovery.searchPage(term,mode==3,indexPage)
                 else CatalogDiscovery.search(term,mode==3)
@@ -92,7 +110,8 @@ object AsterionSearchHub {
                     it.kind==CatalogKind.APK) && !GameTorrentPolicy.clearlyNonGameTitle(it.title)
             }else catalog.hits.filter{it.kind==CatalogKind.EPUB}
             return Reply(results.map{Found(it.title,it.url,it.source,it.coverUrl,
-                it.filename,it.details,it.kind.name.lowercase(java.util.Locale.ROOT))},catalog.failures,catalog.successful)
+                it.filename,it.details,it.kind.name.lowercase(java.util.Locale.ROOT))},catalog.failures,catalog.successful,
+                catalog.hasMore)
         }
         val areas=when(mode){
             1->listOf(VideoSearchArea.PORN)
@@ -196,14 +215,15 @@ object AsterionSearchHub {
     fun searchForNexus(a:Activity,term:String,mode:Int,page:Int=0):JSONObject {
         val requested=term.trim()
         require(requested.length in 2..180) { "Search query must contain 2–180 characters" }
-        require(mode in 0..4 && page >= 0) { "Unsupported source search mode/page" }
+        require(mode in 0..MODELS && page >= 0) { "Unsupported source search mode/page" }
         val answer=search(a,requested,mode,page,pagedCatalog=true)
         val rows=JSONArray()
         for(hit in answer.results){
             rows.put(JSONObject().put("title",hit.title)
                 .put("url",hit.url).put("source",hit.source)
                 .put("thumbnail",hit.thumbnail).put("filename",hit.filename)
-                .put("detail",hit.detail).put("kind",hit.kind))
+                .put("detail",hit.detail).put("kind",hit.kind)
+                .put("referer",hit.referer).put("creators",JSONArray(hit.creators)))
         }
         val errors=JSONArray()
         for(error in answer.errors)errors.put(error)
@@ -211,6 +231,7 @@ object AsterionSearchHub {
             .put("mode",mode).put("page",page)
             .put("items",rows).put("errors",errors)
             .put("searched",answer.searched)
+            .put("has_more",answer.hasMore)
             .put("provenance","public_provider_index")
     }
 

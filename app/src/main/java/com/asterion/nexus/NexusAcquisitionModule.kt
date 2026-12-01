@@ -20,9 +20,10 @@ import com.azrael.pixivdumpsync.AsterionAccountPanels
 import com.azrael.pixivdumpsync.AsterionAcquisitionPanels
 import com.azrael.pixivdumpsync.AsterionAdultHub
 import com.azrael.pixivdumpsync.AsterionCosplayGallery
-import com.azrael.pixivdumpsync.AsterionRecommendations
+import com.azrael.pixivdumpsync.ArchiveSection
 import com.azrael.pixivdumpsync.AsterionUnifiedFollowing
 import com.azrael.pixivdumpsync.AssetsPanel
+import com.azrael.pixivdumpsync.CreatorArchiveUi
 import com.azrael.pixivdumpsync.NocturneDesign
 import com.azrael.pixivdumpsync.UnifiedVideoFlowFeatures
 
@@ -113,7 +114,7 @@ private class AcquisitionPanelView(private val activity: Activity, private val m
             AcquisitionModule.Books -> panels.books()
             AcquisitionModule.Torrents -> panels.torrents()
             AcquisitionModule.Assets -> AssetsPanel.render(activity, body, ::refresh)
-            AcquisitionModule.Creators -> AsterionRecommendations.render(activity, body, ::refresh)
+            AcquisitionModule.Creators -> CreatorArchiveUi.render(activity,body,ArchiveSection.ALL)
             AcquisitionModule.Sources -> panels.sources()
         }
         post { scrollTo(0, position) }

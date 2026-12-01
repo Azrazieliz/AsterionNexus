@@ -43,14 +43,15 @@ object CreatorArchiveUi {
 
     fun render(a:Activity,body:LinearLayout,section:ArchiveSection=ArchiveSection.ARTWORK) {
         val ui=NocturneDesign
+        val directory=section==ArchiveSection.ALL
         val heading=ui.card(a)
-        heading.addView(ui.text(a,section.label.uppercase()+" · CREATOR SOURCES",19f,ui.white,true),ui.lp(a,5))
-        heading.addView(ui.text(a,
+        heading.addView(ui.text(a,if(directory)"Creators" else section.label.uppercase()+" · CREATOR SOURCES",19f,ui.white,true),ui.lp(a,5))
+        if(!directory)heading.addView(ui.text(a,
             "Search public archives for Patreon, FANBOX, Fantia, Gumroad, OnlyFans, Fansly and other creator posts. " +
             "Search results are filtered to "+section.label+" file types. Preview availability and original-file access vary by source.",
             12f,ui.secondary),ui.lp(a,10))
         val query=EditText(a).apply{
-            hint="Creator name or Pawchive / Kemono / Coomer creator URL"
+            hint="Creator name, handle, or profile URL"
             setText(pref(a).getString("query","").orEmpty())
             setSingleLine(true);imeOptions=EditorInfo.IME_ACTION_SEARCH
             textSize=14f;setTextColor(ui.white);setHintTextColor(ui.subdued)
@@ -68,14 +69,31 @@ object CreatorArchiveUi {
         val saved=LinearLayout(a).apply{orientation=LinearLayout.VERTICAL}
         val posts=LinearLayout(a).apply{orientation=LinearLayout.VERTICAL}
         lateinit var openCreator:(ArchiveCreator,Int)->Unit
+        var runningSearch:Thread?=null
+        val searchVersion=java.util.concurrent.atomic.AtomicInteger()
+        var lastCreators=savedResults(a)
 
-        fun queue(items:List<ArchivePost>) {
+        fun queue(items:List<ArchivePost>,completePost:Boolean=false) {
             val selected=items.map{ArchiveContent.filtered(section,it)}.filter{it.files.isNotEmpty()}
-            val outcome=CreatorArchiveDownloads.enqueue(a,selected)
-            status.text=if(!AppPower.enabled(a))
-                "App OFF: no download enqueued. Re-enable downloads in the header."
-            else "${outcome.queued} queued · ${outcome.skipped} already in queue · ${outcome.deferred} remaining on page · ${outcome.failed} failed. " +
-                "Check Android Downloads for transfer progress. Retry failures by selecting the post again."
+            if(!AppPower.enabled(a)){status.text="Downloads are paused";return}
+            status.text="Queuing selected originals…"
+            thread(name="asterion-selected-creator-post"){
+                val result=runCatching{
+                    if(completePost)CreatorArchiveDownloads.enqueue(a.applicationContext,selected,selected.sumOf{it.files.size})
+                    else CreatorArchiveDownloads.enqueue(a.applicationContext,selected)
+                }
+                a.runOnUiThread{
+                    if(a.isFinishing||a.isDestroyed||!body.isAttachedToWindow)return@runOnUiThread
+                    status.text=result.fold({outcome->
+                        buildList{
+                            add("${outcome.queued} queued for TeraBox")
+                            if(outcome.skipped>0)add("${outcome.skipped} already tracked")
+                            if(outcome.deferred>0)add("${outcome.deferred} more on this page")
+                            if(outcome.failed>0)add("${outcome.failed} unavailable")
+                        }.joinToString(" · ")
+                    },{it.message?:"Originals could not be queued"})
+                }
+            }
         }
 
         fun renderSaved() {
@@ -119,14 +137,14 @@ object CreatorArchiveUi {
             val filtered=if(selected=="All")creators else creators.filter{
                 it.service.equals(selected,true)
             }
-            results.addView(ui.text(a,"CREATOR MATCHES (${filtered.size})",16f,ui.white,true),ui.lp(a,7))
+            results.addView(ui.text(a,"Creator matches (${filtered.size})",16f,ui.white,true),ui.lp(a,7))
             filtered.forEach{creator->
                 val c=ui.card(a)
                 c.addView(ui.text(a,creator.name,15f,ui.white,true),ui.lp(a,4))
-                c.addView(ui.text(a,"${creator.host.title} · ${creator.service} · ${creator.id}",
+                c.addView(ui.text(a,"${creator.host.title} · ${creator.service}",
                     12f,ui.secondary),ui.lp(a,5))
-                c.addView(ui.action(a,"BROWSE POSTS & FILES",true){openCreator(creator,0)},ui.lp(a,7))
-                c.addView(ui.action(a,"SAVE CREATOR",false){
+                c.addView(ui.action(a,"View posts",true){openCreator(creator,0)},ui.lp(a,7))
+                c.addView(ui.action(a,"Follow",false){
                     CreatorArchiveStore.set(a,creator,true)
                     renderSaved()
                     status.text="Saved "+creator.name+"; periodic updates scheduled."
@@ -143,7 +161,7 @@ object CreatorArchiveUi {
                 a.runOnUiThread{
                     outcome.onFailure {
                         status.text="${creator.host.title} unavailable: ${it.message ?: "Unknown error"}"
-                        posts.addView(ui.action(a,"OPEN ORIGINAL ARCHIVE PAGE",false){
+                        if(!directory)posts.addView(ui.action(a,"OPEN ORIGINAL ARCHIVE PAGE",false){
                             openUrl(a,creator.url)
                         },ui.lp(a,7))
                     }.onSuccess{page->
@@ -152,7 +170,7 @@ object CreatorArchiveUi {
                         header.addView(ui.text(a,creator.name,19f,ui.white,true),ui.lp(a,5))
                         header.addView(ui.text(a,creator.host.title+" · "+creator.service+" · "+creator.id,
                             12f,ui.secondary),ui.lp(a,6))
-                        header.addView(ui.action(a,"OPEN IN BROWSER",false){openUrl(a,creator.url)},ui.lp(a,5))
+                        if(!directory)header.addView(ui.action(a,"OPEN IN BROWSER",false){openUrl(a,creator.url)},ui.lp(a,5))
                         header.addView(ui.action(a,"SAVE CREATOR",false){
                             CreatorArchiveStore.set(a,creator,true);renderSaved()
                         },ui.lp(a,5))
@@ -181,8 +199,8 @@ object CreatorArchiveUi {
                                 post.files.take(3).forEach{file->
                                     card.addView(ui.text(a,file.title.take(80),11f,ui.secondary),ui.lp(a,3))
                                 }
-                                card.addView(ui.action(a,"QUEUE POST FILES",true){queue(listOf(post))},ui.lp(a,7))
-                                card.addView(ui.action(a,"OPEN POST",false){openUrl(a,post.url)},ui.lp(a,5))
+                                card.addView(ui.action(a,"Acquire post",true){queue(listOf(post),completePost=true)},ui.lp(a,7))
+                                if(!directory)card.addView(ui.action(a,"OPEN POST",false){openUrl(a,post.url)},ui.lp(a,5))
                                 posts.addView(card,ui.lp(a,8))
                             }
                             if(page.size>=50 && offset<50000)posts.addView(
@@ -195,22 +213,36 @@ object CreatorArchiveUi {
             }
         }
 
-        heading.addView(ui.action(a,"SEARCH CREATOR ARCHIVES",true){
+        filter.onItemSelectedListener=object:android.widget.AdapterView.OnItemSelectedListener{
+            override fun onItemSelected(parent:android.widget.AdapterView<*>?,view:android.view.View?,position:Int,id:Long){
+                if(lastCreators.isNotEmpty())showCreators(lastCreators)
+            }
+            override fun onNothingSelected(parent:android.widget.AdapterView<*>?)=Unit
+        }
+        fun search(){
             val name=query.text.toString().trim()
-            if(name.length<2){
-                status.text="Enter a creator name or archive creator URL"
+            if(name.length !in 2..150){
+                status.text="Enter a creator name or profile URL"
             }else{
+                val version=searchVersion.incrementAndGet()
+                runningSearch?.interrupt()
                 pref(a).edit().putInt("platform",filter.selectedItemPosition).apply()
-                status.text="Searching Pawchive, Kemono and Coomer; unavailable indexes are reported."
+                status.text="Looking up creators…"
                 results.removeAllViews();posts.removeAllViews()
-                thread(name="asterion-creator-search") {
+                lastCreators=emptyList()
+                runningSearch=thread(name="asterion-creator-search") {
                     val outcome=runCatching{CreatorArchives.search(name)}
                     a.runOnUiThread {
+                        if(version!=searchVersion.get()||a.isFinishing||a.isDestroyed||
+                            !body.isAttachedToWindow)return@runOnUiThread
                         outcome.onSuccess{
                             remember(a,name,it.creators)
-                            status.text="${it.creators.size} creator matches across ${it.checked} indexes" +
-                                (if(it.errors.isEmpty())"" else "\nUnavailable: "+
-                                    it.errors.joinToString(" | ").take(450))
+                            lastCreators=it.creators
+                            status.text=when{
+                                it.errors.isEmpty()->""
+                                it.checked==0->"Creator sources are temporarily unavailable"
+                                else->"Some creator sources are temporarily unavailable"
+                            }
                             showCreators(it.creators)
                         }.onFailure {
                             status.text="Creator search failed: ${it.message ?: "Unknown error"}"
@@ -218,14 +250,17 @@ object CreatorArchiveUi {
                     }
                 }
             }
-        },ui.lp(a,10))
+        }
+        query.setOnEditorActionListener{_,action,_->
+            if(action==EditorInfo.IME_ACTION_SEARCH){search();true}else false
+        }
+        heading.addView(ui.action(a,"Search creators",true){search()},ui.lp(a,10))
         heading.addView(status,ui.lp(a,9))
         body.addView(heading,ui.lp(a,10))
         body.addView(posts,ui.lp(a,8))
         body.addView(results,ui.lp(a,8))
         body.addView(saved,ui.lp(a,8))
-        val last=savedResults(a)
-        if(last.isNotEmpty())showCreators(last)
+        if(lastCreators.isNotEmpty())showCreators(lastCreators)
         renderSaved()
     }
 }

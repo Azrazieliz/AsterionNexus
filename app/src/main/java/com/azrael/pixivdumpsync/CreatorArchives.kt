@@ -10,6 +10,7 @@ import org.json.JSONObject
 import java.io.InputStreamReader
 import java.net.HttpURLConnection
 import java.net.URI
+import java.text.Normalizer
 import java.net.URL
 import java.security.MessageDigest
 import java.util.Locale
@@ -40,6 +41,12 @@ data class ArchiveCreatorSearch(val creators:List<ArchiveCreator>,
 object CreatorArchives {
     private val segment=Regex("[A-Za-z0-9_-]{1,150}")
     private fun validSegment(s:String)=segment.matches(s)
+    private fun creatorKey(value:String):String=Normalizer.normalize(value,Normalizer.Form.NFKC)
+        .lowercase(Locale.ROOT).filter(Char::isLetterOrDigit)
+    internal fun exactCreator(query:String,name:String,id:String):Boolean{
+        val requested=creatorKey(query)
+        return requested.isNotBlank()&&(requested==creatorKey(name)||requested==creatorKey(id))
+    }
     private fun connect(url:String):HttpURLConnection {
         val uri=URI(url)
         require(uri.scheme=="https" && CreatorArchiveHost.values().any {
@@ -87,12 +94,15 @@ object CreatorArchives {
         try{
             check(c.responseCode in 200..299){"HTTP ${c.responseCode}"}
             val hits=ArrayList<ArchiveCreator>()
+            val exact=ArrayList<ArchiveCreator>()
             InputStreamReader(c.inputStream,Charsets.UTF_8).use{stream->
                 JsonReader(stream).use{r->
                     check(r.peek()==JsonToken.BEGIN_ARRAY){"Unexpected creator index format"}
                     r.beginArray()
                     var visited=0
+                    val search=query.trimStart('@')
                     while(r.hasNext() && visited<600_000) {
+                        if(Thread.currentThread().isInterrupted)throw InterruptedException()
                         visited++
                         if(r.peek()!=JsonToken.BEGIN_OBJECT){r.skipValue();continue}
                         r.beginObject()
@@ -106,16 +116,20 @@ object CreatorArchives {
                             }
                         }
                         r.endObject()
-                        if(validSegment(id)&&validSegment(service)&&name.isNotBlank()&&
-                            (name.contains(query,true)||id.contains(query,true))) {
-                            hits+=ArchiveCreator(host,service.lowercase(Locale.ROOT),
-                                id,name.take(180))
-                            if(hits.size>=40)break
+                        if(validSegment(id)&&validSegment(service)&&name.isNotBlank()){
+                            val creator=ArchiveCreator(host,service.lowercase(Locale.ROOT),id,name.take(180))
+                            if(exactCreator(query,name,id)){
+                                exact+=creator
+                                if(exact.size>=40)break
+                            }else if(hits.size<40&&search.isNotBlank()&&
+                                (name.contains(search,true)||id.contains(search,true)||SearchExactness.matchesPhrase(search,name))){
+                                hits+=creator
+                            }
                         }
                     }
                 }
             }
-            return hits
+            return (exact+hits).distinctBy{it.url}.take(40)
         }finally{c.disconnect()}
     }
     fun search(input:String):ArchiveCreatorSearch {
@@ -136,20 +150,22 @@ object CreatorArchives {
             })}
             val results=ArrayList<ArchiveCreator>();val errors=ArrayList<String>()
             var finished=0
+            var successful=0
             val deadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(55)
             while(finished<hosts.size){
                 val remaining=deadline-System.nanoTime()
                 if(remaining<=0)break
                 val future=work.poll(remaining,TimeUnit.NANOSECONDS)?:break
                 val (found,error)=future.get()
-                results+=found;if(error!=null)errors+=error
+                results+=found
+                if(error!=null)errors+=error else successful++
                 finished++
             }
             if(finished<hosts.size)errors+="${hosts.size-finished} archive(s) timed out"
             return ArchiveCreatorSearch(results.distinctBy{it.url}
                 .sortedWith(compareByDescending<ArchiveCreator>{
-                    it.name.equals(query,true)
-                }.thenBy{it.name.lowercase(Locale.ROOT)}).take(60),errors,hosts.size)
+                    exactCreator(query,it.name,it.id)
+                }.thenBy{it.name.lowercase(Locale.ROOT)}).take(60),errors,successful)
         }finally{pool.shutdownNow()}
     }
     // No third-party arbitrary URL or path traversal is accepted from archive metadata.

@@ -158,7 +158,7 @@ class VideoDb(context: Context): SQLiteOpenHelper(context, "videoflow.sqlite", n
             """UPDATE videos SET request_origin='user',watch_id=0,
                state='queued',progress=0,attempts=0,retry_after=0,error=NULL,
                lease=lease+1,updated=?
-               WHERE url=? AND state NOT IN ('running','done')
+               WHERE url=? AND state NOT IN ('running','done','publication_pending','cloud_pending')
                  AND (request_origin!='user' OR
                       state IN ('full_only_hold','retry_wait','error','paused','dismissed'))""")
         statement.bindLong(1,System.currentTimeMillis())

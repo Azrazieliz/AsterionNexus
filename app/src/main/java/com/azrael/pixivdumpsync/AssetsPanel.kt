@@ -144,30 +144,17 @@ object AssetsPanel {
             verifyStatus.tag=token
             thread(name="asterion-model-original-probe"){
                 val verified=runCatching{
-                    com.azrael.galleryflow.HttpClient(a.applicationContext)
-                        .open(file.url).use{stream->
-                            val header=ByteArray(16)
-                            var read=0
-                            while(read<header.size){
-                                val n=stream.input.read(header,read,header.size-read)
-                                if(n<0)break
-                                read+=n
-                            }
-                            ModelOriginalPayloadFormat.detect(header.copyOf(read))
-                                ?:error("Publisher did not return a GLB or ZIP original")
-                        }
+                    ModelOriginalPayloadFormat.filename(a.applicationContext,file.url,file.title,
+                        CatalogDiscovery.safeFilename(file.title,requested))
                 }
                 a.runOnUiThread{
                     if(a.isDestroyed || a.isFinishing ||
                         !verifyStatus.isAttachedToWindow ||
                     verifyStatus.tag!==token)return@runOnUiThread
-                    verified.onSuccess{actual->
-                        val filename=file.title.replace(
-                            Regex("[^A-Za-z0-9._-]"),"_").take(95)+
-                            "."+actual.lowercase()
+                    verified.onSuccess{filename->
                         ResourceDownloads.downloadFile(
                             a,file.url,"Assets",filename,file.referer)
-                        verifyStatus.text="Publisher "+actual+" header confirmed · check Downloads for complete-file verification"
+                        verifyStatus.text="Original format confirmed · see activity for publication"
                     }.onFailure{failure->
                         verifyStatus.text="Original not queued: "+
                             (failure.message?:"Publisher file inaccessible").take(120)

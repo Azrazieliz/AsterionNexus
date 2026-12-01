@@ -19,7 +19,7 @@ data class CatalogHit(val title:String, val source:String, val url:String,
                       val kind:CatalogKind, val filename:String="", val details:String="",
                       val coverUrl:String="")
 data class CatalogOutcome(val hits:List<CatalogHit>, val failures:List<String>, val searched:Int,
-    val successful:Int=searched)
+    val successful:Int=searched,val hasMore:Boolean=false)
 
 object CatalogDiscovery {
     private fun enc(s:String)=URLEncoder.encode(s.trim(),"UTF-8")
@@ -189,7 +189,11 @@ object CatalogDiscovery {
     private const val PAGE_SIZE=30
     internal fun pageSlice(outcome:CatalogOutcome,page:Int):CatalogOutcome{
         require(page in 0..1000)
-        return outcome.copy(hits=outcome.hits.drop(page*PAGE_SIZE).take(PAGE_SIZE))
+        val first=page*PAGE_SIZE
+        return outcome.copy(
+            hits=outcome.hits.drop(first).take(PAGE_SIZE),
+            hasMore=first+PAGE_SIZE<outcome.hits.size
+        )
     }
 
     /** Stable pagination over the actual bounded provider snapshot. Providers

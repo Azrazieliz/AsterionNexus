@@ -6,6 +6,22 @@ import org.junit.Test
 class CreatorArchivesTest {
     private val creator=ArchiveCreator(CreatorArchiveHost.PAWCHIVE,"patreon","1234","Test Artist")
 
+    @Test fun exactCreatorNamesAndHandlesSurviveUnicodeAndSeparators(){
+        assertTrue(CreatorArchives.exactCreator("@Sample_Artist","Sample Artist","1234"))
+        assertTrue(CreatorArchives.exactCreator("@Ｓａｍｐｌｅ","One Profile","sample"))
+        assertFalse(CreatorArchives.exactCreator("Sample Artist","Sample Artist Studio","1234"))
+        assertFalse(CreatorArchives.exactCreator("@","Sample Artist","1234"))
+    }
+
+    @Test fun directoryKeepsAllOriginalsInTheSelectedPost(){
+        val post=ArchivePost(creator,"post","Mixed media","",listOf(
+            ArchiveFile("art.png","https://file.pawchive.pw/data/aa/art.png"),
+            ArchiveFile("book.epub","https://file.pawchive.pw/data/bb/book.epub")
+        ))
+        assertEquals(post,ArchiveContent.filtered(ArchiveSection.ALL,post))
+        assertEquals(listOf(post.files.first()),ArchiveContent.filtered(ArchiveSection.ARTWORK,post).files)
+    }
+
     @Test fun creatorUrlsRequireExactTrustedHostsAndPaths(){
         assertEquals("1234",CreatorArchives.parseCreatorUrl(
             "https://pawchive.pw/patreon/user/1234")?.id)

@@ -20,6 +20,7 @@ internal object OpenWebModelSearch {
     data class Candidate(val title:String,val url:String,val format:String,
                          val host:String,val thumbnail:String?=null,
                          val referer:String?=null)
+    data class Report(val candidates:List<Candidate>,val errors:List<String>,val successful:Int)
 
     private val modelExtensions=setOf(
         "blend","fbx","obj","stl","gltf","glb","dae",
@@ -219,13 +220,16 @@ internal object OpenWebModelSearch {
 
     /** Errors stay visible, never substituted with paid pages or fake assets. */
     fun find(term:String,onFound:((List<Candidate>)->Unit)?=null):
-        Pair<List<Candidate>,List<String>>{
+        Pair<List<Candidate>,List<String>> = findDetailed(term,onFound).let{it.candidates to it.errors}
+
+    fun findDetailed(term:String,onFound:((List<Candidate>)->Unit)?=null):Report{
         require(term.trim().length>=2){"Enter a model name"}
         // Public web index plus independent federated and CC0 catalogs.
         // Keep genuine downloadable files only, not landing-page results.
         val names=listOf("Bing")
         val errors=ArrayList<String>()
         val gathered=ArrayList<Candidate>()
+        var successful=0
         val pool=Executors.newFixedThreadPool(6)
         try{
             val completion=java.util.concurrent.ExecutorCompletionService<
@@ -275,7 +279,7 @@ internal object OpenWebModelSearch {
                     }
                     if(matching.isNotEmpty())runCatching{onFound(matching)}
                 }
-                if(error!=null)errors.add(label+": "+error)
+                if(error!=null)errors.add(label+": "+error) else successful++
             }
             if(finished<submitted)errors.add(
                 (submitted-finished).toString()+" model-index requests timed out")
@@ -284,6 +288,6 @@ internal object OpenWebModelSearch {
             SearchExactness.matches(term,it.title+" "+
                 URI(it.url).path.substringAfterLast('/').replace('_',' ').replace('-',' '))
         }.distinctBy{SearchRanking.canonicalKey(it.url)}.take(120).toList()
-        return result to errors
+        return Report(result,errors,successful)
     }
 }
