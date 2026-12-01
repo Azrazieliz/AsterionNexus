@@ -1314,7 +1314,22 @@ object SourceIndex {
             ?:return
         if(!manual && (!source.enabled || source.adapter!="generic"))return
         if(!manual){
-            scanNow(app,source.area)
+            // Preserve the targeted nature of a live check. A non-manual
+            // request must never expand into a scan of all module sources.
+            thread(name="asterion-source-specific-live"){
+                if(!busy.compareAndSet(false,true)){
+                    scheduleCatchup(app,force=true)
+                    return@thread
+                }
+                try{
+                    runCatching{scanOne(app,source,manual=false)}.onFailure{error->
+                        SourceIndexDb(app).use{it.failure(address,error.message?:"Source check failed")}
+                    }
+                }finally{
+                    busy.set(false)
+                    if(AppPower.enabled(app))scheduleCatchup(app,force=true)
+                }
+            }
             return
         }
         val prefs=requests(app)
