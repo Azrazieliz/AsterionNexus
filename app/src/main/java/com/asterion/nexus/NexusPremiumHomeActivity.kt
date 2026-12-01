@@ -111,7 +111,11 @@ class NexusPremiumHomeActivity : ComponentActivity() {
         activeSection=route
     }
     private fun returnToPrevious():Boolean{
-        if(routeHistory.isEmpty())return false
+        if(routeHistory.isEmpty()){
+            if(activeSection=="Home")return false
+            activeSection="Home"
+            return true
+        }
         activeSection=routeHistory.removeAt(routeHistory.lastIndex)
         return true
     }
@@ -514,22 +518,7 @@ private fun NexusHome(
             showStorage->showStorage=false
             showTools->{showTools=false;toolGroup=""}
             showSearch->{focus.clearFocus();showSearch=false;onQuery("")}
-            specialistOrigin.isNotBlank()&&(acquisitionModule!=null||coreContext||episodeContext||cloudContext)->{
-                val previous=specialistOrigin;specialistOrigin="";onRoute(previous)
-            }
-            section.startsWith("Indexed sources:")->{
-                val previous=specialistOrigin;specialistOrigin=""
-                onRoute(previous.ifBlank{"Modules"})
-            }
-            acquisitionModule!=null||section in setOf("Transfers","Creators","Indexed sources")->select("Downloading","Modules")
-            episodeContext->select("Library","Folders")
-            section in setOf("Taxonomy","Asterion Bridges")->select("Organising","Activity")
-            section in setOf("Collections","Preference suggestions")->select("Library",libraryContext)
-            coreContext->select(destination,context)
-            cloudContext->select("Library",libraryContext)
-            else->if(!onReturn()){
-                if(section!="Home")onRoute("Home") else activity.finish()
-            }
+            else->if(!onReturn())activity.finish()
         }
     }
     val openNavigation by rememberUpdatedState(newValue={chromeVisible=true;showMore=true})
@@ -544,8 +533,8 @@ private fun NexusHome(
         }
     }
     LaunchedEffect(scrollEpoch){if(scrollEpoch>0){kotlinx.coroutines.delay(750L);chromeVisible=true}}
-    LaunchedEffect(section){chromeVisible=true;showStorage=false;showTools=false;toolGroup=""}
-    val mediaWorkspace=section in setOf("Home","Library","CoreGallery","Suggestions","Collections","Preference suggestions")
+    LaunchedEffect(section){chromeVisible=true;showMore=false;showStorage=false;showTools=false;toolGroup=""}
+    val mediaWorkspace=section in setOf("Home","Library","CoreGallery","Collections","Preference suggestions")
     CompositionLocalProvider(LocalNexusChromeVisible provides (!showSearch&&(chromeVisible||showMore||showTools||showStorage))){
     Box(Modifier.fillMaxSize().background(CanvasColor).imePadding().nestedScroll(scrollObserver)
         .semantics{customActions=listOf(CustomAccessibilityAction("Open navigation"){showMore=true;true})}

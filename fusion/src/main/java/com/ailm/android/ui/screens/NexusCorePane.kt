@@ -112,6 +112,7 @@ private fun NexusAutomationActivity(vm:AppViewModel,onRoute:(String)->Unit,activ
     val running=status in setOf("queued","running","pausing")
     val paused=status in setOf("paused","stopped","interrupted")
     val ready=info["automation_readiness_ready"]==true
+    val waitingForKnowledge=info["automation_readiness_deferred_knowledge_reconciliation"]==true
     fun count(key:String)=(info["automation_"+key] as? Number)?.toInt()?.coerceAtLeast(0)?:0
     val total=count("total")
     val processed=count("processed")
@@ -191,18 +192,25 @@ private fun NexusAutomationActivity(vm:AppViewModel,onRoute:(String)->Unit,activ
                 }
             }
         }
-        if(status!=null)item{
+        item{
             Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)){
                 if(running){
                     OutlinedButton(onClick={vm.pauseLibraryAutomation(context)},enabled=status!="pausing"){Text("Pause")}
-                }else if(ready){
+                }else{
+                    // Readiness is checked again by the real job admission path.
+                    // A stale overview must not swallow Start, and safe knowledge
+                    // reconciliation may legitimately queue work for later.
                     Button(onClick={
                         if(paused)vm.resumeLibraryAutomation(context)
                         else start()
-                    }){Text(if(paused)"Resume" else "Organise")}
-                }else TextButton(onClick={onRoute("Core:Automation")}){Text("Resolve processing setup")}
+                    }){Text(if(paused)"Resume" else if(waitingForKnowledge)"Queue organisation" else "Organise")}
+                    if(!ready&&!waitingForKnowledge)TextButton(onClick={onRoute("Core:Automation")}){Text("Setup")}
+                }
                 if(reviews>0)TextButton(onClick={onRoute("Review")}){Text("$reviews to review")}
             }
+        }
+        if(!state.lastActionMessage.isNullOrBlank())item{
+            Text(state.lastActionMessage.orEmpty(),style=MaterialTheme.typography.bodyMedium,color=MaterialTheme.colorScheme.onSurfaceVariant)
         }
         val message=info["automation_message"]?.toString().orEmpty()
         if(message.isNotBlank())item{

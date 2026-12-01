@@ -658,7 +658,7 @@ private fun cloudPreview(
                     } else null
                 } else null
                 client.requireScope(item.scope)
-                if(image!=null&&image.allocationByteCount<=4*1024*1024)cloudPreviewCache.put(cacheKey,image)
+                if(image!=null&&image.allocationByteCount<=8*1024*1024)cloudPreviewCache.put(cacheKey,image)
                 image to false
             }
             if (card) onCard?.invoke()
@@ -678,7 +678,7 @@ private fun cloudPreview(
 
 private val cloudCardTypes = LruCache<String, Boolean>(8192)
 // Only decoded thumbnails in a bounded in-memory cache, never cloud originals.
-private val cloudPreviewCache=object:LruCache<String,Bitmap>(24*1024*1024){
+private val cloudPreviewCache=object:LruCache<String,Bitmap>(40*1024*1024){
     override fun sizeOf(key:String,value:Bitmap):Int=value.allocationByteCount.coerceAtLeast(1)
 }
 

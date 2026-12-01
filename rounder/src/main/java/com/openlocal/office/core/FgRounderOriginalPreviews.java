@@ -43,7 +43,7 @@ public final class FgRounderOriginalPreviews {
     }
     private File cache(String path,long size,long modified)throws Exception{
         String identity=cloud.metadataScope()+":"+path;
-        String key=digest(size<0?identity:identity+":"+size+":"+modified);
+        String key=digest((size<0?identity:identity+":"+size+":"+modified)+":hq-v2");
         File shard=new File(new File(context.getFilesDir(),"rounder-original-preview-v1"),
             key.substring(0,2));
         if(!shard.isDirectory()&&!shard.mkdirs())
@@ -58,7 +58,7 @@ public final class FgRounderOriginalPreviews {
     }
     private static void prune(File shard){
         File[] files=shard.listFiles((d,name)->name.endsWith(".jpg"));
-        if(files==null||files.length<20)return;
+        if(files==null)return;
         Arrays.sort(files,Comparator.comparingLong(File::lastModified).reversed());
         long used=0;
         // 256 shards x 2 MiB ~= 512 MiB maximum private derived-thumbnail budget.
@@ -106,8 +106,8 @@ public final class FgRounderOriginalPreviews {
                bounds.outWidth>100000||bounds.outHeight>100000)
                 throw new IOException("Original image is not decodable within preview budget");
             int sample=1;
-            while(bounds.outWidth/sample>800||bounds.outHeight/sample>800||
-                  (long)(bounds.outWidth/sample)*(bounds.outHeight/sample)>900000)
+            while(bounds.outWidth/sample>1440||bounds.outHeight/sample>1440||
+                  (long)(bounds.outWidth/sample)*(bounds.outHeight/sample)>1800000)
                 sample*=2;
             BitmapFactory.Options options=new BitmapFactory.Options();
             options.inSampleSize=sample;
@@ -118,7 +118,7 @@ public final class FgRounderOriginalPreviews {
                 cached.getName()+"."+java.util.UUID.randomUUID()+".part");
             try{
                 try(FileOutputStream out=new FileOutputStream(temp)){
-                    if(!result.compress(Bitmap.CompressFormat.JPEG,82,out))
+                    if(!result.compress(Bitmap.CompressFormat.JPEG,90,out))
                         throw new IOException("Original preview encoding failed");
                 }
                 if(!temp.renameTo(cached)){
@@ -130,7 +130,7 @@ public final class FgRounderOriginalPreviews {
                 temp.delete();
             }
             if(!validJpeg(cached))throw new IOException("Encoded preview invalid");
-            if((WRITES.incrementAndGet()&63)==0)prune(cached.getParentFile());
+            WRITES.incrementAndGet();prune(cached.getParentFile());
             return new FileInputStream(cached);
         }finally{
             DECODERS.release();
