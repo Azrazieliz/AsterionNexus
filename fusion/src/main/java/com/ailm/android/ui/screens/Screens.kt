@@ -1240,7 +1240,7 @@ private fun FolderBrowserScreen(
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Text("Folder Browser", style = MaterialTheme.typography.headlineMedium)
+        if(!LocalEmbeddedCore.current)Text("Folder Browser", style = MaterialTheme.typography.headlineMedium)
         Card(modifier = Modifier.fillMaxWidth()) {
             Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text("Selected folder")
@@ -1827,7 +1827,7 @@ private fun LegacyLibraryBrowserScreen(
     ) {
         item(span = { GridItemSpan(maxLineSpan) }) {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 12.dp)) {
-                Text("Library", style = MaterialTheme.typography.headlineMedium)
+                if(!LocalEmbeddedCore.current)Text("Library", style = MaterialTheme.typography.headlineMedium)
                 TextButton(onClick = onBrowseCloudFiles) { Text("Browse TeraBox / Round Sync files") }
                 if (cloudOpenFeedback.isNotBlank()) {
                     AsterionStatusNotice(cloudOpenFeedback, isError = true)
@@ -2546,7 +2546,7 @@ private fun ImageViewerScreen(
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         if (selected == null) {
-            Text("Viewer", style = MaterialTheme.typography.headlineMedium)
+            if(!LocalEmbeddedCore.current)Text("Viewer", style = MaterialTheme.typography.headlineMedium)
             AsterionEmptyState(
                 title = "No image selected",
                 detail = "Open an image from the library or search results.",
@@ -4011,7 +4011,7 @@ private fun RecognitionWorkbenchScreen(
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Text("AI Workbench", style = MaterialTheme.typography.headlineMedium)
+        if(!LocalEmbeddedCore.current)Text("AI Workbench", style = MaterialTheme.typography.headlineMedium)
 
         Card(modifier = Modifier.fillMaxWidth()) {
             Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -4168,7 +4168,7 @@ private fun AiTaskFilterScreen(
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Text(title, style = MaterialTheme.typography.headlineMedium)
+        if(!LocalEmbeddedCore.current)Text(title, style = MaterialTheme.typography.headlineMedium)
         Text("Matching tasks: ${filtered.size}")
 
         if (filtered.isEmpty()) {
@@ -4603,7 +4603,7 @@ private fun AiModelManagerScreen(
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text("Models", style = MaterialTheme.typography.headlineMedium)
+            if(!LocalEmbeddedCore.current)Text("Models", style = MaterialTheme.typography.headlineMedium)
             Text(
                 "${state.aiInstalledModels.size} installed · ${executionReadyModels.size} execution-ready",
                 style = MaterialTheme.typography.bodyMedium,
@@ -5055,7 +5055,7 @@ private fun KnowledgePackManagerScreen(
             .padding(horizontal = 14.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Text("Knowledge Management", style = MaterialTheme.typography.headlineMedium)
+        if(!LocalEmbeddedCore.current)Text("Knowledge Management", style = MaterialTheme.typography.headlineMedium)
 
         Card(modifier = Modifier.fillMaxWidth()) {
             Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -5209,7 +5209,7 @@ private fun FusionDatabaseScreen(
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text("Fusion", style = MaterialTheme.typography.headlineMedium)
+            if(!LocalEmbeddedCore.current)Text("Fusion", style = MaterialTheme.typography.headlineMedium)
             Text(
                 "Library health and maintenance",
                 style = MaterialTheme.typography.bodyMedium,
@@ -5315,7 +5315,7 @@ private fun RuntimeLogsScreen(
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Text("Logs", style = MaterialTheme.typography.headlineMedium)
+        if(!LocalEmbeddedCore.current)Text("Logs", style = MaterialTheme.typography.headlineMedium)
 
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Button(onClick = onRefresh) { Text("Refresh") }
@@ -5483,7 +5483,7 @@ private fun SearchScreen(
             .padding(horizontal = 14.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        Text(if (mode == "semantic") "Semantic search" else "Search", style = MaterialTheme.typography.headlineMedium)
+        if(!LocalEmbeddedCore.current)Text(if (mode == "semantic") "Semantic search" else "Search", style = MaterialTheme.typography.headlineMedium)
 
         OutlinedTextField(
             value = query,
@@ -5725,7 +5725,7 @@ private fun SettingsScreen(
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
-        Text("Settings", style = MaterialTheme.typography.headlineMedium)
+        if(!LocalEmbeddedCore.current)Text("Settings", style = MaterialTheme.typography.headlineMedium)
         Card(modifier = Modifier.fillMaxWidth()) {
             Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text("Artwork library", style = MaterialTheme.typography.titleMedium)
@@ -5814,7 +5814,7 @@ private fun StatisticsScreen(
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Text("Statistics", style = MaterialTheme.typography.headlineMedium)
+        if(!LocalEmbeddedCore.current)Text("Statistics", style = MaterialTheme.typography.headlineMedium)
 
         Button(onClick = onRefresh) {
             Text("Refresh Statistics")
@@ -6088,7 +6088,7 @@ private fun MapListScreen(
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Text(title, style = MaterialTheme.typography.headlineMedium)
+        if(!LocalEmbeddedCore.current)Text(title, style = MaterialTheme.typography.headlineMedium)
         if (!subtitle.isNullOrBlank()) {
             Text(subtitle)
         }
@@ -6337,7 +6337,7 @@ private fun TagScreen(
         modifier = Modifier.fillMaxSize().padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Text("Tags", style = MaterialTheme.typography.headlineMedium)
+        if(!LocalEmbeddedCore.current)Text("Tags", style = MaterialTheme.typography.headlineMedium)
         Text(
             "Create and organize tags directly in your library.",
             style = MaterialTheme.typography.bodyMedium,
@@ -6505,7 +6505,7 @@ private fun AsterionAboutScreen(onNavigate: (AppDestination) -> Unit) {
                 .height(260.dp),
             contentScale = ContentScale.Fit,
         )
-        Text("AsterionCore", style = MaterialTheme.typography.headlineMedium)
+        if(!LocalEmbeddedCore.current)Text("AsterionCore", style = MaterialTheme.typography.headlineMedium)
         Text(
             "Illustration intelligence, organized.",
             style = MaterialTheme.typography.bodyMedium,
@@ -6635,7 +6635,7 @@ private fun FileManagerScreen(
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Text("File Manager", style = MaterialTheme.typography.headlineMedium)
+        if(!LocalEmbeddedCore.current)Text("File Manager", style = MaterialTheme.typography.headlineMedium)
         Text("Select folders and images, then run SAF file operations from the right panel.")
 
         Row(
