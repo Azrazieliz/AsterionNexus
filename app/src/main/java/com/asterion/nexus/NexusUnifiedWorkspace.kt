@@ -181,7 +181,8 @@ fun NexusWorkspace(
     when(section){
         "EpisodeAssembly"->NexusEpisodeAssemblyPane(onLibraryRefresh)
         "Modules"->NexusDonorModules(onCoreRoute)
-        "Suggestions"->NexusAcquisitionCatalog(true,onLibraryRefresh){onCoreRoute("Creators")}
+        "Suggestions"->NexusAcquisitionCatalog(true,onLibraryRefresh){onCoreRoute("Modules")}
+        "Indexed sources"->NexusAcquisitionCatalog(false,onLibraryRefresh){onCoreRoute("Modules")}
         "Creators"->NexusFollowingPane("ALL",onManageSpecialist=onCoreRoute){onCoreRoute("Suggestions")}
         "Search"->NexusUnifiedSearch(onLibraryRefresh)
         "Transfers"->NexusUnifiedTransfers(onOpen)
@@ -731,7 +732,7 @@ internal suspend fun acquireNexusEntry(activity:Activity,item:NexusUnifiedEntry)
 private fun NexusDonorModules(onRoute: (String) -> Unit){
     LazyVerticalGrid(columns=GridCells.Adaptive(112.dp),contentPadding=PaddingValues(4.dp),
         horizontalArrangement=Arrangement.spacedBy(2.dp),verticalArrangement=Arrangement.spacedBy(2.dp)){
-        items(AcquisitionModule.entries,key={it.name}){ module ->
+        items(AcquisitionModule.primary,key={it.name}){ module ->
             Column(Modifier.fillMaxWidth().heightIn(min=86.dp).clickable { onRoute(module.route) }
                 .padding(8.dp),horizontalAlignment=Alignment.CenterHorizontally,
                 verticalArrangement=Arrangement.Center){
