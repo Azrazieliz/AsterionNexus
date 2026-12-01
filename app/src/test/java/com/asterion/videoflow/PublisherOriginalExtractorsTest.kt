@@ -206,6 +206,16 @@ class PublisherOriginalExtractorsTest {
         assertTrue(PublisherOriginalExtractors.fromHtml(selected,
             "<main><img src='https://cdn.cosplaytele.com/photo.jpg'/></main>").isEmpty())
     }
+    @Test fun xchinaSelectedHtml5PromotionKeepsExactOriginalIdentity(){
+        val selected="https://en.xchina.co/video/6b0186908cd75"
+        val html="<main><div id='video-player'><video "+
+            "src='/hls/6b0186908cd75/master.m3u8?sign=fresh'></video></div></main>"
+        assertEquals("https://en.xchina.co/hls/6b0186908cd75/master.m3u8?sign=fresh",
+            PublisherOriginalExtractors.fromHtml(selected,html).single().url)
+        val unrelated=html.replace("/hls/6b0186908cd75/","/hls/deadbeefdeadbeef/")
+        assertTrue(PublisherOriginalExtractors.fromHtml(selected,unrelated).isEmpty())
+    }
+
     @Test fun xchinaMissingSelectedHlsNeverPromotesAnArticlePreview(){
         val selected="https://en.xchina.co/video/6b0186908cd75"
         val unrelated="<main><article><video src='https://en.xchina.co/"+
