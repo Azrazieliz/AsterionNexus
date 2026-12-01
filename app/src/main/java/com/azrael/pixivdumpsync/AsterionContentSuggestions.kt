@@ -128,8 +128,8 @@ object AsterionContentSuggestions {
             else->listOf(mode)
         }
         val pageSize=100
-        val indexed=SourceIndexDb(a).use{it.discoveryPage(areas,page.coerceAtLeast(0)*pageSize,pageSize)}
         val evidence=preferenceEvidence(a)
+        val indexed=SourceIndexDb(a).use{it.discoveryPage(areas,page.coerceAtLeast(0)*pageSize,pageSize,catalogueTerms(evidence))}
         return DiscoveryPage(rankDiscovery(available(a,indexed),evidence.follows,evidence.core,
             evidence.library,evidence.feedback),indexed.size==pageSize)
     }
@@ -168,19 +168,38 @@ object AsterionContentSuggestions {
             }
         }
 
-    /** Retrieve relevant candidates from the entire durable index, not just
-     * whichever 100 entries were indexed most recently. Bound the evidence
-     * queries and candidate pool so Home does not load the catalogue into RAM. */
+    /** Balanced, bounded evidence for catalogue-wide ordering. Private
+     * preference terms remain local; external requests use approved topics. */
+    internal fun catalogueTerms(core:List<String>,follows:List<String>,library:List<String>,
+                                accepted:List<String>):List<Pair<String,Int>>{
+        val evidence=listOf(core to 32,follows to 36,library to 22,accepted to 30)
+        val selected=linkedMapOf<String,Int>()
+        // Each evidence family gets an opportunity, rather than allowing a
+        // large followed-creator list to crowd out the entire learned profile.
+        for((values,weight) in evidence){
+            val terms=values.asSequence().map{it.trim().lowercase(Locale.ROOT)}
+                .filter{it.length in 3..120&&words(it).isNotEmpty()}
+                .distinct().take(3)
+            for(term in terms)selected[term]=maxOf(selected[term]?:0,weight)
+        }
+        if(selected.size<12){
+            for((values,weight) in evidence){
+                for(term in values.asSequence().flatMap{words(it).asSequence()}.distinct().take(6)){
+                    if(selected.size>=12)break
+                    selected.putIfAbsent(term,weight/2)
+                }
+            }
+        }
+        return selected.entries.map{it.key to it.value}.take(12)
+    }
+    private fun catalogueTerms(evidence:Evidence)=catalogueTerms(evidence.core,evidence.follows,evidence.library,
+        evidence.feedback.filter{it.accepted}.sortedByDescending{it.updatedAt}.take(24).map{it.title})
+
+    /** Home and Discover use the same globally ordered candidate ledger. */
     fun homeRecommendations(a:Activity):List<Pick>{
         val evidence=preferenceEvidence(a)
-        val accepted=evidence.feedback.asSequence().filter{it.accepted}
-            .sortedByDescending{it.updatedAt}.take(24).map{it.title}.toList()
-        val phrases=(evidence.core.take(8)+evidence.follows.take(8)+evidence.library.take(8)+accepted)
-            .map{it.trim()}.filter{it.length in 3..120}.distinctBy{it.lowercase(Locale.ROOT)}
-        val terms=(phrases.take(16)+phrases.flatMap{words(it)}.take(12)).distinct().take(24)
         val candidates=SourceIndexDb(a).use{db->
-            (terms.flatMap{db.nexusPage(it,null,null,0,24,true)}+
-                db.discoveryPage(emptyList(),0,100)).distinctBy{SearchRanking.canonicalKey(it.url)}
+            db.discoveryPage(emptyList(),0,120,catalogueTerms(evidence))
         }
         return rankDiscovery(available(a,candidates),evidence.follows,evidence.core,
             evidence.library,evidence.feedback).filter{it.relevance>0}.take(12)
