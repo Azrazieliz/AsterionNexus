@@ -5,7 +5,7 @@ import java.util.Locale
 /** Remote directories are authoritative; no global file-type flattening.
  * A folder must remain reachable even if its contents are not media for this tab. */
 internal object NexusFolderPolicy {
-    private val comicFolders = setOf("manga", "manhwa", "manhua", "comics", "webtoons", "graphic novels", "doujin", "doujinshi")
+    private val comicFolders = setOf("manga", "manhwa", "manwha", "manhua", "comics", "webtoons", "graphic novels", "doujin", "douhjin", "doujinshi", "douhjinshi")
     private val bookFolders = comicFolders + setOf("books", "ebooks", "novels", "light novels", "web novels", "literature")
     private val artFolders = setOf("art", "artwork", "artworks", "illustrations", "gallery", "pixiv", "cosplay", "photography", "fan art")
     private val videoFolders = setOf("video", "videos", "anime", "films", "movies", "episodes", "tv shows")
