@@ -131,7 +131,7 @@ object AsterionContentSuggestions {
         val evidence=preferenceEvidence(a)
         val indexed=SourceIndexDb(a).use{it.discoveryPage(areas,page.coerceAtLeast(0)*pageSize,pageSize,catalogueTerms(evidence))}
         return DiscoveryPage(rankDiscovery(available(a,indexed),evidence.follows,evidence.core,
-            evidence.library,evidence.feedback),indexed.size==pageSize)
+            evidence.library,evidence.feedback).filter{it.relevance>0},indexed.size==pageSize)
     }
 
     private data class Evidence(val follows:List<String>,val core:List<String>,
@@ -159,14 +159,17 @@ object AsterionContentSuggestions {
         return Evidence(following(a),coreTerms(),library,choices(a))
     }
 
-    private fun available(a:Activity,indexed:List<IndexedItem>):List<IndexedItem> =
-        SearchResultsDb(a).use{saved->
+    private fun available(a:Activity,indexed:List<IndexedItem>):List<IndexedItem>{
+        val registered=NexusSourceScope.registeredHosts(a)
+        return SearchResultsDb(a).use{saved->
             VideoDb(a).use{videos->
-                indexed.filter{x->!ProviderRetirement.isRetired(x.url)&&
-                    !ProviderRetirement.isRetired(x.source)&&!saved.hasQueuedUrl(x.url)&&
-                    (x.kind!="video"||!videos.hasVideo(x.url))}
+                indexed.filter{x->x.discoveryQuery!=null&&
+                    !NexusSourceScope.covered(registered,x.url,x.source,x.referer)&&
+                    !ProviderRetirement.isRetired(x.url)&&!ProviderRetirement.isRetired(x.source)&&
+                    !saved.hasQueuedUrl(x.url)&&(x.kind!="video"||!videos.hasVideo(x.url))}
             }
         }
+    }
 
     /** Balanced, bounded evidence for catalogue-wide ordering. Private
      * preference terms remain local; external requests use approved topics. */
