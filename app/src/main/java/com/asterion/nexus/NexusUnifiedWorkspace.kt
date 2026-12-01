@@ -1056,30 +1056,9 @@ private fun NexusUnifiedTransfers(onOpen:(Uri,String,String,Int)->Unit){
             else->row.state!="DONE"
         }}
     }
-    Column(Modifier.fillMaxSize().padding(horizontal=20.dp,vertical=12.dp)){
-        UnifiedHeading("Transfers",
-            "Every native download queue in one place, with retained progress and recovery")
-        Row(horizontalArrangement=Arrangement.spacedBy(8.dp),
-            verticalAlignment=Alignment.CenterVertically){
-            Text(status,color=C_MUTED,fontSize=12.sp,modifier=Modifier.weight(1f),
-                maxLines=2)
-            TextButton(onClick={showCounts=true;refresh()}){Text("Counts")}
-            UnifiedButton(if(refreshing)"Reading…" else "Refresh",!refreshing){refresh()}
-        }
-        Row(verticalAlignment=Alignment.CenterVertically){
-            Text(if(powered)"Downloads enabled" else "Downloads paused",color=C_TEXT,modifier=Modifier.weight(1f))
-            Switch(checked=powered,onCheckedChange={enabled->
-                powered=enabled;scope.launch{runCatching{withContext(Dispatchers.IO){com.azrael.pixivdumpsync.AppPower.set(ctx,enabled)}}.onFailure{powered=com.azrael.pixivdumpsync.AppPower.enabled(ctx);status="Download setting unavailable"}}
-            })
-        }
-        Row(Modifier.fillMaxWidth().horizontalScroll(
-            rememberScrollState()).padding(vertical=10.dp),
-            horizontalArrangement=Arrangement.spacedBy(6.dp)){
-            listOf("Unfinished","Active","Issues","Saved","All").forEach{option->
-                FilterChip(selected=filter==option,onClick={filter=option},
-                    label={Text(option,fontSize=12.sp)})
-            }
-        }
+    var transferOptions by remember{mutableStateOf(false)}
+    Box(Modifier.fillMaxSize()){
+    Column(Modifier.fillMaxSize().padding(horizontal=4.dp)){
         LazyColumn(verticalArrangement=Arrangement.spacedBy(9.dp)){
             items(visible,key={it.key}){item->
                 Card(colors=CardDefaults.cardColors(containerColor=C_CARD),
@@ -1152,6 +1131,31 @@ private fun NexusUnifiedTransfers(onOpen:(Uri,String,String,Int)->Unit){
             }
         }
     }
+    if(LocalNexusChromeVisible.current)NexusFloatingPill(Modifier.align(Alignment.TopStart).padding(6.dp)){
+        Box{
+            NexusFloatingAction("Filter","Transfer filters and controls"){transferOptions=true}
+            DropdownMenu(expanded=transferOptions,onDismissRequest={transferOptions=false}){
+                listOf("Unfinished","Active","Issues","Saved","All").forEach{option->
+                    DropdownMenuItem(text={Text(option)},onClick={transferOptions=false;filter=option})
+                }
+                HorizontalDivider()
+                DropdownMenuItem(text={Text(if(powered)"Pause downloads" else "Resume downloads")},onClick={
+                    transferOptions=false
+                    val enabled=!powered
+                    powered=enabled;scope.launch{
+                        runCatching{withContext(Dispatchers.IO){com.azrael.pixivdumpsync.AppPower.set(ctx,enabled)}}.onFailure{
+                            powered=com.azrael.pixivdumpsync.AppPower.enabled(ctx);status="Download setting unavailable"
+                        }
+                    }
+                })
+                DropdownMenuItem(text={Text("Counts")},onClick={transferOptions=false;showCounts=true;refresh()})
+                DropdownMenuItem(text={Text("Refresh")},enabled=!refreshing,onClick={transferOptions=false;refresh()})
+                if(status.isNotBlank())DropdownMenuItem(text={Text(status)},enabled=false,onClick={})
+            }
+        }
+    }
+    }
+
     if(showCounts){
         AlertDialog(onDismissRequest={showCounts=false},title={Text("Source ledger counts")},
             text={
@@ -1803,7 +1807,6 @@ private fun NexusUnifiedIntelligence(){
     }
     LaunchedEffect(page){run()}
     Column(Modifier.fillMaxSize().padding(horizontal=20.dp,vertical=12.dp)){
-        UnifiedHeading("Intelligence","Models, tasks, hardware and runtime health")
         Row(horizontalArrangement=Arrangement.spacedBy(6.dp)){
             listOf("Models","Queue","Hardware","Health").forEach{choice->
                 FilterChip(selected=page==choice,onClick={page=choice},
