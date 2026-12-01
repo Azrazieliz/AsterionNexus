@@ -185,7 +185,7 @@ fun NexusWorkspace(
         "EpisodeAssembly"->NexusEpisodeAssemblyPane(onLibraryRefresh)
         "Modules"->NexusDonorModules(onCoreRoute)
         "Suggestions"->NexusAcquisitionCatalog(true,onLibraryRefresh){onCoreRoute("Creators")}
-        "Creators"->NexusFollowingPane("ALL"){onCoreRoute("Suggestions")}
+        "Creators"->NexusFollowingPane("ALL",onManageSpecialist=onCoreRoute){onCoreRoute("Suggestions")}
         "Search"->NexusUnifiedSearch(onLibraryRefresh)
         "Transfers"->NexusUnifiedTransfers(onOpen)
         "Asterion Bridges"->NexusPartnerPane()
