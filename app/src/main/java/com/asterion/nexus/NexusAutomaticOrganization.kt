@@ -92,6 +92,7 @@ object NexusAutomaticOrganization {
         var scanned=0;var moved=0;var review=0;var deferred=0
         val failures=mutableSetOf<String>()
         val settings=prefs(c)
+        val registry=NexusRegistry(c)
         val blocked=NexusCloudOperations.priorMoves(c,account).toMutableSet()
         scoped(c,account){client,sources->
             val start=settings.getInt(account+":source_cursor",0).coerceIn(0,sourceIds.lastIndex)
@@ -140,21 +141,41 @@ object NexusAutomaticOrganization {
                         val name=path.substringAfterLast('/')
                         val ext=name.substringAfterLast('.',"").lowercase(Locale.ROOT)
                         val kind=FgRounderSources.classify(name)
+                        val fsId=item.optLong("fs_id",0)
+                        val bytes=item.optLong("size",-1)
+                        fun needsReview(reason:String,folder:String=""){
+                            review++
+                            registry.noteOrganizationReview(account,path,fsId,bytes,reason,folder)
+                        }
                         val identityAsset=kind=="image"||kind=="model"
                         // Nested folders can carry package/collection structure. Only independent
                         // book/document containers are automatically detached there; the rest
                         // remain intact until the existing identity/dependency workflow resolves them.
-                        if((folder!=root&&ext !in independentContainers)||(kind !in sourceKinds&&!identityAsset)||(!completeSiblings&&ext !in independentContainers)||
-                            name.substringBeforeLast('.').lowercase(Locale.ROOT) in sidecarStems){review++;continue}
                         val route=sources.route(path)
-                        if(route==null||route.source!=id||path.startsWith(route.destination+"/")){deferred++;continue}
+                        if(route!=null&&path.startsWith(route.destination+"/")){
+                            registry.resolveOrganizationReview(account,path,fsId);continue
+                        }
+                        if(route==null||route.source!=id){
+                            needsReview("No established destination");continue
+                        }
+                        if((folder!=root&&ext !in independentContainers)||
+                            name.substringBeforeLast('.').lowercase(Locale.ROOT) in sidecarStems){
+                            needsReview("Related files or package structure need verification",route.destination);continue
+                        }
+                        if(kind !in sourceKinds&&!identityAsset){
+                            needsReview("File type or dependency classification unresolved",route.destination);continue
+                        }
+                        if(!completeSiblings&&ext !in independentContainers){
+                            needsReview("Complete related-file listing unavailable",route.destination);continue
+                        }
                         try{
                             val current=NexusCloudOperations.inspect(c,account,path)
-                            if(current.fsId in blocked){deferred++;continue}
-                            if(current.md5.isEmpty()){review++;continue}
+                            if(current.fsId in blocked){needsReview("Previous move needs reconciliation",route.destination);continue}
+                            if(current.md5.isEmpty()){needsReview("Original checksum unavailable",route.destination);continue}
                             // Only use the existing accepted destination. Missing
                             // paths are reported, not silently guessed or created.
-                            client.listPage(route.destination,1)
+                            try{NexusPublicationFolders.requireExisting(client,account,route.destination)}
+                            catch(e:Exception){needsReview("Existing destination unavailable",route.destination);continue}
                             client.requireScope(account)
                             if(stop()||!settings.getBoolean(base+":enabled",false)){completed=false;break}
                             var outputName=name
@@ -163,7 +184,9 @@ object NexusAutomaticOrganization {
                                 val sha=NexusCloudIdentity.known(c,uri)
                                 val identity=sha?.let{NexusCanonicalNaming.known(c,it)}
                                 if(identity==null||(kind=="image"&&identity.kind!="cosplay")||
-                                    (kind=="model"&&identity.kind !in setOf("character_model","object_model"))){review++;continue}
+                                    (kind=="model"&&identity.kind !in setOf("character_model","object_model"))){
+                                    needsReview("Canonical identity needs confirmation",route.destination);continue
+                                }
                                 NexusCanonicalNaming.independentlyNamed(c,uri,name,identity)
                                 val siblings=mutableListOf<String>()
                                 var complete=false
@@ -173,14 +196,22 @@ object NexusAutomaticOrganization {
                                     for(k in 0 until entries.length())siblings.add(entries.getJSONObject(k).getString("path").substringAfterLast('/'))
                                     if(entries.length()<FgTeraboxClient.pageSize()){complete=true;break}
                                 }
-                                if(!complete){review++;continue}
+                                if(!complete){needsReview("Destination naming sequence unavailable",route.destination);continue}
                                 outputName=NexusCanonicalNaming.candidate(identity,name,siblings,false)
                             }
                             if(stop()||!settings.getBoolean(base+":enabled",false)){completed=false;break}
                             val receipt=NexusCloudOperations.move(c,current,route.destination,outputName,true)
                             blocked.add(current.fsId)
-                            if(receipt.state=="MOVED"){moved++;changed=true}else{review++;failures.add(receipt.state)}
-                        }catch(e:Exception){review++;failures.add(e.javaClass.simpleName)}
+                            if(receipt.state=="MOVED"){
+                                registry.resolveOrganizationReview(account,path,fsId);moved++;changed=true
+                            }else{
+                                needsReview("Move outcome requires reconciliation",route.destination);failures.add(receipt.state)
+                            }
+                        }catch(e:Exception){
+                            if(stop()){completed=false;break}
+                            needsReview("Organization incomplete: "+e.javaClass.simpleName,route.destination)
+                            failures.add(e.javaClass.simpleName)
+                        }
                     }
                     // A move changes listing offsets. Restart the first page
                     // after successful moves; otherwise advance bounded pages.
