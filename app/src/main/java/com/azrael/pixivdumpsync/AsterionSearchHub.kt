@@ -86,7 +86,7 @@ object AsterionSearchHub {
             Found(hit.optString("name"),link,"PeerTube",hit.optString("thumbnailUrl"))
         }
     }
-    private fun search(context:Context,term:String,mode:Int,indexPage:Int=0,pagedCatalog:Boolean=false):Reply {
+    private fun search(context:Context,term:String,mode:Int,indexPage:Int=0,pagedCatalog:Boolean=false,saveManualHistory:Boolean=true):Reply {
         val ctx=context.applicationContext
         if(mode==COMICS){
             val titles=MangaDexChapters.searchTitles(term,indexPage)
@@ -202,7 +202,7 @@ object AsterionSearchHub {
          .sortedWith(compareByDescending<Found>{
              SearchExactness.matchesPhrase(term,it.title)
          })
-        if(indexPage==0)SearchResultsDb(ctx).use{db->
+        if(indexPage==0&&saveManualHistory)SearchResultsDb(ctx).use{db->
             db.save("SEARCH:"+mode+":"+term,items)
         }
         return Reply(unique,errors,checked+peerCompleted)
@@ -246,7 +246,7 @@ object AsterionSearchHub {
             for(seed in seeds){
                 if(stop()||Thread.currentThread().isInterrupted||!AppPower.enabled(context))break
                 try{
-                    val answer=search(context,seed.term,seed.mode)
+                    val answer=search(context,seed.term,seed.mode,saveManualHistory=false)
                     if(stop()||Thread.currentThread().isInterrupted)break
                     saveDiscovery(context,seed.term,seed.mode,answer)
                     val success=answer.searched>0
