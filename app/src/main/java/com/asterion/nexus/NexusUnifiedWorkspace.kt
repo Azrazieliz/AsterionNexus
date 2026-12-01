@@ -604,7 +604,7 @@ private fun NexusUnifiedSearch(
     }
     if(diagnostics)AlertDialog(onDismissRequest={diagnostics=false},title={Text("Search sources")},
         text={Column(Modifier.heightIn(max=420.dp).verticalScroll(rememberScrollState())){
-            Text("$providerCount search routes responded")
+            Text("Up to $providerCount search routes responded per page")
             Text("${hits.map{it.source}.distinct().size} sources contributed visible matches")
             if(providerErrors.isNotEmpty())Text("Results are incomplete",color=MaterialTheme.colorScheme.error)
             providerErrors.forEach{Text(it,color=C_MUTED,modifier=Modifier.padding(top=8.dp))}
