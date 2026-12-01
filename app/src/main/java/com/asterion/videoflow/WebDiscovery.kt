@@ -602,12 +602,14 @@ object WebDiscovery {
         if(accessChallenge(document)||epornerAccessGate(document))return null
         val base=runCatching{URI(address)}.getOrNull()?:return null
         if(base.scheme!="https")return null
-        fun media(raw:String):String?{
+        fun media(raw:String,type:String=""):String?{
             if(raw.isBlank())return null
             val resolved=runCatching{base.resolve(raw).toString()}.getOrNull()?:return null
             val parsed=runCatching{URI(resolved)}.getOrNull()?:return null
-            if(parsed.scheme!="https"||!isUrl(resolved)||parsed.userInfo!=null||
-                !mediaFiles.containsMatchIn(resolved)||parsed.port !in setOf(-1,443))return null
+            val fileType=type.substringBefore(';').trim().lowercase()
+            val explicitFile=fileType in setOf("video/mp4","video/webm","video/quicktime","video/x-matroska")
+            if(parsed.scheme!="https"||!com.azrael.pixivdumpsync.SourceIndexParser.safe(resolved)||parsed.userInfo!=null||
+                (!mediaFiles.containsMatchIn(resolved)&&!explicitFile)||parsed.port !in setOf(-1,443))return null
             return resolved
         }
         fun excluded(node:Element):Boolean{
@@ -622,7 +624,7 @@ object WebDiscovery {
         if(video!=null){
             media(video.attr("src"))?.let{candidates.add(it)}
             for(source in video.select("source[src]")){
-                if(!excluded(source))media(source.attr("src"))?.let{candidates.add(it)}
+                if(!excluded(source))media(source.attr("src"),source.attr("type"))?.let{candidates.add(it)}
             }
         }
         if(candidates.size==1)return candidates.first()
@@ -630,16 +632,53 @@ object WebDiscovery {
         // quality variants. Only an explicit publisher download link with
         // corroboration or a single unambiguous original is accepted here.
         val downloads=document.select("a[download][href]").filter{!excluded(it)}
-            .mapNotNull{media(it.attr("href"))}.distinct()
+            .mapNotNull{media(it.attr("href"),it.attr("type"))}.distinct()
         val matching=downloads.filter{it in candidates}
         if(matching.size==1)return matching.single()
         if(candidates.isNotEmpty())return null
         // Page-level metadata is useful only when it names exactly one
         // playable file, not a generic embedded player or preview.
         val metadata=document.select("meta[property=og:video],meta[property=og:video:url],meta[property=og:video:secure_url],meta[itemprop=contentUrl]")
-            .mapNotNull{media(it.attr("content"))}.distinct()
-        if(metadata.size==1&&downloads.isEmpty())return metadata.single()
-        if(downloads.size==1&&metadata.size==1&&downloads.single()==metadata.single())return downloads.single()
+            .mapNotNull{media(it.attr("content"))}.toMutableSet()
+        // Standard JSON-LD can describe a downloadable video without a
+        // provider-specific URL pattern. Only use records that explicitly
+        // identify this page, not an arbitrary video in a recommendation list.
+        fun samePage(value:String):Boolean=runCatching{
+            base.resolve(value).normalize().toString().substringBefore('#').trimEnd('/')==
+                base.normalize().toString().substringBefore('#').trimEnd('/')
+        }.getOrDefault(false)
+        fun inspect(record:org.json.JSONObject){
+            val type=record.opt("@type")
+            val isVideo=type=="VideoObject"||
+                (type is org.json.JSONArray&&(0 until type.length()).any{type.optString(it)=="VideoObject"})
+            if(!isVideo)return
+            val main=record.opt("mainEntityOfPage")
+            val target=when(main){
+                is org.json.JSONObject->main.optString("@id").ifBlank{main.optString("url")}
+                is String->main
+                else->""
+            }.ifBlank{record.optString("url")}
+            if(target.isNotBlank()&&samePage(target))
+                media(record.optString("contentUrl"),record.optString("encodingFormat"))?.let{metadata.add(it)}
+        }
+        for(script in document.select("script[type=application/ld+json]").take(20)){
+            val raw=script.data()
+            if(raw.length>256_000)continue
+            val root=runCatching{org.json.JSONTokener(raw).nextValue()}.getOrNull()
+            when(root){
+                is org.json.JSONObject->{
+                    inspect(root)
+                    val graph=root.optJSONArray("@graph")
+                    if(graph!=null)for(i in 0 until minOf(graph.length(),100))graph.optJSONObject(i)?.let(::inspect)
+                    root.optJSONObject("mainEntity")?.let(::inspect)
+                }
+                is org.json.JSONArray->for(i in 0 until minOf(root.length(),100))root.optJSONObject(i)?.let(::inspect)
+            }
+        }
+        if(metadata.size==1&&(downloads.isEmpty()||downloads.singleOrNull()==metadata.single()))return metadata.single()
+        // An explicitly downloadable video file is valid without a player
+        // when there is exactly one publisher-declared file on this page.
+        if(metadata.isEmpty()&&downloads.size==1&&document.select("a[download][href]").size==1)return downloads.single()
         return null
     }
 
