@@ -325,6 +325,14 @@ public final class NexusRegistry {
         }finally{db.endTransaction();helper.close();}
         Item item=find(sha);
         if(item==null)throw new IOException("Cloud original not indexed");
+        // A verified cloud book has the same indexing/translation eligibility as
+        // a staged original. Registration itself never creates a local copy.
+        if(NexusBookIndex.supported(item.mime)){
+            try{new NexusBookIndex(app).enqueue(item);}
+            catch(RuntimeException failure){
+                android.util.Log.w("NexusRegistry","Verified cloud book indexing could not be scheduled",failure);
+            }
+        }
         return item;
     }
     public List<RemoteLocation> verifiedCloudLocations(String sha){
