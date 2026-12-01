@@ -1166,7 +1166,7 @@ object BrowserPageFetch {
                             // its matching data-* element.
                             if(publisher==='jav.guru' &&
                                 currentPath==='/searcho/' &&
-                                /^\\?[a-z]{2}=[a-f0-9]{10,150}(?:&bg=[^&]{1,400})?$/i
+                                /^\?[a-z]{2}=[a-f0-9]{10,150}(?:&bg=[^&]{1,400})?$/i
                                     .test(location.search)){
                                 const html=document.documentElement.outerHTML;
                                 if(html.length>100 && html.length<400000 &&
