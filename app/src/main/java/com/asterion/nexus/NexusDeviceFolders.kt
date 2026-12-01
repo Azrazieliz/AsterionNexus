@@ -24,6 +24,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.staggeredgrid.*
+import androidx.compose.foundation.lazy.staggeredgrid.items as deviceItems
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -65,7 +66,14 @@ private fun children(context:Context,tree:Uri,id:String,offset:Int):DevicePage{
     }
     val rows=ArrayList<DeviceChild>(pageSize)
     var more=false
-    val cursor=provider.query(child,fields,args,null)?:error("Folder provider did not respond")
+    var cursor=provider.query(child,fields,args,null)?:error("Folder provider did not respond")
+    val initialHonoured=cursor.extras.getStringArray(ContentResolver.EXTRA_HONORED_ARGS).orEmpty().toSet()
+    if(offset>0&&ContentResolver.QUERY_ARG_OFFSET !in initialHonoured&&ContentResolver.QUERY_ARG_LIMIT in initialHonoured){
+        // A provider that honors limit but not offset needs a fresh unrestricted
+        // cursor; local advancement still returns only one bounded UI page.
+        cursor.close()
+        cursor=provider.query(child,fields,null,null,null)?:error("Folder provider did not respond")
+    }
     cursor.use{c->
         val honoured=c.extras.getStringArray(ContentResolver.EXTRA_HONORED_ARGS).orEmpty().toSet()
         // Some SAF providers ignore paging arguments. Advance their cursor
@@ -180,7 +188,7 @@ internal fun NexusDeviceFolders(
             var problem by remember(treeText,id,refresh){mutableStateOf("")}
             var columns by rememberSaveable{mutableIntStateOf(3)}
             var selected by rememberSaveable(treeText,id){mutableStateOf(emptyList<String>())}
-            val grid=rememberLazyStaggeredGridState()
+            val grid=key(treeText,id){rememberLazyStaggeredGridState()}
             LaunchedEffect(treeText,id,refresh,offset){
                 if(!next)return@LaunchedEffect
                 busy=true
@@ -230,7 +238,7 @@ internal fun NexusDeviceFolders(
                         }while(event.changes.any{it.pressed})
                     }
                 },horizontalArrangement=Arrangement.spacedBy(2.dp),verticalItemSpacing=2.dp){
-                items(shown,key={it.id}){row->
+                deviceItems(shown,key={it.id}){row->
                     DeviceTile(row,row.id in selected,onLong={if(!row.folder)toggle(row)},onOpen={
                         if(row.folder){selected=emptyList();history=history+row.id;names=names+row.name}
                         else if(selected.isNotEmpty())toggle(row)
