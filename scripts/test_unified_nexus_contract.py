@@ -159,6 +159,7 @@ def check():
     assert "accountScope==cloud.metadataScope()" in workspace
     assert "NexusFileDetails.show(" in shared and "file_ratings" in registry
     registry_migration_regression(registry)
+    artwork_ingress_regression(registry)
     assert "score BETWEEN 0 AND 100" in registry and "if(score==-1)" in registry
     taxonomy_revision_regression()
     cloud_account_regression()
@@ -223,6 +224,47 @@ def registry_migration_regression(registry):
         db.execute("DELETE FROM publication_staging WHERE sha256=?", (staged,))
         assert sorted(db.execute(device_sql).fetchall())==[("Original",),("Pending video",)]
     print("PASS: additive registry v1-to-v9 schema, preserved legacy original and rating, transient staging hidden on device")
+
+def artwork_ingress_regression(registry):
+    # Exercise exact production SQL for the target-source selector and for
+    # accounting of private image staging; cloud-only and explicit local
+    # originals are not a reason to block new artwork acquisitions.
+    queue=(APP/"java/com/azrael/pixivdumpsync/XPhotoQueue.kt").read_text(encoding="utf-8")
+    selector=queue.split("fun next(targetSource:",1)[1].split("fun recover()",1)[0]
+    sql=re.search(r'rawQuery\("""(SELECT.*?)"""',selector,re.S).group(1)
+    assert '" AND photos.source=?"' in selector and '" ORDER BY id LIMIT 1"' in selector
+    with sqlite3.connect(":memory:") as db:
+        db.execute("CREATE TABLE sources(url TEXT PRIMARY KEY,state TEXT,live_enabled INTEGER,backfill_enabled INTEGER)")
+        db.execute("CREATE TABLE photos(id INTEGER PRIMARY KEY,source TEXT,photo_url TEXT,status TEXT,saved_uri TEXT,attempts INTEGER,error TEXT,updated INTEGER)")
+        db.executemany("INSERT INTO sources VALUES(?,?,?,?)",[("a","queued",1,0),("b","queued",0,1),("c","disabled",1,1),("d","queued",0,0)])
+        for i,source in enumerate(("a","b","c","d"),1):
+            db.execute("INSERT INTO photos VALUES(?,?,?,'queued',NULL,0,NULL,0)",(i,source,"https://example.test/"+source))
+        assert db.execute(sql+" ORDER BY id LIMIT 1").fetchone()[0]==1
+        assert db.execute(sql+" AND photos.source=? ORDER BY id LIMIT 1",("b",)).fetchone()[0]==2
+        assert db.execute(sql+" AND photos.source=? ORDER BY id LIMIT 1",("c",)).fetchone() is None
+        assert db.execute(sql+" AND photos.source=? ORDER BY id LIMIT 1",("d",)).fetchone() is None
+    usage=registry.split("long[] artworkStagingUsage()",1)[1].split("public List<Item> publicationStaging",1)[0]
+    sql=re.search(r'"(SELECT COUNT\(\*\).*?)",null',usage).group(1)
+    with sqlite3.connect(":memory:") as db:
+        db.execute("CREATE TABLE originals(sha256 TEXT PRIMARY KEY,byte_length INTEGER,mime TEXT)")
+        db.execute("CREATE TABLE publication_staging(sha256 TEXT PRIMARY KEY)")
+        db.execute("CREATE TABLE local_evictions(sha256 TEXT PRIMARY KEY,state TEXT)")
+        db.executemany("INSERT INTO originals VALUES(?,?,?)",[("staged",700,"image/png"),("local",900,"image/jpeg"),("video",8000,"video/mp4"),("evicted",400,"image/png"),("prepared",300,"image/png")])
+        db.executemany("INSERT INTO publication_staging VALUES(?)",[(x,) for x in ("staged","video","evicted","prepared")])
+        db.executemany("INSERT INTO local_evictions VALUES(?,?)",[("evicted","EVICTED"),("prepared","PREPARED")])
+        assert db.execute(sql).fetchone()==(2,1000)
+    publication=(APP/"java/com/asterion/nexus/NexusCloudPublication.kt").read_text(encoding="utf-8")
+    admission=publication.split("fun artworkIngressScope(",1)[1].split("internal fun stage(",1)[0]
+    assert "artworkStagingUsage()" in admission and "NexusPublicationFolders.resolveForAccount" in admission
+    assert "NduSettings.stillAuthorized" in admission and "ArtworkIngressDeferred" in admission
+    x=(APP/"java/com/azrael/pixivdumpsync/XPhotoEngine.kt").read_text(encoding="utf-8")
+    assert 'db.next(targetSource)' in x and 'requestImmediate(context,true,targetSource)' in x
+    assert x.index('artworkIngressScope(context,"x")') < x.index('fetchPhoto(context,photo.photo,uploadScope)')
+    assert 'requestedUploadScope=uploadScope' in x
+    pixiv=(APP/"java/com/azrael/pixivdumpsync/FileStore.kt").read_text(encoding="utf-8")
+    assert pixiv.index('artworkIngressScope(context,"kuroha")') < pixiv.index("URL(imageUrl).openConnection()")
+    assert 'requestedUploadScope=uploadScope' in pixiv
+    print("PASS: artwork acquisition scope isolation and staging accounting SQL fixtures")
 
 def taxonomy_revision_regression():
     # Execute exact SQL from the Kotlin schema using SQLite. This is a
