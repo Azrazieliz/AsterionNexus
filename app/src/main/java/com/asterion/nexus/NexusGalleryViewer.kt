@@ -157,22 +157,38 @@ internal fun NexusGalleryDialog(
                 }
             }
             if(chrome&&current!=null){
-                NexusImageChrome(current,at+1,items.size,hasMore,
-                    Modifier.align(Alignment.TopCenter).statusBarsPadding(),onClose)
-                Box(Modifier.align(Alignment.TopEnd).statusBarsPadding().padding(top=54.dp,end=12.dp)){
-                    Surface(shape=RoundedCornerShape(20.dp),color=NexusVisual.panel){
-                        TextButton(onClick={showLayouts=true}){Text(mode)}
+                NexusFloatingPill(Modifier.align(Alignment.TopEnd).statusBarsPadding().padding(top=6.dp,end=8.dp)){
+                    NexusFloatingAction("Back","Close viewer",onClose)
+                    Box{
+                        NexusFloatingAction("Filter","Viewing mode"){showLayouts=true}
+                        DropdownMenu(expanded=showLayouts,onDismissRequest={showLayouts=false}){
+                            listOf("Pages","Vertical","Horizontal").forEach{layout->
+                                DropdownMenuItem(text={Text(layout)},onClick={
+                                    mode=layout;zoomed=null;showLayouts=false
+                                })
+                            }
+                        }
                     }
-                    DropdownMenu(expanded=showLayouts,onDismissRequest={showLayouts=false}){
-                        listOf("Pages","Vertical","Horizontal").forEach{layout->
-                            DropdownMenuItem(text={Text(layout)},onClick={
-                                mode=layout;zoomed=null;showLayouts=false
-                            })
+                    if(activity!=null){
+                        NexusFloatingAction("Info","File information and rating"){
+                            NexusFileDetails.show(activity,current.uri,current.mime,current.title)
+                        }
+                        Box{
+                            var actions by remember{mutableStateOf(false)}
+                            NexusFloatingAction("More","Artwork actions"){actions=true}
+                            DropdownMenu(expanded=actions,onDismissRequest={actions=false}){
+                                DropdownMenuItem(text={Text(current.title,maxLines=2,overflow=TextOverflow.Ellipsis)},enabled=false,onClick={})
+                                DropdownMenuItem(text={Text("${at+1} / ${items.size}"+if(hasMore)"+" else "")},enabled=false,onClick={})
+                                DropdownMenuItem(text={Text("Artwork metadata")},onClick={
+                                    actions=false;NexusArtworkMetadataActivity.open(activity,current.uri,current.mime,current.title)
+                                })
+                                DropdownMenuItem(text={Text("Rate file")},onClick={
+                                    actions=false;NexusFileDetails.showRating(activity,current.uri,current.mime,current.title)
+                                })
+                            }
                         }
                     }
                 }
-                NexusImageActions(current,Modifier.align(Alignment.BottomCenter).navigationBarsPadding()
-                    .padding(bottom=if((loading||failed)&&at>=items.lastIndex-1)62.dp else 12.dp))
             }
             if((loading||failed)&&at>=items.lastIndex-1){
                 Surface(modifier=Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(12.dp),
@@ -190,13 +206,15 @@ internal fun NexusGalleryDialog(
 
 @Composable
 internal fun NexusImageChrome(item:NexusGalleryItem,index:Int,total:Int,hasMore:Boolean,modifier:Modifier,onClose:()->Unit){
-    Row(modifier.fillMaxWidth().background(Brush.verticalGradient(listOf(Color.Black.copy(alpha=.94f),Color.Transparent)))
-        .padding(start=8.dp,end=18.dp,top=4.dp,bottom=28.dp),verticalAlignment=Alignment.CenterVertically){
-        IconButton(onClick=onClose){NexusActionMark("Back",NexusVisual.silver,24,"Close viewer")}
-        Column(Modifier.weight(1f).padding(start=6.dp)){
-            Text(item.title,color=Color.White,maxLines=2,overflow=TextOverflow.Ellipsis,
-                fontSize=15.sp,fontWeight=FontWeight.Medium)
-            if(total>1||hasMore)Text("$index / $total"+if(hasMore)"+" else "",color=NexusVisual.silver,fontSize=12.sp)
+    NexusFloatingPill(modifier.wrapContentWidth(Alignment.Start)){
+        NexusFloatingAction("Back","Close viewer",onClose)
+        var details by remember{mutableStateOf(false)}
+        Box{
+            NexusFloatingAction("Info","Current file details"){details=true}
+            DropdownMenu(expanded=details,onDismissRequest={details=false}){
+                DropdownMenuItem(text={Text(item.title,maxLines=2,overflow=TextOverflow.Ellipsis)},enabled=false,onClick={})
+                if(total>1||hasMore)DropdownMenuItem(text={Text("$index / $total"+if(hasMore)"+" else "")},enabled=false,onClick={})
+            }
         }
     }
 }
@@ -210,16 +228,9 @@ internal fun NexusImageActions(item:NexusGalleryItem,modifier:Modifier=Modifier)
         while(candidate is android.content.ContextWrapper && candidate !is Activity)candidate=candidate.baseContext
         candidate as? Activity
     } ?: return
-    Surface(modifier=modifier.padding(horizontal=16.dp),shape=RoundedCornerShape(28.dp),
-        color=NexusVisual.panel.copy(alpha=.96f),border=BorderStroke(.7.dp,NexusVisual.border),
-        shadowElevation=12.dp){
-        Row(Modifier.padding(horizontal=8.dp,vertical=3.dp),verticalAlignment=Alignment.CenterVertically){
-            TextButton(onClick={NexusArtworkMetadataActivity.open(activity,item.uri,item.mime,item.title)},
-                modifier=Modifier.heightIn(min=48.dp)){Text("Artwork metadata",color=NexusVisual.text)}
-            Box(Modifier.width(1.dp).height(22.dp).background(NexusVisual.border))
-            TextButton(onClick={NexusFileDetails.show(activity,item.uri,item.mime,item.title)},
-                modifier=Modifier.heightIn(min=48.dp)){Text("File & rating",color=NexusVisual.text)}
-        }
+    NexusFloatingPill(modifier){
+        NexusFloatingAction("Info","File and rating"){NexusFileDetails.show(activity,item.uri,item.mime,item.title)}
+        NexusFloatingAction("More","Artwork metadata"){NexusArtworkMetadataActivity.open(activity,item.uri,item.mime,item.title)}
     }
 }
 
