@@ -94,8 +94,8 @@ object NexusCloudPublication {
                 val page=registry.acquiredPage(offset,200)
                 for(item in page){
                     val uri=NexusLibraryProvider.uriFor(context,item.sha256)
-                    if(item.sourceKind!="nexus-translation"&&registry.localPresent(item)&&!queue.hasAnyPublication(uri.toString())){
-                        val scope=recordedUploadScope(item) ?: uploadScope
+                    if(registry.localPresent(item)&&!queue.hasAnyPublication(uri.toString())){
+                        val scope=targetUploadScope(context,item) ?: continue
                         queue.enqueueScoped(category(item),item.displayName,uri,scope)
                     }
                 }
@@ -109,7 +109,8 @@ object NexusCloudPublication {
         item.mime.startsWith("image/")->"images"
         item.mime.startsWith("video/")->"videos"
         item.mime.contains("comic")->"comics"
-        item.mime.contains("epub")||item.mime.contains("pdf")->"books"
+        item.mime.contains("epub")||item.mime.contains("pdf")||
+            (item.sourceKind=="nexus-translation"&&NexusBookIndex.supported(item.mime))->"books"
         else->"originals"
     }
 
@@ -123,9 +124,22 @@ object NexusCloudPublication {
     private fun recordedUploadScope(item:NexusRegistry.Item):String?=
         item.accountKey.takeIf{item.sourceKind.startsWith("downloader/")&&it.matches(Regex("[0-9a-f-]{36}"))}
 
+    private fun targetUploadScope(context:Context,item:NexusRegistry.Item):String?{
+        if(item.sourceKind!="nexus-translation")return recordedUploadScope(item) ?: uploadScope(context)
+        val registry=NexusRegistry(context)
+        if(!registry.hasTranslationSource(item.sha256))return null
+        val sourceAccounts=registry.translationSourceAccounts(item.sha256)
+        if(sourceAccounts.size>1)return null // Do not guess which source account owns the edition.
+        if(sourceAccounts.size==1){
+            val account=NduSettings.uploadAccount(context,sourceAccounts.single())?:return null
+            return account.scope.takeIf{NduSettings.stillAuthorized(context,account)}
+        }
+        // Device-only sources follow the owner's already selected publication account.
+        return uploadScope(context)
+    }
+
     @Synchronized fun enqueueIfConnected(context:Context,item:NexusRegistry.Item):Boolean{
-        if(item.sourceKind=="nexus-translation")return false // The current engine produces review drafts.
-        val scope=recordedUploadScope(item) ?: uploadScope(context) ?: return false
+        val scope=targetUploadScope(context,item) ?: return false
         val uri=NexusLibraryProvider.uriFor(context,item.sha256)
         return runCatching{
             NduCloudQueue(context).use{it.enqueueScoped(category(item),item.displayName,uri,scope)}
