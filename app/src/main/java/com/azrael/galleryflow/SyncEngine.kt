@@ -132,7 +132,7 @@ class SyncEngine(private val context: Context) {
             else mode.name.lowercase().replaceFirstChar { it.uppercase() } +
                 " complete: ${stats.galleriesCompleted} galleries, " +
                 "${stats.galleriesSkippedTags} tag-skipped"
-            stats.interrupted=SyncControl.isStopping()||Thread.currentThread().isInterrupted
+            stats.interrupted=stats.interrupted||SyncControl.isStopping()||Thread.currentThread().isInterrupted
             SyncControl.finish(if (stats.interrupted) "Stopped" else label)
         } catch (t: Throwable) {
             stats.interrupted=SyncControl.isStopping()||Thread.currentThread().isInterrupted||
@@ -469,7 +469,11 @@ class SyncEngine(private val context: Context) {
         }
         db.upsertGallery(ref, TransferState.PENDING)
         return try {
+            SyncControl.updateMessage("Reading album manifest · "+ref.title.take(90))
             val (meta, mediaItems) = adapter.fetchGallery(ref)
+            require(mediaItems.isNotEmpty()||meta.expectedVideoCount?.let{it>0}==true){
+                "No original media returned by the album"
+            }
             // The original 37-photo Cosplay selection had 54 media rows
             // because recommendation thumbnails were assigned to the album.
             // Reconcile only if the publisher's explicit image count agrees
@@ -502,6 +506,7 @@ class SyncEngine(private val context: Context) {
                 return true // Advance Live cursor without downloading any files.
             }
             var allComplete = true
+            var transferError:String?=null
             // Network transfers are independent; persistence and dedup commits
             // are not. Transfer three originals concurrently in bounded
             // batches, then write receipts on this one owner thread.
@@ -620,6 +625,13 @@ class SyncEngine(private val context: Context) {
                                 cause is SyncCancelledException ||
                                 cause is InterruptedException) return false
                             allComplete = false
+                            val detail=when(cause){
+                                is HttpStatusException->"Publisher returned HTTP "+cause.code
+                                is InteractiveProviderRequiredException->"Normal provider access required"
+                                else->(cause.message?:cause.javaClass.simpleName).substringBefore("https://").take(150)
+                            }
+                            transferError=detail
+                            progress("Original transfer failed · "+detail)
                             if (cause is HttpStatusException) {
                                 val state = when (cause.code) {
                                     401, 403, 404, 410 -> TransferState.INACCESSIBLE
@@ -755,7 +767,8 @@ class SyncEngine(private val context: Context) {
                 progress("Complete • " + meta.title)
                 true
             } else {
-                db.setGalleryState(meta.source, meta.stableId, TransferState.PARTIAL)
+                db.setGalleryState(meta.source, meta.stableId, TransferState.PARTIAL,
+                    transferError?:"Original files or verified archive members remain incomplete")
                 false
             }
         } catch (e: HttpStatusException) {
