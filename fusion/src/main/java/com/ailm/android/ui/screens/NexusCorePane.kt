@@ -2,6 +2,16 @@ package com.ailm.android.ui.screens
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.background
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.clickable
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.delay
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -58,6 +68,10 @@ fun NexusCorePane(section:String,onRoute:(String)->Unit){
         return
     }
     val vm:AppViewModel=viewModel()
+    if(section=="Activity"){
+        NexusAutomationActivity(vm,onRoute)
+        return
+    }
     val screen=AppDestination.valueOf(active)
     BackHandler(enabled=screen!=root){active=root.name}
     fun navigate(next:AppDestination){
@@ -75,6 +89,119 @@ fun NexusCorePane(section:String,onRoute:(String)->Unit){
     }
     ScreenScaffold(destination=screen,onNavigate=::navigate,appViewModel=vm,
         artworkSuggestionsOnly=section=="Preference suggestions"&&screen==root)
+}
+
+/** Media processing activity uses the existing Core job and checkpoint APIs.
+ * Specialist settings remain contextual; no separate scheduler or review state. */
+@Composable
+private fun NexusAutomationActivity(vm:AppViewModel,onRoute:(String)->Unit){
+    val context=LocalContext.current
+    val state by vm.uiState.collectAsState()
+    val info=state.aiOverview
+    val status=info["automation_status"]?.toString()
+    val running=status in setOf("queued","running","pausing")
+    val paused=status in setOf("paused","stopped","interrupted")
+    val ready=info["automation_readiness_ready"]==true
+    fun count(key:String)=(info["automation_"+key] as? Number)?.toInt()?.coerceAtLeast(0)?:0
+    val total=count("total")
+    val processed=count("processed")
+    val current=count("current_image_id")
+    val reviews=count("pending_review_count")
+    var menu by remember{mutableStateOf(false)}
+    var stopConfirm by remember{mutableStateOf(false)}
+    LaunchedEffect(vm){
+        while(true){
+            vm.refreshAutomationHeartbeat()
+            delay(3500L)
+        }
+    }
+    LazyColumn(Modifier.fillMaxSize(),contentPadding=PaddingValues(horizontal=16.dp,vertical=8.dp),
+        verticalArrangement=Arrangement.spacedBy(14.dp)){
+        item{
+            Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
+                Column(Modifier.weight(1f)){
+                    Text(when(status){
+                        null->"Opening processing activity"
+                        "running"->"Organising artwork"
+                        "queued"->"Processing queued"
+                        "pausing"->"Finishing current file"
+                        "paused"->"Processing paused"
+                        "completed"->"Processing complete"
+                        "failed","blocked"->"Needs attention"
+                        "stopped"->"Processing stopped"
+                        "interrupted"->"Processing interrupted"
+                        else->"Automatic organisation"
+                    },style=MaterialTheme.typography.titleLarge,fontWeight=FontWeight.Medium)
+                    if(total>0)Text("$processed of $total processed",style=MaterialTheme.typography.bodySmall,
+                        color=MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                Box{
+                    TextButton(onClick={menu=true}){Text("Options")}
+                    DropdownMenu(expanded=menu,onDismissRequest={menu=false}){
+                        if(running)DropdownMenuItem(text={Text("Stop processing")},onClick={menu=false;stopConfirm=true})
+                        if(!running&&ready&&count("failed")>0)
+                            DropdownMenuItem(text={Text("Retry failed files")},onClick={menu=false;vm.startLibraryAutomation(context,failedOnly=true)})
+                        DropdownMenuItem(text={Text("Automation settings")},onClick={menu=false;onRoute("Core:Automation")})
+                        DropdownMenuItem(text={Text("Processing history")},onClick={menu=false;onRoute("Core:Logs")})
+                    }
+                }
+            }
+            if(total>0){
+                LinearProgressIndicator(progress={(processed.toFloat()/total).coerceIn(0f,1f)},
+                    modifier=Modifier.fillMaxWidth().padding(top=10.dp).height(3.dp))
+            }else if(running||status==null)LinearProgressIndicator(Modifier.fillMaxWidth().padding(top=10.dp).height(2.dp))
+        }
+        if(current>0&&running)item{
+            val row by produceState<Map<String,Any>?>(null,current){
+                value=withContext(Dispatchers.IO){runCatching{StandaloneRuntime.searchByImageId(current)}.getOrNull()}
+            }
+            Surface(shape=RoundedCornerShape(12.dp),color=MaterialTheme.colorScheme.surfaceVariant,
+                modifier=Modifier.fillMaxWidth().clickable{
+                    vm.openImageById(current){onRoute("Core:ImageViewer")}
+                }){
+                Row(Modifier.padding(14.dp),verticalAlignment=Alignment.CenterVertically){
+                    Column(Modifier.weight(1f)){
+                        Text("Current file",style=MaterialTheme.typography.labelMedium,
+                            color=MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(row?.get("filename")?.toString()?.takeIf{it.isNotBlank()}?:"Artwork #$current",
+                            maxLines=2,overflow=TextOverflow.Ellipsis,style=MaterialTheme.typography.bodyLarge)
+                    }
+                    Text("Open",style=MaterialTheme.typography.labelLarge)
+                }
+            }
+        }
+        if(status!=null)item{
+            Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)){
+                if(running){
+                    OutlinedButton(onClick={vm.pauseLibraryAutomation(context)},enabled=status!="pausing"){Text("Pause")}
+                }else if(ready){
+                    Button(onClick={
+                        if(paused)vm.resumeLibraryAutomation(context)
+                        else vm.startLibraryAutomation(context)
+                    }){Text(if(paused)"Resume" else "Organise")}
+                }else TextButton(onClick={onRoute("Core:Automation")}){Text("Resolve processing setup")}
+                if(reviews>0)TextButton(onClick={onRoute("Review")}){Text("$reviews to review")}
+            }
+        }
+        val message=info["automation_message"]?.toString().orEmpty()
+        if(message.isNotBlank())item{
+            Text(message,style=MaterialTheme.typography.bodyMedium,color=MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        if(!ready&&!running&&status!=null)item{
+            val reason=info["automation_readiness_message"]?.toString().orEmpty()
+            if(reason.isNotBlank())Text(reason,style=MaterialTheme.typography.bodyMedium)
+        }
+        if(count("failed")>0||count("skipped")>0)item{
+            Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(12.dp)){
+                if(count("failed")>0)Text("${count("failed")} incomplete",color=MaterialTheme.colorScheme.error)
+                if(count("skipped")>0)Text("${count("skipped")} deferred",color=MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
+    }
+    if(stopConfirm)AlertDialog(onDismissRequest={stopConfirm=false},title={Text("Stop organisation?")},
+        text={Text("Completed work and saved checkpoints are retained.")},
+        confirmButton={TextButton(onClick={stopConfirm=false;vm.stopLibraryAutomation(context)}){Text("Stop")}},
+        dismissButton={TextButton(onClick={stopConfirm=false}){Text("Continue")}})
 }
 
 /** Native Core metadata, corrections and learned ratings for the exact opened
