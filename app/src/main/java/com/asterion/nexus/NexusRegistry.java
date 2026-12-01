@@ -253,7 +253,7 @@ public final class NexusRegistry {
             "SELECT l.id,l.sha256,l.display_name,o.mime,l.source_kind,l.account_key,o.byte_length "+
             "FROM publication_staging s JOIN originals o ON o.sha256=s.sha256 "+
             "JOIN locations l ON l.id=(SELECT MIN(p.id) FROM locations p WHERE p.sha256=s.sha256 "+
-            "AND p.source_kind NOT IN ('nexus-translation','cloud-verified')) "+
+            "AND p.source_kind<>'cloud-verified' AND (p.source_kind<>'nexus-translation' OR EXISTS (SELECT 1 FROM content_relations c WHERE c.output_sha=p.sha256 AND c.kind='translated_from'))) "+
             "WHERE NOT EXISTS (SELECT 1 FROM local_evictions e WHERE e.sha256=s.sha256) "+
             "ORDER BY l.id DESC LIMIT ?",new String[]{Integer.toString(limit)})){
             while(c.moveToNext())rows.add(item(c));
@@ -405,6 +405,29 @@ public final class NexusRegistry {
             helper.getWritableDatabase().execSQL("INSERT OR IGNORE INTO content_relations(output_sha,source_sha,kind,operation,created_at) VALUES(?,?,?,?,?)",
                 new Object[]{output,source,kind,NexusOriginalStore.sourceKey(operation),System.currentTimeMillis()});
         }finally{helper.close();}
+    }
+    /** A derived draft may be published only after it has a recorded source.
+     * Account scope follows that source rather than whichever account was
+     * selected in the UI when background translation happened to finish. */
+    public boolean hasTranslationSource(String sha){
+        requireRatingIdentity(sha);
+        Database helper=new Database(app);
+        try(Cursor c=helper.getReadableDatabase().rawQuery(
+            "SELECT 1 FROM content_relations WHERE output_sha=? AND kind='translated_from' LIMIT 1",
+            new String[]{sha})){
+            return c.moveToFirst();
+        }finally{helper.close();}
+    }
+    public Set<String> translationSourceAccounts(String sha){
+        requireRatingIdentity(sha);
+        java.util.HashSet<String> accounts=new java.util.HashSet<>();
+        Database helper=new Database(app);
+        try(Cursor c=helper.getReadableDatabase().rawQuery(
+            "SELECT DISTINCT r.account FROM content_relations c JOIN remote_locations r ON r.sha256=c.source_sha WHERE c.output_sha=? AND c.kind='translated_from'",
+            new String[]{sha})){
+            while(c.moveToNext())accounts.add(c.getString(0));
+        }finally{helper.close();}
+        return accounts;
     }
     public List<Item> related(String sha,int limit){
         requireRatingIdentity(sha);
