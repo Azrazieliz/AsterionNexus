@@ -24,7 +24,8 @@ object AsterionContentSuggestions {
     private val areas=listOf("ALL","ARTWORK","VIDEOS","X","COSPLAY","CREATORS",
         "KOIKATSU","BOOKS","COMICS","GAMES","ASSETS")
     data class Pick(val title:String,val url:String,val preview:String?,val area:String,
-        val kind:String,val source:String,val reason:String,val relevance:Int)
+        val kind:String,val source:String,val reason:String,val relevance:Int,
+        val origin:String=source,val filename:String?=null,val creators:List<String> = emptyList())
     private val noise=setOf("the","and","for","with","from","video","videos",
         "games","game","artist","model","comics","book","books","adult","all","pixiv")
     internal fun suggestionArea(sourceArea:String):String=when(sourceArea){
@@ -94,12 +95,15 @@ object AsterionContentSuggestions {
         val rejectedWords=feedback.asSequence().filter{!it.accepted}.flatMap{words(it.title).asSequence()}
             .groupingBy{it}.eachCount()
         return items.asSequence().filter{!it.queued&&SearchRanking.canonicalKey(it.url) !in dismissed}.map{x->
-            val (followScore,followReason)=relevanceWords(follow,x.title)
-            val (coreScore,coreReason)=relevanceWords(core,x.title)
-            val libraryScore=relevanceWords(library,x.title).first
+            val evidenceText=(listOf(x.title)+x.creators).joinToString(" ")
+            val (followScore,followReason)=relevanceWords(follow,evidenceText)
+            val (coreScore,coreReason)=relevanceWords(core,evidenceText)
+            val libraryScore=relevanceWords(library,evidenceText).first
+            val publicScore=x.discoveryQuery?.let{relevance(listOf(it),evidenceText).first}?:0
             val reason=listOf(followReason.takeIf{followScore>0},
                 coreReason.takeIf{coreScore>0}?.replace("Related: ","Core preferences: "),
-                "Related to your library activity".takeIf{libraryScore>0})
+                "Related to your library activity".takeIf{libraryScore>0},
+                x.discoveryQuery?.let{"Related to your search: "+it}?.takeIf{publicScore>0})
                 .filterNotNull().joinToString(" · ")
             // Repeated negative feedback downranks similar titles without banning a
             // character, series or creator merely because one work was dismissed.
@@ -107,8 +111,9 @@ object AsterionContentSuggestions {
                 val difference=(rejectedWords[term]?:0)-(acceptedWords[term]?:0)
                 if(term in follow || term in core || difference<2) 0 else minOf(difference*4,16)
             }.coerceAtMost(32)
-            Pick(x.title,x.url,x.preview,x.area,x.kind,x.source,reason,
-                (followScore+coreScore+libraryScore-penalty).coerceAtLeast(0))
+            Pick(x.title,x.url,x.preview,suggestionArea(x.area),x.kind,x.providerName?:x.source,reason,
+                (followScore+coreScore+libraryScore+publicScore-penalty).coerceAtLeast(0),
+                x.referer?:x.source,x.filename,x.creators)
         }.distinctBy{SearchRanking.canonicalKey(it.url)}
             .sortedWith(compareByDescending<Pick>{it.relevance}.thenByDescending{it.preview!=null})
             .toList()
@@ -173,7 +178,6 @@ object AsterionContentSuggestions {
         val phrases=(evidence.core.take(8)+evidence.follows.take(8)+evidence.library.take(8)+accepted)
             .map{it.trim()}.filter{it.length in 3..120}.distinctBy{it.lowercase(Locale.ROOT)}
         val terms=(phrases.take(16)+phrases.flatMap{words(it)}.take(12)).distinct().take(24)
-        if(terms.isEmpty())return emptyList()
         val candidates=SourceIndexDb(a).use{db->
             (terms.flatMap{db.nexusPage(it,null,null,0,24,true)}+
                 db.discoveryPage(emptyList(),0,100)).distinctBy{SearchRanking.canonicalKey(it.url)}
@@ -189,9 +193,10 @@ object AsterionContentSuggestions {
         val sources=stored.mapNotNull{x->
             val area=suggestionArea(x.area)
             if(mode!="ALL"&&area!=mode)return@mapNotNull null
-            val (score,reason)=relevance(terms,x.title)
+            val (score,reason)=relevance(terms,(listOf(x.title)+x.creators).joinToString(" "))
             if(score<=0)return@mapNotNull null
-            Pick(x.title,x.url,x.preview,area,x.kind,x.source,reason,score)
+            Pick(x.title,x.url,x.preview,area,x.kind,x.providerName?:x.source,reason,score,
+                x.referer?:x.source,x.filename,x.creators)
         }
         val saved=if(mode=="ALL"||mode=="VIDEOS")
             SearchResultsDb(a).use{it.list(250)}.asSequence().filter{!it.queued}
