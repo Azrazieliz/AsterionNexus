@@ -469,8 +469,10 @@ object KeywordSources {
     private fun broadWebIndex(context:Context,keyword:String,
                               area:VideoSearchArea,page:Int=0):List<RankedHit>{
         val url=webIndexUrl(keyword,area,page)
+        // Both normal and fallback requests must fit the shared route
+        // deadline, rather than letting the second request always expire.
         val response=connection(context,url).ignoreHttpErrors(true)
-            .maxBodySize(3_000_000).timeout(18_000).execute()
+            .maxBodySize(3_000_000).timeout(12_000).execute()
         require(response.statusCode() in 200..299){
             "Web index HTTP "+response.statusCode()
         }
@@ -484,7 +486,7 @@ object KeywordSources {
         check(page==0){"Bing returned no parseable organic page "+(page+1)}
         val rssUrl=webIndexUrl(keyword,area,0)+"&format=rss"
         val rss=connection(context,rssUrl).ignoreHttpErrors(true)
-            .maxBodySize(3_000_000).timeout(12_000).execute()
+            .maxBodySize(3_000_000).timeout(10_000).execute()
         require(rss.statusCode() in 200..299){
             "Bing RSS HTTP "+rss.statusCode()
         }
