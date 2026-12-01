@@ -45,6 +45,9 @@ private class ScopedFolderSearch(
     private var generation = 0
     private var next = 0
     private var observedCount = -1L
+    private var refreshPending = false
+    private var emptyPages = 0
+    private var lastRefreshMs = 0L
     var loading by mutableStateOf(true)
         private set
     var building by mutableStateOf(false)
@@ -60,12 +63,15 @@ private class ScopedFolderSearch(
         if (value != term) rows = emptyList()
         term = value
         next = 0
+        emptyPages = 0
+        refreshPending = false
         unavailable = false
         request(0)
     }
 
     private fun request(offset: Int) {
         loading = true
+        if (offset == 0) lastRefreshMs = android.os.SystemClock.elapsedRealtime()
         index.search(term, "all", offset, ++generation)
     }
 
@@ -95,10 +101,27 @@ private class ScopedFolderSearch(
                         add(FolderMatch(account, path, name, mime, size, folder))
                 }
             }
+            if (unavailable) {
+                // A failed refresh must not erase the last usable catalogue results.
+                refreshPending = false
+                return@post
+            }
             val page = result.optInt("offset")
-            rows = if (page == 0) incoming else (rows + incoming).distinctBy { it.key }
+            rows = if (page == 0) incoming.distinctBy { it.key } else (rows + incoming).distinctBy { it.key }
             next = page + items.length()
             hasMore = result.optBoolean("hasMore") && items.length() > 0
+            // A filtered provider page can contain no visible rows even when
+            // later pages match. Advance bounded empty pages without user taps.
+            if (incoming.isEmpty() && hasMore && emptyPages < 4) {
+                emptyPages++
+                request(next)
+            } else {
+                emptyPages = 0
+                if (refreshPending && next <= 96) {
+                    refreshPending = false
+                    request(0)
+                }
+            }
         }
     }
 
@@ -113,7 +136,14 @@ private class ScopedFolderSearch(
             building = state
             observedCount = count
             unavailable = problem
-            if (changed && term.isNotBlank() && !problem && next <= 96) request(0)
+            if (changed && term.isNotBlank() && !problem && next <= 96) {
+                val now = android.os.SystemClock.elapsedRealtime()
+                // Progress events must not supersede each in-flight search token.
+                // Coalesce updates while querying and refresh at build completion.
+                if (loading) {
+                    if (!state || now - lastRefreshMs >= 3000L) refreshPending = true
+                } else if (!state || now - lastRefreshMs >= 3000L) request(0)
+            }
         }
     }
 
