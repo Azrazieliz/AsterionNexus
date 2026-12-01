@@ -17,6 +17,16 @@ class DsysavHttpSignatureTest {
             "content-digest: sha-256=:ZmFrZQ==:\n"))
     }
 
+    @Test fun rotatedPublisherSignatureCannotChangeSelectedMpdIdentity(){
+        val first="https://oss.dsav.app/mpd/selected-123.mpd?sign=old&expire=123"
+        val renewed="https://oss.dsav.app/mpd/selected-123.mpd?sign=new&expire=456"
+        assertTrue(DsysavSelectedOriginal.sameSelectedMpd(first,renewed))
+        assertFalse(DsysavSelectedOriginal.sameSelectedMpd(first,
+            "https://oss.dsav.app/mpd/unrelated.mpd?sign=new"))
+        assertFalse(DsysavSelectedOriginal.sameSelectedMpd(first,
+            "https://oss.dsav.app.evil.example/mpd/selected-123.mpd?sign=new"))
+    }
+
     @Test(expected=IllegalArgumentException::class)
     fun quotedKeyIdCannotBeInjectedIntoSelectedApiSignature(){
         DsysavSelectedOriginal.httpSignatureInput(1L,
