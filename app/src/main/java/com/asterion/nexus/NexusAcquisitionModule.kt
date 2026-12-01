@@ -32,17 +32,22 @@ internal enum class AcquisitionModule(val title:String, val symbol:Int) {
     // approved routes remain accessible in this same directory.
     AdultVideo("Porn",com.azrael.pixivdumpsync.R.drawable.ic_source_video),
     AnimatedVideo("Hentai",com.azrael.pixivdumpsync.R.drawable.ic_source_video),
+    Models("Models",com.azrael.pixivdumpsync.R.drawable.ic_source_creator),
     Pixiv("Pixiv",com.azrael.pixivdumpsync.R.drawable.ic_source_pixiv),
     Social("X",com.azrael.pixivdumpsync.R.drawable.ic_source_x),
     Cosplay("Cosplay",com.azrael.pixivdumpsync.R.drawable.ic_source_kyora),
     Books("Books",com.azrael.pixivdumpsync.R.drawable.ic_source_toonily),
     Torrents("Torrents & Games",com.azrael.pixivdumpsync.R.drawable.ic_source_video),
-    Assets("3D Assets",com.azrael.pixivdumpsync.R.drawable.ic_source_koikatsu),
+    Assets("3D Assets",com.azrael.pixivdumpsync.R.drawable.ic_nexus_asset_cube),
     Video("Videos",com.azrael.pixivdumpsync.R.drawable.ic_videoflow),
     Creators("Creators",com.azrael.pixivdumpsync.R.drawable.ic_source_creator),
     Sources("Monitored sources",com.azrael.pixivdumpsync.R.drawable.ic_source_site);
 
     val route: String get() = "Acquire:$name"
+    val indexedArea:String? get()=when(this){
+        AdultVideo->"ADULT";AnimatedVideo->"HENTAI";Cosplay->"COSPLAY";Pixiv->"ARTWORK"
+        Social->"X";Books->"BOOKS";Torrents->"GAMES";Assets->"ASSETS";else->null
+    }
 
     companion object {
         fun forRoute(route: String): AcquisitionModule? = entries.firstOrNull { it.route == route }
@@ -110,8 +115,9 @@ private class AcquisitionPanelView(private val activity: Activity, private val m
                 UnifiedVideoFlowFeatures.sources(activity, body, ::refresh)
                 UnifiedVideoFlowFeatures.settings(activity, body)
             }
-            AcquisitionModule.AdultVideo -> AsterionAdultHub.render(activity, body, "ADULT", ::refresh)
-            AcquisitionModule.AnimatedVideo -> AsterionAdultHub.render(activity, body, "HENTAI", ::refresh)
+            AcquisitionModule.Models -> AsterionUnifiedFollowing.adult(activity,body,::refresh)
+            AcquisitionModule.AdultVideo -> AsterionAdultHub.render(activity, body, "ADULT", ::refresh, websitesOnly=true)
+            AcquisitionModule.AnimatedVideo -> AsterionAdultHub.render(activity, body, "HENTAI", ::refresh, websitesOnly=true)
             AcquisitionModule.Books -> panels.books()
             AcquisitionModule.Torrents -> panels.torrents()
             AcquisitionModule.Assets -> AssetsPanel.render(activity, body, ::refresh)
