@@ -71,11 +71,11 @@ internal object DsysavSelectedOriginal {
      * encrypted payload's logical /videos/search route. */
     internal fun httpSignatureInput(created:Long,id:String,contentDigest:String):HttpSignatureInput {
         require(id.isNotBlank() && !id.contains('"') && !id.contains('\n'))
-        val params="(\\"@method\\" \\"@target-uri\\" \\"content-digest\\" "+
-            "\\"@created\\");created=$created;keyid=\\"$id\\";alg=\\"hmac-sha256\\""
-        val canonical="\\"@method\\": POST\\n\\"@target-uri\\": $API\\n"+
-            "content-digest: $contentDigest\\n\\"@created\\": $created\\n"+
-            "\\"@signature-params\\": $params"
+        val params="(\"@method\" \"@target-uri\" \"content-digest\" "+
+            "\"@created\");created=$created;keyid=\"$id\";alg=\"hmac-sha256\""
+        val canonical="\"@method\": POST\n\"@target-uri\": $API\n"+
+            "content-digest: $contentDigest\n\"@created\": $created\n"+
+            "\"@signature-params\": $params"
         return HttpSignatureInput(params,canonical)
     }
 
