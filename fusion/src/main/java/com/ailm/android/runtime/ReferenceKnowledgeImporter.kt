@@ -162,8 +162,12 @@ internal object ReferenceKnowledgeParser {
             require(status == "OK" || status.startsWith("REVIEW")) { "$id has an unknown evidence status" }
             val metadata = JSONObject().put("workbook_review_required", (status != "OK").toString())
             metadataColumns.forEach { name -> metadata.put("workbook_$name", cell(name)) }
-            // Preserve workbook relationships verbatim. The Core graph accepts
-            // transformation links, using the workbook's explicit entry type.
+            // Identity lineage and transformation lineage remain distinct.
+            if (parent.isNotBlank()) {
+                metadata.put("workbook_relationship_target", parent)
+                metadata.put("workbook_relationship_type",
+                    if (kind == "transformation") "transformation_parent" else "identity_parent")
+            }
             val nativeParent = parent.takeIf { kind == "transformation" }.orEmpty()
             result.put(JSONObject()
                 .put("character_id", id)
