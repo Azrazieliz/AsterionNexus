@@ -594,6 +594,55 @@ object WebDiscovery {
         return SelectedBrowserMedia(null,preview)
     }
 
+    /** Standard publisher-declared files on the exact selected page.
+     * No guessed player URLs, probing of private endpoints, or arbitrary
+     * recommendation/ad links. Ambiguous independent players are left to
+     * the existing provider extractor. */
+    internal fun standardOriginal(document:Document,address:String):String?{
+        if(accessChallenge(document)||epornerAccessGate(document))return null
+        val base=runCatching{URI(address)}.getOrNull()?:return null
+        if(base.scheme!="https")return null
+        fun media(raw:String):String?{
+            if(raw.isBlank())return null
+            val resolved=runCatching{base.resolve(raw).toString()}.getOrNull()?:return null
+            val parsed=runCatching{URI(resolved)}.getOrNull()?:return null
+            if(parsed.scheme!="https"||!isUrl(resolved)||parsed.userInfo!=null||
+                !mediaFiles.containsMatchIn(resolved)||parsed.port !in setOf(-1,443))return null
+            return resolved
+        }
+        fun excluded(node:Element):Boolean{
+            if(node.closest("header,nav,footer,aside,[data-ad],.ad,.ads,.advertisement,.recommendations,.related,.trailer,.teaser,.preview")!=null)return true
+            val label=(node.id()+" "+node.className()+" "+node.attr("title")).lowercase()
+            return Regex("(?:^|[^a-z])(?:preview|teaser|trailer|advertisement|sponsor|preroll|related)(?:[^a-z]|$)").containsMatchIn(label)
+        }
+        val players=document.select("video").filter{!excluded(it)}
+        if(players.size>1)return null
+        val candidates=linkedSetOf<String>()
+        val video=players.singleOrNull()
+        if(video!=null){
+            media(video.attr("src"))?.let{candidates.add(it)}
+            for(source in video.select("source[src]")){
+                if(!excluded(source))media(source.attr("src"))?.let{candidates.add(it)}
+            }
+        }
+        if(candidates.size==1)return candidates.first()
+        // More than one media URL may denote different recordings, not just
+        // quality variants. Only an explicit publisher download link with
+        // corroboration or a single unambiguous original is accepted here.
+        val downloads=document.select("a[download][href]").filter{!excluded(it)}
+            .mapNotNull{media(it.attr("href"))}.distinct()
+        val matching=downloads.filter{it in candidates}
+        if(matching.size==1)return matching.single()
+        if(candidates.isNotEmpty())return null
+        // Page-level metadata is useful only when it names exactly one
+        // playable file, not a generic embedded player or preview.
+        val metadata=document.select("meta[property=og:video],meta[property=og:video:url],meta[property=og:video:secure_url],meta[itemprop=contentUrl]")
+            .mapNotNull{media(it.attr("content"))}.distinct()
+        if(metadata.size==1&&downloads.isEmpty())return metadata.single()
+        if(downloads.size==1&&metadata.size==1&&downloads.single()==metadata.single())return downloads.single()
+        return null
+    }
+
     fun directMedia(address:String,context:Context?=null):String? {
         require(isUrl(address)){"Invalid public HTTP(S) URL"}
         if(mediaFiles.containsMatchIn(address))return address
@@ -613,11 +662,8 @@ object WebDiscovery {
         // ONLY a 5–30s preview. It must pass the rendered duration gate below.
         val selectedBrowserHost=runCatching{URI(address).host.orEmpty()
             .lowercase().removePrefix("www.")}.getOrDefault("")
-        if(selectedBrowserHost !in setOf("hentaibros.net","3dhentaix.com"))
-        for(node in page.select("video[src],video source[src],source[src],meta[property=og:video],meta[property=og:video:url],meta[itemprop=contentUrl]")){
-            val source=node.attr("abs:src").ifBlank{node.attr("content")}
-            val resolved=runCatching{URI(page.location()).resolve(source).toString()}.getOrNull()?:continue
-            if(isUrl(resolved)&&mediaFiles.containsMatchIn(resolved))return resolved
+        if(selectedBrowserHost !in setOf("hentaibros.net","3dhentaix.com")){
+            standardOriginal(page,page.location().ifBlank{address})?.let{return it}
         }
         // Public Chrome renders a genuine HTML5 player only AFTER JavaScript
         // execution for these two publishers. Never mistake their teaser clips
