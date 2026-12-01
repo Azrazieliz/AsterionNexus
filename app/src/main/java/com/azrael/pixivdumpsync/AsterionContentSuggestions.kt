@@ -48,14 +48,15 @@ object AsterionContentSuggestions {
     private fun following(a:Activity):List<String>{
         val user=a.getSharedPreferences("asterion_recommendations",0)
             .getString("interests","").orEmpty().split('\n',',',';')
-        val creators=NameWatchDb(a).use{it.list().map{x->x.name}}
-        val gallery=GalleryDb(a).use{it.listEntities().map{x->x.displayName}}
-        val pixiv=AppDb(a).use{it.listArtists().mapNotNull{x->x.label}}
-        val chosen=CreatorNameDb(a).use{it.chosen(null,150)}
-        val x=XPhotoQueue(a).use{it.allSources().filter{source->source.enabled}
-            .map{source->source.handle}}
-        val koi=KoikatsuFollowDb(a).use{it.follows().filter{follow->follow.enabled}
-            .map{follow->follow.name}}
+        // A failed or not-yet-migrated donor database must not disable every recommendation.
+        val creators=runCatching{ NameWatchDb(a).use{it.list().map{x->x.name}} }.getOrDefault(emptyList())
+        val gallery=runCatching{ GalleryDb(a).use{it.listEntities().map{x->x.displayName}} }.getOrDefault(emptyList())
+        val pixiv=runCatching{ AppDb(a).use{it.listArtists().mapNotNull{x->x.label}} }.getOrDefault(emptyList())
+        val chosen=runCatching{ CreatorNameDb(a).use{it.chosen(null,150)} }.getOrDefault(emptyList())
+        val x=runCatching{ XPhotoQueue(a).use{it.allSources().filter{source->source.enabled}
+            .map{source->source.handle}} }.getOrDefault(emptyList())
+        val koi=runCatching{ KoikatsuFollowDb(a).use{it.follows().filter{follow->follow.enabled}
+            .map{follow->follow.name}} }.getOrDefault(emptyList())
         return (user+chosen+creators+gallery+pixiv+x+koi)
             .map{it.trim().removePrefix("@")}.filter{it.length>=3}
             .distinct().take(240)
@@ -88,6 +89,10 @@ object AsterionContentSuggestions {
         val library=(libraryTerms+feedback.asSequence().filter{it.accepted}
             .sortedByDescending{it.updatedAt}.take(120).map{it.title}.toList()).flatMap(::words).toSet()
         val dismissed=feedback.asSequence().filter{!it.accepted}.map{it.identity}.toSet()
+        val acceptedWords=feedback.asSequence().filter{it.accepted}.flatMap{words(it.title).asSequence()}
+            .groupingBy{it}.eachCount()
+        val rejectedWords=feedback.asSequence().filter{!it.accepted}.flatMap{words(it.title).asSequence()}
+            .groupingBy{it}.eachCount()
         return items.asSequence().filter{!it.queued&&SearchRanking.canonicalKey(it.url) !in dismissed}.map{x->
             val (followScore,followReason)=relevanceWords(follow,x.title)
             val (coreScore,coreReason)=relevanceWords(core,x.title)
@@ -96,7 +101,14 @@ object AsterionContentSuggestions {
                 coreReason.takeIf{coreScore>0}?.replace("Related: ","Core preferences: "),
                 "Related to your library activity".takeIf{libraryScore>0})
                 .filterNotNull().joinToString(" · ")
-            Pick(x.title,x.url,x.preview,x.area,x.kind,x.source,reason,followScore+coreScore+libraryScore)
+            // Repeated negative feedback downranks similar titles without banning a
+            // character, series or creator merely because one work was dismissed.
+            val penalty=words(x.title).sumOf{ term ->
+                val difference=(rejectedWords[term]?:0)-(acceptedWords[term]?:0)
+                if(term in follow || term in core || difference<2) 0 else minOf(difference*4,16)
+            }.coerceAtMost(32)
+            Pick(x.title,x.url,x.preview,x.area,x.kind,x.source,reason,
+                (followScore+coreScore+libraryScore-penalty).coerceAtLeast(0))
         }.distinctBy{SearchRanking.canonicalKey(it.url)}
             .sortedWith(compareByDescending<Pick>{it.relevance}.thenByDescending{it.preview!=null})
             .toList()
@@ -112,24 +124,62 @@ object AsterionContentSuggestions {
         }
         val pageSize=100
         val indexed=SourceIndexDb(a).use{it.discoveryPage(areas,page.coerceAtLeast(0)*pageSize,pageSize)}
-        val remaining=SearchResultsDb(a).use{saved->
-            VideoDb(a).use{videos->
-                indexed.filter{x->!ProviderRetirement.isRetired(x.url)&&
-                    !ProviderRetirement.isRetired(x.source)&&!saved.hasQueuedUrl(x.url)&&
-                    (x.kind!="video"||!videos.hasVideo(x.url))}
-            }
-        }
-        val core=runCatching{
-            com.ailm.android.runtime.StandaloneRuntime.initialize(a.applicationContext)
-            com.ailm.android.runtime.StandaloneRuntime.nexusRecommendationTerms()
-        }.getOrDefault(emptyList())
+        val evidence=preferenceEvidence(a)
+        return DiscoveryPage(rankDiscovery(available(a,indexed),evidence.follows,evidence.core,
+            evidence.library,evidence.feedback),indexed.size==pageSize)
+    }
+
+    private data class Evidence(val follows:List<String>,val core:List<String>,
+        val library:List<String>,val feedback:List<Choice>)
+    private var coreCache:List<String> = emptyList()
+    private var coreCacheAt = -1L
+
+    @Synchronized private fun coreTerms():List<String>{
+        // Core already has a managed startup. Do not initialize the neural
+        // runtime concurrently from a catalogue page or trigger model loading.
+        if(!com.ailm.android.startup.AppBootstrap.isRuntimeInitialized())return emptyList()
+        val now=android.os.SystemClock.elapsedRealtime()
+        if(coreCacheAt>=0L && now-coreCacheAt<120_000L)return coreCache
+        return runCatching{com.ailm.android.runtime.StandaloneRuntime.nexusRecommendationTerms()}
+            .fold({ terms->coreCache=terms;coreCacheAt=now;terms },{coreCache})
+    }
+
+    private fun preferenceEvidence(a:Activity):Evidence{
         val library=runCatching{
             val registry=NexusRegistry(a)
             registry.recentContinuation(true,8).map{it.name().substringBeforeLast('.')}+
                 registry.recentContinuation(false,8).map{it.name().substringBeforeLast('.')}+
                 registry.collectionPage("local_rating","80",0,16).map{it.displayName.substringBeforeLast('.')}
         }.getOrDefault(emptyList())
-        return DiscoveryPage(rankDiscovery(remaining,following(a),core,library,choices(a)),indexed.size==pageSize)
+        return Evidence(following(a),coreTerms(),library,choices(a))
+    }
+
+    private fun available(a:Activity,indexed:List<IndexedItem>):List<IndexedItem> =
+        SearchResultsDb(a).use{saved->
+            VideoDb(a).use{videos->
+                indexed.filter{x->!ProviderRetirement.isRetired(x.url)&&
+                    !ProviderRetirement.isRetired(x.source)&&!saved.hasQueuedUrl(x.url)&&
+                    (x.kind!="video"||!videos.hasVideo(x.url))}
+            }
+        }
+
+    /** Retrieve relevant candidates from the entire durable index, not just
+     * whichever 100 entries were indexed most recently. Bound the evidence
+     * queries and candidate pool so Home does not load the catalogue into RAM. */
+    fun homeRecommendations(a:Activity):List<Pick>{
+        val evidence=preferenceEvidence(a)
+        val accepted=evidence.feedback.asSequence().filter{it.accepted}
+            .sortedByDescending{it.updatedAt}.take(24).map{it.title}.toList()
+        val phrases=(evidence.core.take(8)+evidence.follows.take(8)+evidence.library.take(8)+accepted)
+            .map{it.trim()}.filter{it.length in 3..120}.distinctBy{it.lowercase(Locale.ROOT)}
+        val terms=(phrases.take(16)+phrases.flatMap{words(it)}.take(12)).distinct().take(24)
+        if(terms.isEmpty())return emptyList()
+        val candidates=SourceIndexDb(a).use{db->
+            (terms.flatMap{db.nexusPage(it,null,null,0,24,true)}+
+                db.discoveryPage(emptyList(),0,100)).distinctBy{SearchRanking.canonicalKey(it.url)}
+        }
+        return rankDiscovery(available(a,candidates),evidence.follows,evidence.core,
+            evidence.library,evidence.feedback).filter{it.relevance>0}.take(12)
     }
 
     fun picks(a:Activity,mode:String="ALL"):List<Pick>{
