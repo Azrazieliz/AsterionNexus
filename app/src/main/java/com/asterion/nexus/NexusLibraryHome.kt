@@ -3,7 +3,25 @@ package com.asterion.nexus
 import android.app.Activity
 import android.content.Context
 import android.net.Uri
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.sp
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -90,7 +108,7 @@ internal fun NexusLibraryHome(
         verticalArrangement = Arrangement.spacedBy(10.dp)) {
         item {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Text("Home", Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
+                Spacer(Modifier.weight(1f))
                 Column {
                     TextButton(onClick = { customization = true }) { Text("Customize") }
                     DropdownMenu(expanded = customization, onDismissRequest = { customization = false }) {
@@ -127,16 +145,22 @@ internal fun NexusLibraryHome(
         }
         if (reading.isNotEmpty()) {
             item { Text("Continue reading", style = MaterialTheme.typography.titleMedium) }
-            items(reading, key = { "reading:${it.uri()}" }) { entry ->
-                Text(entry.name(), modifier = Modifier.fillMaxWidth().clickable {
-                    onRead(entry.uri(), entry.mime(), entry.name(), entry.position().toInt())
-                }.padding(vertical = 12.dp))
+            item {
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    items(reading, key = { "reading:${it.uri()}" }) { entry ->
+                        ContinuationPreview(entry,false,true) {
+                            onRead(entry.uri(),entry.mime(),entry.name(),entry.position().toInt())
+                        }
+                    }
+                }
             }
         }
         if (watching.isNotEmpty()) {
             item { Text("Continue watching", style = MaterialTheme.typography.titleMedium) }
-            items(watching, key = { "watching:${it.uri()}" }) { entry ->
-                Text(entry.name(), modifier = Modifier.fillMaxWidth().clickable(enabled = !opening) {
+            item {
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    items(watching, key = { "watching:${it.uri()}" }) { entry ->
+                        ContinuationPreview(entry,true,!opening) {
                     opening = true
                     status = ""
                     tasks.launch {
@@ -152,13 +176,18 @@ internal fun NexusLibraryHome(
                             opening = false
                         }
                     }
-                }.padding(vertical = 12.dp))
+                        }
+                    }
+                }
             }
         }
         if (picks.isNotEmpty()) {
             item { Text("Recommended", style = MaterialTheme.typography.titleMedium) }
-            items(picks, key = { "pick:${it.web}" }) { pick ->
-                NexusSearchTile(pick,onDismissRecommendation={
+            item {
+                LazyRow(horizontalArrangement=Arrangement.spacedBy(10.dp)) {
+                    items(picks,key={"pick:${it.web}"}){pick->
+                        Box(Modifier.width(if(pick.area=="VIDEOS")252.dp else 164.dp)){
+                            NexusSearchTile(pick,onDismissRecommendation={
                     pick.web?.let { AsterionContentSuggestions.noteRecommendation(activity,it,pick.title,false) }
                     recommendationChanges++
                 }) {
@@ -179,10 +208,53 @@ internal fun NexusLibraryHome(
                             active = null
                         }
                     }
+                            }
+                        }
+                    }
                 }
             }
         }
         if (status.isNotBlank()) item { Text(status, style = MaterialTheme.typography.bodySmall) }
+    }
+}
+
+/** Actual existing media covers, never a downloaded library duplicate. */
+@Composable
+private fun ContinuationPreview(entry:NexusRegistry.Continuation,video:Boolean,enabled:Boolean,onOpen:()->Unit){
+    val context=LocalContext.current
+    val preview by produceState<Bitmap?>(null,entry.identity(),entry.uri(),entry.position()){
+        value=withContext(Dispatchers.IO){
+            runCatching{
+                val uri=entry.uri()
+                if(uri.authority==FgTeraboxDocumentsProvider.AUTHORITY){
+                    val file=FgTeraboxDocumentsProvider.scopedFile(uri)
+                    val client=FgTeraboxClient.forScope(context,file.scope)
+                    client.requireScope(file.scope)
+                    val parent=file.path.substringBeforeLast('/').ifEmpty{"/"}
+                    if(video)client.openThumbnail(file.path,parent,1).use{BitmapFactory.decodeStream(it)}
+                    else com.openlocal.office.core.ReaderCovers.open(context,uri,entry.name(),file.size,0L)
+                        .use{BitmapFactory.decodeStream(it)}
+                }else {
+                    val item=NexusRegistry(context).find(entry.identity())
+                    item?.let{NexusContentThumbnail.load(context,it)}
+                }
+            }.getOrNull()
+        }
+    }
+    Column(Modifier.width(if(video)252.dp else 142.dp).clip(RoundedCornerShape(10.dp))
+        .clickable(enabled=enabled,onClick=onOpen)){
+        Box(Modifier.fillMaxWidth().aspectRatio(if(video)16f/9f else .70f)
+            .background(NexusVisual.imageBackdrop),contentAlignment=Alignment.Center){
+            if(preview!=null)Image(preview!!.asImageBitmap(),entry.name(),Modifier.fillMaxSize(),contentScale=ContentScale.Fit)
+            else Text(if(video)"Video" else entry.name().substringAfterLast('.',"Book").uppercase(),
+                color=NexusVisual.muted,fontSize=12.sp)
+            if(video)Text("▶",Modifier.align(Alignment.Center),color=androidx.compose.ui.graphics.Color.White,fontSize=26.sp)
+        }
+        val progress=(entry.position().toDouble()/entry.total().coerceAtLeast(1L)).coerceIn(0.0,1.0).toFloat()
+        LinearProgressIndicator(progress={progress},modifier=Modifier.fillMaxWidth().height(2.dp),
+            color=NexusVisual.silver,trackColor=NexusVisual.panel)
+        Text(entry.name(),Modifier.padding(horizontal=2.dp,vertical=5.dp),fontWeight=FontWeight.Medium,
+            fontSize=13.sp,maxLines=2,overflow=TextOverflow.Ellipsis,color=NexusVisual.text)
     }
 }
 
