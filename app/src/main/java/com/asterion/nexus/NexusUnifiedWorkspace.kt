@@ -193,12 +193,96 @@ fun NexusWorkspace(
         "CloudConnect"->NexusUnifiedCloud(onOpen,onLibraryRefresh,true){onCoreRoute("ReturnLibrary")}
         "Collections"->NexusCollectionsPane(onOpen,onCoreRoute)
         "Review"->NexusCombinedReview(onCoreRoute,onOpen)
-        "CoreGallery","Organize","Activity","Taxonomy","Intelligence","Preference suggestions"->
+        "Activity"->com.ailm.android.ui.screens.NexusCorePane(section,onCoreRoute){
+            NexusProcessingActivity(onCoreRoute)
+        }
+        "CoreGallery","Organize","Taxonomy","Intelligence","Preference suggestions"->
             com.ailm.android.ui.screens.NexusCorePane(section,onCoreRoute)
         else -> {
             val module = AcquisitionModule.forRoute(section)
             if (module != null) key(module) { NexusAcquisitionModule(module) }
             else if (section.startsWith("Core:")) com.ailm.android.ui.screens.NexusCorePane(section,onCoreRoute)
+        }
+    }
+}
+
+/** Other native processing queues share Organising Activity, while their
+ * actual work, state and control paths remain the existing engines. */
+@Composable
+private fun NexusProcessingActivity(onRoute:(String)->Unit){
+    val activity=LocalContext.current as Activity
+    data class CloudCycle(val label:String,val status:String,val enabled:Int,val scope:String)
+    var cloud by remember{mutableStateOf<List<CloudCycle>>(emptyList())}
+    var translations by remember{mutableStateOf<List<NexusTranslationQueue.ActivityEntry>>(emptyList())}
+    var cloudError by remember{mutableStateOf(false)}
+    var translationError by remember{mutableStateOf(false)}
+    var ready by remember{mutableStateOf(false)}
+    var expanded by rememberSaveable{mutableStateOf(false)}
+    LaunchedEffect(activity,expanded){
+        while(true){
+            val result=withContext(Dispatchers.IO){
+                val c=runCatching{FgTeraboxClient.accounts(activity).map{account->
+                    val sources=NexusAutomaticOrganization.sources(activity,account.scope)
+                    CloudCycle(account.label,NexusAutomaticOrganization.lastStatus(activity,account.scope),
+                        sources.count{it.enabled},account.scope)
+                }}
+                val t=runCatching{NexusTranslationQueue(activity).activityPage(if(expanded)24 else 5)}
+                c to t
+            }
+            cloudError=result.first.isFailure;translationError=result.second.isFailure
+            result.first.onSuccess{cloud=it};result.second.onSuccess{translations=it}
+            ready=true
+            delay(6000L)
+        }
+    }
+    Column(Modifier.fillMaxWidth(),verticalArrangement=Arrangement.spacedBy(8.dp)){
+        HorizontalDivider(color=C_BORDER)
+        Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
+            Text("Cloud organisation",style=MaterialTheme.typography.titleMedium,modifier=Modifier.weight(1f))
+            TextButton(onClick={NexusOrganizationActions.show(activity)}){Text("Options")}
+        }
+        if(cloudError)Text("Cloud organisation status unavailable",fontSize=12.sp,color=C_MUTED)
+        else if(ready&&cloud.isEmpty())Text("No connected cloud account",fontSize=12.sp,color=C_MUTED)
+        cloud.forEach{cycle->
+            Column(Modifier.fillMaxWidth().padding(vertical=4.dp)){
+                Text(cycle.label,color=C_TEXT,fontWeight=FontWeight.Medium)
+                Text(if(cycle.enabled==0)"No automatic ingress sources enabled" else cycle.status,
+                    fontSize=12.sp,color=C_MUTED)
+            }
+        }
+        Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){
+            TextButton(onClick={NexusCloudActions.history(activity)}){Text("Move history")}
+            TextButton(onClick={onRoute("Review")}){Text("Review files")}
+        }
+        HorizontalDivider(color=C_BORDER)
+        Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
+            Text("Offline translation",style=MaterialTheme.typography.titleMedium,modifier=Modifier.weight(1f))
+            if(translations.size>=5||expanded)TextButton(onClick={expanded=!expanded}){Text(if(expanded)"Less" else "More")}
+        }
+        if(translationError)Text("Translation activity unavailable",fontSize=12.sp,color=C_MUTED)
+        else if(ready&&translations.isEmpty())Text("No queued translation work",fontSize=12.sp,color=C_MUTED)
+        translations.forEach{entry->
+            val label=when(entry.state){
+                "queued"->"Queued"
+                "running"->"Translating"
+                "draft_verified"->"Independent review draft"
+                "waiting_remote"->"Waiting for original"
+                "blocked_engine","blocked_layout","language_review","failed"->"Needs attention"
+                "paused"->"Paused"
+                else->entry.state.replace('_',' ')
+            }
+            Column(Modifier.fillMaxWidth().clickable{
+                val uri=NexusLibraryProvider.uriFor(activity,entry.sha)
+                NexusFileDetails.show(activity,uri,null,entry.name)
+            }.padding(vertical=7.dp)){
+                Text(entry.name,color=C_TEXT,maxLines=2,overflow=TextOverflow.Ellipsis)
+                Text(label,style=MaterialTheme.typography.bodySmall,color=C_MUTED)
+                if(entry.total>0)LinearProgressIndicator(
+                    progress={(entry.next.toFloat()/entry.total).coerceIn(0f,1f)},
+                    modifier=Modifier.fillMaxWidth().padding(top=5.dp).height(2.dp))
+                if(entry.detail.isNotBlank())Text(entry.detail,fontSize=11.sp,color=C_MUTED,maxLines=2,overflow=TextOverflow.Ellipsis)
+            }
+            HorizontalDivider(color=C_BORDER.copy(alpha=.45f))
         }
     }
 }
