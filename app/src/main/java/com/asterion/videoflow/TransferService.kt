@@ -1337,9 +1337,15 @@ object VideoEngine {
                                 ?:throw java.io.IOException(
                                     "No same-ID DSYSAV publisher original")
                         }
-                        check(original.mpd==source.url){
-                            "Selected DSYSAV DASH source changed"
+                        check(original.id==DsysavSelectedOriginal.articleId(item.url) &&
+                            DsysavSelectedOriginal.sameSelectedMpd(
+                                source.url,original.mpd)){
+                            "Selected DSYSAV DASH resource changed"
                         }
+                        // A refreshed per-request signature may change the
+                        // query string on the SAME owner-selected MPD. The
+                        // exact video ID and path are invariant, and only the
+                        // freshly authorized API response reaches the bridge.
                         ensureExtractor(context)
                         DsysavDashHlsBridge.open(context,item.url,original).use{
                             bridge->
