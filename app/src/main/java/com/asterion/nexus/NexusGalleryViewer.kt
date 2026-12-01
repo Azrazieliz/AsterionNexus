@@ -96,7 +96,11 @@ internal fun NexusGalleryDialog(
     var at by rememberSaveable(initialKey) { mutableIntStateOf(initial) }
     var zoomed by remember { mutableStateOf<String?>(null) }
     var showLayouts by remember { mutableStateOf(false) }
-    val activity=LocalContext.current as? Activity
+    val activity=LocalContext.current.let{context->
+        var owner=context
+        while(owner is android.content.ContextWrapper&&owner !is Activity)owner=owner.baseContext
+        owner as? Activity
+    }
     val current=items.getOrNull(at)
     LaunchedEffect(at,items.size,hasMore,loading,failed){
         if(!loading&&!failed&&hasMore&&at>=items.lastIndex-3)onMore()
@@ -108,6 +112,7 @@ internal fun NexusGalleryDialog(
                 LaunchedEffect(pager){
                     snapshotFlow{pager.settledPage}.collect{at=it}
                 }
+                LaunchedEffect(pager.isScrollInProgress){if(pager.isScrollInProgress)chrome=false}
                 HorizontalPager(state=pager,modifier=Modifier.fillMaxSize(),
                     userScrollEnabled=zoomed==null,key={items[it].key}){index->
                     val item=items[index]
@@ -135,6 +140,7 @@ internal fun NexusGalleryDialog(
                         }?.index?:list.firstVisibleItemIndex
                     }.collect{at=it}
                 }
+                LaunchedEffect(list.isScrollInProgress){if(list.isScrollInProgress)chrome=false}
                 val horizontal=mode=="Horizontal"
                 val itemContent:@Composable (Int)->Unit={index->
                     val item=items[index]
@@ -147,7 +153,7 @@ internal fun NexusGalleryDialog(
                             onZoom={value->if(value)zoomed=item.key else if(zoomed==item.key)zoomed=null},
                             onLongPress=activity?.let{owner->{NexusFileDetails.showRating(owner,item.uri,item.mime,item.title)}})
                     }else if(thumbnail!=null){
-                        Image(thumbnail.asImageBitmap(),item.title,dimensions,contentScale=ContentScale.Fit)
+                        Image(thumbnail.asImageBitmap(),item.title,dimensions.pointerInput(item.key){detectTapGestures(onTap={chrome=!chrome})},contentScale=ContentScale.Fit)
                     }else Box(dimensions.background(NexusVisual.imageBackdrop))
                 }
                 if(horizontal)LazyRow(state=list,modifier=Modifier.fillMaxSize(),userScrollEnabled=zoomed==null){
