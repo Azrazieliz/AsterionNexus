@@ -175,7 +175,7 @@ internal fun NexusCloudMediaPane(
     val labels = selected.associate { it.scope to it.label }
     val directory = remember(path, selectedIds, category) { CloudDirectory(category) }
     val clients = remember(context, accountIds) { ConcurrentHashMap<String, FgTeraboxClient>() }
-    val previewDispatcher = remember { Dispatchers.IO.limitedParallelism(4) }
+    val previewDispatcher = remember { Dispatchers.IO.limitedParallelism(2) }
     val listingDispatcher = remember { Dispatchers.IO.limitedParallelism(3) }
     val scope = rememberCoroutineScope()
     var paging by remember(directory) { mutableStateOf<Job?>(null) }
@@ -467,7 +467,12 @@ internal fun NexusCloudMediaPane(
                             ?.takeIf{it.isFinite()&&it>0f}
                             ?: if(item.mime.startsWith("video/"))16f/9f else if(book)0.69f else 0.88f
                         val chosen=item.key in selectedKeys
-                        Box(Modifier.fillMaxWidth().aspectRatio(ratio.coerceIn(0.35f,3.8f))
+                        // A missing preview is a compact file entry, never
+                        // a full-height empty card. Restore the actual aspect
+                        // only when the media preview is available.
+                        val tileSize=if(bitmap!=null)Modifier.aspectRatio(ratio.coerceIn(0.35f,3.8f))
+                            else Modifier.heightIn(min=58.dp,max=96.dp)
+                        Box(Modifier.fillMaxWidth().then(tileSize)
                             .background(NexusVisual.imageBackdrop)
                             .combinedClickable(onLongClick={toggle(item)},onClick={open(item)}),
                             contentAlignment=Alignment.Center){
@@ -475,8 +480,7 @@ internal fun NexusCloudMediaPane(
                                 Image(bitmap.asImageBitmap(),item.name,Modifier.fillMaxSize(),contentScale=ContentScale.Fit)
                             }else{
                                 Column(Modifier.padding(9.dp),horizontalAlignment=Alignment.CenterHorizontally){
-                                    NexusMediaGlyph(if(item.mime.startsWith("image/"))"image" else "folder",
-                                        NexusVisual.muted,Modifier.size(24.dp))
+                                    if(visual)NexusMediaGlyph("image",NexusVisual.muted,Modifier.size(16.dp))
                                     Text(item.name,color=NexusVisual.text,style=MaterialTheme.typography.labelSmall,
                                         maxLines=2,overflow=TextOverflow.Ellipsis)
                                     if(!visual)Text(item.name.substringAfterLast('.', "File").uppercase(),
@@ -654,6 +658,10 @@ private fun cloudPreview(
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Exception) {
+            null
+        } catch (_: OutOfMemoryError) {
+            // Keep the compact file entry; a preview allocation must not
+            // terminate the entire Library.
             null
         }
     }
