@@ -46,6 +46,7 @@ internal enum class AcquisitionModule(val title:String, val symbol:Int) {
 
     companion object {
         fun forRoute(route: String): AcquisitionModule? = entries.firstOrNull { it.route == route }
+        val primary:List<AcquisitionModule> get()=entries.filterNot{it in setOf(Video,Creators,Sources)}
     }
 }
 
