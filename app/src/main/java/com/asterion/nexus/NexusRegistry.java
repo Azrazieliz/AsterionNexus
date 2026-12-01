@@ -756,7 +756,7 @@ public final class NexusRegistry {
                 if(c.moveToFirst())ceiling=Math.max(after,c.getLong(0));
             }
             long cursor=after;
-            try(Cursor c=db.rawQuery("SELECT l.id,l.sha256,l.display_name,o.mime,l.source_kind,l.account_key,o.byte_length FROM locations l JOIN originals o ON l.sha256=o.sha256 WHERE l.id>? AND l.id<=? AND l.source_kind<>'cloud-verified' AND (o.mime IN ('application/pdf','text/plain','application/epub+zip','application/vnd.openxmlformats-officedocument.wordprocessingml.document','application/vnd.comicbook+zip','application/x-cbz','application/vnd.comicbook-rar','application/x-cbr') OR LOWER(l.display_name) LIKE '%.cbr') ORDER BY l.id LIMIT ?",
+            try(Cursor c=db.rawQuery("SELECT l.id,l.sha256,l.display_name,o.mime,l.source_kind,l.account_key,o.byte_length FROM locations l JOIN originals o ON l.sha256=o.sha256 WHERE l.id>? AND l.id<=? AND (o.mime IN ('application/pdf','text/plain','application/epub+zip','application/vnd.openxmlformats-officedocument.wordprocessingml.document','application/vnd.comicbook+zip','application/x-cbz','application/vnd.comicbook-rar','application/x-cbr') OR LOWER(l.display_name) LIKE '%.cbr') ORDER BY l.id LIMIT ?",
                 new String[]{Long.toString(after),Long.toString(ceiling),Integer.toString(limit)})){
                 while(c.moveToNext()){Item row=item(c);items.add(row);cursor=row.locationId;}
             }
