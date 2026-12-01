@@ -591,12 +591,21 @@ class SourceIndexDb(context:Context):
         return out
     }
     /** Page the unsubmitted discovery ledger rather than sampling only its latest rows. */
-    fun discoveryPage(areas:List<String>,offset:Int,limit:Int=100):List<IndexedItem>{
+    fun discoveryPage(areas:List<String>,offset:Int,limit:Int=100,
+                      preferences:List<Pair<String,Int>> = emptyList()):List<IndexedItem>{
         val out=ArrayList<IndexedItem>()
         val where=if(areas.isEmpty()) "" else " AND area IN ("+areas.joinToString(","){"?"}+")"
-        val args=(areas+listOf(limit.coerceIn(1,250).toString(),offset.coerceAtLeast(0).toString())).toTypedArray()
+        // Rank the whole eligible catalogue BEFORE LIMIT/OFFSET. Keep the
+        // working set bounded and use bound arguments for all evidence.
+        val terms=preferences.filter{it.first.length in 3..120&&it.second in 1..100}
+            .distinctBy{it.first.lowercase(java.util.Locale.ROOT)}.take(12)
+        val rankArgs=terms.flatMap{listOf(it.first,it.first,it.second.toString())}
+        val rank=if(terms.isEmpty())"" else terms.joinToString("+"){
+            "(CASE WHEN instr(lower(title),lower(?))>0 OR instr(lower(COALESCE(discovery_creators,'')),lower(?))>0 THEN CAST(? AS INTEGER) ELSE 0 END)"
+        }+" DESC,"
+        val args=(areas+rankArgs+listOf(limit.coerceIn(1,250).toString(),offset.coerceAtLeast(0).toString())).toTypedArray()
         readableDatabase.rawQuery("SELECT "+discoveryColumns+" FROM entries "+
-            "WHERE queued=0"+where+" ORDER BY discovered_at DESC,url ASC LIMIT ? OFFSET ?",args).use{c->
+            "WHERE queued=0"+where+" ORDER BY "+rank+" discovered_at DESC,url ASC LIMIT ? OFFSET ?",args).use{c->
             while(c.moveToNext())out+=discoveryItem(c)
         }
         return out
