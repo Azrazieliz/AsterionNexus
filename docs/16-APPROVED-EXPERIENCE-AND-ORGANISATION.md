@@ -2,9 +2,11 @@
 
 **Authority:** owner-confirmed design decisions, including the final correction that ratings belong to opened file metadata and module tiles replace lists only. This is a normative product contract, not implementation/device acceptance. It supersedes conflicting UI examples and proposed naming conventions from 2026-11-26. All non-conflicting approved functionality remains mandatory.
 
-## 1. One application, three permanent destinations
+## 1. One application, three logical destinations
 
-The English-language, charcoal-and-silver native Android experience launches directly into the TeraBox-first Library. Use a compact floating bottom navigation with exactly **Library | Organising | Downloading**, not donor-app launchers, a welcome dashboard, or duplicate Cloud/Transfers/Intelligence/Settings/Rating destinations. No slogans, marketing copy, decorative explanations or unneeded persistent commands.
+The English-language, charcoal-and-silver native Android experience launches directly into the TeraBox-first Library. Exactly **Library | Organising | Downloading** remain logical destinations, not donor-app launchers, a welcome dashboard, or duplicate Cloud/Transfers/Intelligence/Settings/Rating destinations.
+
+**Owner correction, 2026-12-01:** Remove the permanent app header/oversized section title, Home/Folders tab strip, redundant Home/Recommended headings, shortcut button row, bottom application navigation bar, and oversized recommendation captions/provider URLs. This supersedes the earlier floating-bottom-navigation decision. These controls must not reserve content space even when idle. Restore direct entry to the complete Downloading module directory; Discover and Search are additional functions, never replacements for modules. File identity, provider details and other metadata remain available contextually. No large blank placeholder for an unavailable preview. Preserve the original native functionality and three logical areas. Implementation choice: on-demand navigation overlay via Android Back at a root or a deliberate upper-left inward swipe, with an accessibility action; retain Android's own system navigation.
 
 | Destination | Contexts/submenus (one logical owner per function) |
 |---|---|
@@ -23,7 +25,7 @@ These submenu names express the approved information architecture; avoid artific
 - Books/comics and suitable folders/collections: horizontal swipeable cover-flow/flying preview, prominent selected real cover or characteristic content image occupying approximately 85–95% of available viewing area (subject to aspect ratio and safe insets), with neighboring previews partially visible when feasible. Tap opens reader/contents. No chapter archive tiles for a newly acquired complete comic. Preserve real reader modes.
 - Audio uses artwork and playback, documents use page/content preview, 3D uses genuine interactive model/representative preview when supported, archives/packages expose actual contents/metadata; every type adapts instead of being forced into a photo grid. Use honest format fallback when preview cannot be generated.
 - Collections obtain representative covers from actual content. Offer continue-reading/watching from existing progress and related content through canonical series, character, creator and project relationships.
-- Swipe horizontally through context submenus; bottom navigation selects major areas. Within a focused cover flow, gallery or reader/player, local gestures take priority. Preserve Android edge navigation, vertical scrolling, zoom and selection. Provide accessible tap equivalents, restore scroll/selection on Back, and avoid wrapping submenu swipes across major areas by default (delegated design choice).
+- Select logical areas and submenus in the on-demand navigation overlay, not a persistent tab or navigation bar. Within a focused cover flow, gallery or reader/player, local gestures take priority. Preserve Android edge navigation, vertical scrolling, zoom and selection. Provide accessible navigation equivalents and restore scroll/selection on Back.
 - Media rating is **file metadata on opening the file** (viewer/details, shared item action); it is not a permanent navigation destination, Organising submenu, Review tab or independent rating module. Keep controls discreet and available across rateable file types.
 
 ## 2. Canonical command ownership and deduplication
