@@ -30,17 +30,19 @@ def check():
     assert len(application.findall("activity"))>1, "Native readers/workers must stay registered"
     shell=(APP/"java/com/asterion/nexus/NexusPremiumHomeActivity.kt").read_text(encoding="utf-8")
     workspace=(APP/"java/com/asterion/nexus/NexusUnifiedWorkspace.kt").read_text(encoding="utf-8")
-    assert 'val destinations=listOf("Library","Organising","Downloading")' in shell, "Exactly three permanent destinations required"
+    nav=shell.split('NexusFloatingAction("Menu","Navigate")',1)[1].split('NexusFloatingAction("More","Current view options")',1)[0]
+    assert re.findall(r'DropdownMenuItem\(text=\{Text\("([^"]+)"\)\}',nav)==["Library","Organising","Downloading"], "Exactly three primary destinations in the contextual navigation menu required"
+    assert 'NavigationBar(' not in shell and 'NexusSectionRail(' not in shell, "No permanently reserved navigation bar or tab rail"
     assert 'activeSection by mutableStateOf("Home")' in shell
     assert '"Library" to listOf("Home","Folders")' in shell, "Media filters belong to the folder view"
-    assert '"Downloading" to listOf("Suggestions","Search")' in shell
+    assert '"Downloading" to listOf("Modules","Suggestions","Search","Creators","Transfers")' in shell
     assert 'onSaveInstanceState(outState:Bundle)' in shell
     cloud_body=workspace.split("private fun NexusUnifiedCloud(",1)[1].split("private fun NexusCloudContentTile",1)[0]
     assert 'mediaFilter' not in cloud_body, "No nested duplicate media filter"
     assert 'addingAccount)AlertDialog(' in cloud_body, "Connection credentials must be contextual"
     assert 'TeraBox session (ndus)' not in cloud_body
-    assert 'NexusNavigationMark(name' in shell and 'navGlyph' not in shell
-    assert "NexusSectionRail(choices,context)" in shell and "FilterChip(selected=context==choice" not in shell
+    assert 'NexusFloatingAction("Menu","Navigate")' in shell and 'navGlyph' not in shell
+    assert 'DropdownMenu(expanded=showMore' in shell and "FilterChip(selected=context==choice" not in shell
     assert "librarySearch&&showSearch" in shell and "splashScreen.setOnExitAnimationListener" in shell
     cloud_media=(APP/"java/com/asterion/nexus/NexusCloudMediaPane.kt").read_text(encoding="utf-8")
     assert "client.cachedDirectoryPage(path, page, true)" in cloud_media
@@ -71,7 +73,8 @@ def check():
     assert 'queue.pinDestination(job,selected)' in folders
     assert 'details.optString("path")==folder&&details.optInt("isdir",0)==1' in folders
     assert 'client.uploadToExisting' in publication
-    assert 'detectHorizontalDragGestures' in shell, "Missing contextual swipe navigation"
+    assert 'awaitFirstDown(requireUnconsumed=false' in shell and 'delta.x>=64.dp.toPx()' in shell and 'openNavigation();break' in shell, "Missing contextual corner-swipe navigation"
+    assert 'CustomAccessibilityAction("Open navigation")' in shell and 'else->showMore=true' in shell, "Navigation must also be reachable without the corner gesture"
     assert all(x in shell for x in ['"Home"','"Folders"','"Activity"','"Taxonomy"','"Review"','"Search"','"Transfers"'])
     assert 'NexusWorkspace(section=section' in shell, "Section routing must stay in the same Activity"
     assert "startActivity(Intent(this,NexusSearchActivity::class.java))" not in shell
@@ -92,14 +95,16 @@ def check():
     assert icon.startswith(b"\x89PNG\r\n\x1a\n") and len(icon) > 50_000, "Approved raster launcher artwork missing"
     assert (APP/"res/drawable/ic_nexus_splash.xml").is_file()
     assert 'aspectRatio(ratio)' in shell and 'contentScale=ContentScale.Fit' in shell, "Library must use native-ratio preview images"
-    assert 'maxWidth>=680.dp->3' in shell and 'else->2' in shell, "Image-first mobile gallery width not preserved"
+    adaptive=(APP/"java/com/asterion/nexus/NexusAdaptiveGallery.kt").read_text(encoding="utf-8")
+    assert 'else->3' in shell and 'NexusAdaptiveGallery(visible,columns' in shell and 'calculateZoom()' in adaptive and 'coerceIn(2,5)' in adaptive, "Image-first adaptive gallery and pinch density required"
     assert "GoldColor" not in shell and "C_GOLD" not in workspace
     assert "NexusVisual.silver" in workspace and "NexusVisual.silver" in shell
     assert 'NexusUnifiedTransfers(' in workspace, "Native transfer queue must remain in the single workspace"
-    assert 'span={item->' in shell and 'GridItemSpan(maxLineSpan)' in shell, "Featured original gallery tile missing"
-    assert 'destinations.forEach' in shell, "Permanent navigation must be generated from one registry"
-    assert 'select(name,when(name)' in shell and 'onRoute("Cloud")' in shell, "Source workflows must remain reachable"
-    assert 'AnimatedVisibility(visible=!hideNavigation' in shell and 'nestedScroll(navigationScroll)' in shell
+    assert 'if(initial>=wide)' in adaptive and 'Row(first,first+1,initial)' in adaptive and 'width((height*proportions[i])' in adaptive, "Wide media must receive an adaptive full-width row"
+    for destination in ("Library","Organising","Downloading"):
+        assert f'select("{destination}",' in nav, "Primary menu must dispatch every destination"
+    assert 'fun select(target:String,choice:String)' in shell and 'onRoute("Cloud")' in shell and 'openSpecialist("CloudConnect")' in shell, "Source workflows must remain reachable"
+    assert 'AnimatedVisibility(visible=(!librarySearch||!showSearch)&&(chromeVisible||showMore||showTools||showStorage)' in shell and 'nestedScroll(scrollObserver)' in shell and 'chromeVisible=false;scrollEpoch++' in shell, "Contextual controls must yield to scrolling"
     assert 'val ratio=thumbnail?.let{' in shell, "Media tiles must preserve original aspect ratio"
     registry=(APP/"java/com/asterion/nexus/NexusRegistry.java").read_text(encoding="utf-8")
     assert 'searchPage(String query,int offset,int limit,String category)' in registry
