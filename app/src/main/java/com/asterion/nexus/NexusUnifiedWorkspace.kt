@@ -575,7 +575,7 @@ internal fun NexusSearchTile(entry:NexusUnifiedEntry,onDismissRecommendation:(()
         onClick=action,onLongClick={menu=true},onLongClickLabel="Content options"),
         color=C_CARD,shape=RoundedCornerShape(5.dp)){
         Column{
-            if(video||!entry.preview.isNullOrBlank()){
+            if(!entry.preview.isNullOrBlank()){
                 key(entry.preview,entry.web){
                     AndroidView(factory={context->android.widget.ImageView(context).apply{
                         scaleType=android.widget.ImageView.ScaleType.FIT_CENTER
