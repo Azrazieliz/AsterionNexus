@@ -34,7 +34,10 @@ public final class NexusOriginalStore {
             long bytes=0;
             try(FileOutputStream out=new FileOutputStream(part)){
                 byte[] buffer=new byte[256*1024];
-                for(int n;(n=input.read(buffer))>=0;){
+                while(true){
+                    if(Thread.currentThread().isInterrupted())throw new InterruptedIOException("Original intake cancelled");
+                    int n=input.read(buffer);
+                    if(n<0)break;
                     if(n==0)continue;
                     if(bytes>Long.MAX_VALUE-n)throw new IOException("Size overflow");
                     bytes+=n;

@@ -544,8 +544,8 @@ class MainActivity : Activity() {
                 .addCategory(Intent.CATEGORY_OPENABLE).setType("application/json"), 708)
         })
         files.addView(ui.weighted(this@MainActivity,
-            ui.action(this@MainActivity, "Export JSON") { export(true) },
-            ui.action(this@MainActivity, "Export CSV") { export(false) }), ui.lp(this@MainActivity, 10))
+            ui.action(this@MainActivity, "Save JSON on device") { export(true) },
+            ui.action(this@MainActivity, "Save CSV on device") { export(false) }), ui.lp(this@MainActivity, 10))
         panel.addView(files)
     }
 

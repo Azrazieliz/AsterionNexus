@@ -634,7 +634,12 @@ object UnifiedDownloadsUi {
         }
         val dm=a.getSystemService(DownloadManager::class.java)
         for(item in DirectDownloadTracker.states(a,180)){
-            val original=if(item.status==DownloadManager.STATUS_SUCCESSFUL)
+            val cachedReceipt=OriginalReceiptState.get(a,item.job.id)
+            if(cachedReceipt in setOf("STAGED","DISMISSED"))continue
+            val awaitingPublication=item.job.requiresPublication &&
+                item.status==DownloadManager.STATUS_SUCCESSFUL && cachedReceipt!="INVALID"
+            val original=if(item.status==DownloadManager.STATUS_SUCCESSFUL &&
+                    !item.job.requiresPublication)
                 runCatching{dm.getUriForDownloadedFile(item.job.id)?.toString()}.getOrNull()
                 else null
             val present=readable(a,original)
@@ -644,7 +649,6 @@ object UnifiedDownloadsUi {
             // Successful files are checked once at receipt time, not
             // re-read in full on EVERY 3-second screen refresh. An invalid
             // receipt stays invalid until a new real transfer is completed.
-            val cachedReceipt=OriginalReceiptState.get(a,item.job.id)
             val receipt=if(item.status==DownloadManager.STATUS_SUCCESSFUL &&
                 present && cachedReceipt !in setOf("VERIFIED","INVALID"))
                 OriginalFileReceipt.verify(a,dm,item.job.id,
@@ -659,6 +663,7 @@ object UnifiedDownloadsUi {
             }
             val state=when {
                 item.status==DownloadManager.STATUS_FAILED -> State.FAILED
+                awaitingPublication -> State.QUEUED
                 item.status==DownloadManager.STATUS_SUCCESSFUL &&
                     validReceipt -> State.DONE
                 item.status==DownloadManager.STATUS_SUCCESSFUL -> State.FAILED
@@ -689,7 +694,9 @@ object UnifiedDownloadsUi {
                         " bytes received"+if(item.total>0) " / "+item.total else ""
                     State.HELD->"Waiting for Android network / retry · "+
                         item.bytes+" bytes received"
-                    else->"Queued with Android DownloadManager"
+                    else->if(awaitingPublication)
+                        "Original received · awaiting TeraBox publication"
+                        else "Queued with Android DownloadManager"
                 },state,percent,item.job.created,{
                     when(state){
                         State.DONE->original?.let{open(a,it,a.contentResolver.getType(Uri.parse(it))?:"*/*")}
@@ -705,7 +712,7 @@ object UnifiedDownloadsUi {
                 },if(state==State.DONE)original else null,
                     actionText=if(state in setOf(State.FAILED,State.HELD))
                         "RETRY" else null,
-                    onRemove=when(state){
+                    onRemove=if(awaitingPublication)null else when(state){
                         State.ACTIVE,State.QUEUED,State.HELD->({
                             // OS DownloadManager owns this job; use its
                             // existing tracked cancel path so only this
@@ -1149,7 +1156,13 @@ object UnifiedDownloadsUi {
     fun snapshotForNexus(activity:Activity):List<NexusQueueEntry> {
         val accounts=NduSettings.uploadAccounts(activity).associateBy{it.scope}
         val labels=com.openlocal.office.core.FgTeraboxClient.accounts(activity).associate{it.scope to it.label}
-        val publications=NduCloudQueue(activity).use{it.nexusPublications()}
+        val (publications,unassigned)=NduCloudQueue(activity).use{queue->
+            queue.nexusPublications() to
+                com.asterion.nexus.NexusRegistry(activity).publicationStaging(64).mapNotNull{item->
+                    val uri=com.asterion.nexus.NexusLibraryProvider.uriFor(activity,item.sha256).toString()
+                    if(queue.hasAnyPublication(uri))null else item
+                }
+        }
         val staged=publications.map{row->
             val complete=row.state=="VERIFIED"&&row.size>0&&!row.path.isNullOrBlank()
             val account=accounts[row.scope]
@@ -1163,8 +1176,13 @@ object UnifiedDownloadsUi {
                 }),null,if(complete&&account!=null)com.openlocal.office.core.FgTeraboxDocumentsProvider.uriForAccount(account.browserScope,row.path,row.size).toString() else null,
                 com.openlocal.office.core.FgTeraboxClient.mime(row.name))
         }
+        val waiting=unassigned.map{item->
+            NexusQueueEntry("nexus-staging:"+item.sha256,"TeraBox",item.displayName,
+                "Original verified · waiting for a TeraBox upload account",
+                "HELD",null,item.length,item.length,null,null,null,null,item.mime)
+        }
         val stagedUris=publications.map{row->row.uri}.toSet()
-        return (staged+collect(activity).filterNot{row->row.saved?.let{it in stagedUris}==true}.map{row->
+        return (staged+waiting+collect(activity).filterNot{row->row.saved?.let{it in stagedUris}==true}.map{row->
             NexusQueueEntry(
                 rowId(row),row.source,row.filename,
                 row.info,row.state.name,

@@ -15,7 +15,8 @@ object DirectDownloadTracker {
     private const val PREF="asterion_direct_downloads"
     private const val KEY="jobs"
     data class Tracked(val id:Long,val filename:String,val folder:String,
-                       val sourceHost:String,val created:Long)
+                       val sourceHost:String,val created:Long,
+                       val requiresPublication:Boolean=false)
     data class State(val job:Tracked,val status:Int,val bytes:Long,
                      val total:Long,val reason:Int,val localUri:String?)
     private fun prefs(c:Context)=c.getSharedPreferences(PREF,0)
@@ -24,36 +25,33 @@ object DirectDownloadTracker {
         (0 until a.length()).mapNotNull{i->
             val o=a.optJSONObject(i)?:return@mapNotNull null
             Tracked(o.optLong("id"),o.optString("filename"),o.optString("folder"),
-                o.optString("host"),o.optLong("created"))
+                o.optString("host"),o.optLong("created"),o.optBoolean("requires_publication"))
         }.filter{it.id>0}
     }.getOrDefault(emptyList())
-    @Synchronized fun record(c:Context,id:Long,filename:String,folder:String,url:String){
+    @Synchronized fun record(c:Context,id:Long,filename:String,folder:String,url:String,
+                             requiresPublication:Boolean=false){
         if(id<=0)return
         val host=runCatching{Uri.parse(url).host.orEmpty()}.getOrDefault("")
         val saved=read(c).filter{it.id!=id}.toMutableList()
         saved.add(0,Tracked(id,filename.take(100),folder.take(30),host.take(80),
-            System.currentTimeMillis()))
-        val arr=JSONArray()
-        for(job in saved.take(500))arr.put(JSONObject().apply{
-            put("id",job.id);put("filename",job.filename)
-            put("folder",job.folder);put("host",job.sourceHost)
-            put("created",job.created)
-        })
-        prefs(c).edit().putString(KEY,arr.toString()).apply()
+            System.currentTimeMillis(),requiresPublication))
+        write(c,saved.take(500))
     }
     @Synchronized fun forget(c:Context,id:Long){
-        val saved=read(c).filter{it.id!=id}
+        write(c,read(c).filter{it.id!=id})
+    }
+    private fun write(c:Context,jobs:List<Tracked>){
         val arr=JSONArray()
-        for(job in saved)arr.put(JSONObject().apply{
+        for(job in jobs)arr.put(JSONObject().apply{
             put("id",job.id);put("filename",job.filename)
             put("folder",job.folder);put("host",job.sourceHost)
-            put("created",job.created)
+            put("created",job.created);put("requires_publication",job.requiresPublication)
         })
-        prefs(c).edit().putString(KEY,arr.toString()).apply()
+        check(prefs(c).edit().putString(KEY,arr.toString()).commit()){"Transfer record could not be saved"}
     }
     fun states(c:Context,limit:Int=50):List<State>{
         val saved=read(c).filter{
-            OriginalReceiptState.get(c,it.id)!="DISMISSED"
+            OriginalReceiptState.get(c,it.id) !in setOf("DISMISSED","STAGED")
         }.take(limit.coerceIn(1,500))
         if(saved.isEmpty())return emptyList()
         val manager=c.getSystemService(DownloadManager::class.java)
@@ -89,7 +87,7 @@ object DirectDownloadTracker {
                 val previous=OriginalReceiptState.get(c,job.id)
                 // Preserve verified receipts even if Android purges its
                 // DownloadManager record. Saved files appear in native Files.
-                if(previous=="VERIFIED")return@mapNotNull null
+                if(previous in setOf("VERIFIED","STAGED","DISMISSED"))return@mapNotNull null
                 // The system provider may need a moment to expose a newly
                 // enqueued request. After that, an absent OS row must remain
                 // visible and manually recoverable, not vanish from Downloads.
@@ -123,9 +121,10 @@ object DirectDownloadTracker {
                 else ""
             val receipt=OriginalReceiptState.get(a,item.job.id)
             val label=when(item.status){
-                DownloadManager.STATUS_SUCCESSFUL->when(receipt){
-                    "VERIFIED"->"Saved original"
-                    "INVALID"->"Invalid file · check source and retry"
+                DownloadManager.STATUS_SUCCESSFUL->when{
+                    receipt=="INVALID"->"Invalid file · check source and retry"
+                    item.job.requiresPublication->"Original received · awaiting TeraBox publication"
+                    receipt=="VERIFIED"->"Saved original"
                     else->"Transfer finished · verifying original"
                 }
                 DownloadManager.STATUS_RUNNING->"Downloading"+progress
@@ -174,7 +173,7 @@ object DirectDownloadTracker {
                     }
                 },ui.lp(a,7))
             }
-            if(item.status==DownloadManager.STATUS_SUCCESSFUL){
+            if(item.status==DownloadManager.STATUS_SUCCESSFUL && !item.job.requiresPublication){
                 card.addView(ui.action(a,"OPEN FILE",false){
                     val manager=a.getSystemService(DownloadManager::class.java)
                     val checked=OriginalFileReceipt.verify(

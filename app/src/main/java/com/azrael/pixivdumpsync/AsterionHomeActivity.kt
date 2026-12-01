@@ -686,8 +686,7 @@ class AsterionHomeActivity:Activity(){
                 }
             }
             if(job.state=="done" && !job.savedUri.isNullOrBlank())
-                put(c,text("ZIP saved to Downloads / AsterionDownloader / Comics",
-                    12f,theme.primary))
+                put(c,text("Original archive verified",12f,theme.primary))
             put(body,c,10)
         }
     }

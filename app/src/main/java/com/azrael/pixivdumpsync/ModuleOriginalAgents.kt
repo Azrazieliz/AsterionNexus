@@ -161,9 +161,17 @@ internal object ModuleOriginalAgents {
                 return
             }
             if(statusValue==DownloadManager.STATUS_SUCCESSFUL){
+                if(OriginalReceiptState.get(context,id)=="STAGED"){
+                    status(context,area,slot,"PUBLICATION_PENDING")
+                    return
+                }
                 val tracked=DirectDownloadTracker.states(context,250)
                     .firstOrNull{it.job.id==id}
                     ?:return status(context,area,slot,"RECEIPT_FILE_NOT_TRACKED")
+                if(tracked.job.requiresPublication){
+                    status(context,area,slot,"PUBLICATION_PENDING")
+                    return
+                }
                 val result=OriginalFileReceipt.verify(context,manager,id,
                     tracked.job.filename,tracked.total)
                 OriginalReceiptState.set(context,id,

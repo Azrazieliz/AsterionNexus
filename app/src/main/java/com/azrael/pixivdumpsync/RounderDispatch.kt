@@ -246,7 +246,8 @@ object RounderDispatch {
                         // are a real original rather than a saved login page.
                         // Verify the owner-retained receipt before a completed
                         // URL claim can suppress all future downloads.
-                        if(OriginalReceiptState.get(context,item.job.id)=="VERIFIED" ||
+                        if((!item.job.requiresPublication &&
+                                OriginalReceiptState.get(context,item.job.id)=="VERIFIED") ||
                             DirectDownloadRetry.validateCompleted(context,item.job.id))
                             dedup.completeById(item.job.id)
                     }

@@ -13,16 +13,6 @@ class RounderDownloadCompleteReceiver:BroadcastReceiver(){
         if(intent?.action!=DownloadManager.ACTION_DOWNLOAD_COMPLETE)return
         val id=intent.getLongExtra(DownloadManager.EXTRA_DOWNLOAD_ID,-1L)
         if(id<=0)return
-        val app=context.applicationContext
-        if(!AppPower.enabled(app))return
-        val pending=goAsync()
-        kotlin.concurrent.thread(name="asterion-rounder-download-complete"){
-            try{
-                // System completion may contain an HTML access page or a
-                // corrupt ZIP. Verify actual bytes before Rounder receives it.
-                if(DirectDownloadRetry.validateCompleted(app,id))
-                    RounderDispatch.scan(app)
-            }finally{pending.finish()}
-        }
+        DirectDownloadRetry.scheduleCompleted(context.applicationContext,id)
     }
 }

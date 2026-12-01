@@ -5,8 +5,10 @@ import android.app.job.JobInfo
 import android.app.job.JobParameters
 import android.app.job.JobScheduler
 import android.app.job.JobService
+import android.app.job.JobWorkItem
 import android.content.ComponentName
 import android.content.Context
+import android.content.Intent
 import android.net.Uri
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
@@ -66,23 +68,27 @@ internal object DirectRetryVault {
     fun remove(ctx:Context,id:Long){
         ctx.getSharedPreferences(PREF,0).edit().remove(id.toString()).apply()
     }
+    fun find(ctx:Context,id:Long):Request?=
+        ctx.getSharedPreferences(PREF,0).getString(id.toString(),null)?.let{decode(id,it)}
+    private fun decode(id:Long,value:String):Request?=runCatching{
+        val obj=JSONObject(decrypt(value))
+        Request(id,obj.getString("url"),obj.getString("folder"),
+            obj.getString("name"),obj.optString("referer").takeIf{it.isNotBlank()},
+            obj.optInt("attempts"),obj.optLong("after"),obj.optBoolean("staged"),
+            obj.optString("upload_scope").takeIf{it.isNotBlank()})
+    }.getOrNull()
     fun all(ctx:Context):List<Request>{
         val prefs=ctx.getSharedPreferences(PREF,0)
         return prefs.all.mapNotNull{(key,value)->
             val id=key.toLongOrNull()?:return@mapNotNull null
-            runCatching{
-                val obj=JSONObject(decrypt(value as String))
-                Request(id,obj.getString("url"),obj.getString("folder"),
-                    obj.getString("name"),obj.optString("referer").takeIf{it.isNotBlank()},
-                    obj.optInt("attempts"),obj.optLong("after"),obj.optBoolean("staged"),
-                    obj.optString("upload_scope").takeIf{it.isNotBlank()})
-            }.getOrNull()
+            (value as? String)?.let{decode(id,it)}
         }.sortedByDescending{it.id}.take(250)
     }
 }
 object DirectDownloadRetry {
     private const val JOB=48764
     private const val STALL_JOB=48765
+    internal const val COMPLETION_JOB=48766
     // Prevent repeated taps and scheduled recovery from racing to replace
     // the same DownloadManager ID and leaving misleading ghost queue rows.
     private val inFlight=java.util.concurrent.ConcurrentHashMap.newKeySet<Long>()
@@ -93,6 +99,13 @@ object DirectDownloadRetry {
             jobs.schedule(JobInfo.Builder(JOB,ComponentName(ctx,DirectRetryJob::class.java))
                 .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY)
                 .setPersisted(true).setPeriodic(15*60_000L).build())
+    }
+    fun scheduleCompleted(ctx:Context,id:Long){
+        if(!AppPower.enabled(ctx))return
+        val scheduler=ctx.getSystemService(JobScheduler::class.java)
+        val job=JobInfo.Builder(COMPLETION_JOB,ComponentName(ctx,DirectRetryJob::class.java))
+            .setMinimumLatency(1_000L).build()
+        scheduler.enqueue(job,JobWorkItem(Intent().putExtra(DownloadManager.EXTRA_DOWNLOAD_ID,id)))
     }
     /** The periodic 15-minute retry check is too slow for a zero-byte
      * request. One OS-scheduled check makes a stalled row retryable without
@@ -160,7 +173,7 @@ object DirectDownloadRetry {
 
     fun retryNow(ctx:Context,id:Long):Boolean{
         if(!AppPower.enabled(ctx))return false
-        val record=DirectRetryVault.all(ctx).firstOrNull{it.id==id}?:return false
+        val record=DirectRetryVault.find(ctx,id)?:return false
         if(OriginalReceiptState.get(ctx,id)=="NEEDS_GALLERY")return false
         val state=DirectDownloadTracker.states(ctx,250)
             .firstOrNull{it.job.id==id}?:return false
@@ -189,35 +202,47 @@ object DirectDownloadRetry {
     fun validateCompleted(ctx:Context,id:Long):Boolean {
         if(!inFlight.add(id))return false
         try {
-        val record=DirectRetryVault.all(ctx).firstOrNull{it.id==id}
-            ?:return false
-        val manager=ctx.getSystemService(DownloadManager::class.java)
-        val done=DirectDownloadTracker.states(ctx,250).firstOrNull{
-            it.job.id==id && it.status==DownloadManager.STATUS_SUCCESSFUL
-        }?:return false
-        val receipt=OriginalFileReceipt.verify(ctx,manager,id,
-            record.name,done.total)
-        if(!receipt.valid){
-            OriginalReceiptState.set(ctx,id,"INVALID")
-            return false
-        }
-        return finishVerified(ctx,manager,record,receipt.bytes)
+            val record=DirectRetryVault.find(ctx,id)?:return false
+            val manager=ctx.getSystemService(DownloadManager::class.java)
+            if(record.staged && OriginalReceiptState.get(ctx,id)=="STAGED"){
+                releaseTransferredStaging(ctx,manager,id)
+                return false
+            }
+            val done=DirectDownloadTracker.states(ctx,250).firstOrNull{
+                it.job.id==id && it.status==DownloadManager.STATUS_SUCCESSFUL
+            }?:return false
+            val receipt=OriginalFileReceipt.verify(ctx,manager,id,record.name,done.total)
+            if(!receipt.valid){
+                OriginalReceiptState.set(ctx,id,"INVALID")
+                return false
+            }
+            return finishVerified(ctx,manager,record,receipt.bytes)
         } finally { inFlight.remove(id) }
     }
 
     private fun finishVerified(ctx:Context,manager:DownloadManager,record:DirectRetryVault.Request,length:Long):Boolean{
         if(record.staged){
-            // Until the verified copy is registered in the publication ledger,
-            // the OS file and encrypted retry record remain available.
-            if(!runCatching{NexusDownloadStaging.commitVerified(ctx,manager,record,length)}.isSuccess)
-                return false
-            OriginalReceiptState.set(ctx,record.id,"DISMISSED")
-            runCatching{manager.remove(record.id)}
-            DirectDownloadTracker.forget(ctx,record.id)
-        }else OriginalReceiptState.set(ctx,record.id,"VERIFIED")
+            runCatching{
+                NexusDownloadStaging.commitVerified(ctx,manager,record,length)
+                OriginalReceiptState.recordStaged(ctx,record.id)
+            }.onSuccess{releaseTransferredStaging(ctx,manager,record.id)}
+            return false
+        }
+        OriginalReceiptState.set(ctx,record.id,"VERIFIED")
         CrossSourceDedup(ctx).use{it.completeById(record.id)}
         DirectRetryVault.remove(ctx,record.id)
-        return !record.staged
+        return true
+    }
+
+    private fun releaseTransferredStaging(ctx:Context,manager:DownloadManager,id:Long){
+        // The registry already has a verified durable copy. A persisted handoff
+        // receipt lets a restarted worker finish removing the OS temporary copy.
+        runCatching{
+            CrossSourceDedup(ctx).use{it.completeById(id)}
+            manager.remove(id)
+            DirectDownloadTracker.forget(ctx,id)
+            DirectRetryVault.remove(ctx,id)
+        }
     }
     /** Turn a genuine 150-second zero-byte OS transfer into a durable,
      * explicitly retryable failure. Stalled jobs never reserve both module
@@ -282,9 +307,13 @@ object DirectDownloadRetry {
         for(record in DirectRetryVault.all(ctx)){
             if(Thread.currentThread().isInterrupted)break
             if(forceId!=null && record.id!=forceId)continue
-            val state=status[record.id]?:continue
             if(!inFlight.add(record.id))continue
             try {
+            if(record.staged && OriginalReceiptState.get(ctx,record.id)=="STAGED"){
+                releaseTransferredStaging(ctx,manager,record.id)
+                continue
+            }
+            val state=status[record.id]?:continue
             val systemSuccess=state.status==DownloadManager.STATUS_SUCCESSFUL
             val receipt=if(systemSuccess)
                 OriginalFileReceipt.verify(ctx,manager,record.id,record.name,state.total)
@@ -370,7 +399,8 @@ object DirectDownloadRetry {
                 // tracked, encrypted and bound to its existing deduplication claim.
                 val id=manager.enqueue(request)
                 val committed=runCatching{
-                    DirectDownloadTracker.record(ctx,id,record.name,record.folder,record.url)
+                    DirectDownloadTracker.record(ctx,id,record.name,record.folder,record.url,
+                        requiresPublication=true)
                     OriginalReceiptState.set(ctx,id,"UNVERIFIED")
                     DirectRetryVault.remember(ctx,record.copy(id=id,
                         staged=true,
@@ -411,7 +441,16 @@ class DirectRetryJob:JobService(){
         val token=Any()
         val task=java.util.concurrent.FutureTask<Unit> {
             try {
-                DirectDownloadRetry.retry(applicationContext)
+                if(params.jobId==DirectDownloadRetry.COMPLETION_JOB){
+                    while(!Thread.currentThread().isInterrupted){
+                        val work=params.dequeueWork()?:break
+                        val id=work.intent.getLongExtra(DownloadManager.EXTRA_DOWNLOAD_ID,-1L)
+                        if(id>0&&AppPower.enabled(applicationContext) &&
+                            DirectDownloadRetry.validateCompleted(applicationContext,id))
+                            RounderDispatch.scan(applicationContext)
+                        params.completeWork(work)
+                    }
+                }else DirectDownloadRetry.retry(applicationContext)
                 Unit
             }finally{
                 if(tokens.remove(params.jobId,token)){
@@ -430,5 +469,9 @@ class DirectRetryJob:JobService(){
         tokens.remove(params.jobId)
         tasks.remove(params.jobId)?.cancel(true)
         return true
+    }
+    override fun onDestroy(){
+        executor.shutdownNow()
+        super.onDestroy()
     }
 }

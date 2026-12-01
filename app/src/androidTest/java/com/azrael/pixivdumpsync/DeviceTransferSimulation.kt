@@ -176,6 +176,9 @@ class DeviceTransferSimulation:Instrumentation() {
                     .singleOrNull{it.sha256==originalSha}
                     ?:error("Nexus original not discoverable after registry reopening")
                 check(NexusRegistry(context).isPublicationStaging(originalSha))
+                check(NexusRegistry(context).publicationStaging(64).any{it.sha256==originalSha}){
+                    "Unassigned temporary original was omitted from the publication queue projection"
+                }
                 check(NexusRegistry(context).searchDevicePage("Nexus emulator original",0,10,"All").isEmpty()){
                     "Unpublished temporary bytes appeared as an On device library file"
                 }
@@ -204,6 +207,7 @@ class DeviceTransferSimulation:Instrumentation() {
                     .singleOrNull()?.sha256==originalSha){
                     "An explicitly imported device file was hidden as publication staging"
                 }
+                check(NexusRegistry(context).publicationStaging(64).none{it.sha256==originalSha})
                 status("NEXUS_STORAGE_POLICY_OK private staging omitted from On device / explicit import retained")
                 status("NEXUS_ACQ_LIB_OK "+entry.length+" exact source bytes / SHA256="+
                     entry.sha256+" / indexed / uri readback / persisted / deduplicated")

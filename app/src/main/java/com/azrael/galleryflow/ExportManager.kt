@@ -43,13 +43,20 @@ class ExportManager(private val context: Context) {
         }
         val uri = context.contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
             ?: error("Could not create export")
-        context.contentResolver.openOutputStream(uri, "w")!!.bufferedWriter().use { it.write(text) }
-        context.contentResolver.update(
-            uri,
-            ContentValues().apply { put(MediaStore.Downloads.IS_PENDING, 0) },
-            null,
-            null
-        )
+        try {
+            val output = context.contentResolver.openOutputStream(uri, "w")
+                ?: error("Could not open export for writing")
+            output.bufferedWriter().use { it.write(text) }
+            check(context.contentResolver.update(
+                uri,
+                ContentValues().apply { put(MediaStore.Downloads.IS_PENDING, 0) },
+                null,
+                null
+            ) == 1) { "Could not finish the local export" }
+        } catch (failure: Exception) {
+            runCatching { context.contentResolver.delete(uri, null, null) }
+            throw failure
+        }
         return uri.toString()
     }
 

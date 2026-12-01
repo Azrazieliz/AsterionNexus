@@ -34,4 +34,17 @@ public class NexusOriginalStoreTest {
             new ByteArrayInputStream(new byte[]{1,2,4}),root,3,null);
         assertNotEquals(first.sha256,second.sha256);
     }
+    @Test public void cancelledIntakeLeavesNoOriginalOrPartialFile() throws Exception {
+        File root=Files.createTempDirectory("nexus-cancelled-intake").toFile();
+        try {
+            Thread.currentThread().interrupt();
+            NexusOriginalStore.ingest(new ByteArrayInputStream(new byte[]{1,2,3}),root,3,null);
+            fail("Cancelled intake published an original");
+        } catch(InterruptedIOException expected) {
+            assertEquals(0,new File(root,"staging").list().length);
+            assertEquals(0,new File(root,"originals").list().length);
+        } finally {
+            Thread.interrupted();
+        }
+    }
 }

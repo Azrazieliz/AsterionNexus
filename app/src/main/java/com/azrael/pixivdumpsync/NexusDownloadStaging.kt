@@ -38,7 +38,7 @@ internal object NexusDownloadStaging {
             var id = -1L
             try {
                 id = manager.enqueue(request(context, url, name, referer, cookie, userAgent))
-                DirectDownloadTracker.record(context, id, name, folder, url)
+                DirectDownloadTracker.record(context, id, name, folder, url, requiresPublication = true)
                 DirectDownloadRetry.remember(context, id, url, folder, name, referer, staged = true,
                     uploadScope = NexusCloudPublication.uploadScope(context))
                 dedup.attach(url, id)
@@ -46,7 +46,7 @@ internal object NexusDownloadStaging {
             } catch (problem: Exception) {
                 if (id > 0) {
                     runCatching { manager.remove(id) }
-                    DirectDownloadTracker.forget(context, id)
+                    runCatching { DirectDownloadTracker.forget(context, id) }
                     DirectRetryVault.remove(context, id)
                 }
                 dedup.release(url)

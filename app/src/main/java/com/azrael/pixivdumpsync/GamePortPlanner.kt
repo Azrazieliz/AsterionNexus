@@ -2,12 +2,10 @@ package com.azrael.pixivdumpsync
 
 import android.app.Activity
 import android.app.AlertDialog
-import android.content.ContentValues
 import android.content.Intent
 import android.net.Uri
-import android.os.Environment
-import android.provider.MediaStore
 import android.widget.Toast
+import com.asterion.nexus.NexusCloudPublication
 import org.json.JSONObject
 import java.io.BufferedInputStream
 import java.net.URI
@@ -109,24 +107,24 @@ object GamePortPlanner {
     private fun show(a:Activity,source:Uri,name:String,engine:Engine){
         val options=when(engine){
             Engine.HTML5,Engine.RPG_MAKER->arrayOf("PLAY HTML5 ON PHONE",
-                "PREPARE INDEPENDENT APK PORT","EXPORT GAME FILES","OPEN WITH ANDROID APP")
+                "PREPARE INDEPENDENT APK PORT","SAVE GAME FILES ON DEVICE","OPEN WITH ANDROID APP")
             Engine.RENPY->arrayOf("PREPARE REN'PY APK PORT",
-                "EXPORT COMPLETE GAME FOR JOIPLAY","GET JOIPLAY")
+                "SAVE ON DEVICE FOR JOIPLAY","GET JOIPLAY")
             Engine.RPG_MAKER_LEGACY,Engine.GODOT_EXPORT->
-                arrayOf("EXPORT COMPLETE GAME FOR JOIPLAY",
+                arrayOf("SAVE ON DEVICE FOR JOIPLAY",
                     "GET JOIPLAY & MATCHING PLUGIN","SAVE COMPATIBILITY REPORT")
             Engine.WINDOWS,Engine.UNITY_WINDOWS,Engine.UNREAL_WINDOWS,
             Engine.UNITY,Engine.UNREAL->
-                arrayOf("EXPORT COMPLETE GAME FOR WINLATOR",
+                arrayOf("SAVE ON DEVICE FOR WINLATOR",
                     "GET WINLATOR","SAVE COMPATIBILITY REPORT")
             Engine.KIRIKIRI,Engine.NSCRIPTER->
-                arrayOf("EXPORT GAME FOR ENGINE INTERPRETER",
+                arrayOf("SAVE ON DEVICE FOR ENGINE INTERPRETER",
                     "OPEN WITH INSTALLED INTERPRETER","SAVE COMPATIBILITY REPORT")
             Engine.APK->arrayOf("INSTALL ANDROID APK")
             Engine.GODOT,Engine.UNITY_PROJECT,Engine.UNREAL_PROJECT->
                 arrayOf("PREPARE ENGINE-SPECIFIC ANDROID BUILD",
-                    "EXPORT ORIGINAL SOURCE","OPEN WITH COMPATIBLE APP")
-            else->arrayOf("OPEN WITH INSTALLED RUNTIME","EXPORT GAME FILES",
+                    "SAVE ORIGINAL SOURCE ON DEVICE","OPEN WITH COMPATIBLE APP")
+            else->arrayOf("OPEN WITH INSTALLED RUNTIME","SAVE GAME FILES ON DEVICE",
                 "SAVE ENGINE REPORT")
         }
         AlertDialog.Builder(a).setTitle(name)
@@ -137,34 +135,34 @@ object GamePortPlanner {
                         0->a.startActivity(Intent(a,OfflineVnActivity::class.java).apply{
                             data=source;addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                         })
-                        1->saveRequest(a,name,engine)
+                        1->saveRequest(a,source,name,engine)
                         2->PortableGameExporter.export(a,source,name)
                         else->external(a,source)
                     }
                     Engine.RENPY->when(i){
-                        0->saveRequest(a,name,engine)
+                        0->saveRequest(a,source,name,engine)
                         1->PortableGameExporter.export(a,source,name)
                         else->external(a,source)
                     }
                     Engine.RPG_MAKER_LEGACY,Engine.GODOT_EXPORT->when(i){
                         0->PortableGameExporter.export(a,source,name)
                         1->runtimeWebsite(a,"https://www.joiplay.net/")
-                        else->saveRequest(a,name,engine)
+                        else->saveRequest(a,source,name,engine)
                     }
                     Engine.WINDOWS,Engine.UNITY_WINDOWS,Engine.UNREAL_WINDOWS,
                     Engine.UNITY,Engine.UNREAL->when(i){
                         0->PortableGameExporter.export(a,source,name)
                         1->runtimeWebsite(a,"https://winlator.org/index.php")
-                        else->saveRequest(a,name,engine)
+                        else->saveRequest(a,source,name,engine)
                     }
                     Engine.KIRIKIRI,Engine.NSCRIPTER->when(i){
                         0->PortableGameExporter.export(a,source,name)
                         1->external(a,source)
-                        else->saveRequest(a,name,engine)
+                        else->saveRequest(a,source,name,engine)
                     }
                     Engine.APK->external(a,source,"application/vnd.android.package-archive")
                     Engine.GODOT,Engine.UNITY_PROJECT,Engine.UNREAL_PROJECT->when(i){
-                        0->saveRequest(a,name,engine)
+                        0->saveRequest(a,source,name,engine)
                         1->PortableGameExporter.export(a,source,name)
                         else->external(a,source)
                     }
@@ -172,9 +170,9 @@ object GamePortPlanner {
                         0->external(a,source)
                         1->{
                             if(name.endsWith(".zip",true))PortableGameExporter.export(a,source,name)
-                            else saveRequest(a,name,engine)
+                            else saveRequest(a,source,name,engine)
                         }
-                        else->saveRequest(a,name,engine)
+                        else->saveRequest(a,source,name,engine)
                     }
                 }
             }.setNegativeButton("Cancel",null).show()
@@ -193,7 +191,7 @@ object GamePortPlanner {
                     Toast.LENGTH_LONG).show()
             }
     }
-    private fun saveRequest(a:Activity,name:String,engine:Engine){
+    private fun saveRequest(a:Activity,source:Uri,name:String,engine:Engine){
         val cmd=when(engine){
             Engine.HTML5,Engine.RPG_MAKER->
                 "python tools/package_game_android.py --input game.zip --out port --package com.asterion.portable.game"
@@ -267,28 +265,17 @@ object GamePortPlanner {
             .take(48).ifBlank{"game"}
         thread(name="asterion-port-request"){
             val result=runCatching{
-                val values=ContentValues().apply{
-                    put(MediaStore.Downloads.DISPLAY_NAME,safe+"-android-port.json")
-                    put(MediaStore.Downloads.MIME_TYPE,"application/json")
-                    put(MediaStore.Downloads.RELATIVE_PATH,
-                        Environment.DIRECTORY_DOWNLOADS+"/AsterionDownloader/GamePortRequests/")
-                    put(MediaStore.Downloads.IS_PENDING,1)
+                val context=a.applicationContext
+                val bytes=json.toByteArray(Charsets.UTF_8)
+                val item=bytes.inputStream().use{input->
+                    NexusCloudPublication.stage(context,input,safe+"-android-port.json",
+                        "application/json","games","game-port:"+source,bytes.size.toLong())
                 }
-                val uri=a.contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI,values)
-                    ?:error("Unable to create port request")
-                try{
-                    a.contentResolver.openOutputStream(uri,"w")!!.use{
-                        it.write(json.toByteArray(Charsets.UTF_8))
-                    }
-                    a.contentResolver.update(uri,ContentValues().apply{
-                        put(MediaStore.Downloads.IS_PENDING,0)
-                    },null,null)
-                }catch(e:Exception){a.contentResolver.delete(uri,null,null);throw e}
-                uri
+                NexusCloudPublication.status(context,item)
             }
             a.runOnUiThread{
                 Toast.makeText(a,result.fold(
-                    {"Port manifest saved in Downloads/AsterionDownloader/GamePortRequests"},
+                    {it},
                     {"Port request failed: "+it.message}
                 ),Toast.LENGTH_LONG).show()
             }

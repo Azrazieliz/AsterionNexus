@@ -9,6 +9,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 object NduUploadEngine {
     private val inProgress=AtomicBoolean(false)
     private val recoveredStaging=AtomicBoolean(false)
+    internal fun reconsiderUnassigned(){recoveredStaging.set(false)}
     data class Result(val uploaded:Int,val attempted:Int,val pending:Int,
                       val connectionError:String?=null)
 

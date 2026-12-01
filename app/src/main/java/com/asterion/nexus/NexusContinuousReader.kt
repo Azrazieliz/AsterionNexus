@@ -33,9 +33,9 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.ViewCompositionStrategy
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
-import kotlinx.coroutines.withContext
 
 /** Virtualized native scrolling with one shared bounded page decoder. */
 internal class NexusContinuousReader(
@@ -93,13 +93,15 @@ internal class NexusContinuousReader(
         val result by produceState<Result<Bitmap>?>(null, index, viewportPixels, retries) {
             value = null
             value = try {
-                Result.success(withContext(Dispatchers.IO) {
-                    slots.withPermit { decoder.page(index, viewportPixels.coerceAtLeast(1)) }
+                Result.success(slots.withPermit {
+                    runInterruptible(Dispatchers.IO) { decoder.page(index, viewportPixels.coerceAtLeast(1)) }
                 })
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (failure: Exception) {
                 Result.failure(failure)
+            } catch (memory: OutOfMemoryError) {
+                Result.failure(memory)
             }
         }
         val bitmap = result?.getOrNull()

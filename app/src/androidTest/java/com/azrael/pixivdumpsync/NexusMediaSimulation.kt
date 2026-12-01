@@ -3,7 +3,9 @@ package com.azrael.pixivdumpsync
 import android.app.Instrumentation
 import android.content.Intent
 import android.graphics.Bitmap
+import android.graphics.Color
 import android.graphics.Rect
+import android.graphics.drawable.BitmapDrawable
 import android.os.Handler
 import android.os.Looper
 import android.view.PixelCopy
@@ -18,6 +20,7 @@ import android.view.SurfaceView
 import android.view.View
 import android.view.ViewGroup
 import android.widget.TextView
+import androidx.compose.ui.unit.IntSize
 import com.asterion.nexus.*
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -66,20 +69,87 @@ internal object NexusMediaSimulation{
                     .first{it.text.toString()==current}.performClick()
             }
         }
+        fun containsPagePixels():Boolean {
+            val bitmap=Bitmap.createBitmap(48,64,Bitmap.Config.ARGB_8888)
+            val latch=CountDownLatch(1)
+            val result=AtomicInteger(-1)
+            try{
+                instrumentation.runOnMainSync{
+                    PixelCopy.request(activity.window,bitmap,{code->
+                        result.set(code)
+                        latch.countDown()
+                    },Handler(Looper.getMainLooper()))
+                }
+                if(!latch.await(2,TimeUnit.SECONDS)||result.get()!=PixelCopy.SUCCESS)return false
+                val pixels=IntArray(bitmap.width*bitmap.height)
+                bitmap.getPixels(pixels,0,bitmap.width,0,0,bitmap.width,bitmap.height)
+                return pixels.count{pixel->
+                    kotlin.math.abs(Color.red(pixel)-24)<=5 &&
+                    kotlin.math.abs(Color.green(pixel)-115)<=5 &&
+                    kotlin.math.abs(Color.blue(pixel)-208)<=5
+                }>60
+            }finally{
+                if(latch.count==0L)bitmap.recycle()
+            }
+        }
+        fun waitForPagePixels(){
+            repeat(30){
+                if(containsPagePixels())return
+                Thread.sleep(100)
+            }
+            error("Reader did not paint the first CBZ page pixels")
+        }
         try{
             waitFor{views->views.filterIsInstance<NexusReaderImageView>().any{it.drawable!=null&&it.isShown}}
+            waitForPagePixels()
             switchMode("Pages")
             waitFor{views->views.any{it is androidx.compose.ui.platform.ComposeView&&it.isShown}}
+            waitForPagePixels()
             switchMode("Vertical")
             waitFor{views->views.any{it is androidx.compose.ui.platform.ComposeView&&it.isShown}}
+            waitForPagePixels()
             switchMode("Horizontal")
             waitFor{views->views.filterIsInstance<NexusReaderImageView>().any{it.drawable!=null&&it.isShown}}
-            status("NATIVE_READER_MODES_OK exact CBZ opened and native pages / vertical / horizontal selected")
+            status("NATIVE_READER_MODES_OK exact CBZ page pixels painted in pages / vertical / horizontal")
         }finally{instrumentation.runOnMainSync{activity.finish()}}
+    }
+
+    private fun originalImage(instrumentation:Instrumentation,status:(String)->Unit){
+        val context=instrumentation.targetContext
+        val source=Bitmap.createBitmap(5200,800,Bitmap.Config.ARGB_8888)
+        val data=java.io.ByteArrayOutputStream()
+        try {
+            source.eraseColor(Color.rgb(195,41,38))
+            source.setPixel(2600,350,Color.GREEN)
+            check(source.compress(Bitmap.CompressFormat.PNG,100,data))
+        }finally{source.recycle()}
+        val bytes=data.toByteArray()
+        val item=bytes.inputStream().use{input->
+            NexusRegistry(context).ingest(input,"Original image fixture.png","image/png",
+                "ci-media-fixture","emulator","fixture:original-image",bytes.size.toLong(),null)
+        }
+        val fallback=File(context.cacheDir,"test-original-image.part")
+        try {
+            val decoded=NexusOriginalImage.decode(context,NexusLibraryProvider.uriFor(context,item.sha256),
+                fallback,IntSize(400,550))
+            val fitted=(decoded.drawable as BitmapDrawable).bitmap
+            check(decoded.width==5200&&decoded.height==800&&fitted.width==400&&fitted.height<800)
+            val request=checkNotNull(NexusImageRegion.request(decoded.width,decoded.height,
+                400f,300f,-2400f,-200f,5200f,800f))
+            val tile=NexusImageRegion.decode(decoded.source,request)
+            try{
+                check(tile.bitmap.width<decoded.width&&tile.bitmap.height<decoded.height)
+                check(tile.bitmap.getPixel(2600-request.left,350-request.top)==Color.GREEN){
+                    "Zoom crop did not preserve the exact original detail pixel"
+                }
+            }finally{tile.bitmap.recycle()}
+            status("ORIGINAL_IMAGE_QUALITY_OK original 5200x800 / viewport width 400 / native zoom crop detail verified")
+        }finally{fallback.delete()}
     }
 
     fun run(instrumentation:Instrumentation,status:(String)->Unit){
         comicReader(instrumentation,status)
+        originalImage(instrumentation,status)
         val context=instrumentation.targetContext
         val registry=NexusRegistry(context)
         fun ingest(name:String,mime:String):NexusRegistry.Item =

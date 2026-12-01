@@ -59,7 +59,9 @@ import kotlin.math.sqrt
 import android.app.Activity
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.Lifecycle
@@ -215,17 +217,25 @@ internal fun NexusImageActions(item:NexusGalleryItem,modifier:Modifier=Modifier)
 internal fun NexusImageSurface(item:NexusGalleryItem,modifier:Modifier=Modifier,preview:Bitmap?=null,onTap:()->Unit,onZoom:(Boolean)->Unit={},onLongPress:(()->Unit)?=null){
     val context=LocalContext.current.applicationContext
     val lifecycle=LocalLifecycleOwner.current.lifecycle
+    val configuration=LocalConfiguration.current
+    val viewport=with(LocalDensity.current){
+        IntSize(configuration.screenWidthDp.dp.roundToPx().coerceAtLeast(1),
+            configuration.screenHeightDp.dp.roundToPx().coerceAtLeast(1))
+    }
     var reload by remember(item.key){mutableIntStateOf(0)}
-    val opened by produceState<ImageOpen>(ImageOpen.Loading,item.key,item.uri,reload){
+    val opened by produceState<ImageOpen>(ImageOpen.Loading,item.key,item.uri,reload,viewport){
         value=ImageOpen.Loading
         val staging=File(context.cacheDir,"nexus-image-"+UUID.randomUUID()+".part")
         try{
-            value=ImageOpen.Ready(runInterruptible(Dispatchers.IO){NexusOriginalImage.decode(context,item.uri,staging)})
+            value=ImageOpen.Ready(runInterruptible(Dispatchers.IO){
+                NexusOriginalImage.decode(context,item.uri,staging,viewport)
+            })
             awaitDispose{}
         }catch(cancelled:CancellationException){throw cancelled}
         catch(failure:Exception){value=ImageOpen.Failed(
             if(failure is ImageDecoder.DecodeException)"Original image format could not be opened"
             else failure.message.orEmpty().ifBlank{"Original image is unavailable"})}
+        catch(_:OutOfMemoryError){value=ImageOpen.Failed("Image could not be decoded with available memory")}
         finally{staging.delete()}
     }
     val decoded=(opened as? ImageOpen.Ready)?.decoded
@@ -336,36 +346,43 @@ private sealed interface ImageOpen {
 
 internal object NexusOriginalImage {
     data class Decoded(val drawable:Drawable,val width:Int,val height:Int,val source:ImageDecoder.Source)
-    fun decode(context: android.content.Context, uri: Uri, staging: File): Decoded {
-        val input = if (uri.authority == FgTeraboxDocumentsProvider.AUTHORITY) {
-            val client = FgTeraboxDocumentsProvider.clientForUri(context, uri)
-            val scope = client.metadataScope()
-            val path = FgTeraboxDocumentsProvider.cloudPath(uri)
-            val sizeHint = FgTeraboxDocumentsProvider.sizeHint(uri)
-            val size = if (sizeHint > 0) sizeHint else client.fileDetails(path).optLong("size", -1)
-            if (size < 1) throw IOException("Original size unavailable")
+    fun decode(context: android.content.Context, uri: Uri, staging: File, viewport:IntSize): Decoded {
+        val source=ImageDecoder.createSource(context.contentResolver,uri)
+        try {
+            return decode(source,viewport)
+        }catch(failure:IOException){
+            // Use the accepted ranged document stream when it works. Keep a
+            // complete temporary source only for providers that cannot decode it.
+            if(uri.authority!=FgTeraboxDocumentsProvider.AUTHORITY ||
+                Thread.currentThread().isInterrupted)throw failure
+            val client=FgTeraboxDocumentsProvider.clientForUri(context,uri)
+            val scope=client.metadataScope()
+            val path=FgTeraboxDocumentsProvider.cloudPath(uri)
+            val sizeHint=FgTeraboxDocumentsProvider.sizeHint(uri)
+            val size=if(sizeHint>0)sizeHint else client.fileDetails(path).optLong("size",-1)
+            if(size<1||context.cacheDir.usableSpace-size<=16L*1024L*1024L)throw failure
             client.requireScope(scope)
-            if (context.cacheDir.usableSpace > size && context.cacheDir.usableSpace - size > 16L * 1024L * 1024L) {
-                client.open(path).use { source ->
-                    staging.outputStream().use { output ->
-                        val buffer = ByteArray(128 * 1024)
-                        var received = 0L
-                        while (true) {
-                            if (Thread.currentThread().isInterrupted) throw InterruptedIOException()
-                            val count = source.read(buffer)
-                            if (count < 0) break
-                            if (count > size - received) throw IOException("Cloud file length changed")
-                            output.write(buffer, 0, count)
-                            received += count
-                        }
-                        if (received != size) throw IOException("Incomplete cloud original")
+            client.open(path).use { input ->
+                staging.outputStream().use { output ->
+                    val buffer = ByteArray(128 * 1024)
+                    var received = 0L
+                    while (true) {
+                        if (Thread.currentThread().isInterrupted) throw InterruptedIOException()
+                        val count = input.read(buffer)
+                        if (count < 0) break
+                        if (count > size - received) throw IOException("Cloud file length changed")
+                        output.write(buffer, 0, count)
+                        received += count
                     }
+                    if (received != size) throw IOException("Incomplete cloud original")
                 }
-                client.requireScope(scope)
-                ImageDecoder.createSource(staging)
-            } else ImageDecoder.createSource(context.contentResolver, uri)
-        } else ImageDecoder.createSource(context.contentResolver, uri)
+            }
+            client.requireScope(scope)
+            return decode(ImageDecoder.createSource(staging),viewport)
+        }
+    }
 
+    private fun decode(input:ImageDecoder.Source,viewport:IntSize):Decoded{
         var originalWidth=0
         var originalHeight=0
         val drawable=ImageDecoder.decodeDrawable(input) { decoder, info, _ ->
@@ -376,8 +393,9 @@ internal object NexusOriginalImage {
             val maxPixels = if (info.isAnimated) 3_500_000.0 else 14_000_000.0
             val maxDimension = if (info.isAnimated) 2304.0 else 6000.0
             val ratio = minOf(1.0, maxDimension / maxOf(width, height),
-                sqrt(maxPixels / (width.toDouble() * height)))
-            if (ratio < 1.0) decoder.setTargetSize(maxOf(1,(width*ratio).toInt()), maxOf(1,(height*ratio).toInt()))
+                sqrt(maxPixels / (width.toDouble() * height)),
+                viewport.width.toDouble()/width, viewport.height.toDouble()/height)
+            if (ratio < 1.0) decoder.setTargetSize(maxOf(1,(width*ratio).roundToInt()), maxOf(1,(height*ratio).roundToInt()))
         }
         check(originalWidth>0&&originalHeight>0){"Invalid image dimensions"}
         return Decoded(drawable,originalWidth,originalHeight,input)

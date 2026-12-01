@@ -237,6 +237,22 @@ public final class NexusRegistry {
         return rows;
     }
 
+    public List<Item> publicationStaging(int limit){
+        if(limit<1||limit>200)throw new IllegalArgumentException("Invalid staged page limit");
+        ArrayList<Item> rows=new ArrayList<>();
+        Database helper=new Database(app);
+        try(Cursor c=helper.getReadableDatabase().rawQuery(
+            "SELECT l.id,l.sha256,l.display_name,o.mime,l.source_kind,l.account_key,o.byte_length "+
+            "FROM publication_staging s JOIN originals o ON o.sha256=s.sha256 "+
+            "JOIN locations l ON l.id=(SELECT MIN(p.id) FROM locations p WHERE p.sha256=s.sha256 "+
+            "AND p.source_kind NOT IN ('nexus-translation','cloud-verified')) "+
+            "WHERE NOT EXISTS (SELECT 1 FROM local_evictions e WHERE e.sha256=s.sha256) "+
+            "ORDER BY l.id DESC LIMIT ?",new String[]{Integer.toString(limit)})){
+            while(c.moveToNext())rows.add(item(c));
+        }finally{helper.close();}
+        return rows;
+    }
+
     public static final class RemoteLocation {
         public final String account,path,md5,sha256;
         public final long fsId,length,verifiedAt;

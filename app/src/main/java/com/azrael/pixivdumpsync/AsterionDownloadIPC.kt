@@ -286,6 +286,8 @@ object AsterionDownloadWorker {
                                 DownloadManager.STATUS_SUCCESSFUL,
                                 DownloadManager.STATUS_FAILED))continue
                         val oldReceipt=OriginalReceiptState.get(context,transferId)
+                        if(knownFiles[transferId]?.job?.requiresPublication==true ||
+                            oldReceipt=="STAGED")continue
                         val selectedName=knownFiles[transferId]?.job?.filename
                             ?.takeIf{it.isNotBlank()}
                             ?:if(nameColumn>=0)cursor.getString(nameColumn)

@@ -7,6 +7,7 @@ import com.azrael.pixivdumpsync.NduCloudScheduler
 import com.azrael.pixivdumpsync.NduSettings
 import com.azrael.pixivdumpsync.NduTeraboxClient
 import com.azrael.pixivdumpsync.NduRemoteReceipt
+import com.azrael.pixivdumpsync.NduUploadEngine
 import com.openlocal.office.core.FgTeraboxClient
 import java.io.InputStream
 
@@ -130,18 +131,18 @@ object NexusCloudPublication {
             NduCloudQueue(context).use{it.enqueueScoped(category(item),item.displayName,uri,scope)}
             NduCloudScheduler.requestImmediate(context)
             true
-        }.getOrDefault(false)
+        }.onFailure{NduUploadEngine.reconsiderUnassigned()}.getOrDefault(false)
     }
     fun status(context:Context,item:NexusRegistry.Item):String{
         val uri=NexusLibraryProvider.uriFor(context,item.sha256).toString()
         return runCatching{
             NduCloudQueue(context).use{
                 val proof=it.receiptFor(uri)
-                if(proof!=null&&canPublish(context))"TeraBox verified: "+item.displayName
-                else if(it.stateFor(category(item),uri)!=null)"Local bytes verified; TeraBox publication pending: "+item.displayName
-                else "Local bytes verified; TeraBox publication not queued: "+item.displayName
+                if(proof!=null&&canPublish(context))"TeraBox verified · "+item.displayName
+                else if(it.stateFor(category(item),uri)!=null)"TeraBox publication pending · "+item.displayName
+                else "Waiting for TeraBox publication · "+item.displayName
             }
-        }.getOrDefault("Local bytes verified; TeraBox receipt unavailable")
+        }.getOrDefault("TeraBox publication status unavailable")
     }
     /** Stage in a content-identified remote folder and use the accepted
      * Rounder fail-on-conflict move. A collision never overwrites an original.
@@ -219,6 +220,7 @@ object NexusCloudPublication {
         val size=context.contentResolver.openFileDescriptor(uri,"r")?.use{it.statSize}?:-1L
         require(size>0){"Original size unavailable"}
         val digest=java.security.MessageDigest.getInstance("SHA-256")
+        val prefix=ByteArray(minOf(4096L,size).toInt())
         context.contentResolver.openInputStream(uri)?.use{stream->
             val buffer=ByteArray(128*1024)
             var received=0L
@@ -227,16 +229,28 @@ object NexusCloudPublication {
                 val count=stream.read(buffer)
                 if(count<0)break
                 if(count>size-received)throw java.io.IOException("Original length changed")
+                if(received<prefix.size){
+                    val start=received.toInt()
+                    buffer.copyInto(prefix,start,0,minOf(count,prefix.size-start))
+                }
                 digest.update(buffer,0,count)
                 received+=count
             }
             check(received==size){"Original length changed"}
         }?:error("Original unavailable")
         val sha=digest.digest().joinToString(""){"%02x".format(it.toInt() and 255)}
+        fun requireReadable(receipt:NduRemoteReceipt){
+            check(!stop()&&receipt.size==size){"Publication cancelled or original changed"}
+            cloud.requireScope(account.browserScope)
+            check(cloud.readRange(receipt.path,0,prefix.size).contentEquals(prefix)){
+                "TeraBox original cannot be read back"
+            }
+            check(!stop()){"Publication cancelled"}
+        }
         val existing=runCatching{client.verifyExisting(context,uri,safeName,folder,::stop)}
             .getOrNull()?.takeIf{it.hashVerified}
         if(existing!=null){
-            check(!stop()&&existing.size==size){"Publication cancelled or original changed"}
+            requireReadable(existing)
             return existing
         }
         check(!stop()){"Publication cancelled"}
@@ -252,6 +266,7 @@ object NexusCloudPublication {
         val final=client.verifyExisting(context,uri,safeName,folder,::stop)
             ?:error("Remote final donor original not verified")
         check(final.size==size&&final.hashVerified){"Remote donor original hash unverified"}
+        requireReadable(final)
         return final
     }
     private fun recordLocation(context:Context,item:NexusRegistry.Item,scope:String,receipt:NduRemoteReceipt){
