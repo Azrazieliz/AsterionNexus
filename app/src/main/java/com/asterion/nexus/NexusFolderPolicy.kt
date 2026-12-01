@@ -37,6 +37,20 @@ internal object NexusFolderPolicy {
         }
     }
 
+    /** A nested title/chapter directory inherits its library context.
+     * This never changes the actual cloud name or location. */
+    fun bookLocation(path:String):Boolean =
+        path.split('/').filter(String::isNotBlank).any{normalized(it) in bookFolders}
+
+    /** All is a browsing scope, not a forced generic layout. A homogeneous
+     * book shelf opens as a deck automatically; mixed folders remain usable
+     * as ordinary files. Explicit filters and layout overrides take priority. */
+    fun useBookDeck(category:String,path:String,fileCount:Int,bookCount:Int,folderCount:Int):Boolean{
+        if(category!="All"&&category!="Books")return false
+        if(fileCount>0)return fileCount==bookCount
+        return folderCount>0&&bookLocation(path)
+    }
+
     fun preferredFolder(category: String, path: String): Boolean {
         val folder = normalized(path.substringAfterLast('/'))
         return when (category) {
