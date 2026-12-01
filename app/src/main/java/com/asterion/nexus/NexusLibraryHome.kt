@@ -74,11 +74,8 @@ internal fun NexusLibraryHome(
     val activity = LocalContext.current as Activity
     val registry = remember(activity) { NexusRegistry(activity) }
     val prefs = remember(activity) { activity.getSharedPreferences("nexus_home", Context.MODE_PRIVATE) }
-    var recommendations by remember { mutableStateOf(prefs.getBoolean("recommendations", true)) }
     var continuation by remember { mutableStateOf(prefs.getBoolean("continuation", true)) }
-    var recommendationChanges by remember { mutableStateOf(0) }
     var status by remember { mutableStateOf("") }
-    var active by remember { mutableStateOf<String?>(null) }
     var opening by remember { mutableStateOf(false) }
     val tasks = rememberCoroutineScope()
     val reading by produceState(emptyList<NexusRegistry.Continuation>(), refresh, continuation) {
@@ -91,17 +88,6 @@ internal fun NexusLibraryHome(
             runCatching { registry.recentContinuation(true, 4) }.getOrDefault(emptyList())
         } else emptyList()
     }
-    val picks by produceState(emptyList<NexusUnifiedEntry>(), refresh, recommendations, recommendationChanges) {
-        value = if (recommendations) withContext(Dispatchers.IO) {
-            runCatching {
-                AsterionContentSuggestions.homeRecommendations(activity).take(6).map {
-                    NexusUnifiedEntry(it.title, it.reason, it.source, web = it.url,
-                        preview = it.preview, area = it.area, kind = it.kind, origin = it.origin,
-                        filename = it.filename, creators = it.creators)
-                }
-            }.getOrDefault(emptyList())
-        } else emptyList()
-    }
     if(customization)androidx.compose.material3.AlertDialog(
         onDismissRequest=onCloseCustomization,
         title={Text("Home content")},
@@ -110,12 +96,6 @@ internal fun NexusLibraryHome(
                 Text("Continue reading and watching",Modifier.weight(1f))
                 androidx.compose.material3.Switch(checked=continuation,onCheckedChange={
                     continuation=it;prefs.edit().putBoolean("continuation",it).apply()
-                })
-            }
-            Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
-                Text("Recommendations",Modifier.weight(1f))
-                androidx.compose.material3.Switch(checked=recommendations,onCheckedChange={
-                    recommendations=it;prefs.edit().putBoolean("recommendations",it).apply()
                 })
             }
         }},confirmButton={TextButton(onClick=onCloseCustomization){Text("Close")}})
@@ -158,33 +138,10 @@ internal fun NexusLibraryHome(
                 }
             }
         }
-        staggeredItems(picks,key={"pick:${it.web}"},span={pick->
-            if(pick.area=="VIDEOS"||pick.kind=="video")StaggeredGridItemSpan.FullLine
-            else StaggeredGridItemSpan.SingleLane
-        }){pick->
-            NexusSearchTile(pick,onDismissRecommendation={
-                pick.web?.let{AsterionContentSuggestions.noteRecommendation(activity,it,pick.title,false)}
-                recommendationChanges++
-            }){
-                if(active==null)tasks.launch{
-                    active=pick.web
-                    status="Resolving original"
-                    try{
-                        status=withContext(Dispatchers.IO){
-                            pick.web?.let{AsterionContentSuggestions.noteRecommendation(activity,it,pick.title,true)}
-                            acquireNexusEntry(activity,pick)
-                        }
-                        recommendationChanges++
-                    }catch(cancelled:CancellationException){throw cancelled}
-                    catch(failure:Exception){status=failure.message?:"Acquisition unavailable"}
-                    finally{active=null}
-                }
-            }
-        }
         if (status.isNotBlank()) item(span=StaggeredGridItemSpan.FullLine) { Text(status, style = MaterialTheme.typography.bodySmall) }
-        if(reading.isEmpty()&&watching.isEmpty()&&picks.isEmpty())item(span=StaggeredGridItemSpan.FullLine){
+        if(reading.isEmpty()&&watching.isEmpty())item(span=StaggeredGridItemSpan.FullLine){
             Box(Modifier.fillMaxWidth().padding(12.dp),contentAlignment=Alignment.Center){
-                Text("No recent content",style=MaterialTheme.typography.bodySmall,color=NexusVisual.muted)
+                TextButton(onClick={onRoute("Folders")}){Text("Browse library")}
             }
         }
     }
