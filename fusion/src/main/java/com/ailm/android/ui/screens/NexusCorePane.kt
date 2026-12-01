@@ -94,9 +94,12 @@ fun NexusCorePane(section:String,onRoute:(String)->Unit,activityExtras:@Composab
             else->active=next.name
         }
     }
-    ScreenScaffold(destination=screen,onNavigate=::navigate,appViewModel=vm,
-        artworkSuggestionsOnly=section=="Preference suggestions"&&screen==root)
+    CompositionLocalProvider(LocalEmbeddedCore provides true){
+        ScreenScaffold(destination=screen,onNavigate=::navigate,appViewModel=vm,
+            artworkSuggestionsOnly=section=="Preference suggestions"&&screen==root)
+    }
 }
+internal val LocalEmbeddedCore=staticCompositionLocalOf{false}
 
 /** Media processing activity uses the existing Core job and checkpoint APIs.
  * Specialist settings remain contextual; no separate scheduler or review state. */
