@@ -21,6 +21,11 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.staggeredgrid.LazyVerticalStaggeredGrid
+import androidx.compose.foundation.lazy.staggeredgrid.StaggeredGridCells
+import androidx.compose.foundation.lazy.staggeredgrid.StaggeredGridItemSpan
+import androidx.compose.foundation.lazy.staggeredgrid.items as staggeredItems
+import androidx.compose.foundation.lazy.staggeredgrid.rememberLazyStaggeredGridState
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.draw.clip
@@ -432,10 +437,15 @@ private fun NexusUnifiedSearch(
         if(status.isNotBlank())Text(status,color=C_MUTED,fontSize=11.sp,maxLines=2,
             overflow=TextOverflow.Ellipsis,modifier=Modifier.padding(horizontal=14.dp,vertical=2.dp))
         if(loading)LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp))
-        LazyVerticalGrid(columns=GridCells.Adaptive(164.dp),modifier=Modifier.weight(1f).fillMaxWidth(),
-            horizontalArrangement=Arrangement.spacedBy(8.dp),verticalArrangement=Arrangement.spacedBy(8.dp),
-            contentPadding=PaddingValues(horizontal=8.dp,vertical=6.dp)){
-            items(shown,key={it.web!!}){item->
+        val resultGrid=rememberLazyStaggeredGridState()
+        val lastResult by remember{derivedStateOf{resultGrid.layoutInfo.visibleItemsInfo.lastOrNull()?.index?:-1}}
+        LaunchedEffect(lastResult,shown.size,loading,moreOnline){
+            if(lastResult>=0&&lastResult>=shown.lastIndex-3&&moreOnline&&!loading)nextPage()
+        }
+        LazyVerticalStaggeredGrid(state=resultGrid,columns=StaggeredGridCells.Adaptive(164.dp),modifier=Modifier.weight(1f).fillMaxWidth(),
+            horizontalArrangement=Arrangement.spacedBy(4.dp),verticalItemSpacing=4.dp,
+            contentPadding=PaddingValues(horizontal=4.dp,vertical=6.dp)){
+            staggeredItems(shown,key={it.web!!}){item->
                 NexusSearchTile(item){
                     if(!acquiring&&item.web!=null){
                         acquiring=true;status="Resolving chosen original"
@@ -448,7 +458,7 @@ private fun NexusUnifiedSearch(
                     }
                 }
             }
-            if(moreOnline&&term.trim()==completedQuery&&onlineMode==completedMode)item(span={GridItemSpan(maxLineSpan)}){
+            if(moreOnline&&term.trim()==completedQuery&&onlineMode==completedMode)item(span=StaggeredGridItemSpan.FullLine){
                 TextButton(onClick={nextPage()},enabled=!loading,modifier=Modifier.fillMaxWidth()){
                     Text(if(loading)"Loading…" else "More results")
                 }
@@ -473,9 +483,9 @@ internal fun NexusSearchTile(entry:NexusUnifiedEntry,onDismissRecommendation:(()
     val cover=entry.area in setOf("BOOKS","COMICS")
     var menu by remember(entry.web){mutableStateOf(false)}
     val dismiss=onDismissRecommendation?.let{{menu=true}}
-    Surface(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).combinedClickable(
+    Surface(Modifier.fillMaxWidth().clip(RoundedCornerShape(5.dp)).combinedClickable(
         onClick=action,onLongClick=dismiss,onLongClickLabel="Recommendation options"),
-        color=C_CARD,shape=RoundedCornerShape(14.dp)){
+        color=C_CARD,shape=RoundedCornerShape(5.dp)){
         Column{
             if(video||!entry.preview.isNullOrBlank()){
                 key(entry.preview,entry.web){
@@ -607,9 +617,9 @@ private fun NexusAcquisitionCatalog(suggestions:Boolean,onLibraryRefresh:()->Uni
     var busy by remember{mutableStateOf(false)}
     var acquiring by remember{mutableStateOf(false)}
     var refresh by remember{mutableIntStateOf(0)}
-    var catalogQuery by remember{mutableStateOf("")}
-    var catalogPage by remember{mutableIntStateOf(0)}
-    var sourceFilter by remember{mutableStateOf<String?>(null)}
+    var catalogQuery by rememberSaveable{mutableStateOf("")}
+    var catalogPage by rememberSaveable{mutableIntStateOf(0)}
+    var sourceFilter by rememberSaveable{mutableStateOf<String?>(null)}
     var discovery by rememberSaveable{mutableStateOf(true)}
     var onlineRefresh by remember{mutableStateOf<Job?>(null)}
     var refreshingOnline by remember{mutableStateOf(false)}
@@ -617,7 +627,9 @@ private fun NexusAcquisitionCatalog(suggestions:Boolean,onLibraryRefresh:()->Uni
     var discoveryHasMore by remember{mutableStateOf(false)}
     var enrollment by remember{mutableStateOf(false)}
     var directImport by remember{mutableStateOf(false)}
-    var following by remember{mutableStateOf(false)}
+    var following by rememberSaveable{mutableStateOf(false)}
+    var searchDiscovery by rememberSaveable{mutableStateOf(false)}
+    var controls by remember{mutableStateOf(false)}
     val torrentFolder=when(area){"BOOKS"->"Books";"VIDEOS"->"Videos";"ASSETS","KOIKATSU"->"Assets";else->"Games"}
     val torrentPicker=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()){uri->
         if(uri!=null){
@@ -642,7 +654,7 @@ private fun NexusAcquisitionCatalog(suggestions:Boolean,onLibraryRefresh:()->Uni
             }
         }}.onSuccess{(entries,sources,more)->
             rows=entries;providers=sources;discoveryHasMore=more
-            message=entries.size.toString()+if(suggestions&&discovery)" unsubmitted indexed candidates" else " indexed candidates"
+            message=""
         }.onFailure{message="Index unavailable: "+it.javaClass.simpleName}
         busy=false
     }
@@ -667,16 +679,29 @@ private fun NexusAcquisitionCatalog(suggestions:Boolean,onLibraryRefresh:()->Uni
         }
     }
     if(following){
+        androidx.activity.compose.BackHandler{following=false;refresh++}
         NexusFollowingPane(area,onBack={following=false;refresh++})
         return
     }
-    Column(Modifier.fillMaxSize().padding(horizontal=16.dp,vertical=10.dp)){
+    if(searchDiscovery){
+        androidx.activity.compose.BackHandler{searchDiscovery=false;refresh++}
+        Column(Modifier.fillMaxSize()){
+            Row(Modifier.fillMaxWidth().padding(horizontal=8.dp),verticalAlignment=Alignment.CenterVertically){
+                TextButton(onClick={searchDiscovery=false;refresh++}){Text("Discover")}
+                Text("Search",color=C_TEXT,fontWeight=FontWeight.Medium,modifier=Modifier.weight(1f))
+            }
+            Box(Modifier.weight(1f)){NexusUnifiedSearch(onLibraryRefresh)}
+        }
+        return
+    }
+    Column(Modifier.fillMaxSize().padding(horizontal=6.dp,vertical=4.dp)){
         if(suggestions){
-            Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(6.dp),
+            Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(4.dp),
                 verticalAlignment=Alignment.CenterVertically){
                 FilterChip(selected=discovery,onClick={discovery=true;catalogPage=0},label={Text("For you")})
                 FilterChip(selected=!discovery,onClick={discovery=false;catalogPage=0},label={Text("Following")})
                 Spacer(Modifier.weight(1f))
+                IconButton(onClick={searchDiscovery=true}){NexusActionMark("Search",C_SILVER,20,"Search external sources")}
                 TextButton(onClick=onCreators){Text("Creators")}
             }
         }
@@ -686,28 +711,34 @@ private fun NexusAcquisitionCatalog(suggestions:Boolean,onLibraryRefresh:()->Uni
             }
         }
         Row(verticalAlignment=Alignment.CenterVertically){
-            Text(message,color=C_MUTED,fontSize=12.sp,modifier=Modifier.weight(1f))
-            if(suggestions&&discovery)UnifiedButton(if(refreshingOnline)"Stop" else "Refresh online",!busy||refreshingOnline){refreshDiscovery()}
-            else UnifiedButton("Refresh",!busy){refresh++}
+            Text(message,color=C_MUTED,fontSize=12.sp,modifier=Modifier.weight(1f),maxLines=2)
+            if(suggestions&&discovery)TextButton(onClick={refreshDiscovery()},enabled=!busy||refreshingOnline){
+                Text(if(refreshingOnline)"Stop refresh" else "Refresh")
+            }else TextButton(onClick={refresh++},enabled=!busy){Text("Refresh")}
+            if(!suggestions)Box{
+                IconButton(onClick={controls=true}){NexusActionMark("More",C_SILVER,20,"Source actions")}
+                DropdownMenu(expanded=controls,onDismissRequest={controls=false}){
+                    DropdownMenuItem(text={Text("Register source")},onClick={controls=false;enrollment=true})
+                    DropdownMenuItem(text={Text("Manage sources")},onClick={controls=false;com.azrael.pixivdumpsync.SourceIndexPanel.showStatus(ctx,listOf(area),modules.firstOrNull{it.first==area}?.second?:area)})
+                    DropdownMenuItem(text={Text("Acquire link")},onClick={controls=false;directImport=true})
+                    if(area in setOf("GAMES","BOOKS","VIDEOS","ASSETS","KOIKATSU"))
+                        DropdownMenuItem(text={Text("Import torrent")},onClick={controls=false;torrentPicker.launch(arrayOf("application/x-bittorrent","application/octet-stream"))})
+                    DropdownMenuItem(text={Text("Following")},onClick={controls=false;following=true})
+                }
+            }
         }
+        if(busy||refreshingOnline||acquiring)LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp))
         if(onlineMessage.isNotBlank())Text(onlineMessage,color=C_MUTED,fontSize=12.sp)
         if(!suggestions){
             UnifiedField(catalogQuery,{catalogQuery=it;catalogPage=0},"Find indexed source media")
-            Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){
-                UnifiedButton("Add source",!busy){enrollment=true}
-                UnifiedButton("Manage sources",!busy){com.azrael.pixivdumpsync.SourceIndexPanel.showStatus(ctx,listOf(area),modules.firstOrNull{it.first==area}?.second?:area)}
-            }
-            Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(8.dp)){
-                UnifiedButton("Add link",!acquiring){directImport=true}
-                if(area in setOf("GAMES","BOOKS","VIDEOS","ASSETS","KOIKATSU"))UnifiedButton("Import .torrent",!acquiring){
-                    torrentPicker.launch(arrayOf("application/x-bittorrent","application/octet-stream"))
-                }
-                if(area in setOf("ARTWORK","X","COMICS","COSPLAY","CREATORS"))UnifiedButton("Following"){following=true}
-            }
+            // Source controls are contextual; discovery is not a provider command board.
             if(sourceFilter!=null)TextButton(onClick={sourceFilter=null;catalogPage=0}){Text("Clear selected source filter")}
         }
-        LazyColumn(verticalArrangement=Arrangement.spacedBy(8.dp)){
-            if(!suggestions&&catalogPage==0&&sourceFilter==null&&catalogQuery.isBlank())items(providers,key={it.url}){provider->
+        val feed=rememberLazyStaggeredGridState()
+        LazyVerticalStaggeredGrid(state=feed,columns=StaggeredGridCells.Adaptive(164.dp),
+            modifier=Modifier.weight(1f).fillMaxWidth(),contentPadding=PaddingValues(vertical=6.dp),
+            horizontalArrangement=Arrangement.spacedBy(4.dp),verticalItemSpacing=4.dp){
+            if(!suggestions&&catalogPage==0&&sourceFilter==null&&catalogQuery.isBlank())staggeredItems(providers,key={it.url},span={StaggeredGridItemSpan.FullLine}){provider->
                 var live by remember(provider.url,refresh){mutableStateOf(SiteControls.sync(ctx,provider.url))}
                 Card(colors=CardDefaults.cardColors(containerColor=C_CARD)){
                     Column(Modifier.fillMaxWidth().padding(12.dp)){
@@ -743,7 +774,9 @@ private fun NexusAcquisitionCatalog(suggestions:Boolean,onLibraryRefresh:()->Uni
                     }
                 }
             }
-            items(rows){entry->
+            staggeredItems(rows,key={it.web?:it.title},span={entry->
+                if(entry.area=="VIDEOS"||entry.kind=="video")StaggeredGridItemSpan.FullLine else StaggeredGridItemSpan.SingleLane
+            }){entry->
                 val source=entry.web
                 val dismiss:(()->Unit)?=if(suggestions&&source!=null){
                     {
@@ -770,8 +803,8 @@ private fun NexusAcquisitionCatalog(suggestions:Boolean,onLibraryRefresh:()->Uni
                     }
                 }
             }
-            if(rows.isEmpty()&&!busy)item{Text("No indexed candidates",color=C_MUTED)}
-            if(!suggestions||discovery)item{
+            if(rows.isEmpty()&&!busy)item(span=StaggeredGridItemSpan.FullLine){Text("No recommendations yet",color=C_MUTED,modifier=Modifier.padding(12.dp))}
+            if(!suggestions||discovery)item(span=StaggeredGridItemSpan.FullLine){
                 Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){
                     UnifiedButton("Previous",!busy&&catalogPage>0){catalogPage--}
                     Text("Page "+(catalogPage+1),color=C_MUTED,modifier=Modifier.align(Alignment.CenterVertically))
