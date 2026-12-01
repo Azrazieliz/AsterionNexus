@@ -107,8 +107,23 @@ internal object NexusComicEdition {
     internal fun render(original:Bitmap,result:NexusBookOcr.Result,language:String,translate:(String)->String,stop:()->Boolean):Pair<Bitmap,JSONObject>{
         val w=original.width;val h=original.height
         require(w.toLong()*h<=MAX_PIXELS)
-        val pixels=IntArray(w*h);original.getPixels(pixels,0,w,0,0,w,h)
-        val pixel={x:Int,y:Int->pixels[y*w+x]}
+        // Keep native resolution without a third page-sized allocation.
+        // Bubble discovery revisits neighbouring pixels, so retain small
+        // source tiles rather than an entire ARGB array on the JVM heap.
+        val tileSide=64
+        val tiles=object:LinkedHashMap<Long,IntArray>(24,0.75f,true){
+            override fun removeEldestEntry(eldest:MutableMap.MutableEntry<Long,IntArray>?):Boolean=size>24
+        }
+        val pixel={x:Int,y:Int->
+            val tx=x/tileSide;val ty=y/tileSide
+            val key=(ty.toLong() shl 32) or tx.toLong()
+            val tile=tiles.getOrPut(key){
+                val left=tx*tileSide;val top=ty*tileSide
+                val width=minOf(tileSide,w-left);val height=minOf(tileSide,h-top)
+                IntArray(tileSide*tileSide).also{original.getPixels(it,0,tileSide,left,top,width,height)}
+            }
+            tile[(y%tileSide)*tileSide+x%tileSide]
+        }
         val out=original.copy(Bitmap.Config.ARGB_8888,true)?:error("Native page allocation failed")
         try{
             val canvas=Canvas(out)
@@ -200,7 +215,29 @@ internal object NexusComicEdition {
         val f=AtomicFile(file);val stream=f.startWrite()
         try{stream.write(bytes);f.finishWrite(stream)}catch(e:Exception){f.failWrite(stream);throw e}
     }
-    private fun png(bitmap:Bitmap):ByteArray=ByteArrayOutputStream().use{out->check(bitmap.compress(Bitmap.CompressFormat.PNG,100,out));out.toByteArray()}
+    /** Compress directly to disk, enforcing the actual byte budget as the
+     * encoder writes. No page-sized compressed byte arrays are retained. */
+    private fun png(bitmap:Bitmap,file:File,maxBytes:Long,stop:()->Boolean){
+        require(maxBytes>0){"Comic output storage budget exceeded"}
+        val target=AtomicFile(file)
+        val raw=target.startWrite()
+        try{
+            var written=0L
+            val bounded=object:OutputStream(){
+                private fun room(n:Int){
+                    if(stop()||Thread.currentThread().isInterrupted)throw InterruptedIOException("Comic edition paused")
+                    if(n.toLong()>maxBytes-written)throw IOException("Comic page exceeds storage budget")
+                    written+=n
+                }
+                override fun write(b:Int){room(1);raw.write(b)}
+                override fun write(b:ByteArray,off:Int,len:Int){room(len);raw.write(b,off,len)}
+                override fun flush(){raw.flush()}
+            }
+            check(bitmap.compress(Bitmap.CompressFormat.PNG,100,bounded)&&written>0){"PNG compression failed"}
+            bounded.flush()
+            target.finishWrite(raw)
+        }catch(e:Throwable){target.failWrite(raw);throw e}
+    }
     private fun sha(file:File):String=file.inputStream().use{stream->
         val digest=java.security.MessageDigest.getInstance("SHA-256");val buffer=ByteArray(65536)
         while(true){val n=stream.read(buffer);if(n<0)break;if(n>0)digest.update(buffer,0,n)}
@@ -216,17 +253,17 @@ internal object NexusComicEdition {
                 if(stop())throw InterruptedException()
                 val original=pages.page(next)
                 try{
-                    val bytes=png(original)
-                    require(bytes.size<=128*1024*1024){"Native page exceeds OCR byte budget"}
-                    val ocr=ByteArrayInputStream(bytes).use{NexusBookOcr.recognize(context,it,language)}
+                    val input=File.createTempFile("comic-ocr-",".png",context.cacheDir)
+                    val ocr=try{
+                        png(original,input,minOf(128L*1024*1024,context.cacheDir.usableSpace-64L*1024*1024),stop)
+                        input.inputStream().use{NexusBookOcr.recognize(context,it,language)}
+                    }finally{AtomicFile(input).delete()}
                     require(ocr.sourceWidth>0&&ocr.sourceHeight>0){"OCR geometry unavailable"}
                     val (rendered,receipt)=render(original,ocr,language,translate,stop)
                     try{
-                        val output=png(rendered)
                         val page=File(work,"comic-"+next+".png")
                         val existing=work.listFiles()?.filter{it.name.startsWith("comic-")&&it.name.endsWith(".png")&&it!=page}?.sumOf{it.length()}?:0L
-                        require(existing+output.size<=MAX_TOTAL&&work.usableSpace>output.size+64L*1024*1024){"Comic output storage budget exceeded"}
-                        atomic(page,output)
+                        png(rendered,page,minOf(MAX_TOTAL-existing,work.usableSpace-64L*1024*1024),stop)
                         receipt.put("source",item.sha256).put("revision",revision).put("page",next).put("sha256",sha(page))
                         atomic(File(work,"comic-"+next+".json"),receipt.toString().toByteArray(Charsets.UTF_8))
                         checkpoint(next+1,count)
