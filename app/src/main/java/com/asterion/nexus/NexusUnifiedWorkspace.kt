@@ -184,7 +184,8 @@ fun NexusWorkspace(
     when(section){
         "EpisodeAssembly"->NexusEpisodeAssemblyPane(onLibraryRefresh)
         "Modules"->NexusDonorModules(onCoreRoute)
-        "Suggestions"->NexusAcquisitionCatalog(true,onLibraryRefresh){onCoreRoute(AcquisitionModule.Creators.route)}
+        "Suggestions"->NexusAcquisitionCatalog(true,onLibraryRefresh){onCoreRoute("Creators")}
+        "Creators"->NexusFollowingPane("ALL"){onCoreRoute("Suggestions")}
         "Search"->NexusUnifiedSearch(onLibraryRefresh)
         "Transfers"->NexusUnifiedTransfers(onOpen)
         "Asterion Bridges"->NexusPartnerPane()
@@ -445,7 +446,9 @@ private fun NexusUnifiedSearch(
         LazyVerticalStaggeredGrid(state=resultGrid,columns=StaggeredGridCells.Adaptive(164.dp),modifier=Modifier.weight(1f).fillMaxWidth(),
             horizontalArrangement=Arrangement.spacedBy(4.dp),verticalItemSpacing=4.dp,
             contentPadding=PaddingValues(horizontal=4.dp,vertical=6.dp)){
-            staggeredItems(shown,key={it.web!!}){item->
+            staggeredItems(shown,key={it.web!!},span={entry->
+                if(entry.area=="VIDEOS"||entry.kind=="video")StaggeredGridItemSpan.FullLine else StaggeredGridItemSpan.SingleLane
+            }){item->
                 NexusSearchTile(item){
                     if(!acquiring&&item.web!=null){
                         acquiring=true;status="Resolving chosen original"
@@ -482,9 +485,9 @@ internal fun NexusSearchTile(entry:NexusUnifiedEntry,onDismissRecommendation:(()
     val video=entry.area=="VIDEOS"||entry.kind=="video"
     val cover=entry.area in setOf("BOOKS","COMICS")
     var menu by remember(entry.web){mutableStateOf(false)}
-    val dismiss=onDismissRecommendation?.let{{menu=true}}
+    var details by remember(entry.web){mutableStateOf(false)}
     Surface(Modifier.fillMaxWidth().clip(RoundedCornerShape(5.dp)).combinedClickable(
-        onClick=action,onLongClick=dismiss,onLongClickLabel="Recommendation options"),
+        onClick=action,onLongClick={menu=true},onLongClickLabel="Content options"),
         color=C_CARD,shape=RoundedCornerShape(5.dp)){
         Column{
             if(video||!entry.preview.isNullOrBlank()){
@@ -500,22 +503,30 @@ internal fun NexusSearchTile(entry:NexusUnifiedEntry,onDismissRecommendation:(()
             }
             Column(Modifier.padding(horizontal=10.dp,vertical=9.dp)){
                 Text(entry.title,color=C_TEXT,fontWeight=FontWeight.Medium,fontSize=14.sp,maxLines=2,overflow=TextOverflow.Ellipsis)
-                Spacer(Modifier.height(4.dp))
-                Text(entry.creators.takeIf{it.isNotEmpty()}?.joinToString(", ")?:entry.source,
-                    color=C_MUTED,fontSize=11.sp,maxLines=1,overflow=TextOverflow.Ellipsis)
+                if(entry.creators.isNotEmpty()){
+                    Spacer(Modifier.height(4.dp))
+                    Text(entry.creators.joinToString(", "),color=C_MUTED,fontSize=11.sp,maxLines=1,overflow=TextOverflow.Ellipsis)
+                }
                 if(onDismissRecommendation!=null&&entry.detail.isNotBlank()){
                     Text(entry.detail,color=C_MUTED,fontSize=11.sp,maxLines=2,overflow=TextOverflow.Ellipsis)
                 }
             }
         }
-        if(onDismissRecommendation!=null){
-            DropdownMenu(expanded=menu,onDismissRequest={menu=false}){
-                DropdownMenuItem(text={Text("Dismiss recommendation")},onClick={
-                    menu=false;onDismissRecommendation()
-                })
-            }
+        DropdownMenu(expanded=menu,onDismissRequest={menu=false}){
+            DropdownMenuItem(text={Text("Source details")},onClick={menu=false;details=true})
+            if(onDismissRecommendation!=null)DropdownMenuItem(text={Text("Dismiss recommendation")},onClick={
+                menu=false;onDismissRecommendation()
+            })
         }
     }
+    if(details)AlertDialog(onDismissRequest={details=false},title={Text(entry.title,maxLines=2)},
+        text={Column(verticalArrangement=Arrangement.spacedBy(8.dp)){
+            Text(entry.source,color=C_TEXT)
+            if(entry.creators.isNotEmpty())Text(entry.creators.joinToString(", "),color=C_MUTED)
+            entry.filename?.let{Text(it,color=C_MUTED)}
+            if(entry.detail.isNotBlank())Text(entry.detail,color=C_MUTED)
+        }},confirmButton={TextButton(onClick={details=false;action()}){Text("Acquire")}},
+        dismissButton={TextButton(onClick={details=false}){Text("Close")}})
 }
 
 private fun IndexedItem.nexusEntry()=NexusUnifiedEntry(title,
@@ -628,7 +639,6 @@ private fun NexusAcquisitionCatalog(suggestions:Boolean,onLibraryRefresh:()->Uni
     var enrollment by remember{mutableStateOf(false)}
     var directImport by remember{mutableStateOf(false)}
     var following by rememberSaveable{mutableStateOf(false)}
-    var searchDiscovery by rememberSaveable{mutableStateOf(false)}
     var controls by remember{mutableStateOf(false)}
     val torrentFolder=when(area){"BOOKS"->"Books";"VIDEOS"->"Videos";"ASSETS","KOIKATSU"->"Assets";else->"Games"}
     val torrentPicker=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()){uri->
@@ -683,17 +693,7 @@ private fun NexusAcquisitionCatalog(suggestions:Boolean,onLibraryRefresh:()->Uni
         NexusFollowingPane(area,onBack={following=false;refresh++})
         return
     }
-    if(searchDiscovery){
-        androidx.activity.compose.BackHandler{searchDiscovery=false;refresh++}
-        Column(Modifier.fillMaxSize()){
-            Row(Modifier.fillMaxWidth().padding(horizontal=8.dp),verticalAlignment=Alignment.CenterVertically){
-                TextButton(onClick={searchDiscovery=false;refresh++}){Text("Discover")}
-                Text("Search",color=C_TEXT,fontWeight=FontWeight.Medium,modifier=Modifier.weight(1f))
-            }
-            Box(Modifier.weight(1f)){NexusUnifiedSearch(onLibraryRefresh)}
-        }
-        return
-    }
+
     Column(Modifier.fillMaxSize().padding(horizontal=6.dp,vertical=4.dp)){
         if(suggestions){
             Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(4.dp),
@@ -701,7 +701,6 @@ private fun NexusAcquisitionCatalog(suggestions:Boolean,onLibraryRefresh:()->Uni
                 FilterChip(selected=discovery,onClick={discovery=true;catalogPage=0},label={Text("For you")})
                 FilterChip(selected=!discovery,onClick={discovery=false;catalogPage=0},label={Text("Following")})
                 Spacer(Modifier.weight(1f))
-                IconButton(onClick={searchDiscovery=true}){NexusActionMark("Search",C_SILVER,20,"Search external sources")}
                 TextButton(onClick=onCreators){Text("Creators")}
             }
         }
