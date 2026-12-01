@@ -640,17 +640,17 @@ internal object SiteSpecificOriginalSources {
             // sometimes returns 403 to Jsoup. Retrying this SAME selected
             // first-party wrapper in the ordinary browser is safe; do not
             // skip directly to an unrelated embed or generic yt-dlp.
-            val wrapperHtml=response?.takeIf{it.statusCode() in 200..299}
-                ?.body() ?: if(BrowserPageFetch.publicEligible(stream.url) &&
-                    (stream.server in setOf("LU","SB","JK")))
-                    runCatching{
-                        BrowserPageFetch.html(context,stream.url,
-                            playerReferer=selected)
-                    }.getOrNull()
-                else null
-            val next=wrapperHtml?.let{
-                JavGuruOriginalSource.nextIframe(stream.url,it)
-            }?:continue
+            val staticNext=response?.takeIf{it.statusCode() in 200..299}
+                ?.body()?.let{JavGuruOriginalSource.nextIframe(stream.url,it)}
+            // HTTP 200 is also insufficient if the article's own wrapper
+            // was only a JS shell. Never advance on an empty wrapper.
+            val next=staticNext ?: if(BrowserPageFetch.publicEligible(stream.url) &&
+                    stream.server in setOf("LU","SB","JK"))
+                runCatching{
+                    BrowserPageFetch.html(context,stream.url,playerReferer=selected)
+                }.getOrNull()?.let{JavGuruOriginalSource.nextIframe(stream.url,it)}
+            else null
+            if(next==null)continue
             // LU/SB used to complete through the publisher's non-JK path.
             // On the owner's actual selected LU player, both Jsoup and
             // HttpURLConnection followed /searcho/ to streamhihi.com and
