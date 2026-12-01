@@ -121,9 +121,13 @@ class NexusPremiumHomeActivity : ComponentActivity() {
             navigation.getString("category","All").orEmpty().ifBlank{"All"}
         query=savedInstanceState?.getString("nexus_query") ?: navigation.getString("query","").orEmpty()
         if(intent?.action==com.ailm.android.MainActivity.ACTION_OPEN_AUTOMATION)activeSection="Activity"
-        window.statusBarColor=0xff0e1013.toInt()
-        window.navigationBarColor=0xff0e1013.toInt()
+        window.statusBarColor=android.graphics.Color.TRANSPARENT
+        window.navigationBarColor=android.graphics.Color.TRANSPARENT
         WindowCompat.setDecorFitsSystemWindows(window,false)
+        WindowCompat.getInsetsController(window,window.decorView).apply{
+            isAppearanceLightStatusBars=false
+            isAppearanceLightNavigationBars=false
+        }
         if(android.os.Build.VERSION.SDK_INT>=31){
             splashScreen.setOnExitAnimationListener{view->
                 if(!android.animation.ValueAnimator.areAnimatorsEnabled())view.remove()
@@ -645,6 +649,14 @@ private fun NexusHome(
                 }
             }
             }
+        }
+        if(mediaWorkspace&&!showSearch){
+            // Contrast only at the system-bar insets; the gallery itself
+            // continues underneath. These boxes are not touch targets.
+            Box(Modifier.align(Alignment.TopCenter).fillMaxWidth().windowInsetsTopHeight(WindowInsets.statusBars)
+                .background(Brush.verticalGradient(listOf(Color.Black.copy(alpha=.68f),Color.Transparent))))
+            Box(Modifier.align(Alignment.BottomCenter).fillMaxWidth().windowInsetsBottomHeight(WindowInsets.navigationBars)
+                .background(Brush.verticalGradient(listOf(Color.Transparent,Color.Black.copy(alpha=.72f)))))
         }
         // Only small, independently anchored menus; no permanent reserved
         // toolbar or modal command board. Controls are restored after scrolling.
