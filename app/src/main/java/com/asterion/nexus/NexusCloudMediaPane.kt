@@ -360,44 +360,24 @@ internal fun NexusCloudMediaPane(
                     }
                 }
             } else if (!(category=="Books"&&coverView)&&!(category=="Videos"&&videoFeed)) {
-                val grid = rememberLazyStaggeredGridState()
-                val last by remember { derivedStateOf { grid.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1 } }
-                LaunchedEffect(last, rows.size, hasMore, busy) {
-                    prefetch(last, rows.size, 6)
-                }
-                LazyVerticalStaggeredGrid(state = grid, columns = StaggeredGridCells.Fixed(density),
-                    modifier = Modifier.weight(1f).pointerInput(Unit) {
-                        awaitEachGesture {
-                            var zoom = 1f
-                            do {
-                                val event = awaitPointerEvent()
-                                if (event.changes.count { it.pressed } >= 2) {
-                                    zoom *= event.calculateZoom()
-                                    if (zoom >= 1.24f || zoom <= 0.81f) {
-                                        density = (density + if (zoom >= 1.24f) -1 else 1).coerceIn(2, 5)
-                                        zoom = 1f
-                                    }
-                                    event.changes.forEach { it.consume() }
-                                }
-                            } while (event.changes.any { it.pressed })
+                var last by remember{mutableIntStateOf(-1)}
+                LaunchedEffect(last,rows.size,hasMore,busy){prefetch(last,rows.size,6)}
+                NexusAdaptiveGallery(rows,density,{density=it},Modifier.weight(1f).fillMaxWidth(),
+                    keyOf={it.version},initialRatio={item->
+                        when{
+                            item.mime.startsWith("video/")->16f/9f
+                            NexusFolderPolicy.visible("Books",item.path,item.mime,false)->.70f
+                            item.mime.startsWith("image/")->1f
+                            else->3.8f
                         }
-                    }, contentPadding = PaddingValues(0.dp),
-                    horizontalArrangement = Arrangement.spacedBy(1.dp), verticalItemSpacing = 1.dp) {
-                    staggeredItems(rows, key = { it.key }) { item ->
+                    },onVisible={last=it}){item,cellSize,onRatio->
                         val book=NexusFolderPolicy.visible("Books",item.path,item.mime,false)
                         val visual=book||item.mime.startsWith("image/")||item.mime.startsWith("video/")
                         val bitmap=if(visual)cloudPreview(item,clients,previewDispatcher,book,
                             onCard={if(category=="Images")directory.excludeCard(item)}) else null
-                        val ratio=bitmap?.let{it.width.toFloat()/it.height}
-                            ?.takeIf{it.isFinite()&&it>0f}
-                            ?: if(item.mime.startsWith("video/"))16f/9f else if(book)0.69f else 0.88f
+                        bitmap?.let{image->SideEffect{onRatio(image.width.toFloat()/image.height.coerceAtLeast(1))}}
                         val chosen=item.key in selectedKeys
-                        // A missing preview is a compact file entry, never
-                        // a full-height empty card. Restore the actual aspect
-                        // only when the media preview is available.
-                        val tileSize=if(bitmap!=null)Modifier.aspectRatio(ratio.coerceIn(0.35f,3.8f))
-                            else Modifier.heightIn(min=58.dp,max=96.dp)
-                        Box(Modifier.fillMaxWidth().then(tileSize)
+                        Box(cellSize
                             .background(NexusVisual.imageBackdrop)
                             .combinedClickable(onLongClick={toggle(item)},onClick={open(item)}),
                             contentAlignment=Alignment.Center){
@@ -417,7 +397,6 @@ internal fun NexusCloudMediaPane(
                                 Text("✓",Modifier.padding(horizontal=7.dp,vertical=2.dp),color=NexusVisual.silver)
                             }
                         }
-                    }
                 }
             } else if (category == "Books") {
                 val pager = rememberPagerState(pageCount = { rows.size })
