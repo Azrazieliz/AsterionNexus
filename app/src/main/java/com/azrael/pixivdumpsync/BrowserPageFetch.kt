@@ -1104,11 +1104,15 @@ object BrowserPageFetch {
                                 const match=currentPath.match(
                                     /^\/video\/(?:id-)?([a-f0-9]{10,32})(?:\.html)?\/?$/i);
                                 const nodes=[...document.querySelectorAll(
-                                    '#video-player[data-src]')].filter(el=>
+                                    '#video-player')].filter(el=>
                                     !el.closest('aside,.related,.recommended,'+
                                         '.recommendations,.ads,.advertisement,.sidebar,[data-ad]'));
                                 if(match && nodes.length===1){
-                                    const source=nodes[0].getAttribute('data-src')||'';
+                                    const player=nodes[0].querySelector('video');
+                                    const source=nodes[0].getAttribute('data-src') ||
+                                        player?.currentSrc ||
+                                        player?.getAttribute('src') ||
+                                        player?.querySelector('source[src]')?.getAttribute('src') || '';
                                     try{
                                         const link=new URL(source,location.href);
                                         const valid=link.protocol==='https:' &&
