@@ -129,26 +129,18 @@ internal fun NexusCollectionsPane(onOpen:(Uri,String,String,Int)->Unit,onCoreRou
         if(selected!=null){selected=null;entries=emptyList();status=""}else folders=false
     }
     if(folders){
-        Column(Modifier.fillMaxSize()){
-            TextButton(onClick={folders=false}){Text("Collections")}
-            Box(Modifier.weight(1f)){com.ailm.android.ui.screens.NexusCorePane("Collections",onCoreRoute)}
+        Box(Modifier.fillMaxSize()){
+            com.ailm.android.ui.screens.NexusCorePane("Collections",onCoreRoute)
+            NexusFloatingPill(Modifier.align(Alignment.TopStart).statusBarsPadding().padding(6.dp)){
+                NexusFloatingAction("Back","Back to collections"){folders=false}
+            }
         }
         return
     }
     val chosen=selected
-    Column(Modifier.fillMaxSize().padding(horizontal=8.dp)){
-        Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
-            if(chosen!=null){
-                TextButton(onClick={selected=null;entries=emptyList();status=""},enabled=!busy){Text("Back")}
-                Text(chosen.name,modifier=Modifier.weight(1f),maxLines=1,overflow=TextOverflow.Ellipsis)
-                TextButton(onClick={load(true)},enabled=!busy){Text("Refresh")}
-            }else{
-                TextButton(onClick={folders=true},enabled=!busy){Text("Folders")}
-                Spacer(Modifier.weight(1f))
-                TextButton(onClick={create=true},enabled=!busy){Text("New collection")}
-                TextButton(onClick={refresh()},enabled=!busy){Text("Refresh")}
-            }
-        }
+    var collectionOptions by remember{mutableStateOf(false)}
+    Box(Modifier.fillMaxSize()){
+    Column(Modifier.fillMaxSize()){
         if(busy)LinearProgressIndicator(Modifier.fillMaxWidth())
         if(status.isNotEmpty())Text(status,color=MaterialTheme.colorScheme.error,modifier=Modifier.padding(8.dp))
         if(chosen==null){
@@ -163,7 +155,9 @@ internal fun NexusCollectionsPane(onOpen:(Uri,String,String,Int)->Unit,onCoreRou
         }else{
             LaunchedEffect(chosen.id){load(true)}
             val collectionRule=if(chosen.kind=="manual")"manual" to chosen.id else registryKind(chosen.rule)
-            if(collectionRule!=null&&entries.count{it.mime.startsWith("video/")}>=2)TextButton(enabled=!busy,onClick={
+            val canAssemble=collectionRule!=null&&entries.count{it.mime.startsWith("video/")}>=2
+            val assemble:()->Unit={
+                if(!busy&&collectionRule!=null){
                 busy=true
                 scope.launch{
                     try{
@@ -195,7 +189,8 @@ internal fun NexusCollectionsPane(onOpen:(Uri,String,String,Int)->Unit,onCoreRou
                     }catch(e:Exception){status=e.message?:"Collection scan failed"}
                     finally{busy=false}
                 }
-            }){Text("Assemble videos")}
+                }
+            }
 
             if(entries.isEmpty()&&!busy&&status.isEmpty())Text("No matching indexed items",modifier=Modifier.padding(16.dp))
             if(entries.isNotEmpty()){
@@ -203,7 +198,8 @@ internal fun NexusCollectionsPane(onOpen:(Uri,String,String,Int)->Unit,onCoreRou
                 LaunchedEffect(pager.settledPage,entries.size,busy){
                     if(!busy&&pager.settledPage>=entries.lastIndex-3&&(coreAfter!=null||localAfter!=null))load()
                 }
-                HorizontalPager(state=pager,contentPadding=PaddingValues(horizontal=18.dp),pageSpacing=8.dp,modifier=Modifier.weight(1f).fillMaxWidth(),key={entries[it].key}){index->
+                Box(Modifier.weight(1f).fillMaxWidth()){
+                HorizontalPager(state=pager,contentPadding=PaddingValues(0.dp),pageSpacing=2.dp,modifier=Modifier.fillMaxSize(),key={entries[it].key}){index->
                     val media=entries[index]
                     val preview by produceState<Bitmap?>(null,media.key){value=withContext(Dispatchers.IO){collectionCover(ctx,media)}}
                     Box(Modifier.fillMaxSize().background(NexusVisual.imageBackdrop).clickable{onOpen(media.uri,media.mime,media.title,-1)},contentAlignment=Alignment.Center){
@@ -212,26 +208,55 @@ internal fun NexusCollectionsPane(onOpen:(Uri,String,String,Int)->Unit,onCoreRou
                     }
                 }
                 val current=entries.getOrNull(pager.currentPage)
-                Text(current?.title.orEmpty(),maxLines=1,overflow=TextOverflow.Ellipsis,modifier=Modifier.padding(6.dp))
-                Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
-                    Text((pager.currentPage+1).toString()+" / "+entries.size,modifier=Modifier.weight(1f))
-                    if(chosen.kind=="manual"&&current!=null)TextButton(onClick={
-                        busy=true
-                        scope.launch{
-                            try{
-                                withContext(Dispatchers.IO){
-                                    if(current.sha!=null)NexusRegistry(ctx).removeCollectionMember(chosen.id,current.sha)
-                                    else LocalDatabase(ctx).use{FusionSmartCollections(it).remove(chosen.id,current.imageId!!)}
-                                }
-                                entries=entries.filterNot{it.key==current.key}
-                            }catch(e:Exception){status="Membership not removed"}
-                            finally{busy=false}
+                if(LocalNexusChromeVisible.current&&current!=null){
+                    var mediaOptions by remember{mutableStateOf(false)}
+                    NexusFloatingPill(Modifier.align(Alignment.BottomStart).navigationBarsPadding().padding(6.dp)){
+                        Box{
+                            NexusFloatingAction("More","Collection item actions"){mediaOptions=true}
+                            DropdownMenu(expanded=mediaOptions,onDismissRequest={mediaOptions=false}){
+                                DropdownMenuItem(text={Text(current.title,maxLines=2,overflow=TextOverflow.Ellipsis)},enabled=false,onClick={})
+                                DropdownMenuItem(text={Text((pager.currentPage+1).toString()+" / "+entries.size)},enabled=false,onClick={})
+                                DropdownMenuItem(text={Text("File actions")},onClick={mediaOptions=false;NexusFileDetails.show(ctx,current.uri,current.mime,current.title)})
+                                if(canAssemble)DropdownMenuItem(text={Text("Assemble videos")},enabled=!busy,onClick={mediaOptions=false;assemble()})
+                                if(chosen.kind=="manual")DropdownMenuItem(text={Text("Remove from collection")},enabled=!busy,onClick={
+                                    mediaOptions=false;busy=true
+                                    scope.launch{
+                                        try{
+                                            withContext(Dispatchers.IO){
+                                                if(current.sha!=null)NexusRegistry(ctx).removeCollectionMember(chosen.id,current.sha)
+                                                else LocalDatabase(ctx).use{FusionSmartCollections(it).remove(chosen.id,current.imageId!!)}
+                                            }
+                                            entries=entries.filterNot{it.key==current.key}
+                                        }catch(e:Exception){status="Membership not removed"}
+                                        finally{busy=false}
+                                    }
+                                })
+                            }
                         }
-                    },enabled=!busy){Text("Remove from collection")}
+                    }
+                }
                 }
             }
         }
     }
+    if(LocalNexusChromeVisible.current)NexusFloatingPill(Modifier.align(Alignment.TopStart).statusBarsPadding().padding(6.dp)){
+        Box{
+            NexusFloatingAction("Folder","Collection navigation and options"){collectionOptions=true}
+            DropdownMenu(expanded=collectionOptions,onDismissRequest={collectionOptions=false}){
+                if(chosen!=null){
+                    DropdownMenuItem(text={Text(chosen.name)},enabled=false,onClick={})
+                    DropdownMenuItem(text={Text("All collections")},onClick={collectionOptions=false;selected=null;entries=emptyList();status=""})
+                    DropdownMenuItem(text={Text("Refresh")},enabled=!busy,onClick={collectionOptions=false;load(true)})
+                }else{
+                    DropdownMenuItem(text={Text("Artwork collections")},onClick={collectionOptions=false;folders=true})
+                    DropdownMenuItem(text={Text("New collection")},enabled=!busy,onClick={collectionOptions=false;create=true})
+                    DropdownMenuItem(text={Text("Refresh")},enabled=!busy,onClick={collectionOptions=false;refresh()})
+                }
+            }
+        }
+    }
+    }
+
     if(create)CreateCollectionDialog(onClose={create=false},onCreated={create=false;refresh()})
 }
 @Composable
