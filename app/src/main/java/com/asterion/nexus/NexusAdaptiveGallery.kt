@@ -100,7 +100,7 @@ internal fun <T> NexusAdaptiveGallery(
                 // An incomplete portrait row must not stretch to screen height.
                 // A single landscape can use the entire width.
                 val cap=if(count==1&&row.sum>=1.45f)width*.72f else width/density.coerceIn(2,5)*1.45f
-                val height=naturalHeight.coerceAtMost(cap)
+                val height=if(index==rows.lastIndex)naturalHeight.coerceAtMost(cap) else naturalHeight
                 Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(1.dp)){
                     for(i in row.start until row.end){
                         val item=entries[i]
