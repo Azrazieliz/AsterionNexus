@@ -45,6 +45,9 @@ private class ScopedFolderSearch(
     private var generation = 0
     private var next = 0
     private var observedCount = -1L
+    private var catalogueGeneration = 0
+    var catalogueChanged by mutableStateOf(false)
+        private set
     private var refreshPending = false
     private var emptyPages = 0
     private var lastRefreshMs = 0L
@@ -63,6 +66,7 @@ private class ScopedFolderSearch(
         if (value != term) rows = emptyList()
         term = value
         next = 0
+        catalogueChanged = false
         emptyPages = 0
         refreshPending = false
         unavailable = false
@@ -76,7 +80,13 @@ private class ScopedFolderSearch(
     }
 
     fun more() {
-        if (hasMore && !loading) request(next)
+        if (catalogueChanged && !loading) search(term)
+        else if (hasMore && !loading) request(next)
+    }
+
+    fun refreshCatalogue() {
+        index.ensure(true)
+        search(term)
     }
 
     override fun onSearch(response: String) {
@@ -101,18 +111,32 @@ private class ScopedFolderSearch(
                         add(FolderMatch(account, path, name, mime, size, folder))
                 }
             }
-            if (unavailable) {
-                // A failed refresh must not erase the last usable catalogue results.
+            if (unavailable && !result.has("hasMore")) {
+                // A failed query must not erase usable results. If the
+                // scanner failed but this query succeeded, the active snapshot
+                // is still usable and must be displayed with the warning.
                 refreshPending = false
                 return@post
             }
             val page = result.optInt("offset")
+            val revision = result.optInt("generation")
+            if (page > 0 && catalogueGeneration != revision) {
+                catalogueChanged = false
+                next = 0
+                emptyPages = 0
+                request(0)
+                return@post
+            }
+            if (page == 0) {
+                catalogueGeneration = revision
+                catalogueChanged = false
+            }
             rows = if (page == 0) incoming.distinctBy { it.key } else (rows + incoming).distinctBy { it.key }
             next = page + items.length()
             hasMore = result.optBoolean("hasMore") && items.length() > 0
             // A filtered provider page can contain no visible rows even when
             // later pages match. Advance bounded empty pages without user taps.
-            if (incoming.isEmpty() && hasMore && emptyPages < 4) {
+            if (incoming.isEmpty() && hasMore && emptyPages < 4 && !unavailable) {
                 emptyPages++
                 request(next)
             } else {
@@ -136,6 +160,9 @@ private class ScopedFolderSearch(
             building = state
             observedCount = count
             unavailable = problem
+            val revision = status.optInt("generation")
+            if (revision > 0 && catalogueGeneration > 0 &&
+                revision != catalogueGeneration && next > 96) catalogueChanged = true
             if (changed && term.isNotBlank() && !problem && next <= 96) {
                 val now = android.os.SystemClock.elapsedRealtime()
                 // Progress events must not supersede each in-flight search token.
@@ -182,7 +209,12 @@ internal fun NexusFolderSearch(
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             TextButton(onClick = onBackToFolder) { Text("Current folder") }
             Spacer(Modifier.weight(1f))
-            if (failed) TextButton(onClick = { searches.forEach { it.search(query.trim()) } }) { Text("Retry") }
+            if (searches.any { it.catalogueChanged }) {
+                TextButton(onClick = { searches.forEach { it.search(query.trim()) } }) { Text("Update results") }
+            }
+            if (!building && !searching) TextButton(onClick = {
+                searches.forEach(ScopedFolderSearch::refreshCatalogue)
+            }) { Text(if (failed) "Retry" else "Refresh catalogue") }
         }
         if (building || searching) {
             LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp))
@@ -191,7 +223,7 @@ internal fun NexusFolderSearch(
         }
         if (failed) Text("Some accounts are unavailable", color = NexusVisual.muted,
             style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(8.dp))
-        if (results.isEmpty() && !searching && !building && !failed) {
+        if (results.isEmpty() && !searching && !building && !failed && searches.none { it.hasMore }) {
             Text("No matching files", color = NexusVisual.muted, modifier = Modifier.padding(12.dp))
         }
         LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
