@@ -69,7 +69,8 @@ class SyncEngine(private val context: Context) {
         var mediaDeduped: Int = 0,
         var galleriesSkippedTags: Int = 0,
         var errors: Int = 0,
-        var incompleteGalleries: Int = 0
+        var incompleteGalleries: Int = 0,
+        var interrupted: Boolean = false
     )
 
     private val http = HttpClient(context)
@@ -131,10 +132,13 @@ class SyncEngine(private val context: Context) {
             else mode.name.lowercase().replaceFirstChar { it.uppercase() } +
                 " complete: ${stats.galleriesCompleted} galleries, " +
                 "${stats.galleriesSkippedTags} tag-skipped"
-            SyncControl.finish(if (SyncControl.isStopping()) "Stopped" else label)
+            stats.interrupted=SyncControl.isStopping()||Thread.currentThread().isInterrupted
+            SyncControl.finish(if (stats.interrupted) "Stopped" else label)
         } catch (t: Throwable) {
-            if (!SyncControl.isStopping() && t !is SyncCancelledException) stats.errors++
-            SyncControl.finish(if (SyncControl.isStopping()) "Stopped" else
+            stats.interrupted=SyncControl.isStopping()||Thread.currentThread().isInterrupted||
+                t is SyncCancelledException||t is InterruptedException
+            if (!stats.interrupted) stats.errors++
+            SyncControl.finish(if (stats.interrupted) "Stopped" else
                 "Sync interrupted: " + (t.message ?: t.javaClass.simpleName))
         } finally {
             db.close()
@@ -739,6 +743,11 @@ class SyncEngine(private val context: Context) {
                 GalleryOriginalSetPolicy.complete(requiredIds,validIds) &&
                 (missingVideos?.complete!=false)
 
+            if (!SyncControl.checkpoint()) {
+                stats.interrupted=true
+                db.setGalleryState(meta.source,meta.stableId,TransferState.PARTIAL,"Transfer interrupted; receipts retained")
+                return false
+            }
             if (allComplete && diskComplete) {
                 db.setGalleryState(meta.source, meta.stableId, TransferState.COMPLETE)
                 stats.galleriesCompleted++
