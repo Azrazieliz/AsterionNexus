@@ -158,8 +158,8 @@ internal fun NexusCloudMediaPane(
         mutableStateOf(preferences.getString(ownerKey, preferences.getString("scope:Gallery:$accountScope", "")) ?: "")
     }
     var density by rememberSaveable { mutableIntStateOf(3) }
-    var coverView by rememberSaveable { mutableStateOf(false) }
-    var videoFeed by rememberSaveable { mutableStateOf(false) }
+    var coverView by rememberSaveable { mutableStateOf(true) }
+    var videoFeed by rememberSaveable { mutableStateOf(true) }
     var searchAllFolders by rememberSaveable(category, accountScope) { mutableStateOf(true) }
     // New Library queries search the account catalog by default. The current-folder
     // view remains an explicit alternative for narrowing a search.
@@ -496,18 +496,18 @@ internal fun NexusCloudMediaPane(
                     prefetch(pager.settledPage, rows.size, 3)
                 }
                 BoxWithConstraints(Modifier.weight(1f).fillMaxWidth(),contentAlignment=Alignment.Center){
-                    val gutter=(maxWidth*0.16f).coerceIn(24.dp,88.dp)
-                    val coverHeight=minOf(maxHeight*0.72f,(maxWidth-gutter*2)*1.44f)
+                    val gutter=(maxWidth*0.055f).coerceIn(12.dp,48.dp)
+                    val coverHeight=(maxHeight-42.dp).coerceAtLeast(80.dp)
                     HorizontalPager(state=pager,contentPadding=PaddingValues(horizontal=gutter),pageSpacing=8.dp,
                         modifier=Modifier.heightIn(max=maxHeight).fillMaxWidth(),key={rows[it].key}){index->
                         val item=rows[index]
                         Column(Modifier.fillMaxWidth().graphicsLayer{
                             val offset=((pager.currentPage-index)+pager.currentPageOffsetFraction).coerceIn(-1f,1f)
                             val distance=kotlin.math.abs(offset)
-                            scaleX=1f-0.09f*distance;scaleY=1f-0.09f*distance
-                            translationY=10.dp.toPx()*distance
-                            rotationZ=offset*2f
-                            alpha=1f-0.12f*distance
+                            scaleX=1f-0.10f*distance;scaleY=1f-0.10f*distance
+                            translationY=8.dp.toPx()*distance
+                            rotationZ=offset*1.5f
+                            alpha=1f-0.18f*distance
                         }.combinedClickable(onLongClick={details(item)},onClick={open(item)}),
                             horizontalAlignment=Alignment.CenterHorizontally){
                             Box(Modifier.height(coverHeight).fillMaxWidth().clip(RoundedCornerShape(14.dp))
@@ -666,6 +666,10 @@ private val cloudCardTypes = LruCache<String, Boolean>(8192)
 private fun CloudPoster(item: CloudMedia, bitmap: Bitmap?) {
     Box(Modifier.fillMaxSize().background(NexusVisual.imageBackdrop), contentAlignment = Alignment.Center) {
         if (bitmap != null) Image(bitmap.asImageBitmap(), item.name, Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
+        else Column(horizontalAlignment=Alignment.CenterHorizontally,modifier=Modifier.padding(16.dp)){
+            Text(item.name,color=NexusVisual.text,maxLines=2,overflow=TextOverflow.Ellipsis)
+            Text("Cover unavailable",color=NexusVisual.muted,fontSize=12.sp)
+        }
     }
 }
 
