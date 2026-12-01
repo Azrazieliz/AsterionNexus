@@ -160,7 +160,10 @@ internal fun NexusCloudMediaPane(
     var density by rememberSaveable { mutableIntStateOf(3) }
     var coverView by rememberSaveable { mutableStateOf(false) }
     var videoFeed by rememberSaveable { mutableStateOf(false) }
-    var searchAllFolders by rememberSaveable(category, accountScope) { mutableStateOf(false) }
+    var searchAllFolders by rememberSaveable(category, accountScope) { mutableStateOf(true) }
+    // New Library queries search the account catalog by default. The current-folder
+    // view remains an explicit alternative for narrowing a search.
+    LaunchedEffect(query) { if (query.isBlank()) searchAllFolders = true }
     val accountIds = accounts.map { it.scope }
     val activeAccount = folderScope.takeIf { it in accountIds && (accountScope.isEmpty() || it == accountScope) }.orEmpty()
     val path = folder.takeIf { activeAccount.isNotEmpty() } ?: "/"
@@ -305,7 +308,7 @@ internal fun NexusCloudMediaPane(
 
     // Avoid scanning an unrelated large directory just because this shelf is empty.
     LaunchedEffect(directory, busy, hasMore, rows.isEmpty(), folders.isEmpty(), directory.next.toMap()) {
-        if (!busy && hasMore && !failed && rows.isEmpty() && folders.isEmpty() && path != "/") prefetch(0, 0, 1)
+        if (!busy && hasMore && !failed && rows.isEmpty() && folders.isEmpty()) prefetch(0, 0, 1)
     }
 
     key(path, selectedIds.joinToString(","), category) {
