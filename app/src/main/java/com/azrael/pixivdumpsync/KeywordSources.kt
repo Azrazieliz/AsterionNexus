@@ -536,15 +536,32 @@ object KeywordSources {
         val errors=ArrayList<String>()
         var finished=0
         var successful=0
+        // Future identity is kept independently of the provider display name:
+        // two configured sources may share a label.
+        val outstanding=linkedMapOf<java.util.concurrent.Future<Triple<String,List<RankedHit>,String?>>,String>()
+        fun consume(future:java.util.concurrent.Future<Triple<String,List<RankedHit>,String?>>){
+            val label=outstanding.remove(future)?:return
+            finished++
+            try{
+                val (_,hits,error)=future.get()
+                collected.addAll(hits)
+                if(error!=null)errors.add(label+": "+error)
+                else successful++
+            }catch(interrupted:InterruptedException){throw interrupted}
+            catch(error:Exception){errors.add(label+": "+(error.cause?.message?:error.message?:error.javaClass.simpleName))}
+        }
         try {
-            for((label,task) in scheduled)completion.submit(java.util.concurrent.Callable {
-                try {
-                    Triple(label,task(),null)
-                }catch(t:Exception){
-                    Triple(label,emptyList<RankedHit>(),
-                        t.message?:t.javaClass.simpleName)
-                }
-            })
+            for((label,task) in scheduled){
+                val future=completion.submit(java.util.concurrent.Callable {
+                    try {
+                        Triple(label,task(),null)
+                    }catch(t:Exception){
+                        Triple(label,emptyList<RankedHit>(),
+                            t.message?:t.javaClass.simpleName)
+                    }
+                })
+                outstanding[future]=label
+            }
             // Search engines and direct publishers run in parallel. Results
             // are only source-page candidates until original resolution.
             val deadline=System.nanoTime()+
@@ -554,14 +571,17 @@ object KeywordSources {
                 if(remaining<=0L)break
                 val result=completion.poll(remaining,
                     java.util.concurrent.TimeUnit.NANOSECONDS)?:break
-                val (label,hits,error)=result.get()
-                finished++
-                collected.addAll(hits)
-                if(error!=null)errors.add(label+": "+error)
-                else successful++
+                consume(result)
             }
-            if(finished<tasks.size)
-                errors.add((tasks.size-finished).toString()+" search sources timed out")
+            // A provider can finish at the deadline while its completion
+            // notification is still queued. Keep its actual result.
+            for(future in outstanding.keys.toList()){
+                if(future.isDone&&!future.isCancelled)consume(future)
+            }
+            outstanding.forEach{(future,label)->
+                errors.add(label+": search deadline exceeded")
+                future.cancel(true)
+            }
         }finally{pool.shutdownNow()}
         return SearchOutcome(
             if(area==VideoSearchArea.PIRACY_DARKWEB)
