@@ -2,6 +2,7 @@ package com.asterion.nexus
 
 import android.app.Activity
 import android.content.Intent
+import android.content.Context
 import android.database.Cursor
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
@@ -108,7 +109,7 @@ class NexusPremiumHomeActivity : ComponentActivity() {
             navigation.getString("section","Home").orEmpty().ifBlank{"Home"}
         category=savedInstanceState?.getString("nexus_category") ?:
             navigation.getString("category","All").orEmpty().ifBlank{"All"}
-        query=savedInstanceState?.getString("nexus_query").orEmpty()
+        query=savedInstanceState?.getString("nexus_query") ?: navigation.getString("query","").orEmpty()
         if(intent?.action==com.ailm.android.MainActivity.ACTION_OPEN_AUTOMATION)activeSection="Activity"
         window.statusBarColor=0xff0e1013.toInt()
         window.navigationBarColor=0xff0e1013.toInt()
@@ -199,7 +200,8 @@ class NexusPremiumHomeActivity : ComponentActivity() {
     }
 
     override fun onStop(){
-        navigation.edit().putString("section",activeSection).putString("category",category).apply()
+        navigation.edit().putString("section",activeSection).putString("category",category)
+            .putString("query",query).apply()
         super.onStop()
     }
 
@@ -352,9 +354,29 @@ private fun NexusHome(
         "Organising" to listOf("Activity","Review"),
         "Downloading" to listOf("Suggestions","Search")
     )
-    var libraryContext by rememberSaveable { mutableStateOf("Home") }
-    var organisingContext by rememberSaveable { mutableStateOf("Activity") }
-    var downloadingContext by rememberSaveable { mutableStateOf("Suggestions") }
+    val navigationPrefs=remember(activity){activity.getSharedPreferences("nexus_library_navigation",Context.MODE_PRIVATE)}
+    var libraryContext by rememberSaveable { mutableStateOf(
+        if(section=="Library"||section=="CoreGallery") "Folders" else if(section=="Home") "Home"
+        else navigationPrefs.getString("library_context","Home").orEmpty().takeIf{it in contexts.getValue("Library")} ?: "Home") }
+    var organisingContext by rememberSaveable { mutableStateOf(
+        if(section in contexts.getValue("Organising")) section else
+            navigationPrefs.getString("organising_context","Activity").orEmpty().takeIf{it in contexts.getValue("Organising")} ?: "Activity") }
+    var downloadingContext by rememberSaveable { mutableStateOf(
+        if(section in contexts.getValue("Downloading")) section else
+            navigationPrefs.getString("downloading_context","Suggestions").orEmpty().takeIf{it in contexts.getValue("Downloading")} ?: "Suggestions") }
+    LaunchedEffect(section){
+        when(section){
+            "Home" -> libraryContext="Home"
+            "Library","CoreGallery" -> libraryContext="Folders"
+            "Activity","Review" -> organisingContext=section
+            "Suggestions","Search" -> downloadingContext=section
+        }
+    }
+    LaunchedEffect(libraryContext,organisingContext,downloadingContext){
+        navigationPrefs.edit().putString("library_context",libraryContext)
+            .putString("organising_context",organisingContext)
+            .putString("downloading_context",downloadingContext).apply()
+    }
     val workspaceStates=rememberSaveableStateHolder()
     var showMore by remember { mutableStateOf(false) }
     var showMigration by remember { mutableStateOf(false) }
@@ -394,12 +416,16 @@ private fun NexusHome(
             confirmButton={TextButton(onClick={knowledgeImport=null}){Text("Close")}})
     }
     if(showMigration)NexusMigrationDialog{showMigration=false}
-    var cloudMedia by rememberSaveable { mutableStateOf(true) }
+    var cloudMedia by rememberSaveable { mutableStateOf(navigationPrefs.getBoolean("cloud_media",true)) }
     var showLocation by remember { mutableStateOf(false) }
-    var showSearch by rememberSaveable { mutableStateOf(false) }
+    var showSearch by rememberSaveable { mutableStateOf(query.isNotBlank()) }
     val focus=LocalFocusManager.current
     val searchFocus=remember{FocusRequester()}
-    var cloudAccountScope by rememberSaveable { mutableStateOf("") }
+    var cloudAccountScope by rememberSaveable { mutableStateOf(navigationPrefs.getString("cloud_account_scope","").orEmpty()) }
+    LaunchedEffect(cloudMedia,cloudAccountScope){
+        navigationPrefs.edit().putBoolean("cloud_media",cloudMedia)
+            .putString("cloud_account_scope",cloudAccountScope).apply()
+    }
     val sourceAccounts=remember(section){com.openlocal.office.core.FgTeraboxClient.accounts(activity)}
     val effectiveCloudScope=cloudAccountScope.takeIf{candidate->sourceAccounts.any{it.scope==candidate}}.orEmpty()
     val coreContext=section.startsWith("Core:")
