@@ -7,6 +7,8 @@ import com.azrael.pixivdumpsync.NduCloudQueue
 import com.azrael.pixivdumpsync.NduSettings
 import com.openlocal.office.core.FgTeraboxClient
 import java.util.concurrent.Executors
+import java.util.Locale
+import java.text.Normalizer
 
 /** Account-specific existing directory destinations. A default donor path is
  * never authorization to manufacture a new hierarchy in Nexus. */
@@ -36,6 +38,68 @@ internal object NexusPublicationFolders {
         "torrents"->listOf("/Torrents")
         "creators"->listOf("/Creators")
         else->emptyList()
+    }
+    private fun normalized(value:String):String =
+        Normalizer.normalize(value,Normalizer.Form.NFKC).lowercase(Locale.ROOT)
+            .trim().replace(Regex("[\\s_-]+")," ")
+    private val categoryAliases=mapOf(
+        "videos" to setOf("videos","video","vidéos","vidéo","movies","films","anime","animation","tv shows"),
+        "books" to setOf("books","ebooks","livres","e books","novels","light novels"),
+        "comics" to setOf("comics","manga","manhwa","manhua","bd","bandes dessinées"),
+        "images" to setOf("artworks","illustrations","artwork","images"),
+        "kuroha" to setOf("artworks","pixiv","illustrations"),
+        "kyora" to setOf("cosplay"),
+        "x" to setOf("x","twitter"),
+        "games" to setOf("games","jeux","video games","visual novels"),
+        "assets" to setOf("assets","3d assets","3d models","modèles 3d"),
+        "koikatsu" to setOf("koikatsu"),
+        "torrents" to setOf("torrents"),
+        "creators" to setOf("creators","créateurs"),
+        "originals" to setOf("originals","other files","autres fichiers"))
+    private val collectionRoots=setOf("media","médias","library","bibliothèque","art","collections",
+        "entertainment","downloads","téléchargements","books","livres","assets")
+    /** Use actual folder names, not provider domains or a guessed new path.
+     * A unique high-confidence match is automatic; ties are never guessed. */
+    internal fun adaptiveCandidate(category:String,folders:Collection<String>):String?{
+        val names=categoryAliases[category].orEmpty()
+        if(names.isEmpty())return null
+        val candidates=folders.distinct().filter{path->
+            path.startsWith("/") && !path.endsWith("/") &&
+                normalized(path.substringAfterLast('/')) in names
+        }
+        // Prefer a general video collection over narrower subcollections
+        // such as anime or films. Never infer a provider-specific subfolder.
+        val general=when(category){
+            "videos"->setOf("videos","video","vidéos","vidéo")
+            "books"->setOf("books","ebooks","livres","e books")
+            "comics"->setOf("comics","manga","bd","bandes dessinées")
+            else->emptySet()
+        }
+        val preferred=candidates.filter{normalized(it.substringAfterLast('/')) in general}
+        return (preferred.ifEmpty{candidates}).singleOrNull()
+    }
+    private fun scanDestinations(cloud:FgTeraboxClient,scope:String):List<String>{
+        val folders=linkedSetOf<String>()
+        fun collect(parent:String){
+            var page=1
+            while(page<=12){
+                cloud.requireScope(scope)
+                val entries=cloud.listPage(parent,page)
+                for(i in 0 until entries.length()){
+                    val row=entries.optJSONObject(i)?:continue
+                    val path=row.optString("path")
+                    if(row.optInt("isdir",0)==1&&NexusFolderPolicy.directChild(parent,path))folders.add(path)
+                }
+                if(entries.length()<FgTeraboxClient.pageSize())return
+                page++
+            }
+            // Incomplete listing cannot prove the match is unique.
+            error("Destination catalogue incomplete; choose an existing folder")
+        }
+        collect("/")
+        for(parent in folders.toList().filter{normalized(it.substringAfterLast('/')) in collectionRoots}.take(12))collect(parent)
+        cloud.requireScope(scope)
+        return folders.toList()
     }
     internal fun requireExisting(cloud:FgTeraboxClient,scope:String,path:String):String{
         val folder=NduSettings.validateDirectory(path)
@@ -84,16 +148,21 @@ internal object NexusPublicationFolders {
         val cloud=FgTeraboxClient.forScope(context,account.browserScope)
         fun validate(path:String)=requireExisting(cloud,account.browserScope,path)
         val explicit=configuredForJob(context,account.scope,category)
+        val prefs=context.getSharedPreferences(PREF,0)
+        val automaticKey="automatic:"+key(account.browserScope,category)
+        val cached=prefs.getString(automaticKey,null)?.let{runCatching{validate(it)}.getOrNull()}
         val selected=when{
             explicit!=null->validate(explicit)
+            cached!=null->cached
             else->{
                 val existing=knownCandidates(category).mapNotNull{path->runCatching{validate(path)}.getOrNull()}.distinct()
-                check(existing.size==1){"Choose an existing TeraBox folder for "+labels.getValue(category)}
-                existing.single()
+                val candidate=existing.singleOrNull()?:adaptiveCandidate(category,scanDestinations(cloud,account.browserScope))
+                check(candidate!=null){"Choose an existing TeraBox folder for "+labels.getValue(category)+" (no unique matching destination)"}
+                validate(candidate)
             }
         }
         check(NduSettings.stillAuthorized(context,account)){"Publication account changed"}
-        store(context,account.browserScope,category,selected)
+        if(explicit==null)check(prefs.edit().putString(automaticKey,selected).commit()){"Automatic destination not saved"}
         return selected
     }
     fun choose(activity:Activity,scope:String,folder:String){
