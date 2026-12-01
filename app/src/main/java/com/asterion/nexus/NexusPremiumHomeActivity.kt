@@ -458,20 +458,34 @@ private fun NexusHome(
         "Downloading"->downloadingContext
         else->libraryContext
     }
+    var specialistOrigin by rememberSaveable{mutableStateOf("")}
+    fun openSpecialist(route:String){
+        if(route!=section){
+            if(!coreContext&&acquisitionModule==null)specialistOrigin=section
+            onRoute(route)
+        }
+    }
     fun select(target:String,choice:String){
+        specialistOrigin=""
         if(choice!=context){focus.clearFocus();showSearch=false;if(query.isNotEmpty())onQuery("")}
         when(target){
             "Library"->{
                 libraryContext=choice
                 onRoute(if(choice=="Home")"Home" else "Library")
             }
-            "Organising"->{organisingContext=choice;onRoute(choice)}
+            "Organising"->{
+                if(choice in contexts.getValue("Organising"))organisingContext=choice
+                onRoute(choice)
+            }
             "Downloading"->{downloadingContext=choice;onRoute(choice)}
         }
     }
     androidx.activity.compose.BackHandler(enabled=cloudContext||coreContext||showSearch||acquisitionModule!=null||
         episodeContext||section in setOf("Collections","Preference suggestions","Modules","Transfers","Creators","Taxonomy","Asterion Bridges")){
-        if(acquisitionModule!=null||section in setOf("Modules","Transfers","Creators"))select("Downloading",downloadingContext)
+        if(specialistOrigin.isNotBlank()&&(acquisitionModule!=null||coreContext||episodeContext||cloudContext)){
+            val previous=specialistOrigin;specialistOrigin="";onRoute(previous)
+        }
+        else if(acquisitionModule!=null||section in setOf("Modules","Transfers","Creators"))select("Downloading",downloadingContext)
         else if(episodeContext)select("Library","Folders")
         else if(section in setOf("Taxonomy","Asterion Bridges"))select("Organising",organisingContext)
         else if(section in setOf("Collections","Preference suggestions"))select("Library",libraryContext)
@@ -504,7 +518,10 @@ private fun NexusHome(
             Column(Modifier.padding(horizontal=14.dp).padding(top=5.dp)){
                 Row(Modifier.fillMaxWidth().heightIn(min=56.dp),verticalAlignment=Alignment.CenterVertically){
                     val swipeChoices=contexts.getValue(destination)
-                    if(acquisitionModule!=null)IconButton(onClick={select("Downloading",downloadingContext)}){
+                    if(acquisitionModule!=null)IconButton(onClick={
+                        if(specialistOrigin.isNotBlank()){val previous=specialistOrigin;specialistOrigin="";onRoute(previous)}
+                        else select("Downloading",downloadingContext)
+                    }){
                         NexusActionMark("Back",SilverColor,22,"Back to Downloading")
                     }
                     Text(acquisitionModule?.title ?: when{episodeContext->"Episode assembly";section=="Creators"->"Creators";else->destination},color=IvoryColor,fontSize=23.sp,
@@ -531,7 +548,10 @@ private fun NexusHome(
                             }
                         }
                     }
-                    if(cloudContext||coreContext||episodeContext)IconButton(onClick={select(destination,context)}){
+                    if(cloudContext||coreContext||episodeContext)IconButton(onClick={
+                        if(specialistOrigin.isNotBlank()){val previous=specialistOrigin;specialistOrigin="";onRoute(previous)}
+                        else select(destination,context)
+                    }){
                         NexusActionMark("Back",SilverColor,22,"Back to Library")
                     }
                     if(librarySearch)IconButton(onClick={
@@ -729,7 +749,7 @@ private fun NexusHome(
                                 "Creators"->onRoute("Creators")
                                 "Suggestions","Search"->select("Downloading",target)
                                 "Intelligence"->onRoute("Intelligence")
-                                else->if(target.startsWith("Core:")||AcquisitionModule.forRoute(target)!=null)onRoute(target)
+                                else->if(target.startsWith("Core:")||AcquisitionModule.forRoute(target)!=null)openSpecialist(target)
                             }
                         })
                 }
