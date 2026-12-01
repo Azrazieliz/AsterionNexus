@@ -733,7 +733,7 @@ object BrowserPageFetch {
                                             'streamtape.net','streamtape.site',
                                             'sbtape.com']);
                                         if(link.protocol!=='https:' ||
-                                            !allowed.has(link.hostname) ||
+                                            !allowed.has(link.hostname.replace(/^www\\./,'')) ||
                                             link.port || link.username ||
                                             link.password || link.hash ||
                                             link.pathname!=='/get_video' ||
