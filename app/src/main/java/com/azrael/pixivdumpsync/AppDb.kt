@@ -445,12 +445,18 @@ class AppDb(context: Context) : SQLiteOpenHelper(context.applicationContext, "pi
         }
     }
 
-    fun markPageSaved(illustId: String, pageIndex: Int, filename: String) {
+    fun markPageSaved(illustId: String, pageIndex: Int, filename: String) =
+        recordPage(illustId,pageIndex,filename,true)
+
+    fun markPagePending(illustId:String,pageIndex:Int,filename:String) =
+        recordPage(illustId,pageIndex,filename,false)
+
+    private fun recordPage(illustId:String,pageIndex:Int,filename:String,verified:Boolean) {
         val values = ContentValues().apply {
             put("illust_id", illustId)
             put("page_index", pageIndex)
             put("filename", filename)
-            put("saved", 1)
+            put("saved", if(verified)1 else 0)
         }
         writableDatabase.insertWithOnConflict(
             "pages",
