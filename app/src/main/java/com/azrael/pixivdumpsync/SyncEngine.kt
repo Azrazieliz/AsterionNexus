@@ -840,7 +840,7 @@ class SyncEngine(private val context: Context) {
 
             val ext = FileStore.extensionFromUrl(imageUrl)
             val filename = "${id}_p${pageIndex}.$ext"
-            val savedHere = runCatching{FileStore.exists(context, filename)}
+            val savedHere = runCatching{FileStore.findUriForScope(context,filename,scope)!=null}
                 .getOrDefault(false)
             val onDisk = savedHere
 
@@ -848,7 +848,13 @@ class SyncEngine(private val context: Context) {
                 artworkDeferred.compareAndSet(null,"Artwork account changed during synchronisation")
                 SyncControl.stop();return WorkResult.STOPPED
             }
-            if (db.isPageSaved(id, pageIndex) && FileStore.publicationVerified(context,filename,scope)) continue
+            if(FileStore.publicationVerified(context,filename,scope)){
+                db.markPageSaved(id,pageIndex,filename)
+                continue
+            }
+            // Staged originals are not saved pages. Reconcile old flags against
+            // the selected account's actual verified receipt before reporting progress.
+            db.markPagePending(id,pageIndex,filename)
 
             if (!onDisk) {
                 try{
@@ -857,7 +863,8 @@ class SyncEngine(private val context: Context) {
                         imageUrl = imageUrl,
                         filename = filename,
                         referer = "https://www.pixiv.net/artworks/$id",
-                        knownMissing = true
+                        knownMissing = true,
+                        requestedUploadScope = scope
                     )
                     stats.pagesDownloaded++
                 }catch(deferred:com.asterion.nexus.ArtworkIngressDeferred){
@@ -867,16 +874,16 @@ class SyncEngine(private val context: Context) {
                 }
             }
 
-            db.markPageSaved(
-                id,
-                pageIndex,
-                filename
-            )
             // Modern acquisitions already use the account-scoped outbox.
             // Legacy local originals may be published there, but not via a second uploader.
             try{FileStore.ensureLegacyPublication(context,filename,scope)}catch(deferred:com.asterion.nexus.ArtworkIngressDeferred){
                 artworkDeferred.compareAndSet(null,deferred.message);SyncControl.stop();return WorkResult.STOPPED
             }
+            if(NduSettings.currentAccountScope(context)!=scope){
+                artworkDeferred.compareAndSet(null,"Artwork account changed during synchronisation")
+                SyncControl.stop();return WorkResult.STOPPED
+            }
+            if(FileStore.publicationVerified(context,filename,scope))db.markPageSaved(id,pageIndex,filename)
         }
 
         if (!SyncControl.checkpoint()) {
