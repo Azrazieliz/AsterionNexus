@@ -179,6 +179,10 @@ class XPhotoQueue(private val context:Context):SQLiteOpenHelper(context,"asterio
         if(!inserted && modes!=0)db.execSQL("UPDATE photos SET acquisition_modes=acquisition_modes | ? WHERE photo_url=? AND source=?",arrayOf(modes,url,source))
         return inserted
     }
+    private fun allowsModes(modes:Int,live:Boolean,backfill:Boolean):Boolean=
+        if(modes==0)live && backfill
+        else (modes and 1 != 0 && live) || (modes and 2 != 0 && backfill)
+
     fun sourceAllowsTransfer(source:String,automatic:Boolean,photoId:Long?=null):Boolean {
         val modes=if(photoId==null)3 else readableDatabase.rawQuery(
             "SELECT acquisition_modes FROM photos WHERE id=? AND source=?",arrayOf(photoId.toString(),source)
@@ -190,27 +194,36 @@ class XPhotoQueue(private val context:Context):SQLiteOpenHelper(context,"asterio
             // Legacy rows have unknown provenance. Preserve them, but only
             // drain automatically if both possible authorizations are present.
             // A subsequent authorized scan records their actual provenance.
-            if(modes==0)live && backfill
-            else (modes and 1 != 0 && live) || (modes and 2 != 0 && backfill)
+            allowsModes(modes,live,backfill)
         }
     }
     fun next(targetSource:String?=null,automatic:Boolean=false):XPhotoTask? {
-        readableDatabase.rawQuery("""SELECT id,source,photo_url,status,saved_uri,attempts,error,updated
-            FROM photos WHERE status='queued'
-              AND EXISTS(SELECT 1 FROM sources
-                  WHERE sources.url=photos.source
-                  AND sources.state!='disabled'
-                  AND (sources.live_enabled=1 OR sources.backfill_enabled=1))
+        readableDatabase.rawQuery("""SELECT photos.id,photos.source,photos.photo_url,photos.status,photos.saved_uri,photos.attempts,photos.error,photos.updated,
+            photos.acquisition_modes,sources.live_enabled,sources.backfill_enabled
+            FROM photos JOIN sources ON sources.url=photos.source
+            WHERE photos.status='queued' AND sources.state!='disabled'
+                  AND (sources.live_enabled=1 OR sources.backfill_enabled=1)
             """+(if(targetSource!=null)" AND photos.source=?" else "")+" ORDER BY id",
             targetSource?.let{arrayOf(it)}).use{c->
+            val prefs=context.getSharedPreferences("asterion_x_live",0)
+            val livePreferences=mutableMapOf<String,Boolean>()
             while(c.moveToNext()){
                 val source=c.getString(1)
-                if(!sourceAllowsTransfer(source,automatic,c.getLong(0)))continue
+                val live=c.getInt(9)==1 && (!automatic || livePreferences.getOrPut(source){prefs.getBoolean(source,true)})
+                if(!allowsModes(c.getInt(8),live,c.getInt(10)==1))continue
                 return XPhotoTask(c.getLong(0),source,c.getString(2),
                     c.getString(3),c.getString(4),c.getInt(5),c.getString(6))
             }
             return null
         }
+    }
+    // A mode change is reversible; retain the queue record, not a permanent
+    // individual pause. If the owner removed/paused it concurrently, leave that state alone.
+    fun deferAuthorization(id:Long){
+        writableDatabase.update("photos",ContentValues().apply{
+            put("status","queued");put("updated",System.currentTimeMillis())
+            put("error","Waiting for source authorization")
+        },"id=? AND status='running'",arrayOf(id.toString()))
     }
     fun markPublicationPending(id:Long,uri:String,scope:String){
         require(scope.isNotBlank())
