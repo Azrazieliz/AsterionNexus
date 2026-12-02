@@ -233,7 +233,12 @@ def artwork_ingress_regression(registry):
     queue=(APP/"java/com/azrael/pixivdumpsync/XPhotoQueue.kt").read_text(encoding="utf-8")
     selector=queue.split("fun next(targetSource:",1)[1].split("fun recover()",1)[0]
     sql=re.search(r'rawQuery\("""(SELECT.*?)"""',selector,re.S).group(1)
-    assert '" AND photos.source=?"' in selector and '" ORDER BY id"' in selector and '" LIMIT 1"' in selector
+    assert '" AND photos.source=?"' in selector and '" ORDER BY id"' in selector
+    assert "sourceAllowsTransfer(source,automatic,c.getLong(0))" in selector
+    assert "acquisition_modes" in queue and "if(oldVersion<5)" in queue
+    assert "if(modes==0)live && backfill" in queue
+    assert "modes and 1 != 0 && live" in queue and "modes and 2 != 0 && backfill" in queue
+    assert "id=? AND status='running'" in queue
     with sqlite3.connect(":memory:") as db:
         db.execute("CREATE TABLE sources(url TEXT PRIMARY KEY,state TEXT,live_enabled INTEGER,backfill_enabled INTEGER)")
         db.execute("CREATE TABLE photos(id INTEGER PRIMARY KEY,source TEXT,photo_url TEXT,status TEXT,saved_uri TEXT,attempts INTEGER,error TEXT,updated INTEGER)")
@@ -262,6 +267,8 @@ def artwork_ingress_regression(registry):
     assert 'db.next(targetSource,automatic)' in x and 'requestImmediate(context,true,targetSource)' in x
     assert x.index('artworkIngressScope(context,"x")') < x.index('fetchPhoto(context,photo.photo,uploadScope)')
     assert 'requestedUploadScope=uploadScope' in x
+    assert 'sourceAllowsTransfer(photo.source,automatic,photo.id)' in x
+    assert 'enqueuePhotos(db,source,post,newestModes())' in x and 'enqueuePhotos(db,source,post,2)' in x
     pixiv=(APP/"java/com/azrael/pixivdumpsync/FileStore.kt").read_text(encoding="utf-8")
     assert pixiv.index('artworkIngressScope(context,"kuroha")') < pixiv.index("URL(imageUrl).openConnection()")
     assert 'requestedUploadScope=uploadScope' in pixiv
