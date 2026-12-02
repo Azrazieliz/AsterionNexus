@@ -637,7 +637,7 @@ private fun FolderTile(item: CloudMedia, account: String?, modifier: Modifier, p
 }
 
 @Composable
-private fun NexusMediaGlyph(kind:String,tint:Color,modifier:Modifier=Modifier){
+internal fun NexusMediaGlyph(kind:String,tint:Color,modifier:Modifier=Modifier){
     Canvas(modifier){
         val u=size.minDimension/24f
         val stroke=androidx.compose.ui.graphics.drawscope.Stroke(1.6f*u,cap=androidx.compose.ui.graphics.StrokeCap.Round,join=androidx.compose.ui.graphics.StrokeJoin.Round)

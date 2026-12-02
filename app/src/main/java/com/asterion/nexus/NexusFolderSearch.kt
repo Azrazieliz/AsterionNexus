@@ -20,8 +20,6 @@ import android.os.Handler
 import android.os.Looper
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -253,7 +251,9 @@ internal fun NexusFolderSearch(
         }
         if(category=="Videos"&&results.none{it.directory}){
             NexusTwoColumnVideoGrid(results,Modifier.weight(1f),keyOf={it.version},onVisible=onVisible,footer=more){match->
-                NexusVideoTile(match.name,searchPreview(match),false,{open(match)},{open(match)})
+                NexusVideoTile(match.name,searchPreview(match),false,{open(match)},{
+                    (context as? android.app.Activity)?.let{NexusFileDetails.show(it,match.uri,match.mime,match.name)}?:open(match)
+                })
             }
         }else if(category=="Images"&&results.none{it.directory}){
             var density by remember{mutableIntStateOf(3)}

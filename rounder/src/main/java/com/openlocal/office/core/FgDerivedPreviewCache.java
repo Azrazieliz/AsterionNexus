@@ -199,7 +199,7 @@ public final class FgDerivedPreviewCache {
             if(m!=null&&current(m.expires)&&!m.image.isRecycled())return true;
             File[] files=directory(context,shard(key)).listFiles((dir,name)->name.startsWith(key+".")&&name.endsWith(".preview"));
             if(files==null)return false;
-            for(File file:files){String[] parts=file.getName().split("\\\\.");
+            for(File file:files){String[] parts=file.getName().split("\\.");
                 if(parts.length==4&&current(Long.parseLong(parts[1]))&&file.length()>=32&&file.length()<=MAX_ENCODED)return true;}
         }catch(Exception unavailable){}
         return false;

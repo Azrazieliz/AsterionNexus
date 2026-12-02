@@ -263,6 +263,7 @@ public final class FgTeraboxDocumentsProvider extends DocumentsProvider {
             synchronized(foldersLock){known=knownItems.get(selected.metadataScope()+"|"+cloud);}
             long modified=known==null?0L:known.optLong("server_mtime",0L);
             String objectId=known==null?"":known.optString("fs_id");
+            if("0".equals(objectId))objectId="";
             FgTeraboxSearchIndex.PreviewMetadata indexed=(modified<=0||objectId.isEmpty())?
                 FgTeraboxSearchIndex.cachedPreviewMetadata(getContext(),selected,cloud,length):null;
             if(indexed!=null&&(modified<=0||modified==indexed.modified)){

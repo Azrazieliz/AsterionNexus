@@ -115,6 +115,8 @@ internal object NexusPreviewSimulation {
             val before=com.openlocal.office.core.FgDerivedPreviewCache.statistics()
             check(load(key)===firstPreview&&generated.get()==1){"Memory hit regenerated the source"}
             com.openlocal.office.core.FgDerivedPreviewCache.clearMemory()
+            check(com.openlocal.office.core.FgDerivedPreviewCache.hasCached(context,key)){"Persistent preview was not discoverable after decoded-memory eviction"}
+            check(!com.openlocal.office.core.FgDerivedPreviewCache.hasCached(context,key+":unseen")){"Unknown revision incorrectly reported cached"}
             val diskPreview=load(key)
             check(diskPreview.width==1440&&diskPreview.height==945&&generated.get()==1){"Disk hit regenerated the source"}
             val after=com.openlocal.office.core.FgDerivedPreviewCache.statistics()

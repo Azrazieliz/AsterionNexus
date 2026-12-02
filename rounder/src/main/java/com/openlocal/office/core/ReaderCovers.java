@@ -38,6 +38,7 @@ public final class ReaderCovers {
             if(cloud!=null){
                 cloud.requireScope(scope);
                 String path=FgTeraboxDocumentsProvider.cloudPath(uri);
+                if("0".equals(objectId))objectId="";
                 FgTeraboxSearchIndex.PreviewMetadata indexed=(modified<=0||objectId.isEmpty())?
                     FgTeraboxSearchIndex.cachedPreviewMetadata(ctx,cloud,path,size):null;
                 if(indexed!=null&&(modified<=0||modified==indexed.modified)){
