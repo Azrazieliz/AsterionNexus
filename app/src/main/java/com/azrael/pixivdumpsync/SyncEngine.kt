@@ -315,7 +315,7 @@ class SyncEngine(private val context: Context) {
                     progress = progress
                 )
 
-                if (resumeResult.hadError) {
+                if (resumeResult.hadError || SyncControl.isStopping()) {
                     progress("Following feed • incomplete work(s) still pending")
                     return
                 }
@@ -346,7 +346,7 @@ class SyncEngine(private val context: Context) {
             progress = progress
         )
 
-        if (!feedResult.hadError && newestId != null) {
+        if (!feedResult.hadError && !SyncControl.isStopping() && newestId != null) {
             SessionStore.setFollowingFeedCursor(context, newestId)
         }
     }
@@ -827,6 +827,12 @@ class SyncEngine(private val context: Context) {
             urls.size
         )
 
+        val scope=com.asterion.nexus.NexusCloudPublication.uploadScope(context)
+        if(scope==null){
+            artworkDeferred.compareAndSet(null,"Artwork sync waiting for TeraBox publication account")
+            SyncControl.stop()
+            return WorkResult.STOPPED
+        }
         for ((pageIndex, imageUrl) in urls.withIndex()) {
             if (!SyncControl.checkpoint()) {
                 return WorkResult.STOPPED
@@ -838,9 +844,11 @@ class SyncEngine(private val context: Context) {
                 .getOrDefault(false)
             val onDisk = savedHere
 
-            if (db.isPageSaved(id, pageIndex) && onDisk) {
-                continue
+            if(NduSettings.currentAccountScope(context)!=scope){
+                artworkDeferred.compareAndSet(null,"Artwork account changed during synchronisation")
+                SyncControl.stop();return WorkResult.STOPPED
             }
+            if (db.isPageSaved(id, pageIndex) && FileStore.publicationVerified(context,filename,scope)) continue
 
             if (!onDisk) {
                 try{
@@ -864,9 +872,10 @@ class SyncEngine(private val context: Context) {
                 pageIndex,
                 filename
             )
-            // Cloud queue references only this application's owned originals.
-            if (TeraboxSettings.enabled(context)) {
-                CloudUploadQueue(context).use { it.enqueue(filename) }
+            // Modern acquisitions already use the account-scoped outbox.
+            // Legacy local originals may be published there, but not via a second uploader.
+            try{FileStore.ensureLegacyPublication(context,filename,scope)}catch(deferred:com.asterion.nexus.ArtworkIngressDeferred){
+                artworkDeferred.compareAndSet(null,deferred.message);SyncControl.stop();return WorkResult.STOPPED
             }
         }
 
@@ -874,6 +883,14 @@ class SyncEngine(private val context: Context) {
             return WorkResult.STOPPED
         }
 
+        if(NduSettings.currentAccountScope(context)!=scope || !db.savedPageFilenames(id).let{names->names.size==urls.size && names.all{FileStore.publicationVerified(context,it,scope)}}){
+            db.setWorkState(id,"PUBLICATION_PENDING")
+            NduCloudScheduler.requestImmediate(context)
+            artworkDeferred.compareAndSet(null,"Artwork received; waiting for verified TeraBox publication")
+            // Preserve the live/feed cursor and retry this work on the next sync.
+            SyncControl.stop()
+            return WorkResult.STOPPED
+        }
         db.setWorkState(
             id,
             "DOWNLOADED_UNBOOKMARKED"
@@ -916,8 +933,9 @@ class SyncEngine(private val context: Context) {
             return false
         }
 
+        val scope=NduSettings.currentAccountScope(context)
         return files.all { filename ->
-            runCatching{FileStore.exists(context,filename)}.getOrDefault(false)
+            runCatching{FileStore.publicationVerified(context,filename,scope)}.getOrDefault(false)
         }
     }
 

@@ -120,6 +120,7 @@ object NexusCloudPublication {
     // publication is blocked. These are transient backpressure thresholds,
     // not limits on the cloud catalogue or the number of followed creators.
     private val verifiedArtworkFolders=mutableMapOf<String,Long>()
+    private val artworkIntakeMonitor=Any()
     @Synchronized internal fun artworkIngressScope(context:Context,category:String):String{
         require(category=="x"||category=="kuroha")
         val scope=uploadScope(context)?:throw ArtworkIngressDeferred("Artwork sync waiting for a connected TeraBox publication account")
@@ -160,10 +161,9 @@ object NexusCloudPublication {
         // Serialize intake across Android processes. The lock is automatically
         // released on process death; no persistent reservation can strand capacity.
         val lockFile=java.io.File(context.filesDir,"nexus-artwork-ingress.lock")
+        synchronized(artworkIntakeMonitor){
         java.io.RandomAccessFile(lockFile,"rw").use{file->
-            val lease=try{file.channel.tryLock()}catch(_:java.nio.channels.OverlappingFileLockException){null}
-                ?:throw ArtworkIngressDeferred("Another artwork intake is in progress; retry after publication")
-            lease.use{
+            file.channel.lock().use{
                 val scope=artworkIngressScope(context,category)
                 if(requestedUploadScope!=scope)throw ArtworkIngressDeferred("Artwork account changed during acquisition")
                 val usage=NexusRegistry(context).artworkStagingUsage()
@@ -183,6 +183,7 @@ object NexusCloudPublication {
                 }
                 return ingest(bounded)
             }
+        }
         }
     }
     private fun recordedUploadScope(item:NexusRegistry.Item):String?=

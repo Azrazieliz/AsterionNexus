@@ -813,6 +813,14 @@ public final class NexusRegistry {
         }finally{helper.close();}
     }
 
+    public Item findSourceFileScoped(String sourceKind,String displayName,String account){
+        Database helper=new Database(app);
+        try(Cursor c=helper.getReadableDatabase().rawQuery(
+            "SELECT l.id,l.sha256,l.display_name,o.mime,l.source_kind,l.account_key,o.byte_length FROM locations l JOIN originals o ON o.sha256=l.sha256 WHERE l.source_kind=? AND l.display_name=? AND l.account_key=? ORDER BY l.id DESC LIMIT 1",
+            new String[]{sourceKind,displayName,account})){
+            return c.moveToFirst()?item(c):null;
+        }finally{helper.close();}
+    }
     public Item findSourceFile(String sourceKind,String displayName){
         Database helper=new Database(app);
         try(Cursor c=helper.getReadableDatabase().rawQuery(

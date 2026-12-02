@@ -162,6 +162,7 @@ class NduCloudQueue(context: Context) :
         }
         return rows
     }
+    internal fun hasScopedPublication(uri:String,scope:String):Boolean=readableDatabase.rawQuery("SELECT 1 FROM jobs WHERE content_uri=? AND account_scope=? LIMIT 1",arrayOf(uri,scope)).use{it.moveToFirst()}
     fun hasAnyPublication(uri:String):Boolean=readableDatabase.rawQuery("SELECT 1 FROM jobs WHERE content_uri=? LIMIT 1",arrayOf(uri)).use{it.moveToFirst()}
     internal fun hasPendingPublication(uri:String):Boolean=readableDatabase.rawQuery(
         "SELECT 1 FROM jobs WHERE content_uri=? AND state<>'VERIFIED' LIMIT 1",arrayOf(uri)

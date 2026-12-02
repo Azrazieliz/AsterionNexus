@@ -34,7 +34,7 @@ class TeraboxUploader(private val context: Context) {
         if (!TeraboxSettings.validDirectory(remoteDir)) {
             throw IOException("TeraBox application folder not configured")
         }
-        val uri = FileStore.findUri(context, filename)
+        val uri = FileStore.findLegacyUri(context, filename)
             ?: throw IOException("Local file missing: $filename")
         val size = contentSize(uri)
         if (size <= 0) throw IOException("Local file is empty: $filename")
@@ -95,7 +95,7 @@ class TeraboxUploader(private val context: Context) {
         require(path.startsWith(folder)){"Historic remote destination differs from configured TeraBox folder"}
         val token=TeraboxSettings.accessToken(context)
             ?:throw IOException("TeraBox access token not configured")
-        val uri=FileStore.findUri(context,filename)
+        val uri=FileStore.findLegacyUri(context,filename)
             ?:throw IOException("Original artwork unavailable for remote verification")
         val size=contentSize(uri)
         require(size>0L){"Original file is empty"}

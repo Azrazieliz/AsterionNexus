@@ -26,12 +26,38 @@ object FileStore {
 
     fun exists(context: Context, filename: String): Boolean = findUri(context, filename) != null
 
-    fun findUri(context: Context, filename: String): Uri? {
+    private fun scopedOriginal(context:Context,filename:String,scope:String):com.asterion.nexus.NexusRegistry.Item?{
+        if(scope.isBlank())return null
         val registry=com.asterion.nexus.NexusRegistry(context)
-        registry.findSourceFile("downloader/kuroha",filename)?.let { item ->
-            if(registry.localPresent(item)||registry.verifiedCloudLocations(item.sha256).isNotEmpty())
-                return com.asterion.nexus.NexusLibraryProvider.uriFor(context,item.sha256)
+        registry.findSourceFileScoped("downloader/kuroha",filename,scope)?.let{return it}
+        // Pre-account-binding staging can only be reused when the durable
+        // outbox already assigns it to this exact account. Never guess.
+        val old=registry.findSourceFileScoped("downloader/kuroha",filename,"device")?:return null
+        val uri=com.asterion.nexus.NexusLibraryProvider.uriFor(context,old.sha256).toString()
+        return old.takeIf{NduCloudQueue(context).use{q->q.hasScopedPublication(uri,scope)}}
+    }
+    fun findUri(context: Context, filename: String): Uri? {
+        val scope=NduSettings.currentAccountScope(context)
+        val registry=com.asterion.nexus.NexusRegistry(context)
+        scopedOriginal(context,filename,scope)?.let{item->
+            val uri=com.asterion.nexus.NexusLibraryProvider.uriFor(context,item.sha256)
+            if(registry.localPresent(item)||NduCloudQueue(context).use{it.receiptForScoped(uri.toString(),scope)!=null})return uri
         }
+        return findLegacyUri(context,filename)
+    }
+    internal fun publicationVerified(context:Context,filename:String,scope:String):Boolean{
+        val item=scopedOriginal(context,filename,scope)?:return false
+        val uri=com.asterion.nexus.NexusLibraryProvider.uriFor(context,item.sha256).toString()
+        return NduCloudQueue(context).use{it.receiptForScoped(uri,scope)?.size==item.length}
+    }
+    internal fun ensureLegacyPublication(context:Context,filename:String,scope:String){
+        if(scopedOriginal(context,filename,scope)!=null)return
+        val uri=findLegacyUri(context,filename)?:return
+        context.contentResolver.openInputStream(uri)?.use{input->
+            com.asterion.nexus.NexusCloudPublication.stage(context,input,filename,mimeFor(filename),"kuroha",uri.toString(),-1L,requestedUploadScope=scope)
+        }?:throw IOException("Existing artwork is not readable")
+    }
+    internal fun findLegacyUri(context:Context,filename:String):Uri?{
         val projection = arrayOf(BaseColumns._ID)
         val selection =
             "${MediaStore.MediaColumns.DISPLAY_NAME}=? AND " +
