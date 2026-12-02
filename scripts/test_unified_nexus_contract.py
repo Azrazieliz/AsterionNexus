@@ -137,6 +137,7 @@ def check():
     assert "owner_taxonomy_20261128" in runtime and "parsed.tags.size == 1278" in runtime
     owner_taxonomy_regression()
     preview_cursor_regression()
+    review_uri_regression()
     viewer=(APP/"java/com/asterion/nexus/NexusImageViewerActivity.kt").read_text(encoding="utf-8")
     router=(APP/"java/com/asterion/nexus/NexusFileOpen.java").read_text(encoding="utf-8")
     assert 'NexusImageViewerActivity.class' in router, "Pictures must open inside Nexus"
@@ -356,6 +357,19 @@ def cloud_account_regression():
         assert db.execute("SELECT account_scope,state,remote_path,destination_folder FROM jobs ORDER BY account_scope").fetchall()==[
             ("account-a","VERIFIED","/Art/art.png",None),("account-b","PENDING",None,"/Art/Artworks")]
     print("PASS: account-scoped ledger migration, durable destinations and isolation SQL fixtures")
+
+def review_uri_regression():
+    source=(ROOT/"fusion/src/main/java/com/ailm/android/runtime/LocalRepository.kt").read_text(encoding="utf-8")
+    method=source.split("fun reviewQueue(",1)[1]
+    expression=re.search(r"SELECT r\.review_id, (CASE .*?), COALESCE\(r\.image_id, 0\)",method).group(1)
+    with sqlite3.connect(":memory:") as db:
+        db.execute("CREATE TABLE images(image_id INTEGER PRIMARY KEY,active INTEGER,uri TEXT)")
+        db.execute("CREATE TABLE review_items(review_id INTEGER PRIMARY KEY,image_id INTEGER,image_uri TEXT)")
+        db.executemany("INSERT INTO images VALUES(?,?,?)",[(1,1,"content://current"),(2,0,"content://inactive")])
+        db.executemany("INSERT INTO review_items VALUES(?,?,?)",[(10,1,"content://old"),(11,2,"content://stale"),(12,9,"content://missing"),(13,None,"content://legacy")])
+        rows=db.execute("SELECT r.review_id, "+expression+" FROM review_items r LEFT JOIN images i ON i.image_id=r.image_id ORDER BY r.review_id").fetchall()
+        assert rows==[(10,"content://current"),(11,""),(12,""),(13,"content://legacy")],rows
+    print("PASS: Review resolves live image identity without reopening stale or deleted originals")
 
 def preview_cursor_regression():
     # Execute the production SQL against a representative concurrent backfill

@@ -201,7 +201,8 @@ fun NexusWorkspace(
             if(section.startsWith("Indexed sources:"))key(section){
                 NexusAcquisitionCatalog(false,onLibraryRefresh,section.substringAfter(':')){onCoreRoute("Modules")}
             }else if (module != null) key(module) { NexusAcquisitionModule(module) }
-            else if (section.startsWith("Core:")) com.ailm.android.ui.screens.NexusCorePane(section,onCoreRoute)
+            else if (section.startsWith("Core:")&&com.ailm.android.ui.navigation.AppDestination.entries.any{it.name==section.substringAfter(":")}) com.ailm.android.ui.screens.NexusCorePane(section,onCoreRoute)
+            else Box(Modifier.fillMaxSize(),contentAlignment=Alignment.Center){TextButton(onClick={onCoreRoute("Modules")}){Text("Destination unavailable · Return to modules")}}
         }
     }
 }
@@ -739,7 +740,7 @@ private fun NexusDonorModules(onRoute: (String) -> Unit){
     LazyVerticalGrid(columns=GridCells.Fixed(2),contentPadding=PaddingValues(start=14.dp,end=14.dp,top=12.dp,bottom=76.dp),
         horizontalArrangement=Arrangement.spacedBy(12.dp),verticalArrangement=Arrangement.spacedBy(12.dp)){
         items(AcquisitionModule.primary,key={it.name}){ module ->
-            Surface(modifier=Modifier.fillMaxWidth().heightIn(min=116.dp)
+            Surface(modifier=Modifier.fillMaxWidth().heightIn(min=148.dp)
                 .clip(RoundedCornerShape(18.dp)).clickable { onRoute(module.route) },
                 shape=RoundedCornerShape(18.dp),color=C_CARD,border=BorderStroke(.7.dp,NexusVisual.border)){
                 Column(Modifier.fillMaxWidth().padding(16.dp),
@@ -752,6 +753,7 @@ private fun NexusDonorModules(onRoute: (String) -> Unit){
                     }
                     Text(module.title,color=C_TEXT,fontWeight=FontWeight.SemiBold,fontSize=16.sp,
                         maxLines=2,overflow=TextOverflow.Ellipsis)
+                    Text(module.summary,color=C_MUTED,fontSize=12.sp,lineHeight=16.sp,maxLines=2,overflow=TextOverflow.Ellipsis)
                 }
             }
         }

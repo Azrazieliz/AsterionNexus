@@ -46,7 +46,11 @@ fun NexusCorePane(section:String,onRoute:(String)->Unit,activityExtras:@Composab
         "Taxonomy"->AppDestination.Tags
         "Review"->AppDestination.ReviewQueue
         "Intelligence"->AppDestination.PluginManager
-        else->if(section.startsWith("Core:"))AppDestination.valueOf(section.substringAfter(":")) else AppDestination.Automation
+        else->if(section.startsWith("Core:"))AppDestination.entries.firstOrNull{it.name==section.substringAfter(":")} else AppDestination.Automation
+    }
+    if(root==null){
+        Box(Modifier.fillMaxSize(),contentAlignment=Alignment.Center){TextButton(onClick={onRoute("Activity")}){Text("Destination unavailable · Return to activity")}}
+        return
     }
     var trail by rememberSaveable(section){mutableStateOf(arrayListOf(root.name))}
     var attempt by remember { mutableIntStateOf(0) }

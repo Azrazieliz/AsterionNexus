@@ -12,6 +12,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.platform.rememberNestedScrollInteropConnection
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -43,6 +45,16 @@ internal enum class AcquisitionModule(val title:String, val symbol:Int) {
     Creators("Creators",com.azrael.pixivdumpsync.R.drawable.ic_source_creator),
     Sources("Monitored sources",com.azrael.pixivdumpsync.R.drawable.ic_source_site);
 
+    val summary:String get()=when(this){
+        AdultVideo,AnimatedVideo,Video->"Video sources and transfers"
+        Models,Creators->"Creator archive and following"
+        Pixiv,Social->"Artwork and creator synchronisation"
+        Cosplay->"Gallery sources and following"
+        Books->"Reading sources and acquisitions"
+        Torrents->"Torrent and game acquisitions"
+        Assets->"Models and creative assets"
+        Sources->"Source management"
+    }
     val route: String get() = "Acquire:$name"
     val indexedArea:String? get()=when(this){
         AdultVideo->"ADULT";AnimatedVideo->"HENTAI";Cosplay->"COSPLAY";Pixiv->"ARTWORK"
@@ -74,7 +86,7 @@ internal fun NexusAcquisitionModule(module: AcquisitionModule) {
     }
     AndroidView(
         factory = { context -> AcquisitionPanelView(context as Activity, module).also { panel = it } },
-        modifier = Modifier.fillMaxSize(),
+        modifier = Modifier.fillMaxSize().nestedScroll(rememberNestedScrollInteropConnection()),
         onReset = null,
         onRelease = { if (panel === it) panel = null },
         update = {}
@@ -93,6 +105,9 @@ private class AcquisitionPanelView(private val activity: Activity, private val m
 
     init {
         isFillViewport = true
+        isNestedScrollingEnabled = true
+        isVerticalScrollBarEnabled = false
+        clipToPadding = false
         body.layoutParams = LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
         addView(body)
     }

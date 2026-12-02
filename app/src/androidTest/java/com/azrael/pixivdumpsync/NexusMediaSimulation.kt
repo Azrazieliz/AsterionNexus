@@ -223,6 +223,8 @@ internal object NexusMediaSimulation{
     }
 
     fun run(instrumentation:Instrumentation,status:(String)->Unit){
+        val frame=NexusNavigationFrame("Library","Images","test query",true,"account-a",true)
+        check(NexusNavigationFrame.decode(frame.encode())==frame){"Navigation state lost on restoration"}
         comicReader(instrumentation,status)
         originalImage(instrumentation,status)
         imageGestures(instrumentation,status)

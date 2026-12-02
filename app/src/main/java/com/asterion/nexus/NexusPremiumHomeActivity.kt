@@ -541,6 +541,9 @@ private fun NexusHome(
     }
     var specialistOrigin by rememberSaveable{mutableStateOf("")}
     fun openSpecialist(route:String){
+        if(route.startsWith("Core:")&&com.ailm.android.ui.navigation.AppDestination.entries.none{it.name==route.substringAfter(":")}){
+            android.widget.Toast.makeText(activity,"Unavailable destination",android.widget.Toast.LENGTH_SHORT).show();return
+        }
         if(route!=section){
             if(!coreContext&&acquisitionModule==null)specialistOrigin=section
             onRoute(route)
@@ -607,7 +610,8 @@ private fun NexusHome(
                 }
             }
         }){
-        Column(Modifier.fillMaxSize().then(if(!mediaWorkspace||showSearch)Modifier.systemBarsPadding() else Modifier)){
+        Column(Modifier.fillMaxSize().then(if(!mediaWorkspace||showSearch)Modifier.systemBarsPadding() else Modifier)
+            .then(if(!mediaWorkspace)Modifier.padding(bottom=52.dp) else Modifier)){
             if(librarySearch&&showSearch){
                 LaunchedEffect(Unit){searchFocus.requestFocus()}
                 OutlinedTextField(value=query,onValueChange=onQuery,singleLine=true,
@@ -723,8 +727,7 @@ private fun NexusHome(
         }
         // Only small, independently anchored menus; no permanent reserved
         // toolbar or modal command board. Controls are restored after scrolling.
-        val controlsModifier=if(mediaWorkspace)Modifier.align(Alignment.TopEnd).statusBarsPadding().padding(top=6.dp,end=8.dp)
-            else Modifier.align(Alignment.BottomEnd).navigationBarsPadding().padding(end=8.dp,bottom=8.dp)
+        val controlsModifier=Modifier.align(Alignment.BottomEnd).navigationBarsPadding().padding(end=8.dp,bottom=8.dp)
         AnimatedVisibility(visible=(!librarySearch||!showSearch)&&(chromeVisible||showMore||showTools||showStorage),
             modifier=controlsModifier,enter=fadeIn(tween(100)),exit=fadeOut(tween(120))){
             NexusFloatingPill{
@@ -751,16 +754,28 @@ private fun NexusHome(
                 }else NexusFloatingAction("Review","Review"){select("Organising","Review")}
                 Box{
                     NexusFloatingAction("Menu","Switch workspace"){showMore=true}
-                    DropdownMenu(expanded=showMore,onDismissRequest={showMore=false}){
+                    DropdownMenu(expanded=showMore,onDismissRequest={showMore=false},modifier=Modifier.widthIn(min=272.dp,max=320.dp)){
                         DropdownMenuItem(text={Text("Library")},onClick={showMore=false;select("Library",libraryContext)})
                         DropdownMenuItem(text={Text("Organising")},onClick={showMore=false;select("Organising",organisingContext)})
                         DropdownMenuItem(text={Text("Downloading")},onClick={showMore=false;select("Downloading",downloadingContext)})
                         HorizontalDivider()
                         contexts.forEach{(group,choices)->
                             Text(group,color=MutedColor,fontSize=11.sp,modifier=Modifier.padding(horizontal=16.dp,vertical=4.dp))
-                            choices.forEach{choice->
-                                DropdownMenuItem(text={Text(choice,fontWeight=if(group==destination&&choice==context)FontWeight.SemiBold else FontWeight.Normal)},
-                                    onClick={showMore=false;select(group,choice)})
+                            choices.chunked(2).forEach{pair->
+                                Row(Modifier.fillMaxWidth().padding(horizontal=12.dp,vertical=3.dp),horizontalArrangement=Arrangement.spacedBy(6.dp)){
+                                    pair.forEach{choice->
+                                        val current=group==destination&&choice==context
+                                        Surface(onClick={showMore=false;select(group,choice)},modifier=Modifier.weight(1f).heightIn(min=46.dp),
+                                            shape=RoundedCornerShape(10.dp),color=if(current)SilverColor else PaneColor,
+                                            border=BorderStroke(.7.dp,BorderColor)){
+                                            Box(Modifier.padding(10.dp),contentAlignment=Alignment.CenterStart){
+                                                Text(choice,color=if(current)CanvasColor else IvoryColor,fontSize=13.sp,
+                                                    fontWeight=if(current)FontWeight.SemiBold else FontWeight.Normal)
+                                            }
+                                        }
+                                    }
+                                    if(pair.size==1)Spacer(Modifier.weight(1f))
+                                }
                             }
                         }
                     }
