@@ -20,10 +20,10 @@ class NexusOrganizationJob:JobService(){
     }
     private val worker=Executors.newSingleThreadExecutor()
     private val main=Handler(Looper.getMainLooper())
-    private var active:Run?=null
+    private val active=mutableMapOf<Int,Run>()
     override fun onStartJob(params:JobParameters):Boolean{
-        active?.let{it.stop.set(true);it.future?.cancel(true)}
-        val run=Run(params);active=run
+        active.remove(params.jobId)?.let{it.stop.set(true);it.future?.cancel(true)}
+        val run=Run(params);active[params.jobId]=run
         run.future=worker.submit{
             try{
                 for(account in FgTeraboxClient.accounts(applicationContext)){
@@ -33,30 +33,38 @@ class NexusOrganizationJob:JobService(){
                 }
             }finally{
                 main.post{
-                    if(active===run&&!run.stop.get()){active=null;jobFinished(params,false)}
+                    if(active[params.jobId]===run&&!run.stop.get()){active.remove(params.jobId);jobFinished(params,false)}
                 }
             }
         }
         return true
     }
     override fun onStopJob(params:JobParameters):Boolean{
-        active?.takeIf{it.params.jobId==params.jobId}?.let{active=null;it.stop.set(true);it.future?.cancel(true)}
+        active.remove(params.jobId)?.let{it.stop.set(true);it.future?.cancel(true)}
         return true
     }
     override fun onDestroy(){
-        active?.let{it.stop.set(true);it.future?.cancel(true)};active=null
+        active.values.forEach{it.stop.set(true);it.future?.cancel(true)};active.clear()
         worker.shutdownNow();super.onDestroy()
     }
     companion object{
         private const val JOB=153729
-        fun schedule(context:Context){
+        private const val IMMEDIATE_JOB=153730
+        fun schedule(context:Context,immediate:Boolean=false){
             val scheduler=context.getSystemService(JobScheduler::class.java)?:return
-            if(!NexusAutomaticOrganization.anyEnabled(context)){scheduler.cancel(JOB);return}
-            if(scheduler.getPendingJob(JOB)!=null)return
-            val result=scheduler.schedule(JobInfo.Builder(JOB,ComponentName(context,NexusOrganizationJob::class.java))
-                .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY)
-                .setPeriodic(15L*60L*1000L).setPersisted(true).build())
-            check(result==JobScheduler.RESULT_SUCCESS){"Automatic organization could not be scheduled"}
+            if(!NexusAutomaticOrganization.anyEnabled(context)){scheduler.cancel(JOB);scheduler.cancel(IMMEDIATE_JOB);return}
+            val service=ComponentName(context,NexusOrganizationJob::class.java)
+            if(scheduler.getPendingJob(JOB)==null){
+                val result=scheduler.schedule(JobInfo.Builder(JOB,service)
+                    .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY)
+                    .setPeriodic(15L*60L*1000L).setPersisted(true).build())
+                check(result==JobScheduler.RESULT_SUCCESS){"Automatic organization could not be scheduled"}
+            }
+            if(immediate&&scheduler.getPendingJob(IMMEDIATE_JOB)==null){
+                val result=scheduler.schedule(JobInfo.Builder(IMMEDIATE_JOB,service)
+                    .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY).setPersisted(true).build())
+                check(result==JobScheduler.RESULT_SUCCESS){"Immediate organization could not be queued"}
+            }
         }
     }
 }

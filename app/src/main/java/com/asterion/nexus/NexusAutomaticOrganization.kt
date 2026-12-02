@@ -55,7 +55,7 @@ object NexusAutomaticOrganization {
                 .putBoolean(key(account,id)+":recursive",recursive)
                 .remove(key(account,id)+":page").remove(key(account,id)+":cursor").commit())
         }}
-        NexusOrganizationJob.schedule(c)
+        NexusOrganizationJob.schedule(c,immediate=enable)
     }
     fun anyEnabled(c:Context)=prefs(c).all.any{it.key.endsWith(":enabled")&&it.value==true}
     fun lastStatus(c:Context,account:String):String=prefs(c).getString(account+":status","No automatic cycle recorded").orEmpty()

@@ -4846,69 +4846,22 @@ object StandaloneRuntime {
             // need a source-stream decode, never silent quality degradation.
             val providerIsHd = providerBitmap != null &&
                 minOf(providerBitmap.width, providerBitmap.height) >= 720
-            val bitmap = if (providerIsHd) providerBitmap else if (
-                reportedSize != null && reportedSize in 1L..(48L * 1024L * 1024L)) {
-                // Remote providers sometimes expose only 144px thumbnails.
-                // Fetch a bounded original ONCE into private temporary cache,
-                // then sample both header and pixels locally. The previous
-                // path opened the same remote content stream twice per image.
-                var staging: File? = null
-                try {
-                    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                    if (isRemote) {
-                        val temp = File.createTempFile("asterion-hd-preview-", ".tmp", appContext.cacheDir)
-                        staging = temp
-                        var copied = 0L
-                        val copyStart = SystemClock.elapsedRealtime()
-                        val limit = 48L * 1024L * 1024L
-                        val sourceStream = storageProvider.openInputStream(uri)
-                            ?: throw java.io.IOException("Provider did not provide image bytes")
-                        sourceStream.use { input ->
-                            temp.outputStream().buffered().use { output ->
-                                val bytes = ByteArray(128 * 1024)
-                                while (true) {
-                                    val read = input.read(bytes)
-                                    if (read < 0) break
-                                    copied += read
-                                    if (copied > limit ||
-                                        SystemClock.elapsedRealtime() - copyStart > 15_000L ||
-                                        Thread.currentThread().isInterrupted) {
-                                        throw java.io.IOException("Remote thumbnail staging limit reached")
-                                    }
-                                    output.write(bytes, 0, read)
-                                }
-                            }
-                        }
-                        BitmapFactory.decodeFile(temp.absolutePath, bounds)
-                    } else {
-                        storageProvider.openInputStream(uri)?.use {
-                            BitmapFactory.decodeStream(it, null, bounds)
-                        }
+            val bitmap=if(providerIsHd)providerBitmap else if(!isRemote &&
+                reportedSize!=null && reportedSize in 1L..(48L*1024L*1024L)){
+                // Warmup may sample an already-local file. It must not
+                // transfer remote originals in order to populate offscreen tiles.
+                try{
+                    val bounds=BitmapFactory.Options().apply{inJustDecodeBounds=true}
+                    storageProvider.openInputStream(uri)?.use{BitmapFactory.decodeStream(it,null,bounds)}
+                    val sample=DurablePreviewSizing.decodingSampleSize(bounds.outWidth,bounds.outHeight)
+                    if(sample==null)null else storageProvider.openInputStream(uri)?.use{
+                        BitmapFactory.decodeStream(it,null,BitmapFactory.Options().apply{
+                            inSampleSize=sample
+                            inPreferredConfig=android.graphics.Bitmap.Config.RGB_565
+                        })
                     }
-                    if (bounds.outWidth <= 0 || bounds.outHeight <= 0) null else {
-                        val ratio = (minOf(bounds.outWidth, bounds.outHeight) / 720)
-                            .coerceAtLeast(1)
-                        val sample = Integer.highestOneBit(ratio).coerceAtLeast(1)
-                        val options = BitmapFactory.Options().apply {
-                            inSampleSize = sample
-                            inPreferredConfig = android.graphics.Bitmap.Config.RGB_565
-                        }
-                        if (staging != null) {
-                            BitmapFactory.decodeFile(staging.absolutePath, options)
-                        } else {
-                            storageProvider.openInputStream(uri)?.use {
-                                BitmapFactory.decodeStream(it, null, options)
-                            }
-                        }
-                    }
-                } catch (_: Exception) {
-                    null
-                } finally {
-                    // Never retain staged originals or consume extra cloud
-                    // storage after the durable 720p preview was decoded.
-                    staging?.delete()
-                }
-            } else null
+                }catch(_:Exception){null}
+            }else null
             if (providerBitmap !== bitmap && providerBitmap != null && !providerBitmap.isRecycled)
                 providerBitmap.recycle()
             if (bitmap == null) return if (isRemote) "remote_provider_thumbnail_unavailable"
@@ -4927,7 +4880,7 @@ object StandaloneRuntime {
 
     fun scheduleArtworkPreviewWarmup(afterScan: Boolean = false) {
         ensureInitialized()
-        if (repository.outstandingArtworkPreviewCount() <= 0) return
+        if (repository.outstandingArtworkPreviewCount() <= 0 || repository.thumbnailCacheUsageBytes()>=8L*1024L*1024L*1024L) return
         val constraints = androidx.work.Constraints.Builder()
             .setRequiresBatteryNotLow(true)
             .setRequiresStorageNotLow(true)
@@ -5024,6 +4977,7 @@ object StandaloneRuntime {
         return repository.thumbnailStatistics()
     }
 
+    fun thumbnailCacheUsageBytes():Long{ensureInitialized();return repository.thumbnailCacheUsageBytes()}
     fun manageThumbnailCache(maxBytes: Long = 8L * 1024L * 1024L * 1024L): Map<String, Any> {
         ensureInitialized()
         val cacheDir = File(appContext.filesDir, "artwork_thumbnails")

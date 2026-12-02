@@ -102,6 +102,8 @@ object NexusOrganizationActions{
         }
         d.show()
     }
+    fun runNow(a:Activity,scope:String,label:String)=cycle(a,scope,label)
+    fun configureAccount(a:Activity,scope:String,label:String)=account(a,scope,label)
     private fun cycle(a:Activity,scope:String,label:String){
         val stop=AtomicBoolean(false)
         val progress=AlertDialog.Builder(a).setTitle("Organizing "+label).setMessage("Checking approved ingress files and remote identities")

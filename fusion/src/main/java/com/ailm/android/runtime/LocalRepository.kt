@@ -1380,6 +1380,7 @@ class LocalRepository(
             WHERE i.active = 1
               AND (i.imported_order < ? OR (i.imported_order = ? AND i.image_id < ?))
               AND cache.image_uri IS NULL
+              AND COALESCE(generation.state,'') != 'evicted'
               AND (generation.state IS NULL OR generation.state != 'failed'
                    OR generation.updated_at_ms < ?)
             ORDER BY i.imported_order DESC, i.image_id DESC
@@ -1418,7 +1419,8 @@ class LocalRepository(
             """
             SELECT COUNT(*) FROM images i
             LEFT JOIN thumbnail_cache cache ON cache.image_uri = i.uri
-            WHERE i.active = 1 AND cache.image_uri IS NULL
+            LEFT JOIN thumbnail_generation_state generation ON generation.image_uri=i.uri
+            WHERE i.active = 1 AND cache.image_uri IS NULL AND COALESCE(generation.state,'')!='evicted'
             """.trimIndent(), emptyArray(),
         ).use { cursor -> if (cursor.moveToFirst()) cursor.getInt(0) else 0 }
 
@@ -1593,7 +1595,12 @@ class LocalRepository(
         return removed
     }
 
+    fun thumbnailCacheUsageBytes():Long=database.readableDatabase.rawQuery("SELECT COALESCE(SUM(size_bytes),0) FROM thumbnail_cache",null).use{if(it.moveToFirst())it.getLong(0) else 0L}
+
     fun pruneThumbnailCache(maxBytes: Long, cacheDir: File): Map<String, Any> {
+        require(maxBytes>=0)
+        val root=cacheDir.canonicalFile
+        fun owned(file:File)=runCatching{file.canonicalFile.parentFile==root && file.name.endsWith(".webp") && !java.nio.file.Files.isSymbolicLink(file.toPath())}.getOrDefault(false)
         var totalBytes = 0L
         val entries = mutableListOf<Triple<String, String, Long>>()
         database.readableDatabase.rawQuery(
@@ -1616,10 +1623,12 @@ class LocalRepository(
                     break
                 }
                 val file = File(path)
-                if (file.exists()) {
-                    file.delete()
-                }
+                // Never delete a catalog original, legacy external path or symlink.
+                if(owned(file) && file.exists() && !file.delete())continue
                 database.writableDatabase.delete("thumbnail_cache", "image_uri = ?", arrayOf(uri))
+                database.writableDatabase.insertWithOnConflict("thumbnail_generation_state",null,ContentValues().apply{
+                    put("image_uri",uri);put("state","evicted");put("updated_at_ms",System.currentTimeMillis());put("last_error","")
+                },SQLiteDatabase.CONFLICT_REPLACE)
                 totalBytes -= size
                 removed += 1
             }
@@ -1633,7 +1642,7 @@ class LocalRepository(
             while (cursor.moveToNext()) {
                 val uri = cursor.getString(0)
                 val path = cursor.getString(1)
-                if (!File(path).exists() || !path.startsWith(cacheDir.absolutePath)) {
+                if (!File(path).exists() || !owned(File(path))) {
                     database.writableDatabase.delete("thumbnail_cache", "image_uri = ?", arrayOf(uri))
                 }
             }

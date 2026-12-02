@@ -246,8 +246,12 @@ private fun NexusProcessingActivity(onRoute:(String)->Unit){
         cloud.forEach{cycle->
             Column(Modifier.fillMaxWidth().padding(vertical=4.dp)){
                 Text(cycle.label,color=C_TEXT,fontWeight=FontWeight.Medium)
-                Text(if(cycle.enabled==0)"No automatic ingress sources enabled" else cycle.status,
+                Text(if(cycle.enabled==0)"Choose the ingress folders to organise" else cycle.status,
                     fontSize=12.sp,color=C_MUTED)
+                Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){
+                    if(cycle.enabled>0)TextButton(onClick={NexusOrganizationActions.runNow(activity,cycle.scope,cycle.label)}){Text("Run now")}
+                    TextButton(onClick={NexusOrganizationActions.configureAccount(activity,cycle.scope,cycle.label)}){Text(if(cycle.enabled==0)"Configure sources" else "Manage sources")}
+                }
             }
         }
         Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){

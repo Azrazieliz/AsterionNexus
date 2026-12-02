@@ -56,12 +56,14 @@ class ArtworkThumbnailWarmupWorker(
             if (afterOrder == Long.MAX_VALUE && !isAutomationActive()) {
                 // Reconcile SQLite entries whose app-owned preview files were
                 // evicted or lost before querying new work. No originals touched.
-                StandaloneRuntime.manageThumbnailCache(Long.MAX_VALUE)
+                StandaloneRuntime.manageThumbnailCache()
             }
 
+            var cacheFull=false
             while (!isStopped && attempted < MAX_PER_WORKER &&
                 SystemClock.elapsedRealtime() - start < SLICE_MS
             ) {
+                if(StandaloneRuntime.thumbnailCacheUsageBytes()>=CACHE_BUDGET){cacheFull=true;break}
                 if (isAutomationActive()) {
                     pausedForAutomation = true
                     break
@@ -76,6 +78,7 @@ class ArtworkThumbnailWarmupWorker(
                 // process death cannot permanently skip an image.
                 for (pair in candidates.chunked(2)) {
                     if (isStopped) break
+                    if(StandaloneRuntime.thumbnailCacheUsageBytes()>=CACHE_BUDGET){cacheFull=true;break}
                     if (isAutomationActive()) {
                         pausedForAutomation = true
                         break
@@ -122,12 +125,13 @@ class ArtworkThumbnailWarmupWorker(
                     }
                     if (SystemClock.elapsedRealtime() - start >= SLICE_MS) break
                 }
-                if (pausedForAutomation) break
+                if (pausedForAutomation||cacheFull) break
             }
 
             if (isStopped) return@withContext Result.retry()
 
-            val remaining = StandaloneRuntime.pendingArtworkPreviews(cursorOrder, cursorId, 1)
+            if(cacheFull)StandaloneRuntime.manageThumbnailCache()
+            val remaining = if(cacheFull)emptyList() else StandaloneRuntime.pendingArtworkPreviews(cursorOrder, cursorId, 1)
             if (remaining.isNotEmpty() || pausedForAutomation) {
                 val next = OneTimeWorkRequestBuilder<ArtworkThumbnailWarmupWorker>()
                     .setConstraints(Constraints.Builder()
@@ -161,6 +165,7 @@ class ArtworkThumbnailWarmupWorker(
         const val CURSOR_ORDER_KEY = "cursor_imported_order"
         const val CURSOR_ID_KEY = "cursor_image_id"
         private const val TAG = "AsterionPreviewWarmup"
+        private const val CACHE_BUDGET=8L*1024L*1024L*1024L
         private const val BATCH_SIZE = 16
         private const val MAX_PER_WORKER = 48
         private const val SLICE_MS = 3L * 60L * 1000L
