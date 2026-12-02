@@ -522,7 +522,7 @@ private fun NexusHome(
             confirmButton={TextButton(onClick={knowledgeImport=null}){Text("Close")}})
     }
     if(showMigration)NexusMigrationDialog{showMigration=false}
-    var localMediaDeck by rememberSaveable{mutableStateOf(true)}
+    var localMediaDeck by rememberSaveable{mutableStateOf(false)}
     val focus=LocalFocusManager.current
     val searchFocus=remember{FocusRequester()}
     val sourceAccounts=remember(section,previewEnabled,showStorage){com.openlocal.office.core.FgTeraboxClient.accounts(activity)}
@@ -634,10 +634,11 @@ private fun NexusHome(
             }
             workspaceStates.SaveableStateProvider(section+":"+cloudMedia+":"+effectiveCloudScope){
             if(section=="Home"){
-                NexusLibraryHome(Modifier.weight(1f).fillMaxWidth(),previewEnabled,
+                NexusLibraryHome(Modifier.weight(1f).fillMaxWidth().statusBarsPadding().navigationBarsPadding().padding(bottom=60.dp),previewEnabled,
                     onRoute={route->
                         when(route){
                             "Folders"->select("Library","Folders")
+                            "Images","Videos","Books"->{select("Library","Folders");onCategory(route)}
                             "Suggestions"->select("Downloading","Suggestions")
                             "Review"->select("Organising","Review")
                             else->onRoute(route)
@@ -678,6 +679,19 @@ private fun NexusHome(
                     NexusVideoFeed(visible,previewEnabled,onOpenAt,hasMore,loading,onMore)
                 }else if(category=="Books"&&localMediaDeck&&visible.isNotEmpty()){
                     NexusBookCoverFlow(visible,onOpen,hasMore,loading,onMore)
+                }else if(category=="Videos"){
+                    NexusTwoColumnVideoGrid(visible,Modifier.fillMaxSize(),
+                        keyOf={it.locationId.toString()+":"+it.sha256},onVisible={lastVisible=it},
+                        footer={if(loading)LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp))
+                            if(hasMore&&!loading)TextButton(onClick=onMore){Text("More files")}
+                            Spacer(Modifier.navigationBarsPadding().height(64.dp))}){item->
+                        val ctx=LocalContext.current
+                        val preview by key(item.sha256,item.locationId){produceState<Bitmap?>(null,item.sha256,item.locationId){
+                            value=kotlinx.coroutines.runInterruptible(Dispatchers.IO){NexusContentThumbnail.load(ctx,item)}
+                        }}
+                        NexusVideoTile(item.displayName,preview,item.locationId in selected,
+                            {if(selected.isNotEmpty())choose(item)else onOpen(item)},{choose(item)})
+                    }
                 }else Box(Modifier.fillMaxSize()){
                     NexusAdaptiveGallery(visible,columns,{columns=it},Modifier.fillMaxSize(),
                         keyOf={it.locationId.toString()+":"+it.sha256},
@@ -1150,9 +1164,6 @@ private fun NexusAcquireDialog(onCancel:()->Unit,onConfirm:(String)->Unit){
 }
 
 internal object NexusContentThumbnail {
-    private val cache=object:LruCache<String,Bitmap>(32*1024*1024){
-        override fun sizeOf(key:String,value:Bitmap)=value.byteCount
-    }
     private fun sampledImage(open:()->java.io.InputStream?):Bitmap?{
         val bounds=BitmapFactory.Options().apply{inJustDecodeBounds=true}
         val source=open()?:return null
@@ -1163,18 +1174,19 @@ internal object NexusContentThumbnail {
         return open()?.use{BitmapFactory.decodeStream(it,null,
             BitmapFactory.Options().apply{inSampleSize=sample})}
     }
-    @Synchronized fun load(context:android.content.Context,item:NexusRegistry.Item):Bitmap?{
+    fun load(context:android.content.Context,item:NexusRegistry.Item):Bitmap?{
         if(!item.mime.startsWith("image/")&&!item.mime.startsWith("video/")&&!item.mime.startsWith("audio/")&&
             !item.mime.contains("pdf")&&!item.mime.contains("comic")&&!item.mime.contains("epub"))return null
-        cache.get(item.sha256)?.let{return it}
         return runCatching{
+            val identity=com.openlocal.office.core.FgDerivedPreviewCache.identity("registry",item.accountKey,item.sha256,item.mime)
+            com.openlocal.office.core.FgDerivedPreviewCache.load(context,identity){
             val uri=NexusLibraryProvider.uriFor(context,item.sha256)
             val image=if(item.mime.startsWith("image/")){
-                sampledImage{context.contentResolver.openInputStream(uri)}
+                com.openlocal.office.core.FgRounderOriginalPreviews.decodePreviewSource(android.graphics.ImageDecoder.createSource(context.contentResolver,uri))
             }else if(item.mime.startsWith("video/")){
                 MediaMetadataRetriever().use{retriever->
                     retriever.setDataSource(context,uri)
-                    retriever.getScaledFrameAtTime(900000L,MediaMetadataRetriever.OPTION_CLOSEST_SYNC,1080,1440)
+                    com.openlocal.office.core.FgRounderVideoPreviews.frame(retriever)
                 }
             }else if(item.mime.startsWith("audio/")){
                 MediaMetadataRetriever().use{retriever->
@@ -1189,7 +1201,7 @@ internal object NexusContentThumbnail {
                     BitmapFactory.decodeStream(it)
                 }
             }else if(item.mime.contains("pdf")){
-                val fd=context.contentResolver.openFileDescriptor(uri,"r")?:return@runCatching null
+                val fd=context.contentResolver.openFileDescriptor(uri,"r")?:throw java.io.IOException("No PDF source")
                 val pdf=try{android.graphics.pdf.PdfRenderer(fd)}catch(error:Exception){fd.close();throw error}
                 pdf.use{renderer->
                     if(renderer.pageCount==0)null else renderer.openPage(0).use{page->
@@ -1216,17 +1228,8 @@ internal object NexusContentThumbnail {
                     }
                 }
             }else null
-            if(image!=null){
-                val result=if(image.width>1080||image.height>1440){
-                    val ratio=minOf(1080f/image.width,1440f/image.height)
-                    Bitmap.createScaledBitmap(image,
-                        max(1,(image.width*ratio).toInt()),
-                        max(1,(image.height*ratio).toInt()),true).also{
-                            if(it!==image)image.recycle()
-                        }
-                }else image
-                cache.put(item.sha256,result);result
-            }else null
+            com.openlocal.office.core.FgDerivedPreviewCache.Produced(image,true)
+            }
         }.getOrNull()
     }
 }

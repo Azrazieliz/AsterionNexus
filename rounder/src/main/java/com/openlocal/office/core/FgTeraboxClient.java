@@ -1040,10 +1040,13 @@ public final class FgTeraboxClient {
      * The original file is never downloaded on this code path.
      */
     public InputStream openThumbnail(String path,String folder,int page) throws Exception{
+        return openVersionedThumbnail(path,folder,page,"");
+    }
+    public InputStream openVersionedThumbnail(String path,String folder,int page,String revision) throws Exception{
         final String safe=safePath(path);
         String scope=prefs.getString("preview_scope","v1");
         File dir=coverDir();
-        String key=cacheId(scope+":"+safe);
+        String key=cacheId(scope+":"+safe+(revision==null||revision.isEmpty()?"":":"+revision));
         File shard=new File(dir,key.substring(0,2));
         if(!shard.isDirectory()&&!shard.mkdirs())
             throw new IOException("Private thumbnail shard unavailable");

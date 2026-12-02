@@ -158,7 +158,7 @@ internal fun NexusCloudMediaPane(
         mutableStateOf(preferences.getString(ownerKey, preferences.getString("scope:Gallery:$accountScope", "")) ?: "")
     }
     var density by rememberSaveable { mutableIntStateOf(3) }
-    var videoFeed by rememberSaveable { mutableStateOf(true) }
+    var videoFeed by rememberSaveable { mutableStateOf(false) }
     var searchAllFolders by rememberSaveable(category, accountScope) { mutableStateOf(true) }
     // New Library queries search the account catalog by default. The current-folder
     // view remains an explicit alternative for narrowing a search.
@@ -166,7 +166,7 @@ internal fun NexusCloudMediaPane(
     val accountIds = accounts.map { it.scope }
     val activeAccount = folderScope.takeIf { it in accountIds && (accountScope.isEmpty() || it == accountScope) }.orEmpty()
     val path = folder.takeIf { activeAccount.isNotEmpty() } ?: "/"
-    var coverView by rememberSaveable(accountScope,activeAccount,path) { mutableStateOf(true) }
+    var coverView by rememberSaveable(accountScope,activeAccount,path) { mutableStateOf(false) }
     val selected = accounts.filter {
         (accountScope.isEmpty() || it.scope == accountScope) &&
             (activeAccount.isEmpty() || it.scope == activeAccount)
@@ -316,7 +316,9 @@ internal fun NexusCloudMediaPane(
 
     key(path, selectedIds.joinToString(","), category) {
         Box(Modifier.fillMaxSize()){
-        Column(Modifier.fillMaxSize()){
+        val folderOnly=folders.isNotEmpty()&&rows.isEmpty()
+        Column(Modifier.fillMaxSize().then(if(folderOnly)Modifier.statusBarsPadding().padding(top=54.dp)
+            .navigationBarsPadding().padding(bottom=64.dp) else Modifier)){
             if (folders.isNotEmpty() && rows.isNotEmpty() && !(bookLayout&&NexusFolderPolicy.bookLocation(path))) {
                 val rail = rememberLazyListState()
                 val last by remember { derivedStateOf { rail.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1 } }
@@ -389,6 +391,34 @@ internal fun NexusCloudMediaPane(
                             if (hasMore) TextButton(onClick = ::more) { Text("Find more files in this folder") }
                         }
                     }
+                }
+            } else if (category=="Books"&&!bookLayout) {
+                val grid=rememberLazyGridState()
+                val last by remember{derivedStateOf{grid.layoutInfo.visibleItemsInfo.lastOrNull()?.index?:-1}}
+                LaunchedEffect(last,rows.size,hasMore,busy){prefetch(last,rows.size,6)}
+                LazyVerticalGrid(columns=GridCells.Fixed(2),state=grid,modifier=Modifier.weight(1f),
+                    contentPadding=PaddingValues(8.dp),horizontalArrangement=Arrangement.spacedBy(8.dp),
+                    verticalArrangement=Arrangement.spacedBy(10.dp)){
+                    items(rows,key={it.version}){item->
+                        val bitmap=cloudPreview(item,clients,previewDispatcher,true)
+                        Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp))
+                            .combinedClickable(onClick={open(item)},onLongClick={details(item)})){
+                            Box(Modifier.fillMaxWidth().aspectRatio(.70f).background(NexusVisual.panel),contentAlignment=Alignment.Center){
+                                if(bitmap!=null)Image(bitmap.asImageBitmap(),item.name,Modifier.fillMaxSize(),contentScale=ContentScale.Fit)
+                                else NexusMediaGlyph("book",NexusVisual.muted,Modifier.size(34.dp))
+                            }
+                            Text(item.name,Modifier.padding(5.dp),color=NexusVisual.text,maxLines=2,overflow=TextOverflow.Ellipsis)
+                        }
+                    }
+                }
+            } else if (category=="Videos"&&!videoFeed) {
+                var last by remember{mutableIntStateOf(-1)}
+                LaunchedEffect(last,rows.size,hasMore,busy){prefetch(last,rows.size,6)}
+                NexusTwoColumnVideoGrid(rows,Modifier.weight(1f),keyOf={it.version},onVisible={last=it},
+                    footer={if(busy)LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp))
+                        Spacer(Modifier.navigationBarsPadding().height(64.dp))}){item->
+                    NexusVideoTile(item.name,cloudPreview(item,clients,previewDispatcher,false),
+                        item.key in selectedKeys,{open(item)},{toggle(item)})
                 }
             } else if (!(category=="Videos"&&videoFeed)) {
                 var last by remember{mutableIntStateOf(-1)}
@@ -584,19 +614,23 @@ private fun folderPreview(
 
 @Composable
 private fun FolderTile(item: CloudMedia, account: String?, modifier: Modifier, preview:Bitmap?, onOpen: () -> Unit) {
-    Surface(modifier = modifier.heightIn(min = 108.dp).clickable(onClick = onOpen),
-        color = NexusVisual.panel, shape = RoundedCornerShape(16.dp),
-        border = BorderStroke(.6.dp,NexusVisual.border)) {
-        Column(Modifier.fillMaxWidth().background(Brush.verticalGradient(listOf(NexusVisual.raisedPanel,NexusVisual.panel)))
-            .padding(horizontal = 14.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            if(preview!=null)Image(preview.asImageBitmap(),null,
-                Modifier.size(55.dp).clip(RoundedCornerShape(8.dp)),contentScale=ContentScale.Crop)
-            else NexusMediaGlyph("folder",NexusVisual.silver,Modifier.size(29.dp))
-            Column {
-                Text(item.name, color = NexusVisual.text, style = MaterialTheme.typography.titleSmall,
-                    maxLines = 2, overflow = TextOverflow.Ellipsis)
-                if (account != null) Text(account, color = NexusVisual.muted, style = MaterialTheme.typography.labelSmall,
-                    maxLines=1,overflow=TextOverflow.Ellipsis)
+    Surface(modifier=modifier.clickable(onClick=onOpen),color=NexusVisual.panel,
+        shape=RoundedCornerShape(12.dp),border=BorderStroke(.6.dp,NexusVisual.border)){
+        Column(Modifier.fillMaxWidth()){
+            if(preview!=null){
+                Box(Modifier.fillMaxWidth().aspectRatio(1.45f).background(NexusVisual.imageBackdrop)){
+                    Image(preview.asImageBitmap(),item.name,Modifier.fillMaxSize(),contentScale=ContentScale.Fit)
+                }
+            }
+            Row(Modifier.fillMaxWidth().padding(11.dp),verticalAlignment=Alignment.CenterVertically,
+                horizontalArrangement=Arrangement.spacedBy(9.dp)){
+                if(preview==null)NexusMediaGlyph("folder",NexusVisual.silver,Modifier.size(25.dp))
+                Column(Modifier.weight(1f)){
+                    Text(item.name,color=NexusVisual.text,style=MaterialTheme.typography.titleSmall,
+                        maxLines=2,overflow=TextOverflow.Ellipsis)
+                    if(account!=null)Text(account,color=NexusVisual.muted,style=MaterialTheme.typography.labelSmall,
+                        maxLines=1,overflow=TextOverflow.Ellipsis)
+                }
             }
         }
     }
@@ -645,20 +679,19 @@ private fun cloudPreview(
                     if (known == true) return@runInterruptible null to true
                 }
                 val cacheKey=item.version+":book"
-                if(book)cloudPreviewCache.get(cacheKey)?.let{cached->
-                    if(cached.validUntil>android.os.SystemClock.elapsedRealtime())return@runInterruptible cached.bitmap to false
-                    cloudPreviewCache.remove(cacheKey)
-                }
+                
                 val image = if (book) {
-                    ReaderCovers.open(context, item.uri, item.name, item.size, item.modified).use { FgRounderOriginalPreviews.decodePreview(it) }
+                    com.openlocal.office.core.FgDerivedPreviewCache.load(context,
+                        com.openlocal.office.core.FgDerivedPreviewCache.identity("book",item.version)){
+                        com.openlocal.office.core.FgDerivedPreviewCache.Produced(
+                            ReaderCovers.open(context,item.uri,item.name,item.size,item.modified).use{FgRounderOriginalPreviews.decodePreview(it)},
+                            item.modified>0)
+                    }
                 } else if (item.mime.startsWith("image/") || item.mime.startsWith("video/")) {
                     NexusMediaPreviews.load(context,item.uri,item.version,item.size,item.modified,item.parent,item.listingPage,
-                        onPreview={value=it})
+                        objectId=item.objectId)
                 } else null
                 client.requireScope(item.scope)
-                if(book&&image!=null&&image.allocationByteCount<=8*1024*1024){
-                    cloudPreviewCache.put(cacheKey,CachedCloudPreview(image,android.os.SystemClock.elapsedRealtime()+300000L))
-                }
                 image to false
             }
             if (card) onCard?.invoke()

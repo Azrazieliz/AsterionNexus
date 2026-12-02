@@ -83,6 +83,9 @@ internal fun NexusLibraryHome(
             runCatching { registry.recentContinuation(false, 4) }.getOrDefault(emptyList())
         } else emptyList()
     }
+    val recentArtwork by produceState(emptyList<NexusRegistry.Item>(),refresh) {
+        value=withContext(Dispatchers.IO){runCatching{registry.searchPage("",0,6,"Images")}.getOrDefault(emptyList())}
+    }
     val watching by produceState(emptyList<NexusRegistry.Continuation>(), refresh, continuation) {
         value = if (continuation) withContext(Dispatchers.IO) {
             runCatching { registry.recentContinuation(true, 4) }.getOrDefault(emptyList())
@@ -102,8 +105,40 @@ internal fun NexusLibraryHome(
     LazyVerticalStaggeredGrid(modifier=modifier,columns=StaggeredGridCells.Fixed(2),
         contentPadding=PaddingValues(0.dp),horizontalArrangement=Arrangement.spacedBy(2.dp),
         verticalItemSpacing=2.dp){
+        item(span=StaggeredGridItemSpan.FullLine){
+            Column(Modifier.fillMaxWidth().padding(horizontal=14.dp,vertical=12.dp)){
+                Text("Library",fontWeight=FontWeight.SemiBold,fontSize=27.sp,color=NexusVisual.text)
+                Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp)){
+                    TextButton(onClick={onRoute("Folders")}){Text("Folders")}
+                    TextButton(onClick={onRoute("Videos")}){Text("Videos")}
+                    TextButton(onClick={onRoute("Books")}){Text("Books")}
+                }
+            }
+        }
+        if(recentArtwork.isNotEmpty()){
+            item(span=StaggeredGridItemSpan.FullLine){
+                Row(Modifier.fillMaxWidth().padding(horizontal=14.dp),verticalAlignment=Alignment.CenterVertically){
+                    Text("Recent artwork",Modifier.weight(1f),color=NexusVisual.text,fontWeight=FontWeight.Medium,fontSize=18.sp)
+                    TextButton(onClick={onRoute("Images")}){Text("All")}
+                }
+            }
+            staggeredItems(recentArtwork,key={"recent:"+it.locationId}){entry->
+                val preview by produceState<Bitmap?>(null,entry.sha256){
+                    value=kotlinx.coroutines.runInterruptible(Dispatchers.IO){NexusContentThumbnail.load(activity,entry)}
+                }
+                val ratio=preview?.let{it.width.toFloat()/it.height.coerceAtLeast(1)}?.coerceIn(.35f,3.8f)?:1f
+                Box(Modifier.fillMaxWidth().aspectRatio(ratio).background(NexusVisual.imageBackdrop)
+                    .clickable{onRead(NexusLibraryProvider.uriFor(activity,entry.sha256),entry.mime,entry.displayName,-1)},
+                    contentAlignment=Alignment.Center){
+                    if(preview!=null)Image(preview!!.asImageBitmap(),entry.displayName,Modifier.fillMaxSize(),contentScale=ContentScale.Fit)
+                    else Text(entry.displayName,Modifier.padding(8.dp),maxLines=2,overflow=TextOverflow.Ellipsis,color=NexusVisual.muted)
+                }
+            }
+        }
         if (reading.isNotEmpty()) {
             item(span=StaggeredGridItemSpan.FullLine) {
+                Column{
+                Text("Continue reading",Modifier.padding(14.dp),color=NexusVisual.text,fontSize=18.sp,fontWeight=FontWeight.Medium)
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     items(reading, key = { "reading:${it.uri()}" }) { entry ->
                         ContinuationPreview(entry,false,true) {
@@ -111,10 +146,13 @@ internal fun NexusLibraryHome(
                         }
                     }
                 }
+                }
             }
         }
         if (watching.isNotEmpty()) {
             item(span=StaggeredGridItemSpan.FullLine) {
+                Column{
+                Text("Continue watching",Modifier.padding(14.dp),color=NexusVisual.text,fontSize=18.sp,fontWeight=FontWeight.Medium)
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     items(watching, key = { "watching:${it.uri()}" }) { entry ->
                         ContinuationPreview(entry,true,!opening) {
@@ -136,10 +174,11 @@ internal fun NexusLibraryHome(
                         }
                     }
                 }
+                }
             }
         }
         if (status.isNotBlank()) item(span=StaggeredGridItemSpan.FullLine) { Text(status, style = MaterialTheme.typography.bodySmall) }
-        if(reading.isEmpty()&&watching.isEmpty())item(span=StaggeredGridItemSpan.FullLine){
+        if(reading.isEmpty()&&watching.isEmpty()&&recentArtwork.isEmpty())item(span=StaggeredGridItemSpan.FullLine){
             Box(Modifier.fillMaxWidth().padding(12.dp),contentAlignment=Alignment.Center){
                 TextButton(onClick={onRoute("Folders")}){Text("Browse library")}
             }

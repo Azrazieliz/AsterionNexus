@@ -65,6 +65,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.DialogWindowProvider
+import androidx.compose.ui.platform.LocalView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -107,6 +109,8 @@ internal fun NexusGalleryDialog(
         if(!loading&&!failed&&hasMore&&at>=items.lastIndex-3)onMore()
     }
     Dialog(onDismissRequest=onClose,properties=DialogProperties(usePlatformDefaultWidth=false,decorFitsSystemWindows=false)){
+        val view=LocalView.current
+        SideEffect{(view.parent as? DialogWindowProvider)?.window?.let(::configureNexusViewerWindow)}
         Box(Modifier.fillMaxSize().background(Color.Black)){
             if(mode=="Pages"){
                 val pager=rememberPagerState(initialPage=at.coerceIn(items.indices),pageCount={items.size})
@@ -197,7 +201,7 @@ internal fun NexusGalleryDialog(
                     }
                 }
             }
-            if((loading||failed)&&at>=items.lastIndex-1){
+            if(chrome&&(loading||failed)&&at>=items.lastIndex-1){
                 Surface(modifier=Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(12.dp),
                     color=NexusVisual.panel,shape=RoundedCornerShape(20.dp)){
                     if(failed)TextButton(onClick=onRetry){Text("Retry next page")}
@@ -244,13 +248,18 @@ internal fun NexusImageActions(item:NexusGalleryItem,modifier:Modifier=Modifier)
 @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
 internal fun NexusImageSurface(item:NexusGalleryItem,modifier:Modifier=Modifier,preview:Bitmap?=null,onTap:()->Unit,onZoom:(Boolean)->Unit={},onLongPress:(()->Unit)?=null){
+    BoxWithConstraints(modifier.clipToBounds().background(Color.Black)){
+        val viewport=IntSize(constraints.maxWidth.coerceAtLeast(1),constraints.maxHeight.coerceAtLeast(1))
+        NexusImageSurfaceContent(item,Modifier.fillMaxSize(),viewport,preview,onTap,onZoom,onLongPress)
+    }
+}
+
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
+@Composable
+private fun NexusImageSurfaceContent(item:NexusGalleryItem,modifier:Modifier,viewport:IntSize,
+    preview:Bitmap?,onTap:()->Unit,onZoom:(Boolean)->Unit,onLongPress:(()->Unit)?){
     val context=LocalContext.current.applicationContext
     val lifecycle=LocalLifecycleOwner.current.lifecycle
-    val configuration=LocalConfiguration.current
-    val viewport=with(LocalDensity.current){
-        IntSize(configuration.screenWidthDp.dp.roundToPx().coerceAtLeast(1),
-            configuration.screenHeightDp.dp.roundToPx().coerceAtLeast(1))
-    }
     var reload by remember(item.key){mutableIntStateOf(0)}
     val opened by key(item.key,item.uri,reload,viewport){produceState<ImageOpen>(ImageOpen.Loading,item.key,item.uri,reload,viewport){
         value=ImageOpen.Loading

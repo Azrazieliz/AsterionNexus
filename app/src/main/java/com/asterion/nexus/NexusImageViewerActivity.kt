@@ -18,9 +18,7 @@ class NexusImageViewerActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         val source=intent.data?:run{finish();return}
         val item=NexusGalleryItem(source.toString(),source,intent.type?:"image/*",intent.getStringExtra("title")?:"Image")
-        WindowCompat.setDecorFitsSystemWindows(window,false)
-        window.statusBarColor=android.graphics.Color.TRANSPARENT
-        window.navigationBarColor=android.graphics.Color.TRANSPARENT
+        configureNexusViewerWindow(window)
         setContent{
             NexusSkin{
                 var chrome by rememberSaveable{mutableStateOf(false)}

@@ -4,7 +4,6 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.ImageDecoder
 import android.net.Uri
-import android.util.LruCache
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
@@ -34,10 +33,6 @@ import java.util.concurrent.Semaphore
  * account-scoped SAF identity; authentication is checked even on a memory hit.
  * Source originals are never retained by this cache. */
 internal object NexusMediaPreviews {
-    private data class Cached(val bitmap: Bitmap, val expires: Long)
-    private val cache = object : LruCache<String, Cached>(40 * 1024 * 1024) {
-        override fun sizeOf(key: String, value: Cached) = value.bitmap.allocationByteCount.coerceAtLeast(1)
-    }
     private val decoders = Semaphore(2, true)
 
     fun source(raw: String): Uri? = when {
@@ -60,45 +55,28 @@ internal object NexusMediaPreviews {
 
     fun load(context: Context, uri: Uri, version: String = uri.toString(), size: Long = -1,
              modified: Long = 0, parent: String? = null, page: Int = -1,
-             onPreview: ((Bitmap) -> Unit)? = null): Bitmap {
+             objectId: String = "", onPreview: ((Bitmap) -> Unit)? = null): Bitmap {
         val cloud = if (uri.authority == FgTeraboxDocumentsProvider.AUTHORITY)
             FgTeraboxDocumentsProvider.clientForUri(context, uri) else null
-        val scope = cloud?.metadataScope()
-        if (scope != null) cloud!!.requireScope(scope)
-        val key = "$uri:$version:visible-hq-v1"
-        cache.get(key)?.takeIf { it.expires > android.os.SystemClock.elapsedRealtime() }?.let { return it.bitmap }
-        decoders.acquire()
-        try {
-            if (scope != null) cloud!!.requireScope(scope)
-            cache.get(key)?.takeIf { it.expires > android.os.SystemClock.elapsedRealtime() }?.let { return it.bitmap }
-            val bitmap = if (cloud != null) {
-                val path = FgTeraboxDocumentsProvider.cloudPath(uri)
-                val length = if (size >= 0) size else FgTeraboxDocumentsProvider.sizeHint(uri)
-                // Paint available server detail while a larger original is
-                // decoded; the callback belongs to the caller's exact identity.
-                if (onPreview != null) {
-                    val quick = runCatching { cloud.openThumbnail(path, parent, page)
-                        .use(FgRounderOriginalPreviews::decodePreview) }.getOrNull()
-                    if (quick != null) {
-                        try { cloud.requireScope(scope!!) }
-                        catch (failure: Exception) { quick.recycle(); throw failure }
-                        onPreview(quick)
-                    }
-                }
-                FgRounderOriginalPreviews(context, cloud).openPreview(path, length, modified, parent, page, true)
-                    .use(FgRounderOriginalPreviews::decodePreview)
-            } else {
-                FgRounderOriginalPreviews.decodePreviewSource(ImageDecoder.createSource(context.contentResolver, uri))
-            }
-            try { if (scope != null) cloud!!.requireScope(scope) }
-            catch (failure: Exception) { bitmap.recycle(); throw failure }
-            // Unknown file versions and degraded server fallbacks are revisited;
-            // bounded derived disk previews avoid retransferring a known source.
-            val expires = android.os.SystemClock.elapsedRealtime() +
-                if (version == uri.toString() || maxOf(bitmap.width, bitmap.height) < 1080) 30_000L else 300_000L
-            cache.put(key, Cached(bitmap, expires))
+        if (cloud != null) {
+            val scope = cloud.metadataScope()
+            cloud.requireScope(scope)
+            val path = FgTeraboxDocumentsProvider.cloudPath(uri)
+            val length = if (size >= 0) size else FgTeraboxDocumentsProvider.sizeHint(uri)
+            // The common service checks both memory and persistent derived
+            // pixels BEFORE opening even a small provider thumbnail.
+            val bitmap = FgRounderOriginalPreviews(context,cloud).loadPreview(path,length,modified,objectId,parent,page,true)
+            cloud.requireScope(scope)
             return bitmap
-        } finally { decoders.release() }
+        }
+        val file = if(uri.scheme=="file")uri.path?.let(::File) else null
+        val localRevision=if(file?.isFile==true) "${file.length()}:${file.lastModified()}" else version
+        val identity=com.openlocal.office.core.FgDerivedPreviewCache.identity("local-still",uri.toString(),localRevision)
+        return com.openlocal.office.core.FgDerivedPreviewCache.load(context,identity) {
+            com.openlocal.office.core.FgDerivedPreviewCache.Produced(
+                FgRounderOriginalPreviews.decodePreviewSource(ImageDecoder.createSource(context.contentResolver,uri)),
+                file?.isFile==true||version!=uri.toString())
+        }
     }
 }
 

@@ -266,7 +266,7 @@ public final class FgTeraboxDocumentsProvider extends DocumentsProvider {
             // visible HD request shares Nexus/Rounder's bounded source preview.
             boolean detailed=sizeHint!=null&&Math.max(sizeHint.x,sizeHint.y)>=1080;
             try(java.io.InputStream source=new FgRounderOriginalPreviews(getContext(),selected)
-                    .openPreview(cloud,length,modified,null,-1,detailed)){
+                    .openPreview(cloud,length,modified,known==null?"":known.optString("fs_id"),null,-1,detailed)){
                 if(!(source instanceof java.io.FileInputStream))
                     throw new IOException("Thumbnail was not file backed");
                 ParcelFileDescriptor fd=ParcelFileDescriptor.dup(

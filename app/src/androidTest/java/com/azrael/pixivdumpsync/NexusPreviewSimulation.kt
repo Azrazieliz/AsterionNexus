@@ -101,6 +101,34 @@ internal object NexusPreviewSimulation {
             } catch (_: InterruptedIOException) { }
             finally { Thread.interrupted() }
             check(staging.listFiles().orEmpty().none { it.name.endsWith(".part") }) { "Temporary originals survived preview processing" }
+            // Exercise the production shared cache with the real large original,
+            // cold decoded memory, concurrent consumers and distinct revisions/accounts.
+            val key=com.openlocal.office.core.FgDerivedPreviewCache.identity("acceptance",java.util.UUID.randomUUID().toString(),"account-a","revision-1","1440")
+            val generated=java.util.concurrent.atomic.AtomicInteger()
+            fun load(identity:String):Bitmap=com.openlocal.office.core.FgDerivedPreviewCache.load(context,identity){
+                generated.incrementAndGet()
+                com.openlocal.office.core.FgDerivedPreviewCache.Produced(
+                    fixture.inputStream().use{FgRounderOriginalPreviews.decodeOriginalPreview(context,it,fixture.length())},true)
+            }
+            val firstPreview=load(key)
+            check(firstPreview.width==1440&&firstPreview.height==945)
+            val before=com.openlocal.office.core.FgDerivedPreviewCache.statistics()
+            check(load(key)===firstPreview&&generated.get()==1){"Memory hit regenerated the source"}
+            com.openlocal.office.core.FgDerivedPreviewCache.clearMemory()
+            val diskPreview=load(key)
+            check(diskPreview.width==1440&&diskPreview.height==945&&generated.get()==1){"Disk hit regenerated the source"}
+            val after=com.openlocal.office.core.FgDerivedPreviewCache.statistics()
+            check(after.getLong("memory_hits")>before.getLong("memory_hits")&&after.getLong("disk_hits")>before.getLong("disk_hits"))
+            val concurrentKey=key+":revision-2"
+            val concurrent=Executors.newFixedThreadPool(3)
+            try{
+                val tasks=(0 until 3).map{concurrent.submit(Callable{load(concurrentKey).width})}
+                tasks.forEach{check(it.get(30,TimeUnit.SECONDS)==1440)}
+                check(generated.get()==2){"Concurrent preview requests regenerated a single identity"}
+            }finally{concurrent.shutdownNow()}
+            load(key+":account-b")
+            check(generated.get()==3){"A different account or revision reused another identity"}
+            status("PERSISTENT_DERIVED_PREVIEW_OK memory/disk hits and single-flight; no original regeneration on warm access")
             status("BOUNDED_LARGE_PREVIEW_OK >16 MiB true-detail decode, shared viewer leases, bounded concurrency, byte exhaustion, interruption and slot recovery verified")
         } finally { fixture.delete() }
     }

@@ -41,39 +41,6 @@ public final class FgRounderOriginalPreviews {
         this.cloud=cloud;
     }
 
-    private static String digest(String input)throws Exception{
-        byte[] hash=MessageDigest.getInstance("SHA-256").digest(
-            input.getBytes(java.nio.charset.StandardCharsets.UTF_8));
-        StringBuilder result=new StringBuilder(hash.length*2);
-        for(byte b:hash)result.append(String.format(Locale.ROOT,"%02x",b&255));
-        return result.toString();
-    }
-    private File cache(String path,long size,long modified)throws Exception{
-        String identity=cloud.metadataScope()+":"+path;
-        String key=digest((size<0?identity:identity+":"+size+":"+modified)+":hq-v4");
-        File shard=new File(new File(context.getFilesDir(),"rounder-original-preview-v1"),
-            key.substring(0,2));
-        if(!shard.isDirectory()&&!shard.mkdirs())
-            throw new IOException("Private original-preview cache unavailable");
-        return new File(shard,key+".jpg");
-    }
-    private static boolean validJpeg(File file){
-        if(!file.isFile()||file.length()<100||System.currentTimeMillis()-file.lastModified()>CACHE_LIFETIME_MS)return false;
-        try(FileInputStream in=new FileInputStream(file)){
-            return in.read()==0xff&&in.read()==0xd8&&in.read()==0xff;
-        }catch(Exception ignored){return false;}
-    }
-    private static void prune(File shard){
-        File[] files=shard.listFiles((d,name)->name.endsWith(".jpg"));
-        if(files==null)return;
-        Arrays.sort(files,Comparator.comparingLong(File::lastModified).reversed());
-        long used=0;
-        // 256 shards x 2 MiB ~= 512 MiB maximum private derived-thumbnail budget.
-        for(int i=0;i<files.length;i++){
-            used+=files[i].length();
-            if(i>=600||used>2L*1024*1024)files[i].delete();
-        }
-    }
     /** A slot stays locked until its viewer and all native tile reads have finished. */
     public static final class OriginalSourceLease implements java.io.Closeable{
         private final File file;
@@ -182,74 +149,85 @@ public final class FgRounderOriginalPreviews {
                 decoder.setAllocator(ImageDecoder.ALLOCATOR_SOFTWARE);
             });
     }
-    /** A JPEG for a still-image library card, generated from the ORIGINAL. */
-    public InputStream openStill(String path)throws Exception{
-        return openStill(path,-1L,0L);
-    }
-
+    /** Exact source-derived preview; never substitute an unrelated thumbnail. */
+    public InputStream openStill(String path)throws Exception{return openStill(path,-1L,0L);}
     public InputStream openStill(String path,long size,long modified)throws Exception{
-        if(path==null||!path.startsWith("/")||
-           !FgTeraboxClient.image(path)||path.toLowerCase(Locale.ROOT).endsWith(".gif"))
-            throw new IOException("Not a still-image path");
-        String openedScope=cloud.metadataScope();cloud.requireScope(openedScope);
-        File cached=cache(path,size,modified);
-        if(validJpeg(cached)){
-            return new FileInputStream(cached);
-        }
-        DECODERS.acquire();
-        try{
-            if(validJpeg(cached))return new FileInputStream(cached);
-            cloud.requireScope(openedScope);
-            Bitmap result;
-            try(InputStream source=cloud.openRangeStream(path,0)){
-                result=decodeOriginalPreview(context,source,size);
-            }
-            try{cloud.requireScope(openedScope);}catch(Exception changed){result.recycle();throw changed;}
-            File temp=new File(cached.getParentFile(),
-                cached.getName()+"."+java.util.UUID.randomUUID()+".part");
+        String scope=cloud.metadataScope();cloud.requireScope(scope);
+        if(path==null||!path.startsWith("/")||!FgTeraboxClient.image(path)||path.toLowerCase(Locale.ROOT).endsWith(".gif"))
+            throw new IOException("Not a still image");
+        String identity=FgDerivedPreviewCache.cloudIdentity(scope,path,"",size,modified,"original-still");
+        InputStream result=FgDerivedPreviewCache.open(context,identity,()->{
+            Bitmap bitmap=original(path,size);
+            return new FgDerivedPreviewCache.Produced(bitmap,modified>0&&size>=0);
+        });
+        try{cloud.requireScope(scope);return result;}catch(Exception changed){result.close();throw changed;}
+    }
+    private Bitmap original(String path,long size)throws Exception{
+        // Ranged document decoding is attempted even for large originals.
+        // The fallback still obeys the existing two-slot 64 MiB limits.
+        String scope=cloud.metadataScope();cloud.requireScope(scope);
+        if(size>0){
             try{
-                try(FileOutputStream out=new FileOutputStream(temp)){
-                    if(!result.compress(Bitmap.CompressFormat.JPEG,90,out))
-                        throw new IOException("Original preview encoding failed");
-                }
-                if(!temp.renameTo(cached)){
-                    if(!validJpeg(cached))
-                        throw new IOException("Could not commit original preview");
-                }
-            }finally{
-                result.recycle();
-                temp.delete();
-            }
-            if(!validJpeg(cached))throw new IOException("Encoded preview invalid");
-            WRITES.incrementAndGet();prune(cached.getParentFile());
-            return new FileInputStream(cached);
-        }finally{
-            DECODERS.release();
+                Bitmap result=decodePreviewSource(ImageDecoder.createSource(context.getContentResolver(),
+                    FgTeraboxDocumentsProvider.uriForAccount(scope,path,size)));
+                try{cloud.requireScope(scope);return result;}catch(Exception changed){result.recycle();throw changed;}
+            }catch(InterruptedIOException interrupted){throw interrupted;}
+            catch(Exception unavailable){cloud.requireScope(scope);}
+        }
+        try(InputStream source=cloud.openRangeStream(path,0)){
+            Bitmap result=decodeOriginalPreview(context,source,size);
+            try{cloud.requireScope(scope);return result;}catch(Exception changed){result.recycle();throw changed;}
         }
     }
-
-    /** Shared visible-preview path for Nexus, Rounder and Fusion. Cached source
-     * detail wins; a small server image is never upscaled into a detailed preview. */
-    public InputStream openPreview(String path,long size,long modified,String parent,int page,boolean allowOriginal)throws Exception{
-        String openedScope=cloud.metadataScope();cloud.requireScope(openedScope);
+    private FgDerivedPreviewCache.Produced produce(String path,long size,long modified,String objectId,
+            String parent,int page,boolean allowOriginal)throws Exception{
+        String scope=cloud.metadataScope();cloud.requireScope(scope);
         boolean still=FgTeraboxClient.image(path)&&!path.toLowerCase(Locale.ROOT).endsWith(".gif");
-        if(still){
-            File cached=cache(path,size,modified);
-            if(validJpeg(cached))return new FileInputStream(cached);
-        }
-        boolean sufficient=false;
-        try(InputStream source=cloud.openThumbnail(path,parent,page)){
-            BitmapFactory.Options bounds=new BitmapFactory.Options();bounds.inJustDecodeBounds=true;
-            BitmapFactory.decodeStream(source,null,bounds);
-            sufficient=Math.max(bounds.outWidth,bounds.outHeight)>=1440;
-        }catch(Exception unavailable){if(!still||!allowOriginal)throw unavailable;}
-        if(still&&allowOriginal&&!sufficient&&(size<0||size<=MAX_ORIGINAL_PREVIEW_BYTES)){
-            try{return openStill(path,size,modified);}
-            catch(java.io.InterruptedIOException cancelled){throw cancelled;}
-            catch(InterruptedException cancelled){Thread.currentThread().interrupt();throw cancelled;}
-            catch(Exception unavailable){cloud.requireScope(openedScope);}
-        }
-        cloud.requireScope(openedScope);
-        return cloud.openThumbnail(path,parent,page);
+        boolean video=FgRounderVideoPreviews.isVideo(path);
+        String revision=FgDerivedPreviewCache.identity(objectId,Long.toString(size),Long.toString(modified));
+        Bitmap quick=null;
+        try{
+            try(InputStream thumbnail=cloud.openVersionedThumbnail(path,parent,page,revision)){
+                quick=decodePreview(thumbnail);
+            }catch(InterruptedIOException interrupted){throw interrupted;}
+            catch(Exception unavailable){cloud.requireScope(scope);}
+            if(quick!=null&&Math.max(quick.getWidth(),quick.getHeight())>=1080){
+                Bitmap result=quick;quick=null;
+                return new FgDerivedPreviewCache.Produced(result,modified>0&&size>=0);
+            }
+            if(allowOriginal&&(still||video)){
+                try{
+                    Bitmap result=still?original(path,size):FgRounderVideoPreviews.cloudFrame(cloud,path,size);
+                    if(result!=null){
+                        try{cloud.requireScope(scope);}catch(Exception changed){result.recycle();throw changed;}
+                        return new FgDerivedPreviewCache.Produced(result,modified>0&&size>=0);
+                    }
+                }catch(InterruptedIOException interrupted){throw interrupted;}
+                catch(InterruptedException interrupted){Thread.currentThread().interrupt();throw interrupted;}
+                catch(Exception unavailable){cloud.requireScope(scope);}
+            }
+            if(quick==null)throw new IOException("Original and provider preview unavailable");
+            Bitmap result=quick;quick=null;
+            // Small server previews are temporary degraded results, not HD.
+            return new FgDerivedPreviewCache.Produced(result,false);
+        }finally{if(quick!=null)quick.recycle();}
+    }
+    private String previewIdentity(String scope,String path,String objectId,long size,long modified,boolean allowOriginal){
+        return FgDerivedPreviewCache.cloudIdentity(scope,path,objectId,size,modified,allowOriginal?"visible":"server-only");
+    }
+    public Bitmap loadPreview(String path,long size,long modified,String objectId,String parent,int page,boolean allowOriginal)throws Exception{
+        String scope=cloud.metadataScope();cloud.requireScope(scope);
+        Bitmap result=FgDerivedPreviewCache.load(context,previewIdentity(scope,path,objectId,size,modified,allowOriginal),
+            ()->produce(path,size,modified,objectId,parent,page,allowOriginal));
+        cloud.requireScope(scope);return result;
+    }
+    public InputStream openPreview(String path,long size,long modified,String parent,int page,boolean allowOriginal)throws Exception{
+        return openPreview(path,size,modified,"",parent,page,allowOriginal);
+    }
+    public InputStream openPreview(String path,long size,long modified,String objectId,String parent,int page,boolean allowOriginal)throws Exception{
+        String scope=cloud.metadataScope();cloud.requireScope(scope);
+        InputStream result=FgDerivedPreviewCache.open(context,previewIdentity(scope,path,objectId,size,modified,allowOriginal),
+            ()->produce(path,size,modified,objectId,parent,page,allowOriginal));
+        try{cloud.requireScope(scope);return result;}catch(Exception changed){result.close();throw changed;}
     }
 }

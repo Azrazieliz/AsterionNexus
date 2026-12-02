@@ -15,21 +15,24 @@ import kotlin.math.abs
  * The catalogue remains the source of order and identity. No original is
  * decoded or acquired merely to establish a gallery layout. */
 internal object NexusGalleryRows {
+    private val observed=android.util.LruCache<String,Float>(12000)
+    fun known(key:String,fallback:Float):Float=observed.get(key)?:fallback
+    fun remember(key:String,ratio:Float){observed.put(key,ratio)}
     data class Row(val start:Int,val end:Int,val sum:Float)
     fun ratio(value:Float):Float=if(value.isFinite()&&value>0f)value.coerceIn(.18f,8f) else 1f
     fun plan(values:List<Float>,density:Int):List<Row>{
-        val target=density.coerceIn(2,5).toFloat()
+        val target=density.coerceIn(2,5)*.76f
         val rows=ArrayList<Row>()
         var first=0
         while(first<values.size){
             val initial=ratio(values[first])
-            val wide=if(density<=3)1.45f else target*.9f
+            val wide=if(density<=3)1.65f else target*.9f
             if(initial>=wide){
                 rows.add(Row(first,first+1,initial));first++;continue
             }
             var end=first+1
             var sum=initial
-            while(end<values.size&&end-first<7){
+            while(end<values.size&&end-first<density.coerceIn(2,5)+1){
                 val next=ratio(values[end])
                 if(next>=wide&&sum>=target*.65f)break
                 if(sum>=target*.8f&&abs(sum-target)<=abs(sum+next-target))break
@@ -62,7 +65,7 @@ internal fun <T> NexusAdaptiveGallery(
         val current=keys.toHashSet()
         ratios.keys.toList().filterNot{it in current}.forEach{ratios.remove(it)}
     }
-    val proportions=entries.map{NexusGalleryRows.ratio(ratios[keyOf(it)]?:initialRatio(it))}
+    val proportions=entries.map{NexusGalleryRows.ratio(ratios[keyOf(it)]?:NexusGalleryRows.known(keyOf(it),initialRatio(it)))}
     val rows=remember(proportions,density){NexusGalleryRows.plan(proportions,density)}
     val list=rememberLazyListState()
     val onVisibleCurrent by rememberUpdatedState(onVisible)
@@ -100,7 +103,7 @@ internal fun <T> NexusAdaptiveGallery(
                 // An incomplete portrait row must not stretch to screen height.
                 // A single landscape can use the entire width.
                 val cap=if(count==1&&row.sum>=1.45f)width*.72f else width/density.coerceIn(2,5)*1.45f
-                val height=if(index==rows.lastIndex)naturalHeight.coerceAtMost(cap) else naturalHeight
+                val height=naturalHeight.coerceAtMost(cap.coerceAtLeast(width*.44f))
                 Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(1.dp)){
                     for(i in row.start until row.end){
                         val item=entries[i]
@@ -108,6 +111,7 @@ internal fun <T> NexusAdaptiveGallery(
                         key(id){
                             cell(item,Modifier.width((height*proportions[i]).coerceAtLeast(1.dp)).height(height)){measured->
                                 val value=NexusGalleryRows.ratio(measured)
+                                NexusGalleryRows.remember(id,value)
                                 if(abs((ratios[id]?:initialRatio(item))-value)>.015f)ratios[id]=value
                             }
                         }
