@@ -114,6 +114,8 @@ fun interface NexusArtworkOpener {
 val LocalNexusArtworkOpener=staticCompositionLocalOf<NexusArtworkOpener?>{null}
 typealias NexusArtworkRenderer = @Composable (String,String,Modifier,()->Unit,(Boolean)->Unit)->Unit
 val LocalNexusArtworkRenderer=staticCompositionLocalOf<NexusArtworkRenderer?>{null}
+typealias NexusArtworkPreviewRenderer = @Composable (String,String,Modifier,androidx.compose.ui.layout.ContentScale,Boolean,((Float)->Unit)?)->Boolean
+val LocalNexusArtworkPreviewRenderer=staticCompositionLocalOf<NexusArtworkPreviewRenderer?>{null}
 
 /** Media processing activity uses the existing Core job and checkpoint APIs.
  * Specialist settings remain contextual; no separate scheduler or review state. */

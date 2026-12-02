@@ -480,20 +480,20 @@ class DefaultLocalAiRuntimeGateway(
         return runCatching {
             if (timeoutWindowMs > 0L) {
                 withTimeoutOrNull(timeoutWindowMs) {
-                    backend.execute(request, reporter)
+                    NativeInferenceCancellation.withRequest(request) { backend.execute(request, reporter) }
                 } ?: AiExecutionResult(
                     ok = false,
                     status = "timeout",
                     message = "Task exceeded execution timeout",
                 )
             } else {
-                backend.execute(request, reporter)
+                NativeInferenceCancellation.withRequest(request) { backend.execute(request, reporter) }
             }
         }.getOrElse { error ->
             if (error is CancellationException) {
                 AiExecutionResult(
                     ok = false,
-                    status = "cancelled",
+                    status = if (error is NativeInferenceCancelledException && error.deadline) "timeout" else "cancelled",
                     message = error.message ?: "cancelled",
                 )
             } else {

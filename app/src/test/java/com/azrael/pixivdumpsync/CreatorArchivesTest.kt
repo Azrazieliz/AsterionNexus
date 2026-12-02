@@ -4,6 +4,19 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class CreatorArchivesTest {
+    @Test fun batchedCreatorScanRetainsLateExactMatchesAndSeparateProviderIdentities(){
+        val matches=CreatorArchives.CreatorCandidates(listOf("雪花","Example Artist"))
+        repeat(200){n->matches.add(ArchiveCreator(CreatorArchiveHost.KEMONO,"patreon",n.toString(),"Example Artist reference $n"))}
+        val first=ArchiveCreator(CreatorArchiveHost.KEMONO,"fanbox","snow","雪花")
+        val second=ArchiveCreator(CreatorArchiveHost.COOMER,"fansly","snow","雪花")
+        val exact=ArchiveCreator(CreatorArchiveHost.KEMONO,"patreon","exact","Example Artist")
+        listOf(first,second,exact,first).forEach(matches::add)
+        val results=matches.results()
+        assertEquals(setOf(first,second,exact),results.take(3).toSet())
+        assertEquals(43,results.size)
+        assertEquals(1,results.count{it.url==first.url})
+    }
+
     private val creator=ArchiveCreator(CreatorArchiveHost.PAWCHIVE,"patreon","1234","Test Artist")
 
     @Test fun exactCreatorNamesAndHandlesSurviveUnicodeAndSeparators(){

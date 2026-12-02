@@ -95,16 +95,23 @@ object NexusCloudPublication {
             while(true){
                 val page=registry.acquiredPage(offset,200)
                 for(item in page){
+                    // A cloud location or unrelated owner import sharing these
+                    // bytes is not evidence of another acquisition request.
+                    if(!item.sourceKind.startsWith("downloader/")&&item.sourceKind !in setOf(
+                            "downloader-direct","nexus-comic","nexus-novel","nexus-assembly",
+                            "nexus-video-edit","nexus-derivative","nexus-translation"))continue
                     val uri=NexusLibraryProvider.uriFor(context,item.sha256)
                     if(!registry.localPresent(item))continue
                     val scope=targetUploadScope(context,item) ?: continue
+                    if(category(item)=="x"&&!com.azrael.pixivdumpsync.XPhotoQueue(context).use{it.publicationAllowed(uri.toString(),scope)})continue
+                    if(category(item)=="kuroha"&&!com.azrael.pixivdumpsync.AppDb(context).use{it.publicationAllowed(uri.toString(),scope,item.displayName)})continue
                     // Scoped intake can share a content hash with an original
                     // previously published to another account. That receipt
                     // is not proof of publication to this account.
                     val assigned=if(recordedUploadScope(item)!=null)
-                        queue.hasScopedPublication(uri.toString(),scope)
+                        queue.hasPublicationObligation(uri.toString(),scope,category(item),item.displayName)
                     else queue.hasAnyPublication(uri.toString())
-                    if(!assigned)queue.enqueueScoped(category(item),item.displayName,uri,scope)
+                    if(!assigned)withArtworkIntakeLock(context){queue.enqueueScoped(category(item),item.displayName,uri,scope)}
                 }
                 if(page.size<200)break
                 offset+=page.size
@@ -124,21 +131,17 @@ object NexusCloudPublication {
     // Automatic artwork synchronisation may not fill the phone while
     // publication is blocked. These are transient backpressure thresholds,
     // not limits on the cloud catalogue or the number of followed creators.
-    private val verifiedArtworkFolders=mutableMapOf<String,Long>()
-    private val artworkIntakeMonitor=Any()
+    private val verifiedArtworkFolders=java.util.concurrent.ConcurrentHashMap<String,Long>()
     internal fun <T> withArtworkIntakeLock(context:Context,action:()->T):T {
-        val lockFile=java.io.File(context.filesDir,"nexus-artwork-ingress.lock")
-        synchronized(artworkIntakeMonitor){
-            java.io.RandomAccessFile(lockFile,"rw").use{file->
-                file.channel.lock().use{return action()}
-            }
-        }
+        return NexusPublicationLock.withLock(context.filesDir){action()}
     }
-    @Synchronized internal fun artworkIngressScope(context:Context,category:String):String{
+    internal fun artworkIngressScope(context:Context,category:String,source:String?=null):String{
         require(category=="x"||category=="kuroha")
         val scope=uploadScope(context)?:throw ArtworkIngressDeferred("Artwork sync waiting for a connected TeraBox publication account")
-        val usage=NexusRegistry(context).artworkStagingUsage()
-        if(usage[0]>=32||usage[1]>=128L*1024*1024){
+        val registry=NexusRegistry(context)
+        val usage=registry.artworkStagingUsage()
+        val recovering=source!=null&&registry.hasArtworkIntake(category,scope,source)
+        if((usage[0]>=32||usage[1]>=128L*1024*1024)&&!recovering){
             NduCloudScheduler.requestImmediate(context)
             throw ArtworkIngressDeferred("Artwork sync waiting for pending TeraBox publications; no new originals fetched")
         }
@@ -163,42 +166,67 @@ object NexusCloudPublication {
     }
 
     internal fun stage(context:Context,input:InputStream,name:String,mime:String,category:String,
-                       source:String,length:Long,sha:String?=null,requestedUploadScope:String?=null):NexusRegistry.Item {
+                       source:String,length:Long,sha:String?=null,requestedUploadScope:String?=null,
+                       stop:()->Boolean={false},
+                       publicationGate:(NexusRegistry.Item,()->Unit)->Unit={_,submit->submit()}):NexusRegistry.Item {
         fun ingest(stream:InputStream):NexusRegistry.Item {
+            if(stop())throw java.util.concurrent.CancellationException("Acquisition authorization changed")
             val item=NexusRegistry(context).ingestForPublication(
                 stream,name,mime,"downloader/"+category,requestedUploadScope ?: "device",source,length,sha)
-            enqueueIfConnected(context,item)
+            if(stop())throw java.util.concurrent.CancellationException("Acquisition authorization changed before publication")
+            publicationGate(item){enqueueIfConnected(context,item)}
             return item
         }
         if(category !in setOf("x","kuroha") || !mime.startsWith("image/"))return ingest(input)
         // Serialize intake across Android processes. The lock is automatically
         // released on process death; no persistent reservation can strand capacity.
         return withArtworkIntakeLock(context){
-                val scope=artworkIngressScope(context,category)
+                val scope=artworkIngressScope(context,category,source)
                 if(requestedUploadScope!=scope)throw ArtworkIngressDeferred("Artwork account changed during acquisition")
-                val usage=NexusRegistry(context).artworkStagingUsage()
-                val remaining=128L*1024*1024-usage[1]
-                if(remaining<=0 || (length>=0 && length>remaining))throw ArtworkIngressDeferred("Artwork requires more transient staging capacity than is available")
-                val bounded=object:java.io.FilterInputStream(input){
-                    private var readBytes=0L
-                    private fun account(count:Int):Int {
-                        if(count>0){
-                            if(count.toLong()>remaining-readBytes)throw ArtworkIngressDeferred("Artwork exceeds available temporary staging capacity")
-                            readBytes+=count
-                        }
-                        return count
+                val checked=object:java.io.FilterInputStream(input){
+                    private fun checkAuthorization(){
+                        if(stop())throw java.util.concurrent.CancellationException("Acquisition authorization changed")
+                        if(uploadScope(context)!=scope)throw ArtworkIngressDeferred("Artwork account changed during acquisition")
                     }
-                    override fun read():Int { val byte=super.read(); if(byte>=0)account(1);return byte }
-                    override fun read(buffer:ByteArray,offset:Int,length:Int):Int=account(super.read(buffer,offset,length))
+                    override fun read():Int {checkAuthorization();return super.read()}
+                    override fun read(buffer:ByteArray,offset:Int,length:Int):Int{checkAuthorization();return super.read(buffer,offset,length)}
                 }
-                ingest(bounded)
+                try{ingest(checked)}catch(problem:java.io.IOException){
+                    if(problem.message?.contains("temporary storage capacity")==true)
+                        throw ArtworkIngressDeferred("Artwork sync waiting for temporary storage capacity; partial bytes retained")
+                    throw problem
+                }
         }
     }
+    internal fun resumeStaged(context:Context,category:String,source:String,scope:String,name:String,mime:String,
+                              stop:()->Boolean,
+                              publicationGate:(NexusRegistry.Item,()->Unit)->Unit={_,submit->submit()}):NexusRegistry.Item? =
+        withArtworkIntakeLock(context){
+            val registry=NexusRegistry(context)
+            val item=registry.findSourceIdentity("downloader/"+category,scope,source)
+            if(item==null||!registry.localPresent(item)){
+                if(!registry.hasReadyArtworkIntake(category,scope,source))return@withArtworkIntakeLock null
+                // READY bytes were already verified before the interrupted
+                // registry commit. Recover them before any provider request.
+                return@withArtworkIntakeLock stage(context,java.io.ByteArrayInputStream(byteArrayOf()),name,mime,
+                    category,source,-1L,requestedUploadScope=scope,stop=stop,publicationGate=publicationGate)
+            }
+            check(registry.verifyOriginal(item)){"Retained artwork failed verification"}
+            if(stop())throw java.util.concurrent.CancellationException("Acquisition authorization changed")
+            publicationGate(item){enqueueIfConnected(context,item)}
+            item
+        }
     private fun recordedUploadScope(item:NexusRegistry.Item):String?=
         item.accountKey.takeIf{item.sourceKind.startsWith("downloader/")&&it.matches(Regex("[0-9a-f-]{36}"))}
 
     private fun targetUploadScope(context:Context,item:NexusRegistry.Item):String?{
-        if(item.sourceKind!="nexus-translation")return recordedUploadScope(item) ?: uploadScope(context)
+        if(item.sourceKind!="nexus-translation"){
+            recordedUploadScope(item)?.let{return it}
+            // Legacy automatic artwork has no reliable account provenance.
+            // Reconnection alone must not invent a new cloud obligation.
+            if(item.sourceKind in setOf("downloader/x","downloader/kuroha"))return null
+            return uploadScope(context)
+        }
         val registry=NexusRegistry(context)
         if(!registry.hasTranslationSource(item.sha256))return null
         val sourceAccounts=registry.translationSourceAccounts(item.sha256)
@@ -211,10 +239,10 @@ object NexusCloudPublication {
         return uploadScope(context)
     }
 
-    @Synchronized fun enqueueIfConnected(context:Context,item:NexusRegistry.Item):Boolean{
-        val scope=targetUploadScope(context,item) ?: return false
+    fun enqueueIfConnected(context:Context,item:NexusRegistry.Item):Boolean=withArtworkIntakeLock(context){
+        val scope=targetUploadScope(context,item) ?: return@withArtworkIntakeLock false
         val uri=NexusLibraryProvider.uriFor(context,item.sha256)
-        return runCatching{
+        runCatching{
             NduCloudQueue(context).use{it.enqueueScoped(category(item),item.displayName,uri,scope)}
             NduCloudScheduler.requestImmediate(context)
             true
@@ -222,10 +250,11 @@ object NexusCloudPublication {
     }
     fun status(context:Context,item:NexusRegistry.Item):String{
         val uri=NexusLibraryProvider.uriFor(context,item.sha256).toString()
+        val scope=targetUploadScope(context,item)?:return "Waiting for TeraBox publication · "+item.displayName
         return runCatching{
             NduCloudQueue(context).use{
-                val proof=it.receiptFor(uri)
-                if(proof!=null&&canPublish(context))"TeraBox verified · "+item.displayName
+                val proof=it.receiptForPublication(uri,scope,category(item),item.displayName)
+                if(proof!=null)"TeraBox verified · "+item.displayName
                 else if(it.stateFor(category(item),uri)!=null)"TeraBox publication pending · "+item.displayName
                 else "Waiting for TeraBox publication · "+item.displayName
             }

@@ -354,6 +354,8 @@ public final class AsterionControlBridgeProvider extends ContentProvider {
         }
         if (ctx.getPackageName().startsWith("com.azrael.pixivdumpsync") ||
             ctx.getPackageName().startsWith("com.asterion.nexus")) {
+            evidence.put("java_crash_signatures", com.azrael.pixivdumpsync.CrashDiagnostics.signatures(ctx));
+            evidence.put("private_crash_messages_exported", false);
             JSONObject video = videoFlowEvidence(ctx);
             evidence.put("videoflow", video)
                 .put("engine_telemetry_available",
@@ -368,8 +370,20 @@ public final class AsterionControlBridgeProvider extends ContentProvider {
                     .put("worker_state_verified",false));
             }
         }
-        return evidence.put("android_historical_exits", exits)
+        evidence.put("android_historical_exits", exits)
             .put("android_historical_exits_count", exits.length());
+        // Keep the authenticated Binder response usable even when several
+        // independent crash and provider records are present at once.
+        if (evidence.toString().length() > 7300) {
+            JSONObject video = evidence.optJSONObject("videoflow");
+            if (video != null) {
+                JSONArray failures = video.optJSONArray("recent_failed_items");
+                while (failures != null && failures.length() > 1 && evidence.toString().length() > 7300)
+                    failures.remove(failures.length() - 1);
+                video.put("failure_details_bounded", true);
+            }
+        }
+        return evidence;
     }
 
     private static Bundle reply(JSONObject result) {

@@ -12,10 +12,15 @@ import ai.onnxruntime.OnnxTensor
 import ai.onnxruntime.OrtEnvironment
 import ai.onnxruntime.OrtSession
 import ai.onnxruntime.TensorInfo
+import com.ailm.android.runtime.ai.AiExecutionRequest
+import com.ailm.android.runtime.ai.NativeInferenceCancellation
 import com.ailm.android.runtime.ai.RuntimeOutputMapper
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.runBlocking
 import java.io.File
 import java.nio.FloatBuffer
 import java.security.MessageDigest
+import java.util.UUID
 import kotlin.math.max
 import kotlin.math.roundToInt
 
@@ -30,10 +35,41 @@ internal class AnimePersonDetector(private val context: Context) {
         val regions: List<AnimePersonBoxDecoder.Region>,
         val status: String,
     ) : AutoCloseable {
-        override fun close() { if (!bitmap.isRecycled) bitmap.recycle() }
+        @Synchronized override fun close() { if (!bitmap.isRecycled) bitmap.recycle() }
     }
 
-    fun detect(image: File): Detection {
+    fun detect(image: File, automationGeneration: Long? = null, timeoutMs: Long = 6_000L): Detection {
+        val requestId = UUID.randomUUID().toString()
+        val request = AiExecutionRequest(
+            sessionId = requestId, taskId = requestId, taskType = "detection",
+            modelId = MODEL_ASSET, version = MODEL_SHA, runtimeHint = "onnx", attempt = 1,
+            deadlineAtMs = System.currentTimeMillis() + timeoutMs.coerceIn(1L, 6_000L),
+            payload = if (automationGeneration != null) mapOf("automation_generation" to automationGeneration)
+                else mapOf("independent_request" to true),
+        )
+        // Keep the JNI call on a separate coroutine. Interrupting the caller
+        // cancels that coroutine and reaches its native RunOptions immediately.
+        val completed = java.util.concurrent.atomic.AtomicReference<Detection?>()
+        try {
+            return runBlocking(Dispatchers.IO) {
+                try {
+                    NativeInferenceCancellation.withRequest(request) {
+                        detectNative(image).also { completed.set(it) }
+                    }
+                } catch (failure: Throwable) {
+                    completed.getAndSet(null)?.close()
+                    throw failure
+                }
+            }
+        } catch (failure: Throwable) {
+            // Also covers cancellation after JNI completed but before the
+            // bitmap result was delivered back to the blocked caller.
+            completed.getAndSet(null)?.close()
+            throw failure
+        }
+    }
+
+    private fun detectNative(image: File): Detection {
         require(image.isFile && image.length() > 0L) { "Source file is unreadable" }
         val bitmap = decodeBounded(image)
             ?: throw IllegalArgumentException("Artwork could not be decoded")
@@ -49,7 +85,7 @@ internal class AnimePersonDetector(private val context: Context) {
                     OnnxTensor.createTensor(
                         environment, FloatBuffer.wrap(input), longArrayOf(1, 3, 640, 640),
                     ).use { tensor ->
-                        session.run(mapOf(name to tensor)).use { result ->
+                        NativeInferenceCancellation.run(session, mapOf(name to tensor)).use { result ->
                             val output = result.iterator().next().value
                             val shape = (output.info as? TensorInfo)?.shape ?: longArrayOf()
                             RuntimeOutputMapper.flatten(output.value) to shape

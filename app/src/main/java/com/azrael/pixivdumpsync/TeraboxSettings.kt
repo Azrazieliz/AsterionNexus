@@ -21,27 +21,56 @@ object TeraboxSettings {
     private const val TOKEN_KEY = "encrypted_oauth_access_token"
     private const val DIRECTORY_KEY = "remote_directory"
     private const val ENABLED_KEY = "cloud_enabled"
+    private const val SCOPE_KEY = "publication_scope"
+
+    internal class Session(val scope:String,val token:String,val directory:String){
+        override fun toString()="Open Platform session"
+    }
+    private fun change(context:Context,edit:(android.content.SharedPreferences)->Unit){
+        CloudUploadQueue(context).use{queue->queue.changeAuthorization{
+            val prefs=context.getSharedPreferences(PREFS,Context.MODE_PRIVATE)
+            edit(prefs)
+            queue.recordAuthorization(prefs.getString(SCOPE_KEY,"").orEmpty(),
+                prefs.getString(DIRECTORY_KEY,"").orEmpty(),prefs.getBoolean(ENABLED_KEY,false))
+        }}
+    }
+    @Synchronized internal fun session(context:Context):Session?{
+        val prefs=context.getSharedPreferences(PREFS,Context.MODE_PRIVATE)
+        if(prefs.getString(SCOPE_KEY,"").isNullOrBlank()&&prefs.contains(TOKEN_KEY))change(context){
+            check(it.edit().putString(SCOPE_KEY,java.util.UUID.randomUUID().toString()).commit()){"Open Platform account binding could not be saved"}
+        }
+        // A single preference snapshot keeps the encrypted token and its
+        // opaque identity together while another screen replaces credentials.
+        val values=prefs.all
+        if(values[ENABLED_KEY]!=true)return null
+        val scope=values[SCOPE_KEY] as? String?:return null
+        val folder=values[DIRECTORY_KEY] as? String?:return null
+        if(!validDirectory(folder))return null
+        val token=decrypt(values[TOKEN_KEY] as? String?:return null)?:return null
+        CloudUploadQueue(context).use{it.recordAuthorization(scope,folder,true,onlyIfAbsent=true)}
+        return Session(scope,token,folder).takeIf{stillAuthorized(context,it)}
+    }
+    internal fun stillAuthorized(context:Context,session:Session):Boolean=
+        AppPower.enabled(context)&&CloudUploadQueue(context).use{it.authorized(session.scope,session.directory)}
 
     fun enabled(context: Context): Boolean =
         NduSettings.cloudOnly(context) &&
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             .getBoolean(ENABLED_KEY, false)
 
-    fun setEnabled(context: Context, enabled: Boolean) {
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-            .edit().putBoolean(ENABLED_KEY, enabled).apply()
+    @Synchronized fun setEnabled(context: Context, enabled: Boolean) {
+        change(context){check(it.edit().putBoolean(ENABLED_KEY,enabled).commit()){"Open Platform setting could not be saved"}}
     }
 
     fun remoteDirectory(context: Context): String =
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             .getString(DIRECTORY_KEY, "").orEmpty()
 
-    fun setRemoteDirectory(context: Context, directory: String) {
+    @Synchronized fun setRemoteDirectory(context: Context, directory: String) {
         require(validDirectory(directory)) {
             "Use your full TeraBox Open Platform application folder."
         }
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-            .edit().putString(DIRECTORY_KEY, directory.trimEnd('/')).apply()
+        change(context){check(it.edit().putString(DIRECTORY_KEY,directory.trim().trimEnd('/')).commit()){"Open Platform destination could not be saved"}}
     }
 
     fun validDirectory(directory: String): Boolean {
@@ -74,7 +103,7 @@ object TeraboxSettings {
             }.generateKey()
     }
 
-    fun saveAccessToken(context: Context, token: String) {
+    @Synchronized fun saveAccessToken(context: Context, token: String) {
         val value = token.trim()
         require(value.isNotEmpty()) { "Access token is empty" }
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
@@ -83,19 +112,24 @@ object TeraboxSettings {
         val ciphertext = Base64.encodeToString(
             cipher.doFinal(value.toByteArray(Charsets.UTF_8)), Base64.NO_WRAP
         )
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-            .edit().putString(TOKEN_KEY, "$iv:$ciphertext").apply()
+        change(context){prefs->
+            val scope=if(decrypt(prefs.getString(TOKEN_KEY,null).orEmpty())==value)
+                prefs.getString(SCOPE_KEY,null)?:java.util.UUID.randomUUID().toString()
+            else java.util.UUID.randomUUID().toString()
+            check(prefs.edit().putString(TOKEN_KEY,"$iv:$ciphertext").putString(SCOPE_KEY,scope).commit()){"Open Platform credentials could not be saved"}
+        }
     }
 
-    fun clearAccessToken(context: Context) {
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-            .edit().remove(TOKEN_KEY).putBoolean(ENABLED_KEY, false).apply()
+    @Synchronized fun clearAccessToken(context: Context) {
+        change(context){check(it.edit().remove(TOKEN_KEY).remove(SCOPE_KEY).putBoolean(ENABLED_KEY,false).commit()){"Open Platform logout could not be saved"}}
     }
 
     fun accessToken(context: Context): String? {
         val encoded = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             .getString(TOKEN_KEY, null) ?: return null
-        return runCatching {
+        return decrypt(encoded)
+    }
+    private fun decrypt(encoded:String):String? = runCatching {
             val parts = encoded.split(':', limit = 2)
             require(parts.size == 2)
             val cipher = Cipher.getInstance("AES/GCM/NoPadding")
@@ -105,5 +139,4 @@ object TeraboxSettings {
             )
             String(cipher.doFinal(Base64.decode(parts[1], Base64.NO_WRAP)), Charsets.UTF_8)
         }.getOrNull()
-    }
 }

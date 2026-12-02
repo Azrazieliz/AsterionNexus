@@ -74,7 +74,8 @@ internal object NexusArtworkAnalysis {
 
     internal fun analyze(activity: Activity, uri: Uri, mime: String, name: String): String {
         val id=register(activity,uri,mime,name)
-        val response = StandaloneRuntime.runAutonomousImageWorkflow(mapOf("image_id" to id, "retain_original_location" to true))
+        val response = StandaloneRuntime.runAutonomousImageWorkflow(mapOf("image_id" to id,
+            "retain_original_location" to true, "independent_request" to true))
         val details = StandaloneRuntime.viewerDetails(id)
         return buildString {
             append(response["message"]?.toString()?.take(200) ?: if (response["ok"] == true)

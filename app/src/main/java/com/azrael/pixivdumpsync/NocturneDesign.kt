@@ -101,6 +101,7 @@ object NocturneDesign {
              onTap: () -> Unit): TextView = text(context, label, 13f,
         if (selected) background else secondary, selected).apply {
         gravity = Gravity.CENTER
+        minHeight = px(context, 48)
         setPadding(px(context, 14), px(context, 10), px(context, 14), px(context, 10))
         background = touch(context, if (selected) primary else raised, 18,
             if (selected) primary else border)
@@ -127,6 +128,24 @@ object NocturneDesign {
         addView(right, LinearLayout.LayoutParams(0, -2, 1f).apply {
             leftMargin = px(context, gap)
         })
+    }
+
+    /** Two equal-width specialist cards, with a reserved second column on odd rows. */
+    fun appendTwoColumn(parent: LinearLayout, card: View, gap: Int = 8) {
+        val context=parent.context
+        val last=parent.getChildAt(parent.childCount-1) as? LinearLayout
+        val row=if(last?.tag=="nexus-two-column-row" && last.getChildAt(1)?.tag=="nexus-column-space"){
+            last.removeViewAt(1);last
+        }else row(context).apply {
+            tag="nexus-two-column-row"
+            gravity=Gravity.TOP
+            parent.addView(this,lp(context,gap))
+        }
+        row.addView(card,LinearLayout.LayoutParams(0,-2,1f).apply{
+            if(row.childCount==1)leftMargin=px(context,gap)
+        })
+        if(row.childCount==1)row.addView(View(context).apply{tag="nexus-column-space"},
+            LinearLayout.LayoutParams(0,1,1f).apply{leftMargin=px(context,gap)})
     }
 
     fun brandMark(context: Context, dp: Int = 44): android.widget.ImageView =

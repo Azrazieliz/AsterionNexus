@@ -136,6 +136,7 @@ def check():
     assert "seedBundledReferenceKnowledge()" in runtime
     assert "owner_taxonomy_20261128" in runtime and "parsed.tags.size == 1278" in runtime
     owner_taxonomy_regression()
+    automation_execution_regression()
     preview_cursor_regression()
     review_uri_regression()
     viewer=(APP/"java/com/asterion/nexus/NexusImageViewerActivity.kt").read_text(encoding="utf-8")
@@ -144,13 +145,17 @@ def check():
     assert 'NexusImageViewerActivity' in [attr(x,"name").split(".")[-1] for x in application.findall("activity")], "Integrated viewer not registered"
     shared=(APP/"java/com/asterion/nexus/NexusGalleryViewer.kt").read_text(encoding="utf-8")
     assert 'NexusImageSurface(item' in viewer and 'event.calculateZoom()' in shared and 'PointerEventPass.Initial' in shared, "One shared original viewer required"
-    assert 'NexusOriginalImage.decode(context,item.uri,staging,viewport)' in shared
+    assert 'NexusOriginalImage.decode(context,item.uri,viewport)' in shared
     assert 'ImageDecoder.createSource(context.contentResolver,uri)' in shared
-    assert 'received != size' in shared and 'client.open(path)' in shared, "Cloud image viewing must use the selected original"
+    original_previews=(ROOT/"rounder/src/main/java/com/openlocal/office/core/FgRounderOriginalPreviews.java").read_text(encoding="utf-8")
+    assert 'client.open(path)' in shared and 'stageOriginal(context,it,size)' in shared, "Cloud fallback must use the selected original and the common bounded source lease"
+    assert 'received!=expectedSize' in original_previews and 'MAX_ORIGINAL_PREVIEW_BYTES' in original_previews
+    assert 'tryLock()' in original_previews and 'slot<2' in original_previews and 'OriginalSourceLease' in original_previews
+    assert 'nexus-image-' not in shared, "Unbounded random original staging is forbidden"
     assert 'HorizontalPager(state=pager' in shared and 'pager.settledPage' in shared
     assert 'NexusGalleryDialog(images,chosen' in cloud_media
-    assert 'NexusImageRegion.decode(decoded.source,request)' in shared
-    assert 'finally{staging.delete()}' in shared
+    assert 'decoded.withSource{NexusImageRegion.decode(it,request)}' in shared
+    assert 'active?.close()' in shared and 'lease?.close()' in shared, "Source lease must outlive tiles and close when its viewer is disposed"
     assert 'NexusArtworkMetadataActivity.open(activity,item.uri' in shared
     assert 'case "Books":' in registry and 'case "Other":' in registry
     assert "VerticalPager(state=pager" in shell and "setVolume(0f,0f)" in shell
@@ -265,12 +270,12 @@ def artwork_ingress_regression(registry):
     assert "NduSettings.stillAuthorized" in admission and "ArtworkIngressDeferred" in admission
     x=(APP/"java/com/azrael/pixivdumpsync/XPhotoEngine.kt").read_text(encoding="utf-8")
     assert 'db.next(targetSource,automatic)' in x and 'requestImmediate(context,true,targetSource)' in x
-    assert x.index('artworkIngressScope(context,"x")') < x.index('fetchPhoto(context,photo.photo,uploadScope)')
+    assert x.index('artworkIngressScope(context,"x",photo.photo)') < x.index('fetchPhoto(context,photo.photo,uploadScope,gate)')
     assert 'requestedUploadScope=uploadScope' in x
     assert 'sourceAllowsTransfer(photo.source,automatic,photo.id)' in x
     assert 'enqueuePhotos(db,source,post,newestModes())' in x and 'enqueuePhotos(db,source,post,2)' in x
     pixiv=(APP/"java/com/azrael/pixivdumpsync/FileStore.kt").read_text(encoding="utf-8")
-    assert pixiv.index('artworkIngressScope(context,"kuroha")') < pixiv.index("URL(imageUrl).openConnection()")
+    assert pixiv.index('artworkIngressScope(context,"kuroha",imageUrl)') < pixiv.index("URL(imageUrl).openConnection()")
     assert 'requestedUploadScope=uploadScope' in pixiv
     print("PASS: artwork acquisition scope isolation and staging accounting SQL fixtures")
 
@@ -316,7 +321,7 @@ def cloud_account_regression():
         ("TeraBoxRemoteOriginals.kt","remote_originals","account_scope,id","id",
          {"id":"same","url_cipher":"encrypted","category":"book","filename":"book.epub",
           "destination":"/Books","created_at":1,"updated_at":1,"state":"VERIFIED","remote_path":"/Books/book.epub"}),
-        ("NduCloudQueue.kt","jobs","category,content_uri,account_scope","category,content_uri",
+        ("NduCloudQueue.kt","jobs","category,content_uri,account_scope,obligation_key","category,content_uri,obligation_key",
          {"category":"book","name":"book.epub","content_uri":"content://local/book","state":"VERIFIED",
           "remote_path":"/Books/book.epub","remote_size":12}),
     ):
@@ -347,10 +352,12 @@ def cloud_account_regression():
     assert 'FgTeraboxClient.forScope(context,scope)' in index
     assert 'DELETE FROM objects WHERE scope<>?' not in index
     assert 'return FgTeraboxClient.forScope(context,pinned)' in provider
-    # Exercise the actual v4 -> v5 migration statement on a populated ledger.
+    # Exercise preserved historical destination binding on a populated ledger.
     queue=(donor/"NduCloudQueue.kt").read_text(encoding="utf-8")
     ddl=re.search(r'db\.execSQL\("""(CREATE TABLE jobs\(.*?)"""\)',queue,re.S).group(1)
-    migration=re.search(r'db\.execSQL\("(ALTER TABLE jobs ADD COLUMN destination_folder TEXT)"\)',queue).group(1)
+    # Version 6 rebuilds additively to separate destination/name obligations.
+    # Exercise the historical v4 destination addition and the current schema.
+    migration="ALTER TABLE jobs ADD COLUMN destination_folder TEXT"
     with sqlite3.connect(":memory:") as db:
         db.execute(ddl.replace("destination_folder TEXT,",""))
         for account,state in (("account-a","VERIFIED"),("account-b","PENDING")):
@@ -403,6 +410,40 @@ def preview_cursor_regression():
     for part in (discovery,refresh,save,upsert):
         assert not any(token in part for token in ("submitOriginal(","scanSourceNow(","addVideo(","VideoEngine.launch(","ResourceDownloads.")), "Public discovery must not submit acquisition"
     print("PASS: online discovery preserves backfill state and cannot submit originals")
+
+def automation_execution_regression():
+    runtime=(ROOT/"fusion/src/main/java/com/ailm/android/runtime/StandaloneRuntime.kt").read_text(encoding="utf-8")
+    inspection=runtime.split("private fun applyAutomationImageInspection(",1)[1].split("private data class NativeTaggerModel",1)[0]
+    duplicate=inspection.split("if (duplicate != null)",1)[1].split("\n        resolutionStore.upsertImageFingerprint(",1)[0]
+    assert 'reviewType = "duplicate_candidate"' in duplicate
+    assert '"owner_approval_required" to true' in duplicate
+    assert 'state = "review_pending"' in duplicate
+    assert 'pipelineComplete = false, organizationComplete = false' in duplicate
+    assert not any(token in inspection for token in (
+        "organizeContentCategory(", "storageProvider.delete(", "storageProvider.move(", "hostArtworkMove(",
+    )), "Duplicate discovery cannot move or delete an original before owner approval"
+    workflow=runtime.split("private fun runAutonomousImageWorkflowLocked(",1)[1].split("private fun automationImagePreflight(",1)[0]
+    assert 'payload["automation_generation"]' in workflow and 'automationRunIsCurrent(generation)' in workflow
+    assert 'commitAutomationResult(generation)' in workflow
+    assert 'AutomationEnrichmentRunner.run(' in workflow
+    assert '} + "nsfw_classification").distinct()' in workflow, "Required safety inference cannot disappear when a model is missing"
+    worker=(ROOT/"fusion/src/main/java/com/ailm/android/workers/SetupWorkers.kt").read_text(encoding="utf-8")
+    assert '"automation_generation" to generation' in worker
+    assert 'expectedGeneration = generation' in worker
+    assert 'registerAutomationWork(generation)' in worker
+    assert 'finishAutomationControl(generation)' in worker
+    detector=(ROOT/"fusion/src/main/java/com/ailm/android/runtime/AnimePersonDetector.kt").read_text(encoding="utf-8")
+    korean=(ROOT/"fusion/src/main/java/com/ailm/android/runtime/ai/NexusKoreanBookOcr.kt").read_text(encoding="utf-8")
+    for source in (detector,korean):
+        assert 'runBlocking(Dispatchers.IO)' in source
+        assert 'NativeInferenceCancellation.withRequest(request)' in source
+        assert not re.search(r'\b(?:session|det|rec)\.run\(',source), "Specialist JNI must use the shared cancellable RunOptions"
+    assert 'NativeInferenceCancellation.run(session,' in detector
+    assert 'timeoutMs.coerceIn(1L, 6_000L)' in detector
+    assert 'automationGeneration = if (stopOnAutomationCancel) generation else null' in runtime
+    assert 'NativeInferenceCancellation.run(det,' in korean and 'NativeInferenceCancellation.run(rec,' in korean
+    assert '"independent_request" to true' in korean and 'System.currentTimeMillis()+180_000L' in korean
+    print("PASS: automation generation barriers, required safety dispatch, and owner-approved duplicate resolution contract")
 
 def owner_taxonomy_regression():
     import hashlib

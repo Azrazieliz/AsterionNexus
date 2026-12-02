@@ -12,12 +12,37 @@ import com.azrael.galleryflow.GalleryDetailActivity
 import com.asterion.videoflow.VideoDb
 import com.asterion.videoflow.VideoEngine
 import java.net.URI
-import java.util.concurrent.Executors
 
 /** Visual creator-following previews shared by X and Kyora, matching Pixiv's archive hierarchy. */
 object CreatorPreviews {
     private val ui=NocturneDesign
-    private val images=Executors.newFixedThreadPool(3)
+    private val images=PreviewLoadExecutor.create(3)
+    private fun <T> request(view:ImageView,key:String,work:()->T,render:(ImageView,T)->Unit){
+        val target=java.lang.ref.WeakReference(view)
+        val token=key to Any()
+        view.tag=token
+        view.setImageDrawable(null)
+        val generation=java.util.concurrent.atomic.AtomicInteger()
+        var job:java.util.concurrent.Future<*>?=null
+        fun start(){
+            val ticket=generation.incrementAndGet()
+            job?.cancel(true);images.purge()
+            job=images.submit{
+                if(target.get()?.tag!==token)return@submit
+                val outcome=runCatching{work()}
+                android.os.Handler(android.os.Looper.getMainLooper()).post{
+                    val current=target.get()
+                    if(current!=null&&current.isAttachedToWindow&&current.tag===token&&ticket==generation.get())
+                        outcome.onSuccess{render(current,it)}
+                }
+            }
+        }
+        view.addOnAttachStateChangeListener(object:android.view.View.OnAttachStateChangeListener{
+            override fun onViewAttachedToWindow(v:android.view.View){if(v.tag===token)start()}
+            override fun onViewDetachedFromWindow(v:android.view.View){generation.incrementAndGet();job?.cancel(true);images.purge()}
+        })
+        if(view.isAttachedToWindow)start()
+    }
     private fun tile(a:Activity,parent:LinearLayout,title:String,source:String,click:()->Unit,
                      render:(ImageView)->Unit){
         val c=ui.card(a)
@@ -50,17 +75,19 @@ object CreatorPreviews {
             12f,ui.secondary),ui.lp(a,7))
     }
     fun galleryThumbnail(a:Activity,view:ImageView,uriValue:String?,remoteUrl:String?){
+        val app=a.applicationContext
         val local=uriValue?.takeIf{it.isNotBlank()}
-        val remote=remoteUrl?.takeIf{it.startsWith("https://") || it.startsWith("http://")}
+        val remote=remoteUrl?.takeIf{it.startsWith("https://")||it.startsWith("http://")}
         if(local!=null){
-            images.execute{
-                val bitmap=runCatching{
-                    a.contentResolver.loadThumbnail(Uri.parse(local),Size(256,256),null)
-                }.getOrNull()
-                if(bitmap!=null)view.post{view.setImageBitmap(bitmap)}
-                else if(remote!=null)view.post{RemoteImageLoader.load(a,view,remote,remote)}
+            request(view,"gallery:$local:$remote",{
+                runCatching{com.asterion.nexus.NexusMediaPreviews.load(app,Uri.parse(local))}.getOrNull()
+                    ?:runCatching{app.contentResolver.loadThumbnail(Uri.parse(local),Size(720,720),null)}.getOrNull()
+            }){target,bitmap->
+                if(bitmap!=null)target.setImageBitmap(bitmap)
+                else if(remote!=null)RemoteImageLoader.load(app,target,remote,remote)
             }
-        }else if(remote!=null)RemoteImageLoader.load(a,view,remote,remote)
+        }else if(remote!=null)RemoteImageLoader.load(app,view,remote,remote)
+        else view.setImageDrawable(null)
     }
     fun x(a:Activity,p:LinearLayout){
         val previews=XPhotoQueue(a).use{db->
@@ -111,18 +138,16 @@ object CreatorPreviews {
     }
     fun sourceThumbnail(a:Activity,view:ImageView,sourceUrl:String){
         if(!SearchRanking.validUrl(sourceUrl))return
-        images.execute{
-            val preview=runCatching{
-                val page=org.jsoup.Jsoup.connect(sourceUrl).userAgent("Mozilla/5.0 Android")
-                    .timeout(12000).maxBodySize(500000).get()
-                val result=page.selectFirst("meta[property=og:image]")?.attr("content")
-                    ?:page.selectFirst("meta[name=twitter:image]")?.attr("content")
-                    ?:page.selectFirst("article img[src]")?.absUrl("src")
-                val url=java.net.URI(page.location()).resolve(result.orEmpty()).toString()
-                url.takeIf{SearchRanking.validUrl(it)}
-            }.getOrNull()
-            if(preview!=null)view.post{RemoteImageLoader.load(a,view,preview,sourceUrl)}
-        }
+        val app=a.applicationContext
+        request(view,"source:$sourceUrl",{
+            val page=org.jsoup.Jsoup.connect(sourceUrl).userAgent("Mozilla/5.0 Android")
+                .timeout(12000).maxBodySize(500000).get()
+            val result=page.selectFirst("meta[property=og:image]")?.attr("content")
+                ?:page.selectFirst("meta[name=twitter:image]")?.attr("content")
+                ?:page.selectFirst("article img[src]")?.absUrl("src")
+            val url=java.net.URI(page.location()).resolve(result.orEmpty()).toString()
+            url.takeIf{SearchRanking.validUrl(it)}
+        }){target,preview->if(preview!=null)RemoteImageLoader.load(app,target,preview,sourceUrl)}
     }
     fun syncKyoraVideos(a:Activity):Int{
         val sites=GalleryDb(a).use{it.listEntities().filter{row->row.selected}}

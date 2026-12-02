@@ -69,9 +69,37 @@ object CreatorArchiveUi {
         val saved=LinearLayout(a).apply{orientation=LinearLayout.VERTICAL}
         val posts=LinearLayout(a).apply{orientation=LinearLayout.VERTICAL}
         lateinit var openCreator:(ArchiveCreator,Int)->Unit
-        var runningSearch:Thread?=null
-        val searchVersion=java.util.concurrent.atomic.AtomicInteger()
+        var searchWork=LatestSuggestionWork()
+        var postsWork=LatestSuggestionWork()
         var lastCreators=savedResults(a)
+        var selectedCreator:String?=null
+        var backRegistered=false
+        var detached=false
+        val back=object:androidx.activity.OnBackPressedCallback(false){
+            override fun handleOnBackPressed(){
+                postsWork.close();postsWork=LatestSuggestionWork()
+                selectedCreator=null;isEnabled=false
+                posts.removeAllViews();posts.visibility=android.view.View.GONE
+                results.visibility=android.view.View.VISIBLE;saved.visibility=android.view.View.VISIBLE
+                status.text=""
+            }
+        }
+        fun registerBack(){
+            if(!backRegistered){
+                (a as? androidx.activity.OnBackPressedDispatcherOwner)?.onBackPressedDispatcher?.addCallback(back)
+                backRegistered=true
+            }
+        }
+        body.addOnAttachStateChangeListener(object:android.view.View.OnAttachStateChangeListener{
+            override fun onViewAttachedToWindow(view:android.view.View){
+                if(detached){searchWork=LatestSuggestionWork();postsWork=LatestSuggestionWork();detached=false}
+                registerBack()
+            }
+            override fun onViewDetachedFromWindow(view:android.view.View){
+                detached=true;searchWork.close();postsWork.close();back.remove();backRegistered=false
+            }
+        })
+        if(body.isAttachedToWindow)registerBack()
 
         fun queue(items:List<ArchivePost>,completePost:Boolean=false) {
             val selected=items.map{ArchiveContent.filtered(section,it)}.filter{it.files.isNotEmpty()}
@@ -118,16 +146,25 @@ object CreatorArchiveUi {
                     }
                 }
                 c.addView(toggle,ui.lp(a,5))
-                c.addView(ui.action(a,"SYNC NEW + CONTINUE BACKFILL",true){
-                    CreatorArchiveScheduler.scanNow(a)
-                    status.text="Background sync requested; reopen this page for latest status"
-                },ui.lp(a,7))
-                c.addView(ui.action(a,"CHECK NEW POSTS",true){openCreator(creator,0)},ui.lp(a,7))
-                c.addView(ui.action(a,"REMOVE SAVED CREATOR",false){
+                val progress=ui.text(a,"",11f,ui.secondary)
+                val sync=ui.action(a,"Sync this creator",true){}
+                sync.setOnClickListener{
+                    sync.isEnabled=false;progress.text="Checking saved source preferences…"
+                    CreatorArchiveScheduler.scanNow(a.applicationContext,creator){message->
+                        a.runOnUiThread{
+                            if(!a.isFinishing&&!a.isDestroyed&&c.isAttachedToWindow){
+                                sync.isEnabled=true;progress.text=message
+                            }
+                        }
+                    }
+                }
+                c.addView(sync,ui.lp(a,7));c.addView(progress,ui.lp(a,4))
+                c.addView(ui.action(a,"View posts",true){openCreator(creator,0)},ui.lp(a,7))
+                c.addView(ui.action(a,"Unfollow",false){
                     CreatorArchiveStore.set(a,creator,false)
                     renderSaved()
                 },ui.lp(a,6))
-                saved.addView(c,ui.lp(a,8))
+                ui.appendTwoColumn(saved,c)
             }
         }
 
@@ -149,18 +186,24 @@ object CreatorArchiveUi {
                     renderSaved()
                     status.text="Saved "+creator.name+"; periodic updates scheduled."
                 },ui.lp(a,5))
-                results.addView(c,ui.lp(a,8))
+                ui.appendTwoColumn(results,c)
             }
         }
 
         openCreator={creator,offset->
-            posts.removeAllViews()
-            status.text="Loading ${creator.host.title} ${creator.service} posts at offset $offset…"
-            thread(name="asterion-archive-posts") {
-                val outcome=runCatching{CreatorArchives.posts(creator,offset)}
+            selectedCreator=creator.url;back.isEnabled=true
+            results.visibility=android.view.View.GONE;saved.visibility=android.view.View.GONE
+            posts.visibility=android.view.View.VISIBLE;posts.removeAllViews()
+            posts.addView(ui.action(a,"Back to creators",false){back.handleOnBackPressed()},ui.lp(a,5))
+            status.text="Loading ${creator.name} · page ${offset/50+1}…"
+            val requestWork=postsWork
+            requestWork.submit({CreatorArchives.posts(creator,offset)}){token,outcome->
                 a.runOnUiThread{
+                    if(postsWork!==requestWork||!requestWork.isCurrent(token)||selectedCreator!=creator.url||a.isFinishing||a.isDestroyed||!body.isAttachedToWindow)
+                        return@runOnUiThread
                     outcome.onFailure {
                         status.text="${creator.host.title} unavailable: ${it.message ?: "Unknown error"}"
+                        posts.addView(ui.action(a,"Retry this page",true){openCreator(creator,offset)},ui.lp(a,7))
                         if(!directory)posts.addView(ui.action(a,"OPEN ORIGINAL ARCHIVE PAGE",false){
                             openUrl(a,creator.url)
                         },ui.lp(a,7))
@@ -171,7 +214,8 @@ object CreatorArchiveUi {
                         header.addView(ui.text(a,creator.host.title+" · "+creator.service+" · "+creator.id,
                             12f,ui.secondary),ui.lp(a,6))
                         if(!directory)header.addView(ui.action(a,"OPEN IN BROWSER",false){openUrl(a,creator.url)},ui.lp(a,5))
-                        header.addView(ui.action(a,"SAVE CREATOR",false){
+                        if(offset>0)header.addView(ui.action(a,"Previous page",false){openCreator(creator,(offset-50).coerceAtLeast(0))},ui.lp(a,5))
+                        header.addView(ui.action(a,"Follow creator",false){
                             CreatorArchiveStore.set(a,creator,true);renderSaved()
                         },ui.lp(a,5))
                         posts.addView(header,ui.lp(a,8))
@@ -179,7 +223,7 @@ object CreatorArchiveUi {
                             "No posts returned on this page. This may be an empty archive or an incomplete upstream import.",
                             12f,ui.secondary),ui.lp(a,7))
                         else{
-                            posts.addView(ui.action(a,"QUEUE NEXT 40 UNQUEUED FILES · REPEAT TO COMPLETE PAGE",true){
+                            posts.addView(ui.action(a,"Queue next 40 files",true){
                                 queue(page)
                             },ui.lp(a,10))
                             page.map{it to ArchiveContent.filtered(section,it)}.filter{it.second.files.isNotEmpty()}.forEach{(original,post)->
@@ -204,7 +248,7 @@ object CreatorArchiveUi {
                                 posts.addView(card,ui.lp(a,8))
                             }
                             if(page.size>=50 && offset<50000)posts.addView(
-                                ui.action(a,"BACKFILL · NEXT 50 POSTS",true){
+                                ui.action(a,"Next page",true){
                                     openCreator(creator,offset+50)
                                 },ui.lp(a,12))
                         }
@@ -224,16 +268,15 @@ object CreatorArchiveUi {
             if(name.length !in 2..150){
                 status.text="Enter a creator name or profile URL"
             }else{
-                val version=searchVersion.incrementAndGet()
-                runningSearch?.interrupt()
+                back.handleOnBackPressed()
                 pref(a).edit().putInt("platform",filter.selectedItemPosition).apply()
                 status.text="Looking up creators…"
                 results.removeAllViews();posts.removeAllViews()
                 lastCreators=emptyList()
-                runningSearch=thread(name="asterion-creator-search") {
-                    val outcome=runCatching{CreatorArchives.search(name)}
+                val requestWork=searchWork
+                requestWork.submit({CreatorArchives.search(name)}){token,outcome->
                     a.runOnUiThread {
-                        if(version!=searchVersion.get()||a.isFinishing||a.isDestroyed||
+                        if(searchWork!==requestWork||!requestWork.isCurrent(token)||a.isFinishing||a.isDestroyed||
                             !body.isAttachedToWindow)return@runOnUiThread
                         outcome.onSuccess{
                             remember(a,name,it.creators)

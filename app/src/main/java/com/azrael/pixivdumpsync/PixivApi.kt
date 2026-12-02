@@ -50,12 +50,15 @@ class PixivApi(private val context: Context) {
     )
 
     private var csrfToken: String? = null
+    private val sessionCookie=SessionStore.cookie(context).orEmpty()
+    private val sessionAccount=SessionStore.pixivUserIdFromCookie(context)
+    private val requestCookies:PixivCookieHandler
 
     init {
         if (!SessionStore.isLoggedIn(context)) {
             throw IOException("Pixiv session is not connected.")
         }
-        NetworkCookies.install(context)
+        requestCookies=NetworkCookies.install(context)
     }
 
     fun userProfile(userId: String): UserProfile {
@@ -190,7 +193,8 @@ class PixivApi(private val context: Context) {
     }
 
     fun currentUserId(): String {
-        SessionStore.pixivUserIdFromCookie(context)?.let { return it }
+        requireCurrentSession()
+        sessionAccount?.let { return it }
 
         val root = getJson("$BASE/ajax/settings/self?lang=en")
         val body = root.optJSONObject("body") ?: throw IOException("Pixiv account data unavailable.")
@@ -359,6 +363,16 @@ class PixivApi(private val context: Context) {
         body: String?,
         csrf: String?
     ): String {
+        requireCurrentSession()
+        return requestCookies.withSession(sessionCookie){
+            requestTextForSession(urlString,method,body,csrf).also{requireCurrentSession()}
+        }
+    }
+    private fun requireCurrentSession(){
+        if(!SessionStore.isLoggedIn(context)||SessionStore.cookie(context)!=sessionCookie)
+            throw IOException("Pixiv account changed; retry with the connected account")
+    }
+    private fun requestTextForSession(urlString:String,method:String,body:String?,csrf:String?):String{
         val conn = URL(urlString).openConnection() as HttpURLConnection
         NetworkRequestRegistry.register(conn)
         try {

@@ -34,7 +34,7 @@ object FileStore {
         // outbox already assigns it to this exact account. Never guess.
         val old=registry.findSourceFileScoped("downloader/kuroha",filename,"device")?:return null
         val uri=com.asterion.nexus.NexusLibraryProvider.uriFor(context,old.sha256).toString()
-        return old.takeIf{NduCloudQueue(context).use{q->q.hasScopedPublication(uri,scope)}}
+        return old.takeIf{NduCloudQueue(context).use{q->q.hasPublicationObligation(uri,scope,"kuroha",filename)}}
     }
     fun findUri(context: Context, filename: String): Uri? =
         findUriForScope(context,filename,NduSettings.currentAccountScope(context))
@@ -43,20 +43,45 @@ object FileStore {
         val registry=com.asterion.nexus.NexusRegistry(context)
         scopedOriginal(context,filename,scope)?.let{item->
             val uri=com.asterion.nexus.NexusLibraryProvider.uriFor(context,item.sha256)
-            if(registry.localPresent(item)||NduCloudQueue(context).use{it.receiptForScoped(uri.toString(),scope)!=null})return uri
+            if(registry.localPresent(item)||NduCloudQueue(context).use{it.receiptForPublication(uri.toString(),scope,"kuroha",filename)!=null})return uri
         }
         return findLegacyUri(context,filename)
     }
     internal fun publicationVerified(context:Context,filename:String,scope:String):Boolean{
         val item=scopedOriginal(context,filename,scope)?:return false
         val uri=com.asterion.nexus.NexusLibraryProvider.uriFor(context,item.sha256).toString()
-        return NduCloudQueue(context).use{it.receiptForScoped(uri,scope)?.size==item.length}
+        return NduCloudQueue(context).use{it.receiptForPublication(uri,scope,"kuroha",filename)?.size==item.length}
     }
-    internal fun ensureLegacyPublication(context:Context,filename:String,scope:String){
-        if(scopedOriginal(context,filename,scope)!=null)return
+    internal fun workPublicationVerified(context:Context,db:AppDb,id:String,
+                                         scope:String=NduSettings.currentAccountScope(context)):Boolean{
+        if(scope.isBlank()||!db.isWorkDoneAndBookmarked(id))return false
+        val expected=db.workPageCount(id)?:return false
+        if(expected<=0)return false
+        val names=db.savedPageFilenames(id)
+        if(names.size!=expected)return false
+        return names.all{filename->
+            if(Thread.currentThread().isInterrupted)throw InterruptedException()
+            publicationVerified(context,filename,scope)
+        }
+    }
+    internal fun ensureLegacyPublication(context:Context,filename:String,scope:String,grant:PixivSourceGrant){
+        val gate:(com.asterion.nexus.NexusRegistry.Item,()->Unit)->Unit={item,submit->
+            AppDb(context).use{db->db.commitPublicationGrant(
+                com.asterion.nexus.NexusLibraryProvider.uriFor(context,item.sha256).toString(),scope,filename,grant,submit)}
+        }
+        scopedOriginal(context,filename,scope)?.let{item->
+            // A process may have died after registry commit but before the
+            // outbox insert. Repeating the exact obligation is idempotent.
+            if(!SyncControl.isStopping()&&NduSettings.currentAccountScope(context)==scope)
+                com.asterion.nexus.NexusCloudPublication.withArtworkIntakeLock(context){
+                    gate(item){com.asterion.nexus.NexusCloudPublication.enqueueIfConnected(context,item)}
+                }
+            return
+        }
         val uri=findLegacyUri(context,filename)?:return
         context.contentResolver.openInputStream(uri)?.use{input->
-            com.asterion.nexus.NexusCloudPublication.stage(context,input,filename,mimeFor(filename),"kuroha",uri.toString(),-1L,requestedUploadScope=scope)
+            com.asterion.nexus.NexusCloudPublication.stage(context,input,filename,mimeFor(filename),"kuroha",uri.toString(),-1L,requestedUploadScope=scope,
+                stop={SyncControl.isStopping()||!AppDb(context).use{it.sourceAllowed(grant)}},publicationGate=gate)
         }?:throw IOException("Existing artwork is not readable")
     }
     internal fun findLegacyUri(context:Context,filename:String):Uri?{
@@ -97,16 +122,17 @@ object FileStore {
         return files.toList()
     }
 
-    fun saveImage(
+    internal fun saveImage(
         context: Context,
         imageUrl: String,
         filename: String,
         referer: String,
         knownMissing: Boolean = false,
-        requestedUploadScope:String?=null
+        requestedUploadScope:String?=null,
+        grant:PixivSourceGrant
     ) {
         FileSaveLockPolicy.forFilename(filename) {
-            saveImageForFilename(context, imageUrl, filename, referer, knownMissing,requestedUploadScope)
+            AppDb(context).use{db->saveImageForFilename(context, imageUrl, filename, referer, knownMissing,requestedUploadScope,grant,db)}
         }
     }
 
@@ -116,11 +142,20 @@ object FileStore {
         filename: String,
         referer: String,
         knownMissing: Boolean,
-        requestedUploadScope:String?
+        requestedUploadScope:String?,
+        grant:PixivSourceGrant,
+        db:AppDb
     ) {
-        val uploadScope=com.asterion.nexus.NexusCloudPublication.artworkIngressScope(context,"kuroha")
+        fun stopped()=SyncControl.isStopping()||!db.sourceAllowed(grant)
+        if(stopped())throw com.asterion.nexus.ArtworkIngressDeferred("Pixiv artwork waiting for its source authorization")
+        val uploadScope=com.asterion.nexus.NexusCloudPublication.artworkIngressScope(context,"kuroha",imageUrl)
         if(requestedUploadScope!=null&&requestedUploadScope!=uploadScope)
             throw com.asterion.nexus.ArtworkIngressDeferred("Pixiv publication account changed before acquisition")
+        val gate:(com.asterion.nexus.NexusRegistry.Item,()->Unit)->Unit={item,submit->
+            db.commitPublicationGrant(com.asterion.nexus.NexusLibraryProvider.uriFor(context,item.sha256).toString(),uploadScope,filename,grant,submit)
+        }
+        if(com.asterion.nexus.NexusCloudPublication.resumeStaged(context,"kuroha",imageUrl,uploadScope,
+                filename,mimeFor(filename),stop=::stopped,publicationGate=gate)!=null)return
         if(!knownMissing && findUriForScope(context,filename,uploadScope)!=null)return
         val conn = URL(imageUrl).openConnection() as HttpURLConnection
         NetworkRequestRegistry.register(conn)
@@ -135,7 +170,8 @@ object FileStore {
             conn.inputStream.buffered().use { input ->
                 val guard = object : java.io.FilterInputStream(input) {
                     override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
-                        if (SyncControl.isStopping()) throw SyncCancelledException()
+                        if(!SyncControl.checkpoint())throw SyncCancelledException()
+                        if(stopped())throw com.asterion.nexus.ArtworkIngressDeferred("Pixiv artwork waiting for its source authorization")
                         return super.read(buffer, offset, length)
                     }
                 }
@@ -149,10 +185,12 @@ object FileStore {
                     header, header.size)
                 com.asterion.nexus.NexusCloudPublication.stage(
                     context, guard, filename, mime, "kuroha", imageUrl,
-                    conn.contentLengthLong.coerceAtLeast(-1L),requestedUploadScope=uploadScope)
+                    conn.contentLengthLong.coerceAtLeast(-1L),requestedUploadScope=uploadScope,
+                    stop=::stopped,publicationGate=gate)
             }
         } catch (problem: Exception) {
             if (SyncControl.isStopping()) throw SyncCancelledException()
+            if(!db.sourceAllowed(grant))throw com.asterion.nexus.ArtworkIngressDeferred("Pixiv artwork waiting for its source authorization")
             throw problem
         } finally {
             NetworkRequestRegistry.unregister(conn)

@@ -191,7 +191,7 @@ private fun ContinuationPreview(entry:NexusRegistry.Continuation,video:Boolean,e
     }
 }
 
-private fun checkPlaybackSource(context: Context, entry: NexusRegistry.Continuation) {
+internal fun checkPlaybackSource(context: Context, entry: NexusRegistry.Continuation) {
     val uri = entry.uri()
     if (uri.authority != FgTeraboxDocumentsProvider.AUTHORITY) return
     val file = FgTeraboxDocumentsProvider.scopedFile(uri)

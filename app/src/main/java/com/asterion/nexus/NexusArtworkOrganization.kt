@@ -93,7 +93,9 @@ object NexusArtworkOrganization{
         val selected=runCatching{FgTeraboxDocumentsProvider.scopedFile(Uri.parse(r.sourceUri))}.getOrElse{return blocked("Explicitly scoped artwork source required")}
         val config=settings(c,selected.scope)
         if(!config.enabled||!inside(selected.path,config.source))return blocked("Cloud artwork organization not enabled for this ingress folder")
-        fun stop()=Thread.currentThread().isInterrupted||StandaloneRuntime.automationPauseRequested()||settings(c,selected.scope)!=config
+        fun stop()=Thread.currentThread().isInterrupted||
+            (r.automationGeneration?.let{!StandaloneRuntime.automationRunIsCurrent(it)} ?: false)||
+            settings(c,selected.scope)!=config
         return try{
             validateRoots(config.source,config.destination)
             check(r.bytes==selected.size&&r.bytes in 1..(256L*1024*1024)){"Artwork source size not supported"}
@@ -124,7 +126,7 @@ object NexusArtworkOrganization{
             check(!stop()){"Artwork organization paused"}
             val binding=NexusCloudOperations.ArtworkBinding(r.imageId,r.sourceUri,r.sha,r.sourceFolder,r.sourceRelative,
                 targetPath.removePrefix(config.destination+"/"))
-            val receipt=NexusCloudOperations.move(c,remote,target,filename,true,binding)
+            val receipt=NexusCloudOperations.move(c,remote,target,filename,true,binding,canProceed={ !stop() })
             if(receipt.state!="MOVED")blocked("Remote move requires reconciliation: "+receipt.state)
             else mapOf("ok" to true,"status" to "organized","uri" to FgTeraboxDocumentsProvider.uriForAccount(selected.scope,targetPath,r.bytes).toString(),
                 "folder" to r.folders.joinToString("/"),"filename" to filename,"sequence" to counter,"source_cleanup_pending" to false)

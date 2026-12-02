@@ -10,14 +10,15 @@ import com.azrael.galleryflow.GalleryDb
 
 /**
  * One shared persistent outbox for Kuroha & Kyora. Downloads are never deleted,
- * nor are credentials stored in this database. Only successful create/rapid
- * upload API responses mark a file uploaded.
+ * nor are credentials stored in this database. Completion requires an exact,
+ * account-bound readback receipt. Pause and cancellation retain all evidence.
  */
 class NduCloudQueue(context: Context) :
-    SQLiteOpenHelper(context,"nocturne_ndus_queue.db",null,5) {
+    SQLiteOpenHelper(context,"nocturne_ndus_queue.db",null,6) {
     private val app=context.applicationContext
     data class Job(val category:String,val name:String,val uri:String,
-                   val attempts:Int,val state:String,val accountScope:String="",val destination:String?=null)
+                   val attempts:Int,val state:String,val accountScope:String="",val destination:String?=null,
+                   val obligationKey:String="")
     data class Status(val pending:Int,val completed:Int,val lastError:String?,
                       val verificationPending:Int=0,val lastVerifiedPath:String?=null)
     override fun onCreate(db:SQLiteDatabase) {
@@ -30,27 +31,27 @@ class NduCloudQueue(context: Context) :
             retry_after INTEGER NOT NULL DEFAULT 0,
             last_error TEXT,
             remote_path TEXT,remote_size INTEGER,remote_fs_id INTEGER,
-            remote_md5 TEXT,verified_at INTEGER,
+            remote_md5 TEXT,verified_at INTEGER,receipt_path TEXT,
             account_scope TEXT NOT NULL DEFAULT '',
             destination_folder TEXT,
-            PRIMARY KEY(category,content_uri,account_scope)
+            obligation_key TEXT NOT NULL DEFAULT '',
+            PRIMARY KEY(category,content_uri,account_scope,obligation_key)
         )""")
+        db.execSQL("CREATE INDEX jobs_scope_state ON jobs(account_scope,state,retry_after)")
     }
     override fun onUpgrade(db:SQLiteDatabase,oldVersion:Int,newVersion:Int) {
-        check(oldVersion in 1..4&&newVersion==5){"Unsupported upload ledger migration"}
-        if(oldVersion==4){
-            // Preserve all queued jobs, account identities and existing receipts.
-            db.execSQL("ALTER TABLE jobs ADD COLUMN destination_folder TEXT")
-            return
-        }
+        check(oldVersion in 1..5&&newVersion==6){"Unsupported upload ledger migration"}
         val columns=mutableSetOf<String>()
         db.rawQuery("PRAGMA table_info(jobs)",null).use{c->while(c.moveToNext())columns.add(c.getString(1))}
         db.execSQL("ALTER TABLE jobs RENAME TO jobs_legacy")
+        db.execSQL("DROP INDEX IF EXISTS jobs_scope_state")
         onCreate(db)
         val fields=listOf("category","name","content_uri","state","attempts","retry_after","last_error",
-            "remote_path","remote_size","remote_fs_id","remote_md5","verified_at")
+            "remote_path","remote_size","remote_fs_id","remote_md5","verified_at","account_scope","destination_folder","receipt_path")
         val select=fields.joinToString(","){name->when{
             name=="state"->"CASE WHEN state='UPLOADED' THEN 'VERIFY_PENDING' ELSE state END"
+            name=="account_scope"&&name !in columns->"''"
+            name=="receipt_path"&&name !in columns&&"remote_path" in columns->"remote_path"
             name in columns->name
             name in setOf("attempts","retry_after")->"0"
             else->"NULL"
@@ -58,6 +59,9 @@ class NduCloudQueue(context: Context) :
         // Unscoped legacy rows retain their evidence but are held until ownership is established.
         db.execSQL("INSERT INTO jobs("+fields.joinToString(",")+") SELECT "+select+" FROM jobs_legacy")
         db.execSQL("DROP TABLE jobs_legacy")
+        // Keep historical receipts, but do not use incomplete evidence as a
+        // new publication acceptance. The normal worker rechecks these rows.
+        db.execSQL("UPDATE jobs SET state='VERIFY_PENDING' WHERE state='VERIFIED' AND ("+invalidReceipt("")+")")
     }
     @Synchronized fun enqueue(category:String,name:String,uri:Uri) {
         enqueueScoped(category,name,uri,NduSettings.accountScope(app))
@@ -67,14 +71,26 @@ class NduCloudQueue(context: Context) :
             "books","games","assets","koikatsu","images","torrents","creators","originals"))
         NduTeraboxClient.safeFileName(name)
         require(uri.scheme=="content") { "Only locally owned files may be queued" }
+        val destination=if(app.packageName.startsWith("com.asterion.nexus"))
+            com.asterion.nexus.NexusPublicationFolders.configuredForJob(app,scope,category) else null
+        val obligation=com.asterion.nexus.NexusOriginalStore.sourceKey(name+"\n"+destination.orEmpty())
         val row=ContentValues().apply {
             put("account_scope",scope)
             put("category",category);put("name",name);put("content_uri",uri.toString())
-            if(app.packageName.startsWith("com.asterion.nexus"))
-                com.asterion.nexus.NexusPublicationFolders.configuredForJob(app,scope,category)?.let{put("destination_folder",it)}
+            destination?.let{put("destination_folder",it)}
+            put("obligation_key",obligation)
             put("state","PENDING")
         }
-        writableDatabase.insertWithOnConflict("jobs",null,row,SQLiteDatabase.CONFLICT_IGNORE)
+        val db=writableDatabase
+        db.beginTransactionNonExclusive()
+        try{
+            // Reuse a migrated or not-yet-routed obligation only for the same
+            // provider/name/destination. Equal content is not enough.
+            val existing=db.rawQuery("SELECT 1 FROM jobs WHERE category=? AND content_uri=? AND account_scope=? AND name=? AND (? IS NULL OR destination_folder=? OR destination_folder IS NULL) LIMIT 1",
+                arrayOf(category,uri.toString(),scope,name,destination,destination)).use{it.moveToFirst()}
+            if(!existing)check(db.insertWithOnConflict("jobs",null,row,SQLiteDatabase.CONFLICT_IGNORE)!=-1L){"Publication obligation was not recorded"}
+            db.setTransactionSuccessful()
+        }finally{db.endTransaction()}
     }
     @Synchronized fun nextBatch(limit:Int=100,nexusOnly:Boolean=false):List<Job> =
         nextBatchScoped(NduSettings.accountScope(app),limit,nexusOnly)
@@ -82,7 +98,7 @@ class NduCloudQueue(context: Context) :
         if(scope.isBlank())return emptyList()
         val result=mutableListOf<Job>()
         readableDatabase.query("jobs",
-            arrayOf("category","name","content_uri","attempts","state","account_scope","destination_folder"),
+            arrayOf("category","name","content_uri","attempts","state","account_scope","destination_folder","obligation_key"),
             "state IN ('PENDING','VERIFY_PENDING') AND retry_after<=? AND account_scope=?"+
                 (if(nexusOnly)" AND content_uri LIKE 'content://"+app.packageName+".library/original/%'" else ""),
             arrayOf(System.currentTimeMillis().toString(),scope),null,null,
@@ -90,7 +106,7 @@ class NduCloudQueue(context: Context) :
             limit.coerceIn(1,250).toString()
         ).use { c ->
             while(c.moveToNext()) result+=Job(c.getString(0),c.getString(1),
-                c.getString(2),c.getInt(3),c.getString(4),c.getString(5),if(c.isNull(6))null else c.getString(6))
+                c.getString(2),c.getInt(3),c.getString(4),c.getString(5),if(c.isNull(6))null else c.getString(6),c.getString(7))
         }
         return result
     }
@@ -98,34 +114,47 @@ class NduCloudQueue(context: Context) :
      * account or settings change must not redirect an in-flight job. */
     @Synchronized internal fun pinDestination(job:Job,folder:String):String{
         val path=NduSettings.validateDirectory(folder)
-        val args=arrayOf(job.category,job.uri,job.accountScope)
+        val args=arrayOf(job.category,job.uri,job.accountScope,job.obligationKey)
         writableDatabase.update("jobs",ContentValues().apply{put("destination_folder",path)},
-            "category=? AND content_uri=? AND account_scope=? AND destination_folder IS NULL",args)
-        return readableDatabase.rawQuery("SELECT destination_folder FROM jobs WHERE category=? AND content_uri=? AND account_scope=?",args)
+            "category=? AND content_uri=? AND account_scope=? AND obligation_key=? AND destination_folder IS NULL",args)
+        return readableDatabase.rawQuery("SELECT destination_folder FROM jobs WHERE category=? AND content_uri=? AND account_scope=? AND obligation_key=?",args)
             .use{c->check(c.moveToFirst()&&!c.isNull(0)){"Publication destination could not be retained"};c.getString(0)}
     }
-    @Synchronized fun completed(job:Job,proof:NduRemoteReceipt) {
+    @Synchronized fun completed(job:Job,proof:NduRemoteReceipt):Boolean {
         val suffix="/"+NduTeraboxClient.safeFileName(job.name)
-        val pinned=readableDatabase.rawQuery("SELECT destination_folder FROM jobs WHERE category=? AND content_uri=? AND account_scope=?",
-            arrayOf(job.category,job.uri,job.accountScope)).use{c->if(c.moveToFirst()&&!c.isNull(0))c.getString(0)else null}
+        val pinned=readableDatabase.rawQuery("SELECT destination_folder FROM jobs WHERE category=? AND content_uri=? AND account_scope=? AND obligation_key=?",
+            arrayOf(job.category,job.uri,job.accountScope,job.obligationKey)).use{c->if(c.moveToFirst()&&!c.isNull(0))c.getString(0)else null}
         require(proof.size>0L && proof.fsId>0L && proof.path.endsWith(suffix) &&
-            (pinned==null||proof.path==pinned+suffix)){
+            proof.verifiedAt>0L && proof.hashVerified &&
+            (if(app.packageName.startsWith("com.asterion.nexus"))pinned!=null&&proof.path==pinned+suffix else pinned==null||proof.path==pinned+suffix)){
             "Cloud receipt does not match the queued file"
         }
-        val changed=writableDatabase.update("jobs", ContentValues().apply {
-            put("state","VERIFIED");putNull("last_error")
+        val db=writableDatabase
+        db.beginTransactionNonExclusive()
+        try{
+        val changed=db.update("jobs", ContentValues().apply {
             put("remote_path",proof.path);put("remote_size",proof.size)
+            put("receipt_path",proof.path)
             put("remote_fs_id",proof.fsId);put("remote_md5",proof.remoteMd5)
             put("verified_at",proof.verifiedAt);put("retry_after",0L)
-        },"category=? AND content_uri=? AND account_scope=?",arrayOf(job.category,job.uri,job.accountScope))
+        },"category=? AND content_uri=? AND account_scope=? AND obligation_key=?",arrayOf(job.category,job.uri,job.accountScope,job.obligationKey))
         check(changed==1){"Publication receipt did not match exactly one queued job"}
+        // A late network reply is still useful evidence, but it cannot undo
+        // an explicit pause/cancel committed while that request was running.
+        val completed=db.update("jobs",ContentValues().apply{
+            put("state","VERIFIED");putNull("last_error")
+        },"category=? AND content_uri=? AND account_scope=? AND obligation_key=? AND state IN ('PENDING','VERIFY_PENDING','VERIFIED')",
+            arrayOf(job.category,job.uri,job.accountScope,job.obligationKey))==1
+        db.setTransactionSuccessful()
+        return completed
+        }finally{db.endTransaction()}
     }
     @Synchronized fun missingRemote(job:Job){
         writableDatabase.update("jobs",ContentValues().apply{
             put("state","PENDING");put("retry_after",System.currentTimeMillis()+1000L)
             put("last_error","Historical cloud copy not found; upload queued")
-        },"category=? AND content_uri=? AND account_scope=? AND state='VERIFY_PENDING'",
-            arrayOf(job.category,job.uri,job.accountScope))
+        },"category=? AND content_uri=? AND account_scope=? AND obligation_key=? AND state='VERIFY_PENDING'",
+            arrayOf(job.category,job.uri,job.accountScope,job.obligationKey))
     }
     @Synchronized fun failed(job:Job, reason:String) {
         val backoff=minOf(6*60*60_000L,60_000L*(1L shl minOf(job.attempts,7)))
@@ -134,41 +163,89 @@ class NduCloudQueue(context: Context) :
             put("attempts",job.attempts+1)
             put("retry_after",System.currentTimeMillis()+backoff)
             put("last_error",reason.take(180))
-        },"category=? AND content_uri=? AND account_scope=?",arrayOf(job.category,job.uri,job.accountScope))
+        },"category=? AND content_uri=? AND account_scope=? AND obligation_key=? AND state IN ('PENDING','VERIFY_PENDING')",arrayOf(job.category,job.uri,job.accountScope,job.obligationKey))
+    }
+    internal fun deferSource(job:Job){
+        writableDatabase.update("jobs",ContentValues().apply{
+            put("retry_after",System.currentTimeMillis()+30_000L)
+            put("last_error","Waiting for source authorization")
+        },"category=? AND content_uri=? AND account_scope=? AND obligation_key=? AND state IN ('PENDING','VERIFY_PENDING')",
+            arrayOf(job.category,job.uri,job.accountScope,job.obligationKey))
+    }
+    internal fun isRunnable(job:Job):Boolean=readableDatabase.rawQuery(
+        "SELECT 1 FROM jobs WHERE category=? AND content_uri=? AND account_scope=? AND obligation_key=? AND state IN ('PENDING','VERIFY_PENDING')",
+        arrayOf(job.category,job.uri,job.accountScope,job.obligationKey)).use{it.moveToFirst()}
+    internal fun pausePublication(uri:String,scope:String,identity:String)=holdPublication(uri,scope,identity,"PAUSED","Publication paused")
+    internal fun cancelPublication(uri:String,scope:String,identity:String)=holdPublication(uri,scope,identity,"CANCELLED","Publication cancelled; retained original preserved")
+    private fun holdPublication(uri:String,scope:String,identity:String,state:String,message:String){
+        val category=identity.substringBefore(':');val key=identity.substringAfter(':',"")
+        require(identity.contains(':')&&scope.isNotBlank())
+        writableDatabase.update("jobs",ContentValues().apply{put("state",state);put("last_error",message)},
+            "content_uri=? AND account_scope=? AND category=? AND obligation_key=? AND state IN ('PENDING','VERIFY_PENDING','PAUSED')",
+            arrayOf(uri,scope,category,key))
+    }
+    internal fun resumePublication(uri:String,scope:String,identity:String){
+        val category=identity.substringBefore(':');val key=identity.substringAfter(':',"")
+        require(identity.contains(':')&&scope.isNotBlank())
+        // Only this explicit action may revive a user-held obligation. Source
+        // re-enablement, enqueue(), retry and worker failures never do so.
+        writableDatabase.execSQL("UPDATE jobs SET state=CASE WHEN remote_fs_id>0 THEN 'VERIFY_PENDING' ELSE 'PENDING' END,retry_after=0,last_error=NULL WHERE content_uri=? AND account_scope=? AND category=? AND obligation_key=? AND state='PAUSED'",
+            arrayOf(uri,scope,category,key))
     }
     /** VERIFIED always has a read-after-write TeraBox receipt. */
     fun stateFor(category:String,uri:String):String?=readableDatabase.rawQuery(
         "SELECT state FROM jobs WHERE category=? AND content_uri=? AND account_scope=? AND account_scope<>'' LIMIT 1",
         arrayOf(category,uri,NduSettings.accountScope(app))).use{c->if(c.moveToFirst())c.getString(0)else null}
     fun receiptFor(uri:String):NduRemoteReceipt?=receiptForScoped(uri,NduSettings.accountScope(app))
-    internal fun receiptForScoped(uri:String,scope:String):NduRemoteReceipt?=readableDatabase.rawQuery(
+    private fun invalidReceipt(alias:String):String{
+        val p=if(alias.isEmpty())"" else alias+"."
+        return p+"remote_path IS NULL OR "+p+"remote_size IS NULL OR "+p+"remote_size<=0 OR "+p+"remote_fs_id IS NULL OR "+p+"remote_fs_id<=0 OR "+
+            p+"remote_md5 IS NULL OR length("+p+"remote_md5)<>32 OR "+p+"remote_md5 GLOB '*[^0-9a-fA-F]*' OR "+p+"verified_at IS NULL OR "+p+"verified_at<=0"+
+            if(app.packageName.startsWith("com.asterion.nexus"))" OR "+p+"destination_folder IS NULL OR "+p+"receipt_path IS NULL OR "+p+"receipt_path<>"+p+"destination_folder||'/'||"+p+"name" else ""
+    }
+    internal fun reconcileReceiptEvidence(){
+        writableDatabase.execSQL("UPDATE jobs SET state='VERIFY_PENDING',retry_after=0,last_error='Saved copy requires verification' WHERE state='VERIFIED' AND ("+invalidReceipt("")+")")
+    }
+    internal fun receiptForScoped(uri:String,scope:String):NduRemoteReceipt?=receiptForPublication(uri,scope)
+    internal fun receiptForPublication(uri:String,scope:String,category:String?=null,name:String?=null):NduRemoteReceipt?=readableDatabase.rawQuery(
         "SELECT remote_path,remote_size,remote_fs_id,remote_md5,verified_at "+
-            "FROM jobs WHERE content_uri=? AND state='VERIFIED' "+
-            "AND remote_path IS NOT NULL AND remote_fs_id>0 AND account_scope=? AND account_scope<>'' LIMIT 1",
-        arrayOf(uri,scope)).use{c->
-            if(!c.moveToFirst())null
-            else NduRemoteReceipt(c.getString(0),c.getLong(1),c.getLong(2),
-                c.getString(3),c.getLong(4))
+            "FROM jobs WHERE content_uri=? AND state='VERIFIED' AND account_scope=? AND account_scope<>'' "+
+            "AND (? IS NULL OR category=?) AND (? IS NULL OR name=?) "+
+            "AND remote_path IS NOT NULL AND remote_fs_id>0 AND remote_size>0 AND verified_at>0 "+
+            "AND destination_folder IS NOT NULL AND receipt_path=destination_folder||'/'||name "+
+            "AND NOT EXISTS (SELECT 1 FROM jobs pending WHERE pending.content_uri=jobs.content_uri AND pending.account_scope=jobs.account_scope "+
+            "AND (? IS NULL OR pending.category=?) AND (? IS NULL OR pending.name=?) AND (pending.state<>'VERIFIED' OR "+invalidReceipt("pending")+")) "+
+            "ORDER BY verified_at DESC",
+        arrayOf(uri,scope,category,category,name,name,category,category,name,name)).use{c->
+            while(c.moveToNext()){
+                val receipt=NduRemoteReceipt(c.getString(0),c.getLong(1),c.getLong(2),c.getString(3),c.getLong(4))
+                if(receipt.hashVerified)return@use receipt
+            }
+            null
         }
     fun uploadedFor(uri:String):Boolean=receiptFor(uri)!=null
     data class NexusPublication(val uri:String,val name:String,val state:String,
-        val error:String?,val size:Long,val path:String?,val scope:String="")
+        val error:String?,val size:Long,val path:String?,val scope:String="",val obligationKey:String="",val receiptValid:Boolean=false)
     fun nexusPublications():List<NexusPublication>{
         val rows=mutableListOf<NexusPublication>()
-        readableDatabase.rawQuery("SELECT content_uri,name,state,last_error,remote_size,remote_path,account_scope FROM jobs WHERE account_scope<>'' AND content_uri LIKE ? ORDER BY CASE WHEN state='VERIFIED' THEN 1 ELSE 0 END,retry_after ASC,verified_at DESC LIMIT 500",
+        readableDatabase.rawQuery("SELECT content_uri,name,state,last_error,remote_size,remote_path,account_scope,category||':'||obligation_key,CASE WHEN "+invalidReceipt("")+" THEN 0 ELSE 1 END FROM jobs WHERE account_scope<>'' AND content_uri LIKE ? ORDER BY CASE WHEN state='VERIFIED' THEN 1 ELSE 0 END,retry_after ASC,verified_at DESC LIMIT 500",
             arrayOf("content://"+app.packageName+".library/original/%")).use{c->
             while(c.moveToNext())rows.add(NexusPublication(c.getString(0),c.getString(1),c.getString(2),
-                c.getString(3),c.getLong(4),c.getString(5),c.getString(6)))
+                c.getString(3),c.getLong(4),c.getString(5),c.getString(6),c.getString(7),c.getInt(8)==1))
         }
         return rows
     }
     internal fun hasScopedPublication(uri:String,scope:String):Boolean=readableDatabase.rawQuery("SELECT 1 FROM jobs WHERE content_uri=? AND account_scope=? LIMIT 1",arrayOf(uri,scope)).use{it.moveToFirst()}
+    internal fun hasPublicationObligation(uri:String,scope:String,category:String,name:String):Boolean=readableDatabase.rawQuery(
+        "SELECT 1 FROM jobs WHERE content_uri=? AND account_scope=? AND category=? AND name=? LIMIT 1",arrayOf(uri,scope,category,name)
+    ).use{it.moveToFirst()}
     fun hasAnyPublication(uri:String):Boolean=readableDatabase.rawQuery("SELECT 1 FROM jobs WHERE content_uri=? LIMIT 1",arrayOf(uri)).use{it.moveToFirst()}
     internal fun hasPendingPublication(uri:String):Boolean=readableDatabase.rawQuery(
-        "SELECT 1 FROM jobs WHERE content_uri=? AND state<>'VERIFIED' LIMIT 1",arrayOf(uri)
+        "SELECT 1 FROM jobs WHERE content_uri=? AND (state<>'VERIFIED' OR "+invalidReceipt("")+") LIMIT 1",arrayOf(uri)
     ).use{it.moveToFirst()}
     fun retryNexus(uri:String){retryNexusScoped(uri,NduSettings.accountScope(app))}
     fun retryNexusScoped(uri:String,scope:String){
+        reconcileReceiptEvidence()
         writableDatabase.execSQL("UPDATE jobs SET retry_after=0,last_error=NULL WHERE content_uri=? AND account_scope=? AND account_scope<>'' AND state IN ('PENDING','VERIFY_PENDING')",
             arrayOf(uri,scope))
     }
@@ -177,7 +254,7 @@ class NduCloudQueue(context: Context) :
             arrayOf(scope,category))
     }
     internal fun pendingScoped(scope:String,nexusOnly:Boolean):Int=readableDatabase.rawQuery(
-        "SELECT COUNT(*) FROM jobs WHERE account_scope=? AND state<>'VERIFIED'"+
+        "SELECT COUNT(*) FROM jobs WHERE account_scope=? AND state IN ('PENDING','VERIFY_PENDING')"+
             if(nexusOnly)" AND content_uri LIKE ?" else "",
         if(nexusOnly)arrayOf(scope,"content://"+app.packageName+".library/original/%") else arrayOf(scope)
     ).use{if(it.moveToFirst())it.getInt(0)else 0}

@@ -1,0 +1,181 @@
+package com.azrael.pixivdumpsync
+
+import android.app.Instrumentation
+import android.content.Context
+import android.content.ContextWrapper
+import android.content.SharedPreferences
+import android.database.DatabaseErrorHandler
+import android.database.sqlite.SQLiteDatabase
+import android.net.Uri
+import java.io.File
+import java.util.UUID
+
+/** Real SQLite upgrades and authorization races, isolated from every owner DB. */
+internal object PixivPublicationSimulation {
+    private class IsolatedContext(base:Context):ContextWrapper(base){
+        private val prefix="pixiv-publication-test-"+UUID.randomUUID()+"-"
+        private val root=File(base.cacheDir,prefix).apply{check(mkdirs())}
+        private val preferences=linkedSetOf<String>()
+        override fun getApplicationContext():Context=this
+        override fun getDatabasePath(name:String):File=File(root,name)
+        override fun openOrCreateDatabase(name:String,mode:Int,factory:SQLiteDatabase.CursorFactory?):SQLiteDatabase=
+            SQLiteDatabase.openOrCreateDatabase(getDatabasePath(name),factory)
+        override fun openOrCreateDatabase(name:String,mode:Int,factory:SQLiteDatabase.CursorFactory?,errorHandler:DatabaseErrorHandler?):SQLiteDatabase=
+            SQLiteDatabase.openDatabase(getDatabasePath(name).absolutePath,factory,SQLiteDatabase.CREATE_IF_NECESSARY,errorHandler)
+        override fun getSharedPreferences(name:String,mode:Int):SharedPreferences{
+            val isolated=prefix+name;preferences.add(isolated)
+            return baseContext.getSharedPreferences(isolated,mode)
+        }
+        fun dispose(){
+            preferences.forEach{baseContext.deleteSharedPreferences(it)}
+            check(root.deleteRecursively())
+        }
+    }
+    fun run(instrumentation:Instrumentation,status:(String)->Unit){
+        val context=IsolatedContext(instrumentation.targetContext)
+        val scope=UUID.randomUUID().toString()
+        val uri="content://"+context.packageName+".library/original/"+"a".repeat(64)
+        val name="99887766_p0.jpg"
+        try{
+            createLegacyPixiv(context)
+            createLegacyOutbox(context,scope,uri,name)
+            AppDb(context).use{pixiv->NduCloudQueue(context).use{queue->
+                check(pixiv.isWorkDoneAndBookmarked("99887766")){"Upgrade lost existing bookmark state"}
+                check(pixiv.savedPageFilenames("99887766")==listOf(name)){"Upgrade lost saved pages"}
+                val oldReceipt=queue.receiptForPublication(uri,scope,"kuroha",name)
+                check(oldReceipt?.fsId==7001L&&oldReceipt.path=="/Art/Artworks/"+name){"Upgrade lost exact verified receipt"}
+                check(queue.receiptForPublication(uri,UUID.randomUUID().toString(),"kuroha",name)==null)
+                check(!pixiv.publicationAllowed(uri,scope,name)){"Upgrade invented legacy acquisition provenance"}
+
+                pixiv.setPublicationSetting("account","777")
+                pixiv.setPublicationSetting("authorized","1")
+                pixiv.setPublicationSetting("automatic","1")
+                pixiv.setPublicationSetting("feed","1")
+                pixiv.addArtist("888","Fixture creator")
+                val grant=PixivSourceGrant("888",PixivSourceOrigin.SELECTED_LIVE,"777",true)
+                val pendingUri=Uri.parse(uri.replace("a".repeat(64),"b".repeat(64)))
+                val pendingName="99887767_p0.jpg"
+                check(pixiv.sourceAllowed(grant))
+                pixiv.commitPublicationGrant(pendingUri.toString(),scope,pendingName,grant){
+                    queue.enqueueScoped("kuroha",pendingName,pendingUri,scope)
+                }
+                check(pixiv.publicationAllowed(pendingUri.toString(),scope,pendingName))
+                var forbiddenSubmission=false
+                pixiv.setArtistLiveEnabled("888",false)
+                check(!pixiv.publicationAllowed(pendingUri.toString(),scope,pendingName))
+                check(runCatching{pixiv.commitPublicationGrant(pendingUri.toString(),scope,pendingName,grant){forbiddenSubmission=true}}.isFailure)
+                check(!forbiddenSubmission){"Disabled source crossed final publication gate"}
+                pixiv.setArtistLiveEnabled("888",true)
+                check(pixiv.publicationAllowed(pendingUri.toString(),scope,pendingName)){"Temporary source restriction stranded a valid grant"}
+                pixiv.setPublicationSetting("account","999")
+                check(!pixiv.publicationAllowed(pendingUri.toString(),scope,pendingName))
+                pixiv.setPublicationSetting("account","777")
+                pixiv.setPublicationSetting("authorized","0")
+                check(!pixiv.publicationAllowed(pendingUri.toString(),scope,pendingName))
+                pixiv.setPublicationSetting("authorized","1")
+                pixiv.setArtistSelected("888",false)
+                check(!pixiv.publicationAllowed(pendingUri.toString(),scope,pendingName))
+                pixiv.setArtistSelected("888",true)
+                check(pixiv.publicationAllowed(pendingUri.toString(),scope,pendingName))
+
+                val job=queue.nextBatchScoped(scope,10,true).single{it.name==pendingName}
+                val identity=job.category+":"+job.obligationKey
+                queue.pinDestination(job,"/Art/Artworks")
+                queue.pausePublication(job.uri,scope,identity)
+                queue.failed(job,"late worker failure")
+                check(!queue.isRunnable(job))
+                queue.resumePublication(job.uri,scope,identity)
+                check(queue.isRunnable(job))
+                queue.cancelPublication(job.uri,scope,identity)
+                pixiv.setArtistLiveEnabled("888",false)
+                pixiv.setArtistLiveEnabled("888",true)
+                queue.enqueueScoped("kuroha",pendingName,pendingUri,scope)
+                queue.retryNexusScoped(job.uri,scope)
+                queue.deferSource(job)
+                queue.failed(job,"late worker failure")
+                check(!queue.isRunnable(job)){"Source resume revived individually cancelled work"}
+                check(!queue.completed(job,NduRemoteReceipt("/Art/Artworks/"+pendingName,400L,7002L,"b".repeat(32),System.currentTimeMillis())))
+                val cancelled=queue.nexusPublications().single{it.uri==job.uri}
+                check(cancelled.state=="CANCELLED"&&cancelled.receiptValid){"Late receipt erased cancellation or evidence"}
+                check(queue.receiptForPublication(job.uri,scope,"kuroha",pendingName)==null)
+                check(queue.pendingNexus(scope)==0){"Held work kept an unnecessary active worker retry"}
+                check(pixiv.isWorkDoneAndBookmarked("99887766"))
+                check(queue.receiptForPublication(uri,scope,"kuroha",name)==oldReceipt)
+            }}
+            status("PIXIV_PUBLICATION_AUTHORIZATION_OK v4/v5 migration / source-account grants / reversible holds / durable cancellation")
+            openPlatform(context,status)
+        }finally{context.dispose()}
+    }
+    private fun createLegacyPixiv(context:Context){
+        context.openOrCreateDatabase("pixivdump.db",0,null).use{db->
+            db.execSQL("CREATE TABLE artists(user_id TEXT PRIMARY KEY,label TEXT,enabled INTEGER NOT NULL DEFAULT 1,selected INTEGER NOT NULL DEFAULT 1,live_enabled INTEGER NOT NULL DEFAULT 1,live_cursor TEXT,archive_status TEXT NOT NULL DEFAULT 'NOT_STARTED',known_total INTEGER NOT NULL DEFAULT 0,last_sync_at INTEGER,last_error TEXT,avatar_url TEXT,preview_json TEXT)")
+            db.execSQL("CREATE TABLE works(illust_id TEXT PRIMARY KEY,artist_id TEXT NOT NULL,title TEXT,state TEXT NOT NULL,page_count INTEGER NOT NULL DEFAULT 0,liked_marked INTEGER NOT NULL DEFAULT 0,bookmark_marked INTEGER NOT NULL DEFAULT 0,updated_at INTEGER NOT NULL)")
+            db.execSQL("CREATE TABLE pages(illust_id TEXT NOT NULL,page_index INTEGER NOT NULL,filename TEXT NOT NULL,saved INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(illust_id,page_index))")
+            db.execSQL("INSERT INTO works VALUES('99887766','888','Owner retained bookmark','DONE',1,1,1,1000)")
+            db.execSQL("INSERT INTO pages VALUES('99887766',0,'99887766_p0.jpg',1)")
+            db.version=4
+        }
+    }
+    private fun createLegacyOutbox(context:Context,scope:String,uri:String,name:String){
+        context.openOrCreateDatabase("nocturne_ndus_queue.db",0,null).use{db->
+            db.execSQL("CREATE TABLE jobs(category TEXT NOT NULL,name TEXT NOT NULL,content_uri TEXT NOT NULL,state TEXT NOT NULL DEFAULT 'PENDING',attempts INTEGER NOT NULL DEFAULT 0,retry_after INTEGER NOT NULL DEFAULT 0,last_error TEXT,remote_path TEXT,remote_size INTEGER,remote_fs_id INTEGER,remote_md5 TEXT,verified_at INTEGER,account_scope TEXT NOT NULL DEFAULT '',destination_folder TEXT,PRIMARY KEY(category,content_uri,account_scope))")
+            db.execSQL("INSERT INTO jobs(category,name,content_uri,state,remote_path,remote_size,remote_fs_id,remote_md5,verified_at,account_scope,destination_folder) VALUES('kuroha',?,?,'VERIFIED',?,400,7001,?,1000,?,'/Art/Artworks')",
+                arrayOf(name,uri,"/Art/Artworks/"+name,"a".repeat(32),scope))
+            db.version=5
+        }
+    }
+    private fun openPlatform(context:Context,status:(String)->Unit){
+        val name="99887768_p0.jpg"
+        val folder="/From: Other Applications/Fixture"
+        context.openOrCreateDatabase("kuroha_cloud_uploads.db",0,null).use{db->
+            db.execSQL("CREATE TABLE uploads(filename TEXT PRIMARY KEY NOT NULL,state TEXT NOT NULL DEFAULT 'PENDING',remote_path TEXT,remote_size INTEGER,remote_fs_id INTEGER,remote_md5 TEXT,verified_at INTEGER,attempts INTEGER NOT NULL DEFAULT 0,last_attempt INTEGER NOT NULL DEFAULT 0,last_error TEXT)")
+            db.execSQL("INSERT INTO uploads(filename,state,remote_path,remote_size,remote_fs_id,remote_md5,verified_at) VALUES(?,'VERIFIED',?,400,8001,?,1000)",arrayOf(name,folder+"/"+name,"a".repeat(32)))
+            db.version=2
+        }
+        val accountA=UUID.randomUUID().toString();val accountB=UUID.randomUUID().toString()
+        // These tokens never reach a connection: the revoked-client assertion
+        // must fail at its authorization guard before resolving any source URI.
+        val sessionA=TeraboxSettings.Session(accountA,"unused-test-token",folder)
+        val sessionB=TeraboxSettings.Session(accountB,"unused-test-token",folder)
+        CloudUploadQueue(context).use{queue->
+            check(queue.visibleRows().single().accountScope.isBlank())
+            check(queue.summary().pending==1&&queue.summary().uploaded==0)
+            check(queue.summary().lastError?.contains("explicit Open Platform target")==true)
+            queue.recordAuthorization(accountA,folder,true)
+            check(queue.nextBatch(10,System.currentTimeMillis(),sessionA).isEmpty()){
+                "Migration silently assigned old receipts to the connected token"
+            }
+            queue.enqueueAuthorized(name,accountA,folder)
+            val first=queue.nextBatch(10,System.currentTimeMillis(),sessionA).single()
+            check(first.state=="VERIFY_PENDING"&&!first.receiptValid)
+            val proof=NduRemoteReceipt(folder+"/"+name,400L,8002L,"a".repeat(32),System.currentTimeMillis())
+            check(runCatching{queue.uploaded(first,proof.copy(path=folder+"/Other/"+name))}.isFailure)
+            check(runCatching{queue.uploaded(first,proof.copy(remoteMd5=null))}.isFailure)
+            queue.uploaded(first,proof)
+            check(queue.summary().uploaded==1&&queue.summary().pending==0)
+            queue.recordAuthorization(accountB,folder,true)
+            check(queue.nextBatch(10,System.currentTimeMillis(),sessionB).isEmpty())
+            queue.enqueueAuthorized(name,accountB,folder)
+            val second=queue.nextBatch(10,System.currentTimeMillis(),sessionB).single()
+            check(!second.receiptValid){"Another account's receipt satisfied a new obligation"}
+            queue.recordAuthorization(accountB,folder+"/Other",true)
+            check(!queue.isRunnable(second))
+            check(runCatching{queue.uploaded(second,proof)}.isFailure)
+            queue.recordAuthorization(accountB,folder,false)
+            check(!TeraboxSettings.stillAuthorized(context,sessionB))
+            val revoked=runCatching{TeraboxUploader(context,sessionB).verifyHistoricalArtwork(name,folder+"/"+name)}.exceptionOrNull()
+            check(revoked?.message?.contains("account or destination changed")==true)
+            queue.recordAuthorization(accountB,folder,true)
+            check(queue.isRunnable(second)){"Re-enabled identical target did not resume"}
+            queue.cancel(second)
+            queue.failed(second,"late failure")
+            queue.enqueueAuthorized(name,accountB,folder)
+            check(!queue.isRunnable(second))
+            check(runCatching{queue.uploaded(second,proof)}.isFailure)
+            queue.readableDatabase.rawQuery("SELECT state,remote_path,remote_fs_id,remote_md5 FROM uploads WHERE filename=? AND account_scope=''",arrayOf(name)).use{c->
+                check(c.moveToFirst()&&c.getString(0)=="VERIFIED"&&c.getString(1)==folder+"/"+name&&c.getLong(2)==8001L&&c.getString(3)=="a".repeat(32))
+            }
+        }
+        status("OPEN_PLATFORM_LEDGER_AUTHORIZATION_OK preserved legacy proof / explicit target / account isolation / hash and path / cancellation")
+    }
+}

@@ -16,6 +16,7 @@ import com.ailm.android.runtime.AutomationStartPolicy
 import com.ailm.android.runtime.StandaloneRuntime
 import com.ailm.android.runtime.ai.LocalAiJson
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -143,6 +144,10 @@ class AppViewModel : ViewModel() {
     val uiState: StateFlow<AppUiState> = _uiState.asStateFlow()
     private var scanPollingJob: Job? = null
     private val modelImportMutex = Mutex()
+    private val aiSnapshotMutex = Mutex()
+    private val aiSnapshotPending = java.util.concurrent.atomic.AtomicBoolean(false)
+    private val dashboardRefreshActive = java.util.concurrent.atomic.AtomicBoolean(false)
+    private val dashboardRefreshPending = java.util.concurrent.atomic.AtomicBoolean(false)
     private var galleryPage = 1
     private var galleryGeneration = 0
     private var collectionGeneration = 0
@@ -264,15 +269,18 @@ class AppViewModel : ViewModel() {
     }
 
     fun refreshDashboard() {
+        if (!dashboardRefreshActive.compareAndSet(false, true)) {
+            dashboardRefreshPending.set(true)
+            return
+        }
         // Invalidate page requests issued before the current catalog refresh.
         // A stale cloud page must never reappear after a rescan or a deletion.
         val generation = ++galleryGeneration
         galleryPage = 1
         viewModelScope.launch(Dispatchers.IO) {
-            val previous = _uiState.value
-
+            try {
             withContext(Dispatchers.Main) {
-                _uiState.value = previous.copy(
+                _uiState.value = _uiState.value.copy(
                     loading = true,
                     errorMessage = null,
                 )
@@ -308,7 +316,6 @@ class AppViewModel : ViewModel() {
                 val reviewQueue = StandaloneRuntime.getReviewQueue()
                 val tags = StandaloneRuntime.getTags()
                 val teraBoxStatus = emptyMap<String, Any>()
-                val ai = collectLocalAiSnapshot(previous)
 
                 withContext(Dispatchers.Main) {
                     if (generation != galleryGeneration) return@withContext
@@ -333,20 +340,6 @@ class AppViewModel : ViewModel() {
                         reviewQueue = reviewQueue,
                         reviewQueueLoaded = true, reviewQueueError = null,
                         tags = tags,
-                        aiOverview = ai.overview,
-                        aiExecutionChain = ai.executionChain,
-                        aiHardwareProfile = ai.hardwareProfile,
-                        aiBackends = ai.backends,
-                        aiSettings = ai.settings,
-                        aiAvailableModels = ai.availableModels,
-                        aiInstalledModels = ai.installedModels,
-                        aiTasks = ai.tasks,
-                        aiInstallRuns = ai.installRuns,
-                        aiExecutionSessions = ai.executionSessions,
-                        aiRuntimeHealthSnapshots = ai.runtimeHealthSnapshots,
-                        aiPlugins = ai.plugins,
-                        aiCapabilities = ai.capabilities,
-                        aiCacheEntries = ai.cacheEntries,
                         aiLastPipelineResult = current.aiLastPipelineResult,
                         knowledgeAutomationStatus = current.knowledgeAutomationStatus,
                         settingsValues = current.settingsValues,
@@ -366,7 +359,9 @@ class AppViewModel : ViewModel() {
                         errorMessage = null,
                     )
                 }
+                refreshLocalAiStateInternal()
             } catch (t: Throwable) {
+                if (t is CancellationException) throw t
                 withContext(Dispatchers.Main) {
                     // Never restore a stale whole-screen snapshot when an
                     // asynchronous refresh fails after the user has switched
@@ -376,6 +371,12 @@ class AppViewModel : ViewModel() {
                         loading = false,
                         errorMessage = t.message ?: t.javaClass.simpleName,
                     )
+                }
+            }
+            } finally {
+                dashboardRefreshActive.set(false)
+                if (dashboardRefreshPending.getAndSet(false)) {
+                    withContext(Dispatchers.Main) { refreshDashboard() }
                 }
             }
         }
@@ -1012,6 +1013,8 @@ class AppViewModel : ViewModel() {
         if(!heartbeatActive.compareAndSet(false,true))return
         runIoAction {
             try {
+            if (!aiSnapshotMutex.tryLock()) return@runIoAction
+            try {
             val status = StandaloneRuntime.automationStatus()
             // The verified-backup / FTS repair job runs after startup.
             // Refresh readiness while Organize is visible so its button
@@ -1028,9 +1031,11 @@ class AppViewModel : ViewModel() {
                 .mapKeys { (key, _) -> "automation_readiness_$key" }
             withContext(Dispatchers.Main) {
                 _uiState.value = _uiState.value.copy(
-                    aiOverview = _uiState.value.aiOverview + status + readiness,
+                    aiOverview = AutomationSnapshotPolicy.merge(_uiState.value.aiOverview, status + readiness),
                 )
             }
+            } finally { aiSnapshotMutex.unlock() }
+            if (aiSnapshotPending.getAndSet(false)) refreshLocalAiStateInternal()
             } finally { heartbeatActive.set(false) }
         }
     }
@@ -1094,14 +1099,21 @@ class AppViewModel : ViewModel() {
         runIoAction {
             try {
             StandaloneRuntime.initialize(appContext)
+            val requestedGeneration = StandaloneRuntime.automationGeneration()
             // KEEP alone is insufficient: resetting the persistent cursor
             // BEFORE enqueueUniqueWork could corrupt a still-running job.
             val manager = WorkManager.getInstance(appContext)
             val alreadyActive = manager.getWorkInfosForUniqueWork(
                 LibraryAutomationWorker.UNIQUE_WORK_NAME
             ).get().any { !it.state.isFinished }
-            if (alreadyActive) {
-                if (resumeRequested) StandaloneRuntime.clearAutomationPauseRequest()
+            val controlStatus = StandaloneRuntime.automationStatus()["automation_status"]
+            if (alreadyActive && resumeRequested && controlStatus in setOf("paused", "pausing", "stopped")) {
+                // A just-paused worker may still be completing cancellation.
+                // Await its durable cancellation before KEEP can accept Resume.
+                if (!StandaloneRuntime.finishAutomationControl(requestedGeneration) {
+                    manager.cancelUniqueWork(LibraryAutomationWorker.UNIQUE_WORK_NAME).result.get()
+                }) return@runIoAction
+            } else if (alreadyActive) {
                 withContext(Dispatchers.Main) {
                     _uiState.value = _uiState.value.copy(
                         lastActionMessage = "Automation is already running or queued; its checkpoint was preserved.",
@@ -1110,7 +1122,7 @@ class AppViewModel : ViewModel() {
                 refreshLocalAiStateInternal()
                 return@runIoAction
             }
-            StandaloneRuntime.clearAutomationPauseRequest()
+            StandaloneRuntime.invalidateAutomationReadiness()
             val readiness = StandaloneRuntime.automationReadiness()
             // The migration snapshot/reconciliation is a transient dependency.
             // Preserve the user's Start request as a WorkManager job instead
@@ -1123,7 +1135,9 @@ class AppViewModel : ViewModel() {
                 val message = readiness["message"]?.toString().orEmpty()
                     .ifBlank { "Automation prerequisites are not execution-ready." }
                 val previous = StandaloneRuntime.automationStatus()
+                val generation = StandaloneRuntime.beginAutomationRun(requestedGeneration) ?: return@runIoAction
                 StandaloneRuntime.updateAutomationStatus(
+                    expectedGeneration = generation,
                     status = "failed",
                     total = (previous["automation_total"] as? Number)?.toInt() ?: 0,
                     processed = (previous["automation_processed"] as? Number)?.toInt() ?: 0,
@@ -1156,8 +1170,13 @@ class AppViewModel : ViewModel() {
             // Force-all is for a new intentional full pass, never for retrying
             // failed images after a partial prior pass.
             if (retryPending) effectiveForceAll = false
-            if (failedOnly) StandaloneRuntime.resetAutomationCheckpoint(false, failedOnly = true)
-            else if (!resume || retryPending) StandaloneRuntime.resetAutomationCheckpoint(effectiveForceAll)
+            val generation = StandaloneRuntime.beginAutomationRun(requestedGeneration) ?: return@runIoAction
+            val checkpointSaved = when {
+                failedOnly -> StandaloneRuntime.resetAutomationCheckpoint(false, failedOnly = true, expectedGeneration = generation)
+                !resume || retryPending -> StandaloneRuntime.resetAutomationCheckpoint(effectiveForceAll, expectedGeneration = generation)
+                else -> StandaloneRuntime.automationRunIsCurrent(generation)
+            }
+            if (!checkpointSaved) return@runIoAction
             val total = if (waitingForSetup && !(resume && !retryPending)) {
                 // Real image count is refreshed by the worker after the
                 // database migration finishes. Never reuse a stale 22K count.
@@ -1168,7 +1187,8 @@ class AppViewModel : ViewModel() {
                 StandaloneRuntime.countAutomationImages(effectiveForceAll)
             }
             val completed = if (resume && !retryPending) (previous["automation_processed"] as? Number)?.toInt() ?: 0 else 0
-            StandaloneRuntime.updateAutomationStatus(
+            if (!StandaloneRuntime.updateAutomationStatus(
+                expectedGeneration = generation,
                 status = "queued",
                 total = total,
                 processed = completed,
@@ -1183,14 +1203,17 @@ class AppViewModel : ViewModel() {
                     else if (failedOnly) "Retrying $total failed or retryable image(s)."
                     else if (restartFromBeginning) "Starting from the first artwork; manual corrections are preserved."
                     else "Queued $total image(s) for paged automation.",
-            )
+            )) return@runIoAction
             val request = OneTimeWorkRequestBuilder<LibraryAutomationWorker>()
-                .setInputData(workDataOf(LibraryAutomationWorker.FORCE_ALL_KEY to effectiveForceAll))
+                .setInputData(workDataOf(LibraryAutomationWorker.FORCE_ALL_KEY to effectiveForceAll,
+                    LibraryAutomationWorker.GENERATION_KEY to generation))
                 .build()
+            if (!StandaloneRuntime.registerAutomationWork(generation) {
             WorkManager.getInstance(appContext).enqueueUniqueWork(
                 // Repeated Start taps must never cancel a healthy 14K+ job.
                 LibraryAutomationWorker.UNIQUE_WORK_NAME, ExistingWorkPolicy.KEEP, request,
             ).result.get()
+            }) return@runIoAction
             withContext(Dispatchers.Main) {
                 _uiState.value = _uiState.value.copy(
                     lastActionMessage = if (waitingForKnowledge)
@@ -1207,24 +1230,22 @@ class AppViewModel : ViewModel() {
 
     fun pauseLibraryAutomation(context: Context) {
         val appContext = context.applicationContext
-        runCatching {
+        runIoAction {
             StandaloneRuntime.initialize(appContext)
-            StandaloneRuntime.requestAutomationPause()
+            val generation = StandaloneRuntime.requestAutomationPause()
+            val manager = WorkManager.getInstance(appContext)
+            if (!StandaloneRuntime.finishAutomationControl(generation) {
+            manager.cancelUniqueWork(LibraryAutomationWorker.UNIQUE_WORK_NAME).result.get()
+            manager.cancelUniqueWork(LibraryAutomationWorker.RECOVERY_WORK_NAME).result.get()
             val current = StandaloneRuntime.automationStatus()
-            StandaloneRuntime.updateAutomationStatus(
-                status = "pausing",
-                total = (current["automation_total"] as? Number)?.toInt() ?: 0,
-                processed = (current["automation_processed"] as? Number)?.toInt() ?: 0,
-                failed = (current["automation_failed"] as? Number)?.toInt() ?: 0,
-                review = (current["automation_review"] as? Number)?.toInt() ?: 0,
-                skipped = (current["automation_skipped"] as? Number)?.toInt() ?: 0,
-                currentImageId = (current["automation_current_image_id"] as? Number)?.toInt() ?: 0,
-                message = "Pause requested. The current image will finish before automation pauses.",
-            )
-            _uiState.value = _uiState.value.copy(lastActionMessage = "Safe pause requested.")
-            refreshLocalAiState()
-        }.onFailure { error ->
-            _uiState.value = _uiState.value.copy(errorMessage = error.message ?: error.javaClass.simpleName)
+            com.ailm.android.workers.AutomationNotificationReceiver.showPausedNotification(appContext,
+                (current["automation_processed"] as? Number)?.toInt() ?: 0,
+                (current["automation_total"] as? Number)?.toInt() ?: 0)
+            }) return@runIoAction
+            withContext(Dispatchers.Main) {
+                _uiState.value = _uiState.value.copy(lastActionMessage = "Automation paused; checkpoint retained.")
+            }
+            refreshLocalAiStateInternal()
         }
     }
 
@@ -1233,47 +1254,31 @@ class AppViewModel : ViewModel() {
         runCatching {
             (appContext.getSystemService(Context.NOTIFICATION_SERVICE) as android.app.NotificationManager)
                 .cancel(com.ailm.android.workers.AutomationNotificationReceiver.PAUSED_NOTIFICATION_ID)
-            StandaloneRuntime.initialize(appContext)
-            StandaloneRuntime.clearAutomationPauseRequest()
         }
         startLibraryAutomation(context, forceAll = false, resumeRequested = true)
     }
 
     fun stopLibraryAutomation(context: Context) {
         val appContext = context.applicationContext
-        runCatching {
-            (appContext.getSystemService(Context.NOTIFICATION_SERVICE) as android.app.NotificationManager)
-                .cancel(com.ailm.android.workers.AutomationNotificationReceiver.PAUSED_NOTIFICATION_ID)
-        }
-        // Persist the explicit user stop BEFORE cancelling WorkManager so its
-        // interruption handler cannot enqueue an unintended recovery.
-        runCatching {
+        runIoAction {
             StandaloneRuntime.initialize(appContext)
-            StandaloneRuntime.clearAutomationPauseRequest()
-            val current = StandaloneRuntime.automationStatus()
-            StandaloneRuntime.updateAutomationStatus(
-                status = "stopped",
-                total = (current["automation_total"] as? Number)?.toInt() ?: 0,
-                processed = (current["automation_processed"] as? Number)?.toInt() ?: 0,
-                failed = (current["automation_failed"] as? Number)?.toInt() ?: 0,
-                review = (current["automation_review"] as? Number)?.toInt() ?: 0,
-                skipped = (current["automation_skipped"] as? Number)?.toInt() ?: 0,
-                currentImageId = (current["automation_current_image_id"] as? Number)?.toInt() ?: 0,
-                message = "Automation stopped by user.",
-            )
-            _uiState.value = _uiState.value.copy(
-                lastActionMessage = "Automation stopped by user.",
-                errorMessage = null,
-            )
-            // Native generation checks an atomic flag on each output token.
-            StandaloneRuntime.cancelActiveAutomationInference()
-        }.onFailure { error ->
-            _uiState.value = _uiState.value.copy(errorMessage = error.message ?: error.javaClass.simpleName)
+            // Durable epoch changes before WorkManager cancellation. A late
+            // result cannot publish counters, cursor, or a running status.
+            val generation = StandaloneRuntime.stopAutomationRun()
+            val manager = WorkManager.getInstance(appContext)
+            if (!StandaloneRuntime.finishAutomationControl(generation) {
+            manager.cancelUniqueWork(LibraryAutomationWorker.UNIQUE_WORK_NAME).result.get()
+            manager.cancelUniqueWork(LibraryAutomationWorker.RECOVERY_WORK_NAME).result.get()
+            runCatching {
+                (appContext.getSystemService(Context.NOTIFICATION_SERVICE) as android.app.NotificationManager)
+                    .cancel(com.ailm.android.workers.AutomationNotificationReceiver.PAUSED_NOTIFICATION_ID)
+            }
+            }) return@runIoAction
+            withContext(Dispatchers.Main) {
+                _uiState.value = _uiState.value.copy(lastActionMessage = "Automation stopped; checkpoint retained.", errorMessage = null)
+            }
+            refreshLocalAiStateInternal()
         }
-        WorkManager.getInstance(appContext).cancelUniqueWork(LibraryAutomationWorker.UNIQUE_WORK_NAME)
-        WorkManager.getInstance(appContext).cancelUniqueWork(LibraryAutomationWorker.RECOVERY_WORK_NAME)
-        _uiState.value = _uiState.value.copy(lastActionMessage = "Automation stop requested.")
-        refreshLocalAiState()
     }
 
     fun pauseAiQueue() {
@@ -3127,13 +3132,27 @@ class AppViewModel : ViewModel() {
     }
 
     private suspend fun refreshLocalAiStateInternal(clearError: Boolean = false) {
-        val current = _uiState.value
-        val snapshot = collectLocalAiSnapshot(current)
-        withContext(Dispatchers.Main) {
-            _uiState.value = applyLocalAiSnapshot(_uiState.value, snapshot).copy(
-                errorMessage = if (clearError) null else _uiState.value.errorMessage,
-            )
-        }
+        // A bounded single flight is shared with the heartbeat and dashboard.
+        // Repeated refresh requests coalesce into one subsequent fresh read.
+        // Publish demand before competing for the gate. The post-unlock check
+        // closes the last-read/unlock race: a request is either consumed here
+        // or owns the newly available gate itself, never silently abandoned.
+        aiSnapshotPending.set(true)
+        do {
+            if (!aiSnapshotMutex.tryLock()) return
+            try {
+                while (aiSnapshotPending.getAndSet(false)) {
+                    val snapshot = collectLocalAiSnapshot(_uiState.value)
+                    withContext(Dispatchers.Main) {
+                        _uiState.value = applyLocalAiSnapshot(_uiState.value, snapshot).copy(
+                            errorMessage = if (clearError) null else _uiState.value.errorMessage,
+                        )
+                    }
+                }
+            } finally {
+                aiSnapshotMutex.unlock()
+            }
+        } while (aiSnapshotPending.get())
     }
 
     private fun collectLocalAiSnapshot(fallback: AppUiState): LocalAiSnapshot {
@@ -3185,7 +3204,7 @@ class AppViewModel : ViewModel() {
 
     private fun applyLocalAiSnapshot(state: AppUiState, snapshot: LocalAiSnapshot): AppUiState {
         return state.copy(
-            aiOverview = snapshot.overview,
+            aiOverview = AutomationSnapshotPolicy.merge(state.aiOverview, snapshot.overview),
             aiExecutionChain = snapshot.executionChain,
             aiHardwareProfile = snapshot.hardwareProfile,
             aiBackends = snapshot.backends,
@@ -3740,6 +3759,7 @@ class AppViewModel : ViewModel() {
             try {
                 block()
             } catch (t: Throwable) {
+                if (t is CancellationException) throw t
                 withContext(Dispatchers.Main) {
                     _uiState.value = _uiState.value.copy(errorMessage = t.message ?: t.javaClass.simpleName)
                 }

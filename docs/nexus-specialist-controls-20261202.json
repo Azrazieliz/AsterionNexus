@@ -1,0 +1,185 @@
+{
+  "date": "2026-12-02",
+  "coverage": "Focused source inspection of changed specialist routes. This is not a full application control enumeration or physical-device/visual acceptance.",
+  "verification_state": "Implemented but untested on Android at time of writing",
+  "source_checks": {
+    "scripts/verify_spec.py": "passed",
+    "scripts/test_unified_nexus_contract.py": "passed",
+    "production_continuation_SQL_fixture": "passed: 75 unique records in seven equal-timestamp pages; disconnected fixture scope excluded",
+    "native_compile": "not run by media subagent",
+    "instrumentation": "authored; not run by media subagent",
+    "physical_device": "not operated by media subagent"
+  },
+  "controls": [
+    {
+      "route": "Collections",
+      "control": "Open collection",
+      "implementation": "NexusCollectionsPane",
+      "result": "Two-column directory opens current collection; genuine image, video or book cover uses shared/specialist source handling."
+    },
+    {
+      "route": "Collections",
+      "control": "Continue watching / Continue reading",
+      "implementation": "NexusRegistry.continuationPage + NexusCollectionsPane",
+      "result": "Keyset paging combines registered originals and every connected cloud account; saved playback identity and position are preserved."
+    },
+    {
+      "route": "Collections",
+      "control": "Refresh / More collections",
+      "implementation": "NexusCollectionsPane.refresh/load",
+      "result": "Loads definitions or selected collection without changing membership."
+    },
+    {
+      "route": "Collections",
+      "control": "File actions / Remove from collection / Assemble videos",
+      "implementation": "NexusCollectionsPane",
+      "result": "Existing canonical actions retained; assembly requires at least two registered video entries."
+    },
+    {
+      "route": "Creators",
+      "control": "Search creators / Platform filter",
+      "implementation": "CreatorArchiveUi + LatestSuggestionWork",
+      "result": "Latest visible lookup wins; one running task and one replacement; detached responses cannot repaint the workspace."
+    },
+    {
+      "route": "Creators",
+      "control": "View posts / Previous page / Next page",
+      "implementation": "CreatorArchiveUi",
+      "result": "Exact creator and page lookup is generation-scoped; late results from an old creator are rejected."
+    },
+    {
+      "route": "Creators",
+      "control": "Back to creators / Android Back",
+      "implementation": "CreatorArchiveUi.OnBackPressedCallback",
+      "result": "Returns to existing search and saved-creator lists; removes pending post lookup."
+    },
+    {
+      "route": "Creators",
+      "control": "Retry this page",
+      "implementation": "CreatorArchiveUi",
+      "result": "Retries the exact failed creator and offset."
+    },
+    {
+      "route": "Creators",
+      "control": "Follow creator / Automatic updates / Unfollow",
+      "implementation": "CreatorArchiveStore + CreatorArchiveScheduler",
+      "result": "Preserves saved creator identities and per-creator enabled preference."
+    },
+    {
+      "route": "Creators",
+      "control": "Sync this creator",
+      "implementation": "CreatorArchiveScheduler.scanSelected",
+      "result": "Targets the exact saved provider/service/creator URL; reports paused, disabled, busy and actual resulting persisted status."
+    },
+    {
+      "route": "Creators",
+      "control": "Queue next 40 files / Acquire post",
+      "implementation": "CreatorArchiveDownloads.enqueue",
+      "result": "Existing canonical selected-original acquisition retained; queue outcome distinguishes queued, tracked, deferred and unavailable."
+    },
+    {
+      "route": "Assets",
+      "control": "Koikatsu / 3D models / Sources",
+      "implementation": "AssetsPanel.render",
+      "result": "Sources route now reaches existing model source management and specialist file-library actions."
+    },
+    {
+      "route": "Assets",
+      "control": "Search models / Stop search",
+      "implementation": "AssetsPanel",
+      "result": "Existing real catalog search retained; stop invalidates response identity and now hides the finished stop control."
+    },
+    {
+      "route": "Assets",
+      "control": "Choose originals / Choose resolution",
+      "implementation": "AssetsPanel.chooseOriginals",
+      "result": "Queue selected stays disabled until at least one original is selected; All originals/All packs remain explicit actions."
+    },
+    {
+      "route": "Assets",
+      "control": "Queue selected",
+      "implementation": "AssetsPanel.download",
+      "result": "Shows actual queued/tracked/failed counts and enqueue failure reason instead of silent zero-success acknowledgement."
+    },
+    {
+      "route": "Providers",
+      "control": "Show more websites",
+      "implementation": "SourceIndexPanel.redraw",
+      "result": "Refreshes only provider section and retains outer scroll; no Activity recreation."
+    },
+    {
+      "route": "Providers",
+      "control": "Items without previews / More files",
+      "implementation": "SourceIndexPanel.showUnpreviewed",
+      "result": "Every currently indexed unpreviewed item is reachable beyond the previous first twelve."
+    },
+    {
+      "route": "Providers",
+      "control": "Manage websites / Sync / Backfill / Account",
+      "implementation": "SourceIndexPanel.showStatus",
+      "result": "Existing provider authorization, source and account actions retained."
+    },
+    {
+      "route": "Torrents / Games / Books",
+      "control": "Search / Show more matches / Check files",
+      "implementation": "TorrentSearchUi",
+      "result": "Two-column release cards retain actual posters and file-tree route; lookups are bounded and cancel when detached."
+    },
+    {
+      "route": "Torrents / Games / Books",
+      "control": "Import magnet / .torrent link",
+      "implementation": "TorrentSearchUi",
+      "result": "Shows and hides import controls without discarding search results or query state."
+    },
+    {
+      "route": "Torrents / Games / Books",
+      "control": "Sources & backfill / Results",
+      "implementation": "TorrentSearchUi.drawSources",
+      "result": "Changes only source section and preserves current search results."
+    },
+    {
+      "route": "Torrents / Games / Books",
+      "control": "Backfill / Stop",
+      "implementation": "TorrentSourceBackfill",
+      "result": "Uses current worker state, honors paused downloads, reports actual start/stop result and refreshes running button state."
+    },
+    {
+      "route": "Torrents / Games / Books",
+      "control": "Files from indexed release",
+      "implementation": "TorrentSearchUi + LatestSuggestionWork",
+      "result": "Late metadata results cannot open a chooser after source collapse or workspace navigation."
+    },
+    {
+      "route": "Torrents / Games / Books",
+      "control": "Preview local .torrent / View transfers",
+      "implementation": "ResourceDownloads + TorrentTransfers",
+      "result": "Existing file picker and unified transfer queue retained."
+    },
+    {
+      "route": "Viewer",
+      "control": "Pinch / pan / double tap / original detail retry",
+      "implementation": "NexusImageSurface + NexusImageRegion",
+      "result": "Original tile decoders are capped at two and eight million output pixels; failures become explicit retry state."
+    },
+    {
+      "route": "Viewer",
+      "control": "Open / close original fallback",
+      "implementation": "FgRounderOriginalPreviews.OriginalSourceLease",
+      "result": "Viewer fallback and previews share two 64 MiB locked slots; source lease survives native tile reads and is closed on disposal."
+    }
+  ],
+  "new_regressions": [
+    "NexusContinuationSimulation: isolated SQLite/account metadata fixtures, 75 equal-time local/cloud records, cursor completeness, account revocation, exact resume identities and completed-book replacement",
+    "NexusPreviewSimulation: live shared source leases, third-request interruption, occupied-slot protection, cleanup and closed-lease rejection",
+    "CreatorArchiveSchedulerTest: exact provider/service/creator targeting",
+    "Existing shared native gesture simulation: real pinch, pan, double tap and rendered-pixel verification remain mandatory"
+  ],
+  "remaining_limits": [
+    "Owner visual acceptance and physical gestures still required.",
+    "This source pass does not enumerate every visible action in the full app.",
+    "Provider payload and authentication failures require real provider/device evidence.",
+    "Non-ranged original fallback is capped at 64 MiB per file; normal ranged original access remains available beyond that limit.",
+    "Multi-file model dependency paths require separate complete bundle/publication verification.",
+    "Collection selection/pager state across process recreation requires additional device verification."
+  ]
+}

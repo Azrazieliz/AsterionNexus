@@ -24,7 +24,7 @@ object AsterionSuggestedUi {
                 val prefs=a.getSharedPreferences("asterion_recommendations",0)
                     .getString("interests","").orEmpty().split('\n',',',';')
                 val following=NameWatchDb(a).use{it.list().take(40).map{w->w.name}}
-                val terms=(prefs+following).filter{it.length>=3}.distinct()
+                val terms=(prefs+following).filter{CreatorNameTokens.words(it).isNotEmpty()}.distinct()
                 SourceIndex.items(a,null,1500)
                     .filter{AsterionAdultHub.realMedia(it) &&
                         !it.preview.isNullOrBlank() &&

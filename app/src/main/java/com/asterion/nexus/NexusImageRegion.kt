@@ -34,13 +34,24 @@ internal object NexusImageRegion {
         if(x1<=x0||y1<=y0)return null
         return Request(tw,th,x0,y0,x1,y1)
     }
+    private val decoders=java.util.concurrent.Semaphore(2,true)
     fun decode(source:ImageDecoder.Source,r:Request):Tile{
+        val pixels=(r.right.toLong()-r.left)*(r.bottom.toLong()-r.top)
+        require(r.targetWidth>0&&r.targetHeight>0&&r.left>=0&&r.top>=0&&
+            r.right<=r.targetWidth&&r.bottom<=r.targetHeight&&r.right>r.left&&r.bottom>r.top&&pixels<=8_000_000L){
+            "Original detail exceeds the visible decode budget"
+        }
+        decoders.acquire()
+        try{
+        if(Thread.currentThread().isInterrupted)throw java.io.InterruptedIOException()
         val bitmap=ImageDecoder.decodeBitmap(source){decoder,_,_->
             decoder.allocator=ImageDecoder.ALLOCATOR_SOFTWARE
             decoder.setTargetSize(r.targetWidth,r.targetHeight)
             decoder.setCrop(Rect(r.left,r.top,r.right,r.bottom))
         }
         check(bitmap.width==r.right-r.left&&bitmap.height==r.bottom-r.top){"Unexpected crop dimensions"}
+        if(Thread.currentThread().isInterrupted){bitmap.recycle();throw java.io.InterruptedIOException()}
         return Tile(r,bitmap)
+        }finally{decoders.release()}
     }
 }

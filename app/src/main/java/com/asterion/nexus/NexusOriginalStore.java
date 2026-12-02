@@ -5,6 +5,7 @@ import java.nio.file.*;
 import java.nio.channels.FileChannel;
 import java.nio.channels.FileLock;
 import java.util.Properties;
+import java.util.Set;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 
@@ -77,6 +78,143 @@ public final class NexusOriginalStore {
             for(int n;(n=in.read(buffer))>=0;){if(n>0)md.update(buffer,0,n);}
         }
         return hex(md.digest()).equalsIgnoreCase(sha);
+    }
+
+    /** A source/account-bound partial survives network failure and process
+     * interruption. A retry compares its entire saved prefix before appending;
+     * changed source bytes never overwrite an earlier partial. READY is synced
+     * before the atomic rename, so a crash before the registry commit is also
+     * recoverable. Caller holds NexusPublicationLock through registry/outbox
+     * registration and accounts for every physical partial in the byte budget.
+     */
+    static VerifiedFile ingestRecoverable(InputStream input,File root,long expectedLength,
+                                         String expectedSha,String key,long additionalBudget)throws IOException {
+        if(input==null||expectedLength < -1||additionalBudget<0||!key.matches("[0-9a-f]{64}"))
+            throw new IllegalArgumentException("Invalid recoverable intake");
+        File area=new File(root,"artwork-staging"), originals=new File(root,"originals");
+        directory(area);directory(originals);
+        File part=new File(area,key+".part"), journal=new File(area,key+".properties");
+        Properties record=new Properties();
+        if(journal.isFile())try(InputStream stored=new FileInputStream(journal)){record.load(stored);}
+        if("READY".equals(record.getProperty("state"))){
+            String sha=record.getProperty("sha256","");
+            long length=parseLength(record.getProperty("bytes"));
+            if(!sha.matches("[0-9a-f]{64}")||length<=0)throw new IOException("Invalid artwork recovery record");
+            if(expectedLength>=0&&expectedLength!=length||expectedSha!=null&&!expectedSha.equalsIgnoreCase(sha))
+                throw new IOException("Artwork recovery identity changed");
+            File published=new File(originals,sha);
+            if(matches(published,length,sha))return new VerifiedFile(sha,length,published,true);
+            if(matches(part,length,sha))return publishRecoverable(root,part,sha,length);
+            throw new IOException("Artwork recovery bytes unavailable; existing files retained");
+        }
+        long retained=part.isFile()?part.length():0L;
+        if(expectedLength>=0&&retained>expectedLength)throw new IOException("Saved artwork prefix exceeds source length");
+        if(expectedLength>=0&&expectedLength-retained>additionalBudget)
+            throw new IOException("Artwork waiting for temporary storage capacity");
+        record.setProperty("state","RECEIVING");
+        record.setProperty("expected_bytes",Long.toString(expectedLength));
+        writeJournal(journal,record);
+        MessageDigest sha=digest();
+        long bytes=0,appended=0;
+        // The network stream starts at byte zero. Retaining and comparing the
+        // prefix is safe even if a provider does not implement HTTP Range.
+        if(retained>0)try(InputStream previous=new FileInputStream(part)){
+            byte[] expected=new byte[262144],received=new byte[262144];
+            while(bytes<retained){
+                if(Thread.currentThread().isInterrupted())throw new InterruptedIOException("Artwork intake interrupted");
+                int count=(int)Math.min(expected.length,retained-bytes);
+                new DataInputStream(previous).readFully(expected,0,count);
+                new DataInputStream(input).readFully(received,0,count);
+                for(int i=0;i<count;i++)if(expected[i]!=received[i])
+                    throw new IOException("Artwork source changed; saved partial retained");
+                sha.update(received,0,count);bytes+=count;
+            }
+        }
+        try(FileOutputStream output=new FileOutputStream(part,true)){
+            try{
+                byte[] buffer=new byte[262144];
+                while(true){
+                    if(Thread.currentThread().isInterrupted())throw new InterruptedIOException("Artwork intake interrupted");
+                    int count=input.read(buffer);
+                    if(count<0)break;if(count==0)continue;
+                    if(count>Long.MAX_VALUE-bytes||expectedLength>=0&&count>expectedLength-bytes)
+                        throw new IOException("Artwork exceeds declared length");
+                    if(count>additionalBudget-appended)
+                        throw new IOException("Artwork waiting for temporary storage capacity");
+                    output.write(buffer,0,count);sha.update(buffer,0,count);
+                    bytes+=count;appended+=count;
+                }
+            }finally{output.flush();output.getFD().sync();}
+        }
+        if(bytes<=0||expectedLength>=0&&bytes!=expectedLength)throw new IOException("Incomplete artwork; saved partial retained");
+        String contentId=hex(sha.digest());
+        if(expectedSha!=null&&!expectedSha.equalsIgnoreCase(contentId))throw new IOException("Artwork digest mismatch; saved partial retained");
+        record.setProperty("state","READY");record.setProperty("sha256",contentId);
+        record.setProperty("bytes",Long.toString(bytes));writeJournal(journal,record);
+        return publishRecoverable(root,part,contentId,bytes);
+    }
+    private static VerifiedFile publishRecoverable(File root,File part,String sha,long length)throws IOException{
+        return locked(root,sha,()->{
+            File published=new File(new File(root,"originals"),sha);
+            if(Files.exists(published.toPath(),LinkOption.NOFOLLOW_LINKS)){
+                if(!matches(published,length,sha))throw new IOException("Existing original failed integrity verification");
+                Files.deleteIfExists(part.toPath());
+                return new VerifiedFile(sha,length,published,false);
+            }
+            Files.move(part.toPath(),published.toPath(),StandardCopyOption.ATOMIC_MOVE);
+            if(!matches(published,length,sha))throw new IOException("Recovered original failed readback");
+            return new VerifiedFile(sha,length,published,true);
+        });
+    }
+    static void completeRecoverable(File root,String key)throws IOException{
+        Files.deleteIfExists(new File(new File(root,"artwork-staging"),key+".properties").toPath());
+    }
+    static boolean hasRecoverable(File root,String key){
+        return new File(new File(root,"artwork-staging"),key+".properties").isFile();
+    }
+    static boolean hasReadyRecoverable(File root,String key){
+        File journal=new File(new File(root,"artwork-staging"),key+".properties");
+        if(!journal.isFile())return false;
+        try(InputStream input=new FileInputStream(journal)){
+            Properties record=new Properties();record.load(input);
+            return "READY".equals(record.getProperty("state"));
+        }catch(IOException invalid){return false;}
+    }
+    static long retainedIntakeBytes(File root,String key){
+        File area=new File(root,"artwork-staging"), part=new File(area,key+".part");
+        return part.isFile()?part.length():0L;
+    }
+    private static long parseLength(String text)throws IOException{
+        try{return Long.parseLong(text);}catch(Exception bad){throw new IOException("Invalid recovery size",bad);}
+    }
+    /** Count real retained bytes, including pre-journal interruption remnants.
+     * Unknown files are counted conservatively and are never deleted here. */
+    static long[] additionalStagingUsage(File root,Set<String> registered)throws IOException{
+        long count=0,bytes=0;
+        File originals=new File(root,"originals");
+        File[] stored=originals.listFiles();
+        if(stored!=null)for(File file:stored)if(file.isFile()&&!registered.contains(file.getName())){
+            count++;bytes=Math.addExact(bytes,file.length());
+        }
+        for(String directory:new String[]{"staging","artwork-staging"}){
+            File[] files=new File(root,directory).listFiles();
+            if(files==null)continue;
+            for(File file:files)if(file.isFile()){
+                if(directory.equals("artwork-staging")&&file.getName().endsWith(".properties")){
+                    String key=file.getName().substring(0,file.getName().length()-11);
+                    if(new File(file.getParentFile(),key+".part").isFile())continue;
+                    Properties record=new Properties();
+                    try(InputStream input=new FileInputStream(file)){record.load(input);}
+                    String sha=record.getProperty("sha256","");
+                    if(sha.matches("[0-9a-f]{64}")&&new File(originals,sha).isFile())continue;
+                    count++;continue;
+                }
+                // Atomic journal-write scratch files contain metadata, not media.
+                if(file.getName().startsWith("receipt-")&&file.getName().endsWith(".part"))continue;
+                count++;bytes=Math.addExact(bytes,file.length());
+            }
+        }
+        return new long[]{count,bytes};
     }
 
     private interface IO<T>{T run()throws IOException;}

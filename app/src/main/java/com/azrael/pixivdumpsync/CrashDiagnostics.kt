@@ -18,6 +18,31 @@ import java.util.Date
 object CrashDiagnostics {
     @Volatile private var installed=false
     private const val DIRECTORY="crash-diagnostics-v2"
+    /** Existing signed Control endpoint uses this bounded, message-free summary. */
+    @JvmStatic fun signatures(context: Context): org.json.JSONArray {
+        val files = File(context.filesDir, DIRECTORY).listFiles().orEmpty()
+            .filter { it.isFile && it.name.endsWith(".txt") }
+            .plus(File(context.filesDir, "last_asterion_crash.txt").takeIf { it.isFile }.let { listOfNotNull(it) })
+            .sortedByDescending { it.lastModified() }.take(2)
+        val records = org.json.JSONArray()
+        for (file in files) runCatching {
+            val text = file.reader().use { reader ->
+                val chars = CharArray(16_384)
+                var used = 0
+                while (used < chars.size) {
+                    val read = reader.read(chars, used, chars.size - used)
+                    if (read < 0) break
+                    used += read
+                }
+                String(chars, 0, used)
+            }
+            val signature = CrashSignature.parse(text)
+            records.put(org.json.JSONObject().put("recorded_at_ms", file.lastModified())
+                .put("exception_classes", org.json.JSONArray(signature["exception_classes"]))
+                .put("code_frames", org.json.JSONArray(signature["code_frames"])))
+        }
+        return records
+    }
     private fun id(process:String):String =
         process.substringAfterLast(':').replace(Regex("[^A-Za-z0-9_-]"),"_")
             .take(70).ifBlank{"main"}

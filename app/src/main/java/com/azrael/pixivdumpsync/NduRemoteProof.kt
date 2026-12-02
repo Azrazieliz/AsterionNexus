@@ -8,7 +8,7 @@ data class NduRemoteReceipt(
     val remoteMd5:String?,
     val verifiedAt:Long
 ) {
-    val hashVerified:Boolean get() = !remoteMd5.isNullOrBlank()
+    val hashVerified:Boolean get() = remoteMd5?.matches(Regex("[a-fA-F0-9]{32}"))==true
 }
 
 /** Strict, deterministic checks before a cloud transfer can be called verified. */

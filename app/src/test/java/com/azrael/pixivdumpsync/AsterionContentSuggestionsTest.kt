@@ -4,6 +4,15 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class AsterionContentSuggestionsTest {
+    @Test fun shortCjkNamesRemainEligibleThroughDiscoveryAndCatalogueRanking(){
+        for(name in listOf("雪花","ゆき","윤아")){
+            assertTrue(AsterionContentSuggestions.relevance(listOf(name),"$name illustration").first>0)
+            assertTrue(AsterionContentSuggestions.catalogueTerms(emptyList(),listOf(name),emptyList(),emptyList())
+                .any{it.first==name})
+        }
+        assertEquals(0,AsterionContentSuggestions.relevance(listOf("the","and"),"The landscape and sky").first)
+    }
+
     @Test fun discoveryRanksCoreEvidenceWithoutHidingUnmatchedEntries(){
         fun candidate(title:String,id:String,queued:Boolean=false)=IndexedItem(
             "https://example.com/"+id,title,null,"https://example.com",

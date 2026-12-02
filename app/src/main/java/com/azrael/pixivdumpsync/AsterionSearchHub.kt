@@ -42,7 +42,7 @@ object AsterionSearchHub {
     internal const val MODELS=6
     private val ui by lazy { NocturneDesign }
     private val modes=listOf("All videos","Adult videos","Hentai videos","Games / visual novels","EPUB books")
-    private data class Found(val title:String,val url:String,val source:String,
+    internal data class Found(val title:String,val url:String,val source:String,
                              val thumbnail:String="",val filename:String="",val detail:String="",val kind:String="",
                              val referer:String="",val creators:List<String> = emptyList())
     private data class Reply(val results:List<Found>,val errors:List<String>,val searched:Int,
@@ -62,18 +62,28 @@ object AsterionSearchHub {
             if(mode<=2 && persistedTerm.isNotBlank() &&
                 !SearchExactness.mediaMatches(persistedTerm,x.optString("title")))
                 return@mapNotNull null
-            Found(x.optString("title"),url,x.optString("source"),x.optString("thumbnail"),
-                x.optString("filename"),x.optString("detail"),x.optString("kind"))
+            restoreResult(x)
         }
     }.getOrDefault(emptyList())
     private fun save(a:Activity,mode:Int,term:String,results:List<Found>){
         val data=JSONArray()
-        for(hit in results.take(1200))data.put(JSONObject().apply{
-            put("title",hit.title);put("url",hit.url);put("source",hit.source)
-            put("thumbnail",hit.thumbnail);put("filename",hit.filename);put("detail",hit.detail);put("kind",hit.kind)
-        })
+        for(hit in results.take(1200))data.put(storeResult(hit))
         preferences(a).edit().putString("results_"+mode,data.toString())
             .putString("query_"+mode,term).apply()
+    }
+    /** Saved discovery must preserve the same original resolver inputs after a restart. */
+    internal fun storeResult(hit:Found):JSONObject = JSONObject().apply{
+        put("title",hit.title);put("url",hit.url);put("source",hit.source)
+        put("thumbnail",hit.thumbnail);put("filename",hit.filename);put("detail",hit.detail);put("kind",hit.kind)
+        put("referer",hit.referer);put("creators",JSONArray(hit.creators))
+    }
+    internal fun restoreResult(row:JSONObject):Found{
+        val creators=row.optJSONArray("creators")
+        val names=if(creators==null)emptyList() else (0 until minOf(creators.length(),100))
+            .map{creators.optString(it)}.filter{it.isNotBlank()}.distinct()
+        return Found(row.optString("title"),row.optString("url"),row.optString("source"),
+            row.optString("thumbnail"),row.optString("filename"),row.optString("detail"),
+            row.optString("kind"),row.optString("referer"),names)
     }
     private fun peertube(term:String,page:Int):List<Found> {
         val url=PeerTubeResultPolicy.peerTubeSearchUrl(term,page)

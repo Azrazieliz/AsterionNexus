@@ -126,6 +126,8 @@ internal object NexusMediaSimulation{
         val data=java.io.ByteArrayOutputStream()
         try {
             source.eraseColor(Color.rgb(195,41,38))
+            android.graphics.Canvas(source).drawRect(3800f,0f,5100f,800f,
+                android.graphics.Paint().apply{color=Color.BLUE})
             source.setPixel(2600,350,Color.GREEN)
             check(source.compress(Bitmap.CompressFormat.PNG,100,data))
         }finally{source.recycle()}
@@ -136,8 +138,7 @@ internal object NexusMediaSimulation{
         }
         val fallback=File(context.cacheDir,"test-original-image.part")
         try {
-            val decoded=NexusOriginalImage.decode(context,NexusLibraryProvider.uriFor(context,item.sha256),
-                fallback,IntSize(400,550))
+            val decoded=NexusOriginalImage.decode(context,NexusLibraryProvider.uriFor(context,item.sha256),IntSize(400,550))
             val fitted=(decoded.drawable as BitmapDrawable).bitmap
             check(decoded.width==5200&&decoded.height==800&&fitted.width==400&&fitted.height<800)
             val request=checkNotNull(NexusImageRegion.request(decoded.width,decoded.height,
@@ -148,7 +149,7 @@ internal object NexusMediaSimulation{
                 check(tile.bitmap.getPixel(2600-request.left,350-request.top)==Color.GREEN){
                     "Zoom crop did not preserve the exact original detail pixel"
                 }
-            }finally{tile.bitmap.recycle()}
+            }finally{tile.bitmap.recycle();decoded.close()}
             status("ORIGINAL_IMAGE_QUALITY_OK original 5200x800 / viewport width 400 / native zoom crop detail verified")
         }finally{fallback.delete()}
     }
@@ -159,7 +160,7 @@ internal object NexusMediaSimulation{
         val activity=instrumentation.startActivitySync(Intent(context,NexusImageViewerActivity::class.java)
             .setDataAndType(NexusLibraryProvider.uriFor(context,image.sha256),image.mime)
             .putExtra("title",image.displayName).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-        fun redFraction():Double{
+        fun colorFraction(blue:Boolean=false):Double{
             val frame=Bitmap.createBitmap(72,128,Bitmap.Config.ARGB_8888)
             val latch=CountDownLatch(1)
             val result=AtomicInteger(-1)
@@ -170,14 +171,15 @@ internal object NexusMediaSimulation{
                 if(!latch.await(2,TimeUnit.SECONDS)||result.get()!=PixelCopy.SUCCESS)return 0.0
                 val pixels=IntArray(72*128)
                 frame.getPixels(pixels,0,72,0,0,72,128)
-                return pixels.count{Color.red(it)>140&&Color.green(it)<85&&Color.blue(it)<85}.toDouble()/pixels.size
+                return pixels.count{if(blue)Color.blue(it)>140&&Color.green(it)<85&&Color.red(it)<85
+                    else Color.red(it)>140&&Color.green(it)<85&&Color.blue(it)<85}.toDouble()/pixels.size
             }finally{if(latch.count==0L)frame.recycle()}
         }
         try{
             var fitted=0.0
             val deadline=SystemClock.elapsedRealtime()+15000
             while(fitted<0.015&&SystemClock.elapsedRealtime()<deadline){
-                fitted=redFraction()
+                fitted=colorFraction()
                 if(fitted<0.015)Thread.sleep(150)
             }
             check(fitted>=0.015){"Original viewer did not paint the image"}
@@ -208,8 +210,40 @@ internal object NexusMediaSimulation{
             event(MotionEvent.ACTION_UP,floatArrayOf(-spread))
             var enlarged=0.0
             val zoomDeadline=SystemClock.elapsedRealtime()+7000
-            while(enlarged<fitted*1.6&&SystemClock.elapsedRealtime()<zoomDeadline){enlarged=redFraction();Thread.sleep(120)}
+            while(enlarged<fitted*1.6&&SystemClock.elapsedRealtime()<zoomDeadline){enlarged=colorFraction();Thread.sleep(120)}
             check(enlarged>=fitted*1.6){"Real pinch gesture did not enlarge original: fitted=$fitted zoomed=$enlarged"}
+            val blueBefore=colorFraction(true)
+            repeat(3){
+                val distance=center[2]*.32f
+                event(MotionEvent.ACTION_DOWN,floatArrayOf(distance))
+                for(step in 1..10)event(MotionEvent.ACTION_MOVE,floatArrayOf(distance*(1f-step*.2f)))
+                event(MotionEvent.ACTION_UP,floatArrayOf(-distance))
+            }
+            var blueAfter=0.0
+            val panDeadline=SystemClock.elapsedRealtime()+5000
+            while(blueAfter<blueBefore+.04&&SystemClock.elapsedRealtime()<panDeadline){blueAfter=colorFraction(true);Thread.sleep(120)}
+            check(blueAfter>=blueBefore+.04){"One-finger pan did not reveal the original blue region"}
+            fun doubleTap(){
+                repeat(2){
+                    val startTap=SystemClock.uptimeMillis()
+                    val press=MotionEvent.obtain(startTap,startTap,MotionEvent.ACTION_DOWN,center[0],center[1],0)
+                    try{instrumentation.sendPointerSync(press)}finally{press.recycle()}
+                    Thread.sleep(35)
+                    val release=MotionEvent.obtain(startTap,SystemClock.uptimeMillis(),MotionEvent.ACTION_UP,center[0],center[1],0)
+                    try{instrumentation.sendPointerSync(release)}finally{release.recycle()}
+                    Thread.sleep(75)
+                }
+            }
+            doubleTap()
+            var reset=Double.MAX_VALUE
+            val resetDeadline=SystemClock.elapsedRealtime()+5000
+            while(reset>fitted*1.35&&SystemClock.elapsedRealtime()<resetDeadline){reset=colorFraction();Thread.sleep(120)}
+            check(reset in fitted*.75..fitted*1.35){"Double tap did not restore fitted image and pan"}
+            doubleTap()
+            var doubled=0.0
+            val doubleDeadline=SystemClock.elapsedRealtime()+5000
+            while(doubled<fitted*1.6&&SystemClock.elapsedRealtime()<doubleDeadline){doubled=colorFraction();Thread.sleep(120)}
+            check(doubled>=fitted*1.6){"Double tap did not zoom the original"}
             instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
             val backDeadline=SystemClock.elapsedRealtime()+5000
             var finished=false
@@ -218,7 +252,7 @@ internal object NexusMediaSimulation{
                 Thread.sleep(100)
             }
             check(finished){"Back failed to exit original viewer"}
-            status("NEXUS_IMAGE_GESTURES_OK real multitouch input, rendered zoom and Back verified")
+            status("NEXUS_IMAGE_GESTURES_OK real pinch, double-tap zoom/reset, original-region pan pixels and Back verified")
         }finally{instrumentation.runOnMainSync{if(!activity.isFinishing)activity.finish()}}
     }
 
@@ -256,6 +290,20 @@ internal object NexusMediaSimulation{
                 queue.setEnabled(source,false)
                 check(queue.next(source,true)==null)
                 check(!queue.sourceAllowsTransfer(source,true,rediscovered.id))
+                queue.change(rediscovered.id,"running")
+                var submitted=false
+                val uri="content://fixture/late-authorization"
+                check(runCatching{queue.commitPublication(rediscovered.id,uri,"fixture-scope",true){submitted=true}}.isFailure)
+                check(!submitted){"Disabled source registered a late publication"}
+                queue.setEnabled(source,true)
+                queue.commitPublication(rediscovered.id,uri,"fixture-scope",true){submitted=true}
+                check(submitted&&queue.publicationAllowed(uri,"fixture-scope"))
+                queue.setMode(source,"live_enabled",false)
+                check(!queue.publicationAllowed(uri,"fixture-scope"))
+                queue.setMode(source,"live_enabled",true)
+                check(queue.publicationAllowed(uri,"fixture-scope"))
+                queue.change(rediscovered.id,"paused")
+                check(!queue.publicationAllowed(uri,"fixture-scope"))
             }finally{
                 queue.removeSource(source)
                 prefs.edit().remove(source).commit()
@@ -304,6 +352,30 @@ internal object NexusMediaSimulation{
         check(registry.findSourceFileScoped("downloader/x",name,a).accountKey==a)
         check(registry.findSourceFileScoped("downloader/x",name,b).accountKey==b)
         check(registry.recordedPublicationAccounts(first.sha256)==setOf(a,b))
+        NduCloudQueue(context).use{queue->
+            val uri=NexusLibraryProvider.uriFor(context,first.sha256)
+            queue.enqueueScoped("x",name,uri,a)
+            queue.enqueueScoped("x",name,uri,b)
+            queue.enqueueScoped("kuroha",name,uri,a)
+            val job=queue.nextBatchScoped(a,250,false).first{it.uri==uri.toString()&&it.category=="x"}
+            check(queue.pinDestination(job,"/X")=="/X")
+            val md5=java.security.MessageDigest.getInstance("MD5").digest(bytes).joinToString(""){"%02x".format(it.toInt()and 255)}
+            check(runCatching{queue.completed(job,NduRemoteReceipt("/Wrong/"+name,bytes.size.toLong(),123,"bad",System.currentTimeMillis()))}.isFailure)
+            queue.completed(job,NduRemoteReceipt("/X/"+name,bytes.size.toLong(),123,md5,System.currentTimeMillis()))
+            check(queue.receiptForPublication(uri.toString(),a,"x",name)!=null)
+            check(queue.receiptForPublication(uri.toString(),a,"kuroha",name)==null)
+            check(queue.receiptForPublication(uri.toString(),b,"x",name)==null)
+            // Same content/account/name, independent destination obligation.
+            queue.writableDatabase.execSQL("INSERT INTO jobs(category,name,content_uri,account_scope,destination_folder,obligation_key) VALUES(?,?,?,?,?,?)",
+                arrayOf("x",name,uri.toString(),a,"/Other",java.util.UUID.randomUUID().toString()))
+            check(queue.receiptForPublication(uri.toString(),a,"x",name)==null)
+            val other=queue.nextBatchScoped(a,250,false).first{it.uri==uri.toString()&&it.destination=="/Other"}
+            check(runCatching{queue.completed(other,NduRemoteReceipt("/X/"+name,bytes.size.toLong(),123,md5,System.currentTimeMillis()))}.isFailure)
+            queue.completed(other,NduRemoteReceipt("/Other/"+name,bytes.size.toLong(),124,md5,System.currentTimeMillis()))
+            check(queue.receiptForPublication(uri.toString(),a,"x",name)!=null)
+            // Fixture rows have no real remote media. Do not retain false receipts.
+            queue.writableDatabase.delete("jobs","content_uri=? AND account_scope IN (?,?)",arrayOf(uri.toString(),a,b))
+        }
         AppDb(context).use{db->
             db.markPagePending(id,0,name)
             check(!db.isPageSaved(id,0)&&db.savedPageFilenames(id).isEmpty())
@@ -316,6 +388,8 @@ internal object NexusMediaSimulation{
     fun run(instrumentation:Instrumentation,status:(String)->Unit){
         publicationLedgerIsolation(instrumentation,status)
         highQualityPreview(status)
+        NexusPreviewSimulation.run(instrumentation,status)
+        NexusContinuationSimulation.run(instrumentation,status)
         xAcquisitionAuthorization(instrumentation,status)
         val frame=NexusNavigationFrame("Library","Images","test query",true,"account-a",true)
         check(NexusNavigationFrame.decode(frame.encode())==frame){"Navigation state lost on restoration"}

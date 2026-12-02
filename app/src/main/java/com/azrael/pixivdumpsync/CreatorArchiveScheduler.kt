@@ -58,18 +58,36 @@ object CreatorArchiveScheduler {
         if(!AppPower.enabled(context))return
         thread(name="asterion-creator-refresh"){scan(context)}
     }
+    /** A card's refresh is scoped to its exact saved creator, never all watches. */
+    fun scanNow(context:Context,creator:ArchiveCreator,complete:(String)->Unit){
+        val app=context.applicationContext
+        thread(name="asterion-selected-creator-refresh"){
+            val outcome=runCatching{scanSelected(app,creator.url){false}}
+            complete(outcome.fold({it},{"Refresh failed: "+(it.message?:it.javaClass.simpleName)}))
+        }
+    }
+    internal fun selectedCreators(creators:List<ArchiveCreator>,url:String?):List<ArchiveCreator> =
+        if(url==null)creators else creators.filter{it.url==url}
     /**
      * Continue historical pages only after *every* attachment on the current page has
      * either been queued or was already successfully/pending downloaded. Advancing the
      * cursor after a 40-file batch silently discarded the remainder of dense pages.
      */
     fun scan(context:Context,shouldStop:()->Boolean={false}){
-        if(!AppPower.enabled(context)||!scanning.compareAndSet(false,true))return
+        scanSelected(context,null,shouldStop)
+    }
+    private fun scanSelected(context:Context,creatorUrl:String?,shouldStop:()->Boolean):String{
+        if(!AppPower.enabled(context))return "Downloads are paused"
+        val creators=selectedCreators(CreatorArchiveStore.list(context),creatorUrl)
+        if(creatorUrl!=null&&creators.isEmpty())return "This creator is no longer saved"
+        if(creatorUrl!=null&&creators.none{enabled(context,it)&&SiteControls.any(context,it.url)})
+            return "Updates are disabled for this creator or source"
+        if(!scanning.compareAndSet(false,true))return "Another creator refresh is running; retry when it finishes"
         BackfillPerformance.backgroundWorker()
         try{
             val prefs=context.getSharedPreferences("asterion_creator_sync",Context.MODE_PRIVATE)
             var pendingCatchup=false
-            for(creator in CreatorArchiveStore.list(context)){
+            for(creator in creators){
                 if(shouldStop()||!AppPower.enabled(context))break
                 if(!prefs.getBoolean("active_"+creator.url.hashCode(),true) ||
                    !SiteControls.any(context,creator.url))continue
@@ -147,6 +165,8 @@ object CreatorArchiveScheduler {
                     pendingCatchup=true
             }
             if(pendingCatchup && !shouldStop())scheduleCatchup(context,2L*60_000L)
+            return if(shouldStop()||!AppPower.enabled(context))"Creator refresh interrupted; progress saved"
+                else if(creatorUrl==null)"Creator refresh finished" else status(context,creators.first())
         }finally{scanning.set(false)}
     }
     fun enabled(context:Context,creator:ArchiveCreator):Boolean=

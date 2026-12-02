@@ -4,11 +4,15 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class AsterionRecommendationsTest {
-    @Test fun shortCjkCreatorNamesAreScoredInsteadOfDiscarded(){
-        assertTrue(CreatorNameTokens.words("雪花").contains("雪花"))
-        assertTrue(CreatorNameTokens.words("ゆき").contains("ゆき"))
-        assertTrue(CreatorNameTokens.words("윤아").contains("윤아"))
-        assertTrue(CreatorNameTokens.words("artist_007").contains("artist"))
-        assertFalse(CreatorNameTokens.words("ab").contains("ab"))
+    @Test fun exactTypedNameIsRetainedAndFollowedAccountDoesNotHideAnotherProvider() {
+        val hosts = CreatorArchiveHost.values()
+        val followed = ArchiveCreator(hosts[0], "pixiv", "101", "Example Artist")
+        val otherAccount = ArchiveCreator(hosts[1], "patreon", "202", "Example Artist")
+        val partial = ArchiveCreator(hosts[0], "pixiv", "303", "Example Artist Studio")
+        val found = AsterionRecommendations.rankCreators(listOf("Example Artist"),
+            setOf(followed.url), listOf(partial, followed, otherAccount, otherAccount))
+        assertEquals(listOf(otherAccount, partial), found)
+        assertEquals(listOf(followed), AsterionRecommendations.rankCreators(
+            listOf("Example Artist"), emptySet(), listOf(followed)))
     }
 }

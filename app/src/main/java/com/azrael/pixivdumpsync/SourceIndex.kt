@@ -597,7 +597,7 @@ class SourceIndexDb(context:Context):
         val where=if(areas.isEmpty()) "" else " AND area IN ("+areas.joinToString(","){"?"}+")"
         // Rank the whole eligible catalogue BEFORE LIMIT/OFFSET. Keep the
         // working set bounded and use bound arguments for all evidence.
-        val terms=preferences.filter{it.first.length in 3..120&&it.second in 1..100}
+        val terms=preferences.filter{it.first.length in 2..120&&it.second in 1..100}
             .distinctBy{it.first.lowercase(java.util.Locale.ROOT)}.take(12)
         val rankArgs=terms.flatMap{listOf(it.first,it.first,it.second.toString())}
         val rank=if(terms.isEmpty())"" else terms.joinToString("+"){
@@ -605,7 +605,8 @@ class SourceIndexDb(context:Context):
         }+" DESC,"
         val args=(areas+rankArgs+listOf(limit.coerceIn(1,250).toString(),offset.coerceAtLeast(0).toString())).toTypedArray()
         readableDatabase.rawQuery("SELECT "+discoveryColumns+" FROM entries "+
-            "WHERE queued=0"+where+" ORDER BY "+rank+" discovered_at DESC,url ASC LIMIT ? OFFSET ?",args).use{c->
+            "WHERE queued=0 AND discovery_query IS NOT NULL AND length(trim(discovery_query))>0"+
+                where+" ORDER BY "+rank+" discovered_at DESC,url ASC LIMIT ? OFFSET ?",args).use{c->
             while(c.moveToNext())out+=discoveryItem(c)
         }
         return out

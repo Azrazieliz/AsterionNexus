@@ -1,0 +1,11 @@
+package com.ailm.android.ui.viewmodel
+
+/** An older model scan must not roll back a newer automation heartbeat. */
+internal object AutomationSnapshotPolicy {
+    fun merge(current: Map<String, Any>, incoming: Map<String, Any>): Map<String, Any> {
+        val currentTime = (current["automation_updated_at_ms"] as? Number)?.toLong() ?: 0L
+        val incomingTime = (incoming["automation_updated_at_ms"] as? Number)?.toLong() ?: 0L
+        if (incomingTime >= currentTime) return current + incoming
+        return current + incoming.filterKeys { !it.startsWith("automation_") }
+    }
+}

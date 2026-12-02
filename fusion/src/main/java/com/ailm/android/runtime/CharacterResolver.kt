@@ -120,6 +120,10 @@ internal class CharacterResolver(
                     "series_code" to character.primarySeriesCode,
                     "entry_type" to character.entryType,
                     "parent_character_id" to character.parentCharacterId,
+                    "canonical_review_required" to CharacterKnowledgeRelationships.requiresReview(character.metadata),
+                    "identity_lineage_parent" to character.metadata["workbook_relationship_target"]?.toString()
+                        .takeIf { character.metadata["workbook_relationship_type"] == "identity_parent" }
+                        .orEmpty(),
                     "attribute_score" to rankedCandidate.coherentAttributeScore,
                     "visual_score" to (visual ?: -1.0),
                     "confidence" to score,
@@ -150,6 +154,9 @@ internal class CharacterResolver(
                             it.candidate.character.characterId,
                         ),
                         acceptanceThreshold = acceptanceThreshold,
+                        canonicalReviewRequired = CharacterKnowledgeRelationships.requiresReview(
+                            it.candidate.character.metadata,
+                        ),
                     )
                 }
                 ?.candidate

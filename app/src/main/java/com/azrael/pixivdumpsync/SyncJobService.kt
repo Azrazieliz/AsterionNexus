@@ -32,7 +32,8 @@ class SyncJobService : JobService() {
                     mode = SyncMode.LIVE,
                     selectedOnly = false,
                     feedOnly = true,
-                    queueLiveIfBusy = false
+                    queueLiveIfBusy = false,
+                    automatic=true
                 )
                 val result = if (stats.errors > 0) {
                     "Finished with ${stats.errors} error(s)"

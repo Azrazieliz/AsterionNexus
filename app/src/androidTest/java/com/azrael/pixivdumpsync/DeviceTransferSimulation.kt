@@ -282,7 +282,11 @@ class DeviceTransferSimulation:Instrumentation() {
                     "Embedded extractor output did not match HTTP fixture"
                 }
                 status("EMBEDDED_OK "+media.length()+" bytes / exact SHA-equivalent")
+                NexusNativeCancellationSimulation.run(this,::status)
                 NexusMigrationSimulation.run(this,::status)
+                NexusDiscoverySimulation.run(this,::status)
+                PixivPublicationSimulation.run(this,::status)
+                com.asterion.nexus.NexusArtworkStorageSimulation.run(this,::status)
                 NexusMediaSimulation.run(this,::status)
                 NexusTranslationSimulation.run(this,::status)
                 check(serverProblems.isEmpty()) {

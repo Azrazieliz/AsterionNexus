@@ -22,6 +22,7 @@ internal object PixivUnifiedFeatures {
     private val ui=NocturneDesign
     private val importing=AtomicBoolean(false)
     private val feedLoading=AtomicBoolean(false)
+    private val savedCopies=LatestSuggestionWork()
     @Volatile private var feedPreview:List<PixivApi.ArtworkPreview> = emptyList()
 
     private fun notice(a:Activity,message:String){
@@ -155,11 +156,13 @@ internal object PixivUnifiedFeatures {
             {TeraboxSettingsDialog.show(a)},
             {
                 if(TeraboxSettings.enabled(a)&&TeraboxSettings.isConfigured(a)){
+                    val target=TeraboxSettings.session(a)
+                    if(target==null){notice(a,"Connect and enable the Open Platform target first");return@pair}
                     kotlin.concurrent.thread(name="asterion-pixiv-cloud-queue"){
                         runCatching{
                             CloudUploadQueue(a.applicationContext).use{queue->
                                 FileStore.listArtworkFiles(a.applicationContext).forEach{
-                                    queue.enqueue(it)
+                                    queue.enqueueAuthorized(it,target.scope,target.directory)
                                 }
                             }
                         }.onSuccess{a.runOnUiThread{service(a,SyncMode.CLOUD)}}
@@ -304,7 +307,9 @@ internal object PixivUnifiedFeatures {
         }
         val prefs=a.getSharedPreferences("asterion_pixiv_unified",0)
         val limit=prefs.getInt("feed_visible",10).coerceIn(10,40)
-        for(preview in previews.take(limit)){
+        val shown=previews.take(limit)
+        val savedLabels=linkedMapOf<String,TextView>()
+        for(preview in shown){
             val card=ui.card(a,10)
             val row=ui.row(a)
             val image=ImageView(a).apply{
@@ -319,23 +324,30 @@ internal object PixivUnifiedFeatures {
             val texts=LinearLayout(a).apply{orientation=LinearLayout.VERTICAL}
             texts.addView(ui.text(a,preview.title.ifBlank{"Artwork "+preview.id},
                 13f,ui.white,true))
-            val saved=AppDb(a).use{it.isWorkDoneAndBookmarked(preview.id)}
-            texts.addView(ui.text(a,
-                "Artist "+preview.userId+" · #"+preview.id+" · "+
-                (if(saved)"Downloaded" else "Not downloaded"),
-                11f,ui.secondary),ui.lp(a,4))
+            val savedLabel=ui.text(a,"Artist "+preview.userId+" · #"+preview.id+" · Checking saved copies",11f,ui.secondary)
+            savedLabels[preview.id]=savedLabel
+            texts.addView(savedLabel,ui.lp(a,4))
             row.addView(texts,LinearLayout.LayoutParams(0,-2,1f))
             card.addView(row)
             pair(a,card,"OPEN","DOWNLOAD",
                 {a.startActivity(Intent(Intent.ACTION_VIEW,
                     Uri.parse("https://www.pixiv.net/artworks/"+preview.id)))},
                 {
-                    if(saved)notice(a,"Already downloaded")
-                    else service(a,SyncMode.DIRECT,
+                    service(a,SyncMode.DIRECT,
                         artist=preview.userId,artwork=preview.id)
                 })
             p.addView(card,ui.lp(a,8))
         }
+        val scope=NduSettings.currentAccountScope(a)
+        savedCopies.submit(work={AppDb(a.applicationContext).use{db->
+            shown.associate{it.id to FileStore.workPublicationVerified(a.applicationContext,db,it.id,scope)}
+        }},deliver={token,result->a.runOnUiThread{
+            if(savedCopies.isCurrent(token)&&!a.isFinishing&&!a.isDestroyed&&NduSettings.currentAccountScope(a)==scope){
+                for(preview in shown)savedLabels[preview.id]?.takeIf{it.isAttachedToWindow}?.text=
+                    "Artist "+preview.userId+" · #"+preview.id+" · "+
+                    if(result.getOrNull()?.get(preview.id)==true)"Saved to TeraBox" else if(result.isFailure)"Saved copy unavailable" else "Awaiting verified save"
+            }
+        }})
         if(previews.size>limit)action(a,p,"SHOW MORE FOLLOWING ARTWORK",false){
             prefs.edit().putInt("feed_visible",(limit+10).coerceAtMost(40)).apply()
             refresh()

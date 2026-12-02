@@ -1,0 +1,109 @@
+package com.azrael.pixivdumpsync
+
+import android.app.Instrumentation
+import android.content.Context
+import android.content.ContextWrapper
+import android.content.SharedPreferences
+import android.database.DatabaseErrorHandler
+import android.database.sqlite.SQLiteDatabase
+import com.asterion.nexus.NexusLibraryProvider
+import com.asterion.nexus.NexusRegistry
+import com.openlocal.office.core.FgTeraboxDocumentsProvider
+import java.io.File
+
+/** Real SQLite continuation paging with isolated account metadata fixtures.
+ * No provider is contacted and no owner account, progress or original is changed. */
+internal object NexusContinuationSimulation {
+    private class FixtureContext(base: Context) : ContextWrapper(base) {
+        private val prefix="nexus-continuation-test-"+java.util.UUID.randomUUID()+"-"
+        private val preferences=mutableSetOf<String>()
+        private val databases=mutableSetOf<String>()
+        private val root=File(base.cacheDir,prefix).apply{mkdirs()}
+        override fun getApplicationContext():Context=this
+        override fun getFilesDir():File=File(root,"files").apply{mkdirs()}
+        override fun getCacheDir():File=File(root,"cache").apply{mkdirs()}
+        override fun getDatabasePath(name:String):File=baseContext.getDatabasePath(prefix+name)
+        override fun getSharedPreferences(name:String,mode:Int):SharedPreferences {
+            preferences+=prefix+name
+            return baseContext.getSharedPreferences(prefix+name,mode)
+        }
+        override fun openOrCreateDatabase(name:String,mode:Int,factory:SQLiteDatabase.CursorFactory?):SQLiteDatabase {
+            databases+=prefix+name
+            return baseContext.openOrCreateDatabase(prefix+name,mode,factory)
+        }
+        override fun openOrCreateDatabase(name:String,mode:Int,factory:SQLiteDatabase.CursorFactory?,errorHandler:DatabaseErrorHandler?):SQLiteDatabase {
+            databases+=prefix+name
+            return baseContext.openOrCreateDatabase(prefix+name,mode,factory,errorHandler)
+        }
+        fun dispose(){
+            databases.forEach{baseContext.deleteDatabase(it)}
+            preferences.forEach{baseContext.deleteSharedPreferences(it)}
+            root.deleteRecursively()
+        }
+    }
+
+    fun run(instrumentation:Instrumentation,status:(String)->Unit){
+        val context=FixtureContext(instrumentation.targetContext)
+        try{
+            val registry=NexusRegistry(context)
+            fun original(name:String)=instrumentation.context.assets.open("nexus-fixtures/"+name).use{
+                registry.ingest(it,name,"video/mp4","ci-continuation-fixture","fixture",name,-1,null)
+            }
+            val first=original("clip-a.mp4")
+            val second=original("clip-b.mp4")
+            registry.notePlaybackProgress(first.sha256,100,2000)
+            registry.notePlaybackProgress(second.sha256,200,2000)
+            val scopes=listOf("82c81c8b-0000-4000-8000-000000000001","82c81c8b-0000-4000-8000-000000000002")
+            // These deliberately non-credential values exist only in the
+            // prefixed test store; the test exercises catalogue account scope.
+            for(scope in scopes){
+                context.getSharedPreferences("fg_terabox_account_slots",0).edit().putString(scope,"Fixture").commit()
+                context.getSharedPreferences("fg_terabox_secure_"+scope,0).edit()
+                    .putString("preview_scope",scope).putString("ndus","fixture").putString("iv","fixture").commit()
+            }
+            val firstUri=NexusLibraryProvider.uriFor(context,first.sha256)
+            val secondUri=NexusLibraryProvider.uriFor(context,second.sha256)
+            val expected=mutableSetOf(firstUri,secondUri)
+            val identities=mutableMapOf(firstUri to (firstUri.toString() to 100L),secondUri to (secondUri.toString() to 200L))
+            for((account,scope) in scopes.withIndex())repeat(if(account==0)70 else 3){index->
+                val uri=FgTeraboxDocumentsProvider.uriForAccount(scope,"/Clips/$index.mp4",4096)
+                registry.noteCloudProgress(uri,"video/mp4","Clip $index","$scope:$index:4096:1",true,300+index.toLong(),2000)
+                expected+=uri
+                identities[uri]="$scope:$index:4096:1" to (300+index.toLong())
+            }
+            val disconnected=FgTeraboxDocumentsProvider.uriForAccount("82c81c8b-0000-4000-8000-000000000003","/Clips/0.mp4",4096)
+            registry.noteCloudProgress(disconnected,"video/mp4","Disconnected","disconnected",true,100,2000)
+            SQLiteDatabase.openDatabase(context.getDatabasePath("nexus_registry_v1.sqlite").path,null,SQLiteDatabase.OPEN_READWRITE).use{
+                it.execSQL("UPDATE playback_progress SET updated_at=1000")
+                it.execSQL("UPDATE cloud_progress SET updated_at=1000")
+            }
+            val found=mutableListOf<android.net.Uri>()
+            var after=Long.MAX_VALUE
+            var key=""
+            var pages=0
+            while(true){
+                val page=registry.continuationPage(true,after,key,11)
+                check(page.items().size<=11)
+                for(item in page.items())check(identities[item.uri()]==(item.identity() to item.position())){
+                    "A continuation inherited another original's identity or position"
+                }
+                found+=page.items().map{it.uri()}
+                pages++
+                check(pages<20){"Continuation cursor did not terminate"}
+                if(!page.hasMore())break
+                check(page.nextUpdatedAt()<after||page.nextKey()>key){"Continuation cursor did not advance"}
+                after=page.nextUpdatedAt();key=page.nextKey()
+            }
+            check(found.size==75&&found.toSet()==expected){"Equal-time or cloud-only continuation records were skipped or duplicated"}
+            check(disconnected !in found)
+            context.getSharedPreferences("fg_terabox_secure_"+scopes[0],0).edit().clear().commit()
+            check(registry.recentContinuation(true,100).size==5){"Disconnected account history crossed catalogue scope"}
+            val book=FgTeraboxDocumentsProvider.uriForAccount(scopes[1],"/Books/Title.cbz",8192)
+            registry.noteCloudProgress(book,"application/vnd.comicbook+zip","Title.cbz","book-v1",false,2,10)
+            check(registry.recentContinuation(false,100).single().uri()==book)
+            registry.noteCloudProgress(book,"application/vnd.comicbook+zip","Title.cbz","book-v2",false,9,10)
+            check(registry.recentContinuation(false,100).isEmpty()){"A completed current book exposed obsolete progress"}
+            status("CONTINUATION_PAGING_OK 75 equal-time local/cloud records, account isolation, exact identities, pagination and completed-book replacement")
+        }finally{context.dispose()}
+    }
+}

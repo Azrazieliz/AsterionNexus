@@ -199,7 +199,7 @@ object XPhotoEngine {
                         android.os.SystemClock.elapsedRealtime()<deadline){
                         val photo=db.next(targetSource,automatic)?:break
                         val uploadScope=try{
-                            com.asterion.nexus.NexusCloudPublication.artworkIngressScope(context,"x")
+                            com.asterion.nexus.NexusCloudPublication.artworkIngressScope(context,"x",photo.photo)
                         }catch(deferred:com.asterion.nexus.ArtworkIngressDeferred){
                             publicationDeferred=true
                             onStatus(deferred.message.orEmpty())
@@ -207,13 +207,17 @@ object XPhotoEngine {
                         }
                         db.change(photo.id,"running")
                         try{
-                            val saved=fetchPhoto(context,photo.photo,uploadScope){
+                            val gate:(com.asterion.nexus.NexusRegistry.Item,()->Unit)->Unit={item,submit->
+                                if(pausedPhotos.contains(photo.id))throw java.util.concurrent.CancellationException("Photo paused")
+                                val uri=com.asterion.nexus.NexusLibraryProvider.uriFor(context,item.sha256).toString()
+                                db.commitPublication(photo.id,uri,uploadScope,automatic,submit)
+                            }
+                            val saved=fetchPhoto(context,photo.photo,uploadScope,gate){
                                 pausedPhotos.contains(photo.id) ||
                                 !AppPower.enabled(context) || !db.sourceAllowsTransfer(photo.source,automatic,photo.id)
                             }
                             if(pausedPhotos.contains(photo.id) || !AppPower.enabled(context) || !db.sourceAllowsTransfer(photo.source,automatic,photo.id))
                                 throw java.util.concurrent.CancellationException("Photo paused or authorization changed")
-                            db.markPublicationPending(photo.id,saved,uploadScope)
                             db.reconcilePublications()
                             onStatus("X original received · TeraBox publication pending")
                         }catch(t:Exception){
@@ -280,6 +284,7 @@ object XPhotoEngine {
         }finally{working.set(false)}
     }
     private fun fetchPhoto(context:Context,source:String,uploadScope:String,
+                           publicationGate:(com.asterion.nexus.NexusRegistry.Item,()->Unit)->Unit,
                            stop:()->Boolean={false}):String {
         val remote=URI(source)
         require(remote.scheme=="https" && remote.host=="pbs.twimg.com" &&
@@ -293,6 +298,10 @@ object XPhotoEngine {
         val ext=original?.takeIf{it in listOf("jpg","jpeg","png","webp")}
             ?:address.lastPathSegment.orEmpty().substringAfterLast('.',"jpg")
                 .lowercase().takeIf{it in listOf("jpg","jpeg","png","webp")}?: "jpg"
+        val mime=when(ext){"png"->"image/png";"webp"->"image/webp";else->"image/jpeg"}
+        com.asterion.nexus.NexusCloudPublication.resumeStaged(context,"x",source,uploadScope,"$fileBase.$ext",mime,stop,publicationGate)?.let{
+            return com.asterion.nexus.NexusLibraryProvider.uriFor(context,it.sha256).toString()
+        }
         var last:Exception?=null
         repeat(4){attempt->
             if(stop())throw java.util.concurrent.CancellationException("Photo paused")
@@ -317,7 +326,7 @@ object XPhotoEngine {
                             }
                         }
                         val item=com.asterion.nexus.NexusCloudPublication.stage(
-                            context,checked,"$fileBase.$ext",mime,"x",source,length.coerceAtLeast(-1L),requestedUploadScope=uploadScope)
+                            context,checked,"$fileBase.$ext",mime,"x",source,length.coerceAtLeast(-1L),requestedUploadScope=uploadScope,stop=stop,publicationGate=publicationGate)
                         return com.asterion.nexus.NexusLibraryProvider.uriFor(context,item.sha256).toString()
                     }
                 }finally{connection.disconnect()}

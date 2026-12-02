@@ -28,7 +28,7 @@ object NduUploadEngine {
                 ?: return Result(0,0,0,"NDUS unavailable")
             val cookie=session.token
             val accountScope=session.scope
-            fun cancelled()=stop()||!NduSettings.enabled(context)||NduSettings.currentAccountScope(context)!=accountScope
+            fun cancelled()=stop()||!AppPower.enabled(context)||!NduSettings.enabled(context)||NduSettings.currentAccountScope(context)!=accountScope
             NduCloudQueue(context).use { queue ->
                 var uploaded=0
                 var reverified=0
@@ -83,7 +83,7 @@ object NduUploadEngine {
                                 continue
                             }
                             // Persist the exact remote identity BEFORE Rounder reconciliation.
-                            queue.completed(job,proof)
+                            if(!queue.completed(job,proof))continue
                             if(!nexus)RounderOutbox(context).use{it.ack(uri,proof)}
                             if(job.state=="VERIFY_PENDING")reverified++ else uploaded++
                         } catch(t:Throwable) {
@@ -114,9 +114,10 @@ object NduUploadEngine {
         var uploaded=0
         var attempted=0
         var error:String?=null
-        fun cancelled()=stop()||!NduSettings.enabled(context)||!NduSettings.cloudOnly(context)||
+        fun cancelled()=stop()||!AppPower.enabled(context)||!NduSettings.enabled(context)||!NduSettings.cloudOnly(context)||
             SystemClock.elapsedRealtime()-begin>=durationMs
         NduCloudQueue(context).use{queue->
+            queue.reconcileReceiptEvidence()
             val clients=mutableMapOf<String,NduTeraboxClient>()
             val failedAccounts=mutableSetOf<String>()
             while(attempted<maximum&&!cancelled()){
@@ -126,14 +127,26 @@ object NduUploadEngine {
                     if(account.scope in failedAccounts||!NduSettings.stillAuthorized(context,account))continue
                     val job=queue.nextBatchScoped(account.scope,1,nexusOnly).firstOrNull()?:continue
                     advanced=true;attempted++
-                    fun stopped()=cancelled()||!NduSettings.stillAuthorized(context,account)
+                    fun sourceAllowed():Boolean{
+                        if(!job.uri.startsWith("content://"+context.packageName+".library/"))return true
+                        return when(job.category){
+                            "x"->XPhotoQueue(context).use{it.publicationAllowed(job.uri,account.scope)}
+                            "kuroha"->AppDb(context).use{it.publicationAllowed(job.uri,account.scope,job.name)}
+                            else->true
+                        }
+                    }
+                    fun stopped()=cancelled()||!NduSettings.stillAuthorized(context,account)||!queue.isRunnable(job)||!sourceAllowed()
                     try{
+                        if(!sourceAllowed()){
+                            queue.deferSource(job)
+                            continue
+                        }
                         val client=clients[account.scope]?:NduTeraboxClient(account.token,account.host).also{
                             com.openlocal.office.core.FgTeraboxClient.forScope(context,account.browserScope)
                                 .requireScope(account.browserScope)
                             it.connect();clients[account.scope]=it
                         }
-                        if(stopped())break
+                        if(stopped())continue
                         val path=com.asterion.nexus.NexusPublicationFolders.forJob(context,queue,job,account)
                         val uri=Uri.parse(job.uri)
                         val nexus=uri.authority==context.packageName+".library"
@@ -144,15 +157,22 @@ object NduUploadEngine {
                             context,client,uri,job.name,path,account,::stopped,progress)
                         else com.asterion.nexus.NexusCloudPublication.publishDonorScoped(
                             context,client,uri,job.name,path,account,::stopped,progress)
-                        if(stopped())break
-                        queue.completed(job,proof)
+                        if(stopped()){
+                            if(!queue.isRunnable(job))queue.completed(job,proof)
+                            else queue.deferSource(job)
+                            continue
+                        }
+                        if(!queue.completed(job,proof))continue
                         if(!nexus)RounderOutbox(context).use{it.ack(uri,proof)}
                         if(nexus&&job.category=="x")runCatching{XPhotoQueue(context).use{it.markPublished(job.uri,account.scope)}}
                         if(nexus&&job.category=="videos")
                             runCatching{com.asterion.videoflow.VideoDb(context).use{it.markPublished(job.uri)}}
                         uploaded++
                     }catch(t:Exception){
-                        if(stopped()||t is InterruptedException)continue
+                        if(stopped()||t is InterruptedException){
+                            if(!sourceAllowed())queue.deferSource(job)
+                            continue
+                        }
                         error=t.message?.take(180)?:t.javaClass.simpleName
                         queue.failed(job,error?:"Publication failed")
                         if(!clients.containsKey(account.scope))failedAccounts.add(account.scope)
@@ -166,6 +186,7 @@ object NduUploadEngine {
                 fun stopped()=cancelled()||!NduSettings.stillAuthorized(context,account)
                 for(location in registry.stagedLocations(account.browserScope,32)){
                     if(stopped())break
+                    if(registry.cleanupRetryAt(location.sha256)>System.currentTimeMillis())continue
                     val uri=com.asterion.nexus.NexusLibraryProvider.uriFor(context,location.sha256).toString()
                     fun allReceiptsVerified():Boolean =
                         !queue.hasPendingPublication(uri) && queue.hasAnyPublication(uri) &&
@@ -178,11 +199,12 @@ object NduUploadEngine {
                         com.asterion.nexus.NexusCloudRetention.releaseStaging(context,location,::stopped,::allReceiptsVerified)
                     }.onFailure{failure->
                         error="TeraBox verified; temporary cleanup pending: "+(failure.message?:failure.javaClass.simpleName).take(140)
+                        registry.cleanupFailed(location,failure.message?:failure.javaClass.simpleName)
                         report(error.orEmpty())
                     }
                 }
             }
-            val pending=accounts.sumOf{queue.pendingScoped(it.scope,nexusOnly)}
+            val pending=accounts.sumOf{queue.pendingScoped(it.scope,nexusOnly)}+registry.cleanupFailures().size
             return Result(uploaded,attempted,pending,error)
         }
     }

@@ -10,6 +10,8 @@ import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 
 class SyncEngine(private val context: Context) {
+    private var automaticRun=false
+    private var pixivSourceAccount=""
     data class Stats(
         var artists: Int = 0,
         var worksSeen: Int = 0,
@@ -33,7 +35,8 @@ class SyncEngine(private val context: Context) {
 
     private data class WorkTask(
         val artistId: String,
-        val id: String
+        val id: String,
+        val origin:PixivSourceOrigin
     )
 
     private data class ParallelBatchResult(
@@ -50,6 +53,7 @@ class SyncEngine(private val context: Context) {
         maxArtists: Int? = null,
         artistOffset: Int = 0,
         queueLiveIfBusy: Boolean = true,
+        automatic:Boolean=false,
         progress: (String) -> Unit = {}
     ): Stats {
         val stats = Stats()
@@ -89,6 +93,8 @@ class SyncEngine(private val context: Context) {
         }
         var finalMessage = "Idle"
         var released = false
+        automaticRun=automatic
+        pixivSourceAccount=db.currentPixivAccount()
 
         try {
             when (mode) {
@@ -244,7 +250,7 @@ class SyncEngine(private val context: Context) {
             progress(message)
 
             try {
-                syncLiveArtist(db, api, artist, stats, progress)
+                syncLiveArtist(db, api, artist, stats, progress,selectedOnly)
             } catch (t: Throwable) {
                 if (SyncControl.isStopping()) return
                 stats.errors++
@@ -273,11 +279,13 @@ class SyncEngine(private val context: Context) {
         val allItems = mutableListOf<PixivApi.ArtworkPreview>()
         var newestId: String? = null
         var pageNumber = 1
+        val feedGrant=PixivSourceGrant("",PixivSourceOrigin.FOLLOWING,pixivSourceAccount,automaticRun)
 
         while (true) {
             if (!SyncControl.checkpoint()) return
-
+            if(!authorize(db,feedGrant))return
             val page = api.followingFeedPage(pageNumber)
+            if(!authorize(db,feedGrant))return
             if (newestId == null) newestId = page.items.firstOrNull()?.id
 
             val previousSize = allItems.size
@@ -308,7 +316,7 @@ class SyncEngine(private val context: Context) {
 
                 val resumeResult = syncWorkTasksParallel(
                     tasks = pendingFromEarlierRun.asReversed().map {
-                        WorkTask(it.userId, it.id)
+                        WorkTask(it.userId, it.id,PixivSourceOrigin.FOLLOWING)
                     },
                     stats = stats,
                     progressLabel = "Following feed resume",
@@ -339,7 +347,7 @@ class SyncEngine(private val context: Context) {
 
         val feedResult = syncWorkTasksParallel(
             tasks = newItems.asReversed().map {
-                WorkTask(it.userId, it.id)
+                WorkTask(it.userId, it.id,PixivSourceOrigin.FOLLOWING)
             },
             stats = stats,
             progressLabel = "Following feed",
@@ -378,7 +386,7 @@ class SyncEngine(private val context: Context) {
         SyncControl.updateMessage(message)
         progress(message)
 
-        when (syncWork(db, api, targetArtistId, targetArtworkId, stats)) {
+        when (syncWork(db, api, targetArtistId, targetArtworkId, stats,PixivSourceOrigin.DIRECT)) {
             WorkResult.DONE -> {
                 val done = "Artwork $targetArtworkId downloaded"
                 SyncControl.updateMessage(done)
@@ -432,7 +440,7 @@ class SyncEngine(private val context: Context) {
             progress(message)
 
             try {
-                syncBackfillArtist(db, api, artist, stats, progress)
+                syncBackfillArtist(db, api, artist, stats, progress,targetArtistId==null)
             } catch (t: Throwable) {
                 if (SyncControl.isStopping()) return
                 stats.errors++
@@ -486,8 +494,11 @@ class SyncEngine(private val context: Context) {
         api: PixivApi,
         artist: ArtistRecord,
         stats: Stats,
-        progress: (String) -> Unit
+        progress: (String) -> Unit,
+        selectedOnly:Boolean
     ) {
+        val origin=if(selectedOnly)PixivSourceOrigin.SELECTED_LIVE else PixivSourceOrigin.LIVE
+        if(!authorize(db,PixivSourceGrant(artist.userId,origin,pixivSourceAccount,automaticRun)))return
         val snapshot = api.userArtworkSnapshot(
             artist.userId,
             previewLimit = 5,
@@ -559,7 +570,7 @@ class SyncEngine(private val context: Context) {
                     continue
                 }
 
-                when (syncWork(db, api, artist.userId, id, stats)) {
+                when (syncWork(db, api, artist.userId, id, stats,origin)) {
                     WorkResult.DONE, WorkResult.SKIPPED -> {
                         db.setLiveCursor(artist.userId, id)
                         db.setArtistError(artist.userId, null)
@@ -589,8 +600,11 @@ class SyncEngine(private val context: Context) {
         api: PixivApi,
         artist: ArtistRecord,
         stats: Stats,
-        progress: (String) -> Unit
+        progress: (String) -> Unit,
+        selectedOnly:Boolean
     ) {
+        val origin=if(selectedOnly)PixivSourceOrigin.SELECTED_BACKFILL else PixivSourceOrigin.BACKFILL
+        if(!authorize(db,PixivSourceGrant(artist.userId,origin,pixivSourceAccount,automaticRun)))return
         val indexStarted=System.currentTimeMillis()
         progress("Pixiv artist ${artist.userId} · fetching artwork IDs")
         val snapshot = api.userArtworkSnapshot(
@@ -628,7 +642,7 @@ class SyncEngine(private val context: Context) {
 
         val errorsBefore = stats.errors
         syncWorkTasksParallel(
-            tasks = ids.map { WorkTask(artist.userId, it) },
+            tasks = ids.map { WorkTask(artist.userId, it,origin) },
             stats = stats,
             progressLabel = "Backfill • ${artist.label ?: artist.userId}",
             progress = progress
@@ -705,7 +719,8 @@ class SyncEngine(private val context: Context) {
                                             api = workerApi,
                                             expectedArtistId = task.artistId,
                                             id = task.id,
-                                            stats = localStats
+                                            stats = localStats,
+                                            origin=task.origin
                                         )
                                     ) {
                                         WorkResult.DONE,
@@ -771,18 +786,28 @@ class SyncEngine(private val context: Context) {
         return ParallelBatchResult(hadError = hadError.get())
     }
 
+    private fun authorize(db:AppDb,grant:PixivSourceGrant):Boolean{
+        if(db.sourceAllowed(grant)&&!SyncControl.isStopping())return true
+        artworkDeferred.compareAndSet(null,"Pixiv work waiting for its source authorization")
+        SyncControl.stop()
+        return false
+    }
     private fun syncWork(
         db: AppDb,
         api: PixivApi,
         expectedArtistId: String,
         id: String,
-        stats: Stats
+        stats: Stats,
+        origin:PixivSourceOrigin
     ): WorkResult {
+        val grant=PixivSourceGrant(expectedArtistId,origin,pixivSourceAccount,automaticRun)
+        if(!authorize(db,grant))return WorkResult.STOPPED
         if (!SyncControl.checkpoint()) {
             return WorkResult.STOPPED
         }
 
         val detail = api.artworkDetail(id)
+        if(!authorize(db,grant))return WorkResult.STOPPED
 
         if (detail.userId != expectedArtistId) {
             return WorkResult.SKIPPED
@@ -818,6 +843,7 @@ class SyncEngine(private val context: Context) {
         } else {
             api.pageOriginalUrls(id)
         }
+        if(!authorize(db,grant))return WorkResult.STOPPED
 
         db.upsertWork(
             id,
@@ -837,6 +863,7 @@ class SyncEngine(private val context: Context) {
             if (!SyncControl.checkpoint()) {
                 return WorkResult.STOPPED
             }
+            if(!authorize(db,grant))return WorkResult.STOPPED
 
             val ext = FileStore.extensionFromUrl(imageUrl)
             val filename = "${id}_p${pageIndex}.$ext"
@@ -864,7 +891,8 @@ class SyncEngine(private val context: Context) {
                         filename = filename,
                         referer = "https://www.pixiv.net/artworks/$id",
                         knownMissing = true,
-                        requestedUploadScope = scope
+                        requestedUploadScope = scope,
+                        grant=grant
                     )
                     stats.pagesDownloaded++
                 }catch(deferred:com.asterion.nexus.ArtworkIngressDeferred){
@@ -876,7 +904,7 @@ class SyncEngine(private val context: Context) {
 
             // Modern acquisitions already use the account-scoped outbox.
             // Legacy local originals may be published there, but not via a second uploader.
-            try{FileStore.ensureLegacyPublication(context,filename,scope)}catch(deferred:com.asterion.nexus.ArtworkIngressDeferred){
+            try{FileStore.ensureLegacyPublication(context,filename,scope,grant)}catch(deferred:com.asterion.nexus.ArtworkIngressDeferred){
                 artworkDeferred.compareAndSet(null,deferred.message);SyncControl.stop();return WorkResult.STOPPED
             }
             if(NduSettings.currentAccountScope(context)!=scope){
@@ -889,6 +917,7 @@ class SyncEngine(private val context: Context) {
         if (!SyncControl.checkpoint()) {
             return WorkResult.STOPPED
         }
+        if(!authorize(db,grant))return WorkResult.STOPPED
 
         if(NduSettings.currentAccountScope(context)!=scope || !db.savedPageFilenames(id).let{names->names.size==urls.size && names.all{FileStore.publicationVerified(context,it,scope)}}){
             db.setWorkState(id,"PUBLICATION_PENDING")
@@ -920,31 +949,7 @@ class SyncEngine(private val context: Context) {
     private fun isCompleteOnDisk(
         db: AppDb,
         illustId: String
-    ): Boolean {
-        if (!db.isWorkDoneAndBookmarked(illustId)) {
-            return false
-        }
-
-        val expected =
-            db.workPageCount(illustId)
-                ?: return false
-
-        if (expected <= 0) {
-            return false
-        }
-
-        val files =
-            db.savedPageFilenames(illustId)
-
-        if (files.size != expected) {
-            return false
-        }
-
-        val scope=NduSettings.currentAccountScope(context)
-        return files.all { filename ->
-            runCatching{FileStore.publicationVerified(context,filename,scope)}.getOrDefault(false)
-        }
-    }
+    ): Boolean = FileStore.workPublicationVerified(context,db,illustId)
 
     private fun drainCloudQueue(
         stats: Stats,
@@ -954,12 +959,18 @@ class SyncEngine(private val context: Context) {
         if (!TeraboxSettings.enabled(context) || !TeraboxSettings.isConfigured(context)) {
             return
         }
+        val session=TeraboxSettings.session(context)?:return
         CloudUploadQueue(context).use { queue ->
-            val uploads = queue.nextBatch(maxItems, System.currentTimeMillis())
-            if (uploads.isEmpty()) return
-            val client = TeraboxUploader(context)
+            val uploads = queue.nextBatch(maxItems, System.currentTimeMillis(),session)
+            if (uploads.isEmpty()){
+                queue.summary().lastError?.let(progress)
+                return
+            }
             for ((index, item) in uploads.withIndex()) {
                 if (!SyncControl.checkpoint()) return
+                if(!TeraboxSettings.stillAuthorized(context,session))return
+                if(!queue.isRunnable(item))continue
+                val client = TeraboxUploader(context,session){!queue.isRunnable(item)}
                 val message = "TeraBox upload ${index + 1}/${uploads.size}"
                 SyncControl.updateMessage(message)
                 progress(message)
@@ -967,14 +978,15 @@ class SyncEngine(private val context: Context) {
                     val proof=if(item.state=="VERIFY_PENDING")
                         client.verifyHistoricalArtwork(item.filename,item.remotePath)
                     else client.uploadArtwork(item.filename)
-                    queue.uploaded(item.filename,proof)
+                    queue.uploaded(item,proof)
                     if(item.state!="VERIFY_PENDING")stats.cloudUploaded++
                 } catch (t: Throwable) {
+                    if(!queue.isRunnable(item)&&!SyncControl.isStopping()&&TeraboxSettings.stillAuthorized(context,session))continue
                     if (SyncControl.isStopping() ||
                         t is SyncCancelledException || t is InterruptedException
                     ) return
                     val message = t.message ?: "Cloud upload failed"
-                    queue.failed(item.filename, message)
+                    queue.failed(item, message)
                     stats.cloudErrors++
                     progress("TeraBox: $message")
                     if (message.contains("token", ignoreCase = true) ||

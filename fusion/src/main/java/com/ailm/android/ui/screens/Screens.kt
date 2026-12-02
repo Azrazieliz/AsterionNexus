@@ -7204,6 +7204,9 @@ private fun ImageTile(
     val source = model as? String
     val originalSource = artworkSource ?: fallbackModel?.takeIf(String::isNotBlank) ?: source
     val alternate = fallbackModel?.takeIf(String::isNotBlank) ?: originalSource
+    val sharedPreview = LocalNexusArtworkPreviewRenderer.current
+    if (preferPreview && !originalSource.isNullOrBlank() && sharedPreview != null &&
+        sharedPreview(originalSource, contentDescription, modifier, contentScale, showRetry, onDecodedAspectRatio)) return
     var attempt by remember(model, fallbackModel, preferPreview) { mutableStateOf(0) }
     val preferStoredPreview = preferPreview
     // A content:// gallery tile must not start a full-resolution remote

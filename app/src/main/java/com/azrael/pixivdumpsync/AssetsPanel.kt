@@ -25,9 +25,10 @@ object AssetsPanel {
     private fun download(a:Activity,files:List<Pair<String,String>>){
         val dm=a.getSystemService(DownloadManager::class.java)
         val seen=a.getSharedPreferences("asterion_assets",0)
-        var queued=0
+        if(files.isEmpty())return
+        var queued=0;var tracked=0;var failed=0;var lastError=""
         files.forEach{(path,url)->
-            if(!safe(url))return@forEach
+            if(!safe(url)){failed++;lastError="Unsupported original source";return@forEach}
             val existing=seen.getLong(url,-1L)
             if(existing>0){
                 val current=runCatching{
@@ -41,7 +42,7 @@ object AssetsPanel {
                         }
                     }
                 }.getOrDefault(false)
-                if(current==true)return@forEach
+                if(current==true){tracked++;return@forEach}
             }
             val original=URI(url).path.substringAfterLast('/')
             val filename=if(original.contains("."))original else path.substringAfterLast('/')
@@ -50,10 +51,31 @@ object AssetsPanel {
                     if(jobId!=null){
                         seen.edit().putLong(url,jobId).apply()
                         queued++
-                    }
-                }
+                    }else{failed++;lastError="Original was not admitted to the transfer queue"}
+                }.onFailure{failed++;lastError=it.message?:"Transfer could not be queued"}
         }
-        Toast.makeText(a,queued.toString()+" original asset files queued",Toast.LENGTH_LONG).show()
+        Toast.makeText(a,buildList{
+            if(queued>0)add("$queued originals queued")
+            if(tracked>0)add("$tracked already tracked")
+            if(failed>0)add("$failed not queued · "+lastError.take(120))
+        }.joinToString(" · "),Toast.LENGTH_LONG).show()
+    }
+    private fun <T> chooseOriginals(a:Activity,title:String,files:List<T>,labels:List<String>,all:String,acquire:(List<T>)->Unit){
+        if(files.isEmpty())return
+        val selected=BooleanArray(files.size)
+        lateinit var dialog:AlertDialog
+        dialog=AlertDialog.Builder(a).setTitle(title)
+            .setMultiChoiceItems(labels.toTypedArray(),selected){_,index,checked->
+                selected[index]=checked
+                dialog.getButton(AlertDialog.BUTTON_POSITIVE)?.isEnabled=selected.any{it}
+            }
+            .setNeutralButton(all){_,_->acquire(files)}
+            .setPositiveButton("Queue selected"){_,_->
+                val chosen=files.filterIndexed{index,_->selected[index]}
+                if(chosen.isNotEmpty())acquire(chosen)
+            }.setNegativeButton("Cancel",null).create()
+        dialog.setOnShowListener{dialog.getButton(AlertDialog.BUTTON_POSITIVE).isEnabled=false}
+        dialog.show()
     }
     private fun select(a:Activity,id:String,status:TextView){
         thread(name="asset-files"){
@@ -92,19 +114,13 @@ object AssetsPanel {
                     return@runOnUiThread
                 output.onSuccess{files->
                     if(files.isEmpty()){status.text="No publicly downloadable files";return@onSuccess}
-                    val picked=BooleanArray(files.size)
                     fun acquire(selection:List<Original>){
                         val originals=selection.flatMap{listOf(it)+it.dependencies}.distinctBy{it.url}
                         download(a,originals.map{it.path to it.url})
                     }
-                    AlertDialog.Builder(a).setTitle("Select original asset files")
-                        .setMultiChoiceItems(files.map{file->
-                            if(file.dependencies.isEmpty())file.path else "${file.path} (${file.dependencies.size} dependencies)"
-                        }.toTypedArray(),picked){_,i,v->picked[i]=v}
-                        .setNeutralButton("ALL ORIGINALS"){_,_->acquire(files)}
-                        .setPositiveButton("SELECTED"){_,_->
-                            acquire(files.filterIndexed{i,_->picked[i]})
-                        }.setNegativeButton("CANCEL",null).show()
+                    chooseOriginals(a,"Select original asset files",files,files.map{file->
+                        if(file.dependencies.isEmpty())file.path else "${file.path} (${file.dependencies.size} dependencies)"
+                    },"All originals",::acquire)
                     status.text=files.size.toString()+" original files found"
                 }.onFailure{status.text="File list error: "+it.message}
             }
@@ -180,17 +196,17 @@ object AssetsPanel {
             }
         },ui.lp(a,8))
         tile.addView(verifyStatus,ui.lp(a,4))
-        results.addView(tile,ui.lp(a,9))
+        ui.appendTwoColumn(results,tile)
     }
     fun render(a:Activity,body:LinearLayout,refresh:()->Unit={}){
         // A focused workspace, not three independent galleries and provider
         // administration panels stacked on the same phone screen.
         val pref=a.getSharedPreferences("asterion_asset_workspace_v2",0)
         val section=pref.getString("section","CARDS").orEmpty()
-            .takeIf{it in setOf("CARDS","MODELS")} ?:"CARDS"
+            .takeIf{it in setOf("CARDS","MODELS","SOURCES")} ?:"CARDS"
         val tabs=ui.row(a)
         for((name,key) in listOf("Koikatsu" to "CARDS",
-            "3D models" to "MODELS")){
+            "3D models" to "MODELS","Sources" to "SOURCES")){
             tabs.addView(ui.chip(a,name,section==key){
                 pref.edit().putString("section",key).apply()
                 refresh()
@@ -200,6 +216,7 @@ object AssetsPanel {
         }
         body.addView(tabs,ui.lp(a,9))
         when(section){
+            "SOURCES"->{renderFilesAndSources(a,body,refresh);return}
             "CARDS"->{
                 // Character-card LOOKUP, not an unrequested follow.
                 KoikatsuInlineSearch.render(a,body)
@@ -224,12 +241,14 @@ object AssetsPanel {
                 modelWorker=null
             }
         })
-        val stopSearch=ui.action(a,"STOP MODEL SEARCH",false){
+        lateinit var stopSearch:TextView
+        stopSearch=ui.action(a,"Stop search",false){
             // Invalidating the view token also prevents a late provider
             // response from repainting a search the owner cancelled.
             results.tag=Any()
             modelWorker?.interrupt()
-            status.text="Model search stopped · previously saved files retained"
+            stopSearch.visibility=android.view.View.GONE
+            status.text="Model search stopped"
         }.apply{visibility=android.view.View.GONE}
         body.addView(ui.action(a,"SEARCH MODELS",true){
             val q=input.text.toString().trim().lowercase()
@@ -319,8 +338,8 @@ object AssetsPanel {
                             RemoteImageLoader.load(a,image,"https://cdn.polyhaven.com/asset_img/primary/"+id+".png?height=256",
                                 "https://polyhaven.com/a/"+id)
                             tile.addView(ui.text(a,name,16f,ui.white,true),ui.lp(a,6))
-                            tile.addView(ui.action(a,"CHOOSE ORIGINAL MODELS / DEPENDENCIES",true){select(a,id,status)},ui.lp(a,8))
-                            results.addView(tile,ui.lp(a,9))
+                            tile.addView(ui.action(a,"Choose originals",true){select(a,id,status)},ui.lp(a,8))
+                            ui.appendTwoColumn(results,tile)
                             if(++found>=18)break
                         }
                         polyCount=found
@@ -350,17 +369,10 @@ object AssetsPanel {
                             CreatorPreviews.sourceThumbnail(a,image,"https://ambientcg.com/a/"+id)
                             tile.addView(ui.text(a,item.optString("title",id),16f,ui.white,true),ui.lp(a,6))
                             tile.addView(ui.text(a,"ambientCG · complete PBR texture ZIPs",12f,ui.secondary),ui.lp(a,3))
-                            tile.addView(ui.action(a,"CHOOSE ORIGINAL PACK RESOLUTION",true){
-                                val selected=BooleanArray(originals.size)
-                                AlertDialog.Builder(a).setTitle(id+" material packs")
-                                    .setMultiChoiceItems(originals.map{it.first}.toTypedArray(),
-                                        selected){_,j,v->selected[j]=v}
-                                    .setNeutralButton("ALL PACKS"){_,_->download(a,originals)}
-                                    .setPositiveButton("SELECTED"){_,_->
-                                        download(a,originals.filterIndexed{j,_->selected[j]})
-                                    }.setNegativeButton("CANCEL",null).show()
+                            tile.addView(ui.action(a,"Choose resolution",true){
+                                chooseOriginals(a,id+" material packs",originals,originals.map{it.first},"All packs"){download(a,it)}
                             },ui.lp(a,8))
-                            results.addView(tile,ui.lp(a,9))
+                            ui.appendTwoColumn(results,tile)
                             ambientCount++
                         }
                     }.onFailure{errors+="ambientCG unavailable: "+

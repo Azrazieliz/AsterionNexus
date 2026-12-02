@@ -38,23 +38,24 @@ object StandaloneRuntime {
     /** Optional host implementation for scoped cloud artwork. The same
      * Core workflow and path policy remain authoritative. Null means the
      * host does not own this URI. A non-null refusal never falls back to SAF. */
-    data class NexusCloudArtworkRequest(val imageId:Int,val sourceUri:String,val sourceFolder:String,val sourceRelative:String,val bytes:Long,val sha:String,val folders:List<String>,val prefix:String,val extension:String)
+    data class NexusCloudArtworkRequest(val imageId:Int,val sourceUri:String,val sourceFolder:String,val sourceRelative:String,val bytes:Long,val sha:String,val folders:List<String>,val prefix:String,val extension:String,val automationGeneration:Long?=null)
     @Volatile private var nexusCloudArtworkMover: ((NexusCloudArtworkRequest)->Map<String,Any>?)? = null
 
     fun installNexusCloudArtworkMover(mover:(NexusCloudArtworkRequest)->Map<String,Any>?) {
         nexusCloudArtworkMover=mover
     }
 
-    private fun hostArtworkMove(record:LocalRepository.ImageRecord,folders:List<String>,prefix:String,extension:String):Map<String,Any>? {
+    private fun hostArtworkMove(record:LocalRepository.ImageRecord,folders:List<String>,prefix:String,extension:String,generation:Long?=null):Map<String,Any>? {
         val mover=nexusCloudArtworkMover?:return null
         if(Uri.parse(record.uri).authority!="com.asterion.nexus.terabox.documents")return null
+        if(generation!=null&&!automationRunIsCurrent(generation))return interruptedAutomationResult()
         val size=record.sizeBytes?:0L
         val sha=database.readableDatabase.rawQuery(
             "SELECT sha256 FROM fusion_image_fingerprints WHERE image_id=? AND source_size_bytes=?",
             arrayOf(record.imageId.toString(),size.toString())
         ).use{if(it.moveToFirst())it.getString(0).orEmpty() else ""}
         if(size<=0||!sha.matches(Regex("[a-f0-9]{64}")))return mapOf("ok" to false,"status" to "cloud_identity_missing","message" to "Verified source fingerprint required.")
-        return mover(NexusCloudArtworkRequest(record.imageId,record.uri,record.folderUri,record.relativePath,size,sha,folders.map(::safeAutomationPathSegment),prefix,extension))
+        return mover(NexusCloudArtworkRequest(record.imageId,record.uri,record.folderUri,record.relativePath,size,sha,folders.map(::safeAutomationPathSegment),prefix,extension,generation))
             ?:mapOf("ok" to false,"status" to "cloud_unavailable","message" to "Scoped cloud routing unavailable.")
     }
 
@@ -98,6 +99,31 @@ object StandaloneRuntime {
     private const val AUTOMATION_CURSOR_IMAGE_KEY = "cursor_image_id"
     private const val AUTOMATION_PROBED_KEY = "probe_completed"
     private const val AUTOMATION_FORCE_ALL_KEY = "force_all"
+    private const val AUTOMATION_GENERATION_KEY = "run_generation"
+    private val automationRuns by lazy {
+        AutomationRunController(
+            read = {
+                val prefs = appContext.getSharedPreferences(AUTOMATION_PREFS, Context.MODE_PRIVATE)
+                AutomationRunController.State(prefs.getLong(AUTOMATION_GENERATION_KEY, 0L),
+                    prefs.getString(AUTOMATION_STATUS_KEY, "idle").orEmpty(),
+                    prefs.getBoolean(AUTOMATION_PAUSE_REQUESTED_KEY, false))
+            },
+            write = { state ->
+                check(appContext.getSharedPreferences(AUTOMATION_PREFS, Context.MODE_PRIVATE).edit()
+                    .putLong(AUTOMATION_GENERATION_KEY, state.generation)
+                    .putString(AUTOMATION_STATUS_KEY, state.status)
+                    .putBoolean(AUTOMATION_PAUSE_REQUESTED_KEY, state.paused)
+                    .putString(AUTOMATION_MESSAGE_KEY, when (state.status) {
+                        "paused" -> "Paused; current image checkpoint retained."
+                        "stopped" -> "Stopped by user; current image checkpoint retained."
+                        else -> "Automation queued."
+                    })
+                    .putLong(AUTOMATION_UPDATED_AT_KEY, System.currentTimeMillis()).commit()) {
+                    "Could not persist automation control state."
+                }
+            },
+        )
+    }
 
     private val imageExtensions = setOf(
         "png", "jpg", "jpeg", "webp", "gif", "bmp", "tif", "tiff", "avif", "heif", "heic",
@@ -127,6 +153,9 @@ object StandaloneRuntime {
     )
     private val thumbnailWritesInFlight = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
     private val thumbnailProviderSlots = java.util.concurrent.Semaphore(3, true)
+    // Selected-image analysis and the durable library worker share the same
+    // native models and checkpoints. They must never process simultaneously.
+    private val autonomousImageGate = java.util.concurrent.locks.ReentrantLock(true)
 
     @Volatile
     private var initialized = false
@@ -778,7 +807,7 @@ object StandaloneRuntime {
         }
 
         val response = localAiManager.semanticSearch(semanticPayload)
-        if (response["ok"] != true) return emptyList()
+        SemanticSearchResultPolicy.requireSuccess(response)
         val matches = extractSemanticMatches(response)
         if (matches.isEmpty()) {
             return emptyList()
@@ -791,10 +820,11 @@ object StandaloneRuntime {
 
         val ranked = mutableListOf<Map<String, Any>>()
         matches.forEachIndexed { index, match ->
-            val imageId = match["image_id"].toIntOrNullValue() ?: return@forEachIndexed
-            val source = rowsById[imageId] ?: return@forEachIndexed
+            val imageId = match["image_id"].toIntOrNullValue() ?: SemanticSearchResultPolicy.invalidContract()
+            val source = rowsById[imageId] ?: SemanticSearchResultPolicy.invalidContract()
             val enriched = source.toMutableMap()
-            val score = match["score"].toDoubleOrNullValue()?.takeIf(Double::isFinite) ?: return@forEachIndexed
+            val score = match["score"].toDoubleOrNullValue()?.takeIf(Double::isFinite)
+                ?: SemanticSearchResultPolicy.invalidContract()
             enriched["semantic_score"] = score
             enriched["semantic_rank"] = index + 1
             ranked += enriched
@@ -1489,9 +1519,9 @@ object StandaloneRuntime {
         return localAiManager.enqueueTask(payload)
     }
 
-    /** Stop a running Qwen generation without clearing any model or library data. */
-    fun cancelActiveAutomationInference() {
-        if (::localAiManager.isInitialized) localAiManager.cancelActiveAutomationInference()
+    /** Terminate superseded native requests without cancelling a later Resume. */
+    fun cancelActiveAutomationInference(beforeGeneration: Long) {
+        if (::localAiManager.isInitialized) localAiManager.cancelActiveAutomationInference(beforeGeneration)
     }
 
     fun resetActiveAutomationInferenceCancellation() {
@@ -1704,29 +1734,56 @@ object StandaloneRuntime {
     }
 
     /** Progress text can be updated by real stages without resetting durable counters. */
-    fun updateAutomationStage(stage: String) {
+    fun updateAutomationStage(stage: String, expectedGeneration: Long) {
         ensureInitialized()
-        val prefs = appContext.getSharedPreferences(AUTOMATION_PREFS, Context.MODE_PRIVATE)
-        if (prefs.getString(AUTOMATION_STATUS_KEY, "") == "running") {
-            prefs.edit().putString(AUTOMATION_MESSAGE_KEY, stage)
-                .putLong(AUTOMATION_UPDATED_AT_KEY, System.currentTimeMillis()).apply()
-            // The stage names contain only stage labels and internal image IDs.
-            // This is observable in release builds through adb logcat.
-            Log.i("AsterionAutomation", "stage=" + stage.take(160))
+        automationRuns.mutate(expectedGeneration) {
+            val prefs = appContext.getSharedPreferences(AUTOMATION_PREFS, Context.MODE_PRIVATE)
+            if (prefs.getString(AUTOMATION_STATUS_KEY, "") == "running") {
+                prefs.edit().putString(AUTOMATION_MESSAGE_KEY, stage)
+                    .putLong(AUTOMATION_UPDATED_AT_KEY, System.currentTimeMillis()).apply()
+                // The stage names contain only stage labels and internal image IDs.
+                // This is observable in release builds through adb logcat.
+                Log.i("AsterionAutomation", "stage=" + stage.take(160))
+            }
         }
     }
 
+    private fun <T> commitAutomationResult(generation: Long?, action: () -> T): T? {
+        if (generation == null) return action()
+        var result: T? = null
+        return if (automationRuns.mutate(generation) { result = action() }) result else null
+    }
+
+    private fun interruptedAutomationResult(): Map<String, Any> = mapOf(
+        "ok" to false, "status" to "interrupted",
+        "message" to "Automation paused, stopped, or superseded; unfinished image retained for retry.",
+        "automation_state" to "retry_required", "automation_stage_failures" to 0,
+    )
+
     fun runAutonomousImageWorkflow(payload: Map<String, Any>): Map<String, Any> {
+        autonomousImageGate.lockInterruptibly()
+        try { return runAutonomousImageWorkflowLocked(payload) }
+        finally { autonomousImageGate.unlock() }
+    }
+
+    private fun runAutonomousImageWorkflowLocked(payload: Map<String, Any>): Map<String, Any> {
         ensureInitialized()
         val imageId = payload["image_id"].toIntOrNullValue()
             ?: return mapOf("ok" to false, "status" to "invalid", "message" to "image_id is required")
         val retainLocation = payload["retain_original_location"] == true
+        val followsLibraryRun = payload["independent_request"] != true
+        val generation = if (followsLibraryRun) {
+            (payload["automation_generation"] as? Number)?.toLong() ?: automationGeneration()
+        } else null
+        fun runCurrent(): Boolean = generation == null || automationRunIsCurrent(generation)
+        fun stage(message: String) { if (generation != null) updateAutomationStage(message, generation) }
+        if (!runCurrent()) return interruptedAutomationResult()
 
         // Remote images are materialized once per image, rather than opened
         // separately for whole-file hashing, bitmap decoding, OCR and Qwen.
         val startedAt = SystemClock.elapsedRealtime()
         val source = repository.getImageRecordsByIds(listOf(imageId)).firstOrNull()
-        updateAutomationStage("Opening source and validating fingerprint for image #$imageId")
+        stage("Opening source and validating fingerprint for image #$imageId")
         // Every SAF/content image must be opened once and passed as a verified
         // local file to OCR, ONNX and Qwen. A successful model probe alone did
         // not prove that the catalog's original content:// URI was usable.
@@ -1734,16 +1791,21 @@ object StandaloneRuntime {
             stageAiImageSource(imageId, record.uri, record.filename)
         }
         val stagedRemote = sourceStage?.file
+        if (!runCurrent()) {
+            if (stagedRemote != null) cleanupPreparedRemoteImage(
+                mapOf("_asterion_staged_remote_path" to stagedRemote.absolutePath))
+            return interruptedAutomationResult()
+        }
         if (sourceStage != null && stagedRemote == null) {
             val provider = Uri.parse(source?.uri.orEmpty()).authority.orEmpty().ifBlank { "local_file" }
             val errorCode = sourceStage.errorCode.ifBlank { "source_staging_failed" }
             val message = "Image source unavailable (provider=$provider, code=$errorCode). " +
                 "Original retained for retry; no inference or organization attempted."
-            resolutionStore.markAutomationState(
+            commitAutomationResult(generation) { resolutionStore.markAutomationState(
                 imageId = imageId, state = "retry_required",
                 pipelineComplete = false, organizationComplete = false,
                 needsReview = true, lastError = message,
-            )
+            ) } ?: return interruptedAutomationResult()
             return mapOf(
                 "ok" to false, "status" to "retry_required", "message" to message,
                 "automation_state" to "retry_required", "automation_skipped" to 1,
@@ -1757,10 +1819,11 @@ object StandaloneRuntime {
         } else emptyMap()
 
         try {
-        automationImagePreflight(imageId, stagedRemote, sourceStage?.sha256, retainLocation)?.let { terminalResult ->
+        automationImagePreflight(imageId, stagedRemote, sourceStage?.sha256, generation)?.let { terminalResult ->
             cleanupPreparedRemoteImage(stagedPayload)
             return terminalResult
         }
+        if (!runCurrent()) return interruptedAutomationResult()
 
         // Query the bounded local staging copy, not the cloud provider again.
         // A textured, decodable photo must never become "broken", "blank",
@@ -1790,16 +1853,17 @@ object StandaloneRuntime {
         }
 
         val haveIndexedCharacterSheets = resolutionStore.hasAnyValidatedCharacterEvidence()
-        val earlyStages = resolvedAutonomousImageStages().filter {
+        val earlyStages = AutomationInferenceBudget.order(resolvedAutonomousImageStages().filter {
             // The 1.7GB aesthetic model cannot be mandatory during a 300K
             // offline bulk run. Asterion Art's lightweight scorer below runs
             // on the same verified local source instead. Image embeddings are
             // only required for actual installed character reference sheets.
             it in setOf("ocr", "nsfw_classification") ||
                 (it == "embedding_generation" && haveIndexedCharacterSheets)
-        }
+        } + "nsfw_classification").distinct()
         val preparedBase = prepareAiPipelinePayload(
-            payload + mapOf("task_type" to "autonomous_image_workflow") + stagedPayload,
+            payload + mapOf("task_type" to "autonomous_image_workflow") +
+                (generation?.let { mapOf("automation_generation" to it) } ?: emptyMap()) + stagedPayload,
         )
 
         // TAXONOMY FIRST. Build/reuse the live Fusion family catalog before
@@ -1824,7 +1888,7 @@ object StandaloneRuntime {
                 "automation_state" to "retry_required",
             )
         }
-        updateAutomationStage("Image #$imageId: native Fusion visual classification")
+        stage("Image #$imageId: native Fusion visual classification")
         val sourceHash = database.readableDatabase.rawQuery(
             "SELECT sha256 FROM fusion_image_fingerprints WHERE image_id=?", arrayOf(imageId.toString()),
         ).use { if (it.moveToFirst()) it.getString(0) else null }
@@ -1844,11 +1908,13 @@ object StandaloneRuntime {
                 "max_retries" to 0,
             ),
         )
+        if (!runCurrent()) return interruptedAutomationResult()
         // A second compact ONNX model supplies real person boxes; WD ViT
         // operates on individual crops only when the artwork requires it.
         val subjectAnalysis = classifyDetectedSubjects(preparedBase, imageId, nativeTagger,
-                stopOnAutomationCancel = true, deadlineElapsedMs = SystemClock.elapsedRealtime() + 10_000L, checkpoint = checkpoint)
+                stopOnAutomationCancel = followsLibraryRun, deadlineElapsedMs = SystemClock.elapsedRealtime() + 10_000L, checkpoint = checkpoint)
 
+        if (!runCurrent()) return interruptedAutomationResult()
         val fusionClassifier = mapNativeClassifierToFusion(
             classifierResponse, nativeTagger, userEnabledSpecies(imageId),
             sceneryOrder = subjectAnalysis["subject_detection_status"] == "no_person_detected",
@@ -1862,29 +1928,23 @@ object StandaloneRuntime {
         }.getOrNull().orEmpty()
         val ratingAnalysis = ArtworkTechnicalScorer.analyzeFile(File(ratingPath))
         val technicalRating = ratingAnalysis?.score
-        updateAutomationStage("Image #$imageId: OCR and content rating")
-        val earlyBudgetMs = (10_000L - (SystemClock.elapsedRealtime() - startedAt))
-            .coerceAtLeast(0L)
-        val earlyResponse: Map<String, Any> = if (earlyStages.isEmpty()) {
-            // Native tags can run without optional OCR, embeddings or rating.
-            // An empty early plan must not become a fake pipeline failure.
-            mapOf("ok" to true, "stages" to emptyList<Any>(),
-                "stage_outputs" to emptyMap<String, Any>(),
-                "failed_stages" to emptyList<Any>())
-        } else if (earlyBudgetMs < 700L) {
-            mapOf("ok" to false, "message" to "Processing budget exhausted; optional models deferred.",
-                "stages" to emptyList<Any>(), "failed_stages" to emptyList<Any>(),
-                "stage_outputs" to emptyMap<String, Any>())
-        } else localAiManager.runMultiStagePipeline(
-            preparedBase + mapOf(
-                "stages" to earlyStages,
-                "direct_automation_dispatch" to true,
-                "priority" to 1000,
-                "continue_on_stage_error" to true,
-                "timeout_ms" to earlyBudgetMs.coerceIn(700L, 8_000L),
-                "max_retries" to 0,
-            ),
-        )
+        stage("Image #$imageId: OCR and content rating")
+        val earlyResponse = AutomationEnrichmentRunner.run(
+            stages = earlyStages,
+            elapsedMs = { SystemClock.elapsedRealtime() - startedAt },
+            isCurrent = ::runCurrent,
+        ) { modelStage, budget ->
+            localAiManager.runMultiStagePipeline(
+                preparedBase + mapOf(
+                    "stages" to listOf(modelStage),
+                    "direct_automation_dispatch" to true,
+                    "priority" to 1000,
+                    "continue_on_stage_error" to true,
+                    "timeout_ms" to budget,
+                    "max_retries" to 0,
+                ),
+            )
+        }
         // Never accept an early pipeline failure merely because its failed_stages
         // array was omitted by a timeout/incompatible/error return.
         val earlyStageRecords = (earlyResponse["stages"] as? List<*>)
@@ -1908,12 +1968,7 @@ object StandaloneRuntime {
                     ?: earlyResponse["message"]?.toString().orEmpty().ifBlank { "Stage incomplete" }),
             )
         }
-        if (automationStatus()["automation_status"] == "stopped") {
-            cleanupPreparedRemoteImage(preparedBase)
-            return mapOf("ok" to false, "status" to "stopped",
-                "message" to "Stopped by user after early AI stages.",
-                "automation_state" to "retry_required", "automation_stage_failures" to 0)
-        }
+        if (!runCurrent()) return interruptedAutomationResult()
         val earlyStageReadyAt = SystemClock.elapsedRealtime()
         val earlyOutputs = (earlyResponse["stage_outputs"] as? Map<*, *>)
             ?.entries
@@ -1946,8 +2001,9 @@ object StandaloneRuntime {
         // cards. Two independent access/offer OCR phrases provide sufficient
         // evidence to route those cards without a 100+ second Qwen generation.
         // No subject, species, clothing, setting or character tags are guessed.
-        if (ContentTriagePolicy.unequivocalPaidPreviewOcr(ocrText)) {
-            updateAutomationStage("Image #$imageId: confirmed paid preview — review required")
+        if (ContentTriagePolicy.unequivocalPaidPreviewOcr(ocrText) &&
+            earlyStageProblems.none { AutomationStageFailurePolicy.isBlocking(it["stage_type"].toString(), true) }) {
+            stage("Image #$imageId: confirmed paid preview — review required")
             val fastOutputs = earlyOutputs + mapOf(
                 "captioning" to mapOf(
                     "result" to mapOf("caption" to "Paid-content promotional preview with explicit unlock offer."),
@@ -1966,7 +2022,7 @@ object StandaloneRuntime {
                     ),
                 )),
             )
-            val fastWorkflow = aiWorkflowCoordinator.applyImageWorkflow(
+            val fastWorkflow = commitAutomationResult(generation) { aiWorkflowCoordinator.applyImageWorkflow(
                 imageId,
                 mapOf(
                     "ok" to true, "stage_outputs" to fastOutputs,
@@ -1976,17 +2032,18 @@ object StandaloneRuntime {
                     "partial_tag_recovery" to true,
                     "verified_nonblank_image" to verifiedNonblankImage,
                 ),
-            )
+            ) } ?: return interruptedAutomationResult()
             // An actual verified destination is allowed only after multiple
             // distinct owner-confirmed examples of this exact Junk evidence.
             val trained = fastWorkflow["junk_routing_calibrated"] == true
             val folders = (fastWorkflow["content_route_folders"] as? List<*>)
                 ?.mapNotNull { it?.toString() }.orEmpty()
             val prefix = fastWorkflow["content_route_filename_prefix"]?.toString().orEmpty()
+            if (!runCurrent()) return interruptedAutomationResult()
             val fastOrganize = if (!retainLocation && trained && folders.firstOrNull() == "Junk" &&
                 prefix.isNotBlank()) {
                 organizeContentCategory(imageId, folders, prefix,
-                    fastWorkflow["content_route"]?.toString().orEmpty())
+                    fastWorkflow["content_route"]?.toString().orEmpty(), generation)
             } else mapOf<String, Any>(
                 "ok" to true,
                 "status" to "deferred_review_required",
@@ -1994,47 +2051,48 @@ object StandaloneRuntime {
             )
             val moved = fastOrganize["ok"] == true &&
                 fastOrganize["status"] in setOf("routed_content", "already_routed")
-            if (!moved && stagedRemote != null) {
+            val organized = moved && fastOrganize["source_cleanup_pending"] != true
+            if (!organized && stagedRemote != null) {
                 retainStagedReviewPreview(source?.uri.orEmpty(), stagedRemote)
             }
-            if (moved) resolutionStore.resolveAutomationReviews(imageId)
-            resolutionStore.markAutomationState(
-                imageId = imageId,
-                state = if (moved) "complete" else "review_pending",
-                pipelineComplete = true,
-                organizationComplete = moved,
-                needsReview = !moved,
-                lastError = "",
-            )
+            commitAutomationResult(generation) {
+                if (organized) resolutionStore.resolveAutomationReviews(imageId)
+                resolutionStore.markAutomationState(
+                    imageId = imageId,
+                    state = if (organized) "complete" else "review_pending",
+                    pipelineComplete = true,
+                    organizationComplete = organized,
+                    needsReview = !organized,
+                    lastError = "",
+                )
+            } ?: return interruptedAutomationResult()
             val completedAt = SystemClock.elapsedRealtime()
             val elapsed = completedAt - startedAt
-            appContext.getSharedPreferences(AUTOMATION_PREFS, Context.MODE_PRIVATE).edit()
-                .putLong(AUTOMATION_LAST_TOTAL_MS, elapsed)
-                .putInt(AUTOMATION_LAST_TIMED_IMAGE, imageId).apply()
+            commitAutomationResult(generation) {
+                appContext.getSharedPreferences(AUTOMATION_PREFS, Context.MODE_PRIVATE).edit()
+                    .putLong(AUTOMATION_LAST_TOTAL_MS, elapsed)
+                    .putInt(AUTOMATION_LAST_TIMED_IMAGE, imageId).apply()
+            }
             Log.i("AsterionImageTiming",
                 "image=$imageId source_ms=${sourceReadyAt-startedAt} early_ai_ms=${earlyStageReadyAt-sourceReadyAt} " +
                     "fusion_and_organization_ms=${completedAt-earlyStageReadyAt} total_ms=$elapsed " +
-                    "state=${if (moved) "complete" else "review_pending"} fastpath=paid_preview_ocr")
+                    "state=${if (organized) "complete" else "review_pending"} fastpath=paid_preview_ocr")
             cleanupPreparedRemoteImage(preparedBase)
             return mapOf(
                 "ok" to true, "status" to "paid_preview_processed",
-                "workflow" to (fastWorkflow + ("queued_for_review" to !moved)),
+                "workflow" to (fastWorkflow + ("queued_for_review" to !organized)),
                 "organization" to fastOrganize,
-                "automation_state" to if (moved) "complete" else "review_pending",
-                "automation_completed_stages" to earlyStages.size,
-                "automation_stage_failures" to 0,
+                "automation_state" to if (organized) "complete" else "review_pending",
+                "automation_completed_stages" to earlyStageRecords.count { it["status"] == "succeeded" },
+                "automation_stage_failures" to earlyStageProblems.size,
+                "automation_optional_failures" to earlyStageProblems.size,
                 "automation_stages" to (earlyStages + "paid_preview_ocr_fastpath"),
             )
         }
 
         // Stop always wins over late model completion. No observations or
         // file changes may be committed after an explicit cancellation.
-        if (automationStatus()["automation_status"] == "stopped") {
-            cleanupPreparedRemoteImage(preparedBase)
-            return mapOf("ok" to false, "status" to "stopped",
-                "message" to "Stopped by user.", "automation_state" to "retry_required",
-                "automation_stage_failures" to 0)
-        }
+        if (!runCurrent()) return interruptedAutomationResult()
         val nativeTagIds = (fusionClassifier["tags"] as? List<*>)
             ?.mapNotNull { it?.toString()?.trim()?.takeIf(String::isNotBlank) }
             .orEmpty().distinct()
@@ -2143,22 +2201,12 @@ object StandaloneRuntime {
             },
         )
 
-        if (automationStatus()["automation_status"] == "stopped") {
-            cleanupPreparedRemoteImage(preparedBase)
-            return mapOf(
-                "ok" to false, "status" to "stopped", "message" to "Stopped by user.",
-                "automation_state" to "retry_required", "automation_stage_failures" to 0,
-            )
-        }
-        updateAutomationStage("Image #$imageId: validating and committing Fusion observations")
-        val workflow = aiWorkflowCoordinator.applyImageWorkflow(imageId, combinedResponse)
-        refreshArtworkPreference(imageId)
-        if (automationStatus()["automation_status"] == "stopped") {
-            cleanupPreparedRemoteImage(preparedBase)
-            return mapOf("ok" to false, "status" to "stopped",
-                "message" to "Stopped before file organization.",
-                "automation_state" to "retry_required", "automation_stage_failures" to 0)
-        }
+        if (!runCurrent()) return interruptedAutomationResult()
+        stage("Image #$imageId: validating and committing Fusion observations")
+        val workflow = commitAutomationResult(generation) {
+            aiWorkflowCoordinator.applyImageWorkflow(imageId, combinedResponse).also { refreshArtworkPreference(imageId) }
+        } ?: return interruptedAutomationResult()
+        if (!runCurrent()) return interruptedAutomationResult()
 
         val hasCharacterKnowledge = fusionMigrationProblem == null && fusionKnowledge.hasCharacters()
         val terminalContentRoute = workflow["content_route_terminal"] == true
@@ -2174,7 +2222,7 @@ object StandaloneRuntime {
             )
             semanticNoTags -> mapOf("ok" to true, "status" to "review_no_visual_match")
             trainedJunk && blockingStageFailures.isEmpty() ->
-                organizeAutonomousImage(imageId, workflow)
+                organizeAutonomousImage(imageId, workflow, generation)
             workflow["canonical_profile_complete"] == false -> mapOf(
                 "ok" to true, "status" to "deferred_incomplete_canonical_profile",
                 "message" to "Required primary-character appearance attributes await correction.",
@@ -2184,8 +2232,8 @@ object StandaloneRuntime {
                 "status" to "deferred_incomplete_analysis",
                 "message" to "Original retained; organization waits for required visual/safety stages.",
             )
-            terminalContentRoute -> organizeAutonomousImage(imageId, workflow)
-            hasCharacterKnowledge -> organizeAutonomousImage(imageId, workflow)
+            terminalContentRoute -> organizeAutonomousImage(imageId, workflow, generation)
+            hasCharacterKnowledge -> organizeAutonomousImage(imageId, workflow, generation)
             else -> mapOf(
                 "ok" to true,
                 "status" to "waiting_for_knowledge",
@@ -2204,20 +2252,8 @@ object StandaloneRuntime {
         val missingDestination = organizationStatus == "destination_missing"
         val unresolvedRoute = !retainLocation && (missingDestination ||
             (hasCharacterKnowledge && !waitingForReference && organizationStatus == "unchanged"))
-        if (haveNativeTagEvidence) resolutionStore.resolveVisualAbstention(imageId)
-        if (semanticNoTags && blockingStageFailures.isEmpty()) resolutionStore.queueReview(imageId = imageId, reviewType = "visual_abstention",
-            reason = "Visual analysis finished without supported observations.",
-            payload = mapOf("stage" to "native_visual_tagger"))
         val needsReview = semanticNoTags || workflow["queued_for_review"] == true || unresolvedRoute ||
             (workflow["canonical_profile_complete"] != true && !trainedJunk)
-        if (unresolvedRoute && (missingDestination || workflow["queued_for_review"] != true)) {
-            resolutionStore.queueReview(
-                imageId = imageId, reviewType = "organization_unresolved",
-                reason = if (missingDestination) organization["message"].toString()
-                    else "No verified character or content route. Original retained for review.",
-                payload = mapOf("organization" to organization),
-            )
-        }
         if (needsReview && stagedRemote != null) {
             retainStagedReviewPreview(source?.uri.orEmpty(), stagedRemote)
         }
@@ -2240,38 +2276,52 @@ object StandaloneRuntime {
             organized -> "complete"
             else -> "review_pending"
         }
-        if (organizationFailed) {
-            resolutionStore.queueReview(
+        commitAutomationResult(generation) {
+            if (haveNativeTagEvidence) resolutionStore.resolveVisualAbstention(imageId)
+            if (semanticNoTags && blockingStageFailures.isEmpty()) resolutionStore.queueReview(imageId = imageId, reviewType = "visual_abstention",
+                reason = "Visual analysis finished without supported observations.",
+                payload = mapOf("stage" to "native_visual_tagger"))
+            if (unresolvedRoute && (missingDestination || workflow["queued_for_review"] != true)) {
+                resolutionStore.queueReview(
+                    imageId = imageId, reviewType = "organization_unresolved",
+                    reason = if (missingDestination) organization["message"].toString()
+                        else "No verified character or content route. Original retained for review.",
+                    payload = mapOf("organization" to organization),
+                )
+            }
+            if (organizationFailed) {
+                resolutionStore.queueReview(
+                    imageId = imageId,
+                    reviewType = "organization_failure",
+                    reason = organization["message"]?.toString().orEmpty().ifBlank { "File organization failed." },
+                    payload = mapOf("organization" to organization, "workflow" to workflow),
+                )
+            }
+            resolutionStore.markAutomationState(
                 imageId = imageId,
-                reviewType = "organization_failure",
-                reason = organization["message"]?.toString().orEmpty().ifBlank { "File organization failed." },
-                payload = mapOf("organization" to organization, "workflow" to workflow),
+                state = state,
+                pipelineComplete = !pipelineFailed &&
+                    (workflow["canonical_profile_complete"] == true || trainedJunk),
+                organizationComplete = !sourceCleanupPending && organized &&
+                    (workflow["canonical_profile_complete"] == true || trainedJunk),
+                needsReview = needsReview || organizationFailed || pipelineFailed || sourceCleanupPending,
+                lastError = when {
+                    organizationFailed -> organization["message"]?.toString().orEmpty()
+                    pipelineFailed -> combinedResponse["message"]?.toString().orEmpty()
+                    else -> ""
+                },
             )
-        }
-        resolutionStore.markAutomationState(
-            imageId = imageId,
-            state = state,
-            pipelineComplete = !pipelineFailed &&
-                (workflow["canonical_profile_complete"] == true || trainedJunk),
-            organizationComplete = !sourceCleanupPending && organized &&
-                (workflow["canonical_profile_complete"] == true || trainedJunk),
-            needsReview = needsReview || organizationFailed || pipelineFailed || sourceCleanupPending,
-            lastError = when {
-                organizationFailed -> organization["message"]?.toString().orEmpty()
-                pipelineFailed -> combinedResponse["message"]?.toString().orEmpty()
-                else -> ""
-            },
-        )
-        if (state == "complete") {
-            resolutionStore.resolveAutomationReviews(imageId)
-        } else if (state == "waiting_for_knowledge" && haveNativeTagEvidence &&
-            !needsReview && !pipelineFailed) {
-            // An old false "native_visual_tagger" failure must not keep a
-            // now-tagged image stuck in Review forever. Only machine-made
-            // classifier and unresolved-name items are retired. Genuine
-            // safety, promotion, manual and failed-relocation reviews remain.
-            resolutionStore.resolveRecoveredVisualReviews(imageId)
-        }
+            if (state == "complete") {
+                resolutionStore.resolveAutomationReviews(imageId)
+            } else if (state == "waiting_for_knowledge" && haveNativeTagEvidence &&
+                !needsReview && !pipelineFailed) {
+                // An old false "native_visual_tagger" failure must not keep a
+                // now-tagged image stuck in Review forever. Only machine-made
+                // classifier and unresolved-name items are retired. Genuine
+                // safety, promotion, manual and failed-relocation reviews remain.
+                resolutionStore.resolveRecoveredVisualReviews(imageId)
+            }
+        } ?: return interruptedAutomationResult()
         val finalCanonicalIds = (workflow["canonical_tag_ids"] as? List<*>)
             ?.mapNotNull { it?.toString()?.takeIf(String::isNotBlank) }.orEmpty()
         val subjectCount = (subjectAnalysis["subject_count"] as? Number)?.toInt() ?: 0
@@ -2279,7 +2329,7 @@ object StandaloneRuntime {
             finalCanonicalIds.all { it.startsWith("RT", ignoreCase = true) }
         val outcome = if (onlyContentRating) "Content Rating only — visual tags missing"
             else "saved ${finalCanonicalIds.size} Fusion tags"
-        updateAutomationStage(
+        stage(
             "Image #$imageId: $outcome; subjects=$subjectCount; state=$state"
         )
         Log.i("AsterionTaggingReceipt",
@@ -2291,15 +2341,17 @@ object StandaloneRuntime {
 
         val finishedAt = SystemClock.elapsedRealtime()
         val totalDurationMs = finishedAt - startedAt
-        appContext.getSharedPreferences(AUTOMATION_PREFS, Context.MODE_PRIVATE).edit()
-            .putLong(AUTOMATION_LAST_TOTAL_MS, totalDurationMs)
-            .putInt(AUTOMATION_LAST_TIMED_IMAGE, imageId)
-            .putInt("automation_last_visual_tags",
-                finalCanonicalIds.count { !it.startsWith("RT", true) })
-            .putInt("automation_last_content_ratings",
-                finalCanonicalIds.count { it.startsWith("RT", true) })
-            .putString("automation_last_tagging_state", state)
-            .apply()
+        commitAutomationResult(generation) {
+            appContext.getSharedPreferences(AUTOMATION_PREFS, Context.MODE_PRIVATE).edit()
+                .putLong(AUTOMATION_LAST_TOTAL_MS, totalDurationMs)
+                .putInt(AUTOMATION_LAST_TIMED_IMAGE, imageId)
+                .putInt("automation_last_visual_tags",
+                    finalCanonicalIds.count { !it.startsWith("RT", true) })
+                .putInt("automation_last_content_ratings",
+                    finalCanonicalIds.count { it.startsWith("RT", true) })
+                .putString("automation_last_tagging_state", state)
+                .apply()
+        }
         Log.i("AsterionImageTiming",
             "image=$imageId source_ms=${sourceReadyAt - startedAt} " +
                 "early_ai_ms=${earlyStageReadyAt - sourceReadyAt} " +
@@ -2334,7 +2386,7 @@ object StandaloneRuntime {
         imageId: Int,
         stagedRemote: File? = null,
         stagedSha256: String? = null,
-        retainLocation: Boolean = false,
+        generation: Long? = null,
     ): Map<String, Any>? {
         val record = repository.getImageRecordsByIds(listOf(imageId)).firstOrNull()
             ?: return mapOf(
@@ -2352,6 +2404,18 @@ object StandaloneRuntime {
                 reportedSizeBytes = record.sizeBytes ?: 0L,
             )
         }
+        // Fingerprinting may block on a provider. Commit its observations only
+        // if this is still the run that requested it, after the read finishes.
+        return commitAutomationResult(generation) {
+            applyAutomationImageInspection(imageId, record, inspection)
+        }
+    }
+
+    private fun applyAutomationImageInspection(
+        imageId: Int,
+        record: LocalRepository.ImageRecord,
+        inspection: ImageFingerprintInspection,
+    ): Map<String, Any>? {
         if (inspection.status == "unreadable") {
             // Loss of SAF permission and cloud-provider outages can look like
             // missing files. An unreadable source must never be retired.
@@ -2431,34 +2495,19 @@ object StandaloneRuntime {
         }
         val duplicate = exact
         if (duplicate != null) {
-            val kind = "exact"
-            // Exact SHA-256 matches are the only confirmed duplicates.
-            // Archive removal stays reversible and requires verified copy+hash.
-            // Visual variants are handled separately without modifying originals.
-            val exactQuarantine = if (!retainLocation) {
-                organizeContentCategory(
-                    imageId = imageId,
-                    folderSegments = listOf("Trash", "Duplicates"),
-                    filenamePrefix = "Exact Duplicate",
-                    route = "exact_duplicate",
-                )
-            } else null
-            val moved = exactQuarantine?.get("ok") == true &&
-                exactQuarantine["status"] in setOf("routed_content", "already_routed") &&
-                exactQuarantine["source_cleanup_pending"] != true
-            if (!moved) {
-                resolutionStore.queueReview(
-                    imageId = imageId, reviewType = "duplicate_candidate",
-                    reason = "Possible $kind duplicate of image ${duplicate.imageId}; " +
-                        "original preserved. " +
-                        (exactQuarantine?.get("message")?.toString().orEmpty()),
-                    payload = mapOf(
-                        "duplicate_kind" to kind,
-                        "duplicate_of_image_id" to duplicate.imageId,
-                        "duplicate_of_uri" to duplicate.uri,
-                    ),
-                )
-            }
+            // Q32: even an exact duplicate remains an owner decision. Equal
+            // bytes do not authorize moving either file or changing hierarchy.
+            resolutionStore.queueReview(
+                imageId = imageId, reviewType = "duplicate_candidate",
+                reason = "Exact bytes also exist as image ${duplicate.imageId}; both originals retained for your decision.",
+                payload = mapOf(
+                    "duplicate_kind" to "exact",
+                    "duplicate_of_image_id" to duplicate.imageId,
+                    "duplicate_of_uri" to duplicate.uri,
+                    "action" to "compare_originals",
+                    "owner_approval_required" to true,
+                ),
+            )
             resolutionStore.upsertImageFingerprint(
                 imageId = imageId, sha256 = fingerprint.sha256,
                 perceptualHash = fingerprint.perceptualHash,
@@ -2466,24 +2515,20 @@ object StandaloneRuntime {
                 sizeBytes = fingerprint.sizeBytes,
             )
             resolutionStore.markAutomationState(
-                imageId = imageId, state = if (moved) "complete" else "review_pending",
-                pipelineComplete = moved, organizationComplete = moved,
-                needsReview = !moved,
-                lastError = if (moved) "" else "Duplicate retained for review; destination is not safely writable.",
+                imageId = imageId, state = "review_pending",
+                pipelineComplete = false, organizationComplete = false,
+                needsReview = true, lastError = "Exact duplicate requires owner review; original retained.",
             )
             return mapOf(
-                "ok" to true,
-                "status" to if (moved) "duplicate_quarantined" else "duplicate_review_pending",
-                "message" to if (moved)
-                    "Exact duplicate moved to verified Trash/Duplicates destination."
-                else "Duplicate retained for review; original preserved.",
-                "duplicate_kind" to kind,
+                "ok" to true, "status" to "duplicate_review_pending",
+                "message" to "Exact duplicate retained for owner comparison; no file moved or deleted.",
+                "duplicate_kind" to "exact",
                 "duplicate_of_image_id" to duplicate.imageId,
                 "duplicate_of_uri" to duplicate.uri,
-                "workflow" to mapOf("queued_for_review" to !moved),
-                "organization" to (exactQuarantine ?: mapOf("ok" to true, "status" to "unchanged")),
+                "workflow" to mapOf("queued_for_review" to true),
+                "organization" to mapOf("ok" to true, "status" to "unchanged"),
                 "automation_stage_failures" to 0,
-                "automation_state" to if (moved) "complete" else "review_pending",
+                "automation_state" to "review_pending",
             )
         }
 
@@ -2612,7 +2657,10 @@ object StandaloneRuntime {
         targetName: String,
         relativeFolder: String,
         relativePath: String,
+        generation: Long? = null,
     ): Map<String, Any> {
+        fun runCurrent() = generation == null || automationRunIsCurrent(generation)
+        if (!runCurrent()) return interruptedAutomationResult()
         val previousPhase = pendingRelocationStage(imageId)
         if (previousPhase != null) {
             resolutionStore.queueReview(
@@ -2625,7 +2673,13 @@ object StandaloneRuntime {
                 "message" to "Previous move has an unresolved journal. No additional copy created.",
             )
         }
-        relocationJournalStage(imageId, record.uri, targetFolder, targetName, "", "prepared")
+        commitAutomationResult(generation) {
+            relocationJournalStage(imageId, record.uri, targetFolder, targetName, "", "prepared")
+        } ?: return interruptedAutomationResult()
+        if (!runCurrent()) {
+            clearRelocationJournal(imageId)
+            return interruptedAutomationResult()
+        }
         val copy = storageProvider.copy(record.uri, targetFolder, targetName)
         val copiedUri = copy.uri?.takeIf(String::isNotBlank)
         if (!copy.ok || copiedUri == null || copiedUri == record.uri) {
@@ -2638,9 +2692,24 @@ object StandaloneRuntime {
         }
 
         relocationJournalStage(imageId, record.uri, targetFolder, targetName, copiedUri, "copied")
+        fun cancelUncommittedCopy(): Map<String, Any> {
+            // This is only the new copy created by this operation; the owner
+            // original and the catalogue still refer to record.uri.
+            val cleaned = storageProvider.delete(copiedUri).ok
+            if (cleaned) clearRelocationJournal(imageId) else {
+                relocationJournalStage(imageId, record.uri, targetFolder, targetName,
+                    copiedUri, "cancelled_copy_cleanup_pending")
+                resolutionStore.queueReview(imageId, "relocation_interrupted",
+                    "Automation interrupted; original retained and unfinished destination cleanup requires retry.",
+                    mapOf("source_uri" to record.uri, "destination_uri" to copiedUri))
+            }
+            return interruptedAutomationResult()
+        }
+        if (!runCurrent()) return cancelUncommittedCopy()
         // Size-only verification is insufficient for cloud-backed SAF copies.
         val sourceSha = ImageFingerprinting.contentSha256(storageProvider, record.uri)
         val copySha = ImageFingerprinting.contentSha256(storageProvider, copiedUri)
+        if (!runCurrent()) return cancelUncommittedCopy()
         if (sourceSha == null || copySha == null || sourceSha != copySha) {
             val cleanup = storageProvider.delete(copiedUri)
             if (cleanup.ok) clearRelocationJournal(imageId)
@@ -2654,7 +2723,7 @@ object StandaloneRuntime {
         }
 
         relocationJournalStage(imageId, record.uri, targetFolder, targetName, copiedUri, "verified")
-        val updated = runCatching {
+        val updated = commitAutomationResult(generation) { runCatching {
             repository.updateImagePathAndClearThumbnails(
                 imageId = imageId,
                 newUri = copiedUri,
@@ -2666,7 +2735,7 @@ object StandaloneRuntime {
                 newModifiedAtMs = System.currentTimeMillis(),
                 oldUri = record.uri,
             )
-        }.getOrDefault(false)
+        }.getOrDefault(false) } ?: return cancelUncommittedCopy()
         if (!updated) {
             // This is a destination copy created during this operation. The
             // original is still the catalog source and must be preserved.
@@ -2684,8 +2753,9 @@ object StandaloneRuntime {
         relocationJournalStage(imageId, record.uri, targetFolder, targetName, copiedUri, "catalog_committed")
         // The catalog now points at the verified destination. Failure to
         // remove the old original is an explicit review, never silent success.
-        val sourceCleanup = storageProvider.delete(record.uri)
-        if (!sourceCleanup.ok) {
+        val sourceCleanup = commitAutomationResult(generation) { storageProvider.delete(record.uri) }
+        val sourceCleaned = sourceCleanup?.ok == true
+        if (!sourceCleaned) {
             relocationJournalStage(imageId, record.uri, targetFolder, targetName,
                 copiedUri, "source_cleanup_pending")
             resolutionStore.queueReview(
@@ -2695,18 +2765,19 @@ object StandaloneRuntime {
                 payload = mapOf("source_uri" to record.uri, "destination_uri" to copiedUri),
             )
         }
-        if (sourceCleanup.ok) clearRelocationJournal(imageId)
+        if (sourceCleaned) clearRelocationJournal(imageId)
         return mapOf(
             "ok" to true,
             "status" to "organized",
             "uri" to copiedUri,
-            "source_cleanup_pending" to !sourceCleanup.ok,
-            "message" to if (sourceCleanup.ok) "Destination verified; original safely relocated."
+            "source_cleanup_pending" to !sourceCleaned,
+            "message" to if (sourceCleaned) "Destination verified; original safely relocated."
                 else "Destination verified; old source retained and queued for review.",
         )
     }
 
-    private fun organizeAutonomousImage(imageId: Int, workflow: Map<String, Any>): Map<String, Any> {
+    private fun organizeAutonomousImage(imageId: Int, workflow: Map<String, Any>, generation: Long? = null): Map<String, Any> {
+        if (generation != null && !automationRunIsCurrent(generation)) return interruptedAutomationResult()
         if (workflow["queued_for_review"] == true) {
             return mapOf(
                 "ok" to true,
@@ -2726,6 +2797,7 @@ object StandaloneRuntime {
                     folderSegments = folders,
                     filenamePrefix = prefix,
                     route = workflow["content_route"]?.toString().orEmpty(),
+                    generation = generation,
                 )
             }
         }
@@ -2793,11 +2865,12 @@ object StandaloneRuntime {
         )
 
         val cloudPrefix = pathPlan.filenameParts.map(::safeAutomationPathSegment).joinToString(" - ")
-        hostArtworkMove(record,pathPlan.folderSegments,cloudPrefix,extension)?.let { return it }
+        hostArtworkMove(record,pathPlan.folderSegments,cloudPrefix,extension,generation)?.let { return it }
 
         var targetFolder = root
         val safeFolderSegments = mutableListOf<String>()
         pathPlan.folderSegments.forEach { rawSegment ->
+            if (generation != null && !automationRunIsCurrent(generation)) return interruptedAutomationResult()
             val safeSegment = safeAutomationPathSegment(rawSegment)
             targetFolder = getOrCreateAutomationFolder(targetFolder, safeSegment)
                 ?: return unavailableAutomationFolder(pathPlan.folderSegments,safeSegment)
@@ -2828,6 +2901,7 @@ object StandaloneRuntime {
             targetFolder = targetFolder, targetName = targetName,
             relativeFolder = relativeFolder,
             relativePath = relativeFolder + "/" + targetName,
+            generation = generation,
         )
         if (committed["ok"] != true) return committed
 
@@ -2851,7 +2925,9 @@ object StandaloneRuntime {
         folderSegments: List<String>,
         filenamePrefix: String,
         route: String,
+        generation: Long? = null,
     ): Map<String, Any> {
+        if (generation != null && !automationRunIsCurrent(generation)) return interruptedAutomationResult()
         val record = repository.getImageRecordsByIds(listOf(imageId)).firstOrNull()
             ?: return mapOf("ok" to false, "status" to "missing", "message" to "Image record not found.")
         val roots = repository.listFolders(includeDisabled = false)
@@ -2870,11 +2946,12 @@ object StandaloneRuntime {
         }
 
         val cloudExtension=record.filename.substringAfterLast('.', "")
-        hostArtworkMove(record,folderSegments,safeAutomationPathSegment(filenamePrefix),cloudExtension)?.let { return it }
+        hostArtworkMove(record,folderSegments,safeAutomationPathSegment(filenamePrefix),cloudExtension,generation)?.let { return it }
 
         var targetFolder = root
         val safeSegments = mutableListOf<String>()
         folderSegments.forEach { raw ->
+            if (generation != null && !automationRunIsCurrent(generation)) return interruptedAutomationResult()
             val safe = safeAutomationPathSegment(raw)
             targetFolder = getOrCreateAutomationFolder(targetFolder, safe)
                 ?: return unavailableAutomationFolder(folderSegments,safe)
@@ -2903,6 +2980,7 @@ object StandaloneRuntime {
             targetFolder = targetFolder, targetName = targetName,
             relativeFolder = relativeFolder,
             relativePath = if (relativeFolder.isBlank()) targetName else relativeFolder + "/" + targetName,
+            generation = generation,
         )
         return if (committed["ok"] == true) {
             mapOf(
@@ -3089,25 +3167,29 @@ object StandaloneRuntime {
     private fun retryingFailedImages(): Boolean =
         appContext.getSharedPreferences(AUTOMATION_PREFS, Context.MODE_PRIVATE).getBoolean("failed_only", false)
 
-    fun resetAutomationCheckpoint(forceAll: Boolean, failedOnly: Boolean = false) {
+    fun resetAutomationCheckpoint(forceAll: Boolean, failedOnly: Boolean = false, expectedGeneration: Long): Boolean {
         ensureInitialized()
-        if (forceAll) database.writableDatabase.delete("fusion_visual_checkpoints", null, null)
-        val saved = appContext.getSharedPreferences(AUTOMATION_PREFS, Context.MODE_PRIVATE)
-            .edit()
-            .putLong(AUTOMATION_CURSOR_ORDER_KEY, -1L)
-            .putInt(AUTOMATION_CURSOR_IMAGE_KEY, 0)
-            .putBoolean(AUTOMATION_PROBED_KEY, false)
-            .putBoolean(AUTOMATION_FORCE_ALL_KEY, forceAll)
-            .putBoolean("failed_only", failedOnly)
-            .commit()
-        check(saved) { "Could not save new automation checkpoint." }
+        return automationRuns.mutate(expectedGeneration) {
+            if (forceAll) database.writableDatabase.delete("fusion_visual_checkpoints", null, null)
+            val saved = appContext.getSharedPreferences(AUTOMATION_PREFS, Context.MODE_PRIVATE)
+                .edit()
+                .putLong(AUTOMATION_CURSOR_ORDER_KEY, -1L)
+                .putInt(AUTOMATION_CURSOR_IMAGE_KEY, 0)
+                .putBoolean(AUTOMATION_PROBED_KEY, false)
+                .putBoolean(AUTOMATION_FORCE_ALL_KEY, forceAll)
+                .putBoolean("failed_only", failedOnly)
+                .commit()
+            check(saved) { "Could not save new automation checkpoint." }
+        }
     }
 
-    fun markAutomationProbeComplete() {
+    fun markAutomationProbeComplete(expectedGeneration: Long): Boolean {
         ensureInitialized()
+        return automationRuns.mutate(expectedGeneration) {
         check(appContext.getSharedPreferences(AUTOMATION_PREFS, Context.MODE_PRIVATE)
             .edit().putBoolean(AUTOMATION_PROBED_KEY, true).commit()) {
             "Could not save automation probe checkpoint."
+        }
         }
     }
 
@@ -3123,14 +3205,21 @@ object StandaloneRuntime {
         )
     }
 
+    private val automationReadinessSnapshot = ReadinessSnapshotCache<Map<String, Any>>(5_000L) {
+        android.os.SystemClock.elapsedRealtime()
+    }
+
+    fun invalidateAutomationReadiness() = automationReadinessSnapshot.invalidate()
+
     fun automationReadiness(): Map<String, Any> {
-        val result=computeAutomationReadiness()
+        val result=automationReadinessSnapshot.get { computeAutomationReadiness() }
         val missing=(result["missing_stages"] as? List<*>)?.filterIsInstance<String>()
             ?.filter{it.matches(Regex("[a-z_]{1,60}"))}?.take(16).orEmpty()
         appContext.getSharedPreferences(AUTOMATION_PREFS,Context.MODE_PRIVATE).edit()
             .putString("bridge_readiness_state",result["state"]?.toString()?.takeIf{it in setOf("ready","blocked","initializing")} ?: "unavailable")
             .putString("bridge_missing_stages",missing.joinToString(","))
             .putBoolean("bridge_character_knowledge_ready",result["character_knowledge_ready"]==true)
+            .putString("bridge_model_install_state",localAiManager.bundledArtworkTaggerState())
             .putLong("bridge_readiness_observed_at_ms",System.currentTimeMillis()).apply()
         return result
     }
@@ -3148,17 +3237,29 @@ object StandaloneRuntime {
             .put("review",prefs.getInt(AUTOMATION_REVIEW_KEY,0))
             .put("skipped",prefs.getInt(AUTOMATION_SKIPPED_KEY,0))
             .put("updated_at_ms",prefs.getLong(AUTOMATION_UPDATED_AT_KEY,0))
+            .put("current_image_id",prefs.getInt(AUTOMATION_CURRENT_IMAGE_KEY,0))
+            .put("cursor_image_id",prefs.getInt(AUTOMATION_CURSOR_IMAGE_KEY,0))
+            .put("input_probe_completed",prefs.getBoolean(AUTOMATION_PROBED_KEY,false))
+            .put("last_timed_image_id",prefs.getInt(AUTOMATION_LAST_TIMED_IMAGE,0))
+            .put("last_image_duration_ms",prefs.getLong(AUTOMATION_LAST_TOTAL_MS,0))
+            .put("last_visual_tag_count",prefs.getInt("automation_last_visual_tags",0))
+            .put("last_content_rating_count",prefs.getInt("automation_last_content_ratings",0))
+            .put("last_tagging_state",prefs.getString("automation_last_tagging_state","")
+                ?.takeIf{it.matches(Regex("[a-z_]{0,40}"))} ?: "unavailable")
             .put("pause_requested",prefs.getBoolean(AUTOMATION_PAUSE_REQUESTED_KEY,false))
         val readinessAt=prefs.getLong("bridge_readiness_observed_at_ms",0)
         if(readinessAt>0) snapshot.put("readiness_snapshot",JSONObject()
             .put("state",prefs.getString("bridge_readiness_state","unavailable"))
             .put("missing_stages",JSONArray(prefs.getString("bridge_missing_stages","").orEmpty().split(",").filter{it.isNotBlank()}))
             .put("character_knowledge_ready",prefs.getBoolean("bridge_character_knowledge_ready",false))
+            .put("model_install_state",prefs.getString("bridge_model_install_state","unavailable"))
             .put("observed_at_ms",readinessAt))
         val states=runCatching{
-            WorkManager.getInstance(context).getWorkInfosForUniqueWork(
-                com.ailm.android.workers.LibraryAutomationWorker.UNIQUE_WORK_NAME
-            ).get(1500,TimeUnit.MILLISECONDS).filter{!it.state.isFinished}
+            WorkManager.getInstance(context).getWorkInfos(androidx.work.WorkQuery.Builder
+                .fromUniqueWorkNames(listOf(com.ailm.android.workers.LibraryAutomationWorker.UNIQUE_WORK_NAME))
+                .addStates(listOf(androidx.work.WorkInfo.State.ENQUEUED,
+                    androidx.work.WorkInfo.State.RUNNING, androidx.work.WorkInfo.State.BLOCKED))
+                .build()).get(1500,TimeUnit.MILLISECONDS)
                 .groupingBy{it.state.name}.eachCount()
         }.getOrNull()
         snapshot.put("worker_state_verified",states!=null)
@@ -3193,11 +3294,14 @@ object StandaloneRuntime {
         if (!nativeAvailable){
             missingStages += "native_visual_tagger"
             localAiManager.requestBundledArtworkTaggerInstallation()
-            if(localAiManager.bundledArtworkTaggerState()=="installing")return mapOf(
+            if(localAiManager.bundledArtworkTaggerState() in setOf("installing","failed"))return mapOf(
                 "ready" to false,"state" to "initializing","stages" to stages,
                 "missing_stages" to missingStages,"character_knowledge_ready" to hasCharacterKnowledge,
                 "deferred_model_installation" to true,
-                "message" to "Preparing the bundled visual classifier. Organisation will start after model verification.")
+                "model_install_state" to localAiManager.bundledArtworkTaggerState(),
+                "message" to if(localAiManager.bundledArtworkTaggerState()=="failed")
+                    "Visual model setup was interrupted. Retrying after a short cooldown; no image was analysed."
+                else "Preparing the bundled visual classifier. Organisation will start after model verification.")
         }
 
         return when {
@@ -3317,26 +3421,49 @@ object StandaloneRuntime {
         )
     }
 
-    fun requestAutomationPause() {
+    fun automationGeneration(): Long {
         ensureInitialized()
-        appContext.getSharedPreferences(AUTOMATION_PREFS, Context.MODE_PRIVATE)
-            .edit()
-            .putBoolean(AUTOMATION_PAUSE_REQUESTED_KEY, true)
-            .apply()
+        return automationRuns.snapshot().generation
     }
 
-    fun clearAutomationPauseRequest() {
+    fun automationRunIsCurrent(generation: Long): Boolean {
         ensureInitialized()
-        appContext.getSharedPreferences(AUTOMATION_PREFS, Context.MODE_PRIVATE)
-            .edit()
-            .putBoolean(AUTOMATION_PAUSE_REQUESTED_KEY, false)
-            .apply()
+        return automationRuns.isCurrent(generation)
+    }
+
+    fun beginAutomationRun(expectedGeneration: Long): Long? {
+        ensureInitialized()
+        invalidateAutomationReadiness()
+        return automationRuns.begin(expectedGeneration)
+    }
+
+    fun requestAutomationPause(): Long {
+        ensureInitialized()
+        val generation = automationRuns.interrupt(paused = true).generation
+        cancelActiveAutomationInference(generation)
+        return generation
+    }
+
+    fun stopAutomationRun(): Long {
+        ensureInitialized()
+        val generation = automationRuns.interrupt(paused = false).generation
+        cancelActiveAutomationInference(generation)
+        return generation
+    }
+
+    fun registerAutomationWork(expectedGeneration: Long, operation: () -> Unit): Boolean {
+        ensureInitialized()
+        return automationRuns.mutate(expectedGeneration, operation)
+    }
+
+    fun finishAutomationControl(expectedGeneration: Long, operation: () -> Unit): Boolean {
+        ensureInitialized()
+        return automationRuns.forGeneration(expectedGeneration, operation)
     }
 
     fun automationPauseRequested(): Boolean {
         ensureInitialized()
-        return appContext.getSharedPreferences(AUTOMATION_PREFS, Context.MODE_PRIVATE)
-            .getBoolean(AUTOMATION_PAUSE_REQUESTED_KEY, false)
+        return automationRuns.snapshot().paused
     }
 
     fun repairLegacyIncompleteAutomationStates(): Int {
@@ -3355,9 +3482,11 @@ object StandaloneRuntime {
         val prefs = appContext.getSharedPreferences(AUTOMATION_PREFS, Context.MODE_PRIVATE)
         // Live pending queue, not historical run review outcomes.
         val pendingReviewCount = repository.countPendingReviews()
+        val control = automationRuns.snapshot()
         return mapOf(
+            "automation_generation" to control.generation,
             "automation_pending_review_count" to pendingReviewCount,
-            "automation_status" to prefs.getString(AUTOMATION_STATUS_KEY, "idle").orEmpty(),
+            "automation_status" to control.status,
             "automation_total" to prefs.getInt(AUTOMATION_TOTAL_KEY, 0),
             "automation_processed" to prefs.getInt(AUTOMATION_PROCESSED_KEY, 0),
             "automation_failed" to prefs.getInt(AUTOMATION_FAILED_KEY, 0),
@@ -3386,27 +3515,32 @@ object StandaloneRuntime {
         message: String = "",
         cursorOrder: Long? = null,
         cursorImageId: Int? = null,
-    ) {
+        expectedGeneration: Long,
+    ): Boolean {
         ensureInitialized()
-        val editor = appContext.getSharedPreferences(AUTOMATION_PREFS, Context.MODE_PRIVATE)
-            .edit()
-            .putString(AUTOMATION_STATUS_KEY, status)
-            .putInt(AUTOMATION_TOTAL_KEY, total.coerceAtLeast(0))
-            .putInt(AUTOMATION_PROCESSED_KEY, processed.coerceAtLeast(0))
-            .putInt(AUTOMATION_FAILED_KEY, failed.coerceAtLeast(0))
-            .putInt(AUTOMATION_REVIEW_KEY, review.coerceAtLeast(0))
-            .putInt(AUTOMATION_SKIPPED_KEY, skipped.coerceAtLeast(0))
-            .putInt(AUTOMATION_CURRENT_IMAGE_KEY, currentImageId.coerceAtLeast(0))
-            .putString(AUTOMATION_MESSAGE_KEY, message)
-            .putLong(AUTOMATION_UPDATED_AT_KEY, System.currentTimeMillis())
-        if (cursorOrder != null && cursorImageId != null) {
-            // Durable per-image cursor prevents losing progress on abrupt process death.
-            check(editor.putLong(AUTOMATION_CURSOR_ORDER_KEY, cursorOrder)
-                .putInt(AUTOMATION_CURSOR_IMAGE_KEY, cursorImageId).commit()) {
-                "Could not save image processing checkpoint."
+        return automationRuns.publish(expectedGeneration, status) { state ->
+            val editor = appContext.getSharedPreferences(AUTOMATION_PREFS, Context.MODE_PRIVATE)
+                .edit()
+                .putString(AUTOMATION_STATUS_KEY, state.status)
+                .putLong(AUTOMATION_GENERATION_KEY, state.generation)
+                .putBoolean(AUTOMATION_PAUSE_REQUESTED_KEY, state.paused)
+                .putInt(AUTOMATION_TOTAL_KEY, total.coerceAtLeast(0))
+                .putInt(AUTOMATION_PROCESSED_KEY, processed.coerceAtLeast(0))
+                .putInt(AUTOMATION_FAILED_KEY, failed.coerceAtLeast(0))
+                .putInt(AUTOMATION_REVIEW_KEY, review.coerceAtLeast(0))
+                .putInt(AUTOMATION_SKIPPED_KEY, skipped.coerceAtLeast(0))
+                .putInt(AUTOMATION_CURRENT_IMAGE_KEY, currentImageId.coerceAtLeast(0))
+                .putString(AUTOMATION_MESSAGE_KEY, message)
+                .putLong(AUTOMATION_UPDATED_AT_KEY, System.currentTimeMillis())
+            if (cursorOrder != null && cursorImageId != null) {
+                // Durable per-image cursor prevents losing progress on abrupt process death.
+                check(editor.putLong(AUTOMATION_CURSOR_ORDER_KEY, cursorOrder)
+                    .putInt(AUTOMATION_CURSOR_IMAGE_KEY, cursorImageId).commit()) {
+                    "Could not save image processing checkpoint."
+                }
+            } else {
+                check(editor.commit()) { "Could not persist automation progress." }
             }
-        } else {
-            editor.apply()
         }
     }
 
@@ -3743,6 +3877,11 @@ object StandaloneRuntime {
         deadlineElapsedMs: Long? = null,
         checkpoint: VisualStageCheckpoint? = null,
     ): Map<String, Any> {
+        val generation = (prepared["automation_generation"] as? Number)?.toLong()
+        fun runCurrent(): Boolean = !stopOnAutomationCancel ||
+            (generation != null && automationRunIsCurrent(generation))
+        if (!runCurrent()) return mapOf("subjects" to emptyList<Any>(),
+            "subject_detection_status" to "interrupted", "subject_detection_incomplete" to true)
         val sourcePath = sequenceOf(
             "image_uri", "file_path", "image_path", "path", "uri",
         ).mapNotNull { prepared[it]?.toString()?.takeIf(String::isNotBlank) }
@@ -3752,7 +3891,15 @@ object StandaloneRuntime {
                 "subject_detection_status" to "no_local_source")
         return runCatching {
             val detector = AnimePersonDetector(appContext)
-            val detected = detector.detect(File(sourcePath))
+            val detectorBudgetMs = deadlineElapsedMs?.let { it - SystemClock.elapsedRealtime() }
+                ?.coerceAtMost(6_000L) ?: 6_000L
+            if (detectorBudgetMs <= 0L) return@runCatching mapOf<String, Any>(
+                "subjects" to emptyList<Any>(), "subject_detection_status" to "deadline_exhausted",
+                "subject_detection_incomplete" to true,
+            )
+            val detected = detector.detect(File(sourcePath),
+                automationGeneration = if (stopOnAutomationCancel) generation else null,
+                timeoutMs = detectorBudgetMs)
             detected.use { detection ->
                 val cropDirectory = File(appContext.cacheDir, "subject_observations")
                 val totalArea = (detection.bitmap.width.toLong() * detection.bitmap.height).coerceAtLeast(1L)
@@ -3780,8 +3927,7 @@ object StandaloneRuntime {
                 var cropError = ""
                 for ((position, box) in all.withIndex()) {
                     val index = indices[position]
-                    if (stopOnAutomationCancel &&
-                        automationStatus()["automation_status"] == "stopped") break
+                    if (!runCurrent()) break
                     if (analysisDeadline != null &&
                         SystemClock.elapsedRealtime() >= analysisDeadline - 750L) break
                     val overlaps = detection.regions.any { other ->

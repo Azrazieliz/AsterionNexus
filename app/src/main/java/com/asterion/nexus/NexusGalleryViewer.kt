@@ -54,10 +54,7 @@ import com.openlocal.office.core.FgTeraboxDocumentsProvider
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runInterruptible
-import java.io.File
 import java.io.IOException
-import java.io.InterruptedIOException
-import java.util.UUID
 import kotlin.math.sqrt
 
 import android.app.Activity
@@ -257,10 +254,10 @@ internal fun NexusImageSurface(item:NexusGalleryItem,modifier:Modifier=Modifier,
     var reload by remember(item.key){mutableIntStateOf(0)}
     val opened by key(item.key,item.uri,reload,viewport){produceState<ImageOpen>(ImageOpen.Loading,item.key,item.uri,reload,viewport){
         value=ImageOpen.Loading
-        val staging=File(context.cacheDir,"nexus-image-"+UUID.randomUUID()+".part")
+        var active:NexusOriginalImage.Decoded?=null
         try{
             value=ImageOpen.Ready(runInterruptible(Dispatchers.IO){
-                NexusOriginalImage.decode(context,item.uri,staging,viewport)
+                NexusOriginalImage.decode(context,item.uri,viewport).also{active=it}
             })
             awaitDispose{}
         }catch(cancelled:CancellationException){throw cancelled}
@@ -268,7 +265,9 @@ internal fun NexusImageSurface(item:NexusGalleryItem,modifier:Modifier=Modifier,
             if(failure is ImageDecoder.DecodeException)"Original image format could not be opened"
             else failure.message.orEmpty().ifBlank{"Original image is unavailable"})}
         catch(_:OutOfMemoryError){value=ImageOpen.Failed("Image could not be decoded with available memory")}
-        finally{staging.delete()}
+        finally{
+            kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable+Dispatchers.IO){active?.close()}
+        }
     }}
     val decoded=(opened as? ImageOpen.Ready)?.decoded
     val drawable=decoded?.drawable
@@ -300,15 +299,10 @@ internal fun NexusImageSurface(item:NexusGalleryItem,modifier:Modifier=Modifier,
         val fittedW=intrinsicW*fit
         val fittedH=intrinsicH*fit
         val applyTransform by rememberUpdatedState(newValue={zoom:Float,delta:Offset,anchor:Offset->
-            val next=(scale*zoom).coerceIn(1f,max(6f,1f/fit))
-            val limitX=((fittedW*next-width)/2f).coerceAtLeast(0f)
-            val limitY=((fittedH*next-height)/2f).coerceAtLeast(0f)
-            val factor=next/scale
-            val focal=anchor-Offset(width/2f,height/2f)
-            val shifted=focal+(pan-focal)*factor+delta
-            scale=next
-            pan=if(next<=1.01f)Offset.Zero else Offset(
-                shifted.x.coerceIn(-limitX,limitX),shifted.y.coerceIn(-limitY,limitY))
+            val next=NexusImageTransform.apply(NexusImageTransform.Value(scale,pan.x,pan.y),
+                zoom,delta.x,delta.y,anchor.x,anchor.y,width,height,fittedW,fittedH,max(6f,1f/fit))
+            scale=next.scale
+            pan=Offset(next.x,next.y)
         })
         val latestTap by rememberUpdatedState(onTap)
         val latestLongPress by rememberUpdatedState(onLongPress)
@@ -351,7 +345,8 @@ internal fun NexusImageSurface(item:NexusGalleryItem,modifier:Modifier=Modifier,
                 // short quiet period, decode only the visible original region at
                 // its required native pixel density; never upscale a thumbnail
                 // and call it a full-resolution view.
-                val request=if(fit*scale>bitmap.width.toFloat()/decoded.width)
+                var detailFailure by remember(decoded){mutableStateOf<String?>(null)}
+                val request=if(detailFailure==null&&fit*scale>bitmap.width.toFloat()/decoded.width)
                     NexusImageRegion.request(decoded.width,decoded.height,width,height,left,top,imageWidth,imageHeight)
                     else null
                 val tile by key(item.key,item.uri,decoded,request){produceState<NexusImageRegion.Tile?>(null,item.key,decoded,request){
@@ -359,11 +354,15 @@ internal fun NexusImageSurface(item:NexusGalleryItem,modifier:Modifier=Modifier,
                     if(request==null)return@produceState
                     delay(140)
                     value=try{
-                        runInterruptible(Dispatchers.IO){NexusImageRegion.decode(decoded.source,request)}
+                        runInterruptible(Dispatchers.IO){decoded.withSource{NexusImageRegion.decode(it,request)}}
                     }catch(cancelled:CancellationException){throw cancelled}
-                    catch(_:Exception){null}
-                    catch(_:OutOfMemoryError){null}
+                    catch(failure:Exception){detailFailure=failure.message?:"Original detail unavailable";null}
+                    catch(_:OutOfMemoryError){detailFailure="Not enough memory for original detail";null}
                 }}
+                if(detailFailure!=null)TextButton(onClick={detailFailure=null},
+                    modifier=Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom=64.dp)){
+                    Text("Original detail unavailable · Retry",color=NexusVisual.text)
+                }
                 tile?.takeIf{it.request==request}?.let{region->
                     val tileImage=remember(region){region.bitmap.asImageBitmap()}
                     Canvas(Modifier.fillMaxSize()){
@@ -397,40 +396,50 @@ private sealed interface ImageOpen {
 }
 
 internal object NexusOriginalImage {
-    data class Decoded(val drawable:Drawable,val width:Int,val height:Int,val source:ImageDecoder.Source)
-    fun decode(context: android.content.Context, uri: Uri, staging: File, viewport:IntSize): Decoded {
+    class Decoded(val drawable:Drawable,val width:Int,val height:Int,val source:ImageDecoder.Source,
+                  private val lease:com.openlocal.office.core.FgRounderOriginalPreviews.OriginalSourceLease?=null,
+                  private val authorized:()->Unit={}) : java.io.Closeable{
+        private var closed=false
+        @Synchronized fun <T> withSource(read:(ImageDecoder.Source)->T):T{
+            check(!closed){"Original viewer is closed"}
+            authorized()
+            return read(source)
+        }
+        @Synchronized override fun close(){
+            if(closed)return
+            closed=true
+            (drawable as? AnimatedImageDrawable)?.stop()
+            lease?.close()
+        }
+    }
+    private val openDecoders=java.util.concurrent.Semaphore(2,true)
+    fun decode(context:android.content.Context,uri:Uri,viewport:IntSize):Decoded{
+        openDecoders.acquire()
+        try{return open(context,uri,viewport)}finally{openDecoders.release()}
+    }
+    private fun open(context:android.content.Context,uri:Uri,viewport:IntSize):Decoded{
         val source=ImageDecoder.createSource(context.contentResolver,uri)
-        try {
+        try{
             return decode(source,viewport)
         }catch(failure:IOException){
-            // Use the accepted ranged document stream when it works. Keep a
-            // complete temporary source only for providers that cannot decode it.
-            if(uri.authority!=FgTeraboxDocumentsProvider.AUTHORITY ||
-                Thread.currentThread().isInterrupted)throw failure
+            // Prefer ranged originals of any supported size. Only a provider
+            // fallback occupies a bounded source slot shared with previews.
+            if(uri.authority!=FgTeraboxDocumentsProvider.AUTHORITY||Thread.currentThread().isInterrupted)throw failure
             val client=FgTeraboxDocumentsProvider.clientForUri(context,uri)
             val scope=client.metadataScope()
             val path=FgTeraboxDocumentsProvider.cloudPath(uri)
             val sizeHint=FgTeraboxDocumentsProvider.sizeHint(uri)
-            val size=if(sizeHint>0)sizeHint else client.fileDetails(path).optLong("size",-1)
-            if(size<1||context.cacheDir.usableSpace-size<=16L*1024L*1024L)throw failure
+            val size=if(sizeHint>=0)sizeHint else client.fileDetails(path).optLong("size",-1)
+            if(size>com.openlocal.office.core.FgRounderOriginalPreviews.MAX_ORIGINAL_PREVIEW_BYTES)
+                throw IOException("Original requires ranged access; 64 MiB temporary decoder limit exceeded",failure)
             client.requireScope(scope)
-            client.open(path).use { input ->
-                staging.outputStream().use { output ->
-                    val buffer = ByteArray(128 * 1024)
-                    var received = 0L
-                    while (true) {
-                        if (Thread.currentThread().isInterrupted) throw InterruptedIOException()
-                        val count = input.read(buffer)
-                        if (count < 0) break
-                        if (count > size - received) throw IOException("Cloud file length changed")
-                        output.write(buffer, 0, count)
-                        received += count
-                    }
-                    if (received != size) throw IOException("Incomplete cloud original")
-                }
-            }
-            client.requireScope(scope)
-            return decode(ImageDecoder.createSource(staging),viewport)
+            val lease=client.open(path).use{com.openlocal.office.core.FgRounderOriginalPreviews.stageOriginal(context,it,size)}
+            try{
+                client.requireScope(scope)
+                val decoded=decode(lease.source(),viewport)
+                client.requireScope(scope)
+                return Decoded(decoded.drawable,decoded.width,decoded.height,decoded.source,lease){client.requireScope(scope)}
+            }catch(problem:Throwable){lease.close();throw problem}
         }
     }
 

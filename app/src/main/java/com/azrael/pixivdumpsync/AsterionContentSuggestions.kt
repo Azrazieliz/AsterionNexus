@@ -6,6 +6,7 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.widget.*
+import android.view.View
 import com.azrael.galleryflow.GalleryDb
 import com.asterion.videoflow.VideoDb
 import com.asterion.videoflow.VideoEngine
@@ -33,9 +34,8 @@ object AsterionContentSuggestions {
         else->sourceArea
     }
     private fun words(raw:String):Set<String> =
-        Normalizer.normalize(raw,Normalizer.Form.NFKC).lowercase(Locale.ROOT)
-            .split(Regex("[^\\p{L}\\p{N}]+"))
-            .filter{it.length>=3 && it !in noise}.toSet()
+        CreatorNameTokens.words(Normalizer.normalize(raw,Normalizer.Form.NFKC))
+            .filterNot{it in noise}.toSet()
     internal fun relevance(interests:List<String>,title:String):Pair<Int,String>{
         return relevanceWords(interests.asSequence().flatMap{words(it).asSequence()}.toSet(),title)
     }
@@ -59,7 +59,7 @@ object AsterionContentSuggestions {
         val koi=runCatching{ KoikatsuFollowDb(a).use{it.follows().filter{follow->follow.enabled}
             .map{follow->follow.name}} }.getOrDefault(emptyList())
         return (user+chosen+creators+gallery+pixiv+x+koi)
-            .map{it.trim().removePrefix("@")}.filter{it.length>=3}
+            .map{it.trim().removePrefix("@")}.filter{words(it).isNotEmpty()}
             .distinct().take(240)
     }
     data class DiscoveryPage(val picks:List<Pick>,val hasMore:Boolean)
@@ -181,7 +181,7 @@ object AsterionContentSuggestions {
         // large followed-creator list to crowd out the entire learned profile.
         for((values,weight) in evidence){
             val terms=values.asSequence().map{it.trim().lowercase(Locale.ROOT)}
-                .filter{it.length in 3..120&&words(it).isNotEmpty()}
+                .filter{it.length in 2..120&&words(it).isNotEmpty()}
                 .distinct().take(3)
             for(term in terms)selected[term]=maxOf(selected[term]?:0,weight)
         }
@@ -327,9 +327,19 @@ object AsterionContentSuggestions {
         section.addView(HorizontalScrollView(a).apply{
             isHorizontalScrollBarEnabled=false;addView(row)
         },ui.lp(a,10))
-        val items=picks(a,selected)
+        val content=LinearLayout(a).apply{orientation=LinearLayout.VERTICAL}
+        content.addView(ui.text(a,"Loading suggestions…",12f,ui.secondary),ui.lp(a,10))
+        section.addView(content,ui.lp(a,10))
+        parent.addView(section,ui.lp(a,11))
+        val lookup=LatestSuggestionWork()
+        section.addOnAttachStateChangeListener(object:View.OnAttachStateChangeListener{
+            override fun onViewAttachedToWindow(view:View){}
+            override fun onViewDetachedFromWindow(view:View){lookup.close()}
+        })
+        fun draw(items:List<Pick>){
+        content.removeAllViews()
         if(items.isEmpty()){
-            section.addView(ui.text(a,"No high-confidence matches yet. Add interests above and "+
+            content.addView(ui.text(a,"No matching content yet. Add interests above and "+
                 "let source syncing index real previews.",12f,ui.secondary),ui.lp(a,10))
         }else{
             val track=LinearLayout(a).apply{orientation=LinearLayout.HORIZONTAL}
@@ -353,11 +363,21 @@ object AsterionContentSuggestions {
                 track.addView(tile,LinearLayout.LayoutParams(ui.px(a,156),-2)
                     .apply{rightMargin=ui.px(a,8)})
             }
-            section.addView(HorizontalScrollView(a).apply{
+            content.addView(HorizontalScrollView(a).apply{
                 isHorizontalScrollBarEnabled=false;addView(track)
             },ui.lp(a,11))
         }
-        parent.addView(section,ui.lp(a,11))
+        }
+        lookup.submit({picks(a,selected)}){token,result->
+            a.runOnUiThread{
+                if(!lookup.isCurrent(token)||a.isFinishing||a.isDestroyed)return@runOnUiThread
+                result.onSuccess(::draw).onFailure{
+                    content.removeAllViews()
+                    content.addView(ui.text(a,"Some saved sources are unavailable.",12f,ui.secondary),ui.lp(a,8))
+                    content.addView(ui.action(a,"Retry",true){refresh()},ui.lp(a,8))
+                }
+            }
+        }
     }
     internal fun show(a:Activity,item:Pick){
         AlertDialog.Builder(a).setTitle(item.title)

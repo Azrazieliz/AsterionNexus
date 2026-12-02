@@ -122,6 +122,7 @@ class NexusPremiumHomeActivity : ComponentActivity() {
         cloudAccountScope=target.account
         showSearch=target.search
         if(refresh){queryTask?.let(queryHandler::removeCallbacks);loadPage(reset=true)}
+        persistNavigation()
     }
     private fun navigate(route:String){
         if(route==activeSection)return
@@ -165,13 +166,14 @@ class NexusPremiumHomeActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         activeSection=savedInstanceState?.getString("nexus_section") ?:
             navigation.getString("section","Home").orEmpty().ifBlank{"Home"}
-        routeHistory.addAll(savedInstanceState?.getStringArrayList("nexus_route_history").orEmpty().mapNotNull(NexusNavigationFrame.Companion::decode))
+        routeHistory.addAll(savedInstanceState?.getStringArrayList("nexus_route_history")?.mapNotNull(NexusNavigationFrame.Companion::decode)
+            ?: NexusNavigationFrame.decodeTrail(navigation.getString("route_history","[]").orEmpty()))
         cloudMedia=savedInstanceState?.getBoolean("nexus_cloud",true) ?: navigation.getBoolean("cloud_media",true)
         cloudAccountScope=savedInstanceState?.getString("nexus_account") ?: navigation.getString("cloud_account_scope","").orEmpty()
         category=savedInstanceState?.getString("nexus_category") ?:
             navigation.getString("category","All").orEmpty().ifBlank{"All"}
         query=savedInstanceState?.getString("nexus_query") ?: navigation.getString("query","").orEmpty()
-        showSearch=savedInstanceState?.getBoolean("nexus_search") ?: query.isNotBlank()
+        showSearch=savedInstanceState?.getBoolean("nexus_search") ?: navigation.getBoolean("search",query.isNotBlank())
         if(intent?.action==com.ailm.android.MainActivity.ACTION_OPEN_AUTOMATION)activeSection="Activity"
         window.statusBarColor=android.graphics.Color.TRANSPARENT
         window.navigationBarColor=android.graphics.Color.TRANSPARENT
@@ -203,8 +205,12 @@ class NexusPremiumHomeActivity : ComponentActivity() {
                     if(uri!=null)NexusImageSurface(NexusGalleryItem(raw,uri,"image/*",title),modifier,onTap=tap,onZoom=zoom)
                     else Box(modifier,contentAlignment=Alignment.Center){Text("Original location is unavailable")}
                 }
+                val previewRenderer:com.ailm.android.ui.screens.NexusArtworkPreviewRenderer={raw,title,modifier,scale,retry,aspect->
+                    NexusSharedArtworkPreview(raw,title,modifier,scale,retry,aspect)
+                }
                 CompositionLocalProvider(com.ailm.android.ui.screens.LocalNexusArtworkOpener provides opener,
-                    com.ailm.android.ui.screens.LocalNexusArtworkRenderer provides renderer){
+                    com.ailm.android.ui.screens.LocalNexusArtworkRenderer provides renderer,
+                    com.ailm.android.ui.screens.LocalNexusArtworkPreviewRenderer provides previewRenderer){
                 NexusHome(
                     records=records,
                     section=activeSection,
@@ -283,10 +289,14 @@ class NexusPremiumHomeActivity : ComponentActivity() {
         if(records.isNotEmpty())loadPage(reset=true)
     }
 
-    override fun onStop(){
+    private fun persistNavigation(){
         navigation.edit().putString("section",activeSection).putString("category",category)
             .putString("query",query).putBoolean("cloud_media",cloudMedia)
-            .putString("cloud_account_scope",cloudAccountScope).apply()
+            .putString("cloud_account_scope",cloudAccountScope).putBoolean("search",showSearch)
+            .putString("route_history",NexusNavigationFrame.encodeTrail(routeHistory)).apply()
+    }
+    override fun onStop(){
+        persistNavigation()
         super.onStop()
     }
 
@@ -573,7 +583,7 @@ private fun NexusHome(
             showStorage->showStorage=false
             showTools->{showTools=false;toolGroup=""}
             showSearch->{focus.clearFocus();onShowSearch(false);onQuery("")}
-            else->if(!onReturn())activity.finish()
+            else->if(!onReturn()){chromeVisible=true;showMore=true}
         }
     }
     val openNavigation by rememberUpdatedState(newValue={chromeVisible=true;showMore=true})

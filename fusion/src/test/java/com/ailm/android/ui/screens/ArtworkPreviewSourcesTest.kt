@@ -34,4 +34,13 @@ class ArtworkPreviewSourcesTest {
         assertEquals("content://gallery/9", sources.original)
         assertEquals(sources.original, sources.preferred)
     }
+
+    @Test fun reviewImageUriAndCurrentIdentityTakePrecedenceOverHistoricalPath() {
+        val source = ArtworkPreviewSources.fromImage(mapOf("image_uri" to "content://gallery/current",
+            "path" to "content://gallery/old", "thumbnail_url" to "/preview/stale.webp"))
+        assertEquals("content://gallery/current", source.original)
+        assertEquals("content://gallery/current", ArtworkPreviewSources.fallbackFor(source.preferred, source.original, false))
+        assertEquals("content://gallery/canonical", ArtworkPreviewSources.fromImage(mapOf(
+            "uri" to "content://gallery/canonical", "image_uri" to "content://gallery/old")).original)
+    }
 }

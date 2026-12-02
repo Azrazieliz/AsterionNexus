@@ -15,7 +15,7 @@ data class XSourceRecord(
 data class XPhotoTask(val id:Long,val source:String,val photo:String,val state:String,
     val saved:String?,val attempts:Int,val error:String?,val updated:Long=0L)
 
-class XPhotoQueue(private val context:Context):SQLiteOpenHelper(context,"asterion_x_photos.sqlite",null,5) {
+class XPhotoQueue(private val context:Context):SQLiteOpenHelper(context,"asterion_x_photos.sqlite",null,6) {
     override fun onCreate(db:SQLiteDatabase){
         db.execSQL("""CREATE TABLE sources(
             url TEXT PRIMARY KEY, handle TEXT, cursor TEXT,
@@ -29,7 +29,7 @@ class XPhotoQueue(private val context:Context):SQLiteOpenHelper(context,"asterio
             source TEXT NOT NULL, post_id TEXT NOT NULL,
             photo_url TEXT NOT NULL UNIQUE,
             status TEXT NOT NULL DEFAULT 'queued',
-            saved_uri TEXT, publication_scope TEXT, acquisition_modes INTEGER NOT NULL DEFAULT 0, attempts INTEGER NOT NULL DEFAULT 0,
+            saved_uri TEXT, publication_scope TEXT, acquisition_modes INTEGER NOT NULL DEFAULT 0, automatic INTEGER NOT NULL DEFAULT 1, attempts INTEGER NOT NULL DEFAULT 0,
             error TEXT, updated INTEGER NOT NULL DEFAULT 0)""")
         db.execSQL("CREATE INDEX photo_queue_idx ON photos(status,id)")
     }
@@ -41,6 +41,7 @@ class XPhotoQueue(private val context:Context):SQLiteOpenHelper(context,"asterio
         }
         if(oldVersion<4)db.execSQL("ALTER TABLE photos ADD COLUMN publication_scope TEXT")
         if(oldVersion<5)db.execSQL("ALTER TABLE photos ADD COLUMN acquisition_modes INTEGER NOT NULL DEFAULT 0")
+        if(oldVersion<6)db.execSQL("ALTER TABLE photos ADD COLUMN automatic INTEGER NOT NULL DEFAULT 1")
         if(oldVersion<3){
             // Owner-confirmed false-positive X import from the previous
             // recommendations-blind importer. Preserve completed originals,
@@ -232,7 +233,34 @@ class XPhotoQueue(private val context:Context):SQLiteOpenHelper(context,"asterio
             put("updated",System.currentTimeMillis());putNull("error")
         },"id=? AND status='running'",arrayOf(id.toString()))
     }
+    /** Source changes and the final handoff contend on the SAME SQLite write
+     * transaction. Network transfer runs before this short transaction. A
+     * late disable or individual pause cannot register a new publication. */
+    internal fun commitPublication(id:Long,uri:String,scope:String,automatic:Boolean,submit:()->Unit){
+        val db=writableDatabase
+        db.beginTransactionNonExclusive()
+        try{
+            val source=db.rawQuery("SELECT source FROM photos WHERE id=? AND status='running'",arrayOf(id.toString())).use{
+                if(it.moveToFirst())it.getString(0) else null
+            }?:throw java.util.concurrent.CancellationException("X image is no longer active")
+            if(!AppPower.enabled(context)||!sourceAllowsTransfer(source,automatic,id))
+                throw java.util.concurrent.CancellationException("X source authorization changed before publication")
+            // Write the binding before enqueue so authorization/recovery can
+            // inspect it in this transaction. Rollback retains a retryable task.
+            markPublicationPending(id,uri,scope)
+            db.execSQL("UPDATE photos SET automatic=? WHERE id=?",arrayOf(if(automatic)1 else 0,id))
+            submit()
+            db.setTransactionSuccessful()
+        }finally{db.endTransaction()}
+    }
+    internal fun publicationAllowed(uri:String,scope:String):Boolean{
+        val rows=mutableListOf<Triple<Long,String,Boolean>>()
+        readableDatabase.rawQuery("SELECT id,source,automatic FROM photos WHERE saved_uri=? AND publication_scope=? AND status IN ('publication_pending','done')",
+            arrayOf(uri,scope)).use{c->while(c.moveToNext())rows.add(Triple(c.getLong(0),c.getString(1),c.getInt(2)!=0))}
+        return AppPower.enabled(context)&&rows.any{(id,source,automatic)->sourceAllowsTransfer(source,automatic,id)}
+    }
     fun markPublished(uri:String,scope:String){
+        if(NduCloudQueue(context).use{it.receiptForPublication(uri,scope,"x")}==null)return
         writableDatabase.update("photos",ContentValues().apply{
             put("status","done");put("updated",System.currentTimeMillis());putNull("error")
         },"saved_uri=? AND publication_scope=? AND status='publication_pending'",arrayOf(uri,scope))

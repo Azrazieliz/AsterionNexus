@@ -1157,6 +1157,7 @@ object UnifiedDownloadsUi {
     fun snapshotForNexus(activity:Activity):List<NexusQueueEntry> {
         val accounts=NduSettings.uploadAccounts(activity).associateBy{it.scope}
         val labels=com.openlocal.office.core.FgTeraboxClient.accounts(activity).associate{it.scope to it.label}
+        val cleanup=com.asterion.nexus.NexusRegistry(activity).cleanupFailures().associateBy{it.sha256}
         val (publications,unassigned)=NduCloudQueue(activity).use{queue->
             queue.nexusPublications() to
                 com.asterion.nexus.NexusRegistry(activity).publicationStaging(64).mapNotNull{item->
@@ -1165,16 +1166,34 @@ object UnifiedDownloadsUi {
                 }
         }
         val staged=publications.map{row->
-            val complete=row.state=="VERIFIED"&&row.size>0&&!row.path.isNullOrBlank()
+            val complete=row.state=="VERIFIED"&&row.receiptValid
             val account=accounts[row.scope]
-            val state=if(complete)"DONE" else if(account==null)"HELD" else if(row.error!=null)"FAILED" else "QUEUED"
-            NexusQueueEntry("nexus-publication:"+row.scope+":"+row.uri,"TeraBox · "+(account?.let{labels[it.browserScope]}?:"Account unavailable"),row.name,
-                if(complete)"Remote receipt verified" else if(account==null)"Original account authorization unavailable" else row.error?:"Verified local bytes; remote publication pending",
+            val pendingCleanup=cleanup[android.net.Uri.parse(row.uri).lastPathSegment]
+            val held=row.state in setOf("PAUSED","CANCELLED")
+            val state=if(complete)"DONE" else if(account==null||held||row.error=="Waiting for source authorization")"HELD" else if(row.error!=null)"FAILED" else "QUEUED"
+            val action=when{
+                account!=null&&pendingCleanup!=null->"Retry temporary cleanup"
+                complete||account==null||row.state=="CANCELLED"->null
+                row.state=="PAUSED"->"Resume publication"
+                row.error!=null||row.state=="VERIFIED"->"Retry publication"
+                else->"Pause publication"
+            }
+            NexusQueueEntry("nexus-publication:"+row.scope+":"+row.uri+":"+row.obligationKey,"TeraBox · "+(account?.let{labels[it.browserScope]}?:"Account unavailable"),row.name,
+                if(complete&&pendingCleanup!=null)"Saved to TeraBox · temporary copy retained: "+pendingCleanup.error else if(complete)"Remote receipt verified" else if(account==null)"Original account authorization unavailable" else if(row.error=="Waiting for source authorization"&&row.obligationKey.startsWith("kuroha:"))"Waiting for Pixiv source authorization · restore its source settings or retry this work from Pixiv" else row.error?:"Original retained; TeraBox publication pending",
                 state,if(complete)100 else null,if(complete)row.size else 0L,row.size,
-                if(complete||account==null)null else "Retry publication",if(complete||account==null)null else ({
-                    NduCloudQueue(activity).use{it.retryNexusScoped(row.uri,row.scope)}
+                action,if(account!=null&&pendingCleanup!=null)({
+                    com.asterion.nexus.NexusRegistry(activity).retryCleanup(pendingCleanup.sha256)
                     NduCloudScheduler.requestImmediate(activity);Unit
-                }),null,if(complete&&account!=null)com.openlocal.office.core.FgTeraboxDocumentsProvider.uriForAccount(account.browserScope,row.path,row.size).toString() else null,
+                }) else if(action==null)null else ({
+                    NduCloudQueue(activity).use{queue->when(action){
+                        "Pause publication"->queue.pausePublication(row.uri,row.scope,row.obligationKey)
+                        "Resume publication"->queue.resumePublication(row.uri,row.scope,row.obligationKey)
+                        else->queue.retryNexusScoped(row.uri,row.scope)
+                    }}
+                    if(action!="Pause publication")NduCloudScheduler.requestImmediate(activity);Unit
+                }),if(complete||row.state=="CANCELLED")null else ({
+                    NduCloudQueue(activity).use{it.cancelPublication(row.uri,row.scope,row.obligationKey)};Unit
+                }),if(complete&&account!=null)com.openlocal.office.core.FgTeraboxDocumentsProvider.uriForAccount(account.browserScope,row.path,row.size).toString() else null,
                 com.openlocal.office.core.FgTeraboxClient.mime(row.name))
         }
         val waiting=unassigned.map{item->
@@ -1183,7 +1202,32 @@ object UnifiedDownloadsUi {
                 "HELD",null,item.length,item.length,null,null,null,null,item.mime)
         }
         val stagedUris=publications.map{row->row.uri}.toSet()
-        return (staged+waiting+collect(activity).filterNot{row->row.saved?.let{it in stagedUris}==true}.map{row->
+        val openPlatform=CloudUploadQueue(activity).use{queue->
+            val session=TeraboxSettings.session(activity)
+            queue.visibleRows().map{row->
+                val complete=row.state=="VERIFIED"&&row.receiptValid
+                val authorized=session!=null&&row.accountScope==session.scope&&row.destination==session.directory&&queue.authorized(row.accountScope,row.destination)
+                val cancelled=row.state=="CANCELLED"
+                val action=if(complete||cancelled||session==null)null else if(authorized)"Retry upload" else "Authorize target"
+                NexusQueueEntry("open-platform:"+row.accountScope+":"+row.destination+":"+row.filename,
+                    "TeraBox Open Platform",row.filename,
+                    if(complete)"Original hash verified · "+row.remotePath else if(cancelled)"Upload cancelled; owner file preserved" else if(!authorized)
+                        if(session==null)"Held · connect and enable the original Open Platform account and folder" else "Held · authorize the retained file for the connected account in "+session.directory
+                    else row.error?:"Queued for "+row.destination,
+                    if(complete)"DONE" else if(!authorized||cancelled)"HELD" else if(row.error!=null)"FAILED" else "QUEUED",
+                    if(complete)100 else null,0L,0L,action,if(action==null)null else ({
+                        CloudUploadQueue(activity).use{current->
+                            if(authorized)current.retry(row)
+                            else current.enqueueAuthorized(row.filename,requireNotNull(session).scope,session.directory)
+                        }
+                        activity.startForegroundService(android.content.Intent(activity,SyncForegroundService::class.java)
+                            .setAction(SyncForegroundService.ACTION_START).putExtra(SyncForegroundService.EXTRA_MODE,SyncMode.CLOUD.name))
+                        Unit
+                    }),if(complete||cancelled)null else ({CloudUploadQueue(activity).use{it.cancel(row)};Unit}),null,
+                    com.openlocal.office.core.FgTeraboxClient.mime(row.filename))
+            }
+        }
+        return (staged+waiting+openPlatform+collect(activity).filterNot{row->row.saved?.let{it in stagedUris}==true}.map{row->
             NexusQueueEntry(
                 rowId(row),row.source,row.filename,
                 row.info,row.state.name,

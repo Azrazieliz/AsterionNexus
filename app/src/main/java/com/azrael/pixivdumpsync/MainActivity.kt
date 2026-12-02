@@ -471,10 +471,17 @@ class MainActivity : Activity() {
                     Toast.makeText(this@MainActivity, "Configure and enable TeraBox first", Toast.LENGTH_LONG).show()
                     return@setOnClickListener
                 }
-                CloudUploadQueue(this@MainActivity).use { queue ->
-                    FileStore.listArtworkFiles(this@MainActivity).forEach { queue.enqueue(it) }
+                val target=TeraboxSettings.session(this@MainActivity)
+                if(target==null){Toast.makeText(this@MainActivity,"Connect and enable the Open Platform target first",Toast.LENGTH_LONG).show();return@setOnClickListener}
+                kotlin.concurrent.thread(name="pixiv-authorized-cloud-queue"){
+                    val result=runCatching{CloudUploadQueue(applicationContext).use { queue ->
+                        FileStore.listArtworkFiles(applicationContext).forEach { queue.enqueueAuthorized(it,target.scope,target.directory) }
+                    }}
+                    runOnUiThread{
+                        if(!isFinishing&&!isDestroyed)result.onSuccess{startSync(SyncMode.CLOUD)}
+                            .onFailure{Toast.makeText(this@MainActivity,it.message?:"Cloud queue unavailable",Toast.LENGTH_LONG).show()}
+                    }
                 }
-                startSync(SyncMode.CLOUD)
             }
         }, LinearLayout.LayoutParams(-1, dp(50)).apply { topMargin = dp(8) })
         root.addView(cloudCard, cardParams())
@@ -484,7 +491,7 @@ class MainActivity : Activity() {
             UiKit.title(this,16f)
         })
         ndusCard.addView(TextView(this).apply {
-            text = "Upload Pixiv images directly using an encrypted NDUS cookie. No Round Sync needed. Images stay on your phone."
+            text = "Upload Pixiv originals to TeraBox using the encrypted account session. New acquisitions use temporary staging until cloud publication is verified. Existing owner-retained files are preserved."
             UiKit.body(this,12f)
         })
         ndusCard.addView(Button(this).apply {
@@ -630,7 +637,7 @@ class MainActivity : Activity() {
         )
 
         root.addView(TextView(this).apply {
-            text = "New files are saved in Downloads/" + getString(R.string.pixiv_download_folder) + ". " + (if (resources.getBoolean(R.bool.nocturne_preview)) "This preview does not reuse Kuroha files. " else "Legacy Downloads/PixiFlow files are still recognized. ") + "Works are bookmarked on Pixiv only after every image page exists locally."
+            text = "New artwork is temporarily staged for the selected TeraBox account. Existing Downloads/PixiFlow files remain recognized and preserved. Works are bookmarked on Pixiv only after every required page has verified cloud publication."
             UiKit.body(this, 11.5f)
             gravity = Gravity.CENTER
             setPadding(dp(8), dp(24), dp(8), 0)

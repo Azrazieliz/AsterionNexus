@@ -36,12 +36,15 @@ object NexusCloudRetention{
         client.requireScope(remote.account)
         return client
     }
-    fun verify(context:Context,sha:String,account:String,fsId:Long,stop:()->Boolean={false}):Proof{
+    fun verify(context:Context,sha:String,account:String,fsId:Long,stop:()->Boolean={false}):Proof=
+        verify(context,sha,account,fsId,stop,false)
+    private fun verify(context:Context,sha:String,account:String,fsId:Long,stop:()->Boolean,interrupted:Boolean):Proof{
         val registry=NexusRegistry(context)
         val item=registry.find(sha)?:error("Original not registered")
-        val remote=candidates(context,sha).singleOrNull{it.account==account&&it.fsId==fsId}
+        val choices=if(interrupted&&!registry.localPresent(item))listOfNotNull(registry.evictedLocation(item)) else candidates(context,sha)
+        val remote=choices.singleOrNull{it.account==account&&it.fsId==fsId}
             ?:error("No authorized cleanup candidate")
-        check(registry.verifyOriginal(item)){"Local original changed"}
+        if(!interrupted||registry.localPresent(item))check(registry.verifyOriginal(item)){"Local original changed"}
         val client=requireRemote(context,remote)
         val digest=MessageDigest.getInstance("SHA-256")
         val md5=MessageDigest.getInstance("MD5")
@@ -74,9 +77,15 @@ object NexusCloudRetention{
     }
     internal fun releaseStaging(context:Context,location:NexusRegistry.RemoteLocation,stop:()->Boolean,canRelease:()->Boolean={true}){
         if(stop()||!NexusRegistry(context).isPublicationStaging(location.sha256))return
-        val proof=verify(context,location.sha256,location.account,location.fsId,stop)
+        val registry=NexusRegistry(context)
+        val item=registry.find(location.sha256)?:error("Original not registered")
+        val interrupted=!registry.localPresent(item)
+        val proof=verify(context,location.sha256,location.account,location.fsId,stop,interrupted)
         NexusCloudPublication.withArtworkIntakeLock(context){
-            if(!stop()&&canRelease())evict(context,proof,true)
+            if(!stop()&&canRelease()){
+                if(interrupted)registry.completeInterruptedEviction(item,proof.remote,proof.verifiedAt)
+                else evict(context,proof,true)
+            }
         }
     }
     private fun locations(registry:NexusRegistry,item:NexusRegistry.Item)=

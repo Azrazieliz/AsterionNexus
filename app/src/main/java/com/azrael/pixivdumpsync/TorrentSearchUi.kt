@@ -7,7 +7,6 @@ import android.widget.TextView
 import android.widget.Toast
 import android.widget.Switch
 import android.content.Intent
-import kotlin.concurrent.thread
 
 /** One visible, category-specific native torrent workflow across the main app. */
 object TorrentSearchUi {
@@ -20,7 +19,7 @@ object TorrentSearchUi {
         card.addView(ui.text(a,"Search by title, then choose the actual files.",12f,ui.secondary),ui.lp(a,5))
         TorrentSafetyGate.assess(a).takeUnless{it.allowed}?.let{guard->
             card.addView(ui.text(a,
-                "Native transfer safety hold · "+guard.reason,
+                "Transfers paused · "+guard.reason,
                 12f,ui.danger),ui.lp(a,7))
             // Index search and cached metadata remain available; this only
             // prevents unsafe native peer/JNI work until conditions improve.
@@ -35,21 +34,28 @@ object TorrentSearchUi {
         }
         card.addView(field,ui.lp(a,7))
         val status=ui.text(a,"No torrent transfer started",12f,ui.secondary)
-        val magnetOpen=pref.getBoolean(area.name+"_magnet_open",false)
-        card.addView(ui.action(a,
-            if(magnetOpen)"HIDE MAGNET / .TORRENT IMPORT"
-            else "IMPORT A MAGNET / .TORRENT LINK",false){
-            pref.edit().putBoolean(area.name+"_magnet_open",!magnetOpen).apply()
-            refresh()
-        },ui.lp(a,7))
-        if(magnetOpen){
+        var magnetOpen=pref.getBoolean(area.name+"_magnet_open",false)
+        val importBody=LinearLayout(a).apply{
+            orientation=LinearLayout.VERTICAL
+            visibility=if(magnetOpen)android.view.View.VISIBLE else android.view.View.GONE
+        }
+        fun importLabel()=if(magnetOpen)"Hide magnet / .torrent import" else "Import a magnet / .torrent link"
+        val importToggle=ui.action(a,importLabel(),false){}
+        importToggle.setOnClickListener{
+            magnetOpen=!magnetOpen
+            pref.edit().putBoolean(area.name+"_magnet_open",magnetOpen).apply()
+            importToggle.text=importLabel()
+            importBody.visibility=if(magnetOpen)android.view.View.VISIBLE else android.view.View.GONE
+        }
+        card.addView(importToggle,ui.lp(a,7));card.addView(importBody,ui.lp(a,6))
+        run{
             val magnet=EditText(a).apply{
                 hint="Paste magnet or direct .torrent URL"
                 setSingleLine(true);setTextColor(ui.white)
                 setHintTextColor(ui.secondary);textSize=14f
             }
-            card.addView(magnet,ui.lp(a,6))
-            card.addView(ui.action(a,"SELECT FILES FROM LINK",false){
+            importBody.addView(magnet,ui.lp(a,6))
+            importBody.addView(ui.action(a,"SELECT FILES FROM LINK",false){
                 val value=magnet.text.toString().trim()
                 if(!value.startsWith("magnet:?xt=urn:",true) &&
                     !(SearchRanking.validUrl(value) &&
@@ -85,8 +91,12 @@ object TorrentSearchUi {
         },ui.lp(a,7))
         val results=LinearLayout(a).apply{orientation=LinearLayout.VERTICAL}
         val records=ArrayList<CatalogHit>()
-        val searchGeneration=java.util.concurrent.atomic.AtomicLong()
-        var searchWorker:Thread?=null
+        val searchWork=LatestSuggestionWork()
+        val metadataWork=LatestSuggestionWork()
+        body.addOnAttachStateChangeListener(object:android.view.View.OnAttachStateChangeListener{
+            override fun onViewAttachedToWindow(view:android.view.View)=Unit
+            override fun onViewDetachedFromWindow(view:android.view.View){searchWork.close();metadataWork.close()}
+        })
         var visibleCount=40
         var galleriesOnly=area==TorrentArea.ADULT &&
             pref.getBoolean("photo_galleries_only",false)
@@ -101,11 +111,7 @@ object TorrentSearchUi {
                         "Try a creator, album title or gallery-specific keywords.",
                     12f,ui.secondary),ui.lp(a,7))
             for(hit in shown.take(visibleCount)){
-                val item=ui.row(a).apply{
-                    gravity=android.view.Gravity.CENTER_VERTICAL
-                    setPadding(ui.px(a,12),ui.px(a,9),ui.px(a,10),ui.px(a,9))
-                    background=ui.shape(a,ui.surface,15)
-                }
+                val item=ui.card(a,11)
                 val details=LinearLayout(a).apply{
                     orientation=LinearLayout.VERTICAL
                 }
@@ -123,10 +129,8 @@ object TorrentSearchUi {
                         scaleType=android.widget.ImageView.ScaleType.CENTER_INSIDE
                         setImageResource(R.drawable.ic_source_video)
                     }
-                    item.addView(preview,LinearLayout.LayoutParams(
-                        ui.px(a,58),ui.px(a,58)).apply{
-                        rightMargin=ui.px(a,8)
-                    })
+                    preview.contentDescription=hit.title
+                    item.addView(preview,LinearLayout.LayoutParams(-1,ui.px(a,132)))
                     val referer=runCatching{
                         java.net.URI(cover).let{
                             it.scheme+"://"+it.host+"/"
@@ -134,7 +138,7 @@ object TorrentSearchUi {
                     }.getOrDefault("https://www.asterion.local/")
                     RemoteImageLoader.load(a,preview,cover,referer)
                 }
-                item.addView(details,LinearLayout.LayoutParams(0,-2,1f))
+                item.addView(details,ui.lp(a,7))
                 item.addView(ui.action(a,"CHECK FILES",false){
                     status.text="Checking this release's real torrent file tree"
                     ResourceDownloads.route(a,hit.url,when(area){
@@ -142,10 +146,8 @@ object TorrentSearchUi {
                         TorrentArea.BOOKS->"Books"
                         TorrentArea.ADULT->"Videos"
                     })
-                },LinearLayout.LayoutParams(-2,-2).apply{
-                    leftMargin=ui.px(a,8)
-                })
-                results.addView(item,ui.lp(a,5))
+                },ui.lp(a,7))
+                ui.appendTwoColumn(results,item)
             }
             if(shown.size>visibleCount){
                 results.addView(ui.action(a,
@@ -174,14 +176,11 @@ object TorrentSearchUi {
             if(term.length<2){Toast.makeText(a,"Enter a title",Toast.LENGTH_LONG).show();return@action}
             pref.edit().putString(area.name+"_query",term).apply()
             status.text="Searching available torrent libraries…"
-            val ticket=searchGeneration.incrementAndGet()
-            searchWorker?.interrupt()
             records.clear();visibleCount=40;draw()
-            searchWorker=thread(name="asterion-torrent-query"){
-                val response=runCatching{MultiTorrentSearch.search(term,area)}
+            searchWork.submit({MultiTorrentSearch.search(term,area)}){ticket,response->
                 a.runOnUiThread{
                     if(a.isDestroyed || a.isFinishing ||
-                        ticket!=searchGeneration.get() ||
+                        !searchWork.isCurrent(ticket) ||
                         !results.isAttachedToWindow)return@runOnUiThread
                     response.onSuccess{(hits,errors)->
                         records+=hits.filter{
@@ -218,18 +217,24 @@ object TorrentSearchUi {
             TorrentArea.BOOKS->emptyList()
         }
         val settings=a.getSharedPreferences("asterion_torrent_source_ui",0)
-        val sourcesOpen=settings.getBoolean("sources_"+area.name,false)
+        var sourcesOpen=settings.getBoolean("sources_"+area.name,false)
+        val sourceContainer=LinearLayout(a).apply{orientation=LinearLayout.VERTICAL}
+        lateinit var drawSources:()->Unit
         if(shown.isNotEmpty()){
             val issues=shown.count{!it.error.isNullOrBlank()}
-            body.addView(ui.action(a,
-                if(sourcesOpen)"HIDE SOURCES & BACKFILL"
-                else "SOURCES & BACKFILL · "+shown.size+
-                    (if(issues>0)" · "+issues+" issues" else ""),false){
-                settings.edit().putBoolean("sources_"+area.name,!sourcesOpen)
-                    .apply()
-                refresh()
-            },ui.lp(a,8))
+            fun sourceLabel()=if(sourcesOpen)"Hide sources & backfill" else "Sources & backfill · "+shown.size+
+                (if(issues>0)" · "+issues+" issues" else "")
+            val sourceToggle=ui.action(a,sourceLabel(),false){}
+            sourceToggle.setOnClickListener{
+                sourcesOpen=!sourcesOpen
+                settings.edit().putBoolean("sources_"+area.name,sourcesOpen).apply()
+                sourceToggle.text=sourceLabel();drawSources()
+            }
+            body.addView(sourceToggle,ui.lp(a,8))
         }
+        body.addView(sourceContainer,ui.lp(a,5))
+        drawSources={
+        sourceContainer.removeAllViews()
         if(sourcesOpen)for(feed in shown){
             val home=TorrentFeedParser.home(feed.source)
             val friendly=when(feed.source){
@@ -265,19 +270,36 @@ object TorrentSearchUi {
             })
             shell.addView(heading)
             val commands=ui.row(a)
-            commands.addView(ui.action(a,if(busy)"STOP" else "BACKFILL",!busy){
-                if(busy)TorrentSourceBackfill.stopSite(feed.source)
-                else if(!AppPower.enabled(a))Toast.makeText(a,
-                    "Resume downloads first",Toast.LENGTH_SHORT).show()
-                else TorrentSourceBackfill.startSite(a.applicationContext,feed.source)
-                Toast.makeText(a,if(busy)"Stopping after current request"
-                    else "History check requested",Toast.LENGTH_SHORT).show()
-            },LinearLayout.LayoutParams(0,-2,1f))
+            val backfill=ui.action(a,if(busy)"Stop" else "Backfill",!busy){}
+            val updateBackfill=object:Runnable{
+                override fun run(){
+                    if(!backfill.isAttachedToWindow)return
+                    val running=TorrentSourceBackfill.isRunning(feed.source)
+                    backfill.text=if(running)"Stop" else "Backfill"
+                    if(running)backfill.postDelayed(this,1500L)
+                }
+            }
+            backfill.setOnClickListener{
+                if(TorrentSourceBackfill.isRunning(feed.source)){
+                    status.text=if(TorrentSourceBackfill.stopSite(feed.source))"Stopping after the current request" else "Source is already stopped"
+                }else if(!AppPower.enabled(a)){
+                    status.text="Resume downloads before starting backfill"
+                    return@setOnClickListener
+                }else{
+                    status.text=if(TorrentSourceBackfill.startSite(a.applicationContext,feed.source))
+                        "$friendly history check started" else "Source is already running or unavailable"
+                }
+                backfill.removeCallbacks(updateBackfill);backfill.post(updateBackfill)
+            }
+            backfill.addOnAttachStateChangeListener(object:android.view.View.OnAttachStateChangeListener{
+                override fun onViewAttachedToWindow(view:android.view.View){backfill.post(updateBackfill)}
+                override fun onViewDetachedFromWindow(view:android.view.View){backfill.removeCallbacks(updateBackfill)}
+            })
+            commands.addView(backfill,LinearLayout.LayoutParams(0,-2,1f))
             val expanded=settings.getBoolean("open_"+feed.source,false)
             commands.addView(ui.action(a,if(expanded)"HIDE RESULTS" else "RESULTS",false){
                 settings.edit().putBoolean("open_"+feed.source,!expanded).apply()
-                // Only this pane changes, no global or duplicated module.
-                refresh()
+                drawSources()
             },LinearLayout.LayoutParams(0,-2,1f).apply{
                 leftMargin=ui.px(a,7)
             })
@@ -307,13 +329,11 @@ object TorrentSearchUi {
                     result.addView(details,LinearLayout.LayoutParams(0,-2,1f))
                     result.addView(ui.action(a,"FILES",false){
                         status.text="Resolving torrent file metadata"
-                        thread(name="asterion-torrent-select"){
-                            val target=runCatching{
-                                item.download?:TorrentSourceBackfill.resolve(
-                                    a.applicationContext,item.page)
-                            }
+                        metadataWork.submit({
+                            item.download?:TorrentSourceBackfill.resolve(a.applicationContext,item.page)
+                        }){ticket,target->
                             a.runOnUiThread{
-                                if(a.isDestroyed||a.isFinishing)return@runOnUiThread
+                                if(a.isDestroyed||a.isFinishing||!metadataWork.isCurrent(ticket)||!result.isAttachedToWindow)return@runOnUiThread
                                 target.onSuccess{link->
                                     if(link.isNullOrBlank())
                                         status.text="No accessible torrent file in this release"
@@ -326,7 +346,9 @@ object TorrentSearchUi {
                     shell.addView(result,ui.lp(a,7))
                 }
             }
-            body.addView(shell,ui.lp(a,8))
+            sourceContainer.addView(shell,ui.lp(a,8))
         }
+        }
+        drawSources()
     }
 }

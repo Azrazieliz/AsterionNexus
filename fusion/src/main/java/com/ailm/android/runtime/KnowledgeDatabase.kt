@@ -1037,6 +1037,9 @@ internal class KnowledgeDatabase(
         runCatching { orderCharacterParents(entries) }.onFailure {
             issues += it.message ?: "Invalid character parent graph."
         }
+        issues += CharacterKnowledgeRelationships.validate(entries) { id ->
+            if (allowExistingParents) getCharacter(id) else null
+        }
 
         // Character aliases are intentionally allowed to be ambiguous across
         // identities. They are lookup/index terms, not canonical identities.

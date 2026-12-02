@@ -1,0 +1,107 @@
+package com.azrael.pixivdumpsync
+
+import android.app.Instrumentation
+import android.graphics.Bitmap
+import android.graphics.Color
+import com.openlocal.office.core.FgRounderOriginalPreviews
+import java.io.File
+import java.io.IOException
+import java.io.InputStream
+import java.io.InterruptedIOException
+import java.util.concurrent.Callable
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+
+/** Real Android decode/temporary-storage acceptance, independent of provider credentials. */
+internal object NexusPreviewSimulation {
+    fun run(instrumentation: Instrumentation, status: (String) -> Unit) {
+        val context = instrumentation.targetContext
+        val fixture = File(context.cacheDir, "nexus-preview-noise-fixture.png")
+        val source = Bitmap.createBitmap(3200, 2100, Bitmap.Config.ARGB_8888)
+        try {
+            val random = java.util.Random(712631L)
+            val row = IntArray(source.width)
+            for (y in 0 until source.height) {
+                for (x in row.indices) row[x] = if (x in 1450..1750 && y in 900..1200)
+                    Color.rgb(123, 45, 213) else (random.nextInt() or 0xff000000.toInt())
+                source.setPixels(row, 0, row.size, 0, y, row.size, 1)
+            }
+            fixture.outputStream().use { check(source.compress(Bitmap.CompressFormat.PNG, 100, it)) }
+        } finally { source.recycle() }
+        try {
+            check(fixture.length() > 16L * 1024 * 1024) { "Fixture did not cross the previous original-preview cap" }
+            fun decode(size: Long) {
+                val bitmap = fixture.inputStream().use { FgRounderOriginalPreviews.decodeOriginalPreview(context, it, size) }
+                try {
+                    check(bitmap.width == 1440 && bitmap.height == 945) { "Large original lost exact detail sizing" }
+                    val pixel = bitmap.getPixel(720, 472)
+                    check(kotlin.math.abs(Color.red(pixel) - 123) <= 1 &&
+                        kotlin.math.abs(Color.green(pixel) - 45) <= 1 &&
+                        kotlin.math.abs(Color.blue(pixel) - 213) <= 1) { "Large original color/detail changed" }
+                    check(bitmap.allocationByteCount <= 7_200_000) { "Preview exceeded decoded pixel budget" }
+                } finally { bitmap.recycle() }
+            }
+            // A previous process may die while owning a temporary decode slot.
+            val staging = File(context.cacheDir, "nexus-preview-source-v1").apply { mkdirs() }
+            File(staging, "slot-0.part").writeText("interrupted owned preview")
+            decode(fixture.length())
+            decode(-1L)
+            val pool = Executors.newFixedThreadPool(3)
+            try {
+                val jobs = (0 until 3).map { pool.submit(Callable { decode(fixture.length()) }) }
+                jobs.forEach { it.get(30, TimeUnit.SECONDS) }
+            } finally { pool.shutdownNow() }
+            // Visible original viewers hold the same slots as preview work.
+            // A third request cannot delete or replace either live source.
+            val first=fixture.inputStream().use{FgRounderOriginalPreviews.stageOriginal(context,it,fixture.length())}
+            val second=fixture.inputStream().use{FgRounderOriginalPreviews.stageOriginal(context,it,fixture.length())}
+            try{
+                check(staging.listFiles().orEmpty().count{it.name.endsWith(".part")}==2)
+                check(staging.listFiles().orEmpty().filter{it.name.endsWith(".part")}.sumOf{it.length()}<=
+                    2*FgRounderOriginalPreviews.MAX_ORIGINAL_PREVIEW_BYTES)
+                val started=java.util.concurrent.CountDownLatch(1)
+                val failure=java.util.concurrent.atomic.AtomicReference<Throwable?>()
+                val blocked=Thread{
+                    started.countDown()
+                    try{fixture.inputStream().use{FgRounderOriginalPreviews.stageOriginal(context,it,fixture.length()).close()}}
+                    catch(problem:Throwable){failure.set(problem)}
+                }
+                blocked.start();check(started.await(2,TimeUnit.SECONDS))
+                Thread.sleep(100);blocked.interrupt();blocked.join(3000)
+                check(!blocked.isAlive&&failure.get() is InterruptedIOException){"A third original bypassed live source leases"}
+                val bitmap=FgRounderOriginalPreviews.decodePreviewSource(first.source())
+                try{check(bitmap.width==1440&&bitmap.height==945)}finally{bitmap.recycle()}
+                check(staging.listFiles().orEmpty().count{it.name.endsWith(".part")}==2){"Live viewer source was removed by another decoder"}
+            }finally{first.close();second.close()}
+            try{first.source();error("Closed original lease remained readable")}catch(_:IOException){}
+            decode(fixture.length())
+            var read = 0L
+            val oversized = object : InputStream() {
+                override fun read(): Int { read++; return 0 }
+                override fun read(bytes: ByteArray, offset: Int, length: Int): Int {
+                    java.util.Arrays.fill(bytes, offset, offset + length, 0.toByte())
+                    read += length
+                    return length
+                }
+            }
+            try {
+                FgRounderOriginalPreviews.decodeOriginalPreview(context, oversized, -1L)
+                error("Unknown-length original exceeded the temporary byte budget")
+            } catch (_: IOException) {
+                check(read <= FgRounderOriginalPreviews.MAX_ORIGINAL_PREVIEW_BYTES + 1L)
+            }
+            try {
+                fixture.inputStream().use { FgRounderOriginalPreviews.decodeOriginalPreview(context, it, fixture.length() + 1) }
+                error("Truncated original was decoded as complete")
+            } catch (_: IOException) { }
+            Thread.currentThread().interrupt()
+            try {
+                fixture.inputStream().use { FgRounderOriginalPreviews.decodeOriginalPreview(context, it, fixture.length()) }
+                error("Interrupted preview continued")
+            } catch (_: InterruptedIOException) { }
+            finally { Thread.interrupted() }
+            check(staging.listFiles().orEmpty().none { it.name.endsWith(".part") }) { "Temporary originals survived preview processing" }
+            status("BOUNDED_LARGE_PREVIEW_OK >16 MiB true-detail decode, shared viewer leases, bounded concurrency, byte exhaustion, interruption and slot recovery verified")
+        } finally { fixture.delete() }
+    }
+}
