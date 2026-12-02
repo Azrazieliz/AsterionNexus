@@ -205,15 +205,17 @@ object XPhotoEngine {
                             onStatus(deferred.message.orEmpty())
                             break
                         }
-                        db.change(photo.id,"running")
+                        if(!db.claim(photo.id,photo.attempts))continue
+                        val attempt=photo.attempts+1
                         try{
                             val gate:(com.asterion.nexus.NexusRegistry.Item,()->Unit)->Unit={item,submit->
                                 if(pausedPhotos.contains(photo.id))throw java.util.concurrent.CancellationException("Photo paused")
                                 val uri=com.asterion.nexus.NexusLibraryProvider.uriFor(context,item.sha256).toString()
-                                db.commitPublication(photo.id,uri,uploadScope,automatic,submit)
+                                db.commitPublication(photo.id,uri,uploadScope,automatic,attempt,submit)
                             }
                             val saved=fetchPhoto(context,photo.photo,uploadScope,gate){
                                 pausedPhotos.contains(photo.id) ||
+                                !db.isRunning(photo.id,attempt) ||
                                 !AppPower.enabled(context) || !db.sourceAllowsTransfer(photo.source,automatic,photo.id)
                             }
                             if(pausedPhotos.contains(photo.id) || !AppPower.enabled(context) || !db.sourceAllowsTransfer(photo.source,automatic,photo.id))
@@ -222,20 +224,20 @@ object XPhotoEngine {
                             onStatus("X original received · TeraBox publication pending")
                         }catch(t:Exception){
                             if(t is com.asterion.nexus.ArtworkIngressDeferred){
-                                db.change(photo.id,"queued",error=t.message)
+                                db.finishAttempt(photo.id,attempt,"queued",t.message)
                                 publicationDeferred=true
                                 onStatus(t.message.orEmpty())
                                 break
                             }
                             if(pausedPhotos.remove(photo.id)){
-                                db.change(photo.id,"paused",
-                                    error="Paused; restart this file from Downloads")
+                                db.finishAttempt(photo.id,attempt,"paused",
+                                    "Paused; restart this file from Downloads")
                                 onStatus("Paused X image")
                             }else if(t is java.util.concurrent.CancellationException){
-                                db.deferAuthorization(photo.id)
+                                db.deferAuthorization(photo.id,attempt)
                                 onStatus("X image waiting for source authorization")
                             }else{
-                                db.change(photo.id,"error",error=t.message)
+                                db.finishAttempt(photo.id,attempt,"error",t.message)
                                 onStatus("X download failed: "+
                                     (t.message?:"unknown").take(80))
                             }

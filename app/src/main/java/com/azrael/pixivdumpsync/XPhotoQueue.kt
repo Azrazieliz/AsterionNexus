@@ -220,7 +220,11 @@ class XPhotoQueue(private val context:Context):SQLiteOpenHelper(context,"asterio
     }
     // A mode change is reversible; retain the queue record, not a permanent
     // individual pause. If the owner removed/paused it concurrently, leave that state alone.
-    fun deferAuthorization(id:Long){
+    fun deferAuthorization(id:Long,attempt:Int?=null){
+        if(attempt!=null){
+            finishAttempt(id,attempt,"queued","Waiting for source authorization")
+            return
+        }
         writableDatabase.update("photos",ContentValues().apply{
             put("status","queued");put("updated",System.currentTimeMillis())
             put("error","Waiting for source authorization")
@@ -236,11 +240,13 @@ class XPhotoQueue(private val context:Context):SQLiteOpenHelper(context,"asterio
     /** Source changes and the final handoff contend on the SAME SQLite write
      * transaction. Network transfer runs before this short transaction. A
      * late disable or individual pause cannot register a new publication. */
-    internal fun commitPublication(id:Long,uri:String,scope:String,automatic:Boolean,submit:()->Unit){
+    internal fun commitPublication(id:Long,uri:String,scope:String,automatic:Boolean,attempt:Int?=null,submit:()->Unit){
         val db=writableDatabase
         db.beginTransactionNonExclusive()
         try{
-            val source=db.rawQuery("SELECT source FROM photos WHERE id=? AND status='running'",arrayOf(id.toString())).use{
+            val source=db.rawQuery("SELECT source FROM photos WHERE id=? AND status='running'"+
+                (if(attempt==null)"" else " AND attempts=?"),
+                if(attempt==null)arrayOf(id.toString()) else arrayOf(id.toString(),attempt.toString())).use{
                 if(it.moveToFirst())it.getString(0) else null
             }?:throw java.util.concurrent.CancellationException("X image is no longer active")
             if(!AppPower.enabled(context)||!sourceAllowsTransfer(source,automatic,id))
@@ -275,20 +281,42 @@ class XPhotoQueue(private val context:Context):SQLiteOpenHelper(context,"asterio
         }}
     }
     fun recover(){writableDatabase.execSQL("UPDATE photos SET status='queued' WHERE status='running'");reconcilePublications()}
-    fun change(id:Long,state:String,saved:String?=null,error:String?=null){
+    /** Claim the observed queued attempt atomically. A pause/dismiss or
+     * another worker between next() and claim() must win over this snapshot. */
+    internal fun claim(id:Long,expectedAttempts:Int?=null):Boolean =
+        writableDatabase.compileStatement("UPDATE photos SET status='running',attempts=attempts+1,updated=?,error=NULL WHERE id=? AND status='queued'"+
+            (if(expectedAttempts==null)"" else " AND attempts=?")).use{statement->
+            statement.bindLong(1,System.currentTimeMillis())
+            statement.bindLong(2,id)
+            if(expectedAttempts!=null)statement.bindLong(3,expectedAttempts.toLong())
+            statement.executeUpdateDelete()>0
+        }
+    internal fun isRunning(id:Long,attempt:Int):Boolean=readableDatabase.rawQuery(
+        "SELECT 1 FROM photos WHERE id=? AND status='running' AND attempts=?",
+        arrayOf(id.toString(),attempt.toString())).use{it.moveToFirst()}
+    /** Late results belong only to their own running attempt. In particular
+     * they cannot undo pause/dismiss, a resumed attempt, or publication. */
+    internal fun finishAttempt(id:Long,attempt:Int,state:String,error:String?=null):Boolean{
+        require(state in setOf("queued","paused","error"))
+        return writableDatabase.update("photos",ContentValues().apply{
+            put("status",state);put("updated",System.currentTimeMillis())
+            if(error==null)putNull("error") else put("error",error.take(500))
+        },"id=? AND status='running' AND attempts=?",arrayOf(id.toString(),attempt.toString()))>0
+    }
+    fun change(id:Long,state:String,saved:String?=null,error:String?=null):Boolean{
+        if(state=="running")return claim(id)
+        require(state in setOf("queued","paused","error"))
         val cv=ContentValues().apply{
             put("status",state);put("updated",System.currentTimeMillis())
             if(saved!=null)put("saved_uri",saved)
             if(error==null)putNull("error")else put("error",error.take(500))
-            if(state=="running")put("attempts",attemptCount(id)+1)
         }
-        writableDatabase.update("photos",cv,"id=?",arrayOf(id.toString()))
+        val previous=if(state=="paused")"status IN ('queued','running','error','publication_pending')" else "status='running'"
+        return writableDatabase.update("photos",cv,"id=? AND "+previous,arrayOf(id.toString()))>0
     }
-    private fun attemptCount(id:Long):Int=readableDatabase.rawQuery(
-        "SELECT attempts FROM photos WHERE id=?",arrayOf(id.toString())).use{
-        if(it.moveToFirst())it.getInt(0)else 0
-    }
-    fun retry(id:Long){change(id,"queued")}
+    fun retry(id:Long):Boolean=writableDatabase.update("photos",ContentValues().apply{
+        put("status","queued");put("updated",System.currentTimeMillis());putNull("error")
+    },"id=? AND status IN ('paused','error')",arrayOf(id.toString()))>0
     /** Stop/hide queued, paused or completed photo work without touching
      * source follows, saved originals or the file system.
      */
@@ -307,14 +335,19 @@ class XPhotoQueue(private val context:Context):SQLiteOpenHelper(context,"asterio
             while(c.moveToNext()){
                 val id=c.getLong(0)
                 val attempts=c.getInt(1)
-                val age=now-(runCatching{c.getString(2)?.toLongOrNull() ?: 0L}
-                    .getOrDefault(0L))
+                val updated=runCatching{c.getString(2)?.toLongOrNull() ?: 0L}.getOrDefault(0L)
+                val age=now-updated
                 val error=c.getString(3).orEmpty()
                 if(Regex("(?i)\\b(?:401|402|403|404|410)\\b|unauthorized|not found")
                     .containsMatchIn(error))continue
                 if(age>=((30_000L shl attempts.coerceIn(0,6))
                         .coerceAtMost(6L*60*60_000L))){
-                    retry(id);queued++
+                    // This is an automatic retry, never the owner's explicit
+                    // Resume action. Do not revive a pause/dismiss that won
+                    // while this query was being read, or a newer failure.
+                    queued+=writableDatabase.update("photos",ContentValues().apply{
+                        put("status","queued");put("updated",now);putNull("error")
+                    },"id=? AND status='error' AND updated=?",arrayOf(id.toString(),updated.toString()))
                 }
             }
         }

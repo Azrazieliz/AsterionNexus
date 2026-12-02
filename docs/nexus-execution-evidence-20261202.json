@@ -4,7 +4,7 @@
   "branch": "work/nexus-functional-parity-recovery-20261129",
   "audited_base_commit": "6e83dbfa6358d272f351ec2ecd9a97931322b21f",
   "candidate_commit": null,
-  "candidate_state": "Coherent repair candidate; mandatory exact-revision native/Android/model gates, installation and physical acceptance pending.",
+  "candidate_state": "FOLLOWUP_IMPLEMENTATION_UNDER_NATIVE_VALIDATION_REQUIRED",
   "release_readiness": false,
   "master_issue": "https://github.com/Azrazieliz/AsterionNexus/issues/6",
   "recovery_pr": "https://github.com/Azrazieliz/AsterionNexus/pull/4",
@@ -233,6 +233,39 @@
       ],
       "verification": "IMPLEMENTED_BUT_UNTESTED",
       "limits": "No actual semantic inference or complete-catalogue semantic parity claimed. Existing 600-default/2000-max candidate cap remains because the current contract permits batch-relative softmax and provides no verified independent cross-page score/encoder contract. Existing full valid-index WD visual similarity remains unchanged."
+    },
+    {
+      "id": "resume-before-first-checkpoint",
+      "files": [
+        "fusion/src/main/java/com/ailm/android/runtime/AutomationStartPolicy.kt",
+        "fusion/src/main/java/com/ailm/android/runtime/StandaloneRuntime.kt",
+        "fusion/src/main/java/com/ailm/android/ui/viewmodel/AppViewModel.kt"
+      ],
+      "actual_change": "Resume preserves a durable zero-cursor force-all or failed-only run; retrying a failed failed-only pass no longer broadens it to every pending image. An explicit restart remains a separate choice.",
+      "tests": [
+        "fusion/src/test/java/com/ailm/android/runtime/AutomationStartPolicyTest.kt"
+      ],
+      "verification": "IMPLEMENTED_BUT_UNTESTED",
+      "introduced_after": "9420f1a1ed111561b2f86adaf92fe2f53669a0e9"
+    },
+    {
+      "id": "atomic-start-recovery-admission",
+      "files": [
+        "fusion/src/main/java/com/ailm/android/runtime/AutomationRunController.kt",
+        "fusion/src/main/java/com/ailm/android/runtime/StandaloneRuntime.kt",
+        "fusion/src/main/java/com/ailm/android/ui/viewmodel/AppViewModel.kt",
+        "fusion/src/main/java/com/ailm/android/workers/SetupWorkers.kt"
+      ],
+      "actual_change": "Serialize Start, notification Resume and Recovery preparation/registration with a cancellable admission mutex separate from Pause/Stop; recheck current generation/status and active work at recovery admission; register the existing durable watchdog before atomically saving generation, checkpoint scope and counters. Recovery requeues lost Start intent during transient prerequisite preparation without widening scope.",
+      "tests": [
+        "fusion/src/test/java/com/ailm/android/runtime/AutomationRunControllerTest.kt",
+        "scripts/test_unified_nexus_contract.py"
+      ],
+      "verification": "IMPLEMENTED_BUT_UNTESTED",
+      "executed_checks": [
+        "Working-tree Python source contract and git diff --check passed; actual coroutine and Android lifecycle tests remain pending."
+      ],
+      "introduced_after": "9420f1a1ed111561b2f86adaf92fe2f53669a0e9"
     }
   ],
   "known_defects": [
@@ -2597,6 +2630,7 @@
         "fusion/src/main/java/com/ailm/android/runtime/AnimePersonDetector.kt",
         "fusion/src/main/java/com/ailm/android/runtime/AutomationInferenceBudget.kt",
         "fusion/src/main/java/com/ailm/android/runtime/AutomationRunController.kt",
+        "fusion/src/main/java/com/ailm/android/runtime/AutomationStartPolicy.kt",
         "fusion/src/main/java/com/ailm/android/runtime/CharacterKnowledgeRelationships.kt",
         "fusion/src/main/java/com/ailm/android/runtime/CharacterResolver.kt",
         "fusion/src/main/java/com/ailm/android/runtime/CharacterSubjectEvidencePolicy.kt",
@@ -6530,7 +6564,14 @@
       }
     ],
     "checked_at_utc": "2026-12-02T12:32:01.392298+00:00",
-    "native_candidate_regressions_executed": false
+    "native_candidate_regressions_executed": false,
+    "followup_source_checks": {
+      "specification": "PASS",
+      "one_app_contract": "PASS",
+      "whitespace": "PASS",
+      "acceptance_shell_syntax": "PASS",
+      "native_and_android": "PENDING_EXACT_CANDIDATE"
+    }
   },
   "unresolved_semantic_execution_contract": {
     "candidate_scope": "StandaloneRuntime.semanticSearch uses newest 600 default, bounded to 2000; generic prepared pipelines also cap candidates.",
@@ -6540,5 +6581,122 @@
     "status": "PARTIALLY_IMPLEMENTED",
     "closed": false,
     "required_evidence": "Actual installed semantic model graph/contract, compatible candidate/query encoding and execution, then all-catalogue and account-scoped tests."
-  }
+  },
+  "candidate_9420_validation": {
+    "commit": "9420f1a1ed111561b2f86adaf92fe2f53669a0e9",
+    "branch": "work/nexus-functional-parity-recovery-20261129",
+    "preserved_intervening_owner_commit": "5ed0566b604474f8f9a53e191a6e87960ca5dd58",
+    "source_specification": {
+      "run": 46882293466,
+      "result": "success"
+    },
+    "one_app_contract": {
+      "run": 46882277709,
+      "result": "success"
+    },
+    "offline_cjk_ocr": {
+      "run": 46882289665,
+      "result": "success"
+    },
+    "offline_translation_ja_ko": {
+      "run": 46882290092,
+      "result": "success"
+    },
+    "native": {
+      "run": 46882289572,
+      "production_compile": "success",
+      "unit_test_build": "failure",
+      "cause": "Three unavailable Java APIs in NexusPublicationLockProcessTest; corrected in subsequent source."
+    },
+    "android_acceptance": {
+      "run": 46882277603,
+      "result": "failure_before_instrumentation",
+      "cause": "Same Java test compilation failure",
+      "actual_android_instrumentation_executed": false,
+      "private_log_receipt": "results/nexus-complete-android-log-status-20261202a.json"
+    },
+    "model_inclusive": {
+      "run": 46882277586,
+      "model_preparation": "success",
+      "native_regressions": "failure",
+      "release_apk_produced": false,
+      "cause": "Same Java test compilation failure"
+    },
+    "owner_pc": {
+      "worktree": "D:/AsterionNexusBuild/complete-20261202a",
+      "scope": "Earlier grouped repair snapshot based on6e83; not exact final candidate",
+      "native_result": "failure",
+      "cause": "Same three Java test APIs",
+      "build_log": "D:/AsterionNexusBuild/output/nexus-completion-batch1-native.log"
+    },
+    "release_ready": false,
+    "signed_or_delivered": false
+  },
+  "physical_baseline_20261202": {
+    "observed_via": "Existing signed Asterion Control diagnostics endpoint",
+    "receipt": "https://github.com/Azrazieliz/Asterion-Control-Bridge/blob/main/results/nexus-complete-checksum-poll-20261202a.json",
+    "package": "com.asterion.nexus",
+    "version_name": "0.1.3",
+    "version_code": 10004,
+    "android_api": 37,
+    "base_apk_sha256": "dbec5fa9b4c21b684e371019d0b966ca753a9b870018716844b8499d271a70e7",
+    "signer_sha256": "2469e78c998067cbf4346edc8acb771e3f7f993097fc569897f187899e70938a",
+    "package_last_update_ms": 1796214932014,
+    "identity_scope": "Previously delivered6e83 APK installed by parallel owner work; no installation by this execution yet.",
+    "automation_observation": {
+      "status": "completed",
+      "total": 0,
+      "processed": 0,
+      "failed": 0,
+      "review": 0,
+      "active_worker_states": {},
+      "character_knowledge_ready": false,
+      "models_available_verified": false
+    },
+    "no_physical_inference_acceptance": true
+  },
+  "source_followup_findings": [
+    {
+      "id": "nexus-core-catalogue-intake",
+      "finding": "Nexus connected-account cloud inventory was not registered in Core images by the canonical automation Start; only individual metadata/Analyse registration existed.",
+      "physical_causality": "Consistent with completed0 baseline, not yet proven by device processing."
+    },
+    {
+      "id": "start-recovery-admission",
+      "finding": "Recovery could start a just-published queued generation before original Start had persisted its checkpoint; shared admission and atomic intent are corrected with pending native execution."
+    },
+    {
+      "id": "dedicated-rating-head",
+      "finding": "Required separate stage scheduling must recognize actually executed isolated WD rating-head evidence, while still rejecting absent or failed content-rating processing."
+    },
+    {
+      "id": "exact-ci-source",
+      "finding": "Native PR workflow now checks out pull_request.head.sha so the required gate tests the delivery candidate instead of a synthetic merge."
+    },
+    {
+      "id": "torrent-incident-hold",
+      "finding": "Invalid battery reports now fail closed; retained donor policy thresholds unchanged. The durable running marker is cleared synchronously only after successful native shutdown. New JVM and isolated Android regressions require execution."
+    },
+    {
+      "id": "x-attempt-transition",
+      "finding": "Atomic attempt claims and generation-scoped updates prevent old workers from overwriting individual pause/dismiss/new-attempt/publication states. New Android SQLite regression requires execution."
+    },
+    {
+      "id": "selected-cloud-original-identity",
+      "finding": "Selected cloud analysis now resolves its exact scoped URI and cannot borrow another account image identity solely from identical bytes."
+    },
+    {
+      "id": "catalogue-diagnostics",
+      "finding": "Signed Control exposes only last-observed numeric intake counts and status; no catalogue scans or model initialization run in the diagnostic request."
+    },
+    {
+      "id": "durable-full-catalogue-intake",
+      "finding": "Canonical Start persists its exact scope before WorkManager metadata intake. Pages/cursors commit atomically; successful intake records the exact post-cursor total. Complete catalogue snapshots and per-account identities are retained; disabled, disconnected, legacy-conflicted and replaced identities are excluded without deleting their history.",
+      "regression": "CATALOGUE_CORE_INTAKE_OK:605 originals across two accounts, full keyset paging, source changes, cancellation/reopen, retained corrections and scope/count agreement; authored, execution pending."
+    },
+    {
+      "id": "dedicated-rating-execution-correction",
+      "finding": "Successful pinned WD execution must return all four finite isolated rating-head scores with model/version/hash. Missing/invalid evidence still dispatches the required real specialist; available specialists continue to execute. No general tags or free-form guesses substitute for content-rating evidence."
+    }
+  ]
 }

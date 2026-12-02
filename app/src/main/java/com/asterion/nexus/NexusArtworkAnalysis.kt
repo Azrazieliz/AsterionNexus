@@ -57,7 +57,10 @@ internal object NexusArtworkAnalysis {
             uri.authority==activity.packageName+".library"->NexusRegistry(context).find(uri.lastPathSegment)?.sha256
             else->null
         }
-        val id=StandaloneRuntime.nexusArtworkId(uri.toString(),sha)
+        // A byte-identical original in another cloud account can share content
+        // evidence, but it is not the selected source. Keep its Core identity
+        // and Review location pinned to this account's exact original URI.
+        val id=StandaloneRuntime.nexusArtworkId(uri.toString(),if(cloud)null else sha)
             ?:StandaloneRuntime.nexusRegisterSelectedArtwork(uri.toString(),folder,name,mime,length)
         // Adopt a previously saved verified file rating only if Core does not
         // already contain a manual rating. Conflicting scores remain intact.

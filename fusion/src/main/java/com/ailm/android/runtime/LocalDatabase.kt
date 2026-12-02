@@ -23,6 +23,7 @@ class LocalDatabase @JvmOverloads constructor(
         createSchema(db)
         createArtworkThumbnailState(db)
         createRelocationJournalArtifacts(db)
+        NexusArtworkCatalogStore.createSchema(db)
         FusionDatabaseSchema.createAll(db, ifNotExists = false)
         LocalAiSchema.createAll(db, ifNotExists = false)
         FusionDatabaseSchema.recordSchemaHistory(db, schemaVersion = DB_VERSION, notes = "Initial schema creation")
@@ -74,6 +75,7 @@ class LocalDatabase @JvmOverloads constructor(
                 notes = "Preserve durable preview paths when image preferences change")
         }
         if (oldVersion < 18) migrateSearchTriggers(db)
+        if (oldVersion < 19) NexusArtworkCatalogStore.createSchema(db)
     }
 
     /**
@@ -138,6 +140,7 @@ class LocalDatabase @JvmOverloads constructor(
 
     override fun onOpen(db: SQLiteDatabase) {
         super.onOpen(db)
+        NexusArtworkCatalogStore.createSchema(db)
         // Recover the base Fusion schema, revision row and triggers before any
         // dependent maintenance or reads. Same-version legacy databases can
         // have missing artifacts despite a current SQLite user_version.
@@ -793,6 +796,6 @@ class LocalDatabase @JvmOverloads constructor(
     companion object {
         private const val DB_TAG = "AilmLocalDatabase"
         private const val DB_NAME = "ailm_android.sqlite"
-        private const val DB_VERSION = 18
+        private const val DB_VERSION = 19
     }
 }

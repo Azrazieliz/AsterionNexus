@@ -1,0 +1,145 @@
+package com.azrael.pixivdumpsync
+
+import android.app.Instrumentation
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.ContextWrapper
+import android.content.Intent
+import android.content.IntentFilter
+import android.content.SharedPreferences
+import android.database.DatabaseErrorHandler
+import android.database.sqlite.SQLiteDatabase
+import android.os.BatteryManager
+import android.os.SystemClock
+import java.io.File
+import java.util.UUID
+
+/** Real durable state transitions in isolated databases/preferences. This
+ * never starts libtorrent, reboots a device or changes owner safety state. */
+internal object AcquisitionRecoverySimulation {
+    private class IsolatedContext(base:Context):ContextWrapper(base){
+        private val prefix="acquisition-recovery-test-"+UUID.randomUUID()+"-"
+        private val root=File(base.cacheDir,prefix).apply{check(mkdirs())}
+        private val preferences=linkedSetOf<String>()
+        var battery:Intent?=null
+        override fun getApplicationContext():Context=this
+        override fun getDatabasePath(name:String):File=File(root,name)
+        override fun openOrCreateDatabase(name:String,mode:Int,factory:SQLiteDatabase.CursorFactory?):SQLiteDatabase=
+            SQLiteDatabase.openOrCreateDatabase(getDatabasePath(name),factory)
+        override fun openOrCreateDatabase(name:String,mode:Int,factory:SQLiteDatabase.CursorFactory?,errorHandler:DatabaseErrorHandler?):SQLiteDatabase=
+            SQLiteDatabase.openDatabase(getDatabasePath(name).absolutePath,factory,SQLiteDatabase.CREATE_IF_NECESSARY,errorHandler)
+        override fun getSharedPreferences(name:String,mode:Int):SharedPreferences{
+            val isolated=prefix+name;preferences.add(isolated)
+            return baseContext.getSharedPreferences(isolated,mode)
+        }
+        override fun registerReceiver(receiver:BroadcastReceiver?,filter:IntentFilter):Intent?{
+            check(receiver==null && filter.hasAction(Intent.ACTION_BATTERY_CHANGED))
+            return battery
+        }
+        override fun getSystemService(name:String):Any?=
+            if(name==Context.POWER_SERVICE || name==Context.ACTIVITY_SERVICE)null
+            else super.getSystemService(name)
+        fun dispose(){
+            preferences.forEach{baseContext.deleteSharedPreferences(it)}
+            check(root.deleteRecursively())
+        }
+    }
+    fun run(instrumentation:Instrumentation,status:(String)->Unit){
+        val context=IsolatedContext(instrumentation.targetContext)
+        try{
+            batteryAndIncidentHold(context)
+            xAttemptRecovery(context)
+            status("ACQUISITION_RECOVERY_POLICY_OK invalid battery readings held, durable reboot acknowledgement, X attempt/pause/cancel/source interleavings verified without native torrent execution")
+        }finally{context.dispose()}
+    }
+    private fun batteryAndIncidentHold(context:IsolatedContext){
+        fun battery(level:Int,scale:Int?=100)=Intent(Intent.ACTION_BATTERY_CHANGED).apply{
+            putExtra(BatteryManager.EXTRA_LEVEL,level)
+            putExtra(BatteryManager.EXTRA_STATUS,BatteryManager.BATTERY_STATUS_CHARGING)
+            if(scale!=null)putExtra(BatteryManager.EXTRA_SCALE,scale)
+        }
+        check(!TorrentSafetyGate.assess(context).allowed){"Unknown battery admitted native JNI"}
+        for(reading in listOf(battery(29),battery(30,0),battery(30,-1),battery(30,null),battery(101))){
+            context.battery=reading
+            check(!TorrentSafetyGate.assess(context).allowed){"Unverified battery reading admitted native JNI"}
+        }
+        context.battery=battery(30)
+        check(TorrentSafetyGate.assess(context).allowed)
+        val prefs=context.getSharedPreferences("torrent_native_safety_v1",Context.MODE_PRIVATE)
+        check(prefs.edit().putBoolean("native_request_running",true)
+            .putLong("last_boot_epoch_ms",System.currentTimeMillis()-SystemClock.elapsedRealtime()-600_000L).commit())
+        check(!TorrentSafetyGate.assess(context).allowed)
+        check(prefs.getBoolean("suspected_device_restart",false))
+        check(!TorrentSafetyGate.begin(context).allowed)
+        check(prefs.getBoolean("native_request_running",false)){"Denied admission erased the interrupted request"}
+        context.battery=battery(29)
+        check(!TorrentSafetyGate.ownerReviewedRetry(context).allowed)
+        check(prefs.getBoolean("suspected_device_restart",false)){"Unsafe retry cleared the reboot hold"}
+        context.battery=battery(30)
+        check(TorrentSafetyGate.ownerReviewedRetry(context).allowed)
+        check(!prefs.getBoolean("suspected_device_restart",true))
+        check(TorrentSafetyGate.begin(context).allowed)
+        val failure=IllegalStateException("Fixture shutdown interruption")
+        check(runCatching{
+            TorrentServiceLifetimePolicy.completeNativeRequest({throw failure},{TorrentSafetyGate.finished(context)})
+        }.exceptionOrNull()===failure)
+        check(prefs.getBoolean("native_request_running",false)){"Failed shutdown cleared the reboot marker"}
+        TorrentServiceLifetimePolicy.completeNativeRequest({
+            check(prefs.getBoolean("native_request_running",false)){"Shutdown was outside the incident marker"}
+        },{TorrentSafetyGate.finished(context)})
+        check(!prefs.getBoolean("native_request_running",true))
+    }
+    private fun xAttemptRecovery(context:Context){
+        val source="https://x.com/nexusfixture"
+        val photo="https://pbs.twimg.com/media/nexus-fixture.jpg"
+        XPhotoQueue(context).use{worker->XPhotoQueue(context).use{owner->
+            check(worker.addSource(source))
+            check(worker.addPhoto(source,"1",photo,1))
+            val snapshot=checkNotNull(worker.next(source,false))
+            check(owner.change(snapshot.id,"paused"))
+            check(!worker.claim(snapshot.id,snapshot.attempts)){"Stale discovery undid explicit pause"}
+            check(worker.retryDueFailures()==0)
+            check(owner.retry(snapshot.id))
+            check(worker.claim(snapshot.id,0))
+            check(worker.isRunning(snapshot.id,1))
+            check(owner.change(snapshot.id,"paused"))
+            check(!worker.finishAttempt(snapshot.id,1,"error","late transfer failure"))
+            check(owner.retry(snapshot.id))
+            check(worker.claim(snapshot.id,1))
+            check(!worker.finishAttempt(snapshot.id,1,"error","superseded attempt"))
+            check(worker.isRunning(snapshot.id,2))
+
+            owner.setEnabled(source,false)
+            var submitted=false
+            val uri="content://fixture/x-publication"
+            check(runCatching{worker.commitPublication(snapshot.id,uri,"fixture-account",false,2){submitted=true}}.isFailure)
+            check(!submitted)
+            worker.deferAuthorization(snapshot.id,2)
+            check(worker.recent().single().state=="queued")
+            check(worker.next(source,false)==null)
+            owner.setEnabled(source,true)
+            check(worker.claim(snapshot.id,2))
+            check(runCatching{worker.commitPublication(snapshot.id,uri,"fixture-account",false,2){submitted=true}}.isFailure)
+            check(!submitted){"Superseded attempt registered publication"}
+            worker.commitPublication(snapshot.id,uri,"fixture-account",false,3){submitted=true}
+            check(submitted)
+            check(!worker.finishAttempt(snapshot.id,3,"error","late publication callback"))
+            check(worker.recent().single().state=="publication_pending")
+            worker.recover()
+            check(worker.recent().single().state=="publication_pending"){"Missing receipt was reported complete"}
+
+            check(owner.change(snapshot.id,"paused"))
+            check(owner.dismiss(snapshot.id))
+            check(!worker.finishAttempt(snapshot.id,3,"paused","late pause callback"))
+            check(!worker.change(snapshot.id,"paused"))
+            check(!worker.retry(snapshot.id)){"Resume revived an individually dismissed acquisition"}
+            owner.setEnabled(source,false)
+            owner.setEnabled(source,true)
+            worker.retryDueFailures()
+            worker.recover()
+            check(worker.recent().isEmpty())
+            check(worker.next(source,false)==null)
+            check(!worker.publicationAllowed(uri,"fixture-account"))
+        }}
+    }
+}

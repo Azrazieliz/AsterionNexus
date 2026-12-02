@@ -11,6 +11,8 @@ class TorrentNativeBatteryGateTest {
         assertFalse(TorrentSafetyGate.batterySafeForNative(29,100))
         assertFalse(TorrentSafetyGate.batterySafeForNative(22,100))
         assertFalse(TorrentSafetyGate.batterySafeForNative(30,0))
+        assertFalse(TorrentSafetyGate.batterySafeForNative(30,-1))
+        assertFalse(TorrentSafetyGate.batterySafeForNative(101,100))
         assertTrue(TorrentSafetyGate.batterySafeForNative(30,100))
         assertTrue(TorrentSafetyGate.batterySafeForNative(300,1000))
         assertFalse(TorrentSafetyGate.batterySafeForNative(299,1000))

@@ -422,6 +422,25 @@ class AppDb(context: Context) : SQLiteOpenHelper(context.applicationContext, "pi
                 c.getInt(1) == 1
         }
     }
+    internal fun isWorkBookmarked(illustId:String):Boolean=readableDatabase.rawQuery(
+        "SELECT bookmark_marked FROM works WHERE illust_id=?",arrayOf(illustId)
+    ).use{it.moveToFirst()&&it.getInt(0)==1}
+
+    /** Page identity belongs to the work. The old saved/state flags describe
+     * the last sync and may refer to a different publication account. */
+    internal fun requiredPageFilenames(illustId:String):List<String>?{
+        val expected=workPageCount(illustId)?:return null
+        if(expected<=0)return null
+        val names=mutableListOf<String>()
+        readableDatabase.rawQuery("SELECT page_index,filename FROM pages WHERE illust_id=? AND page_index>=0 AND page_index<? ORDER BY page_index ASC",
+            arrayOf(illustId,expected.toString())).use{c->
+            while(c.moveToNext()){
+                if(c.getInt(0)!=names.size)return null
+                names+=c.getString(1)
+            }
+        }
+        return names.takeIf{it.size==expected}
+    }
 
     fun workPageCount(illustId: String): Int? {
         readableDatabase.query(

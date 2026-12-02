@@ -40,6 +40,22 @@ object StandaloneRuntime {
      * host does not own this URI. A non-null refusal never falls back to SAF. */
     data class NexusCloudArtworkRequest(val imageId:Int,val sourceUri:String,val sourceFolder:String,val sourceRelative:String,val bytes:Long,val sha:String,val folders:List<String>,val prefix:String,val extension:String,val automationGeneration:Long?=null)
     @Volatile private var nexusCloudArtworkMover: ((NexusCloudArtworkRequest)->Map<String,Any>?)? = null
+    @Volatile private var nexusArtworkCatalogPreparation: ((() -> Boolean) -> Map<String, Any>)? = null
+
+    fun installNexusArtworkCatalogPreparation(preparer: (() -> Boolean) -> Map<String, Any>) {
+        nexusArtworkCatalogPreparation = preparer
+    }
+
+    /** Host catalogue metadata is reconciled before the Core candidate count;
+     * the callback must not acquire originals or invent source provenance. */
+    fun prepareNexusArtworkCatalog(expectedGeneration: Long): Map<String, Any> {
+        ensureInitialized()
+        val preparer = nexusArtworkCatalogPreparation ?: return mapOf("ok" to true, "status" to "native_catalogue")
+        fun current() = automationRunIsCurrent(expectedGeneration) && !Thread.currentThread().isInterrupted
+        if (!current()) return interruptedAutomationResult()
+        val result = preparer(::current)
+        return if (current()) result else interruptedAutomationResult()
+    }
 
     fun installNexusCloudArtworkMover(mover:(NexusCloudArtworkRequest)->Map<String,Any>?) {
         nexusCloudArtworkMover=mover
@@ -98,6 +114,8 @@ object StandaloneRuntime {
     private const val AUTOMATION_CURSOR_ORDER_KEY = "cursor_imported_order"
     private const val AUTOMATION_CURSOR_IMAGE_KEY = "cursor_image_id"
     private const val AUTOMATION_PROBED_KEY = "probe_completed"
+    private const val AUTOMATION_CATALOG_PREPARED_KEY = "catalog_prepared"
+    private const val AUTOMATION_CATALOG_MESSAGE_KEY = "catalog_preparation_message"
     private const val AUTOMATION_FORCE_ALL_KEY = "force_all"
     private const val AUTOMATION_GENERATION_KEY = "run_generation"
     private val automationRuns by lazy {
@@ -109,16 +127,7 @@ object StandaloneRuntime {
                     prefs.getBoolean(AUTOMATION_PAUSE_REQUESTED_KEY, false))
             },
             write = { state ->
-                check(appContext.getSharedPreferences(AUTOMATION_PREFS, Context.MODE_PRIVATE).edit()
-                    .putLong(AUTOMATION_GENERATION_KEY, state.generation)
-                    .putString(AUTOMATION_STATUS_KEY, state.status)
-                    .putBoolean(AUTOMATION_PAUSE_REQUESTED_KEY, state.paused)
-                    .putString(AUTOMATION_MESSAGE_KEY, when (state.status) {
-                        "paused" -> "Paused; current image checkpoint retained."
-                        "stopped" -> "Stopped by user; current image checkpoint retained."
-                        else -> "Automation queued."
-                    })
-                    .putLong(AUTOMATION_UPDATED_AT_KEY, System.currentTimeMillis()).commit()) {
+                check(automationControlEditor(state).commit()) {
                     "Could not persist automation control state."
                 }
             },
@@ -1779,6 +1788,11 @@ object StandaloneRuntime {
         fun stage(message: String) { if (generation != null) updateAutomationStage(message, generation) }
         if (!runCurrent()) return interruptedAutomationResult()
 
+        if (nexusArtworkCatalogStore().hasSourceConflict(imageId)) return mapOf(
+            "ok" to false, "status" to "source_identity_conflict", "automation_skipped" to 1,
+            "message" to "The cloud source identity changed or is ambiguous. Previous recognition is retained; no processing was attempted.",
+        )
+
         // Remote images are materialized once per image, rather than opened
         // separately for whole-file hashing, bitmap decoding, OCR and Qwen.
         val startedAt = SystemClock.elapsedRealtime()
@@ -1853,14 +1867,14 @@ object StandaloneRuntime {
         }
 
         val haveIndexedCharacterSheets = resolutionStore.hasAnyValidatedCharacterEvidence()
-        val earlyStages = AutomationInferenceBudget.order(resolvedAutonomousImageStages().filter {
+        val availableEarlyStages = resolvedAutonomousImageStages().filter {
             // The 1.7GB aesthetic model cannot be mandatory during a 300K
             // offline bulk run. Asterion Art's lightweight scorer below runs
             // on the same verified local source instead. Image embeddings are
             // only required for actual installed character reference sheets.
             it in setOf("ocr", "nsfw_classification") ||
                 (it == "embedding_generation" && haveIndexedCharacterSheets)
-        } + "nsfw_classification").distinct()
+        }
         val preparedBase = prepareAiPipelinePayload(
             payload + mapOf("task_type" to "autonomous_image_workflow") +
                 (generation?.let { mapOf("automation_generation" to it) } ?: emptyMap()) + stagedPayload,
@@ -1920,6 +1934,12 @@ object StandaloneRuntime {
             sceneryOrder = subjectAnalysis["subject_detection_status"] == "no_person_detected",
             imageId = imageId,
         )
+        // The bundled WD package already ran a separate four-class content
+        // head in the native invocation above. Requiring an absent second
+        // NSFW package despite those verified scores stranded every image on
+        // WD-only installations. Preserve installed specialist execution, and
+        // require its real failure when no complete native head was evaluated.
+        val earlyStages = AutomationContentRatingPolicy.stages(availableEarlyStages, fusionClassifier)
 
         // Asterion Art technical rating on <=192px bounded decode. This
         // cannot overwrite user stars and requires no multi-GB ONNX model.
@@ -2008,7 +2028,9 @@ object StandaloneRuntime {
                 "captioning" to mapOf(
                     "result" to mapOf("caption" to "Paid-content promotional preview with explicit unlock offer."),
                 ),
-                "tag_prediction" to mapOf("result" to mapOf("tags" to emptyList<String>())),
+                "tag_prediction" to mapOf("result" to (fusionClassifier.filterKeys {
+                    it in setOf("model_id", "artwork_rating", "artwork_rating_head")
+                } + mapOf("tags" to emptyList<String>()))),
                 "character_recognition" to mapOf("result" to mapOf(
                     "subjects" to emptyList<Map<String, Any>>(),
                     "routing" to mapOf(
@@ -3149,9 +3171,14 @@ object StandaloneRuntime {
         return resolutionStore.characterSheetIndexRemaining()
     }
 
-    fun countAutomationImages(forceAll: Boolean = false, failedOnly: Boolean = retryingFailedImages()): Int {
+    fun countAutomationImages(
+        forceAll: Boolean = false,
+        failedOnly: Boolean = retryingFailedImages(),
+        afterImportedOrder: Long? = null,
+        afterImageId: Int? = null,
+    ): Int {
         ensureInitialized()
-        return resolutionStore.countAutomationImages(forceAll, failedOnly)
+        return resolutionStore.countAutomationImages(forceAll, failedOnly, afterImportedOrder, afterImageId)
     }
 
     fun automationImageBatch(
@@ -3176,6 +3203,8 @@ object StandaloneRuntime {
                 .putLong(AUTOMATION_CURSOR_ORDER_KEY, -1L)
                 .putInt(AUTOMATION_CURSOR_IMAGE_KEY, 0)
                 .putBoolean(AUTOMATION_PROBED_KEY, false)
+                .putBoolean(AUTOMATION_CATALOG_PREPARED_KEY, false)
+                .remove(AUTOMATION_CATALOG_MESSAGE_KEY)
                 .putBoolean(AUTOMATION_FORCE_ALL_KEY, forceAll)
                 .putBoolean("failed_only", failedOnly)
                 .commit()
@@ -3193,13 +3222,32 @@ object StandaloneRuntime {
         }
     }
 
+    /** Catalogue intake and its exact post-cursor count become reusable only
+     * after the host's idempotent metadata transaction has completed. Pause or
+     * Stop invalidates a late worker before it can publish this checkpoint. */
+    fun markAutomationCatalogPrepared(expectedGeneration: Long, total: Int, message: String): Boolean {
+        ensureInitialized()
+        return automationRuns.mutate(expectedGeneration) {
+            check(appContext.getSharedPreferences(AUTOMATION_PREFS, Context.MODE_PRIVATE).edit()
+                .putBoolean(AUTOMATION_CATALOG_PREPARED_KEY, true)
+                .putInt(AUTOMATION_TOTAL_KEY, total.coerceAtLeast(0))
+                .putString(AUTOMATION_CATALOG_MESSAGE_KEY, message)
+                .putLong(AUTOMATION_UPDATED_AT_KEY, System.currentTimeMillis()).commit()) {
+                "Could not save artwork catalogue preparation checkpoint."
+            }
+        }
+    }
+
     fun automationCheckpoint(): Map<String, Any> {
         ensureInitialized()
         val prefs = appContext.getSharedPreferences(AUTOMATION_PREFS, Context.MODE_PRIVATE)
         return mapOf(
+            "checkpoint_present" to prefs.contains(AUTOMATION_CURSOR_IMAGE_KEY),
             "cursor_order" to prefs.getLong(AUTOMATION_CURSOR_ORDER_KEY, -1L),
             "cursor_id" to prefs.getInt(AUTOMATION_CURSOR_IMAGE_KEY, 0),
             "probed" to prefs.getBoolean(AUTOMATION_PROBED_KEY, false),
+            "catalog_prepared" to prefs.getBoolean(AUTOMATION_CATALOG_PREPARED_KEY, false),
+            "catalog_message" to prefs.getString(AUTOMATION_CATALOG_MESSAGE_KEY, "").orEmpty(),
             "force_all" to prefs.getBoolean(AUTOMATION_FORCE_ALL_KEY, false),
             "failed_only" to prefs.getBoolean("failed_only", false),
         )
@@ -3254,6 +3302,24 @@ object StandaloneRuntime {
             .put("character_knowledge_ready",prefs.getBoolean("bridge_character_knowledge_ready",false))
             .put("model_install_state",prefs.getString("bridge_model_install_state","unavailable"))
             .put("observed_at_ms",readinessAt))
+        // The real intake records aggregate counts at its start/end. Reading
+        // this bounded snapshot does not initialize models or scan a library
+        // each time the authenticated Control caller requests status.
+        val catalogue=context.getSharedPreferences("nexus_artwork_catalog_intake_v1",Context.MODE_PRIVATE)
+        if(catalogue.contains("updated_at_ms")){
+            val intake=JSONObject().put("snapshot_scope","last_observed_intake")
+                .put("status",catalogue.getString("status","unavailable")
+                    ?.takeIf{it in setOf("preparing","completed","interrupted","failed")} ?: "unavailable")
+            for(key in listOf("updated_at_ms","registered_rows","changed_rows","excluded_rows",
+                "visited_rows","conflict_rows_this_run","completed_accounts_this_run","catalogue_generation",
+                "core_total_images","core_active_images","catalogue_bindings","catalogue_conflicts",
+                "connected_accounts","complete_accounts","core_eligible_pending","core_eligible_all")){
+                if(catalogue.contains(key))intake.put(key,catalogue.getLong(key,0L))
+            }
+            catalogue.getString("error_type","")?.takeIf{it.matches(Regex("[A-Za-z0-9_]{1,80}"))}
+                ?.let{intake.put("error_type",it)}
+            snapshot.put("catalogue_intake",intake)
+        }
         val states=runCatching{
             WorkManager.getInstance(context).getWorkInfos(androidx.work.WorkQuery.Builder
                 .fromUniqueWorkNames(listOf(com.ailm.android.workers.LibraryAutomationWorker.UNIQUE_WORK_NAME))
@@ -3289,10 +3355,17 @@ object StandaloneRuntime {
         val stages = resolvedAutonomousImageStages()
         val hasCharacterKnowledge = fusionMigrationProblem == null && fusionKnowledge.hasCharacters()
         // The specialist fixed-head native classifier is mandatory.
-        val nativeAvailable = resolvedNativeTaggerModel() != null
+        val nativeModel = resolvedNativeTaggerModel()
+        val nativeAvailable = nativeModel != null
+        val nativeContentHeadAvailable = nativeModel?.let {
+            FusionNsfwRatingPolicy.supportsArtworkHead(it.id, it.labels)
+        } == true
         val missingStages = mutableListOf<String>()
-        if (!nativeAvailable){
-            missingStages += "native_visual_tagger"
+        if (AutomationContentRatingPolicy.missingModel(stages, nativeContentHeadAvailable)) {
+            missingStages += "content_rating_classifier"
+        }
+        if (!nativeAvailable) missingStages += "native_visual_tagger"
+        if (!nativeAvailable || "content_rating_classifier" in missingStages){
             localAiManager.requestBundledArtworkTaggerInstallation()
             if(localAiManager.bundledArtworkTaggerState() in setOf("installing","failed"))return mapOf(
                 "ready" to false,"state" to "initializing","stages" to stages,
@@ -3325,6 +3398,8 @@ object StandaloneRuntime {
                 "ready" to true,
                 "state" to "ready",
                 "stages" to (stages + "native_visual_tagger"),
+                "content_rating_source" to if (nativeContentHeadAvailable) "wd_dedicated_rating_head"
+                    else "nsfw_classification",
                 "recognition_mode" to "native_classifier",
                 "missing_stages" to emptyList<String>(),
                 "character_knowledge_ready" to hasCharacterKnowledge,
@@ -3435,6 +3510,63 @@ object StandaloneRuntime {
         ensureInitialized()
         invalidateAutomationReadiness()
         return automationRuns.begin(expectedGeneration)
+    }
+
+    suspend fun <T> withAutomationAdmission(action: suspend () -> T): T {
+        ensureInitialized()
+        return automationRuns.admit(action)
+    }
+
+    private fun automationControlEditor(
+        state: AutomationRunController.State,
+        message: String? = null,
+    ): android.content.SharedPreferences.Editor =
+        appContext.getSharedPreferences(AUTOMATION_PREFS, Context.MODE_PRIVATE).edit()
+            .putLong(AUTOMATION_GENERATION_KEY, state.generation)
+            .putString(AUTOMATION_STATUS_KEY, state.status)
+            .putBoolean(AUTOMATION_PAUSE_REQUESTED_KEY, state.paused)
+            .putString(AUTOMATION_MESSAGE_KEY, message ?: when (state.status) {
+                "paused" -> "Paused; current image checkpoint retained."
+                "stopped" -> "Stopped by user; current image checkpoint retained."
+                else -> "Automation queued."
+            })
+            .putLong(AUTOMATION_UPDATED_AT_KEY, System.currentTimeMillis())
+
+    /** Save the entire queued intent in one durable preference transaction.
+     * A recovery request is registered before this method is called. */
+    fun prepareAutomationRun(
+        expectedGeneration: Long,
+        resetCheckpoint: Boolean,
+        forceAll: Boolean,
+        failedOnly: Boolean,
+        total: Int,
+        processed: Int,
+        failed: Int,
+        review: Int,
+        skipped: Int,
+        message: String,
+    ): Long? {
+        ensureInitialized()
+        invalidateAutomationReadiness()
+        return automationRuns.begin(expectedGeneration) { state ->
+            if (resetCheckpoint && forceAll) database.writableDatabase.delete("fusion_visual_checkpoints", null, null)
+            val editor = automationControlEditor(state, message)
+                .putInt(AUTOMATION_TOTAL_KEY, total.coerceAtLeast(0))
+                .putInt(AUTOMATION_PROCESSED_KEY, processed.coerceAtLeast(0))
+                .putInt(AUTOMATION_FAILED_KEY, failed.coerceAtLeast(0))
+                .putInt(AUTOMATION_REVIEW_KEY, review.coerceAtLeast(0))
+                .putInt(AUTOMATION_SKIPPED_KEY, skipped.coerceAtLeast(0))
+            if (resetCheckpoint) editor
+                .putLong(AUTOMATION_CURSOR_ORDER_KEY, -1L)
+                .putInt(AUTOMATION_CURSOR_IMAGE_KEY, 0)
+                .putBoolean(AUTOMATION_PROBED_KEY, false)
+                .putBoolean(AUTOMATION_CATALOG_PREPARED_KEY, false)
+                .remove(AUTOMATION_CATALOG_MESSAGE_KEY)
+                .putBoolean(AUTOMATION_FORCE_ALL_KEY, forceAll)
+                .putBoolean("failed_only", failedOnly)
+                .putInt(AUTOMATION_CURRENT_IMAGE_KEY, 0)
+            check(editor.commit()) { "Could not persist automation start intent and checkpoint." }
+        }
     }
 
     fun requestAutomationPause(): Long {
@@ -3790,9 +3922,13 @@ object StandaloneRuntime {
         )
         // Preserve verified native artwork-rating evidence separately from
         // general visual tag candidates. Qwen text cannot populate this field.
-        val rating = if (model?.id == "asterion-wd-vit-tagger-v3" && response["ok"] == true)
-            FusionNsfwRatingPolicy.evaluateArtworkHead(
+        val artworkHeadScores = if (model?.id == "asterion-wd-vit-tagger-v3" && response["ok"] == true)
+            FusionNsfwRatingPolicy.artworkHeadScores(
                 scoredLabels.map { it.label to it.confidence }, model.labels,
+            ) else null
+        val rating = if (artworkHeadScores != null)
+            FusionNsfwRatingPolicy.evaluateArtworkHead(
+                scoredLabels.map { it.label to it.confidence }, model!!.labels,
             ) else null
         val medium = VisualMediumPolicy.fromNativeScores(
             scores = scoredLabels.map { it.label to it.confidence },
@@ -3817,11 +3953,18 @@ object StandaloneRuntime {
                 ),
             )
         } ?: emptyMap()
+        val nativeRatingReceipt: Map<String, Any> = artworkHeadScores?.let { scores ->
+            mapOf("artwork_rating_head" to mapOf(
+                "status" to "evaluated", "model_id" to model!!.id,
+                "model_version" to model.version, "model_hash" to model.packageHash,
+                "scores" to scores,
+            ))
+        } ?: emptyMap()
         val calibrated = NativeTagFeedbackLearning(
             appContext.getSharedPreferences("asterion_fusion_tag_feedback_v1", Context.MODE_PRIVATE)
         ).calibrate(mapped + mapOf("online_fusion_ids" to localScores.keys.toList()),
             if (model?.id == "asterion-wd-vit-tagger-v3") 0.40 else 0.82)
-        return calibrated + nativeMedium + nativeRating
+        return calibrated + nativeMedium + nativeRating + nativeRatingReceipt
     }
 
     /**
@@ -4616,10 +4759,23 @@ object StandaloneRuntime {
             }
         }
         val direct=unique("SELECT image_id FROM images WHERE uri=? LIMIT 2",arrayOf(uri))
-        if(direct!=null)return direct
+        if(direct!=null){
+            check(!nexusArtworkCatalogStore().hasSourceConflict(direct)) {
+                "Cloud source identity needs reconciliation; previous recognition is retained."
+            }
+            return direct
+        }
         if(sha256==null||!sha256.matches(Regex("[0-9a-f]{64}")))return null
         return unique("SELECT f.image_id FROM fusion_image_fingerprints f JOIN images i ON f.image_id=i.image_id WHERE f.sha256=? AND f.source_size_bytes=i.size_bytes LIMIT 2",arrayOf(sha256))
     }
+
+    /** Host intake uses the same durable native records and eligibility query. */
+    fun nexusArtworkCatalogStore(): NexusArtworkCatalogStore {
+        ensureInitialized()
+        return NexusArtworkCatalogStore(database)
+    }
+
+    fun nexusArtworkCatalogStats(): Map<String, Any> = nexusArtworkCatalogStore().statistics()
 
     /** Add the selected original to the native catalogue without copying or moving it. */
     fun nexusRegisterSelectedArtwork(uri: String, folder: String, name: String, mime: String, bytes: Long): Int {

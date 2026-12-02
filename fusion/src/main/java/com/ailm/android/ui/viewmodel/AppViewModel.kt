@@ -1100,6 +1100,8 @@ class AppViewModel : ViewModel() {
             try {
             StandaloneRuntime.initialize(appContext)
             val requestedGeneration = StandaloneRuntime.automationGeneration()
+            StandaloneRuntime.withAutomationAdmission {
+            if (StandaloneRuntime.automationGeneration() != requestedGeneration) return@withAutomationAdmission
             // KEEP alone is insufficient: resetting the persistent cursor
             // BEFORE enqueueUniqueWork could corrupt a still-running job.
             val manager = WorkManager.getInstance(appContext)
@@ -1112,7 +1114,7 @@ class AppViewModel : ViewModel() {
                 // Await its durable cancellation before KEEP can accept Resume.
                 if (!StandaloneRuntime.finishAutomationControl(requestedGeneration) {
                     manager.cancelUniqueWork(LibraryAutomationWorker.UNIQUE_WORK_NAME).result.get()
-                }) return@runIoAction
+                }) return@withAutomationAdmission
             } else if (alreadyActive) {
                 withContext(Dispatchers.Main) {
                     _uiState.value = _uiState.value.copy(
@@ -1120,7 +1122,7 @@ class AppViewModel : ViewModel() {
                     )
                 }
                 refreshLocalAiStateInternal()
-                return@runIoAction
+                return@withAutomationAdmission
             }
             StandaloneRuntime.invalidateAutomationReadiness()
             val readiness = StandaloneRuntime.automationReadiness()
@@ -1135,7 +1137,7 @@ class AppViewModel : ViewModel() {
                 val message = readiness["message"]?.toString().orEmpty()
                     .ifBlank { "Automation prerequisites are not execution-ready." }
                 val previous = StandaloneRuntime.automationStatus()
-                val generation = StandaloneRuntime.beginAutomationRun(requestedGeneration) ?: return@runIoAction
+                val generation = StandaloneRuntime.beginAutomationRun(requestedGeneration) ?: return@withAutomationAdmission
                 StandaloneRuntime.updateAutomationStatus(
                     expectedGeneration = generation,
                     status = "failed",
@@ -1150,33 +1152,20 @@ class AppViewModel : ViewModel() {
                     _uiState.value = _uiState.value.copy(lastActionMessage = "Automation blocked.", errorMessage = message)
                 }
                 refreshLocalAiStateInternal()
-                return@runIoAction
+                return@withAutomationAdmission
             }
             if (!waitingForSetup) StandaloneRuntime.repairLegacyIncompleteAutomationStates()
             val previous = StandaloneRuntime.automationStatus()
             val checkpoint = StandaloneRuntime.automationCheckpoint()
             val status = previous["automation_status"]?.toString().orEmpty()
-            val canResume = checkpoint["cursor_id"] as? Int != null &&
-                (checkpoint["cursor_id"] as? Int ?: 0) > 0 &&
-                ((checkpoint["force_all"] as? Boolean ?: false) == forceAll || resumeRequested)
-            // Explicit full restart must not inherit an interrupted force-all cursor.
-            val resume = !failedOnly && !restartFromBeginning && canResume &&
-                (resumeRequested || status in setOf("failed", "paused", "stopped", "completed_with_errors"))
-            var effectiveForceAll = if (resume) checkpoint["force_all"] == true else forceAll
+            val resumePlan = AutomationStartPolicy.resumePlan(status, checkpoint, forceAll,
+                resumeRequested, restartFromBeginning, failedOnly)
+            val resume = resumePlan.resume
+            val effectiveForceAll = resumePlan.forceAll
             // An interrupted/failed previous run may contain retry_required
             // images BEFORE the durable cursor. Restart the keyset scan from
             // zero for pending rows, never skip unresolved past failures.
-            val retryPending = resume && status in setOf("failed", "completed_with_errors")
-            // Force-all is for a new intentional full pass, never for retrying
-            // failed images after a partial prior pass.
-            if (retryPending) effectiveForceAll = false
-            val generation = StandaloneRuntime.beginAutomationRun(requestedGeneration) ?: return@runIoAction
-            val checkpointSaved = when {
-                failedOnly -> StandaloneRuntime.resetAutomationCheckpoint(false, failedOnly = true, expectedGeneration = generation)
-                !resume || retryPending -> StandaloneRuntime.resetAutomationCheckpoint(effectiveForceAll, expectedGeneration = generation)
-                else -> StandaloneRuntime.automationRunIsCurrent(generation)
-            }
-            if (!checkpointSaved) return@runIoAction
+            val retryPending = resumePlan.retryPending
             val total = if (waitingForSetup && !(resume && !retryPending)) {
                 // Real image count is refreshed by the worker after the
                 // database migration finishes. Never reuse a stale 22K count.
@@ -1184,12 +1173,17 @@ class AppViewModel : ViewModel() {
             } else if (resume && !retryPending) {
                 (previous["automation_total"] as? Number)?.toInt() ?: 0
             } else {
-                StandaloneRuntime.countAutomationImages(effectiveForceAll)
+                StandaloneRuntime.countAutomationImages(effectiveForceAll, failedOnly = resumePlan.failedOnly)
             }
             val completed = if (resume && !retryPending) (previous["automation_processed"] as? Number)?.toInt() ?: 0 else 0
-            if (!StandaloneRuntime.updateAutomationStatus(
-                expectedGeneration = generation,
-                status = "queued",
+            if (!StandaloneRuntime.finishAutomationControl(requestedGeneration) {
+                LibraryAutomationWorker.ensureRecoveryScheduled(appContext)
+            }) return@withAutomationAdmission
+            val generation = StandaloneRuntime.prepareAutomationRun(
+                expectedGeneration = requestedGeneration,
+                resetCheckpoint = !resume || retryPending,
+                forceAll = effectiveForceAll,
+                failedOnly = resumePlan.failedOnly,
                 total = total,
                 processed = completed,
                 failed = if (resume && !retryPending) (previous["automation_failed"] as? Number)?.toInt() ?: 0 else 0,
@@ -1199,11 +1193,11 @@ class AppViewModel : ViewModel() {
                     "Analysis queued; automatic start after safe Knowledge reconciliation. No image failed."
                     else if(waitingForModel) "Analysis queued; automatic start after visual model verification."
                     else if (resume) "Resuming automation from last saved image checkpoint."
-                    else if (total == 0) "Nothing to process."
+                    else if (total == 0) "Analysis queued; preparing the authorised artwork catalogue."
                     else if (failedOnly) "Retrying $total failed or retryable image(s)."
                     else if (restartFromBeginning) "Starting from the first artwork; manual corrections are preserved."
                     else "Queued $total image(s) for paged automation.",
-            )) return@runIoAction
+            ) ?: return@withAutomationAdmission
             val request = OneTimeWorkRequestBuilder<LibraryAutomationWorker>()
                 .setInputData(workDataOf(LibraryAutomationWorker.FORCE_ALL_KEY to effectiveForceAll,
                     LibraryAutomationWorker.GENERATION_KEY to generation))
@@ -1213,7 +1207,7 @@ class AppViewModel : ViewModel() {
                 // Repeated Start taps must never cancel a healthy 14K+ job.
                 LibraryAutomationWorker.UNIQUE_WORK_NAME, ExistingWorkPolicy.KEEP, request,
             ).result.get()
-            }) return@runIoAction
+            }) return@withAutomationAdmission
             withContext(Dispatchers.Main) {
                 _uiState.value = _uiState.value.copy(
                     lastActionMessage = if (waitingForKnowledge)
@@ -1224,6 +1218,7 @@ class AppViewModel : ViewModel() {
                 )
             }
             refreshLocalAiStateInternal()
+            }
             } finally { automationStartActive.set(false) }
         }
     }

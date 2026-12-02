@@ -206,6 +206,9 @@ public final class FgTeraboxClient {
         if(low.endsWith(".gif"))return "image/gif";
         if(low.endsWith(".bmp"))return "image/bmp";
         if(low.endsWith(".avif"))return "image/avif";
+        if(low.endsWith(".heic"))return "image/heic";
+        if(low.endsWith(".heif"))return "image/heif";
+        if(low.endsWith(".tif")||low.endsWith(".tiff"))return "image/tiff";
         if(low.endsWith(".jpg")||low.endsWith(".jpeg"))return "image/jpeg";
         if(low.endsWith(".pdf"))return "application/pdf";
         if(low.endsWith(".mp4"))return "video/mp4";

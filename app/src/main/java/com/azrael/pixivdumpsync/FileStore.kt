@@ -54,11 +54,8 @@ object FileStore {
     }
     internal fun workPublicationVerified(context:Context,db:AppDb,id:String,
                                          scope:String=NduSettings.currentAccountScope(context)):Boolean{
-        if(scope.isBlank()||!db.isWorkDoneAndBookmarked(id))return false
-        val expected=db.workPageCount(id)?:return false
-        if(expected<=0)return false
-        val names=db.savedPageFilenames(id)
-        if(names.size!=expected)return false
+        if(scope.isBlank())return false
+        val names=db.requiredPageFilenames(id)?:return false
         return names.all{filename->
             if(Thread.currentThread().isInterrupted)throw InterruptedException()
             publicationVerified(context,filename,scope)

@@ -949,7 +949,7 @@ class SyncEngine(private val context: Context) {
     private fun isCompleteOnDisk(
         db: AppDb,
         illustId: String
-    ): Boolean = FileStore.workPublicationVerified(context,db,illustId)
+    ): Boolean = db.isWorkBookmarked(illustId)&&FileStore.workPublicationVerified(context,db,illustId)
 
     private fun drainCloudQueue(
         stats: Stats,

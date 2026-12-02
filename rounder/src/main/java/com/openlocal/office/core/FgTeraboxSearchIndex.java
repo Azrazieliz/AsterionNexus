@@ -44,7 +44,7 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
         this(context,cloud,null,listener);
     }
     public FgTeraboxSearchIndex(Context context,FgTeraboxClient cloud,String scope,Listener listener) {
-        super(context.getApplicationContext(),"rounder-terabox-search-v1.db",null,4);
+        super(context.getApplicationContext(),"rounder-terabox-search-v1.db",null,5);
         this.cloud=cloud;
         this.context=context.getApplicationContext();
         this.boundScope=scope;
@@ -53,7 +53,7 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
     }
     @Override public void onCreate(SQLiteDatabase db) {
         db.execSQL("CREATE TABLE accounts (scope TEXT PRIMARY KEY, active INTEGER NOT NULL DEFAULT 0, building INTEGER NOT NULL DEFAULT 0, indexed INTEGER NOT NULL DEFAULT 0, error TEXT, completed_at INTEGER NOT NULL DEFAULT 0)");
-        db.execSQL("CREATE TABLE objects (scope TEXT NOT NULL, generation INTEGER NOT NULL, path TEXT NOT NULL, name TEXT NOT NULL, needle TEXT NOT NULL, kind TEXT NOT NULL, folder INTEGER NOT NULL, size INTEGER, modified INTEGER, parent TEXT NOT NULL, checksum TEXT, listing_page INTEGER NOT NULL DEFAULT 1, preview_missing INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(scope,generation,path))");
+        db.execSQL("CREATE TABLE objects (scope TEXT NOT NULL, generation INTEGER NOT NULL, path TEXT NOT NULL, name TEXT NOT NULL, needle TEXT NOT NULL, kind TEXT NOT NULL, folder INTEGER NOT NULL, size INTEGER, modified INTEGER, parent TEXT NOT NULL, checksum TEXT, listing_page INTEGER NOT NULL DEFAULT 1, preview_missing INTEGER NOT NULL DEFAULT 0, fs_id INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(scope,generation,path))");
         db.execSQL("CREATE INDEX objects_lookup ON objects(scope,generation,needle)");
         db.execSQL("CREATE INDEX objects_type ON objects(scope,generation,kind)");
         db.execSQL("CREATE INDEX objects_exact ON objects(scope,generation,checksum,size)");
@@ -81,6 +81,12 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
         }
         // Keep the existing searchable generation during the first refresh.
         if(oldVersion<4)db.execSQL("ALTER TABLE accounts ADD COLUMN completed_at INTEGER NOT NULL DEFAULT 0");
+        if(oldVersion<5){
+            db.execSQL("ALTER TABLE objects ADD COLUMN fs_id INTEGER NOT NULL DEFAULT 0");
+            // Preserve the searchable snapshot, but refresh provider identities
+            // before registering it for native analysis. No original is read.
+            db.execSQL("UPDATE accounts SET completed_at=0");
+        }
     }
     private static final class State {
         int active,building;
@@ -142,6 +148,9 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
         });
     }
     private void scan(String scope,boolean force)throws Exception {
+        scan(scope,force,()->true);
+    }
+    private void scan(String scope,boolean force,java.util.function.BooleanSupplier keepGoing)throws Exception {
         if(closed)return;
         SQLiteDatabase db=getWritableDatabase();
         FgTeraboxClient scoped=FgTeraboxClient.forScope(context,scope);
@@ -169,16 +178,22 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
         progress(scope,true);
         Task task;
         while((task=next(db,scope,generation))!=null) {
+            if(Thread.currentThread().isInterrupted()||!keepGoing.getAsBoolean())
+                throw new java.io.InterruptedIOException("Catalogue preparation interrupted");
             if(!scope.equals(connectedScope()))
                 throw new java.io.IOException("TeraBox account disconnected or changed");
             // A failed metadata page is retried on the next scan, at this exact
             // folder/page. Cursor is persisted after each committed page.
             JSONArray rows=(s.active>0?scoped.refreshDirectoryPage(task.path,task.page):scoped.listPageCached(task.path,task.page));
+            if(Thread.currentThread().isInterrupted()||!keepGoing.getAsBoolean())
+                throw new java.io.InterruptedIOException("Catalogue preparation interrupted");
             if(!scope.equals(connectedScope()))throw new java.io.IOException("Cloud account changed");
             if(rows==null)throw new java.io.IOException("Cloud directory page is unavailable");
             writePage(db,scope,generation,task,rows);
             progress(scope,false);
         }
+        if(Thread.currentThread().isInterrupted()||!keepGoing.getAsBoolean())
+            throw new java.io.InterruptedIOException("Catalogue preparation interrupted");
         db.beginTransactionNonExclusive();
         try{
             db.execSQL("UPDATE accounts SET active=?,building=0,error=NULL,completed_at=? WHERE scope=? AND building=?",
@@ -196,7 +211,7 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
         db.beginTransactionNonExclusive();
         try{
             SQLiteStatement put=db.compileStatement(
-                "INSERT OR REPLACE INTO objects(scope,generation,path,name,needle,kind,folder,size,modified,parent,checksum,listing_page,preview_missing) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)");
+                "INSERT OR REPLACE INTO objects(scope,generation,path,name,needle,kind,folder,size,modified,parent,checksum,listing_page,preview_missing,fs_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)");
             SQLiteStatement queue=db.compileStatement(
                 "INSERT OR IGNORE INTO pending(scope,generation,path,page) VALUES(?,?,?,1)");
             int admitted=0;
@@ -236,6 +251,7 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
                     else put.bindNull(11);
                     put.bindLong(12,task.page);
                     put.bindLong(13,FgTeraboxClient.previewUnavailable(raw)?1:0);
+                    put.bindLong(14,Math.max(0L,raw.optLong("fs_id",0L)));
                     put.executeInsert();
                     admitted++;
                     if(folder){
@@ -257,13 +273,62 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
             db.setTransactionSuccessful();
         }finally{db.endTransaction();}
     }
+    /** Complete the existing resumable metadata scan under its usual account
+     * lease. Only directory listing metadata is fetched; never open media. */
+    public int prepareArtworkCatalog(java.util.function.BooleanSupplier keepGoing)throws Exception {
+        String scope=connectedScope();
+        if(scope.isEmpty())throw new java.io.IOException("Connected catalogue account required");
+        java.util.concurrent.locks.ReentrantLock lease=SCAN_LOCKS.computeIfAbsent(scope,k->new java.util.concurrent.locks.ReentrantLock());
+        while(!lease.tryLock(200,java.util.concurrent.TimeUnit.MILLISECONDS)){
+            if(Thread.currentThread().isInterrupted()||!keepGoing.getAsBoolean())
+                throw new java.io.InterruptedIOException("Catalogue preparation interrupted");
+        }
+        try{
+            if(!keepGoing.getAsBoolean())throw new java.io.InterruptedIOException("Catalogue preparation interrupted");
+            cloud.requireScope(scope);
+            scan(scope,false,keepGoing);
+            cloud.requireScope(scope);
+            int generation=state(getReadableDatabase(),scope).active;
+            if(generation<=0)throw new java.io.IOException("Complete catalogue metadata unavailable");
+            return generation;
+        }finally{lease.unlock();}
+    }
+    public static final class ArtworkMetadata {
+        public final String path,name,parent,checksum;
+        public final long size,modified,fsId;
+        ArtworkMetadata(Cursor row){
+            path=row.getString(0);name=row.getString(1);parent=row.getString(2);
+            size=row.getLong(3);modified=row.getLong(4);fsId=row.getLong(5);
+            checksum=row.isNull(6)?"":row.getString(6);
+        }
+    }
+    /** Full-catalogue keyset page, independent of the visible search-page cap.
+     * A generation change requires a fresh cursor; partial snapshots cannot
+     * masquerade as an empty completed library. */
+    public java.util.List<ArtworkMetadata> artworkMetadataPage(int generation,String afterPath,int limit)throws java.io.IOException {
+        String scope=connectedScope();
+        if(scope.isEmpty())throw new java.io.IOException("Catalogue account unavailable");
+        cloud.requireScope(scope);
+        if(generation<=0||state(getReadableDatabase(),scope).active!=generation)
+            throw new java.io.IOException("Catalogue snapshot changed; retry metadata preparation");
+        ArrayList<ArtworkMetadata> result=new ArrayList<>();
+        try(Cursor rows=getReadableDatabase().rawQuery(
+                "SELECT path,name,parent,size,modified,fs_id,checksum FROM objects WHERE scope=? AND generation=? AND kind='image' AND folder=0 AND size>0 AND path>? ORDER BY path COLLATE BINARY LIMIT ?",
+                new String[]{scope,Integer.toString(generation),afterPath==null?"":afterPath,Integer.toString(Math.max(1,Math.min(256,limit)))})){
+            while(rows.moveToNext())result.add(new ArtworkMetadata(rows));
+        }
+        cloud.requireScope(scope);
+        if(state(getReadableDatabase(),scope).active!=generation)
+            throw new java.io.IOException("Catalogue snapshot changed; retry metadata preparation");
+        return result;
+    }
     private static String category(String name) {
         String n=name.toLowerCase(Locale.ROOT);
         if(n.matches(".*\\.(cbz|cbr)$"))return "comic";
         if(n.matches(".*\\.(zip|7z|rar|tar|gz)$"))return "archive";
         if(n.endsWith(".epub"))return "book";
         if(n.endsWith(".pdf"))return "pdf";
-        if(n.matches(".*\\.(png|jpe?g|webp|avif|gif|bmp)$"))return "image";
+        if(n.matches(".*\\.(png|jpe?g|webp|avif|gif|bmp|tiff?|heif|heic)$"))return "image";
         if(n.matches(".*\\.(mp4|webm|mkv|mov|avi)$"))return "video";
         if(n.matches(".*\\.(mp3|m4a|flac|wav|ogg|opus)$"))return "audio";
         if(n.matches(".*\\.(glb|gltf|fbx|obj|vrm|blend|pmx|pmd)$"))return "model";

@@ -7,6 +7,10 @@ package com.ailm.android.runtime
  * abstention leaves those images available for Review.
  */
 internal object FusionNsfwRatingPolicy {
+    private const val ARTWORK_MODEL_ID = "asterion-wd-vit-tagger-v3"
+    private val artworkClasses = setOf("general", "sensitive", "questionable", "explicit")
+    private val artworkLabels = artworkClasses.map { "__wd_rating_$it" }.toSet()
+
     data class RatingEvidence(
         val canonicalName: String,
         val confidence: Double,
@@ -15,6 +19,37 @@ internal object FusionNsfwRatingPolicy {
 
     private const val MIN_CONFIDENCE = 0.92
     private const val MIN_MARGIN = 0.35
+
+    /** A general tagger or an old package without the isolated rating head
+     * cannot stand in for the required content classifier. */
+    fun supportsArtworkHead(modelId: String, modelVocabulary: List<String>): Boolean =
+        modelId == ARTWORK_MODEL_ID &&
+            modelVocabulary.filter { it.startsWith("__wd_rating_") }.toSet() == artworkLabels
+
+    /** Native output mapping retains ALL four head values, even below the
+     * ordinary tag threshold. Missing or invalid scores are failed evidence,
+     * not zero probabilities and not a safe-content prediction. */
+    fun artworkHeadScores(
+        scoredLabels: List<Pair<String, Double>>,
+        modelVocabulary: List<String>,
+    ): Map<String, Double>? {
+        if (modelVocabulary.filter { it.startsWith("__wd_rating_") }.toSet() != artworkLabels) return null
+        val rows = scoredLabels.filter { it.first.startsWith("__wd_rating_") }
+        if (rows.size != artworkLabels.size || rows.map { it.first }.toSet() != artworkLabels ||
+            rows.any { !it.second.isFinite() || it.second !in 0.0..1.0 }) return null
+        return rows.associate { it.first.removePrefix("__wd_rating_") to it.second }
+    }
+
+    fun hasEvaluatedArtworkHead(nativeResult: Map<String, Any>): Boolean {
+        if (nativeResult["model_id"] != ARTWORK_MODEL_ID) return false
+        val receipt = nativeResult["artwork_rating_head"] as? Map<*, *> ?: return false
+        if (receipt["status"] != "evaluated" || receipt["model_id"] != ARTWORK_MODEL_ID) return false
+        val scores = receipt["scores"] as? Map<*, *> ?: return false
+        return scores.keys == artworkClasses && scores.values.all { value ->
+            val score = (value as? Number)?.toDouble()
+            score != null && score.isFinite() && score in 0.0..1.0
+        }
+    }
 
     fun evaluate(ranked: List<Pair<String, Double>>): RatingEvidence? {
         val byClass = ranked
@@ -55,19 +90,7 @@ internal object FusionNsfwRatingPolicy {
         scoredLabels: List<Pair<String, Double>>,
         modelVocabulary: List<String>,
     ): RatingEvidence? {
-        val categories = setOf("general", "sensitive", "questionable", "explicit")
-        // "__wd_rating_" isolates this classifier head from regular taxonomy
-        // labels and prevents "general" from ever being treated as a Fusion tag.
-        fun ratingKey(label: String): String =
-            label.trim().lowercase().removePrefix("__wd_rating_")
-        val vocabulary = modelVocabulary.filter { it.startsWith("__wd_rating_") }
-            .map(::ratingKey).toSet()
-        if (!vocabulary.containsAll(categories)) return null
-        val scores = scoredLabels.filter { (name, score) ->
-            name.startsWith("__wd_rating_") && ratingKey(name) in categories &&
-                score.isFinite() && score in 0.0..1.0
-        }.groupBy { ratingKey(it.first) }
-            .mapValues { (_, values) -> values.maxOf { it.second } }
+        val scores = artworkHeadScores(scoredLabels, modelVocabulary) ?: return null
         val groups = listOf(
             Triple("SFW", "general", scores["general"] ?: 0.0),
             Triple("Ecchi", "sensitive", scores["sensitive"] ?: 0.0),

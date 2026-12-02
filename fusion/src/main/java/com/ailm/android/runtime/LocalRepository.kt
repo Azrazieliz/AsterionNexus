@@ -76,6 +76,7 @@ class LocalRepository(
             values,
             SQLiteDatabase.CONFLICT_IGNORE,
         )
+        NexusArtworkCatalogStore.rememberFolderScope(database.writableDatabase, folderUri)
     }
 
     fun setFolderEnabled(folderUri: String, enabled: Boolean): Boolean {
@@ -88,6 +89,7 @@ class LocalRepository(
             "folder_uri = ?",
             arrayOf(folderUri),
         )
+        if (count > 0) NexusArtworkCatalogStore.rememberFolderScope(database.writableDatabase, folderUri)
         return count > 0
     }
 
@@ -865,7 +867,7 @@ class LocalRepository(
     fun reviewQueue(limit: Int = 250, beforeTime: Long = Long.MAX_VALUE, beforeId: Long = Long.MAX_VALUE): List<Map<String, Any>> {
         val rows = mutableListOf<Map<String, Any>>()
         val sql = """
-            SELECT r.review_id, CASE WHEN i.image_id IS NOT NULL THEN CASE WHEN i.active=1 THEN COALESCE(i.uri,'') ELSE '' END WHEN COALESCE(r.image_id,0)=0 THEN COALESCE(r.image_uri,'') ELSE '' END, COALESCE(r.image_id, 0), r.status, r.review_type,
+            SELECT r.review_id, CASE WHEN i.image_id IS NOT NULL THEN CASE WHEN i.active=1 AND NOT EXISTS (SELECT 1 FROM nexus_artwork_catalog_bindings nb WHERE nb.image_id=i.image_id AND nb.conflicted=1) AND NOT EXISTS (SELECT 1 FROM nexus_artwork_catalog_exclusions ne WHERE ne.image_id=i.image_id) THEN COALESCE(i.uri,'') ELSE '' END WHEN COALESCE(r.image_id,0)=0 THEN COALESCE(r.image_uri,'') ELSE '' END, COALESCE(r.image_id, 0), r.status, r.review_type,
                    COALESCE(r.reason, ''), r.payload_json, r.correction_json, r.last_updated_ms,
                    COALESCE(i.filename, ''), COALESCE(i.folder_uri, ''),
                    COALESCE(s.state, 'unknown'), COALESCE(s.pipeline_complete, 0),
@@ -882,7 +884,9 @@ class LocalRepository(
                                      AND older.tag_scope != 'character_reference'
                                      AND older.rowid < t.rowid
                                )), ''),
-                   COALESCE(p.metadata_json, '{}')
+                   COALESCE(p.metadata_json, '{}'),
+                   (EXISTS (SELECT 1 FROM nexus_artwork_catalog_bindings nb WHERE nb.image_id=i.image_id AND nb.conflicted=1)
+                    OR EXISTS (SELECT 1 FROM nexus_artwork_catalog_exclusions ne WHERE ne.image_id=i.image_id))
             FROM review_items r
             LEFT JOIN images i ON i.image_id = r.image_id
             LEFT JOIN fusion_automation_state s ON s.image_id = r.image_id
@@ -903,7 +907,9 @@ class LocalRepository(
                 // Stale first-pass errors must not obscure the actual next
                 // required family after the user corrects an earlier field.
                 val originalReason = cursor.getString(5).orEmpty()
-                val visibleReason = if (cursor.getString(4) in setOf("character_resolution", "visual_observation_review") && missingFamilies.isNotEmpty()) {
+                val visibleReason = if (cursor.getInt(17) == 1) {
+                    "The provider identity at this path changed. Previous recognition is retained; the current file cannot be shown as that original."
+                } else if (cursor.getString(4) in setOf("character_resolution", "visual_observation_review") && missingFamilies.isNotEmpty()) {
                     "Next required Fusion family: " +
                         firstMissing.ifBlank { missingFamilies.first() } +
                         ". Remaining: " + missingFamilies.joinToString(", ") +

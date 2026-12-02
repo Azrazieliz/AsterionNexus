@@ -3893,18 +3893,19 @@ private fun ReviewQueueScreen(
                 }
             }
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                AssistChip(onClick = { currentIndex = (boundedIndex - 1).coerceAtLeast(0) }, label = { Text("Previous") })
+                AssistChip(onClick = { currentIndex = (boundedIndex - 1).coerceAtLeast(0) },
+                    enabled = boundedIndex > 0, label = { Text("Previous") })
                 if (boundedIndex == visibleItems.lastIndex && visibleItems.size == 250) {
+                    val time = (item["updated_at_ms"] as? Number)?.toLong()
+                    val reviewId = item["id"]?.toString()?.toLongOrNull()
                     AssistChip(onClick = {
-                        val time = (item["updated_at_ms"] as? Number)?.toLong()
-                        val reviewId = item["id"]?.toString()?.toLongOrNull()
                         if (time != null && reviewId != null) {
                             pageLoading = true
                             olderItems = emptyList()
                             currentIndex = 0
                             pageStarts = pageStarts + longArrayOf(time, reviewId)
                         }
-                    }, label = { Text("Older reviews") })
+                    }, enabled = time != null && reviewId != null, label = { Text("Older reviews") })
                 } else {
                     AssistChip(onClick = { currentIndex = (boundedIndex + 1).coerceAtMost(visibleItems.lastIndex) },
                         enabled = boundedIndex < visibleItems.lastIndex, label = { Text("Next unresolved") })
@@ -3912,25 +3913,23 @@ private fun ReviewQueueScreen(
                 Box{
                     TextButton(onClick={batchOptions=true}){Text("More")}
                     DropdownMenu(expanded=batchOptions,onDismissRequest={batchOptions=false}){
+                        val remaining = visibleItems.drop(boundedIndex)
+                        val eligibleApprovals = remaining.filter { it["review_type"] !in setOf(
+                            "visual_observation_review", "visual_variant", "character_resolution",
+                        ) }.map { it.reviewItemId() }.filter(String::isNotBlank)
+                        val optionalRejections = remaining.filter { it["review_type"] !in setOf(
+                            "character_resolution", "runtime_failure", "visual_observation_review",
+                            "organization_unresolved", "organization_failure",
+                        ) }.map { it.reviewItemId() }.filter(String::isNotBlank)
                         if (!isCharacterReview && !isQwenVisualReview) {
-                            DropdownMenuItem(text={Text("Accept eligible remaining")},enabled=!busy,onClick={
+                            DropdownMenuItem(text={Text("Accept eligible remaining")},enabled=!busy&&eligibleApprovals.isNotEmpty(),onClick={
                                 batchOptions=false
-                                onResolveMany(visibleItems.drop(boundedIndex)
-                                    .filter { it["review_type"] !in setOf(
-                                        "visual_observation_review", "visual_variant", "character_resolution",
-                                    ) }
-                                    .map { row -> row.reviewItemId() }, "approve")
+                                onResolveMany(eligibleApprovals, "approve")
                             })
                         }
-                        DropdownMenuItem(text={Text("Reject optional remaining")},enabled=!busy,onClick={
+                        DropdownMenuItem(text={Text("Reject optional remaining")},enabled=!busy&&optionalRejections.isNotEmpty(),onClick={
                             batchOptions=false
-                            onResolveMany(visibleItems.drop(boundedIndex).filter { row ->
-                                row["review_type"] !in setOf(
-                                    "character_resolution", "runtime_failure",
-                                    "visual_observation_review", "organization_unresolved",
-                                    "organization_failure",
-                                )
-                            }.map { it.reviewItemId() }, "reject")
+                            onResolveMany(optionalRejections, "reject")
                         })
                         DropdownMenuItem(text={Text("Discard all Review notices")},enabled=!busy,onClick={
                             batchOptions=false;confirmDiscardAll=true

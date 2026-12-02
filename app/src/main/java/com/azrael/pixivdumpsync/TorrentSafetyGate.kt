@@ -27,7 +27,7 @@ internal object TorrentSafetyGate {
     data class Admission(val allowed:Boolean,val reason:String="")
 
     internal fun batterySafeForNative(level:Int?,scale:Int):Boolean =
-        level!=null && level>=0 && scale>0 &&
+        level!=null && scale>0 && level in 0..scale &&
             level.toLong()*100L >= scale.toLong()*30L
 
     fun assess(c:Context):Admission {
@@ -48,7 +48,7 @@ internal object TorrentSafetyGate {
         val percent=battery?.getIntExtra(
             BatteryManager.EXTRA_LEVEL,-1)?.takeIf{it>=0}
         val scale=battery?.getIntExtra(
-            BatteryManager.EXTRA_SCALE,100)?.coerceAtLeast(1)?:100
+            BatteryManager.EXTRA_SCALE,-1)?:-1
         // Native torrent JNI previously coincided with a whole-device reboot.
         // Charging alone does not establish thermal or power stability.
         // Keep the metadata and partials intact; defer any native attempt
@@ -109,7 +109,11 @@ internal object TorrentSafetyGate {
         return admission
     }
     @Synchronized fun finished(c:Context){
-        prefs(c).edit()
-            .putBoolean("native_request_running",false).apply()
+        // Call only after native shutdown returns. A reboot during JNI
+        // cleanup must still be observed as an interrupted native request.
+        check(prefs(c).edit()
+            .putBoolean("native_request_running",false).commit()){
+            "Unable to persist native shutdown completion"
+        }
     }
 }

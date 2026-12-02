@@ -1,0 +1,221 @@
+package com.azrael.pixivdumpsync
+
+import android.app.Instrumentation
+import android.content.Context
+import android.content.ContextWrapper
+import android.content.SharedPreferences
+import android.database.DatabaseErrorHandler
+import android.database.sqlite.SQLiteDatabase
+import android.provider.DocumentsContract
+import com.ailm.android.runtime.LocalDatabase
+import com.ailm.android.runtime.LocalRepository
+import com.ailm.android.runtime.NexusArtworkCatalogEntry
+import com.ailm.android.runtime.NexusArtworkCatalogStore
+import com.ailm.android.runtime.ScanMetadata
+import com.ailm.android.runtime.StorageNode
+import com.openlocal.office.core.FgTeraboxClient
+import com.openlocal.office.core.FgTeraboxDocumentsProvider
+import com.openlocal.office.core.FgTeraboxSearchIndex
+import java.io.InterruptedIOException
+
+/** Real account-index → Core SQLite intake. These originals do not exist:
+ * metadata registration must not need a resolver read, network or image file. */
+internal object NexusArtworkCatalogSimulation {
+    private class FixtureContext(base: Context) : ContextWrapper(base) {
+        private val prefix = "nexus-catalogue-test-" + java.util.UUID.randomUUID() + "-"
+        private val preferences = mutableSetOf<String>()
+        private val databases = mutableSetOf<String>()
+        override fun getApplicationContext(): Context = this
+        override fun getDatabasePath(name: String) = baseContext.getDatabasePath(prefix + name)
+        override fun getSharedPreferences(name: String, mode: Int): SharedPreferences {
+            preferences += prefix + name
+            return baseContext.getSharedPreferences(prefix + name, mode)
+        }
+        override fun openOrCreateDatabase(name: String, mode: Int, factory: SQLiteDatabase.CursorFactory?): SQLiteDatabase {
+            databases += prefix + name
+            return baseContext.openOrCreateDatabase(prefix + name, mode, factory)
+        }
+        override fun openOrCreateDatabase(name: String, mode: Int, factory: SQLiteDatabase.CursorFactory?, errorHandler: DatabaseErrorHandler?): SQLiteDatabase {
+            databases += prefix + name
+            return baseContext.openOrCreateDatabase(prefix + name, mode, factory, errorHandler)
+        }
+        fun dispose() {
+            databases.forEach { baseContext.deleteDatabase(it) }
+            preferences.forEach { baseContext.deleteSharedPreferences(it) }
+        }
+    }
+
+    fun run(instrumentation: Instrumentation, status: (String) -> Unit) {
+        val context = FixtureContext(instrumentation.targetContext)
+        val accounts = listOf("12d452cd-0000-4000-8000-000000000001", "12d452cd-0000-4000-8000-000000000002")
+        val a = accounts[0]; val b = accounts[1]
+        var core = LocalDatabase(context, "catalogue-core.db")
+        try {
+            for (account in accounts) {
+                context.getSharedPreferences("fg_terabox_account_slots", 0).edit().putString(account, "Fixture").commit()
+                context.getSharedPreferences("fg_terabox_secure_" + account, 0).edit()
+                    .putString("preview_scope", account).putString("ndus", "fixture").putString("iv", "fixture").commit()
+            }
+            fun root(account: String, path: String = "/") = FgTeraboxDocumentsProvider.folderUriForAccount(account, path).toString()
+            fun uri(account: String, path: String, size: Long = 1234) = FgTeraboxDocumentsProvider.uriForAccount(account, path, size).toString()
+            fun index(account: String) = FgTeraboxSearchIndex(context, FgTeraboxClient.forScope(context, account), account, null)
+            index(a).use { fixture ->
+                val db = fixture.writableDatabase
+                db.beginTransaction()
+                try {
+                    for (account in accounts) {
+                        db.execSQL("INSERT INTO accounts(scope,active,building,indexed,completed_at) VALUES(?,1,0,?,?)",
+                            arrayOf(account, if (account == a) 612 else 3, System.currentTimeMillis()))
+                        val paths = if (account == a) (0 until 600).map { "/Art/" + it.toString().padStart(4, '0') + ".jpg" } +
+                            listOf("/Art/\uE000.jpg", "/Art/😀.jpg") + (0 until 10).map { "/Hidden/$it.jpg" }
+                        else (0 until 3).map { "/Art/" + it.toString().padStart(4, '0') + ".jpg" }
+                        for ((position, path) in paths.withIndex()) db.execSQL(
+                            "INSERT INTO objects(scope,generation,path,name,needle,kind,folder,size,modified,parent,checksum,fs_id) VALUES(?,1,?,?,?,'image',0,1234,1000,?,?,?)",
+                            arrayOf(account, path, path.substringAfterLast('/'), path.lowercase(), path.substringBeforeLast('/'), "a".repeat(32), position + 10))
+                    }
+                    db.setTransactionSuccessful()
+                } finally { db.endTransaction() }
+            }
+            val initialRepository = LocalRepository(core)
+            initialRepository.registerFolder(root(a, "/Hidden"), false)
+            val oldDirect = android.net.Uri.parse(uri(a, "/Art/0000.jpg", 1000))
+            val tree = DocumentsContract.buildTreeDocumentUri(FgTeraboxDocumentsProvider.AUTHORITY,
+                DocumentsContract.getDocumentId(android.net.Uri.parse(root(a))))
+            val oldUri = DocumentsContract.buildDocumentUriUsingTree(tree, DocumentsContract.getDocumentId(oldDirect)).toString()
+            val originalId = initialRepository.upsertImage(StorageNode(oldUri, "0000.jpg", false, 1000, 900, root(a)), root(a), 10, 10,
+                ScanMetadata(null, null, null, 900, 1000, "jpg", "image/jpeg", null, null, null, "Art", "/Art/0000.jpg", 10),
+                tagsText = "owner-correction", detectRename = false).imageId
+            core.writableDatabase.execSQL("UPDATE images SET rating=87 WHERE image_id=?", arrayOf(originalId))
+            core.writableDatabase.execSQL("INSERT INTO review_items(image_uri,image_id,status,review_type,reason,last_updated_ms) VALUES(?,?,'pending','visual_observation_review','Fixture',1)", arrayOf(oldUri, originalId))
+            var store = NexusArtworkCatalogStore(core)
+            store.connectedAccounts(accounts)
+            fun entries(account: String, rows: List<FgTeraboxSearchIndex.ArtworkMetadata>) = rows.map {
+                NexusArtworkCatalogEntry(account, it.path, it.fsId, uri(account, it.path, it.size), root(account),
+                    root(account, it.parent), it.name, "image/jpeg", it.size, it.modified, it.checksum)
+            }
+            index(a).use { source ->
+                val generation = source.prepareArtworkCatalog { true }
+                check(generation == 1)
+                val cursor = store.beginAccount(a, generation)
+                val page = entries(a, source.artworkMetadataPage(generation, cursor, 256))
+                check(page.size == 256)
+                var checks = 0
+                val stopped = runCatching { store.importPage(a, generation, cursor, page) { ++checks < 7 } }.exceptionOrNull()
+                check(stopped is InterruptedIOException)
+                check((store.statistics()["core_total_images"] as Number).toInt() == 1) { "Interrupted page committed partial identities" }
+                check(store.beginAccount(a, generation).isEmpty()) { "Interrupted page advanced its durable cursor" }
+                val first = store.importPage(a, generation, cursor, page)
+                check(first.registered == 255)
+                core.close()
+                core = LocalDatabase(context, "catalogue-core.db")
+                store = NexusArtworkCatalogStore(core)
+                check(store.beginAccount(a, generation) == first.cursor) { "Process restart lost the committed intake cursor" }
+                var after = first.cursor
+                var pageCount = 1
+                while (true) {
+                    val next = source.artworkMetadataPage(generation, after, 256)
+                    if (next.isEmpty()) break
+                    after = store.importPage(a, generation, after, entries(a, next)).cursor
+                    pageCount++
+                    check(pageCount <= 4)
+                }
+                check(pageCount == 3) { "Metadata intake stopped at the visible search-page cap" }
+                store.finishAccount(a, generation)
+            }
+            fun consume(account: String) = index(account).use { source ->
+                val generation = source.prepareArtworkCatalog { true }
+                var cursor = store.beginAccount(account, generation)
+                while (true) {
+                    val page = source.artworkMetadataPage(generation, cursor, 256)
+                    if (page.isEmpty()) break
+                    cursor = store.importPage(account, generation, cursor, entries(account, page)).cursor
+                }
+                store.finishAccount(account, generation)
+            }
+            consume(b)
+            check((store.statistics()["core_total_images"] as Number).toInt() == 605)
+            check((store.statistics()["core_eligible_pending"] as Number).toInt() == 605)
+            fun imageId(account: String, path: String) = core.readableDatabase.rawQuery(
+                "SELECT image_id FROM nexus_artwork_catalog_bindings WHERE account=? AND path=?", arrayOf(account, path),
+            ).use { check(it.moveToFirst()); it.getInt(0) }
+            check(imageId(a, "/Art/0000.jpg") == originalId)
+            check(imageId(b, "/Art/0000.jpg") != originalId) { "Identical bytes in another account inherited a Core identity" }
+            val repository = LocalRepository(core)
+            val selected = repository.getImageRecordsByIds(listOf(originalId)).single()
+            check(selected.uri == uri(a, "/Art/0000.jpg") && selected.tagsText == "owner-correction")
+            check(repository.reviewQueue().first()["uri"] == selected.uri)
+            check(core.readableDatabase.rawQuery("SELECT rating FROM images WHERE image_id=?", arrayOf(originalId.toString())).use { it.moveToFirst(); it.getInt(0) } == 87)
+            for ((path, state) in listOf("/Art/0001.jpg" to "complete", "/Art/0002.jpg" to "failed",
+                "/Art/0003.jpg" to "retry_required", "/Art/0004.jpg" to "complete")) {
+                val id = imageId(a, path)
+                core.writableDatabase.execSQL("INSERT OR REPLACE INTO fusion_image_fingerprints(image_id,source_size_bytes,updated_at_ms) VALUES(?,1234,1000)", arrayOf(id))
+                core.writableDatabase.execSQL("INSERT OR REPLACE INTO fusion_automation_state(image_id,state,source_modified_at_ms,updated_at_ms) VALUES(?,?,1000,1000)", arrayOf(id, state))
+            }
+            check((store.statistics()["core_eligible_pending"] as Number).toInt() == 603)
+            NexusCatalogueEligibilityFixture.verify(core)
+            consume(a)
+            check((store.statistics()["core_total_images"] as Number).toInt() == 605) { "Repeated intake duplicated original records" }
+            store.connectedAccounts(listOf(a))
+            check((store.statistics()["core_eligible_all"] as Number).toInt() == 602) { "Disconnected account remained eligible" }
+            NexusCatalogueEligibilityFixture.verify(core)
+            store.connectedAccounts(accounts)
+            repository.setFolderEnabled(root(a), false)
+            check((store.statistics()["core_eligible_all"] as Number).toInt() == 3) { "Disabled account root remained eligible" }
+            NexusCatalogueEligibilityFixture.verify(core)
+            repository.setFolderEnabled(root(a), true)
+            index(a).use { source ->
+                // A provider replacing one path cannot transfer old recognition
+                // to that object, nor block the other 601 authorized originals.
+                source.writableDatabase.execSQL("UPDATE objects SET fs_id=90000 WHERE scope=? AND path='/Art/0000.jpg'", arrayOf(a))
+            }
+            consume(a)
+            check((store.statistics()["catalogue_conflicts"] as Number).toInt() == 1)
+            check(store.hasSourceConflict(originalId))
+            check((store.statistics()["core_eligible_all"] as Number).toInt() == 604)
+            NexusCatalogueEligibilityFixture.verify(core)
+            check(repository.reviewQueue().first()["uri"] == "") { "Review opened a replaced object as the old original" }
+            check(repository.getImageRecordsByIds(listOf(originalId)).single().tagsText == "owner-correction")
+            index(a).use { source ->
+                source.writableDatabase.execSQL("UPDATE objects SET fs_id=10,size=4096,checksum=? WHERE scope=? AND path='/Art/0000.jpg'", arrayOf("b".repeat(32), a))
+            }
+            consume(a)
+            check((store.statistics()["catalogue_conflicts"] as Number).toInt() == 0)
+            check(!store.hasSourceConflict(originalId))
+            check(imageId(a, "/Art/0000.jpg") == originalId)
+            check(repository.reviewQueue().first()["uri"] == uri(a, "/Art/0000.jpg", 4096))
+            check(core.readableDatabase.rawQuery("SELECT state FROM fusion_automation_state WHERE image_id=?", arrayOf(originalId.toString())).use { it.moveToFirst(); it.getString(0) } == "pending")
+            // A newly disabled child scope must affect the next batch without
+            // waiting for another metadata scan or changing account-root rows.
+            repository.registerFolder(root(a, "/Art"), false)
+            check((store.statistics()["core_eligible_all"] as Number).toInt() == 3)
+            repository.setFolderEnabled(root(a, "/Art"), true)
+            check((store.statistics()["core_eligible_all"] as Number).toInt() == 605)
+            val disconnected = "12d452cd-0000-4000-8000-000000000003"
+            fun legacy(account: String, path: String, bytes: Long): Int {
+                val location = uri(account, path, bytes)
+                return repository.upsertImage(StorageNode(location, path.substringAfterLast('/'), false, bytes, 1000, root(account)),
+                    root(account), 20, 20, ScanMetadata(null, null, null, 1000, bytes, "jpg", "image/jpeg", null, null, null, "Legacy", path, 20),
+                    tagsText = "retained-legacy-correction", detectRename = false).imageId
+            }
+            val firstLegacy = legacy(a, "/Art/duplicate-legacy.jpg", 2000)
+            val secondLegacy = legacy(a, "/Art/duplicate-legacy.jpg", 2001)
+            val revokedLegacy = legacy(disconnected, "/Private/0.jpg", 2000)
+            store.connectedAccounts(accounts)
+            check(store.hasSourceConflict(firstLegacy) && store.hasSourceConflict(secondLegacy))
+            check((store.statistics()["core_total_images"] as Number).toInt() == 608)
+            check((store.statistics()["core_eligible_all"] as Number).toInt() == 605) { "Ambiguous or disconnected legacy rows bypassed scope exclusion" }
+            index(a).use { source ->
+                source.writableDatabase.execSQL("INSERT INTO objects(scope,generation,path,name,needle,kind,folder,size,modified,parent,checksum,fs_id) VALUES(?,1,'/Art/duplicate-legacy.jpg','duplicate-legacy.jpg','duplicate-legacy.jpg','image',0,2000,1000,'/Art',?,99000)", arrayOf(a, "c".repeat(32)))
+            }
+            consume(a)
+            check(store.hasSourceConflict(firstLegacy) && store.hasSourceConflict(secondLegacy))
+            check((store.statistics()["core_eligible_all"] as Number).toInt() == 605) { "One ambiguous legacy source blocked unrelated originals" }
+            check(repository.getImageRecordsByIds(listOf(firstLegacy, secondLegacy, revokedLegacy)).all { it.tagsText == "retained-legacy-correction" })
+            store.connectedAccounts(emptyList())
+            check((store.statistics()["core_eligible_all"] as Number).toInt() == 0) { "No connected accounts still admitted scoped cloud rows" }
+            store.connectedAccounts(accounts)
+            NexusCatalogueEligibilityFixture.verify(core)
+            status("CATALOGUE_CORE_INTAKE_OK 605 scoped originals; full Unicode keyset paging; atomic cancellation/restart; selected-image adoption; disabled/disconnected exclusion; replacement isolation; current Review URI")
+        } finally { core.close(); context.dispose() }
+    }
+}

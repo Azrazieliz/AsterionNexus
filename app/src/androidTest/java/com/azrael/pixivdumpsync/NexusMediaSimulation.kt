@@ -352,8 +352,11 @@ internal object NexusMediaSimulation{
         check(registry.findSourceFileScoped("downloader/x",name,a).accountKey==a)
         check(registry.findSourceFileScoped("downloader/x",name,b).accountKey==b)
         check(registry.recordedPublicationAccounts(first.sha256)==setOf(a,b))
+        registry.ingestForPublication(bytes.inputStream(),name,"image/png","downloader/kuroha",a,"fixture:pixiv-a:"+id,bytes.size.toLong(),null)
+        registry.ingestForPublication(bytes.inputStream(),name,"image/png","downloader/kuroha",b,"fixture:pixiv-b:"+id,bytes.size.toLong(),null)
         NduCloudQueue(context).use{queue->
             val uri=NexusLibraryProvider.uriFor(context,first.sha256)
+            try{
             queue.enqueueScoped("x",name,uri,a)
             queue.enqueueScoped("x",name,uri,b)
             queue.enqueueScoped("kuroha",name,uri,a)
@@ -373,16 +376,42 @@ internal object NexusMediaSimulation{
             check(runCatching{queue.completed(other,NduRemoteReceipt("/X/"+name,bytes.size.toLong(),123,md5,System.currentTimeMillis()))}.isFailure)
             queue.completed(other,NduRemoteReceipt("/Other/"+name,bytes.size.toLong(),124,md5,System.currentTimeMillis()))
             check(queue.receiptForPublication(uri.toString(),a,"x",name)!=null)
+            AppDb(context).use{db->
+                try{
+                    db.upsertWork(id,"fixture-creator",name,"DONE",1)
+                    db.markPageSaved(id,0,name)
+                    db.setWorkState(id,"DONE",bookmarkedMarked=true)
+                    val pixivA=queue.nextBatchScoped(a,250,false).first{it.uri==uri.toString()&&it.category=="kuroha"}
+                    queue.pinDestination(pixivA,"/Art/Artworks")
+                    queue.completed(pixivA,NduRemoteReceipt("/Art/Artworks/"+name,bytes.size.toLong(),125,md5,System.currentTimeMillis()))
+                    queue.enqueueScoped("kuroha",name,uri,b)
+                    check(FileStore.workPublicationVerified(context,db,id,a))
+                    check(!FileStore.workPublicationVerified(context,db,id,b))
+                    // A second account's incomplete sync must not erase the
+                    // first account's verified saved label or owner bookmark.
+                    db.markPagePending(id,0,name)
+                    db.setWorkState(id,"PUBLICATION_PENDING")
+                    check(!db.isWorkDoneAndBookmarked(id)&&!db.isPageSaved(id,0))
+                    check(FileStore.workPublicationVerified(context,db,id,a))
+                    check(!FileStore.workPublicationVerified(context,db,id,b))
+                    val pixivB=queue.nextBatchScoped(b,250,false).first{it.uri==uri.toString()&&it.category=="kuroha"}
+                    queue.pinDestination(pixivB,"/Art/Artworks")
+                    queue.completed(pixivB,NduRemoteReceipt("/Art/Artworks/"+name,bytes.size.toLong(),126,md5,System.currentTimeMillis()))
+                    check(FileStore.workPublicationVerified(context,db,id,b))
+                    check(db.isWorkBookmarked(id)&&!db.isPageSaved(id,0)&&!db.isWorkDoneAndBookmarked(id))
+                    db.upsertWork(id,"fixture-creator",name,"PUBLICATION_PENDING",2)
+                    check(!FileStore.workPublicationVerified(context,db,id,a)){"Missing required page was credited"}
+                }finally{
+                    db.writableDatabase.delete("pages","illust_id=?",arrayOf(id))
+                    db.writableDatabase.delete("works","illust_id=?",arrayOf(id))
+                }
+            }
+            }finally{
             // Fixture rows have no real remote media. Do not retain false receipts.
             queue.writableDatabase.delete("jobs","content_uri=? AND account_scope IN (?,?)",arrayOf(uri.toString(),a,b))
+            }
         }
-        AppDb(context).use{db->
-            db.markPagePending(id,0,name)
-            check(!db.isPageSaved(id,0)&&db.savedPageFilenames(id).isEmpty())
-            db.markPageSaved(id,0,name)
-            check(db.isPageSaved(id,0)&&db.savedPageFilenames(id)==listOf(name))
-        }
-        status("PUBLICATION_LEDGER_ISOLATION_OK scoped duplicate hash obligations and staged-versus-verified page state")
+        status("PUBLICATION_LEDGER_ISOLATION_OK scoped hash/destination obligations / A-B-A saved status / bookmark history / required pages")
     }
 
     fun run(instrumentation:Instrumentation,status:(String)->Unit){
@@ -390,6 +419,7 @@ internal object NexusMediaSimulation{
         highQualityPreview(status)
         NexusPreviewSimulation.run(instrumentation,status)
         NexusContinuationSimulation.run(instrumentation,status)
+        NexusArtworkCatalogSimulation.run(instrumentation,status)
         xAcquisitionAuthorization(instrumentation,status)
         val frame=NexusNavigationFrame("Library","Images","test query",true,"account-a",true)
         check(NexusNavigationFrame.decode(frame.encode())==frame){"Navigation state lost on restoration"}

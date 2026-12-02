@@ -1,0 +1,369 @@
+package com.ailm.android.runtime
+
+import android.content.ContentValues
+import android.database.sqlite.SQLiteDatabase
+import android.net.Uri
+import android.provider.DocumentsContract
+import android.util.Base64
+import java.io.InterruptedIOException
+import java.util.Locale
+
+/** Metadata received from the existing connected library, never image bytes. */
+data class NexusArtworkCatalogEntry(
+    val account: String,
+    val path: String,
+    val remoteId: Long,
+    val uri: String,
+    val folderUri: String,
+    val parentUri: String,
+    val filename: String,
+    val mime: String,
+    val bytes: Long,
+    val modifiedAtMs: Long,
+    val checksum: String = "",
+    val eligible: Boolean = true,
+)
+
+/** Joins Nexus's existing catalogue to the retained Core image identities.
+ * Pages and their cursor commit together. No resolver, network, decoder or
+ * original-file operation exists in this store. Missing rows are retained. */
+class NexusArtworkCatalogStore(private val database: LocalDatabase) {
+    private val repository = LocalRepository(database)
+
+    companion object {
+        private const val AUTHORITY = "com.asterion.nexus.terabox.documents"
+        private val accountPattern = Regex("[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
+
+        internal fun createSchema(db: SQLiteDatabase) {
+            db.execSQL("""CREATE TABLE IF NOT EXISTS nexus_artwork_catalog_accounts (
+                account TEXT PRIMARY KEY, authorized INTEGER NOT NULL DEFAULT 0,
+                generation INTEGER NOT NULL DEFAULT 0, cursor_path TEXT NOT NULL DEFAULT '',
+                complete INTEGER NOT NULL DEFAULT 0, rows_seen INTEGER NOT NULL DEFAULT 0,
+                policy TEXT NOT NULL DEFAULT '', updated_at_ms INTEGER NOT NULL DEFAULT 0)""")
+            db.execSQL("""CREATE TABLE IF NOT EXISTS nexus_artwork_catalog_bindings (
+                image_id INTEGER PRIMARY KEY REFERENCES images(image_id) ON DELETE CASCADE,
+                account TEXT NOT NULL, path TEXT NOT NULL, remote_id INTEGER NOT NULL DEFAULT 0,
+                checksum TEXT NOT NULL DEFAULT '', seen_generation INTEGER NOT NULL DEFAULT 0,
+                authorized INTEGER NOT NULL DEFAULT 1, conflicted INTEGER NOT NULL DEFAULT 0, UNIQUE(account,path))""")
+            db.execSQL("""CREATE TABLE IF NOT EXISTS nexus_artwork_catalog_conflicts (
+                account TEXT NOT NULL,path TEXT NOT NULL,remote_id INTEGER NOT NULL,
+                reason TEXT NOT NULL,updated_at_ms INTEGER NOT NULL, PRIMARY KEY(account,path))""")
+            db.execSQL("""CREATE TABLE IF NOT EXISTS nexus_artwork_catalog_exclusions (
+                image_id INTEGER PRIMARY KEY REFERENCES images(image_id) ON DELETE CASCADE,
+                account TEXT NOT NULL,path TEXT NOT NULL,reason TEXT NOT NULL)""")
+            db.execSQL("CREATE INDEX IF NOT EXISTS idx_nexus_artwork_excluded_source ON nexus_artwork_catalog_exclusions(account,path)")
+            db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS idx_nexus_artwork_remote ON nexus_artwork_catalog_bindings(account,remote_id) WHERE remote_id>0")
+            db.execSQL("CREATE INDEX IF NOT EXISTS idx_nexus_artwork_seen ON nexus_artwork_catalog_bindings(account,seen_generation)")
+            db.execSQL("""CREATE TABLE IF NOT EXISTS nexus_artwork_catalog_roots (
+                folder_uri TEXT PRIMARY KEY, account TEXT NOT NULL, path TEXT NOT NULL)""")
+            db.execSQL("CREATE INDEX IF NOT EXISTS idx_nexus_artwork_roots ON nexus_artwork_catalog_roots(account)")
+        }
+
+        /** Shared by the real count and keyset selection queries. */
+        internal const val ELIGIBLE_SCOPE = """
+            NOT EXISTS (SELECT 1 FROM library_folders f WHERE f.folder_uri=i.folder_uri AND f.enabled=0)
+            AND NOT EXISTS (SELECT 1 FROM nexus_artwork_catalog_exclusions ne WHERE ne.image_id=i.image_id)
+            AND NOT EXISTS (SELECT 1 FROM nexus_artwork_catalog_bindings nb
+                LEFT JOIN nexus_artwork_catalog_accounts na ON na.account=nb.account
+                WHERE nb.image_id=i.image_id AND (nb.authorized=0 OR nb.conflicted=1 OR COALESCE(na.authorized,0)=0))
+            AND NOT EXISTS (SELECT 1 FROM nexus_artwork_catalog_bindings nb
+                JOIN nexus_artwork_catalog_roots nr ON nr.account=nb.account
+                JOIN library_folders nf ON nf.folder_uri=nr.folder_uri AND nf.enabled=0
+                WHERE nb.image_id=i.image_id AND (nr.path='/' OR nb.path=nr.path
+                    OR substr(nb.path,1,length(nr.path)+1)=nr.path || '/'))
+        """
+
+        private fun documentId(uri: String): String? = runCatching {
+            val parsed = Uri.parse(uri)
+            if (parsed.authority != AUTHORITY) return@runCatching null
+            runCatching { DocumentsContract.getDocumentId(parsed) }
+                .getOrElse { DocumentsContract.getTreeDocumentId(parsed) }
+        }.getOrNull()
+
+        private fun scopedPath(uri: String): Pair<String, String>? = runCatching {
+            val id = documentId(uri) ?: return@runCatching null
+            if (!id.startsWith("tb3:")) return@runCatching null
+            val account = id.substringAfter("tb3:").substringBefore(':')
+            if (!accountPattern.matches(account)) return@runCatching null
+            val encoded = id.substringAfter("tb3:$account:").substringBeforeLast('.')
+            val path = String(Base64.decode(encoded, Base64.URL_SAFE or Base64.NO_WRAP), Charsets.UTF_8)
+            if (!path.startsWith('/')) return@runCatching null
+            account to path
+        }.getOrNull()
+        internal fun rememberFolderScope(db: SQLiteDatabase, folder: String) {
+            val source = scopedPath(folder) ?: return
+            db.execSQL("INSERT OR IGNORE INTO nexus_artwork_catalog_roots(folder_uri,account,path) VALUES(?,?,?)",
+                arrayOf(folder, source.first, source.second))
+        }
+        private fun comparePaths(a: String, b: String): Int {
+            // SQLite BINARY compares UTF-8 code points; UTF-16 String.compareTo
+            // orders supplementary characters differently from some BMP names.
+            var x = 0; var y = 0
+            while (x < a.length && y < b.length) {
+                val left = a.codePointAt(x); val right = b.codePointAt(y)
+                if (left != right) return left.compareTo(right)
+                x += Character.charCount(left); y += Character.charCount(right)
+            }
+            return (a.length - x).compareTo(b.length - y)
+        }
+    }
+
+    private fun disabledFolders(): List<String> = database.readableDatabase.rawQuery(
+        "SELECT folder_uri FROM library_folders WHERE enabled=0 ORDER BY folder_uri", null,
+    ).use { rows -> buildList { while (rows.moveToNext()) add(rows.getString(0)) } }
+
+    private fun disabled(account: String, path: String, folder: String, roots: List<String>): Boolean = roots.any { root ->
+        if (root == folder) true else scopedPath(root)?.let { (scope, base) ->
+            scope == account && (base == "/" || path == base || path.startsWith(base.trimEnd('/') + "/"))
+        } == true
+    }
+
+    /** Authorization is independent of the file/hash identity; disconnection
+     * excludes existing rows without deleting their metadata or decisions. */
+    fun connectedAccounts(accounts: List<String>, keepGoing: () -> Boolean = { true }) {
+        require(accounts.all(accountPattern::matches))
+        val db = database.writableDatabase
+        db.beginTransactionNonExclusive()
+        try {
+            if (!keepGoing()) throw InterruptedIOException("Catalogue preparation interrupted")
+            db.execSQL("UPDATE nexus_artwork_catalog_accounts SET authorized=0")
+            for (account in accounts.distinct()) {
+                db.execSQL("INSERT OR IGNORE INTO nexus_artwork_catalog_accounts(account) VALUES(?)", arrayOf(account))
+                db.execSQL("UPDATE nexus_artwork_catalog_accounts SET authorized=1 WHERE account=?", arrayOf(account))
+            }
+            db.setTransactionSuccessful()
+        } finally { db.endTransaction() }
+        rememberFolderScopes()
+        adoptExistingScopedRows(keepGoing)
+    }
+
+    private fun rememberFolderScopes() {
+        val db = database.writableDatabase
+        val folders = db.rawQuery("SELECT folder_uri FROM library_folders", null).use {
+            rows -> buildList { while (rows.moveToNext()) add(rows.getString(0)) }
+        }
+        for (folder in folders) rememberFolderScope(db, folder)
+    }
+
+    /** One bounded keyset traversal reconciles prior tree/direct registrations.
+     * Later per-image lookup uses the indexed binding or exact unique URI;
+     * registering 300K images must never run 300K whole-table LIKE scans. */
+    private fun adoptExistingScopedRows(keepGoing: () -> Boolean) {
+        val db = database.writableDatabase
+        var after = 0
+        while (true) {
+            if (!keepGoing() || Thread.currentThread().isInterrupted) throw InterruptedIOException("Catalogue preparation interrupted")
+            val rows = db.rawQuery(
+                "SELECT i.image_id,i.uri FROM images i LEFT JOIN nexus_artwork_catalog_bindings b ON b.image_id=i.image_id " +
+                    "LEFT JOIN nexus_artwork_catalog_exclusions e ON e.image_id=i.image_id " +
+                    "WHERE i.image_id>? AND b.image_id IS NULL AND e.image_id IS NULL ORDER BY i.image_id LIMIT 256", arrayOf(after.toString()),
+            ).use { cursor -> buildList { while (cursor.moveToNext()) add(cursor.getInt(0) to cursor.getString(1)) } }
+            if (rows.isEmpty()) break
+            db.beginTransactionNonExclusive()
+            try {
+                for ((id, uri) in rows) {
+                    if (!keepGoing() || Thread.currentThread().isInterrupted) throw InterruptedIOException("Catalogue preparation interrupted")
+                    val source = scopedPath(uri) ?: continue
+                    // Proven tb3 provenance remains valid when disconnected.
+                    // Register it with default authorization=0 so an old Core
+                    // row cannot bypass the connected-account scope gate.
+                    db.execSQL("INSERT OR IGNORE INTO nexus_artwork_catalog_accounts(account) VALUES(?)", arrayOf(source.first))
+                    val conflicting = db.rawQuery(
+                        "SELECT image_id FROM nexus_artwork_catalog_bindings WHERE account=? AND path=?",
+                        arrayOf(source.first, source.second),
+                    ).use { it.moveToFirst() && it.getInt(0) != id }
+                    if (conflicting) {
+                        db.execSQL("UPDATE nexus_artwork_catalog_bindings SET authorized=0,conflicted=1 WHERE account=? AND path=?",
+                            arrayOf(source.first, source.second))
+                        db.execSQL("INSERT OR REPLACE INTO nexus_artwork_catalog_exclusions(image_id,account,path,reason) VALUES(?,?,?,?)",
+                            arrayOf(id, source.first, source.second, "Ambiguous legacy source identity"))
+                        db.execSQL("INSERT OR REPLACE INTO nexus_artwork_catalog_conflicts(account,path,remote_id,reason,updated_at_ms) VALUES(?,?,0,?,?)",
+                            arrayOf(source.first, source.second, "Multiple existing scoped identities retained", System.currentTimeMillis()))
+                        continue
+                    }
+                    db.execSQL("INSERT OR IGNORE INTO nexus_artwork_catalog_bindings(image_id,account,path) VALUES(?,?,?)",
+                        arrayOf(id, source.first, source.second))
+                }
+                db.setTransactionSuccessful()
+            } finally { db.endTransaction() }
+            after = rows.last().first
+        }
+    }
+
+    /** Resume only the identical complete provider snapshot and folder policy. */
+    fun beginAccount(account: String, generation: Int): String {
+        require(accountPattern.matches(account) && generation > 0)
+        val db = database.writableDatabase
+        val policy = disabledFolders().joinToString("\n")
+        db.beginTransactionNonExclusive()
+        try {
+            val cursor = db.rawQuery(
+                "SELECT generation,cursor_path,complete,policy,authorized FROM nexus_artwork_catalog_accounts WHERE account=?",
+                arrayOf(account),
+            ).use { rows ->
+                check(rows.moveToFirst() && rows.getInt(4) == 1) { "Catalogue account is not authorized" }
+                if (rows.getInt(0) == generation && rows.getInt(2) == 0 && rows.getString(3) == policy)
+                    rows.getString(1) else ""
+            }
+            if (cursor.isEmpty()) db.execSQL(
+                "UPDATE nexus_artwork_catalog_accounts SET generation=?,cursor_path='',complete=0,rows_seen=0,policy=?,updated_at_ms=? WHERE account=?",
+                arrayOf(generation, policy, System.currentTimeMillis(), account),
+            )
+            db.setTransactionSuccessful()
+            return cursor
+        } finally { db.endTransaction() }
+    }
+
+    data class PageResult(val registered: Int, val changed: Int, val excluded: Int, val conflicts: Int, val cursor: String)
+
+    fun importPage(account: String, generation: Int, after: String, entries: List<NexusArtworkCatalogEntry>,
+        keepGoing: () -> Boolean = { true }): PageResult {
+        require(entries.size in 1..256 && accountPattern.matches(account) && generation > 0)
+        require(entries.all { it.account == account } && entries.zipWithNext().all { (a, b) -> comparePaths(a.path, b.path) < 0 })
+        require(comparePaths(entries.first().path, after) > 0)
+        val roots = disabledFolders()
+        val timestamp = System.currentTimeMillis()
+        val db = database.writableDatabase
+        var registered = 0
+        var changed = 0
+        var excluded = 0
+        var conflicts = 0
+        db.beginTransactionNonExclusive()
+        try {
+            val current = db.rawQuery(
+                "SELECT 1 FROM nexus_artwork_catalog_accounts WHERE account=? AND authorized=1 AND generation=? AND cursor_path=? AND complete=0",
+                arrayOf(account, generation.toString(), after),
+            ).use { it.moveToFirst() }
+            check(current) { "Catalogue cursor or authorization changed" }
+            for (entry in entries) {
+                if (!keepGoing() || Thread.currentThread().isInterrupted) throw InterruptedIOException("Catalogue preparation interrupted")
+                require(entry.bytes > 0 && entry.filename.isNotBlank() && entry.mime.startsWith("image/"))
+                require(entry.remoteId >= 0 && entry.modifiedAtMs >= 0 && entry.path.startsWith('/') &&
+                    entry.path.split('/').drop(1).all { it.isNotBlank() && it != "." && it != ".." && '\\' !in it && it.none(Char::isISOControl) })
+                require(entry.filename == entry.path.substringAfterLast('/'))
+                require(scopedPath(entry.uri) == (account to entry.path))
+                require(documentId(entry.uri)?.substringAfterLast('.')?.toLongOrNull() == entry.bytes)
+                require(scopedPath(entry.folderUri)?.first == account && scopedPath(entry.parentUri)?.first == account)
+                val denied = !entry.eligible || disabled(account, entry.path, entry.folderUri, roots)
+                val bindings = db.rawQuery(
+                    "SELECT image_id,path,remote_id,checksum FROM nexus_artwork_catalog_bindings WHERE account=? AND (path=? OR (remote_id>0 AND remote_id=?)) LIMIT 2",
+                    arrayOf(account, entry.path, entry.remoteId.toString()),
+                ).use { rows -> buildList {
+                    while (rows.moveToNext()) add(Binding(rows.getInt(0), rows.getString(1), rows.getLong(2), rows.getString(3)))
+                } }
+                val binding = bindings.firstOrNull()
+                val ambiguousLegacy = db.rawQuery("SELECT 1 FROM nexus_artwork_catalog_exclusions WHERE account=? AND path=? LIMIT 1",
+                    arrayOf(account, entry.path)).use { it.moveToFirst() }
+                if (ambiguousLegacy || bindings.size > 1 || (binding != null && binding.remoteId > 0 && entry.remoteId > 0 && binding.remoteId != entry.remoteId)) {
+                    conflicts++
+                    excluded++
+                    for (conflict in bindings) db.execSQL(
+                        "UPDATE nexus_artwork_catalog_bindings SET authorized=0,conflicted=1,seen_generation=? WHERE image_id=?",
+                        arrayOf(generation, conflict.id),
+                    )
+                    db.execSQL("INSERT OR REPLACE INTO nexus_artwork_catalog_conflicts(account,path,remote_id,reason,updated_at_ms) VALUES(?,?,?,?,?)",
+                        arrayOf(account, entry.path, entry.remoteId, "Provider identity changed; previous recognition retained", timestamp))
+                    // This individual original cannot inherit prior recognition.
+                    // Its durable conflict does not block unrelated valid rows.
+                    continue
+                }
+                val matchedId = binding?.id ?: existingDocument(entry.uri)
+                val old = matchedId?.let { repository.getImageRecordsByIds(listOf(it)).firstOrNull() }
+                if (denied || old?.active == 0) {
+                    excluded++
+                    if (binding != null) db.execSQL(
+                        "UPDATE nexus_artwork_catalog_bindings SET authorized=0,seen_generation=? WHERE image_id=?",
+                        arrayOf(generation, binding.id),
+                    )
+                    continue
+                }
+                val sourceChanged = old != null && (old.sizeBytes != entry.bytes ||
+                    (entry.modifiedAtMs > 0 && (old.modifiedAtMs ?: old.lastModifiedMs ?: 0) != entry.modifiedAtMs) ||
+                    (binding?.checksum?.isNotEmpty() == true && entry.checksum.isNotEmpty() && binding.checksum != entry.checksum))
+                if (old != null && old.uri != entry.uri) {
+                    check(repository.updateImagePathAndClearThumbnails(old.imageId, entry.uri, entry.filename,
+                        entry.folderUri, entry.parentUri, entry.path.substringBeforeLast('/'), entry.path,
+                        old.modifiedAtMs, old.uri)) { "Catalogue source identity conflicts with an existing record" }
+                }
+                repository.registerFolder(entry.folderUri)
+                rememberFolderScope(db, entry.folderUri)
+                val node = StorageNode(entry.uri, entry.filename, false, entry.bytes,
+                    entry.modifiedAtMs.takeIf { it > 0 }, entry.parentUri)
+                val metadata = ScanMetadata(null, null, old?.createdAtMs, node.lastModifiedMs, entry.bytes,
+                    entry.filename.substringAfterLast('.', "").lowercase(Locale.ROOT), entry.mime,
+                    null, null, null, entry.path.substringBeforeLast('/'), entry.path, timestamp)
+                val result = repository.upsertImage(node, entry.folderUri, timestamp, timestamp * 1_000_000L + registered,
+                    metadata, metadataText = old?.metadataText.orEmpty().ifBlank { entry.filename + " " + entry.path },
+                    detectRename = false)
+                check(result.imageId > 0 && (matchedId == null || result.imageId == matchedId))
+                if (old == null) registered++
+                if (sourceChanged) {
+                    changed++
+                    db.delete("thumbnail_cache", "image_uri IN (?,?)", arrayOf(old!!.uri, entry.uri))
+                    db.delete("thumbnail_generation_state", "image_uri IN (?,?)", arrayOf(old.uri, entry.uri))
+                    // A changed source never inherits the previous completed
+                    // inference receipt; manual corrections remain untouched.
+                    FusionResolutionStore(database).markAutomationState(result.imageId, "pending", false, false, false)
+                }
+                val values = ContentValues().apply {
+                    put("image_id", result.imageId); put("account", account); put("path", entry.path)
+                    put("remote_id", entry.remoteId.takeIf { it > 0 } ?: binding?.remoteId ?: 0L)
+                    put("checksum", entry.checksum); put("seen_generation", generation); put("authorized", 1); put("conflicted", 0)
+                }
+                check(db.insertWithOnConflict("nexus_artwork_catalog_bindings", null, values, SQLiteDatabase.CONFLICT_REPLACE) > 0) {
+                    "Catalogue binding could not be saved"
+                }
+                db.delete("nexus_artwork_catalog_conflicts", "account=? AND path=?", arrayOf(account, entry.path))
+            }
+            if (!keepGoing() || Thread.currentThread().isInterrupted) throw InterruptedIOException("Catalogue preparation interrupted")
+            val cursor = entries.last().path
+            db.execSQL("UPDATE nexus_artwork_catalog_accounts SET cursor_path=?,rows_seen=rows_seen+?,updated_at_ms=? WHERE account=? AND generation=?",
+                arrayOf(cursor, entries.size, timestamp, account, generation))
+            db.setTransactionSuccessful()
+            return PageResult(registered, changed, excluded, conflicts, cursor)
+        } finally { db.endTransaction() }
+    }
+
+    private data class Binding(val id: Int, val path: String, val remoteId: Long, val checksum: String)
+
+    /** Prior tree/length variants were reconciled once into the binding table.
+     * Never merge a hash or an unscoped filename across accounts. */
+    private fun existingDocument(uri: String): Int? {
+        return database.readableDatabase.rawQuery(
+            "SELECT image_id FROM images WHERE uri=?", arrayOf(uri),
+        ).use { rows -> if (rows.moveToFirst()) rows.getInt(0) else null }
+    }
+
+    fun finishAccount(account: String, generation: Int) {
+        val db = database.writableDatabase
+        db.beginTransactionNonExclusive()
+        try {
+            db.execSQL("UPDATE nexus_artwork_catalog_bindings SET authorized=0 WHERE account=? AND seen_generation<>?", arrayOf(account, generation))
+            db.execSQL("UPDATE nexus_artwork_catalog_accounts SET complete=1,updated_at_ms=? WHERE account=? AND generation=? AND authorized=1",
+                arrayOf(System.currentTimeMillis(), account, generation))
+            db.setTransactionSuccessful()
+        } finally { db.endTransaction() }
+    }
+
+    fun hasSourceConflict(imageId: Int): Boolean = database.readableDatabase.rawQuery(
+        "SELECT EXISTS(SELECT 1 FROM nexus_artwork_catalog_bindings WHERE image_id=? AND conflicted=1) " +
+            "OR EXISTS(SELECT 1 FROM nexus_artwork_catalog_exclusions WHERE image_id=?)",
+        arrayOf(imageId.toString(), imageId.toString()),
+    ).use { it.moveToFirst() && it.getInt(0) == 1 }
+
+    /** Aggregate evidence only. Call after intake, never from a UI heartbeat. */
+    fun statistics(): Map<String, Any> {
+        val db = database.readableDatabase
+        fun count(sql: String): Long = db.rawQuery(sql, null).use { if (it.moveToFirst()) it.getLong(0) else 0L }
+        return mapOf(
+            "core_total_images" to count("SELECT COUNT(*) FROM images"),
+            "core_active_images" to count("SELECT COUNT(*) FROM images WHERE active=1"),
+            "catalogue_bindings" to count("SELECT COUNT(*) FROM nexus_artwork_catalog_bindings"),
+            "catalogue_conflicts" to count("SELECT COUNT(*) FROM nexus_artwork_catalog_conflicts"),
+            "connected_accounts" to count("SELECT COUNT(*) FROM nexus_artwork_catalog_accounts WHERE authorized=1"),
+            "complete_accounts" to count("SELECT COUNT(*) FROM nexus_artwork_catalog_accounts WHERE authorized=1 AND complete=1"),
+            "core_eligible_pending" to FusionResolutionStore(database).countAutomationImages(false),
+            "core_eligible_all" to FusionResolutionStore(database).countAutomationImages(true),
+        )
+    }
+}

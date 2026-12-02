@@ -4,6 +4,7 @@ import org.junit.Test;
 import static org.junit.Assert.*;
 import java.io.*;
 import java.nio.file.Files;
+import java.nio.charset.StandardCharsets;
 import java.util.concurrent.TimeUnit;
 
 public class NexusPublicationLockProcessTest {
@@ -12,7 +13,7 @@ public class NexusPublicationLockProcessTest {
             System.out.println("WAITING");System.out.flush();
             File root=new File(args[0]);
             NexusPublicationLock.withLock(root,()->{
-                Files.writeString(new File(root,"child-acquired.txt").toPath(),"acquired");
+                Files.write(new File(root,"child-acquired.txt").toPath(),"acquired".getBytes(StandardCharsets.UTF_8));
                 return null;
             });
         }
@@ -28,7 +29,7 @@ public class NexusPublicationLockProcessTest {
                 process[0]=new ProcessBuilder(java,"-cp",classes+File.pathSeparator+production,
                         Probe.class.getName(),root.getPath()).redirectError(ProcessBuilder.Redirect.INHERIT).start();
                 long deadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(5);
-                BufferedReader lines=process[0].inputReader();
+                BufferedReader lines=new BufferedReader(new InputStreamReader(process[0].getInputStream(),StandardCharsets.UTF_8));
                 while(!lines.ready()&&process[0].isAlive()&&System.nanoTime()<deadline){
                     try{Thread.sleep(10);}catch(InterruptedException e){Thread.currentThread().interrupt();throw new IOException(e);}
                 }
@@ -41,7 +42,7 @@ public class NexusPublicationLockProcessTest {
             });
             assertTrue(process[0].waitFor(5,TimeUnit.SECONDS));
             assertEquals(0,process[0].exitValue());
-            assertEquals("acquired",Files.readString(new File(root,"child-acquired.txt").toPath()));
+            assertEquals("acquired",new String(Files.readAllBytes(new File(root,"child-acquired.txt").toPath()),StandardCharsets.UTF_8));
         }finally{if(process[0]!=null&&process[0].isAlive())process[0].destroyForcibly();}
     }
 }

@@ -139,6 +139,7 @@ def check():
     automation_execution_regression()
     preview_cursor_regression()
     review_uri_regression()
+    catalogue_scope_regression()
     viewer=(APP/"java/com/asterion/nexus/NexusImageViewerActivity.kt").read_text(encoding="utf-8")
     router=(APP/"java/com/asterion/nexus/NexusFileOpen.java").read_text(encoding="utf-8")
     assert 'NexusImageViewerActivity.class' in router, "Pictures must open inside Nexus"
@@ -372,6 +373,49 @@ def cloud_account_regression():
             ("account-a","VERIFIED","/Art/art.png",None),("account-b","PENDING",None,"/Art/Artworks")]
     print("PASS: account-scoped ledger migration, durable destinations and isolation SQL fixtures")
 
+def catalogue_scope_regression():
+    store=(ROOT/"fusion/src/main/java/com/ailm/android/runtime/NexusArtworkCatalogStore.kt").read_text(encoding="utf-8")
+    source=(ROOT/"fusion/src/main/java/com/ailm/android/runtime/FusionResolutionStore.kt").read_text(encoding="utf-8")
+    scope=re.search(r'ELIGIBLE_SCOPE = """(.*?)"""',store,re.S).group(1)
+    selection=source.split("private fun eligibleAutomationRows",1)[1].split("fun countAutomationImages",1)[0]
+    pending=re.search(r'else -> """(.*?)"""',selection,re.S).group(1)
+    count_method=source.split("fun countAutomationImages",1)[1].split("fun automationImageBatch",1)[0]
+    cursor=re.search(r'else\s*\n\s*"( AND i\.imported_order[^"\n]+)"',count_method).group(1)
+    with sqlite3.connect(":memory:") as db:
+        db.executescript("""
+        CREATE TABLE images(image_id INTEGER PRIMARY KEY,active INTEGER,folder_uri TEXT,imported_order INTEGER,modified_at_ms INTEGER,last_modified_ms INTEGER);
+        CREATE TABLE library_folders(folder_uri TEXT PRIMARY KEY,enabled INTEGER);
+        CREATE TABLE nexus_artwork_catalog_accounts(account TEXT PRIMARY KEY,authorized INTEGER);
+        CREATE TABLE nexus_artwork_catalog_bindings(image_id INTEGER PRIMARY KEY,account TEXT,path TEXT,authorized INTEGER,conflicted INTEGER);
+        CREATE TABLE nexus_artwork_catalog_exclusions(image_id INTEGER PRIMARY KEY);
+        CREATE TABLE nexus_artwork_catalog_roots(folder_uri TEXT PRIMARY KEY,account TEXT,path TEXT);
+        CREATE TABLE fusion_automation_state(image_id INTEGER PRIMARY KEY,state TEXT,source_modified_at_ms INTEGER);
+        CREATE TABLE fusion_image_fingerprints(image_id INTEGER PRIMARY KEY);
+        INSERT INTO library_folders VALUES('a-root',1),('a-art',1),('local-disabled',0);
+        INSERT INTO nexus_artwork_catalog_accounts VALUES('a',1),('b',0);
+        INSERT INTO nexus_artwork_catalog_roots VALUES('a-root','a','/'),('a-art','a','/Art');
+        """)
+        db.executemany("INSERT INTO images VALUES(?,?,?,?,100,100)",[(i,0 if i==6 else 1,"local-disabled" if i==7 else "a-root",100 if i<8 else 200) for i in range(1,10)])
+        db.executemany("INSERT INTO nexus_artwork_catalog_bindings VALUES(?,?,?,?,?)",[(i,"b" if i==4 else "a","/Other/8" if i==8 else f"/Art/{i}",1,int(i==5)) for i in [1,2,3,4,5,6,8]])
+        db.execute("INSERT INTO nexus_artwork_catalog_exclusions VALUES(9)")
+        db.executemany("INSERT INTO fusion_automation_state VALUES(?,?,100)",[(2,"failed"),(3,"complete"),(8,"retry_required")])
+        db.executemany("INSERT INTO fusion_image_fingerprints VALUES(?)",[(2,),(3,),(8,)])
+        joins=" LEFT JOIN fusion_automation_state s ON s.image_id=i.image_id LEFT JOIN fusion_image_fingerprints fp ON fp.image_id=i.image_id "
+        for base,expected,remaining in [(pending,3,1),("i.active=1",4,2),("i.active=1 AND s.state IN ('failed','retry_required')",2,1)]:
+            sql="SELECT COUNT(*) FROM images i"+joins+"WHERE ("+base+") AND ("+scope+")"
+            assert db.execute(sql).fetchone()[0]==expected
+            assert db.execute(sql+cursor,(100,100,100,2)).fetchone()[0]==remaining
+        db.execute("UPDATE library_folders SET enabled=0 WHERE folder_uri='a-art'")
+        sql="SELECT COUNT(*) FROM images i"+joins+"WHERE ("+pending+") AND ("+scope+")"
+        assert db.execute(sql).fetchone()[0]==1, "A disabled child must exclude already indexed descendants immediately"
+        db.execute("UPDATE nexus_artwork_catalog_accounts SET authorized=0")
+        assert db.execute(sql).fetchone()[0]==0
+    runtime=(ROOT/"fusion/src/main/java/com/ailm/android/runtime/StandaloneRuntime.kt").read_text(encoding="utf-8")
+    workflow=runtime.split("private fun runAutonomousImageWorkflowLocked",1)[1]
+    assert workflow.index("hasSourceConflict(imageId)") < workflow.index("stageAiImageSource(")
+    assert "hasSourceConflict(direct)" in runtime.split("fun nexusArtworkId",1)[1].split("fun nexusArtworkCatalogStore",1)[0]
+    print("PASS: catalogue account/folder/conflict eligibility and exact post-cursor count SQL")
+
 def review_uri_regression():
     source=(ROOT/"fusion/src/main/java/com/ailm/android/runtime/LocalRepository.kt").read_text(encoding="utf-8")
     method=source.split("fun reviewQueue(",1)[1]
@@ -379,10 +423,15 @@ def review_uri_regression():
     with sqlite3.connect(":memory:") as db:
         db.execute("CREATE TABLE images(image_id INTEGER PRIMARY KEY,active INTEGER,uri TEXT)")
         db.execute("CREATE TABLE review_items(review_id INTEGER PRIMARY KEY,image_id INTEGER,image_uri TEXT)")
+        db.execute("CREATE TABLE nexus_artwork_catalog_bindings(image_id INTEGER PRIMARY KEY,conflicted INTEGER)")
+        db.execute("CREATE TABLE nexus_artwork_catalog_exclusions(image_id INTEGER PRIMARY KEY)")
         db.executemany("INSERT INTO images VALUES(?,?,?)",[(1,1,"content://current"),(2,0,"content://inactive")])
         db.executemany("INSERT INTO review_items VALUES(?,?,?)",[(10,1,"content://old"),(11,2,"content://stale"),(12,9,"content://missing"),(13,None,"content://legacy")])
         rows=db.execute("SELECT r.review_id, "+expression+" FROM review_items r LEFT JOIN images i ON i.image_id=r.image_id ORDER BY r.review_id").fetchall()
         assert rows==[(10,"content://current"),(11,""),(12,""),(13,"content://legacy")],rows
+        db.execute("INSERT INTO nexus_artwork_catalog_bindings VALUES(1,1)")
+        conflict=db.execute("SELECT "+expression+" FROM review_items r LEFT JOIN images i ON i.image_id=r.image_id WHERE r.review_id=10").fetchone()[0]
+        assert conflict=="", "Replaced provider original must not inherit the previous Review image identity"
     print("PASS: Review resolves live image identity without reopening stale or deleted originals")
 
 def preview_cursor_regression():
@@ -426,12 +475,40 @@ def automation_execution_regression():
     assert 'payload["automation_generation"]' in workflow and 'automationRunIsCurrent(generation)' in workflow
     assert 'commitAutomationResult(generation)' in workflow
     assert 'AutomationEnrichmentRunner.run(' in workflow
-    assert '} + "nsfw_classification").distinct()' in workflow, "Required safety inference cannot disappear when a model is missing"
+    assert 'AutomationContentRatingPolicy.stages(availableEarlyStages, fusionClassifier)' in workflow
+    rating_policy=(ROOT/"fusion/src/main/java/com/ailm/android/runtime/AutomationContentRatingPolicy.kt").read_text(encoding="utf-8")
+    assert 'FusionNsfwRatingPolicy.hasEvaluatedArtworkHead(nativeResult)' in rating_policy
+    assert 'availableEnrichment + "nsfw_classification"' in rating_policy, "Missing actual rating-head output cannot erase the safety obligation"
+    assert 'AutomationContentRatingPolicy.missingModel(stages, nativeContentHeadAvailable)' in runtime
     worker=(ROOT/"fusion/src/main/java/com/ailm/android/workers/SetupWorkers.kt").read_text(encoding="utf-8")
     assert '"automation_generation" to generation' in worker
     assert 'expectedGeneration = generation' in worker
     assert 'registerAutomationWork(generation)' in worker
     assert 'finishAutomationControl(generation)' in worker
+    recovery=worker.split("class AutomationRecoveryWorker(",1)[1].split("class LibraryAutomationWorker(",1)[0]
+    assert 'withAutomationAdmission' in recovery and 'fresh["automation_generation"] != requestedGeneration' in recovery
+    assert 'fresh["automation_status"] != priorStatus || activeWork()' in recovery
+    viewmodel=(ROOT/"fusion/src/main/java/com/ailm/android/ui/viewmodel/AppViewModel.kt").read_text(encoding="utf-8")
+    start=viewmodel.split("fun startLibraryAutomation(",1)[1].split("fun pauseLibraryAutomation(",1)[0]
+    assert 'withAutomationAdmission' in start
+    assert start.index('ensureRecoveryScheduled(')<start.index('prepareAutomationRun(')
+    assert 'prepareNexusArtworkCatalog(' not in start, "Remote catalogue intake must run after durable Start/WorkManager registration"
+    library_worker=worker.split("class LibraryAutomationWorker(",1)[1]
+    assert library_worker.index('prepareNexusArtworkCatalog(')<library_worker.index('val firstBatch =')
+    assert library_worker.index('safeForeground(')<library_worker.index('prepareNexusArtworkCatalog(')
+    assert 'if (total <= 0 && cursorId == 0)' not in library_worker, "A verified zero-match catalogue count must retain its exact saved scope"
+    assert 'runInterruptible(Dispatchers.IO) { StandaloneRuntime.prepareNexusArtworkCatalog(generation) }' in library_worker
+    assert 'if (beforeCatalog["catalog_prepared"] != true)' in library_worker
+    assert 'failedOnly = beforeCatalog["failed_only"] == true' in library_worker
+    assert 'afterImportedOrder = (beforeCatalog["cursor_order"] as? Number)' in library_worker
+    assert 'markAutomationCatalogPrepared(generation,' in library_worker
+    preparation=runtime.split("fun prepareAutomationRun(",1)[1].split("fun requestAutomationPause(",1)[0]
+    assert preparation.count('.commit()')==1
+    for token in ('automationRuns.begin(expectedGeneration)', 'automationControlEditor(state, message)',
+                  'putInt(AUTOMATION_CURSOR_IMAGE_KEY, 0)', 'putBoolean(AUTOMATION_FORCE_ALL_KEY, forceAll)',
+                  'putBoolean(AUTOMATION_CATALOG_PREPARED_KEY, false)',
+                  'putBoolean("failed_only", failedOnly)', 'putInt(AUTOMATION_TOTAL_KEY, total.coerceAtLeast(0))'):
+        assert token in preparation, "Queued run generation, scope, cursor and counters must commit together"
     detector=(ROOT/"fusion/src/main/java/com/ailm/android/runtime/AnimePersonDetector.kt").read_text(encoding="utf-8")
     korean=(ROOT/"fusion/src/main/java/com/ailm/android/runtime/ai/NexusKoreanBookOcr.kt").read_text(encoding="utf-8")
     for source in (detector,korean):

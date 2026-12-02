@@ -1,5 +1,7 @@
 package com.ailm.android.runtime
 
+import kotlinx.coroutines.sync.Mutex
+
 /** Durable generation checks make Stop/Pause win over delayed worker results.
  * Read and write callbacks use the same persistent state; all transitions and
  * cursor publication share this lock. No in-memory generation survives alone.
@@ -10,6 +12,14 @@ internal class AutomationRunController(
 ) {
     data class State(val generation: Long, val status: String, val paused: Boolean)
     private val lock = Any()
+    private val admission = Mutex()
+
+    /** Preparation and registration share admission, but Stop/Pause do not
+     * wait for model readiness or catalogue counting to finish. */
+    suspend fun <T> admit(action: suspend () -> T): T {
+        admission.lock()
+        try { return action() } finally { admission.unlock() }
+    }
 
     fun snapshot(): State = synchronized(lock) { read() }
 
@@ -18,11 +28,11 @@ internal class AutomationRunController(
         state.generation == generation && !state.paused && state.status !in setOf("paused", "pausing", "stopped")
     }
 
-    fun begin(expectedGeneration: Long): Long? = synchronized(lock) {
+    fun begin(expectedGeneration: Long, save: (State) -> Unit = write): Long? = synchronized(lock) {
         val old = read()
         if (old.generation != expectedGeneration) return null
         val next = State(Math.addExact(old.generation, 1L), "queued", false)
-        write(next)
+        save(next)
         next.generation
     }
 
