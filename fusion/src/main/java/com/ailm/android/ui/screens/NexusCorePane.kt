@@ -122,6 +122,8 @@ private fun NexusAutomationActivity(vm:AppViewModel,onRoute:(String)->Unit,activ
     val paused=status in setOf("paused","stopped","interrupted")
     val ready=info["automation_readiness_ready"]==true
     val waitingForKnowledge=info["automation_readiness_deferred_knowledge_reconciliation"]==true
+    val waitingForModel=info["automation_readiness_deferred_model_installation"]==true
+    val waitingForSetup=waitingForKnowledge||waitingForModel
     fun count(key:String)=(info["automation_"+key] as? Number)?.toInt()?.coerceAtLeast(0)?:0
     val total=count("total")
     val processed=count("processed")
@@ -212,8 +214,8 @@ private fun NexusAutomationActivity(vm:AppViewModel,onRoute:(String)->Unit,activ
                     Button(onClick={
                         if(paused)vm.resumeLibraryAutomation(context)
                         else start()
-                    }){Text(if(paused)"Resume" else if(waitingForKnowledge)"Queue organisation" else "Organise")}
-                    if(!ready&&!waitingForKnowledge)TextButton(onClick={onRoute("Core:Automation")}){Text("Setup")}
+                    }){Text(if(paused)"Resume" else if(waitingForSetup)"Queue organisation" else "Organise")}
+                    if(!ready&&!waitingForSetup)TextButton(onClick={onRoute("Core:Automation")}){Text("Setup")}
                 }
                 if(reviews>0)TextButton(onClick={onRoute("Review")}){Text("$reviews to review")}
             }

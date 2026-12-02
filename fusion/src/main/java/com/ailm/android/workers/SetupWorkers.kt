@@ -377,8 +377,8 @@ class LibraryAutomationWorker(
             // durable image cursor. A permanent migration error still follows
             // the normal explicit failed path below.
             val startupReadiness = StandaloneRuntime.automationReadiness()
-            if (AutomationStartPolicy.decide(startupReadiness) ==
-                AutomationStartPolicy.Decision.WAIT_FOR_KNOWLEDGE) {
+            val startDecision=AutomationStartPolicy.decide(startupReadiness)
+            if(startDecision in setOf(AutomationStartPolicy.Decision.WAIT_FOR_KNOWLEDGE,AutomationStartPolicy.Decision.WAIT_FOR_MODEL)){
                 val current = StandaloneRuntime.automationStatus()
                 StandaloneRuntime.updateAutomationStatus(
                     status = "queued",
@@ -387,8 +387,9 @@ class LibraryAutomationWorker(
                     failed = (current["automation_failed"] as? Number)?.toInt() ?: 0,
                     review = (current["automation_review"] as? Number)?.toInt() ?: 0,
                     skipped = (current["automation_skipped"] as? Number)?.toInt() ?: 0,
-                    message = "Waiting for safe Knowledge reconciliation; " +
-                        "automation will resume automatically. No images failed.",
+                    message = if(startDecision==AutomationStartPolicy.Decision.WAIT_FOR_MODEL)
+                        "Waiting for bundled visual model verification; no image attempted."
+                    else "Waiting for safe Knowledge reconciliation; automation will resume automatically. No images failed.",
                 )
                 return Result.retry()
             }

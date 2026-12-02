@@ -3147,7 +3147,15 @@ object StandaloneRuntime {
         // The specialist fixed-head native classifier is mandatory.
         val nativeAvailable = resolvedNativeTaggerModel() != null
         val missingStages = mutableListOf<String>()
-        if (!nativeAvailable) missingStages += "native_visual_tagger"
+        if (!nativeAvailable){
+            missingStages += "native_visual_tagger"
+            localAiManager.requestBundledArtworkTaggerInstallation()
+            if(localAiManager.bundledArtworkTaggerState()=="installing")return mapOf(
+                "ready" to false,"state" to "initializing","stages" to stages,
+                "missing_stages" to missingStages,"character_knowledge_ready" to hasCharacterKnowledge,
+                "deferred_model_installation" to true,
+                "message" to "Preparing the bundled visual classifier. Organisation will start after model verification.")
+        }
 
         return when {
             stages.isEmpty() && missingStages.isNotEmpty() -> mapOf(

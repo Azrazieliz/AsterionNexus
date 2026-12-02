@@ -1080,6 +1080,7 @@ class AppViewModel : ViewModel() {
         }
     }
 
+    private val automationStartActive=java.util.concurrent.atomic.AtomicBoolean(false)
     fun startLibraryAutomation(
         context: Context,
         forceAll: Boolean = false,
@@ -1089,7 +1090,9 @@ class AppViewModel : ViewModel() {
     ) {
         // All SQLite counting and model readiness work is off the UI thread.
         val appContext = context.applicationContext
+        if(!automationStartActive.compareAndSet(false,true))return
         runIoAction {
+            try {
             StandaloneRuntime.initialize(appContext)
             // KEEP alone is insufficient: resetting the persistent cursor
             // BEFORE enqueueUniqueWork could corrupt a still-running job.
@@ -1113,8 +1116,9 @@ class AppViewModel : ViewModel() {
             // Preserve the user's Start request as a WorkManager job instead
             // of marking all 22K+ images failed before any was attempted.
             val startDecision = AutomationStartPolicy.decide(readiness)
-            val waitingForKnowledge =
-                startDecision == AutomationStartPolicy.Decision.WAIT_FOR_KNOWLEDGE
+            val waitingForKnowledge = startDecision == AutomationStartPolicy.Decision.WAIT_FOR_KNOWLEDGE
+            val waitingForModel = startDecision == AutomationStartPolicy.Decision.WAIT_FOR_MODEL
+            val waitingForSetup = waitingForKnowledge || waitingForModel
             if (startDecision == AutomationStartPolicy.Decision.BLOCKED) {
                 val message = readiness["message"]?.toString().orEmpty()
                     .ifBlank { "Automation prerequisites are not execution-ready." }
@@ -1134,7 +1138,7 @@ class AppViewModel : ViewModel() {
                 refreshLocalAiStateInternal()
                 return@runIoAction
             }
-            if (!waitingForKnowledge) StandaloneRuntime.repairLegacyIncompleteAutomationStates()
+            if (!waitingForSetup) StandaloneRuntime.repairLegacyIncompleteAutomationStates()
             val previous = StandaloneRuntime.automationStatus()
             val checkpoint = StandaloneRuntime.automationCheckpoint()
             val status = previous["automation_status"]?.toString().orEmpty()
@@ -1154,7 +1158,7 @@ class AppViewModel : ViewModel() {
             if (retryPending) effectiveForceAll = false
             if (failedOnly) StandaloneRuntime.resetAutomationCheckpoint(false, failedOnly = true)
             else if (!resume || retryPending) StandaloneRuntime.resetAutomationCheckpoint(effectiveForceAll)
-            val total = if (waitingForKnowledge && !(resume && !retryPending)) {
+            val total = if (waitingForSetup && !(resume && !retryPending)) {
                 // Real image count is refreshed by the worker after the
                 // database migration finishes. Never reuse a stale 22K count.
                 0
@@ -1173,6 +1177,7 @@ class AppViewModel : ViewModel() {
                 skipped = if (resume && !retryPending) (previous["automation_skipped"] as? Number)?.toInt() ?: 0 else 0,
                 message = if (waitingForKnowledge)
                     "Analysis queued; automatic start after safe Knowledge reconciliation. No image failed."
+                    else if(waitingForModel) "Analysis queued; automatic start after visual model verification."
                     else if (resume) "Resuming automation from last saved image checkpoint."
                     else if (total == 0) "Nothing to process."
                     else if (failedOnly) "Retrying $total failed or retryable image(s)."
@@ -1190,11 +1195,13 @@ class AppViewModel : ViewModel() {
                 _uiState.value = _uiState.value.copy(
                     lastActionMessage = if (waitingForKnowledge)
                         "Analysis queued; awaiting safe Knowledge reconciliation."
+                    else if(waitingForModel) "Analysis queued; preparing the visual model."
                     else if (resume) "Automation resumed." else "Automation queued.",
                     errorMessage = null,
                 )
             }
             refreshLocalAiStateInternal()
+            } finally { automationStartActive.set(false) }
         }
     }
 

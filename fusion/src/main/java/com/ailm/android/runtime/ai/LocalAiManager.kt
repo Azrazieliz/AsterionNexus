@@ -118,6 +118,8 @@ class LocalAiManager(
 
     @Volatile
     private var bundledTaggerInstallRequested = false
+    @Volatile private var bundledTaggerState="idle"
+    fun bundledArtworkTaggerState():String=bundledTaggerState
 
     fun initialize() {
         if (initialized) {
@@ -182,8 +184,10 @@ class LocalAiManager(
         synchronized(this) {
             if (bundledTaggerInstallRequested) return
             bundledTaggerInstallRequested = true
+            bundledTaggerState="installing"
         }
         runCatching { bootstrapBundledArtworkTagger() }.onFailure {
+            bundledTaggerState="failed"
             Log.e(TAG, "Deferred bundled visual model setup could not start", it)
         }
     }
@@ -199,9 +203,11 @@ class LocalAiManager(
         // the earlier installed artifact intact and admit this upgrade as a
         // distinct version so existing users actually receive new RT labels.
         val version = "3.0.1"
-        if (repository.getModel(modelId, version)?.let(::modelArtifactsPresent) == true) return
+        if (repository.getModel(modelId, version)?.let(::modelArtifactsPresent) == true &&
+            modelTaskExecutionReadiness(modelId,version,"tag_prediction")["ready"]==true){bundledTaggerState="ready";return}
         val assetName = "bundled_wd_vit_v3.zip"
         if (appContext.assets.list("")?.contains(assetName) != true) {
+            bundledTaggerState="unavailable"
             Log.w("AsterionBundledTagger", "Alternate bundled model asset is missing")
             return
         }
@@ -239,8 +245,10 @@ class LocalAiManager(
                     "Bundled visual model not execution ready: ${readiness["message"]}"
                 }
                 staged.delete()
+                bundledTaggerState="ready"
                 Log.i("AsterionBundledTagger", "Installed and registered WD ViT v3 for native Fusion tagging")
             }.onFailure { error ->
+                bundledTaggerState="failed"
                 Log.e("AsterionBundledTagger", "Bundled visual classifier is not ready", error)
             }
         }

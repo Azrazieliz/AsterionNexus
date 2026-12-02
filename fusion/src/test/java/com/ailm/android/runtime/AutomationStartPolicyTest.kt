@@ -21,6 +21,10 @@ class AutomationStartPolicyTest {
                 "missing_stages" to listOf("fusion_knowledge_reconciliation"),
             )))
     }
+    @Test fun modelPreparationQueuesButFailedInstallationDoesNotBypassReadiness() {
+        assertEquals(AutomationStartPolicy.Decision.WAIT_FOR_MODEL,AutomationStartPolicy.decide(mapOf("ready" to false,"deferred_model_installation" to true)))
+        assertEquals(AutomationStartPolicy.Decision.BLOCKED,AutomationStartPolicy.decide(mapOf("ready" to false,"deferred_model_installation" to false)))
+    }
     @Test fun finishedMigrationAllowsActualInference() {
         assertEquals(AutomationStartPolicy.Decision.RUN,
             AutomationStartPolicy.decide(mapOf("ready" to true)))
