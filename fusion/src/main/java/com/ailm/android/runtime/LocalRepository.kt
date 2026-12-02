@@ -865,7 +865,7 @@ class LocalRepository(
     fun reviewQueue(limit: Int = 250, beforeTime: Long = Long.MAX_VALUE, beforeId: Long = Long.MAX_VALUE): List<Map<String, Any>> {
         val rows = mutableListOf<Map<String, Any>>()
         val sql = """
-            SELECT r.review_id, r.image_uri, COALESCE(r.image_id, 0), r.status, r.review_type,
+            SELECT r.review_id, CASE WHEN i.image_id IS NOT NULL THEN CASE WHEN i.active=1 THEN COALESCE(i.uri,'') ELSE '' END WHEN COALESCE(r.image_id,0)=0 THEN COALESCE(r.image_uri,'') ELSE '' END, COALESCE(r.image_id, 0), r.status, r.review_type,
                    COALESCE(r.reason, ''), r.payload_json, r.correction_json, r.last_updated_ms,
                    COALESCE(i.filename, ''), COALESCE(i.folder_uri, ''),
                    COALESCE(s.state, 'unknown'), COALESCE(s.pipeline_complete, 0),
@@ -909,10 +909,14 @@ class LocalRepository(
                         ". Remaining: " + missingFamilies.joinToString(", ") +
                         ". Review the affected subject to continue."
                 } else originalReason
+                val currentUri=cursor.getString(1).orEmpty()
                 rows += mapOf(
                     "id" to cursor.getLong(0).toString(),
                     "item_id" to cursor.getLong(0).toString(),
-                    "path" to cursor.getString(1),
+                    "path" to currentUri,
+                    "uri" to currentUri,
+                    "file_url" to currentUri,
+                    "thumbnail_url" to (if(currentUri.isBlank()) "" else durableThumbnailUri(currentUri) ?: currentUri),
                     "image_id" to cursor.getInt(2),
                     "status" to cursor.getString(3),
                     "review_type" to cursor.getString(4),

@@ -23,6 +23,12 @@ class ArtworkPreviewSourcesTest {
         assertNull(ArtworkPreviewSources.fromImage(emptyMap()).preferred)
     }
 
+    @Test fun reviewPathIsAnOriginalButNeverOverridesCurrentIndexedUri() {
+        assertEquals("content://gallery/current",ArtworkPreviewSources.fromImage(mapOf("file_url" to "content://gallery/current","path" to "content://gallery/stale")).original)
+        assertEquals("content://gallery/review",ArtworkPreviewSources.fromImage(mapOf("path" to "content://gallery/review")).original)
+        assertNull(ArtworkPreviewSources.fromImage(mapOf("path" to "")).original)
+    }
+
     @Test fun legacyIndexedImageUriIsRetained() {
         val sources = ArtworkPreviewSources.fromImage(mapOf("uri" to "content://gallery/9"))
         assertEquals("content://gallery/9", sources.original)

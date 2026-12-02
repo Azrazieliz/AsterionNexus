@@ -146,6 +146,11 @@ class NexusPremiumHomeActivity : ComponentActivity() {
         restore(routeHistory.removeAt(routeHistory.lastIndex))
         return true
     }
+    private fun nexusOriginalUri(raw:String):Uri?{
+        if(raw.isBlank())return null
+        if(raw.startsWith("/"))return Uri.fromFile(File(raw))
+        return Uri.parse(raw).takeIf{it.scheme in setOf("content","file")}
+    }
     private var previewEnabled by mutableStateOf(false)
     private val batch=80
     private val navigation by lazy { getSharedPreferences("nexus_library_navigation",MODE_PRIVATE) }
@@ -160,7 +165,7 @@ class NexusPremiumHomeActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         activeSection=savedInstanceState?.getString("nexus_section") ?:
             navigation.getString("section","Home").orEmpty().ifBlank{"Home"}
-        routeHistory.addAll(savedInstanceState?.getStringArrayList("nexus_route_history").orEmpty().mapNotNull(NexusNavigationFrame::decode))
+        routeHistory.addAll(savedInstanceState?.getStringArrayList("nexus_route_history").orEmpty().mapNotNull(NexusNavigationFrame.Companion::decode))
         cloudMedia=savedInstanceState?.getBoolean("nexus_cloud",true) ?: navigation.getBoolean("cloud_media",true)
         cloudAccountScope=savedInstanceState?.getString("nexus_account") ?: navigation.getString("cloud_account_scope","").orEmpty()
         category=savedInstanceState?.getString("nexus_category") ?:
@@ -186,6 +191,20 @@ class NexusPremiumHomeActivity : ComponentActivity() {
         }
         setContent{
             NexusSkin {
+                val owner=this@NexusPremiumHomeActivity
+                val opener=com.ailm.android.ui.screens.NexusArtworkOpener{raw,title->
+                    val uri=nexusOriginalUri(raw)
+                    if(uri==null)false else runCatching{NexusFileOpen.open(owner,uri,"image/*",title);true}.getOrElse{
+                        android.widget.Toast.makeText(owner,"Original unavailable: "+it.javaClass.simpleName,android.widget.Toast.LENGTH_LONG).show();false
+                    }
+                }
+                val renderer:com.ailm.android.ui.screens.NexusArtworkRenderer={raw,title,modifier,tap,zoom->
+                    val uri=nexusOriginalUri(raw)
+                    if(uri!=null)NexusImageSurface(NexusGalleryItem(raw,uri,"image/*",title),modifier,onTap=tap,onZoom=zoom)
+                    else Box(modifier,contentAlignment=Alignment.Center){Text("Original location is unavailable")}
+                }
+                CompositionLocalProvider(com.ailm.android.ui.screens.LocalNexusArtworkOpener provides opener,
+                    com.ailm.android.ui.screens.LocalNexusArtworkRenderer provides renderer){
                 NexusHome(
                     records=records,
                     section=activeSection,
@@ -225,6 +244,7 @@ class NexusPremiumHomeActivity : ComponentActivity() {
                         }.onFailure{error="Cannot open selection: "+it.javaClass.simpleName}
                     }
                 )
+                }
                 if(directDialog)NexusAcquireDialog(
                     onCancel={directDialog=false},
                     onConfirm={url->

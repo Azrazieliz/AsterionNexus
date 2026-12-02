@@ -101,6 +101,15 @@ fun NexusCorePane(section:String,onRoute:(String)->Unit,activityExtras:@Composab
 }
 internal val LocalEmbeddedCore=staticCompositionLocalOf{false}
 
+/** Host-supplied original image renderer. Fusion remains independently
+ * buildable; Nexus uses its single original-resolution image surface. */
+fun interface NexusArtworkOpener {
+    fun open(uri:String,title:String):Boolean
+}
+val LocalNexusArtworkOpener=staticCompositionLocalOf<NexusArtworkOpener?>{null}
+typealias NexusArtworkRenderer = @Composable (String,String,Modifier,()->Unit,(Boolean)->Unit)->Unit
+val LocalNexusArtworkRenderer=staticCompositionLocalOf<NexusArtworkRenderer?>{null}
+
 /** Media processing activity uses the existing Core job and checkpoint APIs.
  * Specialist settings remain contextual; no separate scheduler or review state. */
 @Composable

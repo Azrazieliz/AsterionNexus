@@ -2558,6 +2558,10 @@ private fun ImageViewerScreen(
         val title = artworkDisplayTitle(selected)
         val imageId = selected.imageId()
         val visualSources = ArtworkPreviewSources.fromImage(selected)
+        val sharedRenderer=LocalNexusArtworkRenderer.current
+        val sharedOpener=LocalNexusArtworkOpener.current
+        val original=visualSources.original
+        val nativeViewer=sharedRenderer!=null && !original.isNullOrBlank()
         val shownImage = if (useOriginalResolution) visualSources.original
             else visualSources.preferred
         val fallbackImage = if (useOriginalResolution) visualSources.preferred
@@ -2590,7 +2594,17 @@ private fun ImageViewerScreen(
                 // Keep the native Core controls without another image surface.
             }else if (!shownImage.isNullOrBlank() || !imageUrl.isNullOrBlank()) {
                 val artwork: @Composable (Modifier) -> Unit = { viewport ->
-                    Box(
+                    if(nativeViewer && sharedRenderer!=null && original!=null){
+                        Box(viewport.pointerInput(selectedId,imageScale){
+                            if(imageScale<=1.05f)detectHorizontalDragGestures(
+                                onHorizontalDrag={_,delta->swipeAccumLocal+=delta},
+                                onDragEnd={finishSwipe()},onDragCancel={swipeAccumLocal=0f})
+                        }){
+                            sharedRenderer(original,title,Modifier.fillMaxSize(),
+                                { if(!fullScreen && sharedOpener?.open(original,title)!=true)fullScreen=true },
+                                {zoomed->imageScale=if(zoomed)2f else 1f})
+                        }
+                    }else Box(
                     modifier = viewport
                         .background(Color.Black)
                         .pointerInput(selectedId, imageScale) {
@@ -2708,6 +2722,9 @@ private fun ImageViewerScreen(
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     if(!metadataOnly){
+                    if(nativeViewer && original!=null){
+                        AssistChip(onClick={if(sharedOpener?.open(original,title)!=true)fullScreen=true},label={Text("Open original")})
+                    }else{
                     AssistChip(
                         onClick = {
                             imageScale = 1f
@@ -2721,6 +2738,7 @@ private fun ImageViewerScreen(
                         onClick = { useOriginalResolution = !useOriginalResolution },
                         label = { Text(if (useOriginalResolution) "Use preview" else "View original") },
                     )
+                    }
                     }
                     AssistChip(
                         onClick = { showMetadata = !showMetadata },
@@ -2924,7 +2942,8 @@ private fun ReviewSourcePreview(
     onOpenOriginal: (String) -> Unit,
 ) {
     val visual=ArtworkPreviewSources.fromImage(item)
-    val uri=visual.original ?: item["path"]?.toString()?.takeIf{it.isNotBlank()} ?: ""
+    val uri=visual.original.orEmpty()
+    val opener=LocalNexusArtworkOpener.current
     val name = artworkDisplayTitle(item)
     val tagged = (item["canonical_tag_count"] as? Number)?.toInt() ?: 0
     val tagNames = item["canonical_tags"]?.toString().orEmpty()
@@ -2941,10 +2960,16 @@ private fun ReviewSourcePreview(
             artworkSource = uri,
             showRetry = true,
             contentDescription = "Artwork under review",
-            modifier = Modifier.fillMaxWidth().height(320.dp).clickable { onOpenOriginal(uri) },
+            modifier = Modifier.fillMaxWidth().height(320.dp).clickable { if(opener?.open(uri,name)!=true)onOpenOriginal(uri) },
             contentScale = ContentScale.Fit,
             preferPreview = true,
         )
+        if(opener!=null){
+            Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){
+                TextButton(onClick={if(!opener.open(uri,name))onOpenOriginal(uri)}){Text("Open original")}
+                TextButton(onClick={onOpenOriginal(uri)}){Text("Recognition details")}
+            }
+        }
     } else {
         Text("Original location unavailable. Refresh Review before correcting visual observations.",color=MaterialTheme.colorScheme.error)
     }
@@ -7212,6 +7237,7 @@ private fun ImageTile(
         }
     }
     Box(modifier = modifier, contentAlignment = Alignment.Center) {
+    if (resolvedModel == null && !imageFailed) CircularProgressIndicator(modifier=Modifier.size(24.dp),strokeWidth=2.dp)
     if (resolvedModel != null) androidx.compose.runtime.key(attempt) { AsyncImage(
         model = resolvedModel,
         contentDescription = contentDescription,
