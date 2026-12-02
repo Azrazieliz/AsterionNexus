@@ -63,9 +63,16 @@ internal object NexusMediaPreviews {
             cloud.requireScope(scope)
             val path = FgTeraboxDocumentsProvider.cloudPath(uri)
             val length = if (size >= 0) size else FgTeraboxDocumentsProvider.sizeHint(uri)
+            val indexed=if(modified<=0||objectId.isEmpty())
+                com.openlocal.office.core.FgTeraboxSearchIndex.cachedPreviewMetadata(context,cloud,path,length)
+                else null
+            val compatible=indexed?.takeIf{modified<=0||it.modified==modified}
+            val revision=if(modified>0)modified else compatible?.modified?:0L
+            val id=objectId.ifEmpty{compatible?.objectId.orEmpty()}
+            val actualSize=if(length>=0)length else compatible?.size?:-1L
             // The common service checks both memory and persistent derived
             // pixels BEFORE opening even a small provider thumbnail.
-            val bitmap = FgRounderOriginalPreviews(context,cloud).loadPreview(path,length,modified,objectId,parent,page,true)
+            val bitmap = FgRounderOriginalPreviews(context,cloud).loadPreview(path,actualSize,revision,id,parent?:compatible?.parent,if(page>0)page else compatible?.page?:-1,true)
             cloud.requireScope(scope)
             return bitmap
         }

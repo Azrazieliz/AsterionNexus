@@ -679,12 +679,7 @@ private fun cloudPreview(
                     if (known == true) return@runInterruptible null to true
                 }
                 val image = if (book) {
-                    com.openlocal.office.core.FgDerivedPreviewCache.load(context,
-                        com.openlocal.office.core.FgDerivedPreviewCache.identity("book",item.version)){
-                        com.openlocal.office.core.FgDerivedPreviewCache.Produced(
-                            ReaderCovers.open(context,item.uri,item.name,item.size,item.modified).use{FgRounderOriginalPreviews.decodePreview(it)},
-                            item.modified>0)
-                    }
+                    ReaderCovers.load(context,item.uri,item.name,item.size,item.modified,item.objectId)
                 } else if (item.mime.startsWith("image/") || item.mime.startsWith("video/")) {
                     NexusMediaPreviews.load(context,item.uri,item.version,item.size,item.modified,item.parent,item.listingPage,
                         objectId=item.objectId)

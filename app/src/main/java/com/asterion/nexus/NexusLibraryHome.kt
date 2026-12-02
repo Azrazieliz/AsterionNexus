@@ -208,8 +208,11 @@ private fun ContinuationPreview(entry:NexusRegistry.Continuation,video:Boolean,e
                             revision?.get(3)?.toLongOrNull()?:0L,parent,-1,
                             objectId=revision?.get(1).orEmpty())
                     }
-                    else com.openlocal.office.core.ReaderCovers.open(context,uri,entry.name(),file.size,0L)
-                        .use{BitmapFactory.decodeStream(it)}
+                    else {
+                        val revision=entry.identity().split(':').takeIf{it.size==4&&it[0]==file.scope}
+                        com.openlocal.office.core.ReaderCovers.load(context,uri,entry.name(),file.size,
+                            revision?.get(3)?.toLongOrNull()?:0L,revision?.get(1).orEmpty())
+                    }
                 }else {
                     val item=NexusRegistry(context).find(uri.lastPathSegment)
                     item?.let{NexusContentThumbnail.load(context,it)}

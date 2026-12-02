@@ -26,67 +26,67 @@ public final class ReaderCovers {
         return FgTeraboxDocumentsProvider.AUTHORITY.equals(uri.getAuthority()) &&
             (isArchive(name)||"folder-cover.jpg".equals(name));
     }
+    private static final class CoverIdentity {
+        final String key,scope;
+        final FgTeraboxClient cloud;
+        final boolean durable;
+        CoverIdentity(Context ctx,Uri uri,long size,long modified,String objectId)throws IOException{
+            if(uri==null)throw new IOException("Missing cover identity");
+            cloud=FgTeraboxDocumentsProvider.AUTHORITY.equals(uri.getAuthority())?
+                FgTeraboxDocumentsProvider.clientForUri(ctx,uri):null;
+            scope=cloud==null?"":cloud.metadataScope();
+            if(cloud!=null){
+                cloud.requireScope(scope);
+                String path=FgTeraboxDocumentsProvider.cloudPath(uri);
+                FgTeraboxSearchIndex.PreviewMetadata indexed=(modified<=0||objectId.isEmpty())?
+                    FgTeraboxSearchIndex.cachedPreviewMetadata(ctx,cloud,path,size):null;
+                if(indexed!=null&&(modified<=0||modified==indexed.modified)){
+                    if(modified<=0)modified=indexed.modified;
+                    if(objectId.isEmpty())objectId=indexed.objectId;
+                    if(size<0)size=indexed.size;
+                }
+                key=FgDerivedPreviewCache.cloudIdentity(scope,path,objectId,size,modified,"book-cover");
+            }else key=FgDerivedPreviewCache.identity("book-cover",uri.toString(),Long.toString(size),Long.toString(modified));
+            durable=modified>0&&size>=0;
+        }
+        void verify()throws IOException{if(cloud!=null)cloud.requireScope(scope);}
+    }
     public static boolean hasCached(Context ctx,Uri uri,long size,long modified){
-        if(uri==null)return false;
-        File file=new File(new File(ctx.getFilesDir(),"covers-v4-detail"),
-            hash(uri.toString()+"|"+size+"|"+modified)+".jpg");
-        return file.isFile()&&file.length()>0;
+        try{
+            CoverIdentity identity=new CoverIdentity(ctx,uri,size,modified,"");
+            return FgDerivedPreviewCache.hasCached(ctx,identity.key);
+        }catch(IOException unavailable){return false;}
     }
-    public static InputStream open(Context ctx,Uri source,String name,
-                                   long size,long lastModified) throws IOException {
-        File dir=new File(ctx.getFilesDir(),"covers-v4-detail");
-        if(!dir.exists()&&!dir.mkdirs())throw new IOException("Cover cache unavailable");
-        String key=hash(source.toString()+"|"+size+"|"+lastModified);
-        File cached=new File(dir,key+".jpg");
-        if(cached.exists()&&cached.length()>0){
-            cached.setLastModified(System.currentTimeMillis());
-            return new FileInputStream(cached);
-        }
-        boolean acquired=false;
-        try {
-            WORKERS.acquire();
-            acquired=true;
-            if(cached.exists()&&cached.length()>0){
-            cached.setLastModified(System.currentTimeMillis());
-            return new FileInputStream(cached);
-        }
-            // For pipe-only TeraBox streams, extracting a thumbnail from a
-            // 2GiB remote ZIP would copy the *entire* file. Skip it instead.
-            if(isArchive(name)&&size>64L*1024*1024&&
-               !isExpensiveCloudCover(source,name)&&!seekable(ctx,source))
-                throw new IOException("Cloud archive needs a local/seekable copy before cover preview");
-            Bitmap bitmap=isExpensiveCloudCover(source,name)&&isArchive(name)?
-                decodeCloudArchiveCover(ctx,source,size):decode(ctx,source,name);
-            if(bitmap==null)throw new IOException("No supported illustration/cover");
-            File temp=new File(dir,key+".tmp");
-            try(FileOutputStream out=new FileOutputStream(temp)){
-                if(!bitmap.compress(Bitmap.CompressFormat.JPEG,94,out))
-                    throw new IOException("Cannot encode thumbnail");
-            }finally{bitmap.recycle();}
-            if(!temp.renameTo(cached)){
-                if(!cached.exists())throw new IOException("Unable to write cover cache");
-                temp.delete();
-            }
-            if((coverWrites.incrementAndGet()&127)==0)prunePersistentCovers(dir);
-            return new FileInputStream(cached);
-        }catch(InterruptedException error){
-            Thread.currentThread().interrupt();
-            throw new IOException("Cover loading interrupted",error);
-        }finally {
-            if(acquired)WORKERS.release();
-        }
+    public static InputStream open(Context ctx,Uri source,String name,long size,long lastModified)throws IOException{
+        CoverIdentity identity=new CoverIdentity(ctx,source,size,lastModified,"");
+        try{
+            InputStream result=FgDerivedPreviewCache.open(ctx,identity.key,
+                ()->new FgDerivedPreviewCache.Produced(generateBitmap(ctx,source,name,size),identity.durable));
+            try{identity.verify();return result;}catch(IOException changed){result.close();throw changed;}
+        }catch(InterruptedException interrupted){
+            Thread.currentThread().interrupt();throw new InterruptedIOException("Cover loading interrupted");
+        }catch(IOException error){throw error;}
+        catch(Exception unavailable){throw new IOException("Cover not available",unavailable);}
     }
-    private static final java.util.concurrent.atomic.AtomicInteger coverWrites=
-        new java.util.concurrent.atomic.AtomicInteger();
-    private static void prunePersistentCovers(File folder){
-        File[] entries=folder.listFiles((dir,name)->name.endsWith(".jpg"));
-        if(entries==null||entries.length<32)return;
-        Arrays.sort(entries,Comparator.comparingLong(File::lastModified).reversed());
-        long total=0;
-        for(int i=0;i<entries.length;i++){
-            total+=entries[i].length();
-            if(i>=1000||total>180L*1024*1024)entries[i].delete();
-        }
+    /** Same versioned cache key for native Nexus and the Rounder cover API. */
+    public static Bitmap load(Context ctx,Uri source,String name,long size,long modified,String objectId)throws Exception{
+        CoverIdentity identity=new CoverIdentity(ctx,source,size,modified,objectId==null?"":objectId);
+        Bitmap result=FgDerivedPreviewCache.load(ctx,identity.key,
+            ()->new FgDerivedPreviewCache.Produced(generateBitmap(ctx,source,name,size),identity.durable));
+        identity.verify();return result;
+    }
+    /** Extraction only. A caller already holding a derived-cache generator
+     * must use this rather than recursively entering the cache lock. */
+    public static Bitmap generateBitmap(Context ctx,Uri source,String name,long size)throws IOException{
+        if(isArchive(name)&&size>64L*1024*1024&&
+            !isExpensiveCloudCover(source,name)&&!seekable(ctx,source))
+            throw new IOException("Archive needs a local/seekable copy before cover preview");
+        Bitmap bitmap=isExpensiveCloudCover(source,name)&&isArchive(name)?
+            decodeCloudArchiveCover(ctx,source,size):decode(ctx,source,name);
+        if(bitmap==null)throw new IOException("No supported illustration/cover");
+        // Consumers of the existing cover stream expect opaque color pixels.
+        bitmap.setHasAlpha(false);
+        return bitmap;
     }
     private static boolean isArchive(String filename){
         String s=filename.toLowerCase(Locale.ROOT);

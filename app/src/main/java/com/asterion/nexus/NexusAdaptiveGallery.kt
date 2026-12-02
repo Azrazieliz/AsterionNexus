@@ -71,6 +71,18 @@ internal fun <T> NexusAdaptiveGallery(
     val onVisibleCurrent by rememberUpdatedState(onVisible)
     val updateDensity by rememberUpdatedState(onDensity)
     val currentDensity by rememberUpdatedState(density)
+    var anchor by remember{mutableStateOf<Pair<String,Int>?>(null)}
+    LaunchedEffect(list,rows){
+        val prior=anchor
+        if(prior!=null&&!list.isScrollInProgress){
+            val entry=keys.indexOf(prior.first)
+            val row=rows.indexOfFirst{entry>=it.start&&entry<it.end}
+            if(row>=0&&row!=list.firstVisibleItemIndex)list.scrollToItem(row,prior.second)
+        }
+        snapshotFlow{list.firstVisibleItemIndex to list.firstVisibleItemScrollOffset}.collect{position->
+            rows.getOrNull(position.first)?.let{anchor=keys[it.start] to position.second}
+        }
+    }
     LaunchedEffect(list,rows){
         snapshotFlow{
             val last=list.layoutInfo.visibleItemsInfo.lastOrNull()?.index?:-1
@@ -103,7 +115,8 @@ internal fun <T> NexusAdaptiveGallery(
                 // An incomplete portrait row must not stretch to screen height.
                 // A single landscape can use the entire width.
                 val cap=if(count==1&&row.sum>=1.45f)width*.72f else width/density.coerceIn(2,5)*1.45f
-                val height=naturalHeight.coerceAtMost(cap.coerceAtLeast(width*.44f))
+                val height=if(index<rows.lastIndex)naturalHeight.coerceAtMost(width*1.35f)
+                    else naturalHeight.coerceAtMost(cap.coerceAtLeast(width*.44f))
                 Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(1.dp)){
                     for(i in row.start until row.end){
                         val item=entries[i]

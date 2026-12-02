@@ -191,6 +191,19 @@ public final class FgDerivedPreviewCache {
     public static InputStream open(Context context,String identity,Generator generator)throws Exception{
         return resolve(context,key(identity),generator,entry->new FileInputStream(entry.file));
     }
+    /** Existence hint only: load/open still verify the checksum under lock. */
+    public static boolean hasCached(Context context,String identity){
+        try{
+            String key=key(identity);String memoryKey=root(context).getAbsolutePath()+":"+key;
+            Memory m=memory.get(memoryKey);
+            if(m!=null&&current(m.expires)&&!m.image.isRecycled())return true;
+            File[] files=directory(context,shard(key)).listFiles((dir,name)->name.startsWith(key+".")&&name.endsWith(".preview"));
+            if(files==null)return false;
+            for(File file:files){String[] parts=file.getName().split("\\\\.");
+                if(parts.length==4&&current(Long.parseLong(parts[1]))&&file.length()>=32&&file.length()<=MAX_ENCODED)return true;}
+        }catch(Exception unavailable){}
+        return false;
+    }
     /** Drop decoded pixels, not disk entries. Used by memory-pressure handling
      * and acceptance tests to exercise restart-equivalent cold memory reads. */
     public static void clearMemory(){memory.evictAll();}

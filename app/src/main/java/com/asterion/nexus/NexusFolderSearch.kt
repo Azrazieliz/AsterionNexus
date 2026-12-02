@@ -1,6 +1,21 @@
 package com.asterion.nexus
 
 import android.content.Context
+import android.graphics.Bitmap
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.runInterruptible
+import com.openlocal.office.core.ReaderCovers
 import android.os.Handler
 import android.os.Looper
 import androidx.compose.foundation.clickable
@@ -27,9 +42,16 @@ private data class FolderMatch(
     val name: String,
     val mime: String,
     val size: Long,
-    val directory: Boolean
+    val directory: Boolean,
+    val modified: Long,
+    val objectId: String,
+    val parent: String,
+    val page: Int
 ) {
     val key get() = account.scope + ":" + path
+    val version get() = key + ":" + objectId + ":" + size + ":" + modified
+    val uri get() = FgTeraboxDocumentsProvider.uriForAccount(account.scope,path,size)
+    val book get() = !directory&&NexusFolderPolicy.visible("Books",path,mime,false)
 }
 
 private class ScopedFolderSearch(
@@ -108,7 +130,9 @@ private class ScopedFolderSearch(
                     val size = item.optLong("size", -1)
                     if (!path.startsWith("/") || (!folder && size < 0)) continue
                     if (NexusFolderPolicy.visible(category, path, mime, folder))
-                        add(FolderMatch(account, path, name, mime, size, folder))
+                        add(FolderMatch(account,path,name,mime,size,folder,item.optLong("modified",0L),
+                            item.optString("fs_id",""),item.optString("searchPath",path.substringBeforeLast('/').ifEmpty{"/"}),
+                            item.optInt("listingPage",-1)))
                 }
             }
             if (unavailable && !result.has("hasMore")) {
@@ -214,26 +238,60 @@ internal fun NexusFolderSearch(
         if (results.isEmpty() && !searching && !building && !failed && searches.none { it.hasMore }) {
             Text("No matching files", color = NexusVisual.muted, modifier = Modifier.padding(12.dp))
         }
-        LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-            items(results, key = { it.key }) { match ->
-                Surface(
-                    modifier = Modifier.fillMaxWidth().heightIn(min = 58.dp).clickable {
-                        if (match.directory) onFolder(match.path, match.account.scope)
-                        else onOpen(FgTeraboxDocumentsProvider.uriForAccount(match.account.scope, match.path, match.size),
-                            match.mime, match.name, -1)
-                    },
-                    color = NexusVisual.panel
-                ) {
-                    Column(Modifier.padding(10.dp)) {
-                        Text(match.name, color = NexusVisual.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Text(match.account.label + "  ·  " + match.path.substringBeforeLast('/').ifEmpty { "/" },
-                            color = NexusVisual.muted, style = MaterialTheme.typography.bodySmall,
-                            maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    }
+        val more:@Composable ()->Unit={
+            if(searches.any{it.hasMore&&!it.loading})TextButton(onClick={searches.forEach(ScopedFolderSearch::more)}){
+                Text("Load more results")
+            }
+            Spacer(Modifier.height(64.dp))
+        }
+        fun open(match:FolderMatch){
+            if(match.directory)onFolder(match.path,match.account.scope)
+            else onOpen(match.uri,match.mime,match.name,-1)
+        }
+        val onVisible:(Int)->Unit={position->
+            if(position>=0&&position>=results.size-6)searches.filter{it.hasMore&&!it.loading}.forEach(ScopedFolderSearch::more)
+        }
+        if(category=="Videos"&&results.none{it.directory}){
+            NexusTwoColumnVideoGrid(results,Modifier.weight(1f),keyOf={it.version},onVisible=onVisible,footer=more){match->
+                NexusVideoTile(match.name,searchPreview(match),false,{open(match)},{open(match)})
+            }
+        }else if(category=="Images"&&results.none{it.directory}){
+            var density by remember{mutableIntStateOf(3)}
+            NexusAdaptiveGallery(results,density,{density=it},Modifier.weight(1f),keyOf={it.version},
+                onVisible=onVisible,footer=more){match,cell,ratio->
+                val preview=searchPreview(match)
+                preview?.let{bitmap->SideEffect{ratio(bitmap.width.toFloat()/bitmap.height)}}
+                Box(cell.background(NexusVisual.imageBackdrop).clickable{open(match)},contentAlignment=Alignment.Center){
+                    if(preview!=null)Image(preview.asImageBitmap(),match.name,Modifier.fillMaxSize(),contentScale=ContentScale.Fit)
+                    else Text(match.name,color=NexusVisual.muted,maxLines=2,modifier=Modifier.padding(6.dp))
                 }
             }
-            if (searches.any { it.hasMore && !it.loading }) item {
-                TextButton(onClick = { searches.forEach(ScopedFolderSearch::more) }) { Text("Load more results") }
+        }else{
+            LazyVerticalGrid(columns=GridCells.Fixed(2),modifier=Modifier.weight(1f),
+                contentPadding=PaddingValues(5.dp),horizontalArrangement=Arrangement.spacedBy(5.dp),
+                verticalArrangement=Arrangement.spacedBy(5.dp)){
+                items(results,key={it.version}){match->
+                    val preview=searchPreview(match)
+                    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp))
+                        .background(NexusVisual.panel).clickable{open(match)}){
+                        if(preview!=null)Box(Modifier.fillMaxWidth().aspectRatio(
+                            if(match.book).70f else if(match.mime.startsWith("video/"))16f/9f else
+                                (preview.width.toFloat()/preview.height.coerceAtLeast(1)).coerceIn(.35f,3.8f)),
+                            contentAlignment=Alignment.Center){
+                            Image(preview.asImageBitmap(),match.name,Modifier.fillMaxSize(),contentScale=ContentScale.Fit)
+                        }
+                        Row(Modifier.fillMaxWidth().padding(10.dp),verticalAlignment=Alignment.CenterVertically){
+                            if(preview==null)NexusMediaGlyph(if(match.directory)"folder" else "file",
+                                NexusVisual.muted,Modifier.size(24.dp))
+                            Column(Modifier.weight(1f).padding(start=if(preview==null)8.dp else 0.dp)){
+                                Text(match.name,color=NexusVisual.text,maxLines=2,overflow=TextOverflow.Ellipsis)
+                                Text(match.account.label,color=NexusVisual.muted,style=MaterialTheme.typography.labelSmall,
+                                    maxLines=1,overflow=TextOverflow.Ellipsis)
+                            }
+                        }
+                    }
+                }
+                item(span={GridItemSpan(maxLineSpan)}){Column{more()}}
             }
         }
     }
@@ -250,4 +308,24 @@ internal fun NexusFolderSearch(
         }
     }
     }
+}
+
+
+/** Search results use the same exact source revision as folder browsing. */
+@Composable
+private fun searchPreview(match:FolderMatch):Bitmap?{
+    if(match.directory||(!match.book&&!match.mime.startsWith("image/")&&!match.mime.startsWith("video/")))return null
+    val context=LocalContext.current.applicationContext
+    val preview by produceState<Bitmap?>(null,match.version){
+        value=try{
+            runInterruptible(Dispatchers.IO){
+                if(match.book)ReaderCovers.load(context,match.uri,match.name,match.size,match.modified,match.objectId)
+                else NexusMediaPreviews.load(context,match.uri,match.version,match.size,match.modified,
+                    match.parent,match.page,objectId=match.objectId)
+            }
+        }catch(cancelled:CancellationException){throw cancelled}
+        catch(_:Exception){null}
+        catch(_:OutOfMemoryError){null}
+    }
+    return preview
 }

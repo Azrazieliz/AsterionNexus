@@ -1197,10 +1197,7 @@ internal object NexusContentThumbnail {
                     }
                 }
             }else if(item.mime.contains("epub")){
-                com.openlocal.office.core.ReaderCovers.open(context,
-                    uri,item.displayName,item.length,0L).use{
-                    BitmapFactory.decodeStream(it)
-                }
+                com.openlocal.office.core.ReaderCovers.generateBitmap(context,uri,item.displayName,item.length)
             }else if(item.mime.contains("pdf")){
                 val fd=context.contentResolver.openFileDescriptor(uri,"r")?:throw java.io.IOException("No PDF source")
                 val pdf=try{android.graphics.pdf.PdfRenderer(fd)}catch(error:Exception){fd.close();throw error}
