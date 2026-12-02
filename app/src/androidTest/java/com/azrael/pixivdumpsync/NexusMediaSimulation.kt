@@ -222,7 +222,50 @@ internal object NexusMediaSimulation{
         }finally{instrumentation.runOnMainSync{if(!activity.isFinishing)activity.finish()}}
     }
 
+    private fun xAcquisitionAuthorization(instrumentation:Instrumentation,status:(String)->Unit){
+        val context=instrumentation.targetContext
+        val handle="nx"+java.util.UUID.randomUUID().toString().replace("-","").take(10)
+        val source="https://x.com/"+handle
+        val prefs=context.getSharedPreferences("asterion_x_live",0)
+        val prefix="https://pbs.twimg.com/media/"+handle
+        XPhotoQueue(context).use{queue->
+            check(queue.addSource(source))
+            try{
+                check(queue.addPhoto(source,"1",prefix+"live.jpg",1))
+                check(queue.addPhoto(source,"2",prefix+"history.jpg",2))
+                check(queue.addPhoto(source,"3",prefix+"legacy.jpg",0))
+                prefs.edit().putBoolean(source,false).commit()
+                // Live-only and unclassified work must not run under a historical authorization.
+                val history=checkNotNull(queue.next(source,true))
+                check(history.photo==prefix+"history.jpg")
+                queue.change(history.id,"running")
+                queue.change(history.id,"paused")
+                queue.markPublicationPending(history.id,"content://fixture/paused","fixture-scope")
+                check(queue.recent().first{it.id==history.id}.state=="paused")
+                queue.setMode(source,"backfill_enabled",false)
+                check(queue.next(source,true)==null)
+                prefs.edit().putBoolean(source,true).commit()
+                val live=checkNotNull(queue.next(source,true))
+                check(live.photo==prefix+"live.jpg")
+                queue.change(live.id,"paused")
+                check(queue.next(source,true)==null)
+                // Rediscovery assigns real provenance without duplicating an existing row.
+                check(!queue.addPhoto(source,"3",prefix+"legacy.jpg",1))
+                val rediscovered=checkNotNull(queue.next(source,true))
+                check(rediscovered.photo==prefix+"legacy.jpg")
+                queue.setEnabled(source,false)
+                check(queue.next(source,true)==null)
+                check(!queue.sourceAllowsTransfer(source,true,rediscovered.id))
+            }finally{
+                queue.removeSource(source)
+                prefs.edit().remove(source).commit()
+            }
+        }
+        status("X_ACQUISITION_AUTHORIZATION_OK live/backfill isolation, legacy rediscovery, pause and source disable verified")
+    }
+
     fun run(instrumentation:Instrumentation,status:(String)->Unit){
+        xAcquisitionAuthorization(instrumentation,status)
         val frame=NexusNavigationFrame("Library","Images","test query",true,"account-a",true)
         check(NexusNavigationFrame.decode(frame.encode())==frame){"Navigation state lost on restoration"}
         comicReader(instrumentation,status)
