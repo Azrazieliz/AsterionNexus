@@ -386,11 +386,21 @@ public final class AsterionControlBridgeProvider extends ContentProvider {
             throw new IllegalArgumentException("Unsupported bridge protocol");
         if ("asterion.v1.capabilities".equals(method)) {
             JSONArray actions = new JSONArray();
-            actions.put(new JSONObjectBuilder().put("name","status").put("intent","status.read").build());
-            actions.put(new JSONObjectBuilder().put("name","diagnostics.summary").put("intent","diagnostics.read").build());
-            actions.put(new JSONObjectBuilder().put("name","capabilities").put("intent","capabilities.read").build());
-            actions.put(new JSONObjectBuilder().put("name",NexusSignedDownloads.ACTION).put("intent","download").build());
-            return reply(new JSONObjectBuilder().put("pack_version",1).put("actions",actions).build());
+            actions.put(new JSONObjectBuilder().put("name","status").put("intent","status.read")
+                .put("module","diagnostics").build());
+            actions.put(new JSONObjectBuilder().put("name","diagnostics.summary").put("intent","diagnostics.read")
+                .put("module","diagnostics").build());
+            actions.put(new JSONObjectBuilder().put("name","capabilities").put("intent","capabilities.read")
+                .put("module","diagnostics").build());
+            actions.put(new JSONObjectBuilder().put("name",NexusSignedDownloads.ACTION).put("intent","download")
+                .put("module","downloader").build());
+            JSONArray knowledge = new JSONArray()
+                .put(new JSONObjectBuilder().put("category","data_format").put("id","downloader.https")
+                    .put("description","Submit the original HTTPS URL with the signed download action. Nexus owns its durable acquisition receipt.").build())
+                .put(new JSONObjectBuilder().put("category","limit").put("id","downloader.peer")
+                    .put("description","The Control app requires local Nexus peer approval. Status exposes available byte counts. Cancellation can stop a queued request.").build());
+            return reply(new JSONObjectBuilder().put("pack_version",2).put("actions",actions)
+                .put("knowledge",knowledge).build());
         }
         String requestId = extras.getString("request_id", "");
         if (!requestIdValid(requestId))
