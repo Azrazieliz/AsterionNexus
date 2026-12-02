@@ -522,7 +522,8 @@ private fun NexusHome(
             confirmButton={TextButton(onClick={knowledgeImport=null}){Text("Close")}})
     }
     if(showMigration)NexusMigrationDialog{showMigration=false}
-    var localMediaDeck by rememberSaveable{mutableStateOf(false)}
+    var localVideoFeed by rememberSaveable{mutableStateOf(false)}
+    var localBookDeck by rememberSaveable{mutableStateOf(false)}
     val focus=LocalFocusManager.current
     val searchFocus=remember{FocusRequester()}
     val sourceAccounts=remember(section,previewEnabled,showStorage){com.openlocal.office.core.FgTeraboxClient.accounts(activity)}
@@ -673,11 +674,11 @@ private fun NexusHome(
                 }
                 val visible=records.filter{categoryMatch(it.mime,category)}
                 LaunchedEffect(lastVisible,visible.size,hasMore,loading,category){
-                    if(lastVisible>=0&&lastVisible>=visible.lastIndex-5&&hasMore&&!loading&&(!localMediaDeck||category !in setOf("Videos","Books")))onMore()
+                    if(lastVisible>=0&&lastVisible>=visible.lastIndex-5&&hasMore&&!loading&&(!(category=="Videos"&&localVideoFeed)&&!(category=="Books"&&localBookDeck)))onMore()
                 }
-                if(category=="Videos"&&localMediaDeck&&visible.isNotEmpty()){
+                if(category=="Videos"&&localVideoFeed&&visible.isNotEmpty()){
                     NexusVideoFeed(visible,previewEnabled,onOpenAt,hasMore,loading,onMore)
-                }else if(category=="Books"&&localMediaDeck&&visible.isNotEmpty()){
+                }else if(category=="Books"&&localBookDeck&&visible.isNotEmpty()){
                     NexusBookCoverFlow(visible,onOpen,hasMore,loading,onMore)
                 }else if(category=="Videos"){
                     NexusTwoColumnVideoGrid(visible,Modifier.fillMaxSize(),
@@ -817,8 +818,8 @@ private fun NexusHome(
                                     DropdownMenuItem(text={Text(if(kind=="All")"All files" else kind)},onClick={done{onCategory(kind)}})
                                 }
                                 if(category=="Books"||category=="Videos")DropdownMenuItem(
-                                    text={Text(if(localMediaDeck)"Files" else if(category=="Books")"Covers" else "Playback feed")},
-                                    onClick={done{localMediaDeck=!localMediaDeck}})
+                                    text={Text(if(category=="Books") {if(localBookDeck)"Files" else "Covers"} else {if(localVideoFeed)"Grid" else "Playback feed"})},
+                                    onClick={done{if(category=="Books")localBookDeck=!localBookDeck else localVideoFeed=!localVideoFeed}})
                             }
                             "library"->{
                                 DropdownMenuItem(text={Text("Import file")},onClick={done(onImport)})

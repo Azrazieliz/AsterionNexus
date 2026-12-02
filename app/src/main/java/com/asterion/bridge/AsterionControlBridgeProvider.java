@@ -356,6 +356,7 @@ public final class AsterionControlBridgeProvider extends ContentProvider {
             ctx.getPackageName().startsWith("com.asterion.nexus")) {
             evidence.put("java_crash_signatures", com.azrael.pixivdumpsync.CrashDiagnostics.signatures(ctx));
             evidence.put("private_crash_messages_exported", false);
+            evidence.put("preview_cache",com.openlocal.office.core.FgDerivedPreviewCache.statistics());
             JSONObject video = videoFlowEvidence(ctx);
             evidence.put("videoflow", video)
                 .put("engine_telemetry_available",

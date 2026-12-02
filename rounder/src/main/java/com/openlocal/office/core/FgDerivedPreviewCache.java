@@ -124,13 +124,14 @@ public final class FgDerivedPreviewCache {
     }
     private static Bitmap bounded(Bitmap bitmap){
         int w=bitmap.getWidth(),h=bitmap.getHeight();
-        double ratio=Math.min(1.0,Math.min(1440.0/Math.max(w,h),Math.sqrt(1800000.0/((double)w*h)));
+        double ratio=Math.min(1.0,Math.min(1440.0/Math.max(w,h),Math.sqrt(1800000.0/((double)w*h))));
         if(ratio>=1)return bitmap;
         Bitmap scaled=Bitmap.createScaledBitmap(bitmap,Math.max(1,(int)Math.floor(w*ratio)),Math.max(1,(int)Math.floor(h*ratio)),true);
         if(scaled!=bitmap)bitmap.recycle();
         return scaled;
     }
-    private static Entry resolve(Context context,String key,Generator generator)throws Exception{
+    private interface Reader<T>{T read(Entry entry)throws Exception;}
+    private static <T> T resolve(Context context,String key,Generator generator,Reader<T> reader)throws Exception{
         int shard=shard(key);File directory=directory(context,shard);
         locks[shard].lockInterruptibly();
         try{
@@ -138,7 +139,7 @@ public final class FgDerivedPreviewCache {
             try(RandomAccessFile owner=new RandomAccessFile(new File(directory,"cache.lock"),"rw");
                 FileLock ignored=owner.getChannel().lock()){
                 Entry existing=find(directory,key);
-                if(existing!=null){diskHits.incrementAndGet();return existing;}
+                if(existing!=null){diskHits.incrementAndGet();return reader.read(existing);}
                 misses.incrementAndGet();
                 decoders.acquire();
                 Bitmap bitmap=null;File partial=null;
@@ -160,7 +161,7 @@ public final class FgDerivedPreviewCache {
                     if(!partial.renameTo(target))throw new IOException("Derived preview atomic commit failed");
                     writes.incrementAndGet();encodedBytes.addAndGet(target.length());
                     prune(context,directory,target);
-                    return new Entry(target,expires);
+                    return reader.read(new Entry(target,expires));
                 }finally{
                     if(bitmap!=null)bitmap.recycle();
                     if(partial!=null&&partial.exists())partial.delete();
@@ -179,26 +180,16 @@ public final class FgDerivedPreviewCache {
         try{
             hit=memory.get(memoryKey);
             if(hit!=null&&current(hit.expires)&&!hit.image.isRecycled()){memoryHits.incrementAndGet();return hit.image;}
-            Entry entry=resolve(context,key,generator);
-            Bitmap image=BitmapFactory.decodeFile(entry.file.getAbsolutePath());
-            if(image==null){
-                // Another Android process may have evicted the file after
-                // resolve returned. Retry once using the same scoped identity.
-                entry=resolve(context,key,generator);
-                image=BitmapFactory.decodeFile(entry.file.getAbsolutePath());
-            }
-            if(image==null)throw new IOException("Derived preview could not be decoded");
-            memory.put(memoryKey,new Memory(image,entry.expires));
-            return image;
+            return resolve(context,key,generator,entry->{
+                Bitmap image=BitmapFactory.decodeFile(entry.file.getAbsolutePath());
+                if(image==null)throw new IOException("Derived preview could not be decoded");
+                memory.put(memoryKey,new Memory(image,entry.expires));
+                return image;
+            });
         }finally{locks[shard].unlock();}
     }
     public static InputStream open(Context context,String identity,Generator generator)throws Exception{
-        String key=key(identity);int shard=shard(key);locks[shard].lockInterruptibly();
-        try{
-            Entry entry=resolve(context,key,generator);
-            try{return new FileInputStream(entry.file);}
-            catch(FileNotFoundException evicted){return new FileInputStream(resolve(context,key,generator).file);}
-        }finally{locks[shard].unlock();}
+        return resolve(context,key(identity),generator,entry->new FileInputStream(entry.file));
     }
     /** Drop decoded pixels, not disk entries. Used by memory-pressure handling
      * and acceptance tests to exercise restart-equivalent cold memory reads. */
@@ -207,7 +198,8 @@ public final class FgDerivedPreviewCache {
         org.json.JSONObject result=new org.json.JSONObject();
         try{result.put("memory_hits",memoryHits.get()).put("disk_hits",diskHits.get())
             .put("misses",misses.get()).put("writes",writes.get()).put("corrupt",corrupt.get())
-            .put("encoded_bytes_written",encodedBytes.get()).put("evictions",evictions.get());}
+            .put("encoded_bytes_written",encodedBytes.get()).put("evictions",evictions.get())
+            .put("decoded_memory_bytes",memory.size());}
         catch(org.json.JSONException impossible){throw new IllegalStateException(impossible);}
         return result;
     }

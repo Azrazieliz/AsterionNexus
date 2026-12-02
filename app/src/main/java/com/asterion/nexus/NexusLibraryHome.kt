@@ -201,7 +201,13 @@ private fun ContinuationPreview(entry:NexusRegistry.Continuation,video:Boolean,e
                     val client=FgTeraboxClient.forScope(context,file.scope)
                     client.requireScope(file.scope)
                     val parent=file.path.substringBeforeLast('/').ifEmpty{"/"}
-                    if(video)client.openThumbnail(file.path,parent,1).use{BitmapFactory.decodeStream(it)}
+                    if(video){
+                        val identity=entry.identity().split(':')
+                        val revision=identity.takeIf{it.size==4&&it[0]==file.scope}
+                        NexusMediaPreviews.load(context,uri,entry.identity(),file.size,
+                            revision?.get(3)?.toLongOrNull()?:0L,parent,-1,
+                            objectId=revision?.get(1).orEmpty())
+                    }
                     else com.openlocal.office.core.ReaderCovers.open(context,uri,entry.name(),file.size,0L)
                         .use{BitmapFactory.decodeStream(it)}
                 }else {

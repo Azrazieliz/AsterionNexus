@@ -25,6 +25,16 @@ import android.view.View
 import android.view.ViewGroup
 import android.widget.TextView
 import androidx.compose.ui.unit.IntSize
+import androidx.activity.compose.setContent
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.runtime.*
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color as ComposeColor
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
 import com.asterion.nexus.*
 import com.openlocal.office.core.FgTeraboxDocumentsProvider
 import java.io.File
@@ -152,6 +162,80 @@ internal object NexusMediaSimulation{
             }finally{tile.bitmap.recycle();decoded.close()}
             status("ORIGINAL_IMAGE_QUALITY_OK original 5200x800 / viewport width 400 / native zoom crop detail verified")
         }finally{fallback.delete()}
+    }
+
+    /** Compose the actual gallery dialog over a sentinel gallery surface. The
+     * screenshot is of the composed display, not a component-only bitmap. */
+    private fun integratedGalleryPresentation(instrumentation:Instrumentation,status:(String)->Unit){
+        val context=instrumentation.targetContext
+        val image=NexusRegistry(context).search("Original image fixture.png",10)
+            .single{it.displayName=="Original image fixture.png"}
+        val uri=NexusLibraryProvider.uriFor(context,image.sha256)
+        val activity=instrumentation.startActivitySync(Intent(context,NexusImageViewerActivity::class.java)
+            .setDataAndType(uri,image.mime).putExtra("title",image.displayName)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) as NexusImageViewerActivity
+        val item=NexusGalleryItem(image.sha256,uri,image.mime,image.displayName)
+        fun pixels():Pair<Double,Double>{
+            val frame=instrumentation.uiAutomation.takeScreenshot()?:return 0.0 to 0.0
+            try{
+                var total=0;var magenta=0;var original=0
+                for(y in 0 until frame.height step 8)for(x in 0 until frame.width step 8){
+                    val p=frame.getPixel(x,y);total++
+                    val r=Color.red(p);val g=Color.green(p);val b=Color.blue(p)
+                    if(r>170&&g<70&&b>170)magenta++
+                    if(r in 160..225&&g in 20..70&&b in 15..80)original++
+                }
+                return magenta.toDouble()/total.coerceAtLeast(1) to original.toDouble()/total.coerceAtLeast(1)
+            }finally{frame.recycle()}
+        }
+        try{
+            instrumentation.runOnMainSync{
+                activity.setContent{
+                    var open by remember{mutableStateOf(true)}
+                    Box(Modifier.fillMaxSize().background(ComposeColor.Magenta)){
+                        if(open)NexusGalleryDialog(listOf(item),item.key,false,true,false,
+                            {},{},{open=false})
+                    }
+                }
+            }
+            var frame=pixels()
+            val until=SystemClock.elapsedRealtime()+15000L
+            while((frame.first>.0005||frame.second<.015)&&SystemClock.elapsedRealtime()<until){
+                Thread.sleep(150);frame=pixels()
+            }
+            check(frame.second>=.015){"Integrated gallery viewer never painted source pixels"}
+            check(frame.first<=.0005){"Underlying gallery pixels leaked into the viewer: ${frame.first}"}
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
+            val backUntil=SystemClock.elapsedRealtime()+5000L
+            var restored=pixels().first
+            while(restored<.7&&SystemClock.elapsedRealtime()<backUntil){Thread.sleep(150);restored=pixels().first}
+            check(restored>=.7){"Back failed to reveal the previous gallery surface"}
+            status("INTEGRATED_VIEWER_OPACITY_OK original pixels visible; sentinel parent concealed; Back restored parent")
+            val positions=java.util.concurrent.ConcurrentHashMap<Int,Triple<Int,Int,Int>>()
+            val poster=Bitmap.createBitmap(640,360,Bitmap.Config.ARGB_8888).apply{eraseColor(Color.DKGRAY)}
+            try{
+                instrumentation.runOnMainSync{
+                    activity.setContent{
+                        NexusTwoColumnVideoGrid((0..3).toList(),Modifier.fillMaxSize(),keyOf={it.toString()}){index->
+                            Box(Modifier.fillMaxWidth().onGloballyPositioned{coordinates->
+                                val position=coordinates.positionInRoot()
+                                positions[index]=Triple(position.x.toInt(),position.y.toInt(),coordinates.size.width)
+                            }){NexusVideoTile("Video fixture "+index,poster,false,{},{})}
+                        }
+                    }
+                }
+                val layoutUntil=SystemClock.elapsedRealtime()+5000L
+                while(positions.size<4&&SystemClock.elapsedRealtime()<layoutUntil)Thread.sleep(100)
+                check(positions.size==4){"Four portrait video tiles were not laid out"}
+                val a=positions.getValue(0);val b=positions.getValue(1)
+                val c=positions.getValue(2);val d=positions.getValue(3)
+                check(a.first<b.first&&a.second==b.second&&c.first==a.first&&d.first==b.first&&
+                    c.second==d.second&&c.second>a.second&&kotlin.math.abs(a.third-b.third)<=1){
+                    "Video grid is not two equal columns: "+positions
+                }
+                status("PORTRAIT_VIDEO_GRID_OK measured tile bounds "+positions)
+            }finally{instrumentation.runOnMainSync{activity.finish()};instrumentation.waitForIdleSync();poster.recycle()}
+        }finally{instrumentation.runOnMainSync{if(!activity.isFinishing)activity.finish()}}
     }
 
     private fun imageGestures(instrumentation:Instrumentation,status:(String)->Unit){
@@ -426,6 +510,7 @@ internal object NexusMediaSimulation{
         comicReader(instrumentation,status)
         originalImage(instrumentation,status)
         imageGestures(instrumentation,status)
+        integratedGalleryPresentation(instrumentation,status)
         val context=instrumentation.targetContext
         val registry=NexusRegistry(context)
         fun ingest(name:String,mime:String):NexusRegistry.Item =

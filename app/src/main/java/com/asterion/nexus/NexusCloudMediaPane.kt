@@ -678,8 +678,6 @@ private fun cloudPreview(
                     client.requireScope(item.scope)
                     if (known == true) return@runInterruptible null to true
                 }
-                val cacheKey=item.version+":book"
-                
                 val image = if (book) {
                     com.openlocal.office.core.FgDerivedPreviewCache.load(context,
                         com.openlocal.office.core.FgDerivedPreviewCache.identity("book",item.version)){
@@ -710,12 +708,6 @@ private fun cloudPreview(
 }
 
 private val cloudCardTypes = LruCache<String, Boolean>(8192)
-// Only decoded thumbnails in a bounded in-memory cache, never cloud originals.
-private data class CachedCloudPreview(val bitmap:Bitmap,val validUntil:Long)
-private val cloudPreviewCache=object:LruCache<String,CachedCloudPreview>(40*1024*1024){
-    override fun sizeOf(key:String,value:CachedCloudPreview):Int=value.bitmap.allocationByteCount.coerceAtLeast(1)
-}
-
 @Composable
 private fun CloudPoster(item: CloudMedia, bitmap: Bitmap?) {
     Box(Modifier.fillMaxSize(),contentAlignment=Alignment.Center){

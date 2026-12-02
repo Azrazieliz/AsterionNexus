@@ -28,13 +28,13 @@ public final class ReaderCovers {
     }
     public static boolean hasCached(Context ctx,Uri uri,long size,long modified){
         if(uri==null)return false;
-        File file=new File(new File(ctx.getFilesDir(),"covers-v3"),
+        File file=new File(new File(ctx.getFilesDir(),"covers-v4-detail"),
             hash(uri.toString()+"|"+size+"|"+modified)+".jpg");
         return file.isFile()&&file.length()>0;
     }
     public static InputStream open(Context ctx,Uri source,String name,
                                    long size,long lastModified) throws IOException {
-        File dir=new File(ctx.getFilesDir(),"covers-v3");
+        File dir=new File(ctx.getFilesDir(),"covers-v4-detail");
         if(!dir.exists()&&!dir.mkdirs())throw new IOException("Cover cache unavailable");
         String key=hash(source.toString()+"|"+size+"|"+lastModified);
         File cached=new File(dir,key+".jpg");
@@ -60,7 +60,7 @@ public final class ReaderCovers {
             if(bitmap==null)throw new IOException("No supported illustration/cover");
             File temp=new File(dir,key+".tmp");
             try(FileOutputStream out=new FileOutputStream(temp)){
-                if(!bitmap.compress(Bitmap.CompressFormat.JPEG,84,out))
+                if(!bitmap.compress(Bitmap.CompressFormat.JPEG,94,out))
                     throw new IOException("Cannot encode thumbnail");
             }finally{bitmap.recycle();}
             if(!temp.renameTo(cached)){
@@ -131,10 +131,10 @@ public final class ReaderCovers {
                         }
                         if(bounds.outWidth<=0||bounds.outHeight<=0)continue;
                         int sample=1;
-                        while(bounds.outWidth/sample>760||bounds.outHeight/sample>1240)sample*=2;
+                        while(bounds.outWidth/sample>1440||bounds.outHeight/sample>1440)sample*=2;
                         BitmapFactory.Options options=new BitmapFactory.Options();
                         options.inSampleSize=sample;
-                        options.inPreferredConfig=Bitmap.Config.RGB_565;
+                        options.inPreferredConfig=Bitmap.Config.ARGB_8888;
                         try(InputStream image=boundedMember(zip.getInputStream(entry),memberBudget)){
                             Bitmap bitmap=BitmapFactory.decodeStream(image,null,options);
                             if(bitmap!=null)return bitmap;
@@ -257,18 +257,9 @@ public final class ReaderCovers {
         return decodeBoundedCover(data.toByteArray());
     }
     private static Bitmap decodeBoundedCover(byte[] content){
-        BitmapFactory.Options bounds=new BitmapFactory.Options();
-        bounds.inJustDecodeBounds=true;
-        BitmapFactory.decodeByteArray(content,0,content.length,bounds);
-        if(bounds.outWidth<=0||bounds.outHeight<=0)return null;
-        int sample=1;
-        while(bounds.outWidth/sample>760||bounds.outHeight/sample>1240){
-            if(sample>1<<20)return null;
-            sample*=2;
-        }
-        BitmapFactory.Options options=new BitmapFactory.Options();
-        options.inSampleSize=sample;options.inPreferredConfig=Bitmap.Config.RGB_565;
-        return BitmapFactory.decodeByteArray(content,0,content.length,options);
+        try{return FgRounderOriginalPreviews.decodePreviewSource(
+            android.graphics.ImageDecoder.createSource(java.nio.ByteBuffer.wrap(content)));}
+        catch(IOException|RuntimeException invalid){return null;}
     }
     private static boolean rasterEntry(String name){
         String n=name.toLowerCase(Locale.ROOT);
@@ -290,7 +281,10 @@ public final class ReaderCovers {
                 try(PdfRenderer renderer=new PdfRenderer(fd)){
                     if(renderer.getPageCount()==0)return null;
                     try(PdfRenderer.Page page=renderer.openPage(0)){
-                        int w=360,h=Math.min(660,Math.max(1,360*page.getHeight()/Math.max(1,page.getWidth())));
+                        double scale=Math.min(1440.0/Math.max(page.getWidth(),page.getHeight()),
+                            Math.sqrt(1800000.0/((double)page.getWidth()*page.getHeight())));
+                        int w=Math.max(1,(int)Math.floor(page.getWidth()*scale)),
+                            h=Math.max(1,(int)Math.floor(page.getHeight()*scale));
                         Bitmap bitmap=Bitmap.createBitmap(w,h,Bitmap.Config.ARGB_8888);
                         bitmap.eraseColor(android.graphics.Color.WHITE);
                         page.render(bitmap,null,null,PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY);
@@ -311,9 +305,9 @@ public final class ReaderCovers {
                     meta.inJustDecodeBounds=true;BitmapFactory.decodeStream(bounds,null,meta);
                     if(meta.outWidth<=0||meta.outHeight<=0)return null;
                     int ratio=1;
-                    while(meta.outWidth/ratio>380*2||meta.outHeight/ratio>620*2)ratio*=2;
+                    while(meta.outWidth/ratio>1440||meta.outHeight/ratio>1440)ratio*=2;
                     BitmapFactory.Options opts=new BitmapFactory.Options();
-                    opts.inSampleSize=ratio;opts.inPreferredConfig=Bitmap.Config.RGB_565;
+                    opts.inSampleSize=ratio;opts.inPreferredConfig=Bitmap.Config.ARGB_8888;
                     try(InputStream image=book.coverStream(candidate)){
                         return BitmapFactory.decodeStream(image,null,opts);
                     }
@@ -326,9 +320,9 @@ public final class ReaderCovers {
             meta.inJustDecodeBounds=true;BitmapFactory.decodeStream(bounds,null,meta);
             if(meta.outWidth<=0||meta.outHeight<=0)return null;
             int ratio=1;
-            while(meta.outWidth/ratio>380*2||meta.outHeight/ratio>620*2)ratio*=2;
+            while(meta.outWidth/ratio>1440||meta.outHeight/ratio>1440)ratio*=2;
             BitmapFactory.Options opts=new BitmapFactory.Options();
-            opts.inSampleSize=ratio;opts.inPreferredConfig=Bitmap.Config.RGB_565;
+            opts.inSampleSize=ratio;opts.inPreferredConfig=Bitmap.Config.ARGB_8888;
             try(InputStream input=ctx.getContentResolver().openInputStream(uri)){
                 return input==null?null:BitmapFactory.decodeStream(input,null,opts);
             }
