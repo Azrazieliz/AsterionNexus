@@ -167,11 +167,15 @@ object NduUploadEngine {
                 for(location in registry.stagedLocations(account.browserScope,32)){
                     if(stopped())break
                     val uri=com.asterion.nexus.NexusLibraryProvider.uriFor(context,location.sha256).toString()
-                    if(queue.hasPendingPublication(uri))continue
-                    if(!queue.hasAnyPublication(uri))continue
+                    fun allReceiptsVerified():Boolean =
+                        !queue.hasPendingPublication(uri) && queue.hasAnyPublication(uri) &&
+                            registry.recordedPublicationAccounts(location.sha256).all{scope->
+                                queue.receiptForScoped(uri,scope)?.size==location.length
+                            }
+                    if(!allReceiptsVerified())continue
                     runCatching{
                         com.asterion.videoflow.VideoDb(context).use{it.markPublished(uri)}
-                        com.asterion.nexus.NexusCloudRetention.releaseStaging(context,location,::stopped)
+                        com.asterion.nexus.NexusCloudRetention.releaseStaging(context,location,::stopped,::allReceiptsVerified)
                     }.onFailure{failure->
                         error="TeraBox verified; temporary cleanup pending: "+(failure.message?:failure.javaClass.simpleName).take(140)
                         report(error.orEmpty())
