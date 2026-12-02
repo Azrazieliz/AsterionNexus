@@ -36,8 +36,10 @@ object FileStore {
         val uri=com.asterion.nexus.NexusLibraryProvider.uriFor(context,old.sha256).toString()
         return old.takeIf{NduCloudQueue(context).use{q->q.hasScopedPublication(uri,scope)}}
     }
-    fun findUri(context: Context, filename: String): Uri? {
-        val scope=NduSettings.currentAccountScope(context)
+    fun findUri(context: Context, filename: String): Uri? =
+        findUriForScope(context,filename,NduSettings.currentAccountScope(context))
+
+    internal fun findUriForScope(context:Context,filename:String,scope:String):Uri?{
         val registry=com.asterion.nexus.NexusRegistry(context)
         scopedOriginal(context,filename,scope)?.let{item->
             val uri=com.asterion.nexus.NexusLibraryProvider.uriFor(context,item.sha256)
@@ -100,10 +102,11 @@ object FileStore {
         imageUrl: String,
         filename: String,
         referer: String,
-        knownMissing: Boolean = false
+        knownMissing: Boolean = false,
+        requestedUploadScope:String?=null
     ) {
         FileSaveLockPolicy.forFilename(filename) {
-            saveImageForFilename(context, imageUrl, filename, referer, knownMissing)
+            saveImageForFilename(context, imageUrl, filename, referer, knownMissing,requestedUploadScope)
         }
     }
 
@@ -112,11 +115,13 @@ object FileStore {
         imageUrl: String,
         filename: String,
         referer: String,
-        knownMissing: Boolean
+        knownMissing: Boolean,
+        requestedUploadScope:String?
     ) {
-        if (!knownMissing && exists(context, filename)) return
-
         val uploadScope=com.asterion.nexus.NexusCloudPublication.artworkIngressScope(context,"kuroha")
+        if(requestedUploadScope!=null&&requestedUploadScope!=uploadScope)
+            throw com.asterion.nexus.ArtworkIngressDeferred("Pixiv publication account changed before acquisition")
+        if(!knownMissing && findUriForScope(context,filename,uploadScope)!=null)return
         val conn = URL(imageUrl).openConnection() as HttpURLConnection
         NetworkRequestRegistry.register(conn)
         try {
