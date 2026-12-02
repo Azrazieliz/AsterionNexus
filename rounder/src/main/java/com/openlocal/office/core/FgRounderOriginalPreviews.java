@@ -2,7 +2,8 @@ package com.openlocal.office.core;
 
 import android.content.Context;
 import android.graphics.Bitmap;
-import android.graphics.BitmapFactory;
+import android.graphics.ImageDecoder;
+import java.nio.ByteBuffer;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileInputStream;
@@ -43,7 +44,7 @@ public final class FgRounderOriginalPreviews {
     }
     private File cache(String path,long size,long modified)throws Exception{
         String identity=cloud.metadataScope()+":"+path;
-        String key=digest((size<0?identity:identity+":"+size+":"+modified)+":hq-v2");
+        String key=digest((size<0?identity:identity+":"+size+":"+modified)+":hq-v3");
         File shard=new File(new File(context.getFilesDir(),"rounder-original-preview-v1"),
             key.substring(0,2));
         if(!shard.isDirectory()&&!shard.mkdirs())
@@ -81,6 +82,35 @@ public final class FgRounderOriginalPreviews {
             return output.toByteArray();
         }
     }
+    /** Shared bounded decoder for original-derived, server and reader previews.
+     * Exact target sizing avoids power-of-two under-resolution and RGB565 banding. */
+    public static Bitmap decodePreview(InputStream input)throws IOException{
+        ByteArrayOutputStream output=new ByteArrayOutputStream(64*1024);
+        byte[] block=new byte[32*1024];
+        int remaining=MAX_ENCODED_BYTES,n;
+        while(remaining>0&&(n=input.read(block,0,Math.min(block.length,remaining)))!=-1){
+            if(Thread.currentThread().isInterrupted())throw new java.io.InterruptedIOException();
+            if(n==0)continue;
+            output.write(block,0,n);
+            remaining-=n;
+        }
+        if(remaining==0&&input.read()!=-1)throw new IOException("Preview exceeds encoded byte budget");
+        return decodeBounded(output.toByteArray());
+    }
+    private static Bitmap decodeBounded(byte[] encoded)throws IOException{
+        if(encoded.length==0)throw new IOException("Empty preview");
+        return ImageDecoder.decodeBitmap(ImageDecoder.createSource(ByteBuffer.wrap(encoded)),
+            (decoder,info,source)->{
+                int width=info.getSize().getWidth(),height=info.getSize().getHeight();
+                if(width<1||height<1||width>100000||height>100000)
+                    throw new IllegalArgumentException("Invalid preview dimensions");
+                double ratio=Math.min(1.0,Math.min(1440.0/Math.max(width,height),
+                    Math.sqrt(1800000.0/((double)width*height))));
+                if(ratio<1.0)decoder.setTargetSize(Math.max(1,(int)Math.floor(width*ratio)),
+                    Math.max(1,(int)Math.floor(height*ratio)));
+                decoder.setAllocator(ImageDecoder.ALLOCATOR_SOFTWARE);
+            });
+    }
     /** A JPEG for a still-image library card, generated from the ORIGINAL. */
     public InputStream openStill(String path)throws Exception{
         return openStill(path,-1L,0L);
@@ -99,21 +129,7 @@ public final class FgRounderOriginalPreviews {
         try{
             if(validJpeg(cached))return new FileInputStream(cached);
             byte[] encoded=firstBytes(path);
-            BitmapFactory.Options bounds=new BitmapFactory.Options();
-            bounds.inJustDecodeBounds=true;
-            BitmapFactory.decodeByteArray(encoded,0,encoded.length,bounds);
-            if(bounds.outWidth<1||bounds.outHeight<1||
-               bounds.outWidth>100000||bounds.outHeight>100000)
-                throw new IOException("Original image is not decodable within preview budget");
-            int sample=1;
-            while(bounds.outWidth/sample>1440||bounds.outHeight/sample>1440||
-                  (long)(bounds.outWidth/sample)*(bounds.outHeight/sample)>1800000)
-                sample*=2;
-            BitmapFactory.Options options=new BitmapFactory.Options();
-            options.inSampleSize=sample;
-            options.inPreferredConfig=Bitmap.Config.RGB_565;
-            Bitmap result=BitmapFactory.decodeByteArray(encoded,0,encoded.length,options);
-            if(result==null)throw new IOException("Original image decode failed");
+            Bitmap result=decodeBounded(encoded);
             File temp=new File(cached.getParentFile(),
                 cached.getName()+"."+java.util.UUID.randomUUID()+".part");
             try{
