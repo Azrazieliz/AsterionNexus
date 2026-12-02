@@ -96,6 +96,14 @@ object NexusCloudRetention{
 
     @JvmStatic fun requireProcessingSource(context:Context,item:NexusRegistry.Item){
         val registry=NexusRegistry(context)
+        if(item.sourceKind=="cloud-verified"){
+            val exact=registry.exactVerifiedCloudLocation(item)?:throw SourceUnavailable()
+            val client=requireRemote(context,exact)
+            val count=minOf(4096L,item.length).toInt()
+            check(count>0&&client.readRange(exact.path,0,count).size==count){"Cloud original returned incomplete bytes"}
+            client.requireScope(exact.account)
+            return
+        }
         if(registry.localPresent(item)){
             if(registry.verifyOriginal(item))return
             if(registry.localPresent(item))throw IOException("Local original failed integrity verification")
@@ -114,6 +122,11 @@ object NexusCloudRetention{
 
     @JvmStatic fun openRar(context:Context,item:NexusRegistry.Item):NexusRarBook{
         val registry=NexusRegistry(context)
+        if(item.sourceKind=="cloud-verified"){
+            val exact=registry.exactVerifiedCloudLocation(item)?:throw SourceUnavailable()
+            requireRemote(context,exact)
+            return NexusRarBook.scopedCloud(context,uri(exact))
+        }
         if(registry.localPresent(item))try{
             check(registry.verifyOriginal(item)){"CBR source verification failed"}
             return NexusRarBook(registry.original(item))
@@ -136,7 +149,7 @@ object NexusCloudRetention{
      * finish publication and release its own staging file while they work. */
     @JvmStatic fun processingFile(context:Context,item:NexusRegistry.Item,stop:BooleanSupplier):ProcessingFile{
         val registry=NexusRegistry(context)
-        if(registry.localPresent(item)&&!registry.isPublicationStaging(item.sha256)){
+        if(item.sourceKind!="cloud-verified"&&registry.localPresent(item)&&!registry.isPublicationStaging(item.sha256)){
             check(registry.verifyOriginal(item)){"Local original failed integrity verification"}
             return ProcessingFile(registry.original(item),false)
         }
@@ -145,7 +158,7 @@ object NexusCloudRetention{
         require(item.length>0&&item.length<=cache.usableSpace-64L*1024*1024){"Insufficient temporary storage for the selected original"}
         val temp=File.createTempFile("nexus-processing-",".part",cache)
         try {
-            val original=NexusLibraryProvider.uriFor(context,item.sha256)
+            val original=NexusLibraryProvider.uriForItem(context,item)
             context.contentResolver.openInputStream(original)?.use{input->
                 temp.outputStream().use{output->
                     val buffer=ByteArray(256*1024)
@@ -164,6 +177,18 @@ object NexusCloudRetention{
             check(NexusOriginalStore.matches(temp,item.length,item.sha256)){"Temporary original hash mismatch"}
             return ProcessingFile(temp,true)
         }catch(error:Exception){temp.delete();throw error}
+    }
+
+    @JvmStatic fun openExactRemote(context:Context,item:NexusRegistry.Item):ParcelFileDescriptor{
+        val remote=NexusRegistry(context).exactVerifiedCloudLocation(item)
+            ?:throw SourceUnavailable()
+        val client=requireRemote(context,remote)
+        val descriptor=context.contentResolver.openFileDescriptor(uri(remote),"r")
+            ?:throw SourceUnavailable()
+        try{
+            client.requireScope(remote.account)
+            return descriptor
+        }catch(error:Exception){descriptor.close();throw error}
     }
 
     @JvmStatic fun openEvicted(context:Context,item:NexusRegistry.Item):ParcelFileDescriptor{

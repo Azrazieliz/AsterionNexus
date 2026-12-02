@@ -21,7 +21,15 @@ public final class NexusLibraryProvider extends ContentProvider {
         if("original".equals(kind))sha=uri.getLastPathSegment();
         else if("grant".equals(kind))sha=NexusPartnerBridge.grantedSha(getContext(),uri.getLastPathSegment(),android.os.Binder.getCallingUid());
         else throw new IllegalArgumentException("Invalid library URI");
-        NexusRegistry.Item item=new NexusRegistry(getContext()).find(sha);
+        NexusRegistry registry=new NexusRegistry(getContext());
+        String location=uri.getQueryParameter("location");
+        NexusRegistry.Item item;
+        if(location!=null){
+            if(!"original".equals(kind)||!location.matches("[1-9][0-9]{0,18}"))
+                throw new IllegalArgumentException("Invalid selected location");
+            try{item=registry.findLocation(Long.parseLong(location),sha);}
+            catch(NumberFormatException invalid){throw new IllegalArgumentException("Invalid selected location",invalid);}
+        }else item=registry.find(sha);
         if(item==null)throw new IllegalArgumentException("Unknown verified original");
         return item;
     }
@@ -45,6 +53,13 @@ public final class NexusLibraryProvider extends ContentProvider {
         catch(IllegalArgumentException problem){throw new FileNotFoundException(problem.getMessage());}
         NexusRegistry registry=new NexusRegistry(getContext());
         try{
+            // The new explicit row URI is strict. Legacy hash-only and signed
+            // partner grant URIs retain their established content contract.
+            if(uri.getQueryParameter("location")!=null&&"cloud-verified".equals(item.sourceKind)){
+                long identity=android.os.Binder.clearCallingIdentity();
+                try{return NexusCloudRetention.openExactRemote(getContext(),item);}
+                finally{android.os.Binder.restoreCallingIdentity(identity);}
+            }
             if(registry.localPresent(item))try{
                 return ParcelFileDescriptor.open(registry.original(item),ParcelFileDescriptor.MODE_READ_ONLY);
             }catch(IOException changed){
@@ -66,6 +81,11 @@ public final class NexusLibraryProvider extends ContentProvider {
     }
     @Override public int delete(Uri uri,String where,String[] args){
         throw new UnsupportedOperationException("Immutable original");
+    }
+    public static Uri uriForItem(android.content.Context context,NexusRegistry.Item item){
+        if(item==null||item.locationId<=0)throw new IllegalArgumentException("Selected location required");
+        return uriFor(context,item.sha256).buildUpon()
+            .appendQueryParameter("location",Long.toString(item.locationId)).build();
     }
     public static Uri uriFor(android.content.Context context,String contentSha256){
         if(contentSha256==null||!contentSha256.matches("[0-9a-f]{64}"))

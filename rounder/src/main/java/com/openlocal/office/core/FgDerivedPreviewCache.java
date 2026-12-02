@@ -28,7 +28,8 @@ public final class FgDerivedPreviewCache {
     private static final Semaphore decoders=new Semaphore(2,true);
     private static final AtomicLong memoryHits=new AtomicLong(), diskHits=new AtomicLong(),
         misses=new AtomicLong(), writes=new AtomicLong(), corrupt=new AtomicLong(),
-        encodedBytes=new AtomicLong(), evictions=new AtomicLong();
+        encodedBytes=new AtomicLong(), evictions=new AtomicLong(),
+        diskBytesRead=new AtomicLong(), diskHitMs=new AtomicLong(), generatedMs=new AtomicLong();
     private static final class Memory {
         final Bitmap image; final long expires;
         Memory(Bitmap image,long expires){this.image=image;this.expires=expires;}
@@ -138,11 +139,18 @@ public final class FgDerivedPreviewCache {
             if(!directory.isDirectory()&&!directory.mkdirs())throw new IOException("Derived cache unavailable");
             try(RandomAccessFile owner=new RandomAccessFile(new File(directory,"cache.lock"),"rw");
                 FileLock ignored=owner.getChannel().lock()){
+                long lookupStarted=android.os.SystemClock.elapsedRealtime();
                 Entry existing=find(directory,key);
-                if(existing!=null){diskHits.incrementAndGet();return reader.read(existing);}
+                if(existing!=null){
+                    T result=reader.read(existing);
+                    diskHits.incrementAndGet();diskBytesRead.addAndGet(existing.file.length());
+                    diskHitMs.addAndGet(android.os.SystemClock.elapsedRealtime()-lookupStarted);
+                    return result;
+                }
                 misses.incrementAndGet();
                 decoders.acquire();
                 Bitmap bitmap=null;File partial=null;
+                long generationStarted=android.os.SystemClock.elapsedRealtime();
                 try{
                     Produced produced=generator.generate();
                     if(produced==null||produced.bitmap==null)throw new IOException("No attributable preview");
@@ -165,6 +173,7 @@ public final class FgDerivedPreviewCache {
                 }finally{
                     if(bitmap!=null)bitmap.recycle();
                     if(partial!=null&&partial.exists())partial.delete();
+                    generatedMs.addAndGet(android.os.SystemClock.elapsedRealtime()-generationStarted);
                     decoders.release();
                 }
             }
@@ -209,7 +218,10 @@ public final class FgDerivedPreviewCache {
     public static void clearMemory(){memory.evictAll();}
     public static org.json.JSONObject statistics(){
         org.json.JSONObject result=new org.json.JSONObject();
-        try{result.put("memory_hits",memoryHits.get()).put("disk_hits",diskHits.get())
+        try{result.put("counter_scope","process_lifetime").put("pid",android.os.Process.myPid())
+            .put("disk_payload_bytes_read",diskBytesRead.get()).put("disk_hit_elapsed_ms",diskHitMs.get())
+            .put("generation_elapsed_ms",generatedMs.get())
+            .put("memory_hits",memoryHits.get()).put("disk_hits",diskHits.get())
             .put("misses",misses.get()).put("writes",writes.get()).put("corrupt",corrupt.get())
             .put("encoded_bytes_written",encodedBytes.get()).put("evictions",evictions.get())
             .put("decoded_memory_bytes",memory.size());}

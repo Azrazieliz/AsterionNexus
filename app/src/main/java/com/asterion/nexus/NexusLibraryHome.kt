@@ -84,7 +84,10 @@ internal fun NexusLibraryHome(
         } else emptyList()
     }
     val recentArtwork by produceState(emptyList<NexusRegistry.Item>(),refresh) {
-        value=withContext(Dispatchers.IO){runCatching{registry.searchPage("",0,6,"Images")}.getOrDefault(emptyList())}
+        value=withContext(Dispatchers.IO){runCatching{
+            val connected=FgTeraboxClient.accounts(activity).map{it.scope}.toSet()
+            registry.searchPage("",0,48,"Images").filter{it.sourceKind!="cloud-verified"||it.accountKey in connected}.take(6)
+        }.getOrDefault(emptyList())}
     }
     val watching by produceState(emptyList<NexusRegistry.Continuation>(), refresh, continuation) {
         value = if (continuation) withContext(Dispatchers.IO) {
@@ -123,12 +126,12 @@ internal fun NexusLibraryHome(
                 }
             }
             staggeredItems(recentArtwork,key={"recent:"+it.locationId}){entry->
-                val preview by produceState<Bitmap?>(null,entry.sha256){
+                val preview by produceState<Bitmap?>(null,entry.locationId,entry.accountKey,entry.sha256){
                     value=kotlinx.coroutines.runInterruptible(Dispatchers.IO){NexusContentThumbnail.load(activity,entry)}
                 }
                 val ratio=preview?.let{it.width.toFloat()/it.height.coerceAtLeast(1)}?.coerceIn(.35f,3.8f)?:1f
                 Box(Modifier.fillMaxWidth().aspectRatio(ratio).background(NexusVisual.imageBackdrop)
-                    .clickable{onRead(NexusLibraryProvider.uriFor(activity,entry.sha256),entry.mime,entry.displayName,-1)},
+                    .clickable{onRead(NexusLibraryProvider.uriForItem(activity,entry),entry.mime,entry.displayName,-1)},
                     contentAlignment=Alignment.Center){
                     if(preview!=null)Image(preview!!.asImageBitmap(),entry.displayName,Modifier.fillMaxSize(),contentScale=ContentScale.Fit)
                     else Text(entry.displayName,Modifier.padding(8.dp),maxLines=2,overflow=TextOverflow.Ellipsis,color=NexusVisual.muted)

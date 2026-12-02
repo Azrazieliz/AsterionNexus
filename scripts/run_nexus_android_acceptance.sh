@@ -51,6 +51,7 @@ grep -F 'AST_SIM: ORIGINAL_IMAGE_QUALITY_OK' nexus-android-instrumentation.txt
 grep -F 'AST_SIM: HIGH_QUALITY_PREVIEW_OK' nexus-android-instrumentation.txt
 grep -F 'AST_SIM: BOUNDED_LARGE_PREVIEW_OK' nexus-android-instrumentation.txt
 grep -F 'AST_SIM: PERSISTENT_DERIVED_PREVIEW_OK' nexus-android-instrumentation.txt
+grep -F 'AST_SIM: SCOPED_REGISTRY_PREVIEW_OK' nexus-android-instrumentation.txt
 grep -F 'AST_SIM: X_ACQUISITION_AUTHORIZATION_OK' nexus-android-instrumentation.txt
 grep -F 'AST_SIM: PUBLICATION_LEDGER_ISOLATION_OK' nexus-android-instrumentation.txt
 grep -F 'AST_SIM: NEXUS_IMAGE_GESTURES_OK' nexus-android-instrumentation.txt

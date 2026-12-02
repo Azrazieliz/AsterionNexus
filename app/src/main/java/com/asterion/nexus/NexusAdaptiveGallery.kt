@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.*
+import kotlinx.coroutines.delay
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.unit.dp
@@ -58,16 +59,29 @@ internal fun <T> NexusAdaptiveGallery(
     cell:@Composable (T,Modifier,(Float)->Unit)->Unit
 ){
     val ratios=remember{mutableStateMapOf<String,Float>()}
-    val keys=entries.map(keyOf)
+    val keys=remember(entries){entries.map(keyOf)}
+    val seedRatios=remember(keys){entries.map{NexusGalleryRows.known(keyOf(it),initialRatio(it))}}
     // Keep measurements only for this catalogue. Versioned keys invalidate
     // replaced originals; new metadata pages do not reset known proportions.
     LaunchedEffect(keys){
         val current=keys.toHashSet()
         ratios.keys.toList().filterNot{it in current}.forEach{ratios.remove(it)}
     }
-    val proportions=entries.map{NexusGalleryRows.ratio(ratios[keyOf(it)]?:NexusGalleryRows.known(keyOf(it),initialRatio(it)))}
+    val proportions=keys.mapIndexed{i,id->NexusGalleryRows.ratio(ratios[id]?:seedRatios[i])}
     val rows=remember(proportions,density){NexusGalleryRows.plan(proportions,density)}
     val list=rememberLazyListState()
+    val pending=remember{mutableMapOf<String,Float>()}
+    var measurementEpoch by remember{mutableIntStateOf(0)}
+    // Batch asynchronous measurements after scrolling stops. A completed
+    // preview may update pixels immediately but must not move touched rows.
+    LaunchedEffect(measurementEpoch,list.isScrollInProgress,keys){
+        if(!list.isScrollInProgress&&pending.isNotEmpty()){
+            delay(100L)
+            val visibleKeys=keys.toHashSet()
+            val batch=pending.toMap();pending.clear()
+            batch.forEach{(id,value)->if(id in visibleKeys)ratios[id]=value}
+        }
+    }
     val onVisibleCurrent by rememberUpdatedState(onVisible)
     val updateDensity by rememberUpdatedState(onDensity)
     val currentDensity by rememberUpdatedState(density)
@@ -125,7 +139,10 @@ internal fun <T> NexusAdaptiveGallery(
                             cell(item,Modifier.width((height*proportions[i]).coerceAtLeast(1.dp)).height(height)){measured->
                                 val value=NexusGalleryRows.ratio(measured)
                                 NexusGalleryRows.remember(id,value)
-                                if(abs((ratios[id]?:initialRatio(item))-value)>.015f)ratios[id]=value
+                                if(abs((pending[id]?:ratios[id]?:seedRatios[i])-value)>.015f){
+                                    pending[id]=value
+                                    measurementEpoch++
+                                }
                             }
                         }
                     }

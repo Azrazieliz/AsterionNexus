@@ -228,7 +228,7 @@ class NexusPremiumHomeActivity : ComponentActivity() {
                     onAcquire={directDialog=true},
                     onOpen={item->
                         runCatching{
-                            val uri=NexusLibraryProvider.uriFor(this,item.sha256)
+                            val uri=NexusLibraryProvider.uriForItem(this,item)
                             NexusFileOpen.open(this,uri,item.mime,item.displayName)
                         }.onFailure{error="Cannot open file: "+it.javaClass.simpleName}
                     },
@@ -236,7 +236,7 @@ class NexusPremiumHomeActivity : ComponentActivity() {
                     onReturn=::returnToPrevious,
                     previewEnabled=previewEnabled,
                     onOpenAt={item,position->
-                        runCatching{NexusFileOpen.openAt(this,NexusLibraryProvider.uriFor(this,item.sha256),
+                        runCatching{NexusFileOpen.openAt(this,NexusLibraryProvider.uriForItem(this,item),
                             item.mime,item.displayName,position)}.onFailure{error="Cannot open video: "+it.javaClass.simpleName}
                     },
                     onLibraryRefresh={loadPage(reset=true)},
@@ -670,7 +670,7 @@ private fun NexusHome(
                     selected=if(item.locationId in selected)selected-item.locationId else selected+item.locationId
                 }
                 val details:(NexusRegistry.Item)->Unit={item->
-                    NexusFileDetails.show(activity,NexusLibraryProvider.uriFor(activity,item.sha256),item.mime,item.displayName)
+                    NexusFileDetails.show(activity,NexusLibraryProvider.uriForItem(activity,item),item.mime,item.displayName)
                 }
                 val visible=records.filter{categoryMatch(it.mime,category)}
                 LaunchedEffect(lastVisible,visible.size,hasMore,loading,category){
@@ -965,13 +965,13 @@ private fun NexusVideoFeed(
         val active=enabled&&!pager.isScrollInProgress&&index==pager.settledPage&&
             android.animation.ValueAnimator.areAnimatorsEnabled()&&
             accessibility?.isTouchExplorationEnabled!=true
-        val poster by produceState<Bitmap?>(null,item.sha256){
+        val poster by produceState<Bitmap?>(null,item.locationId,item.accountKey,item.sha256){
             value=withContext(Dispatchers.IO){NexusContentThumbnail.load(context,item)}
         }
         var preview by remember(item.locationId){mutableStateOf<android.widget.VideoView?>(null)}
         var ready by remember(item.locationId,active){mutableStateOf(false)}
         var failed by remember(item.locationId,active){mutableStateOf(false)}
-        val uri=remember(item.sha256){NexusLibraryProvider.uriFor(context,item.sha256)}
+        val uri=remember(item.locationId,item.accountKey,item.sha256){NexusLibraryProvider.uriForItem(context,item)}
         Box(Modifier.fillMaxSize().background(NexusVisual.imageBackdrop)){
             if(poster!=null)Image(poster!!.asImageBitmap(),contentDescription=null,
                 modifier=Modifier.fillMaxSize(),contentScale=ContentScale.Fit)
@@ -1028,7 +1028,7 @@ private fun NexusBookCoverFlow(
             key={items[it].locationId}){index->
             val item=items[index]
             val ctx=LocalContext.current
-            val preview by produceState<Bitmap?>(null,item.sha256){
+            val preview by produceState<Bitmap?>(null,item.locationId,item.accountKey,item.sha256){
                 value=withContext(Dispatchers.IO){NexusContentThumbnail.load(ctx,item)}
             }
             Box(Modifier.fillMaxSize().graphicsLayer{
@@ -1062,7 +1062,7 @@ private fun NexusContentCard(
     cellSize:Modifier?=null,onRatio:(Float)->Unit={},onLongClick:(()->Unit)?=null,onClick:()->Unit
 ){
     val context=LocalContext.current
-    val thumbnail by produceState<Bitmap?>(null,item.sha256){
+    val thumbnail by produceState<Bitmap?>(null,item.locationId,item.accountKey,item.sha256){
         value=withContext(Dispatchers.IO){
             NexusContentThumbnail.load(context,item)
         }
@@ -1165,23 +1165,35 @@ private fun NexusAcquireDialog(onCancel:()->Unit,onConfirm:(String)->Unit){
 }
 
 internal object NexusContentThumbnail {
-    private fun sampledImage(open:()->java.io.InputStream?):Bitmap?{
-        val bounds=BitmapFactory.Options().apply{inJustDecodeBounds=true}
+    private fun sampledImage(context:android.content.Context,open:()->java.io.InputStream?):Bitmap?{
         val source=open()?:return null
-        source.use{BitmapFactory.decodeStream(it,null,bounds)}
-        if(bounds.outWidth<=0||bounds.outHeight<=0)return null
-        var sample=1
-        while(bounds.outWidth/sample>1080||bounds.outHeight/sample>1440)sample*=2
-        return open()?.use{BitmapFactory.decodeStream(it,null,
-            BitmapFactory.Options().apply{inSampleSize=sample})}
+        try{
+            return source.use{com.openlocal.office.core.FgRounderOriginalPreviews.decodePreview(it)}
+        }catch(interrupted:java.io.InterruptedIOException){throw interrupted}
+        catch(unavailable:java.io.IOException){
+            // Real archive/embedded cover bytes can exceed the encoded
+            // preview limit. Use the existing bounded temporary decoder,
+            // not power-of-two undersampling or an upscaled thumbnail.
+            return open()?.use{com.openlocal.office.core.FgRounderOriginalPreviews.decodeOriginalPreview(context,it,-1L)}
+        }
     }
+    internal fun identity(item:NexusRegistry.Item)=com.openlocal.office.core.FgDerivedPreviewCache.identity(
+        "registry-location-v1",item.accountKey,item.locationId.toString(),item.sha256,item.mime)
+
     fun load(context:android.content.Context,item:NexusRegistry.Item):Bitmap?{
         if(!item.mime.startsWith("image/")&&!item.mime.startsWith("video/")&&!item.mime.startsWith("audio/")&&
             !item.mime.contains("pdf")&&!item.mime.contains("comic")&&!item.mime.contains("epub"))return null
         return runCatching{
-            val identity=com.openlocal.office.core.FgDerivedPreviewCache.identity("registry",item.accountKey,item.sha256,item.mime)
-            com.openlocal.office.core.FgDerivedPreviewCache.load(context,identity){
-            val uri=NexusLibraryProvider.uriFor(context,item.sha256)
+            val selected=NexusRegistry(context).findLocation(item.locationId,item.sha256)
+                ?:throw java.io.IOException("Selected catalogue location no longer exists")
+            check(selected.accountKey==item.accountKey&&selected.sourceKind==item.sourceKind)
+            // Authorization must precede even a decoded memory hit.
+            val remote=if(item.sourceKind=="cloud-verified")NexusRegistry(context).exactVerifiedCloudLocation(item)
+                ?:throw java.io.IOException("Selected verified cloud location unavailable") else null
+            val client=remote?.let{com.openlocal.office.core.FgTeraboxClient.forScope(context,it.account)}
+            remote?.let{client!!.requireScope(it.account)}
+            val preview=com.openlocal.office.core.FgDerivedPreviewCache.load(context,identity(item)){
+            val uri=NexusLibraryProvider.uriForItem(context,item)
             val image=if(item.mime.startsWith("image/")){
                 com.openlocal.office.core.FgRounderOriginalPreviews.decodePreviewSource(android.graphics.ImageDecoder.createSource(context.contentResolver,uri))
             }else if(item.mime.startsWith("video/")){
@@ -1193,7 +1205,7 @@ internal object NexusContentThumbnail {
                 MediaMetadataRetriever().use{retriever->
                     retriever.setDataSource(context,uri)
                     retriever.embeddedPicture?.takeIf{it.size<=16*1024*1024}?.let{data->
-                        sampledImage{data.inputStream()}
+                        sampledImage(context){data.inputStream()}
                     }
                 }
             }else if(item.mime.contains("epub")){
@@ -1215,19 +1227,22 @@ internal object NexusContentThumbnail {
                 NexusCloudRetention.openRar(context,item).use{archive->
                     if(archive.count()==0)null else{
                         val first=archive.page(0)
-                        sampledImage{first.inputStream()}
+                        sampledImage(context){first.inputStream()}
                     }
                 }
             }else if(item.mime.contains("comic")){
                 com.openlocal.office.core.BookArchive(context,uri,false).use{archive->
                     if(archive.imageCount()==0)null else{
                         val first=Uri.parse(archive.archiveEntry(0)).encodedPath
-                        sampledImage{archive.response(first)?.data}
+                        sampledImage(context){archive.response(first)?.data}
                     }
                 }
             }else null
+            remote?.let{client!!.requireScope(it.account)}
             com.openlocal.office.core.FgDerivedPreviewCache.Produced(image,true)
             }
+            remote?.let{client!!.requireScope(it.account)}
+            preview
         }.getOrNull()
     }
 }

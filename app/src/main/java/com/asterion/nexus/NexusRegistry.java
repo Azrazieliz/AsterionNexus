@@ -437,8 +437,8 @@ public final class NexusRegistry {
             if(db.insertWithOnConflict("remote_content_proofs",null,proof,SQLiteDatabase.CONFLICT_REPLACE)<0)throw new IOException("Cloud proof not stored");
             db.setTransactionSuccessful();
         }finally{db.endTransaction();helper.close();}
-        Item item=find(sha);
-        if(item==null)throw new IOException("Cloud original not indexed");
+        Item item=findSourceIdentity("cloud-verified",account,"terabox:"+account+":"+fsId);
+        if(item==null||!sha.equals(item.sha256))throw new IOException("Cloud original not indexed at its selected location");
         // A verified cloud book has the same indexing/translation eligibility as
         // a staged original. Registration itself never creates a local copy.
         if(NexusBookIndex.supported(item.mime)){
@@ -967,6 +967,37 @@ public final class NexusRegistry {
             "SELECT l.id,l.sha256,l.display_name,o.mime,l.source_kind,l.account_key,o.byte_length FROM locations l JOIN originals o ON l.sha256=o.sha256 WHERE l.sha256=? LIMIT 1",
             new String[]{sha})){
             return c.moveToFirst()?item(c):null;
+        }finally{helper.close();}
+    }
+
+    /** A catalogue row is a location, not merely a content hash. */
+    public Item findLocation(long id,String sha){
+        if(id<=0||sha==null||!sha.matches("[0-9a-f]{64}"))return null;
+        Database helper=new Database(app);
+        try(Cursor c=helper.getReadableDatabase().rawQuery(
+            "SELECT l.id,l.sha256,l.display_name,o.mime,l.source_kind,l.account_key,o.byte_length FROM locations l JOIN originals o ON o.sha256=l.sha256 WHERE l.id=? AND l.sha256=?",
+            new String[]{Long.toString(id),sha})){
+            return c.moveToFirst()?item(c):null;
+        }finally{helper.close();}
+    }
+
+    /** Resolve the exact registered TeraBox object, including its original
+     * account and origin key. Never substitute another equal-hash location. */
+    public RemoteLocation exactVerifiedCloudLocation(Item item){
+        if(item==null||!"cloud-verified".equals(item.sourceKind))return null;
+        Database helper=new Database(app);
+        try(Cursor c=helper.getReadableDatabase().rawQuery(
+            "SELECT r.account,r.fs_id,r.path,r.bytes,r.remote_md5,r.sha256,r.pinned,r.verified_at,l.origin_key "+
+            "FROM locations l JOIN remote_locations r ON r.account=l.account_key AND r.sha256=l.sha256 "+
+            "JOIN remote_content_proofs p ON p.account=r.account AND p.fs_id=r.fs_id AND p.sha256=r.sha256 AND p.bytes=r.bytes AND p.md5=r.remote_md5 "+
+            "WHERE l.id=? AND l.sha256=? AND l.account_key=? AND l.source_kind='cloud-verified' AND r.bytes=?",
+            new String[]{Long.toString(item.locationId),item.sha256,item.accountKey,Long.toString(item.length)})){
+            while(c.moveToNext()){
+                RemoteLocation remote=new RemoteLocation(c);
+                if(NexusOriginalStore.sourceKey("terabox:"+remote.account+":"+remote.fsId).equals(c.getString(8)))
+                    return remote;
+            }
+            return null;
         }finally{helper.close();}
     }
 
