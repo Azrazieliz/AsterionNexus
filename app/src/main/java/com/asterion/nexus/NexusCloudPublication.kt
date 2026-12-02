@@ -126,6 +126,14 @@ object NexusCloudPublication {
     // not limits on the cloud catalogue or the number of followed creators.
     private val verifiedArtworkFolders=mutableMapOf<String,Long>()
     private val artworkIntakeMonitor=Any()
+    internal fun <T> withArtworkIntakeLock(context:Context,action:()->T):T {
+        val lockFile=java.io.File(context.filesDir,"nexus-artwork-ingress.lock")
+        synchronized(artworkIntakeMonitor){
+            java.io.RandomAccessFile(lockFile,"rw").use{file->
+                file.channel.lock().use{return action()}
+            }
+        }
+    }
     @Synchronized internal fun artworkIngressScope(context:Context,category:String):String{
         require(category=="x"||category=="kuroha")
         val scope=uploadScope(context)?:throw ArtworkIngressDeferred("Artwork sync waiting for a connected TeraBox publication account")
@@ -165,10 +173,7 @@ object NexusCloudPublication {
         if(category !in setOf("x","kuroha") || !mime.startsWith("image/"))return ingest(input)
         // Serialize intake across Android processes. The lock is automatically
         // released on process death; no persistent reservation can strand capacity.
-        val lockFile=java.io.File(context.filesDir,"nexus-artwork-ingress.lock")
-        synchronized(artworkIntakeMonitor){
-        java.io.RandomAccessFile(lockFile,"rw").use{file->
-            file.channel.lock().use{
+        return withArtworkIntakeLock(context){
                 val scope=artworkIngressScope(context,category)
                 if(requestedUploadScope!=scope)throw ArtworkIngressDeferred("Artwork account changed during acquisition")
                 val usage=NexusRegistry(context).artworkStagingUsage()
@@ -186,9 +191,7 @@ object NexusCloudPublication {
                     override fun read():Int { val byte=super.read(); if(byte>=0)account(1);return byte }
                     override fun read(buffer:ByteArray,offset:Int,length:Int):Int=account(super.read(buffer,offset,length))
                 }
-                return ingest(bounded)
-            }
-        }
+                ingest(bounded)
         }
     }
     private fun recordedUploadScope(item:NexusRegistry.Item):String?=
