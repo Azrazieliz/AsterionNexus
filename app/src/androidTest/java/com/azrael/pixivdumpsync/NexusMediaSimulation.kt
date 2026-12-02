@@ -264,7 +264,27 @@ internal object NexusMediaSimulation{
         status("X_ACQUISITION_AUTHORIZATION_OK live/backfill isolation, legacy rediscovery, pause and source disable verified")
     }
 
+    private fun highQualityPreview(status:(String)->Unit){
+        val original=Bitmap.createBitmap(2000,1000,Bitmap.Config.ARGB_8888)
+        val output=java.io.ByteArrayOutputStream()
+        try{
+            original.eraseColor(Color.rgb(123,45,213))
+            check(original.compress(Bitmap.CompressFormat.PNG,100,output))
+        }finally{original.recycle()}
+        val preview=output.toByteArray().inputStream().use{
+            com.openlocal.office.core.FgRounderOriginalPreviews.decodePreview(it)
+        }
+        try{
+            check(preview.width==1440&&preview.height==720){"Preview lost detail through power-of-two sampling"}
+            val pixel=preview.getPixel(720,360)
+            check(kotlin.math.abs(Color.red(pixel)-123)<=1&&
+                kotlin.math.abs(Color.green(pixel)-45)<=1&&kotlin.math.abs(Color.blue(pixel)-213)<=1)
+        }finally{preview.recycle()}
+        status("HIGH_QUALITY_PREVIEW_OK exact 1440x720 target and full-color pixels verified")
+    }
+
     fun run(instrumentation:Instrumentation,status:(String)->Unit){
+        highQualityPreview(status)
         xAcquisitionAuthorization(instrumentation,status)
         val frame=NexusNavigationFrame("Library","Images","test query",true,"account-a",true)
         check(NexusNavigationFrame.decode(frame.encode())==frame){"Navigation state lost on restoration"}
