@@ -9,6 +9,10 @@ import android.graphics.drawable.BitmapDrawable
 import android.os.Handler
 import android.os.Looper
 import android.view.PixelCopy
+import android.view.MotionEvent
+import android.view.InputDevice
+import android.view.KeyEvent
+import android.os.SystemClock
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
@@ -149,9 +153,79 @@ internal object NexusMediaSimulation{
         }finally{fallback.delete()}
     }
 
+    private fun imageGestures(instrumentation:Instrumentation,status:(String)->Unit){
+        val context=instrumentation.targetContext
+        val image=NexusRegistry(context).search("Original image fixture.png",10).single{it.displayName=="Original image fixture.png"}
+        val activity=instrumentation.startActivitySync(Intent(context,NexusImageViewerActivity::class.java)
+            .setDataAndType(NexusLibraryProvider.uriFor(context,image.sha256),image.mime)
+            .putExtra("title",image.displayName).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        fun redFraction():Double{
+            val frame=Bitmap.createBitmap(72,128,Bitmap.Config.ARGB_8888)
+            val latch=CountDownLatch(1)
+            val result=AtomicInteger(-1)
+            try{
+                instrumentation.runOnMainSync{
+                    PixelCopy.request(activity.window,frame,{result.set(it);latch.countDown()},Handler(Looper.getMainLooper()))
+                }
+                if(!latch.await(2,TimeUnit.SECONDS)||result.get()!=PixelCopy.SUCCESS)return 0.0
+                val pixels=IntArray(72*128)
+                frame.getPixels(pixels,0,72,0,0,72,128)
+                return pixels.count{Color.red(it)>140&&Color.green(it)<85&&Color.blue(it)<85}.toDouble()/pixels.size
+            }finally{if(latch.count==0L)frame.recycle()}
+        }
+        try{
+            var fitted=0.0
+            val deadline=SystemClock.elapsedRealtime()+15000
+            while(fitted<0.015&&SystemClock.elapsedRealtime()<deadline){
+                fitted=redFraction()
+                if(fitted<0.015)Thread.sleep(150)
+            }
+            check(fitted>=0.015){"Original viewer did not paint the image"}
+            val center=FloatArray(3)
+            instrumentation.runOnMainSync{
+                val view=activity.window.decorView
+                val origin=IntArray(2);view.getLocationOnScreen(origin)
+                center[0]=origin[0]+view.width/2f;center[1]=origin[1]+view.height/2f
+                center[2]=minOf(view.width,view.height).toFloat()
+            }
+            val down=SystemClock.uptimeMillis()
+            fun event(action:Int,positions:FloatArray){
+                val props=Array(positions.size){i->MotionEvent.PointerProperties().apply{id=i;toolType=MotionEvent.TOOL_TYPE_FINGER}}
+                val coords=Array(positions.size){i->MotionEvent.PointerCoords().apply{x=center[0]+positions[i];y=center[1];pressure=1f;size=0.1f}}
+                val motion=MotionEvent.obtain(down,SystemClock.uptimeMillis(),action,positions.size,props,coords,0,0,1f,1f,0,0,InputDevice.SOURCE_TOUCHSCREEN,0)
+                try{instrumentation.sendPointerSync(motion)}finally{motion.recycle()}
+                Thread.sleep(35)
+            }
+            val start=center[2]*0.065f
+            event(MotionEvent.ACTION_DOWN,floatArrayOf(-start))
+            event(MotionEvent.ACTION_POINTER_DOWN or (1 shl MotionEvent.ACTION_POINTER_INDEX_SHIFT),floatArrayOf(-start,start))
+            for(step in 1..12){
+                val spread=start*(1f+step*0.24f)
+                event(MotionEvent.ACTION_MOVE,floatArrayOf(-spread,spread))
+            }
+            val spread=start*(1f+12*0.24f)
+            event(MotionEvent.ACTION_POINTER_UP or (1 shl MotionEvent.ACTION_POINTER_INDEX_SHIFT),floatArrayOf(-spread,spread))
+            event(MotionEvent.ACTION_UP,floatArrayOf(-spread))
+            var enlarged=0.0
+            val zoomDeadline=SystemClock.elapsedRealtime()+7000
+            while(enlarged<fitted*1.6&&SystemClock.elapsedRealtime()<zoomDeadline){enlarged=redFraction();Thread.sleep(120)}
+            check(enlarged>=fitted*1.6){"Real pinch gesture did not enlarge original: fitted=$fitted zoomed=$enlarged"}
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
+            val backDeadline=SystemClock.elapsedRealtime()+5000
+            var finished=false
+            while(!finished&&SystemClock.elapsedRealtime()<backDeadline){
+                instrumentation.runOnMainSync{finished=activity.isFinishing||activity.isDestroyed}
+                Thread.sleep(100)
+            }
+            check(finished){"Back failed to exit original viewer"}
+            status("NEXUS_IMAGE_GESTURES_OK real multitouch input, rendered zoom and Back verified")
+        }finally{instrumentation.runOnMainSync{if(!activity.isFinishing)activity.finish()}}
+    }
+
     fun run(instrumentation:Instrumentation,status:(String)->Unit){
         comicReader(instrumentation,status)
         originalImage(instrumentation,status)
+        imageGestures(instrumentation,status)
         val context=instrumentation.targetContext
         val registry=NexusRegistry(context)
         fun ingest(name:String,mime:String):NexusRegistry.Item =

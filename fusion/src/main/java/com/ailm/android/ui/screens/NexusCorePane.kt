@@ -48,7 +48,7 @@ fun NexusCorePane(section:String,onRoute:(String)->Unit,activityExtras:@Composab
         "Intelligence"->AppDestination.PluginManager
         else->if(section.startsWith("Core:"))AppDestination.valueOf(section.substringAfter(":")) else AppDestination.Automation
     }
-    var active by rememberSaveable(section){mutableStateOf(root.name)}
+    var trail by rememberSaveable(section){mutableStateOf(arrayListOf(root.name))}
     var attempt by remember { mutableIntStateOf(0) }
     var bootReady by remember{mutableStateOf(AppBootstrap.isInitializationCompleted())}
     LaunchedEffect(attempt){
@@ -79,8 +79,9 @@ fun NexusCorePane(section:String,onRoute:(String)->Unit,activityExtras:@Composab
         NexusAutomationActivity(vm,onRoute,activityExtras)
         return
     }
-    val screen=AppDestination.valueOf(active)
-    BackHandler(enabled=screen!=root){active=root.name}
+    val screen=AppDestination.valueOf(trail.last())
+    BackHandler(enabled=trail.size>1){trail=ArrayList(trail.dropLast(1))}
+    fun push(next:AppDestination){if(next!=screen)trail=ArrayList(trail+next.name)}
     fun navigate(next:AppDestination){
         when(next){
             AppDestination.Dashboard,AppDestination.LibraryBrowser->onRoute("Core:LibraryBrowser")
@@ -88,10 +89,10 @@ fun NexusCorePane(section:String,onRoute:(String)->Unit,activityExtras:@Composab
             AppDestination.Automation->onRoute("Activity")
             AppDestination.ReviewQueue->onRoute("Review")
             AppDestination.Tags->onRoute("Taxonomy")
-            AppDestination.KnowledgePacks->active=AppDestination.FusionDatabase.name
+            AppDestination.KnowledgePacks->push(AppDestination.FusionDatabase)
             AppDestination.Downloads->onRoute("Cloud")
             // Existing Core specialist views are contextual, not new global tabs.
-            else->active=next.name
+            else->push(next)
         }
     }
     CompositionLocalProvider(LocalEmbeddedCore provides true){
