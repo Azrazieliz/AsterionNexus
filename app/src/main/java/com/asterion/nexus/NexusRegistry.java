@@ -461,6 +461,20 @@ public final class NexusRegistry {
             return c.moveToFirst();
         }
     }
+    /** Publication account bindings are independent of byte deduplication. */
+    public Set<String> recordedPublicationAccounts(String sha){
+        Set<String> out=new java.util.HashSet<>();
+        Database helper=new Database(app);
+        try(Cursor c=helper.getReadableDatabase().rawQuery(
+            "SELECT DISTINCT account_key FROM locations WHERE sha256=? AND source_kind LIKE 'downloader/%'",
+            new String[]{sha})){
+            while(c.moveToNext()){
+                String account=c.getString(0);
+                if(account!=null&&account.matches("[0-9a-f-]{36}"))out.add(account);
+            }
+        }finally{helper.close();}
+        return out;
+    }
     public boolean isPublicationStaging(String sha){
         Database helper=new Database(app);
         try{return isPublicationStaging(helper.getReadableDatabase(),sha);}
