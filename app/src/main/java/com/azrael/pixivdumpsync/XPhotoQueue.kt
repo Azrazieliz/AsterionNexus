@@ -15,7 +15,7 @@ data class XSourceRecord(
 data class XPhotoTask(val id:Long,val source:String,val photo:String,val state:String,
     val saved:String?,val attempts:Int,val error:String?,val updated:Long=0L)
 
-class XPhotoQueue(private val context:Context):SQLiteOpenHelper(context,"asterion_x_photos.sqlite",null,4) {
+class XPhotoQueue(private val context:Context):SQLiteOpenHelper(context,"asterion_x_photos.sqlite",null,5) {
     override fun onCreate(db:SQLiteDatabase){
         db.execSQL("""CREATE TABLE sources(
             url TEXT PRIMARY KEY, handle TEXT, cursor TEXT,
@@ -29,7 +29,7 @@ class XPhotoQueue(private val context:Context):SQLiteOpenHelper(context,"asterio
             source TEXT NOT NULL, post_id TEXT NOT NULL,
             photo_url TEXT NOT NULL UNIQUE,
             status TEXT NOT NULL DEFAULT 'queued',
-            saved_uri TEXT, publication_scope TEXT, attempts INTEGER NOT NULL DEFAULT 0,
+            saved_uri TEXT, publication_scope TEXT, acquisition_modes INTEGER NOT NULL DEFAULT 0, attempts INTEGER NOT NULL DEFAULT 0,
             error TEXT, updated INTEGER NOT NULL DEFAULT 0)""")
         db.execSQL("CREATE INDEX photo_queue_idx ON photos(status,id)")
     }
@@ -40,6 +40,7 @@ class XPhotoQueue(private val context:Context):SQLiteOpenHelper(context,"asterio
             db.execSQL("ALTER TABLE sources ADD COLUMN history_complete INTEGER NOT NULL DEFAULT 0")
         }
         if(oldVersion<4)db.execSQL("ALTER TABLE photos ADD COLUMN publication_scope TEXT")
+        if(oldVersion<5)db.execSQL("ALTER TABLE photos ADD COLUMN acquisition_modes INTEGER NOT NULL DEFAULT 0")
         if(oldVersion<3){
             // Owner-confirmed false-positive X import from the previous
             // recommendations-blind importer. Preserve completed originals,
@@ -166,18 +167,31 @@ class XPhotoQueue(private val context:Context):SQLiteOpenHelper(context,"asterio
         }
         writableDatabase.update("sources",cv,"url=?",arrayOf(source))
     }
-    fun addPhoto(source:String,post:String,url:String):Boolean{
+    fun addPhoto(source:String,post:String,url:String,modes:Int=0):Boolean{
+        require(modes in 0..3)
         val cv=ContentValues().apply{
-            put("source",source);put("post_id",post);put("photo_url",url)
+            put("source",source);put("post_id",post);put("photo_url",url);put("acquisition_modes",modes)
             put("updated",System.currentTimeMillis())
         }
-        return writableDatabase.insertWithOnConflict(
-            "photos",null,cv,SQLiteDatabase.CONFLICT_IGNORE)>0
+        val db=writableDatabase
+        val inserted=db.insertWithOnConflict("photos",null,cv,SQLiteDatabase.CONFLICT_IGNORE)>0
+        // A rediscovered image may be eligible under both independent modes.
+        if(!inserted && modes!=0)db.execSQL("UPDATE photos SET acquisition_modes=acquisition_modes | ? WHERE photo_url=? AND source=?",arrayOf(modes,url,source))
+        return inserted
     }
-    fun sourceAllowsTransfer(source:String,automatic:Boolean):Boolean {
+    fun sourceAllowsTransfer(source:String,automatic:Boolean,photoId:Long?=null):Boolean {
+        val modes=if(photoId==null)3 else readableDatabase.rawQuery(
+            "SELECT acquisition_modes FROM photos WHERE id=? AND source=?",arrayOf(photoId.toString(),source)
+        ).use{if(it.moveToFirst())it.getInt(0) else return false}
         return readableDatabase.rawQuery("SELECT state,live_enabled,backfill_enabled FROM sources WHERE url=?",arrayOf(source)).use{c->
-            c.moveToFirst() && c.getString(0)!="disabled" &&
-                (c.getInt(2)==1 || (c.getInt(1)==1 && (!automatic || context.getSharedPreferences("asterion_x_live",0).getBoolean(source,true))))
+            if(!c.moveToFirst() || c.getString(0)=="disabled")return@use false
+            val live=c.getInt(1)==1 && (!automatic || context.getSharedPreferences("asterion_x_live",0).getBoolean(source,true))
+            val backfill=c.getInt(2)==1
+            // Legacy rows have unknown provenance. Preserve them, but only
+            // drain automatically if both possible authorizations are present.
+            // A subsequent authorized scan records their actual provenance.
+            if(modes==0)live && backfill
+            else (modes and 1 != 0 && live) || (modes and 2 != 0 && backfill)
         }
     }
     fun next(targetSource:String?=null,automatic:Boolean=false):XPhotoTask? {
@@ -187,12 +201,11 @@ class XPhotoQueue(private val context:Context):SQLiteOpenHelper(context,"asterio
                   WHERE sources.url=photos.source
                   AND sources.state!='disabled'
                   AND (sources.live_enabled=1 OR sources.backfill_enabled=1))
-            """+(if(targetSource!=null)" AND photos.source=?" else "")+" ORDER BY id"+(if(automatic)"" else " LIMIT 1"),
+            """+(if(targetSource!=null)" AND photos.source=?" else "")+" ORDER BY id",
             targetSource?.let{arrayOf(it)}).use{c->
-            val eligibility=mutableMapOf<String,Boolean>()
             while(c.moveToNext()){
                 val source=c.getString(1)
-                if(!eligibility.getOrPut(source){sourceAllowsTransfer(source,automatic)})continue
+                if(!sourceAllowsTransfer(source,automatic,c.getLong(0)))continue
                 return XPhotoTask(c.getLong(0),source,c.getString(2),
                     c.getString(3),c.getString(4),c.getInt(5),c.getString(6))
             }
@@ -204,7 +217,7 @@ class XPhotoQueue(private val context:Context):SQLiteOpenHelper(context,"asterio
         writableDatabase.update("photos",ContentValues().apply{
             put("status","publication_pending");put("saved_uri",uri);put("publication_scope",scope)
             put("updated",System.currentTimeMillis());putNull("error")
-        },"id=?",arrayOf(id.toString()))
+        },"id=? AND status='running'",arrayOf(id.toString()))
     }
     fun markPublished(uri:String,scope:String){
         writableDatabase.update("photos",ContentValues().apply{
