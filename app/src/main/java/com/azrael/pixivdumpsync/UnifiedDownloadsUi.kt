@@ -495,6 +495,7 @@ object UnifiedDownloadsUi {
             }
         }
         XPhotoQueue(a).use{db->
+            db.reconcilePublications()
             for(item in db.recent(180)){
                 val present=readable(a,item.saved)
                 val state=when{
@@ -507,23 +508,23 @@ object UnifiedDownloadsUi {
                 val name=fileName(a,if(present)item.saved else null,
                     item.photo.substringBefore('?').substringAfterLast('/').ifBlank{"X image"})
                 rows+=Row("X",name,"X image · "+when(state){
-                    State.DONE->"Saved on device"
+                    State.DONE->"Original available"
                     State.FAILED->item.error?:"Saved image is missing"
                     State.PAUSED->"Photo paused by user"
                     State.ACTIVE->"Transferring X image"
-                    else->"Waiting for photo worker"
+                    else->if(item.state=="publication_pending")"Awaiting verified TeraBox publication" else item.error?:"Waiting for photo worker"
                 },state,null,item.updated,{
                     when(state){
                         State.DONE->item.saved?.let{open(a,it,"image/*")}
                         State.FAILED->{XPhotoQueue(a).use{it.retry(item.id)};XPhotoEngine.start(a)}
-                        State.ACTIVE,State.QUEUED->XPhotoEngine.pause(a,item.id)
+                        State.ACTIVE,State.QUEUED->if(item.state!="publication_pending")XPhotoEngine.pause(a,item.id)
                         State.PAUSED->XPhotoEngine.resume(a,item.id)
                         else->{}
                     }
                 },if(present)item.saved else null,image=item.photo,mime="image/*",
                     actionText=when(state){
                         State.ACTIVE->"PAUSE"
-                        State.QUEUED->"HOLD"
+                        State.QUEUED->if(item.state=="publication_pending")null else "HOLD"
                         State.PAUSED->"RESUME"
                         State.FAILED->"RETRY"
                         else->null

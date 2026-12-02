@@ -192,7 +192,7 @@ object XPhotoEngine {
                 fun drainQueued(max:Int){
                     while(AppPower.enabled(context) && processed<max &&
                         android.os.SystemClock.elapsedRealtime()<deadline){
-                        val photo=db.next(targetSource)?:break
+                        val photo=db.next(targetSource,automatic)?:break
                         val uploadScope=try{
                             com.asterion.nexus.NexusCloudPublication.artworkIngressScope(context,"x")
                         }catch(deferred:com.asterion.nexus.ArtworkIngressDeferred){
@@ -208,7 +208,8 @@ object XPhotoEngine {
                             }
                             if(pausedPhotos.contains(photo.id))
                                 throw java.util.concurrent.CancellationException("Photo paused")
-                            db.change(photo.id,"done",saved)
+                            db.markPublicationPending(photo.id,saved,uploadScope)
+                            db.reconcilePublications()
                             onStatus("X original received · TeraBox publication pending")
                         }catch(t:Exception){
                             if(t is com.asterion.nexus.ArtworkIngressDeferred){
@@ -265,7 +266,7 @@ object XPhotoEngine {
                 drainQueued(60)
                 // Continue in a later durable worker pass, not as an endless
                 // foreground freeze when thousands of media jobs are pending.
-                if(!publicationDeferred && AppPower.enabled(context) && db.next(targetSource)!=null)
+                if(!publicationDeferred && AppPower.enabled(context) && db.next(targetSource,automatic)!=null)
                     XPhotoScheduler.requestImmediate(context,true,targetSource)
 
             }

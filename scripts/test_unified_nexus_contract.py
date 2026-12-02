@@ -232,7 +232,7 @@ def artwork_ingress_regression(registry):
     queue=(APP/"java/com/azrael/pixivdumpsync/XPhotoQueue.kt").read_text(encoding="utf-8")
     selector=queue.split("fun next(targetSource:",1)[1].split("fun recover()",1)[0]
     sql=re.search(r'rawQuery\("""(SELECT.*?)"""',selector,re.S).group(1)
-    assert '" AND photos.source=?"' in selector and '" ORDER BY id LIMIT 1"' in selector
+    assert '" AND photos.source=?"' in selector and '" ORDER BY id"' in selector and '" LIMIT 1"' in selector
     with sqlite3.connect(":memory:") as db:
         db.execute("CREATE TABLE sources(url TEXT PRIMARY KEY,state TEXT,live_enabled INTEGER,backfill_enabled INTEGER)")
         db.execute("CREATE TABLE photos(id INTEGER PRIMARY KEY,source TEXT,photo_url TEXT,status TEXT,saved_uri TEXT,attempts INTEGER,error TEXT,updated INTEGER)")
@@ -258,7 +258,7 @@ def artwork_ingress_regression(registry):
     assert "artworkStagingUsage()" in admission and "NexusPublicationFolders.resolveForAccount" in admission
     assert "NduSettings.stillAuthorized" in admission and "ArtworkIngressDeferred" in admission
     x=(APP/"java/com/azrael/pixivdumpsync/XPhotoEngine.kt").read_text(encoding="utf-8")
-    assert 'db.next(targetSource)' in x and 'requestImmediate(context,true,targetSource)' in x
+    assert 'db.next(targetSource,automatic)' in x and 'requestImmediate(context,true,targetSource)' in x
     assert x.index('artworkIngressScope(context,"x")') < x.index('fetchPhoto(context,photo.photo,uploadScope)')
     assert 'requestedUploadScope=uploadScope' in x
     pixiv=(APP/"java/com/azrael/pixivdumpsync/FileStore.kt").read_text(encoding="utf-8")

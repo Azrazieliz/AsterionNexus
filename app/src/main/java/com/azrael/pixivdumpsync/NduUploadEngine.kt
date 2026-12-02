@@ -147,6 +147,7 @@ object NduUploadEngine {
                         if(stopped())break
                         queue.completed(job,proof)
                         if(!nexus)RounderOutbox(context).use{it.ack(uri,proof)}
+                        if(nexus&&job.category=="x")runCatching{XPhotoQueue(context).use{it.markPublished(job.uri,account.scope)}}
                         if(nexus&&job.category=="videos")
                             runCatching{com.asterion.videoflow.VideoDb(context).use{it.markPublished(job.uri)}}
                         uploaded++

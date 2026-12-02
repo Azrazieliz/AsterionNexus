@@ -140,11 +140,12 @@ class NduCloudQueue(context: Context) :
     fun stateFor(category:String,uri:String):String?=readableDatabase.rawQuery(
         "SELECT state FROM jobs WHERE category=? AND content_uri=? AND account_scope=? AND account_scope<>'' LIMIT 1",
         arrayOf(category,uri,NduSettings.accountScope(app))).use{c->if(c.moveToFirst())c.getString(0)else null}
-    fun receiptFor(uri:String):NduRemoteReceipt?=readableDatabase.rawQuery(
+    fun receiptFor(uri:String):NduRemoteReceipt?=receiptForScoped(uri,NduSettings.accountScope(app))
+    internal fun receiptForScoped(uri:String,scope:String):NduRemoteReceipt?=readableDatabase.rawQuery(
         "SELECT remote_path,remote_size,remote_fs_id,remote_md5,verified_at "+
             "FROM jobs WHERE content_uri=? AND state='VERIFIED' "+
             "AND remote_path IS NOT NULL AND remote_fs_id>0 AND account_scope=? AND account_scope<>'' LIMIT 1",
-        arrayOf(uri,NduSettings.accountScope(app))).use{c->
+        arrayOf(uri,scope)).use{c->
             if(!c.moveToFirst())null
             else NduRemoteReceipt(c.getString(0),c.getLong(1),c.getLong(2),
                 c.getString(3),c.getLong(4))

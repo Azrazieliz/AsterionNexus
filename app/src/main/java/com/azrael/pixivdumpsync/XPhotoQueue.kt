@@ -15,7 +15,7 @@ data class XSourceRecord(
 data class XPhotoTask(val id:Long,val source:String,val photo:String,val state:String,
     val saved:String?,val attempts:Int,val error:String?,val updated:Long=0L)
 
-class XPhotoQueue(private val context:Context):SQLiteOpenHelper(context,"asterion_x_photos.sqlite",null,3) {
+class XPhotoQueue(private val context:Context):SQLiteOpenHelper(context,"asterion_x_photos.sqlite",null,4) {
     override fun onCreate(db:SQLiteDatabase){
         db.execSQL("""CREATE TABLE sources(
             url TEXT PRIMARY KEY, handle TEXT, cursor TEXT,
@@ -29,7 +29,7 @@ class XPhotoQueue(private val context:Context):SQLiteOpenHelper(context,"asterio
             source TEXT NOT NULL, post_id TEXT NOT NULL,
             photo_url TEXT NOT NULL UNIQUE,
             status TEXT NOT NULL DEFAULT 'queued',
-            saved_uri TEXT, attempts INTEGER NOT NULL DEFAULT 0,
+            saved_uri TEXT, publication_scope TEXT, attempts INTEGER NOT NULL DEFAULT 0,
             error TEXT, updated INTEGER NOT NULL DEFAULT 0)""")
         db.execSQL("CREATE INDEX photo_queue_idx ON photos(status,id)")
     }
@@ -39,6 +39,7 @@ class XPhotoQueue(private val context:Context):SQLiteOpenHelper(context,"asterio
             db.execSQL("ALTER TABLE sources ADD COLUMN backfill_enabled INTEGER NOT NULL DEFAULT 1")
             db.execSQL("ALTER TABLE sources ADD COLUMN history_complete INTEGER NOT NULL DEFAULT 0")
         }
+        if(oldVersion<4)db.execSQL("ALTER TABLE photos ADD COLUMN publication_scope TEXT")
         if(oldVersion<3){
             // Owner-confirmed false-positive X import from the previous
             // recommendations-blind importer. Preserve completed originals,
@@ -141,7 +142,7 @@ class XPhotoQueue(private val context:Context):SQLiteOpenHelper(context,"asterio
         try {
             db.execSQL("""UPDATE photos SET status='paused',
                 error='X following source removed'
-                WHERE source=? AND status NOT IN ('done','paused')""",
+                WHERE source=? AND status NOT IN ('done','paused','publication_pending')""",
                 arrayOf(url))
             db.delete("sources","url=?",arrayOf(url))
             db.setTransactionSuccessful()
@@ -179,21 +180,47 @@ class XPhotoQueue(private val context:Context):SQLiteOpenHelper(context,"asterio
                 (c.getInt(2)==1 || (c.getInt(1)==1 && (!automatic || context.getSharedPreferences("asterion_x_live",0).getBoolean(source,true))))
         }
     }
-    fun next(targetSource:String?=null):XPhotoTask? {
+    fun next(targetSource:String?=null,automatic:Boolean=false):XPhotoTask? {
         readableDatabase.rawQuery("""SELECT id,source,photo_url,status,saved_uri,attempts,error,updated
             FROM photos WHERE status='queued'
               AND EXISTS(SELECT 1 FROM sources
                   WHERE sources.url=photos.source
                   AND sources.state!='disabled'
                   AND (sources.live_enabled=1 OR sources.backfill_enabled=1))
-            """+(if(targetSource!=null)" AND photos.source=?" else "")+" ORDER BY id LIMIT 1",
+            """+(if(targetSource!=null)" AND photos.source=?" else "")+" ORDER BY id"+(if(automatic)"" else " LIMIT 1"),
             targetSource?.let{arrayOf(it)}).use{c->
-            if(!c.moveToFirst())return null
-            return XPhotoTask(c.getLong(0),c.getString(1),c.getString(2),
-                c.getString(3),c.getString(4),c.getInt(5),c.getString(6))
+            val eligibility=mutableMapOf<String,Boolean>()
+            while(c.moveToNext()){
+                val source=c.getString(1)
+                if(!eligibility.getOrPut(source){sourceAllowsTransfer(source,automatic)})continue
+                return XPhotoTask(c.getLong(0),source,c.getString(2),
+                    c.getString(3),c.getString(4),c.getInt(5),c.getString(6))
+            }
+            return null
         }
     }
-    fun recover(){writableDatabase.execSQL("UPDATE photos SET status='queued' WHERE status='running'")}
+    fun markPublicationPending(id:Long,uri:String,scope:String){
+        require(scope.isNotBlank())
+        writableDatabase.update("photos",ContentValues().apply{
+            put("status","publication_pending");put("saved_uri",uri);put("publication_scope",scope)
+            put("updated",System.currentTimeMillis());putNull("error")
+        },"id=?",arrayOf(id.toString()))
+    }
+    fun markPublished(uri:String,scope:String){
+        writableDatabase.update("photos",ContentValues().apply{
+            put("status","done");put("updated",System.currentTimeMillis());putNull("error")
+        },"saved_uri=? AND publication_scope=? AND status='publication_pending'",arrayOf(uri,scope))
+    }
+    fun reconcilePublications(){
+        val pending=mutableListOf<Pair<String,String>>()
+        readableDatabase.rawQuery("SELECT DISTINCT saved_uri,publication_scope FROM photos WHERE status='publication_pending' AND saved_uri IS NOT NULL AND publication_scope IS NOT NULL",null).use{c->
+            while(c.moveToNext())pending.add(c.getString(0) to c.getString(1))
+        }
+        NduCloudQueue(context).use{queue->for((uri,scope) in pending){
+            if(queue.receiptForScoped(uri,scope)!=null)markPublished(uri,scope)
+        }}
+    }
+    fun recover(){writableDatabase.execSQL("UPDATE photos SET status='queued' WHERE status='running'");reconcilePublications()}
     fun change(id:Long,state:String,saved:String?=null,error:String?=null){
         val cv=ContentValues().apply{
             put("status",state);put("updated",System.currentTimeMillis())
