@@ -66,7 +66,8 @@ object XPhotoEngine {
         }
         throw last?:IllegalStateException("X metadata service unavailable")
     }
-    private fun enqueuePhotos(db:XPhotoQueue,source:String,entry:JSONObject):Int {
+    private fun enqueuePhotos(db:XPhotoQueue,source:String,entry:JSONObject,modes:Int):Int {
+        if(modes==0)return 0
         val photos=entry.optJSONObject("media")?.optJSONArray("photos")?:return 0
         val id=entry.optString("id")
         var total=0
@@ -74,23 +75,26 @@ object XPhotoEngine {
             val photo=photos.optJSONObject(i)?:continue
             val url=photo.optString("url")
             if(!url.startsWith("https://"))continue
-            if(db.addPhoto(source,id,url))total++
+            if(db.addPhoto(source,id,url,modes))total++
         }
         return total
     }
     private fun scan(context:Context,db:XPhotoQueue,source:String,handle:String,
                      initialCursor:String?,live:Boolean,backfill:Boolean,
-                     historyComplete:Boolean){
+                     historyComplete:Boolean,automatic:Boolean){
         scanningSources.add(source)
         try{
-        if(stoppedSources.contains(source))return
+        fun liveAllowed()=live && db.allSources().any{it.url==source&&it.enabled&&it.liveEnabled} &&
+            (!automatic || context.getSharedPreferences("asterion_x_live",0).getBoolean(source,true))
+        fun backfillAllowed()=backfill && !historyComplete && !stoppedSources.contains(source) && db.wantsBackfill(source)
+        fun newestModes()=(if(liveAllowed())1 else 0) or (if(backfillAllowed())2 else 0)
         val path=runCatching{URI(source).path.orEmpty()}.getOrDefault("")
         val id=Regex("/status/([0-9]+)").find(path)?.groupValues?.get(1)
         if(id!=null){
             val root=json("https://api.fxtwitter.com/2/status/$id")
             val post=root.optJSONObject("status")?:root.optJSONObject("tweet")
                 ?:error("Post metadata not returned")
-            enqueuePhotos(db,source,post)
+            enqueuePhotos(db,source,post,newestModes())
             return
         }
         val visited=HashSet<String>()
@@ -114,16 +118,16 @@ object XPhotoEngine {
         }
         // Always examine the newest posts first. The saved cursor is exclusively
         // the older-content backfill position and must not suppress live sync.
-        if(!live && (!backfill || historyComplete))return
+        if(newestModes()==0)return
         val latest=getPage(null)
         val newest=latest.optJSONArray("results")
         if(newest!=null){
             for(i in 0 until newest.length()){
                 val post=newest.optJSONObject(i)?:continue
-                enqueuePhotos(db,source,post)
+                enqueuePhotos(db,source,post,newestModes())
             }
         }
-        if(!backfill || historyComplete)return
+        if(!backfillAllowed())return
         var cursor=initialCursor?:latest.optJSONObject("cursor")
             ?.optString("bottom")?.takeIf{it.isNotBlank()}
         if(cursor.isNullOrBlank()){
@@ -135,10 +139,11 @@ object XPhotoEngine {
             !Thread.currentThread().isInterrupted){
             if(cursor.isNullOrBlank()||!visited.add(cursor))break
             val root=getPage(cursor)
+            if(!backfillAllowed() || !AppPower.enabled(context))break
             val list=root.optJSONArray("results")?:error("X media list missing")
             for(i in 0 until list.length()){
                 val post=list.optJSONObject(i)?:continue
-                enqueuePhotos(db,source,post)
+                enqueuePhotos(db,source,post,2)
             }
             val next=root.optJSONObject("cursor")?.optString("bottom")
                 ?.takeIf{it.isNotBlank()}
@@ -204,10 +209,10 @@ object XPhotoEngine {
                         try{
                             val saved=fetchPhoto(context,photo.photo,uploadScope){
                                 pausedPhotos.contains(photo.id) ||
-                                !AppPower.enabled(context) || !db.sourceAllowsTransfer(photo.source,automatic)
+                                !AppPower.enabled(context) || !db.sourceAllowsTransfer(photo.source,automatic,photo.id)
                             }
-                            if(pausedPhotos.contains(photo.id))
-                                throw java.util.concurrent.CancellationException("Photo paused")
+                            if(pausedPhotos.contains(photo.id) || !AppPower.enabled(context) || !db.sourceAllowsTransfer(photo.source,automatic,photo.id))
+                                throw java.util.concurrent.CancellationException("Photo paused or authorization changed")
                             db.markPublicationPending(photo.id,saved,uploadScope)
                             db.reconcilePublications()
                             onStatus("X original received · TeraBox publication pending")
@@ -252,7 +257,7 @@ object XPhotoEngine {
                                         (!automatic ||
                                             context.getSharedPreferences("asterion_x_live",0)
                                                 .getBoolean(source.url,true)),
-                                    source.backfillEnabled,source.historyComplete)}
+                                    source.backfillEnabled,source.historyComplete,automatic)}
                                     .onFailure{worker.markSourceError(source.url,
                                         it.message?:"X scan failed")}
                             }
