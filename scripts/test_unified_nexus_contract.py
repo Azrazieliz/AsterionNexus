@@ -234,17 +234,17 @@ def artwork_ingress_regression(registry):
     selector=queue.split("fun next(targetSource:",1)[1].split("fun recover()",1)[0]
     sql=re.search(r'rawQuery\("""(SELECT.*?)"""',selector,re.S).group(1)
     assert '" AND photos.source=?"' in selector and '" ORDER BY id"' in selector
-    assert "sourceAllowsTransfer(source,automatic,c.getLong(0))" in selector
+    assert "allowsModes(c.getInt(8),live,c.getInt(10)==1)" in selector
     assert "acquisition_modes" in queue and "if(oldVersion<5)" in queue
     assert "if(modes==0)live && backfill" in queue
     assert "modes and 1 != 0 && live" in queue and "modes and 2 != 0 && backfill" in queue
     assert "id=? AND status='running'" in queue
     with sqlite3.connect(":memory:") as db:
         db.execute("CREATE TABLE sources(url TEXT PRIMARY KEY,state TEXT,live_enabled INTEGER,backfill_enabled INTEGER)")
-        db.execute("CREATE TABLE photos(id INTEGER PRIMARY KEY,source TEXT,photo_url TEXT,status TEXT,saved_uri TEXT,attempts INTEGER,error TEXT,updated INTEGER)")
+        db.execute("CREATE TABLE photos(id INTEGER PRIMARY KEY,source TEXT,photo_url TEXT,status TEXT,saved_uri TEXT,attempts INTEGER,error TEXT,updated INTEGER,acquisition_modes INTEGER)")
         db.executemany("INSERT INTO sources VALUES(?,?,?,?)",[("a","queued",1,0),("b","queued",0,1),("c","disabled",1,1),("d","queued",0,0)])
         for i,source in enumerate(("a","b","c","d"),1):
-            db.execute("INSERT INTO photos VALUES(?,?,?,'queued',NULL,0,NULL,0)",(i,source,"https://example.test/"+source))
+            db.execute("INSERT INTO photos VALUES(?,?,?,'queued',NULL,0,NULL,0,?)",(i,source,"https://example.test/"+source,i%3+1))
         assert db.execute(sql+" ORDER BY id LIMIT 1").fetchone()[0]==1
         assert db.execute(sql+" AND photos.source=? ORDER BY id LIMIT 1",("b",)).fetchone()[0]==2
         assert db.execute(sql+" AND photos.source=? ORDER BY id LIMIT 1",("c",)).fetchone() is None
