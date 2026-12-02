@@ -96,10 +96,15 @@ object NexusCloudPublication {
                 val page=registry.acquiredPage(offset,200)
                 for(item in page){
                     val uri=NexusLibraryProvider.uriFor(context,item.sha256)
-                    if(registry.localPresent(item)&&!queue.hasAnyPublication(uri.toString())){
-                        val scope=targetUploadScope(context,item) ?: continue
-                        queue.enqueueScoped(category(item),item.displayName,uri,scope)
-                    }
+                    if(!registry.localPresent(item))continue
+                    val scope=targetUploadScope(context,item) ?: continue
+                    // Scoped intake can share a content hash with an original
+                    // previously published to another account. That receipt
+                    // is not proof of publication to this account.
+                    val assigned=if(recordedUploadScope(item)!=null)
+                        queue.hasScopedPublication(uri.toString(),scope)
+                    else queue.hasAnyPublication(uri.toString())
+                    if(!assigned)queue.enqueueScoped(category(item),item.displayName,uri,scope)
                 }
                 if(page.size<200)break
                 offset+=page.size
