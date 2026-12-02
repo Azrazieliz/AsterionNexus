@@ -3124,6 +3124,49 @@ object StandaloneRuntime {
     }
 
     fun automationReadiness(): Map<String, Any> {
+        val result=computeAutomationReadiness()
+        val missing=(result["missing_stages"] as? List<*>)?.filterIsInstance<String>()
+            ?.filter{it.matches(Regex("[a-z_]{1,60}"))}?.take(16).orEmpty()
+        appContext.getSharedPreferences(AUTOMATION_PREFS,Context.MODE_PRIVATE).edit()
+            .putString("bridge_readiness_state",result["state"]?.toString()?.takeIf{it in setOf("ready","blocked","initializing")} ?: "unavailable")
+            .putString("bridge_missing_stages",missing.joinToString(","))
+            .putBoolean("bridge_character_knowledge_ready",result["character_knowledge_ready"]==true)
+            .putLong("bridge_readiness_observed_at_ms",System.currentTimeMillis()).apply()
+        return result
+    }
+
+    /** Bounded read-only diagnostic snapshot; no model initialization, content
+     * paths, credentials, inference or owner artwork are exposed. The existing
+     * signed Control endpoint authenticates the caller before invoking it. */
+    @JvmStatic fun bridgeAutomationEvidence(context:Context):JSONObject {
+        val prefs=context.getSharedPreferences(AUTOMATION_PREFS,Context.MODE_PRIVATE)
+        val snapshot=JSONObject().put("status",prefs.getString(AUTOMATION_STATUS_KEY,"idle")
+            ?.takeIf{it.matches(Regex("[a-z_]{1,40}"))} ?: "unavailable")
+            .put("total",prefs.getInt(AUTOMATION_TOTAL_KEY,0))
+            .put("processed",prefs.getInt(AUTOMATION_PROCESSED_KEY,0))
+            .put("failed",prefs.getInt(AUTOMATION_FAILED_KEY,0))
+            .put("review",prefs.getInt(AUTOMATION_REVIEW_KEY,0))
+            .put("skipped",prefs.getInt(AUTOMATION_SKIPPED_KEY,0))
+            .put("updated_at_ms",prefs.getLong(AUTOMATION_UPDATED_AT_KEY,0))
+            .put("pause_requested",prefs.getBoolean(AUTOMATION_PAUSE_REQUESTED_KEY,false))
+        val readinessAt=prefs.getLong("bridge_readiness_observed_at_ms",0)
+        if(readinessAt>0) snapshot.put("readiness_snapshot",JSONObject()
+            .put("state",prefs.getString("bridge_readiness_state","unavailable"))
+            .put("missing_stages",JSONArray(prefs.getString("bridge_missing_stages","").orEmpty().split(",").filter{it.isNotBlank()}))
+            .put("character_knowledge_ready",prefs.getBoolean("bridge_character_knowledge_ready",false))
+            .put("observed_at_ms",readinessAt))
+        val states=runCatching{
+            WorkManager.getInstance(context).getWorkInfosForUniqueWork(
+                com.ailm.android.workers.LibraryAutomationWorker.UNIQUE_WORK_NAME
+            ).get(1500,TimeUnit.MILLISECONDS).filter{!it.state.isFinished}
+                .groupingBy{it.state.name}.eachCount()
+        }.getOrNull()
+        snapshot.put("worker_state_verified",states!=null)
+        if(states!=null)snapshot.put("active_worker_states",JSONObject(states))
+        return snapshot
+    }
+
+    private fun computeAutomationReadiness(): Map<String, Any> {
         ensureInitialized()
         val migrationProblem = fusionMigrationProblem
         if (migrationProblem != null && (migrationProblem == "preparing" || fusionTaxonomy.allTags().isEmpty())) {
