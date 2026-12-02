@@ -76,6 +76,15 @@ internal object NexusArtworkCatalogSimulation {
                     db.setTransactionSuccessful()
                 } finally { db.endTransaction() }
             }
+            // The Home sample is taken from the same real SQLite metadata,
+            // not from registry originals or fabricated content.
+            val homeA=FgTeraboxSearchIndex.cachedHomeMedia(context,FgTeraboxClient.forScope(context,a),"image",6)
+            val homeB=FgTeraboxSearchIndex.cachedHomeMedia(context,FgTeraboxClient.forScope(context,b),"image",6)
+            check(homeA.size==6&&homeB.size==3){"Home selection is empty or unbounded"}
+            check(homeA.all{it.scope==a&&it.uri()==FgTeraboxDocumentsProvider.uriForAccount(a,it.path,it.size)})
+            check(homeB.all{it.scope==b&&it.uri()==FgTeraboxDocumentsProvider.uriForAccount(b,it.path,it.size)})
+            check(FgTeraboxSearchIndex.cachedHomeMedia(context,FgTeraboxClient.forScope(context,b),"video",4).isEmpty()){"Home invented missing videos"}
+            status("HOME_CATALOGUE_SCOPE_OK bounded real metadata selection, exact account URI and no invented media")
             val initialRepository = LocalRepository(core)
             initialRepository.registerFolder(root(a, "/Hidden"), false)
             val oldDirect = android.net.Uri.parse(uri(a, "/Art/0000.jpg", 1000))

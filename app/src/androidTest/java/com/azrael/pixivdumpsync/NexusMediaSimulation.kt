@@ -234,6 +234,29 @@ internal object NexusMediaSimulation{
                     "Video grid is not two equal columns: "+positions
                 }
                 status("PORTRAIT_VIDEO_GRID_OK measured tile bounds "+positions)
+                // Measure the production adaptive layout with a varied aspect
+                // ratio set on the real device window, not a row-plan assertion.
+                val aspects=listOf(.65f,.85f,.55f,2.1f,1f,1.35f,.48f,3.6f)
+                val cells=java.util.concurrent.ConcurrentHashMap<Int,IntSize>()
+                instrumentation.runOnMainSync{
+                    activity.setContent{
+                        NexusAdaptiveGallery(aspects.indices.toList(),3,{},Modifier.fillMaxSize(),
+                            keyOf={"mixed:"+it},initialRatio={aspects[it]}){index,modifier,_->
+                            Box(modifier.background(if(index%2==0)ComposeColor.Red else ComposeColor.Blue)
+                                .onGloballyPositioned{cells[index]=it.size})
+                        }
+                    }
+                }
+                val mixedUntil=SystemClock.elapsedRealtime()+5000L
+                while(!(0..3).all{cells.containsKey(it)}&&SystemClock.elapsedRealtime()<mixedUntil)Thread.sleep(100)
+                check((0..3).all{cells.containsKey(it)}){"Mixed artwork rows never rendered"}
+                for(index in 0..3){
+                    val bounds=cells.getValue(index)
+                    check(bounds.width>=90&&bounds.height>=90){"Artwork cell became tiny: "+bounds}
+                    check(kotlin.math.abs(bounds.width.toFloat()/bounds.height-aspects[index])<.035f){"Artwork ratio distorted: "+index+" "+bounds}
+                }
+                check(cells.getValue(3).width>cells.getValue(0).width*2){"Landscape did not receive proportionate width"}
+                status("MIXED_ARTWORK_LAYOUT_OK rendered portrait and landscape cell bounds "+cells)
             }finally{instrumentation.runOnMainSync{activity.finish()};instrumentation.waitForIdleSync();poster.recycle()}
         }finally{instrumentation.runOnMainSync{if(!activity.isFinishing)activity.finish()}}
     }

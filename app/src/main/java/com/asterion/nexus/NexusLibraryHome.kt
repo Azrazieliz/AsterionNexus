@@ -57,6 +57,7 @@ import androidx.compose.ui.unit.dp
 import com.azrael.pixivdumpsync.AsterionContentSuggestions
 import com.openlocal.office.core.FgTeraboxClient
 import com.openlocal.office.core.FgTeraboxDocumentsProvider
+import com.openlocal.office.core.FgTeraboxSearchIndex
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -89,6 +90,24 @@ internal fun NexusLibraryHome(
             registry.searchPage("",0,48,"Images").filter{it.sourceKind!="cloud-verified"||it.accountKey in connected}.take(6)
         }.getOrDefault(emptyList())}
     }
+    val cloudHome by produceState(emptyList<FgTeraboxSearchIndex.HomeMedia>(),refresh){
+        value=withContext(Dispatchers.IO){
+            val result=ArrayList<FgTeraboxSearchIndex.HomeMedia>()
+            for(account in FgTeraboxClient.accounts(activity)){
+                try{
+                    val client=FgTeraboxClient.forScope(activity,account.scope)
+                    for(kind in listOf("image","video","book","comic","pdf")){
+                        result.addAll(FgTeraboxSearchIndex.cachedHomeMedia(activity,client,kind,if(kind=="image")6 else 4))
+                    }
+                }catch(cancelled:CancellationException){throw cancelled}
+                catch(_:Exception){/* One disconnected account must not hide another. */}
+            }
+            result.sortedByDescending{it.modified}
+        }
+    }
+    val cloudArtwork=cloudHome.filter{it.kind=="image"}.take(6)
+    val cloudVideos=cloudHome.filter{it.kind=="video"}.take(4)
+    val cloudBooks=cloudHome.filter{it.kind in setOf("book","comic","pdf")}.take(4)
     val watching by produceState(emptyList<NexusRegistry.Continuation>(), refresh, continuation) {
         value = if (continuation) withContext(Dispatchers.IO) {
             runCatching { registry.recentContinuation(true, 4) }.getOrDefault(emptyList())
@@ -118,7 +137,15 @@ internal fun NexusLibraryHome(
                 }
             }
         }
-        if(recentArtwork.isNotEmpty()){
+        if(cloudArtwork.isNotEmpty()){
+            item(span=StaggeredGridItemSpan.FullLine){
+                Row(Modifier.fillMaxWidth().padding(horizontal=14.dp),verticalAlignment=Alignment.CenterVertically){
+                    Text("From your artwork library",Modifier.weight(1f),color=NexusVisual.text,fontWeight=FontWeight.Medium,fontSize=18.sp)
+                    TextButton(onClick={onRoute("Images")}){Text("All")}
+                }
+            }
+            staggeredItems(cloudArtwork,key={homeMediaKey(it)}){entry->HomeCloudMediaTile(entry,onRead)}
+        }else if(recentArtwork.isNotEmpty()){
             item(span=StaggeredGridItemSpan.FullLine){
                 Row(Modifier.fillMaxWidth().padding(horizontal=14.dp),verticalAlignment=Alignment.CenterVertically){
                     Text("Recent artwork",Modifier.weight(1f),color=NexusVisual.text,fontWeight=FontWeight.Medium,fontSize=18.sp)
@@ -180,12 +207,90 @@ internal fun NexusLibraryHome(
                 }
             }
         }
+        if(watching.isEmpty()&&cloudVideos.isNotEmpty()){
+            item(span=StaggeredGridItemSpan.FullLine){
+                Row(Modifier.fillMaxWidth().padding(horizontal=14.dp),verticalAlignment=Alignment.CenterVertically){
+                    Text("Videos",Modifier.weight(1f),color=NexusVisual.text,fontWeight=FontWeight.Medium,fontSize=18.sp)
+                    TextButton(onClick={onRoute("Videos")}){Text("All")}
+                }
+            }
+            // Every portrait video row has exactly two equal lanes. Unlike
+            // artwork, dimensions do not alter the number of columns.
+            cloudVideos.chunked(2).forEachIndexed{row,entries->
+                item(key="home-videos:"+row,span=StaggeredGridItemSpan.FullLine){
+                    Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(2.dp)){
+                        entries.forEach{entry->Box(Modifier.weight(1f)){HomeCloudMediaTile(entry,onRead)}}
+                        if(entries.size==1)Spacer(Modifier.weight(1f))
+                    }
+                }
+            }
+        }
+        if(reading.isEmpty()&&cloudBooks.isNotEmpty()){
+            item(span=StaggeredGridItemSpan.FullLine){
+                Row(Modifier.fillMaxWidth().padding(horizontal=14.dp),verticalAlignment=Alignment.CenterVertically){
+                    Text("Books",Modifier.weight(1f),color=NexusVisual.text,fontWeight=FontWeight.Medium,fontSize=18.sp)
+                    TextButton(onClick={onRoute("Books")}){Text("All")}
+                }
+            }
+            staggeredItems(cloudBooks,key={homeMediaKey(it)}){entry->HomeCloudMediaTile(entry,onRead)}
+        }
         if (status.isNotBlank()) item(span=StaggeredGridItemSpan.FullLine) { Text(status, style = MaterialTheme.typography.bodySmall) }
-        if(reading.isEmpty()&&watching.isEmpty()&&recentArtwork.isEmpty())item(span=StaggeredGridItemSpan.FullLine){
+        if(reading.isEmpty()&&watching.isEmpty()&&recentArtwork.isEmpty()&&cloudHome.isEmpty())item(span=StaggeredGridItemSpan.FullLine){
             Box(Modifier.fillMaxWidth().padding(12.dp),contentAlignment=Alignment.Center){
                 TextButton(onClick={onRoute("Folders")}){Text("Browse library")}
             }
         }
+    }
+}
+
+private fun homeMediaKey(entry:FgTeraboxSearchIndex.HomeMedia):String=
+    com.openlocal.office.core.FgDerivedPreviewCache.cloudIdentity(entry.scope,entry.path,entry.objectId,entry.size,entry.modified,"home-item")
+
+/** Render attributable, existing cloud media. Full source identity is used by
+ * the shared preview pipeline, and a missing preview is never called loaded. */
+@Composable
+private fun HomeCloudMediaTile(entry:FgTeraboxSearchIndex.HomeMedia,onRead:(Uri,String,String,Int)->Unit){
+    val context=LocalContext.current
+    val uri=remember(homeMediaKey(entry)){entry.uri()}
+    val mime=remember(entry.kind,entry.path){
+        when(entry.kind){
+            "comic"->if(entry.path.endsWith(".cbr",true))"application/vnd.comicbook-rar" else "application/vnd.comicbook+zip"
+            "book"->"application/epub+zip"
+            "pdf"->"application/pdf"
+            else->FgTeraboxClient.mime(entry.path)
+        }
+    }
+    val preview by produceState<Bitmap?>(null,homeMediaKey(entry)){
+        value=try{
+            kotlinx.coroutines.runInterruptible(Dispatchers.IO){
+                val client=FgTeraboxClient.forScope(context,entry.scope)
+                client.requireScope(entry.scope)
+                val image=if(entry.kind in setOf("book","comic","pdf"))
+                    com.openlocal.office.core.ReaderCovers.load(context,uri,entry.name,entry.size,entry.modified,entry.objectId)
+                else NexusMediaPreviews.load(context,uri,homeMediaKey(entry),entry.size,entry.modified,entry.parent,entry.page,entry.objectId)
+                client.requireScope(entry.scope)
+                image
+            }
+        }catch(cancelled:CancellationException){throw cancelled}
+        catch(_:Exception){null}
+        catch(_:OutOfMemoryError){null}
+    }
+    val ratio=when(entry.kind){
+        "video"->16f/9f
+        "image"->preview?.let{it.width.toFloat()/it.height.coerceAtLeast(1)}?.coerceIn(.35f,3.8f)?:1f
+        else->.70f
+    }
+    Column(Modifier.fillMaxWidth().clickable{onRead(uri,mime,entry.name,-1)}){
+        val size=if(preview!=null||entry.kind=="video")Modifier.aspectRatio(ratio)
+            else Modifier.height(72.dp)
+        Box(Modifier.fillMaxWidth().then(size).background(NexusVisual.imageBackdrop),contentAlignment=Alignment.Center){
+            if(preview!=null){
+                Image(preview!!.asImageBitmap(),entry.name,Modifier.fillMaxSize(),contentScale=ContentScale.Fit)
+                if(entry.kind=="video")Text("▶",color=androidx.compose.ui.graphics.Color.White,fontSize=24.sp)
+            }else Text(entry.name,Modifier.padding(8.dp),maxLines=3,overflow=TextOverflow.Ellipsis,color=NexusVisual.muted,fontSize=12.sp)
+        }
+        if(entry.kind!="image"&&preview!=null)Text(entry.name,Modifier.padding(horizontal=7.dp,vertical=5.dp),
+            color=NexusVisual.text,fontSize=12.sp,maxLines=2,overflow=TextOverflow.Ellipsis)
     }
 }
 

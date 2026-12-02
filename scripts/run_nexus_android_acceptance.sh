@@ -57,6 +57,8 @@ grep -F 'AST_SIM: PUBLICATION_LEDGER_ISOLATION_OK' nexus-android-instrumentation
 grep -F 'AST_SIM: NEXUS_IMAGE_GESTURES_OK' nexus-android-instrumentation.txt
 grep -F 'AST_SIM: INTEGRATED_VIEWER_OPACITY_OK' nexus-android-instrumentation.txt
 grep -F 'AST_SIM: PORTRAIT_VIDEO_GRID_OK' nexus-android-instrumentation.txt
+grep -F 'AST_SIM: HOME_CATALOGUE_SCOPE_OK' nexus-android-instrumentation.txt
+grep -F 'AST_SIM: MIXED_ARTWORK_LAYOUT_OK' nexus-android-instrumentation.txt
 grep -F 'AST_SIM: GLTF_RENDER_OK' nexus-android-instrumentation.txt
 grep -F 'AST_SIM: COMIC_LETTERING_OK' nexus-android-instrumentation.txt
 grep -F 'AST_SIM: SERIES_LORE_OK' nexus-android-instrumentation.txt

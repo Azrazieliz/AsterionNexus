@@ -44,7 +44,7 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
         this(context,cloud,null,listener);
     }
     public FgTeraboxSearchIndex(Context context,FgTeraboxClient cloud,String scope,Listener listener) {
-        super(context.getApplicationContext(),"rounder-terabox-search-v1.db",null,5);
+        super(context.getApplicationContext(),"rounder-terabox-search-v1.db",null,6);
         this.cloud=cloud;
         this.context=context.getApplicationContext();
         this.boundScope=scope;
@@ -56,6 +56,7 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
         db.execSQL("CREATE TABLE objects (scope TEXT NOT NULL, generation INTEGER NOT NULL, path TEXT NOT NULL, name TEXT NOT NULL, needle TEXT NOT NULL, kind TEXT NOT NULL, folder INTEGER NOT NULL, size INTEGER, modified INTEGER, parent TEXT NOT NULL, checksum TEXT, listing_page INTEGER NOT NULL DEFAULT 1, preview_missing INTEGER NOT NULL DEFAULT 0, fs_id INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(scope,generation,path))");
         db.execSQL("CREATE INDEX objects_lookup ON objects(scope,generation,needle)");
         db.execSQL("CREATE INDEX objects_type ON objects(scope,generation,kind)");
+        db.execSQL("CREATE INDEX objects_home_recency ON objects(scope,generation,kind,modified DESC,path)");
         db.execSQL("CREATE INDEX objects_exact ON objects(scope,generation,checksum,size)");
         db.execSQL("CREATE INDEX objects_candidates ON objects(scope,generation,needle,size)");
         db.execSQL("CREATE TABLE pending (scope TEXT NOT NULL, generation INTEGER NOT NULL, path TEXT NOT NULL, page INTEGER NOT NULL, PRIMARY KEY(scope,generation,path))");
@@ -87,6 +88,8 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
             // before registering it for native analysis. No original is read.
             db.execSQL("UPDATE accounts SET completed_at=0");
         }
+        // Additive index: preserve every existing catalogue row and generation.
+        if(oldVersion<6)db.execSQL("CREATE INDEX IF NOT EXISTS objects_home_recency ON objects(scope,generation,kind,modified DESC,path)");
     }
     private static final class State {
         int active,building;
@@ -602,6 +605,41 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
                 if(row.moveToFirst()&&(expectedSize<0||row.getLong(0)==expectedSize))result=new PreviewMetadata(row);
             }
         }catch(android.database.SQLException unavailable){return null;}
+        client.requireScope(scope);
+        return result;
+    }
+    /** Existing authenticated metadata only: bounded Home selection, no scan,
+     * provider listing, original read or acquisition is triggered here. */
+    public static final class HomeMedia {
+        public final String scope,path,name,kind,parent,objectId;
+        public final long size,modified;
+        public final int page;
+        HomeMedia(String scope,Cursor row){
+            this.scope=scope;path=row.getString(0);name=row.getString(1);
+            kind=row.getString(2);size=row.getLong(3);modified=row.getLong(4);
+            objectId=Long.toString(row.getLong(5));parent=row.getString(6);page=row.getInt(7);
+        }
+        public Uri uri(){return FgTeraboxDocumentsProvider.uriForAccount(scope,path,size);}
+    }
+    public static java.util.List<HomeMedia> cachedHomeMedia(Context context,FgTeraboxClient client,String kind,int limit)throws java.io.IOException{
+        String scope=client.metadataScope();client.requireScope(scope);
+        if(!java.util.Arrays.asList("image","video","book","comic","pdf").contains(kind))
+            throw new IllegalArgumentException("Invalid Home media type");
+        int count=Math.max(1,Math.min(12,limit));
+        ArrayList<HomeMedia> result=new ArrayList<>(count);
+        java.io.File file=context.getDatabasePath("rounder-terabox-search-v1.db");
+        if(!file.isFile())return result;
+        try(SQLiteDatabase db=SQLiteDatabase.openDatabase(file.getAbsolutePath(),null,SQLiteDatabase.OPEN_READONLY)){
+            State snapshot=state(db,scope);
+            int generation=snapshot.active>0?snapshot.active:snapshot.building;
+            if(generation>0){
+                try(Cursor rows=db.rawQuery("SELECT path,name,kind,size,modified,fs_id,parent,listing_page FROM objects "+
+                    "WHERE scope=? AND generation=? AND kind=? AND folder=0 AND size>0 AND fs_id>0 AND modified>0 "+
+                    "ORDER BY modified DESC,path LIMIT ?",new String[]{scope,Integer.toString(generation),kind,Integer.toString(count)})){
+                    while(rows.moveToNext())result.add(new HomeMedia(scope,rows));
+                }
+            }
+        }catch(android.database.SQLException unavailable){result.clear();}
         client.requireScope(scope);
         return result;
     }
