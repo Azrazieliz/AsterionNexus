@@ -204,13 +204,19 @@ object XPhotoEngine {
                         try{
                             val saved=fetchPhoto(context,photo.photo,uploadScope){
                                 pausedPhotos.contains(photo.id) ||
-                                !AppPower.enabled(context)
+                                !AppPower.enabled(context) || !db.sourceAllowsTransfer(photo.source,automatic)
                             }
                             if(pausedPhotos.contains(photo.id))
                                 throw java.util.concurrent.CancellationException("Photo paused")
                             db.change(photo.id,"done",saved)
                             onStatus("X original received · TeraBox publication pending")
                         }catch(t:Exception){
+                            if(t is com.asterion.nexus.ArtworkIngressDeferred){
+                                db.change(photo.id,"queued",error=t.message)
+                                publicationDeferred=true
+                                onStatus(t.message.orEmpty())
+                                break
+                            }
                             if(pausedPhotos.remove(photo.id) ||
                                 t is java.util.concurrent.CancellationException){
                                 db.change(photo.id,"paused",
@@ -308,7 +314,7 @@ object XPhotoEngine {
                     }
                 }finally{connection.disconnect()}
             }catch(t:Exception){
-                if(t is java.util.concurrent.CancellationException)throw t
+                if(t is java.util.concurrent.CancellationException || t is com.asterion.nexus.ArtworkIngressDeferred)throw t
                 last=t;if(attempt<3)Thread.sleep(1000L*(attempt+1))
             }
         }

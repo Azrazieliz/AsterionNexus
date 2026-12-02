@@ -171,6 +171,9 @@ object NduUploadEngine {
                     runCatching{
                         com.asterion.videoflow.VideoDb(context).use{it.markPublished(uri)}
                         com.asterion.nexus.NexusCloudRetention.releaseStaging(context,location,::stopped)
+                    }.onFailure{failure->
+                        error="TeraBox verified; temporary cleanup pending: "+(failure.message?:failure.javaClass.simpleName).take(140)
+                        report(error.orEmpty())
                     }
                 }
             }

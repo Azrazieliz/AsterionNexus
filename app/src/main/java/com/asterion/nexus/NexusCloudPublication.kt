@@ -150,10 +150,40 @@ object NexusCloudPublication {
 
     internal fun stage(context:Context,input:InputStream,name:String,mime:String,category:String,
                        source:String,length:Long,sha:String?=null,requestedUploadScope:String?=null):NexusRegistry.Item {
-        val item=NexusRegistry(context).ingestForPublication(
-            input,name,mime,"downloader/"+category,requestedUploadScope ?: "device",source,length,sha)
-        enqueueIfConnected(context,item)
-        return item
+        fun ingest(stream:InputStream):NexusRegistry.Item {
+            val item=NexusRegistry(context).ingestForPublication(
+                stream,name,mime,"downloader/"+category,requestedUploadScope ?: "device",source,length,sha)
+            enqueueIfConnected(context,item)
+            return item
+        }
+        if(category !in setOf("x","kuroha") || !mime.startsWith("image/"))return ingest(input)
+        // Serialize intake across Android processes. The lock is automatically
+        // released on process death; no persistent reservation can strand capacity.
+        val lockFile=java.io.File(context.filesDir,"nexus-artwork-ingress.lock")
+        java.io.RandomAccessFile(lockFile,"rw").use{file->
+            val lease=try{file.channel.tryLock()}catch(_:java.nio.channels.OverlappingFileLockException){null}
+                ?:throw ArtworkIngressDeferred("Another artwork intake is in progress; retry after publication")
+            lease.use{
+                val scope=artworkIngressScope(context,category)
+                if(requestedUploadScope!=scope)throw ArtworkIngressDeferred("Artwork account changed during acquisition")
+                val usage=NexusRegistry(context).artworkStagingUsage()
+                val remaining=128L*1024*1024-usage[1]
+                if(remaining<=0 || (length>=0 && length>remaining))throw ArtworkIngressDeferred("Artwork requires more transient staging capacity than is available")
+                val bounded=object:java.io.FilterInputStream(input){
+                    private var readBytes=0L
+                    private fun account(count:Int):Int {
+                        if(count>0){
+                            if(count.toLong()>remaining-readBytes)throw ArtworkIngressDeferred("Artwork exceeds available temporary staging capacity")
+                            readBytes+=count
+                        }
+                        return count
+                    }
+                    override fun read():Int { val byte=super.read(); if(byte>=0)account(1);return byte }
+                    override fun read(buffer:ByteArray,offset:Int,length:Int):Int=account(super.read(buffer,offset,length))
+                }
+                return ingest(bounded)
+            }
+        }
     }
     private fun recordedUploadScope(item:NexusRegistry.Item):String?=
         item.accountKey.takeIf{item.sourceKind.startsWith("downloader/")&&it.matches(Regex("[0-9a-f-]{36}"))}

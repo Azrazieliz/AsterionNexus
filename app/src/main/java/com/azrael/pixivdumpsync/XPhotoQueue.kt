@@ -15,7 +15,7 @@ data class XSourceRecord(
 data class XPhotoTask(val id:Long,val source:String,val photo:String,val state:String,
     val saved:String?,val attempts:Int,val error:String?,val updated:Long=0L)
 
-class XPhotoQueue(context:Context):SQLiteOpenHelper(context,"asterion_x_photos.sqlite",null,3) {
+class XPhotoQueue(private val context:Context):SQLiteOpenHelper(context,"asterion_x_photos.sqlite",null,3) {
     override fun onCreate(db:SQLiteDatabase){
         db.execSQL("""CREATE TABLE sources(
             url TEXT PRIMARY KEY, handle TEXT, cursor TEXT,
@@ -172,6 +172,12 @@ class XPhotoQueue(context:Context):SQLiteOpenHelper(context,"asterion_x_photos.s
         }
         return writableDatabase.insertWithOnConflict(
             "photos",null,cv,SQLiteDatabase.CONFLICT_IGNORE)>0
+    }
+    fun sourceAllowsTransfer(source:String,automatic:Boolean):Boolean {
+        return readableDatabase.rawQuery("SELECT state,live_enabled,backfill_enabled FROM sources WHERE url=?",arrayOf(source)).use{c->
+            c.moveToFirst() && c.getString(0)!="disabled" &&
+                (c.getInt(2)==1 || (c.getInt(1)==1 && (!automatic || context.getSharedPreferences("asterion_x_live",0).getBoolean(source,true))))
+        }
     }
     fun next(targetSource:String?=null):XPhotoTask? {
         readableDatabase.rawQuery("""SELECT id,source,photo_url,status,saved_uri,attempts,error,updated
