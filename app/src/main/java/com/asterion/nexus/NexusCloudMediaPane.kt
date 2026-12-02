@@ -631,7 +631,7 @@ private fun cloudPreview(
 ): Bitmap? {
     val context = LocalContext.current
     val classifyPng = onCard != null && item.mime == "image/png"
-    val bitmap by produceState<Bitmap?>(null, item.version, book, classifyPng) {
+    val bitmap by key(item.version,book,classifyPng){produceState<Bitmap?>(null, item.version, book, classifyPng) {
         value = null
         value = try {
             val (preview, card) = runInterruptible(dispatcher) {
@@ -645,12 +645,16 @@ private fun cloudPreview(
                     if (known == true) return@runInterruptible null to true
                 }
                 val cacheKey=item.version+if(book)":book" else ":media"
-                cloudPreviewCache.get(cacheKey)?.let{return@runInterruptible it to false}
+                cloudPreviewCache.get(cacheKey)?.let{cached->
+                    if(cached.validUntil>android.os.SystemClock.elapsedRealtime())return@runInterruptible cached.bitmap to false
+                    cloudPreviewCache.remove(cacheKey)
+                }
+                var retrySharper=false
                 val image = if (book) {
-                    ReaderCovers.open(context, item.uri, item.name, item.size, item.modified).use { BitmapFactory.decodeStream(it) }
+                    ReaderCovers.open(context, item.uri, item.name, item.size, item.modified).use { FgRounderOriginalPreviews.decodePreview(it) }
                 } else if (item.mime.startsWith("image/") || item.mime.startsWith("video/")) {
                     val thumbnail = runCatching {
-                        client.openThumbnail(item.path, item.parent, item.listingPage).use { BitmapFactory.decodeStream(it) }
+                        client.openThumbnail(item.path, item.parent, item.listingPage).use { FgRounderOriginalPreviews.decodePreview(it) }
                     }.getOrNull()
                     // Prefer genuine source detail for small stills, not upscaled CDN pixels.
                     // Keep the server preview on failure and never fetch an unbounded original for a tile.
@@ -658,13 +662,17 @@ private fun cloudPreview(
                         item.size in 1L..(16L*1024*1024) && (thumbnail==null || maxOf(thumbnail.width,thumbnail.height)<1080)) {
                         val sharper=runCatching {
                             FgRounderOriginalPreviews(context, client).openStill(item.path, item.size, item.modified)
-                                .use { BitmapFactory.decodeStream(it) }
+                                 .use { FgRounderOriginalPreviews.decodePreview(it) }
                         }.getOrNull()
+                        retrySharper=sharper==null
                         if(sharper!=null && (thumbnail==null || sharper.width.toLong()*sharper.height>thumbnail.width.toLong()*thumbnail.height)) sharper else thumbnail
                     } else thumbnail
                 } else null
                 client.requireScope(item.scope)
-                if(image!=null&&image.allocationByteCount<=8*1024*1024)cloudPreviewCache.put(cacheKey,image)
+                if(image!=null&&image.allocationByteCount<=8*1024*1024){
+                    val expires=if(retrySharper)android.os.SystemClock.elapsedRealtime()+30000L else Long.MAX_VALUE
+                    cloudPreviewCache.put(cacheKey,CachedCloudPreview(image,expires))
+                }
                 image to false
             }
             if (card) onCard?.invoke()
@@ -678,14 +686,15 @@ private fun cloudPreview(
             // terminate the entire Library.
             null
         }
-    }
+    }}
     return bitmap
 }
 
 private val cloudCardTypes = LruCache<String, Boolean>(8192)
 // Only decoded thumbnails in a bounded in-memory cache, never cloud originals.
-private val cloudPreviewCache=object:LruCache<String,Bitmap>(40*1024*1024){
-    override fun sizeOf(key:String,value:Bitmap):Int=value.allocationByteCount.coerceAtLeast(1)
+private data class CachedCloudPreview(val bitmap:Bitmap,val validUntil:Long)
+private val cloudPreviewCache=object:LruCache<String,CachedCloudPreview>(40*1024*1024){
+    override fun sizeOf(key:String,value:CachedCloudPreview):Int=value.bitmap.allocationByteCount.coerceAtLeast(1)
 }
 
 @Composable
