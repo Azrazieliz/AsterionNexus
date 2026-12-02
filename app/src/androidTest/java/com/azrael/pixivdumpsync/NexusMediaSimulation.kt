@@ -283,7 +283,31 @@ internal object NexusMediaSimulation{
         status("HIGH_QUALITY_PREVIEW_OK exact 1440x720 target and full-color pixels verified")
     }
 
+    private fun publicationLedgerIsolation(instrumentation:Instrumentation,status:(String)->Unit){
+        val context=instrumentation.targetContext
+        val registry=NexusRegistry(context)
+        val a=java.util.UUID.randomUUID().toString()
+        val b=java.util.UUID.randomUUID().toString()
+        val id=java.util.UUID.randomUUID().toString()
+        val bytes=("publication fixture "+id).toByteArray()
+        val name=id+".png"
+        val first=registry.ingestForPublication(bytes.inputStream(),name,"image/png","downloader/x",a,"fixture:a:"+id,bytes.size.toLong(),null)
+        val second=registry.ingestForPublication(bytes.inputStream(),name,"image/png","downloader/x",b,"fixture:b:"+id,bytes.size.toLong(),null)
+        check(first.sha256==second.sha256)
+        check(registry.findSourceFileScoped("downloader/x",name,a).accountKey==a)
+        check(registry.findSourceFileScoped("downloader/x",name,b).accountKey==b)
+        check(registry.recordedPublicationAccounts(first.sha256)==setOf(a,b))
+        AppDb(context).use{db->
+            db.markPagePending(id,0,name)
+            check(!db.isPageSaved(id,0)&&db.savedPageFilenames(id).isEmpty())
+            db.markPageSaved(id,0,name)
+            check(db.isPageSaved(id,0)&&db.savedPageFilenames(id)==listOf(name))
+        }
+        status("PUBLICATION_LEDGER_ISOLATION_OK scoped duplicate hash obligations and staged-versus-verified page state")
+    }
+
     fun run(instrumentation:Instrumentation,status:(String)->Unit){
+        publicationLedgerIsolation(instrumentation,status)
         highQualityPreview(status)
         xAcquisitionAuthorization(instrumentation,status)
         val frame=NexusNavigationFrame("Library","Images","test query",true,"account-a",true)
