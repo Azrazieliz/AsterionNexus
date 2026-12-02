@@ -358,6 +358,15 @@ public final class AsterionControlBridgeProvider extends ContentProvider {
             evidence.put("videoflow", video)
                 .put("engine_telemetry_available",
                     video.optBoolean("stored_queue_counts_verified", false));
+            try {
+                JSONObject automation=com.ailm.android.runtime.StandaloneRuntime.bridgeAutomationEvidence(ctx);
+                evidence.put("automation",automation)
+                    .put("engine_queue_state_verified",automation.optBoolean("worker_state_verified",false))
+                    .put("engine_telemetry_available",true);
+            } catch (Exception unavailable) {
+                evidence.put("automation",new JSONObject().put("status","unavailable")
+                    .put("worker_state_verified",false));
+            }
         }
         return evidence.put("android_historical_exits", exits)
             .put("android_historical_exits_count", exits.length());
