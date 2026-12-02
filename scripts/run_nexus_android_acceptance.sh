@@ -62,3 +62,17 @@ grep -F 'AST_SIM: COMIC_LETTERING_OK' nexus-android-instrumentation.txt
 grep -F 'AST_SIM: SERIES_LORE_OK' nexus-android-instrumentation.txt
 grep -F 'AST_SIM: PASS' nexus-android-instrumentation.txt
 if grep -Fq 'FATAL EXCEPTION' nexus-android-crashes.txt; then cat nexus-android-crashes.txt; exit 1; fi
+
+# A second, distinct process must read the persisted derived pixels without their source.
+# This package is exclusively the isolated phonepilot instrumentation target.
+adb shell am force-stop com.asterion.nexus.testphone1111
+set +e
+timeout --signal=TERM --kill-after=10s 120s adb shell am instrument -w -r -e nexus_cache_restart true com.asterion.nexus.testphone1111.test/com.azrael.pixivdumpsync.DeviceTransferSimulation >> nexus-android-instrumentation.txt 2>&1
+restart_exit=$?
+adb logcat -b crash -d -v threadtime > nexus-android-crashes.txt
+adb logcat -d -v threadtime > nexus-android-logcat.txt
+set -e
+tail -n 25 nexus-android-instrumentation.txt
+test "$restart_exit" = 0
+grep -F 'AST_SIM: PERSISTENT_PREVIEW_PROCESS_RESTART_OK' nexus-android-instrumentation.txt
+if grep -Fq 'FATAL EXCEPTION' nexus-android-crashes.txt; then cat nexus-android-crashes.txt; exit 1; fi

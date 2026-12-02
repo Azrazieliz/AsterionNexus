@@ -33,9 +33,21 @@ class DeviceTransferSimulation:Instrumentation() {
     // Instrumentation.onCreate is a no-op: explicitly start the runner thread.
     // Otherwise onStart is never invoked, `am instrument -w` hangs until
     // the CI timeout, and no native/Python transfer is actually tested.
+    private var cacheRestart=false
     override fun onCreate(arguments:Bundle?) {
         super.onCreate(arguments)
+        cacheRestart=arguments?.getString("nexus_cache_restart")=="true"
         start()
+    }
+    private fun reportFailure(t:Throwable){
+        val chain=generateSequence(t){it.cause}.take(8).joinToString(" | "){
+            it.javaClass.simpleName+": "+it.message.orEmpty().take(240)
+        }
+        val location=generateSequence(t){it.cause}.flatMap{it.stackTrace.asSequence()}
+            .filter{it.className.startsWith("com.")}.take(5).joinToString(" <- ")
+        Log.e("ASTERION_SIM","SIMULATION FAILED",t)
+        status("FAIL "+chain+" at "+location)
+        finish(-1,Bundle().apply{putString("error",chain);putString("location",location)})
     }
     private fun status(message:String){
         Log.i("ASTERION_SIM","AST_SIM: "+message)
@@ -47,6 +59,13 @@ class DeviceTransferSimulation:Instrumentation() {
     override fun onStart(){
         Log.i("ASTERION_SIM","AST_SIM: INSTRUMENTATION_ON_START")
         super.onStart()
+        if(cacheRestart){
+            try{
+                NexusPreviewSimulation.verifyAfterProcessRestart(this,::status)
+                finish(0,Bundle().apply{putString("result","CACHE_RESTART_PASS")})
+            }catch(t:Throwable){reportFailure(t)}
+            return
+        }
         thread(name="android-real-downloader-simulation") {
             Log.i("ASTERION_SIM","AST_SIM: WORKER_STARTED")
             val context=targetContext
@@ -296,13 +315,7 @@ class DeviceTransferSimulation:Instrumentation() {
                 status("PASS")
                 finish(0,Bundle().apply{putString("result","PASS")})
             }catch(t:Throwable){
-                val chain=generateSequence(t){it.cause}
-                    .take(8).joinToString(" | "){
-                        it.javaClass.simpleName+": "+it.message.orEmpty().take(240)
-                    }
-                Log.e("ASTERION_SIM","SIMULATION FAILED",t)
-                status("FAIL "+chain)
-                finish(-1,Bundle().apply{putString("error",chain)})
+                reportFailure(t)
             }finally{
                 ended.set(true)
                 server.close()

@@ -14,6 +14,31 @@ import java.util.concurrent.TimeUnit
 
 /** Real Android decode/temporary-storage acceptance, independent of provider credentials. */
 internal object NexusPreviewSimulation {
+    private const val RESTART_PREFS="nexus_preview_acceptance"
+    fun verifyAfterProcessRestart(instrumentation:Instrumentation,status:(String)->Unit){
+        val context=instrumentation.targetContext
+        val prefs=context.getSharedPreferences(RESTART_PREFS,0)
+        val key=prefs.getString("restart_key",null)?:error("Missing first-process cache receipt")
+        val previous=prefs.getInt("seed_pid",-1)
+        val current=android.os.Process.myPid()
+        check(previous>0&&previous!=current){"Cache verification did not run in a new process"}
+        check(!File(context.cacheDir,"nexus-preview-noise-fixture.png").exists()){"Source fixture was retained"}
+        val before=com.openlocal.office.core.FgDerivedPreviewCache.statistics()
+        check(com.openlocal.office.core.FgDerivedPreviewCache.hasCached(context,key)){"Persistent derived preview missing after restart"}
+        val start=android.os.SystemClock.elapsedRealtime()
+        val bitmap=com.openlocal.office.core.FgDerivedPreviewCache.load(context,key){
+            error("Restart cache hit unexpectedly requested original regeneration")
+        }
+        val elapsed=android.os.SystemClock.elapsedRealtime()-start
+        check(bitmap.width==1440&&bitmap.height==945){"Persisted decoded dimensions changed"}
+        val pixel=bitmap.getPixel(720,472)
+        check(kotlin.math.abs(Color.red(pixel)-123)<=12&&kotlin.math.abs(Color.green(pixel)-45)<=12&&kotlin.math.abs(Color.blue(pixel)-213)<=12){"Persisted preview detail/color changed"}
+        val after=com.openlocal.office.core.FgDerivedPreviewCache.statistics()
+        check(after.getLong("disk_hits")==before.getLong("disk_hits")+1){"Fresh process did not read disk cache"}
+        check(after.getLong("generation_elapsed_ms")==before.getLong("generation_elapsed_ms")){"Fresh process generated pixels from source"}
+        check(prefs.edit().remove("restart_key").remove("seed_pid").commit())
+        status("PERSISTENT_PREVIEW_PROCESS_RESTART_OK old_pid="+previous+" new_pid="+current+" decoded=1440x945 disk_hit_ms="+elapsed+" source_requests=0")
+    }
     fun run(instrumentation: Instrumentation, status: (String) -> Unit) {
         val context = instrumentation.targetContext
         val fixture = File(context.cacheDir, "nexus-preview-noise-fixture.png")
@@ -130,6 +155,8 @@ internal object NexusPreviewSimulation {
             }finally{concurrent.shutdownNow()}
             load(key+":account-b")
             check(generated.get()==3){"A different account or revision reused another identity"}
+            check(context.getSharedPreferences(RESTART_PREFS,0).edit()
+                .putString("restart_key",key).putInt("seed_pid",android.os.Process.myPid()).commit()){"Could not persist restart fixture receipt"}
             status("PERSISTENT_DERIVED_PREVIEW_OK memory/disk hits and single-flight; no original regeneration on warm access")
             status("BOUNDED_LARGE_PREVIEW_OK >16 MiB true-detail decode, shared viewer leases, bounded concurrency, byte exhaustion, interruption and slot recovery verified")
         } finally { fixture.delete() }
