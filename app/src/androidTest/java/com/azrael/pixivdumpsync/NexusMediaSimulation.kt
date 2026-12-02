@@ -289,7 +289,14 @@ internal object NexusMediaSimulation{
         val a=java.util.UUID.randomUUID().toString()
         val b=java.util.UUID.randomUUID().toString()
         val id=java.util.UUID.randomUUID().toString()
-        val bytes=("publication fixture "+id).toByteArray()
+        val pixels=Bitmap.createBitmap(2,2,Bitmap.Config.ARGB_8888)
+        val output=java.io.ByteArrayOutputStream()
+        try{
+            val random=java.util.Random()
+            for(y in 0..1)for(x in 0..1)pixels.setPixel(x,y,random.nextInt() or 0xff000000.toInt())
+            check(pixels.compress(Bitmap.CompressFormat.PNG,100,output))
+        }finally{pixels.recycle()}
+        val bytes=output.toByteArray()
         val name=id+".png"
         val first=registry.ingestForPublication(bytes.inputStream(),name,"image/png","downloader/x",a,"fixture:a:"+id,bytes.size.toLong(),null)
         val second=registry.ingestForPublication(bytes.inputStream(),name,"image/png","downloader/x",b,"fixture:b:"+id,bytes.size.toLong(),null)
