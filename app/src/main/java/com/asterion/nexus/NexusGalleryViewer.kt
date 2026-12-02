@@ -255,7 +255,7 @@ internal fun NexusImageSurface(item:NexusGalleryItem,modifier:Modifier=Modifier,
             configuration.screenHeightDp.dp.roundToPx().coerceAtLeast(1))
     }
     var reload by remember(item.key){mutableIntStateOf(0)}
-    val opened by produceState<ImageOpen>(ImageOpen.Loading,item.key,item.uri,reload,viewport){
+    val opened by key(item.key,item.uri,reload,viewport){produceState<ImageOpen>(ImageOpen.Loading,item.key,item.uri,reload,viewport){
         value=ImageOpen.Loading
         val staging=File(context.cacheDir,"nexus-image-"+UUID.randomUUID()+".part")
         try{
@@ -269,7 +269,7 @@ internal fun NexusImageSurface(item:NexusGalleryItem,modifier:Modifier=Modifier,
             else failure.message.orEmpty().ifBlank{"Original image is unavailable"})}
         catch(_:OutOfMemoryError){value=ImageOpen.Failed("Image could not be decoded with available memory")}
         finally{staging.delete()}
-    }
+    }}
     val decoded=(opened as? ImageOpen.Ready)?.decoded
     val drawable=decoded?.drawable
     val moving=drawable as? AnimatedImageDrawable
@@ -287,8 +287,8 @@ internal fun NexusImageSurface(item:NexusGalleryItem,modifier:Modifier=Modifier,
         if(lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED))moving?.start()
         onDispose{lifecycle.removeObserver(observer);moving?.stop()}
     }
-    var scale by remember(item.key,reload){mutableFloatStateOf(1f)}
-    var pan by remember(item.key,reload){mutableStateOf(Offset.Zero)}
+    var scale by remember(item.key,item.uri,reload){mutableFloatStateOf(1f)}
+    var pan by remember(item.key,item.uri,reload){mutableStateOf(Offset.Zero)}
     LaunchedEffect(scale>1.01f){onZoom(scale>1.01f)}
     DisposableEffect(item.key){onDispose{onZoom(false)}}
     BoxWithConstraints(modifier.clipToBounds().background(Color.Black),contentAlignment=Alignment.Center){
@@ -354,7 +354,7 @@ internal fun NexusImageSurface(item:NexusGalleryItem,modifier:Modifier=Modifier,
                 val request=if(fit*scale>bitmap.width.toFloat()/decoded.width)
                     NexusImageRegion.request(decoded.width,decoded.height,width,height,left,top,imageWidth,imageHeight)
                     else null
-                val tile by produceState<NexusImageRegion.Tile?>(null,item.key,decoded,request){
+                val tile by key(item.key,item.uri,decoded,request){produceState<NexusImageRegion.Tile?>(null,item.key,decoded,request){
                     value=null
                     if(request==null)return@produceState
                     delay(140)
@@ -363,7 +363,7 @@ internal fun NexusImageSurface(item:NexusGalleryItem,modifier:Modifier=Modifier,
                     }catch(cancelled:CancellationException){throw cancelled}
                     catch(_:Exception){null}
                     catch(_:OutOfMemoryError){null}
-                }
+                }}
                 tile?.takeIf{it.request==request}?.let{region->
                     val tileImage=remember(region){region.bitmap.asImageBitmap()}
                     Canvas(Modifier.fillMaxSize()){
