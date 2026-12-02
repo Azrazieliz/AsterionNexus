@@ -72,10 +72,12 @@ object NexusCloudRetention{
         requireRemote(context,candidate)
         registry.evictAfterReadback(item,candidate,proof.verifiedAt,stagingOnly)
     }
-    internal fun releaseStaging(context:Context,location:NexusRegistry.RemoteLocation,stop:()->Boolean){
+    internal fun releaseStaging(context:Context,location:NexusRegistry.RemoteLocation,stop:()->Boolean,canRelease:()->Boolean={true}){
         if(stop()||!NexusRegistry(context).isPublicationStaging(location.sha256))return
         val proof=verify(context,location.sha256,location.account,location.fsId,stop)
-        if(!stop())evict(context,proof,true)
+        NexusCloudPublication.withArtworkIntakeLock(context){
+            if(!stop()&&canRelease())evict(context,proof,true)
+        }
     }
     private fun locations(registry:NexusRegistry,item:NexusRegistry.Item)=
         (listOfNotNull(registry.evictedLocation(item))+registry.verifiedCloudLocations(item.sha256))
