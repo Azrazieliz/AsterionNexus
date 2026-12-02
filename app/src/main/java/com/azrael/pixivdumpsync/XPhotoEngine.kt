@@ -223,11 +223,13 @@ object XPhotoEngine {
                                 onStatus(t.message.orEmpty())
                                 break
                             }
-                            if(pausedPhotos.remove(photo.id) ||
-                                t is java.util.concurrent.CancellationException){
+                            if(pausedPhotos.remove(photo.id)){
                                 db.change(photo.id,"paused",
                                     error="Paused; restart this file from Downloads")
                                 onStatus("Paused X image")
+                            }else if(t is java.util.concurrent.CancellationException){
+                                db.deferAuthorization(photo.id)
+                                onStatus("X image waiting for source authorization")
                             }else{
                                 db.change(photo.id,"error",error=t.message)
                                 onStatus("X download failed: "+
