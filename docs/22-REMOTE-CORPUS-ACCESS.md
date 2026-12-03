@@ -197,8 +197,8 @@ contain zero changes but have a continuation cursor. A removed tag is a
 synchronization tombstone, not permission to delete or overwrite Astra's
 taxonomy. A missing historical revision returns a conflict requiring explicit
 reconciliation. No duplicate recognition index or new private-media host is
-introduced. Semantic mapping review and automatic snapshot publication are
-still incomplete.
+introduced. Semantic mapping review is implemented below; automatic snapshot publication
+and actual approved mappings are still incomplete.
 
 ### Population queries and snapshot-to-snapshot changes
 
@@ -229,3 +229,40 @@ An unavailable historical publication requires reconciliation. An empty page
 may have a cursor. The feed compares the existing snapshot rows in bounded
 pages; it is not a provider event journal and never infers live file deletion.
 Live listing and original access remain independent of catalogue completeness.
+
+### Independent semantic mapping review
+
+An optional private mapping_store SQLite file is an append-only mapping ledger,
+not a new recognition index. A trusted host operator initializes it using:
+
+    python3 -m remote_corpus.mapping --config /private/nexus-corpus.json init
+
+The configured database must live in an owner-only directory. Local propose
+and review commands accept --request-file pointing to a private JSON request.
+A proposal contains record (nexus_id/nexus_kind, astra_id/astra_kind, both
+taxonomy revisions, relation, optional supersedes {mapping_id,mapping_revision})
+and review_provenance {actor,reason}. Unmapped concepts have one null endpoint
+and its kind null. Broader/narrower describe the Nexus concept relative to
+the Astra concept. The review request contains mapping_id, expected_revision,
+review_state (approved/rejected, or superseded for an existing approval),
+and review_provenance. No proposal is automatically an approval.
+
+Approval checks the actual Nexus Fusion taxonomy revision and canonical ID
+and the private astra_taxonomy_manifest supplied by the actual Astra
+deployment (namespace astra.art, revision, concepts [{id,kind,...}]).
+The manifest is supplied externally; no Astro/Astra source or taxonomy
+is changed. An unresolved proposal can be retained; it cannot be approved
+without canonical evidence. Conflicting exact mappings require explicit
+supersession/review. Many-to-many broader/narrower/related mappings are
+supported. Superseding an approval and approving its successor is one
+transaction; earlier events stay available, and reversal is a new reviewed
+proposal. Provenance records the trusted host operator, not an inferred
+owner decision. No mappings are fabricated or seeded from names.
+
+POST /v1/taxonomy/mappings requires taxonomy and taxonomy_mappings grants.
+Read append-only events after since_revision, with an optional cursor and
+limit. A high-water revision is pinned across pages even while new proposals
+are created. Apply events in ascending revision order; only latest approved
+records for the intended taxonomy revisions are active. No mapping writes
+are exposed remotely. No actual Astra manifest or approvals are currently
+provisioned in the source repository.

@@ -16,7 +16,8 @@
     "/v1/knowledge/changes": "up to 100 selected stable asset IDs/revisions; current authorized existing catalogue snapshot only; compare per-asset knowledge_etag; no provider requests",
     "/v1/taxonomy/changes": "separately granted, signed cursor over canonical IDs; compare current and retained previous immutable knowledge snapshots; upserts including aliases and explicit removals",
     "/v1/population": "scoped, revision-pinned existing-catalogue filter query, bounded path-keyset scans",
-    "/v1/population/changes": "scoped snapshot-to-snapshot location and knowledge delta; bounded path-keyset scans, not live deletion proof"
+    "/v1/population/changes": "scoped snapshot-to-snapshot location and knowledge delta; bounded path-keyset scans, not live deletion proof",
+    "/v1/taxonomy/mappings": "read-only review events from a trusted-host semantic mapping ledger, monotonic high-water revision, separately granted"
   },
   "taxonomy_mapping": {
     "nexus_namespace": "nexus.fusion",
@@ -44,9 +45,13 @@
       "relation",
       "review_state",
       "review_provenance",
-      "supersedes"
+      "supersedes",
+      "nexus_kind",
+      "astra_kind",
+      "previous_revision"
     ],
-    "write_support": false
+    "write_support": "trusted host local operator only; gateway is read-only",
+    "approval": "requires matching existing Nexus taxonomy revision and privately supplied actual Astra canonical concept manifest; exact conflicts require explicit supersession; history retained"
   },
   "future_character_sheet": {
     "version": 1,
@@ -85,7 +90,7 @@
     "Live provider does not expose a proven immutable global listing snapshot",
     "Indexed snapshot excludes unindexed files; live access includes them",
     "Selected and population snapshot knowledge deltas and taxonomy deltas implemented; no live provider change/deletion journal; unavailable prior snapshot requires reconciliation",
-    "Taxonomy mapping and future character sheet publication contracts only; no cross-application write route",
+    "Semantic mapping proposal/review ledger implemented; actual Astra concept manifest and approved mappings not provisioned; future Character Sheet remains a compatibility contract",
     "Existing metadata population filters implemented; video timing and all related asset adapters not yet complete; native model version unknown unless stored"
   ],
   "transport": {

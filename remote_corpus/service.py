@@ -17,6 +17,7 @@ from .provider import (CorpusError, TeraBoxReader, checked_scope, cloud_path,
     within, private_file, canonical_json, digest, integer, MAX_RANGE, PAGE_SIZE)
 from .knowledge import Knowledge
 from .population import validated_filters, query_page, changes_page, PAGE_LIMIT
+from .mapping import MappingLedger
 
 MAX_BODY=64*1024
 MAX_CURSOR=48*1024
@@ -151,6 +152,24 @@ class Gateway:
             if len(matches)!=1:
                 raise CorpusError("previous_knowledge_revision_unavailable",409)
             return matches[0]
+        if route=="/v1/taxonomy/mappings":
+            if grant.get("taxonomy") is not True or grant.get("taxonomy_mappings") is not True:
+                raise CorpusError("taxonomy_mapping_not_authorized",403)
+            ledger=MappingLedger(cfg.get("mapping_store"))
+            ledger_id,head=ledger.head()
+            since=integer(body.get("since_revision",0),"mapping_revision")
+            upper=head
+            if body.get("cursor"):
+                saved=self.unsign(cfg,body["cursor"])
+                upper=integer(saved.get("upper"),"mapping_revision")
+            context=["taxonomy_mappings",ledger_id,since,upper]
+            state=resume(context)
+            after=state["after"] if state else since
+            page=ledger.page(ledger_id,after,upper,min(200,integer(body.get("limit",100),"limit",1)))
+            page["next_cursor"]=cursor(dict(context=context,upper=upper,
+                    after=page["items"][-1]["mapping_revision"])) if page.pop("more") else None
+            check()
+            return dict(version="1",**page)
         if route=="/v1/taxonomy/changes":
             if grant.get("taxonomy") is not True:
                 raise CorpusError("taxonomy_not_authorized",403)
