@@ -85,11 +85,10 @@ The service is source implementation with synthetic tests. Real phone-off
 acceptance remains **blocked** until an approved reachable host, securely
 provisioned authorized provider session, exact canonical corpus roots, approved
 CDN destinations and existing knowledge database set are available. The tool
-session cannot provision those or verify the actual owner's files. Automatic
-knowledge replication and a complete revision/deletion journal are not yet
-implemented; existing snapshots only expose their own freshness. Full population
-filters, all metadata relations, model observations and incremental updates
-remain follow-up work. Taxonomy mapping and future Character Sheet schemas are
+session cannot provision those or verify the actual owner's files. Automatic knowledge publication/replication and a complete population-wide
+revision/deletion journal are not yet implemented. Selected knowledge and taxonomy
+snapshot deltas are available as described below. Full population filters, all
+metadata relations and some model/version adapters remain follow-up work. Taxonomy mapping and future Character Sheet schemas are
 compatibility contracts, not writable synchronization engines. No Astra code
 is changed. Do not mark RC01–RC08 complete from synthetic fixtures or a metadata
 snapshot. Physical-device rejection issues #6 and #8 remain open.
@@ -145,3 +144,58 @@ For enumeration, persist each returned live page and its next_cursor together;
 a rate-limited page may still contain useful results. Reissue page after its
 retry_after_seconds with the returned cursor. Cursor expiration or changed
 provider page requires explicit reconciliation, not silent skipping.
+
+### Durable selected corpus enumeration
+
+On the private training host, use the same command after interruption or rate
+limiting (account, root, media, page limit and output must remain identical):
+
+    python3 -m remote_corpus.enumerate --origin https://nexus.private.example:9443 --token-file /private/client.token --ca-file /private/ca.pem --account EXISTING_ACCOUNT_UUID --root AUTHORIZED_CANONICAL_ROOT --media image --output /private/selected.jsonl --max-pages 100
+
+All paths and the account above are placeholders. The output is an opt-in
+experiment manifest with exact selected source identity, path, size, revision
+and known checksum, not a second recognition index. No originals are retrieved
+by enumeration. The sibling private checkpoint records the committed byte
+length/hash, item count, cursor and retry deadline. Each page is flushed before
+its checkpoint advances. Reissuing the same command verifies the committed
+prefix, discards only an uncommitted crash suffix and resumes without re-reading
+committed pages. A return with done=false is not a complete manifest. Respect
+retry_not_before. A changed/expired provider cursor requires reconciliation;
+the client never silently starts again. No global provider snapshot is claimed.
+
+### Selected knowledge/rating deltas
+
+POST /v1/knowledge/changes under an existing read AND knowledge grant.
+Send account and assets (up to 100 records), each with asset_id and exact source
+revision from the manifest, optionally the last returned knowledge_etag.
+Pin the returned knowledge_revision across a multi-batch synchronization.
+This route reads the existing active catalogue and existing Fusion/registry
+stores, not TeraBox; it does not consume provider requests. It returns changed
+data or an unchanged receipt. A rating edit, manual clear, changed tag or
+provenance change changes the per-asset fingerprint. A new snapshot alone does
+not. A source_revision_changed response never substitutes media. Missing,
+conflicting or out-of-scope bindings are not_available_in_authorized_snapshot;
+this is not evidence that a provider file was deleted. Live original access
+remains independent of this route and of indexing completeness. Snapshot
+publication is still an operator provisioning requirement.
+
+Precision owner scores are read from the persisted precision_overall_score
+when precision_overall_set is true, not the legacy star field. Explicit zero,
+explicit clear, automatic aesthetic stars, classifier ratings, native subject
+regions and stored native tagger evidence remain separate. An unavailable
+model version remains unknown; do not infer it from the model ID.
+
+### Taxonomy deltas
+
+POST /v1/taxonomy/changes with from_knowledge_revision, limit and the returned
+next_cursor, under a separate taxonomy grant. The operator can optionally
+configure previous_knowledge (up to 32 entries in the same format as knowledge)
+pointing to already retained, immutable approved database sets. The service
+compares canonical IDs, parent relationships, names and aliases; emits upsert
+and remove records; pins both snapshot revisions in each cursor. A page may
+contain zero changes but have a continuation cursor. A removed tag is a
+synchronization tombstone, not permission to delete or overwrite Astra's
+taxonomy. A missing historical revision returns a conflict requiring explicit
+reconciliation. No duplicate recognition index or new private-media host is
+introduced. Semantic mapping review and automatic snapshot publication are
+still incomplete.
