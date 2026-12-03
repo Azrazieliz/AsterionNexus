@@ -30,6 +30,16 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
     private static final int PANEL=0xff1b1e23,ACCENT=0xffd4d9e1,FG=0xfff4f5f7;
     private static final String ASSET_HOST="fg-assets.invalid";
     private final ExecutorService work=Executors.newSingleThreadExecutor();
+    // Per-open-original cache: never share page pixels across books, accounts,
+    // or reader sessions. The UI may retain a bitmap after LRU eviction.
+    private final android.util.LruCache<String,Bitmap> decodedPages=
+        new android.util.LruCache<String,Bitmap>(48*1024*1024){
+            @Override protected int sizeOf(String key,Bitmap bitmap){return bitmap.getAllocationByteCount();}
+        };
+    private final java.util.concurrent.locks.ReentrantLock pageDecode=
+        new java.util.concurrent.locks.ReentrantLock(true);
+    private Future<?> renderTask,prefetchTask;
+    private volatile boolean readerClosed;
     private WebView web;
     private NexusContinuousReader continuous;
     private NexusReaderImageView image;
@@ -47,7 +57,7 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
     private TextView layoutButton;
     private LinearLayout pageButtons;
     private int layoutMode=0;
-    private int renderGeneration=0;
+    private volatile int renderGeneration=0;
     private double restoreFraction=-1;
     private int restoreChapter=-1;
     private int restoreGeneration=-1;
@@ -357,7 +367,47 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
         if(pageButtons!=null)pageButtons.setVisibility(layoutMode==0?View.VISIBLE:View.GONE);
         getPreferences(Context.MODE_PRIVATE).edit().putInt(sourceKey+":layout",layoutMode).apply();
     }
+    private static String pageKey(int index,int viewportPixels,boolean horizontal){
+        return index+":"+Math.max(1,viewportPixels)+":"+horizontal;
+    }
+
+    private void verifyPageScope()throws IOException{
+        if(readerClosed)throw new IOException("Reader closed");
+        if(scopedCloud){
+            com.openlocal.office.core.FgTeraboxDocumentsProvider.clientForUri(this,source);
+        }
+    }
+
+    private Bitmap cachedPage(int index,int viewportPixels,boolean horizontal){
+        try{
+            verifyPageScope();
+            Bitmap bitmap=decodedPages.get(pageKey(index,viewportPixels,horizontal));
+            return bitmap!=null&&!bitmap.isRecycled()?bitmap:null;
+        }catch(IOException unavailable){return null;}
+    }
+
     private Bitmap decodePage(int index,int viewportPixels,boolean horizontal){
+        boolean acquired=false;
+        try{
+            verifyPageScope();
+            Bitmap ready=cachedPage(index,viewportPixels,horizontal);
+            if(ready!=null)return ready;
+            pageDecode.lockInterruptibly();acquired=true;
+            ready=cachedPage(index,viewportPixels,horizontal);
+            if(ready!=null)return ready;
+            Bitmap bitmap=decodeOriginalPage(index,viewportPixels,horizontal);
+            verifyPageScope();
+            if(Thread.currentThread().isInterrupted())throw new InterruptedException("Page cancelled");
+            decodedPages.put(pageKey(index,viewportPixels,horizontal),bitmap);
+            return bitmap;
+        }catch(InterruptedException cancelled){
+            Thread.currentThread().interrupt();
+            throw new java.util.concurrent.CancellationException("Page cancelled");
+        }catch(IOException unavailable){throw new IllegalStateException("Page unavailable",unavailable);}
+        finally{if(acquired)pageDecode.unlock();}
+    }
+
+    private Bitmap decodeOriginalPage(int index,int viewportPixels,boolean horizontal){
         try{
             if(mode==1){
                 int width=Math.max(360,Math.min(1900,horizontal?viewportPixels/2:viewportPixels));
@@ -389,7 +439,8 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
                 int edge=Math.max(options.outWidth,options.outHeight);
                 int target=Math.max(720,viewportPixels);
                 options.inSampleSize=1;
-                while((fit/(options.inSampleSize*2)>=target||edge/options.inSampleSize>4096)
+                while((fit/(options.inSampleSize*2)>=target||edge/options.inSampleSize>4096||
+                    (long)(options.outWidth/options.inSampleSize)*(options.outHeight/options.inSampleSize)>6_000_000L)
                     && options.inSampleSize<128)options.inSampleSize*=2;
                 options.inJustDecodeBounds=false;
                 Bitmap bitmap=BitmapFactory.decodeStream(input,null,options);
@@ -414,6 +465,7 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
         final boolean horizontal=layoutMode==2;
         NexusContinuousReader reader=new NexusContinuousReader(this,count,current,Math.max(0,offset),horizontal,
             (index,viewport)->decodePage(index,viewport,horizontal),
+            (index,viewport)->cachedPage(index,viewport,horizontal),
             index->{
                 if(!isDestroyed()&&layoutMode!=0&&index>=0&&index<count&&index!=current){
                     current=index;updatePosition();
@@ -427,6 +479,8 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
         if(count<=0||mode==5)return;
         layoutMode=(layoutMode+1)%3;
         renderGeneration++;
+        if(renderTask!=null)renderTask.cancel(false);
+        if(prefetchTask!=null)prefetchTask.cancel(false);
         updateLayoutControls();
         if(layoutMode==0){closeContinuous();display(current);return;}
         openContinuous(0);
@@ -442,15 +496,23 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
         if(restoreChapter==requested&&restoreFraction>=0)restoreGeneration=generation;
         else{restoreChapter=-1;restoreFraction=-1;restoreGeneration=-1;}
         final int index=requested;
-        work.submit(()->{
+        if(renderTask!=null)renderTask.cancel(false);
+        if(prefetchTask!=null)prefetchTask.cancel(false);
+        final int viewport=getResources().getDisplayMetrics().widthPixels;
+        if(mode==1||mode==2||mode==6){
+            Bitmap warm=cachedPage(index,viewport,false);
+            if(warm!=null){
+                showDecodedPage(warm,index,generation,viewport);
+                return;
+            }
+        }
+        renderTask=work.submit(()->{
+            // Rapid page requests must not decode superseded queued pages.
+            if(readerClosed||renderGeneration!=generation)return;
             try{
                 if(mode==1||mode==2||mode==6){
-                    Bitmap bmp=decodePage(index,getResources().getDisplayMetrics().widthPixels,false);
-                    runOnUiThread(()->{
-                        if(isDestroyed()||current!=index||renderGeneration!=generation||layoutMode!=0){bmp.recycle();return;}
-                        web.setVisibility(View.GONE);image.setVisibility(View.VISIBLE);
-                        image.showPage(bmp,index);
-                    });
+                    Bitmap bmp=decodePage(index,viewport,false);
+                    runOnUiThread(()->showDecodedPage(bmp,index,generation,viewport));
                 } else if(mode==5){
                     StringBuilder listing=new StringBuilder("<html><meta name='viewport' content='width=device-width, initial-scale=1'><body style='padding:14px;font:16px sans-serif;overflow-wrap:anywhere'><h2>Archive contents</h2>");
                     int end=Math.min(archiveEntries.length(),(index+1)*100);
@@ -481,13 +543,31 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
                     String base=chapter.optString("base","https://fg-assets.invalid/");
                     showHtml(html,base,index,generation);
                 }
-            }catch(Exception e){
+            }catch(Exception|OutOfMemoryError e){
                 runOnUiThread(()->{
                     if(!isDestroyed()&&current==index&&renderGeneration==generation)
-                        position.setText("Page unavailable: "+e.getMessage());
+                        position.setText("Page unavailable: "+e.getClass().getSimpleName());
                 });
             }
         });
+    }
+
+    private void showDecodedPage(Bitmap bitmap,int index,int generation,int viewport){
+        if(readerClosed||isDestroyed()||current!=index||renderGeneration!=generation||layoutMode!=0)return;
+        try{verifyPageScope();}catch(IOException unavailable){
+            position.setText("Page unavailable: source disconnected");return;
+        }
+        web.setVisibility(View.GONE);image.setVisibility(View.VISIBLE);
+        image.showPage(bitmap,index);
+        // Decode at most one neighbour, after the selected page is visible.
+        // Superseded queued prefetches are cancelled by display/switchLayout.
+        if(index+1<count&&!work.isShutdown()&&cachedPage(index+1,viewport,false)==null){
+            prefetchTask=work.submit(()->{
+                if(readerClosed||renderGeneration!=generation)return;
+                try{decodePage(index+1,viewport,false);}
+                catch(Exception|OutOfMemoryError unavailable){/* Next explicit open can retry. */}
+            });
+        }
     }
     private void showHtml(String html,String base,int index,int generation){
         runOnUiThread(()->{
@@ -507,8 +587,13 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
         super.onPause();
     }
     @Override protected void onDestroy(){
+        readerClosed=true;
+        renderGeneration++;
+        if(renderTask!=null)renderTask.cancel(true);
+        if(prefetchTask!=null)prefetchTask.cancel(true);
         work.shutdownNow();
         closeContinuous();
+        decodedPages.evictAll();
         if(web!=null){web.loadUrl("about:blank");web.destroy();}
         if(book!=null)try{book.close();}catch(Exception ignored){}
         if(rar!=null)try{rar.close();}catch(Exception ignored){}

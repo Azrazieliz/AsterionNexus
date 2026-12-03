@@ -45,10 +45,15 @@ internal class NexusContinuousReader(
     initialOffset: Int,
     horizontal: Boolean,
     decoder: Decoder,
+    cached: CachedPage,
     onPosition: PositionListener
 ) {
     fun interface Decoder {
         fun page(index: Int, viewportPixels: Int): Bitmap
+    }
+
+    fun interface CachedPage {
+        fun page(index: Int, viewportPixels: Int): Bitmap?
     }
 
     fun interface PositionListener {
@@ -65,7 +70,13 @@ internal class NexusContinuousReader(
                 if (target.second != 0) list.scrollToItem(target.first)
             }
             LaunchedEffect(list) {
-                snapshotFlow { list.firstVisibleItemIndex }.collect { onPosition.changed(it) }
+                snapshotFlow {
+                    val info=list.layoutInfo
+                    info.visibleItemsInfo.maxByOrNull{entry->
+                        (minOf(entry.offset+entry.size,info.viewportEndOffset)-
+                            maxOf(entry.offset,info.viewportStartOffset)).coerceAtLeast(0)
+                    }?.index?:list.firstVisibleItemIndex
+                }.collect { onPosition.changed(it) }
             }
             BoxWithConstraints(Modifier.fillMaxSize().background(NexusVisual.imageBackdrop)) {
                 val viewportPixels = with(LocalDensity.current) {
@@ -73,11 +84,11 @@ internal class NexusContinuousReader(
                 }
                 if (horizontal) {
                     LazyRow(state = list, modifier = Modifier.fillMaxSize()) {
-                        items(count) { index -> Page(index, viewportPixels, true, decoder) }
+                        items(count) { index -> Page(index, viewportPixels, true, decoder, cached) }
                     }
                 } else {
                     LazyColumn(state = list, modifier = Modifier.fillMaxSize()) {
-                        items(count) { index -> Page(index, viewportPixels, false, decoder) }
+                        items(count) { index -> Page(index, viewportPixels, false, decoder, cached) }
                     }
                 }
             }
@@ -91,10 +102,12 @@ internal class NexusContinuousReader(
     fun scrollOffset() = list.firstVisibleItemScrollOffset
 
     @Composable
-    private fun Page(index: Int, viewportPixels: Int, horizontal: Boolean, decoder: Decoder) {
+    private fun Page(index: Int, viewportPixels: Int, horizontal: Boolean, decoder: Decoder, cached: CachedPage) {
         var retries by remember { mutableIntStateOf(0) }
-        val result by produceState<Result<Bitmap>?>(null, index, viewportPixels, retries) {
-            value = null
+        val warm=remember(index,viewportPixels,retries){cached.page(index,viewportPixels)}
+        val result by androidx.compose.runtime.key(index,viewportPixels,retries){
+            produceState<Result<Bitmap>?>(warm?.let{Result.success(it)}, index, viewportPixels, retries) {
+            if(warm!=null)return@produceState
             value = try {
                 Result.success(slots.withPermit {
                     runInterruptible(Dispatchers.IO) { decoder.page(index, viewportPixels.coerceAtLeast(1)) }
@@ -106,7 +119,7 @@ internal class NexusContinuousReader(
             } catch (memory: OutOfMemoryError) {
                 Result.failure(memory)
             }
-        }
+        }}
         val bitmap = result?.getOrNull()
         val ratio = bitmap?.let { it.width.toFloat() / it.height }
             ?: if (horizontal) 0.68f else 0.78f
