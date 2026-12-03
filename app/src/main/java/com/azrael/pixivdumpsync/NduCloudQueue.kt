@@ -213,22 +213,35 @@ class NduCloudQueue(context: Context) :
         writableDatabase.execSQL("UPDATE jobs SET state='VERIFY_PENDING',retry_after=0,last_error='Saved copy requires verification' WHERE state='VERIFIED' AND ("+invalidReceipt("")+")")
     }
     internal fun receiptForScoped(uri:String,scope:String):NduRemoteReceipt?=receiptForPublication(uri,scope)
-    internal fun receiptForPublication(uri:String,scope:String,category:String?=null,name:String?=null):NduRemoteReceipt?=readableDatabase.rawQuery(
-        "SELECT remote_path,remote_size,remote_fs_id,remote_md5,verified_at "+
-            "FROM jobs WHERE content_uri=? AND state='VERIFIED' AND account_scope=? AND account_scope<>'' "+
-            "AND (? IS NULL OR category=?) AND (? IS NULL OR name=?) "+
-            "AND remote_path IS NOT NULL AND remote_fs_id>0 AND remote_size>0 AND verified_at>0 "+
-            "AND destination_folder IS NOT NULL AND receipt_path=destination_folder||'/'||name "+
-            "AND NOT EXISTS (SELECT 1 FROM jobs pending WHERE pending.content_uri=jobs.content_uri AND pending.account_scope=jobs.account_scope "+
-            "AND (? IS NULL OR pending.category=?) AND (? IS NULL OR pending.name=?) AND (pending.state<>'VERIFIED' OR "+invalidReceipt("pending")+")) "+
-            "ORDER BY verified_at DESC",
-        arrayOf(uri,scope,category,category,name,name,category,category,name,name)).use{c->
-            while(c.moveToNext()){
-                val receipt=NduRemoteReceipt(c.getString(0),c.getLong(1),c.getLong(2),c.getString(3),c.getLong(4))
-                if(receipt.hashVerified)return@use receipt
-            }
-            null
+    internal fun receiptForPublication(uri:String,scope:String,category:String?=null,name:String?=null):NduRemoteReceipt? {
+        // Android binds rawQuery selectionArgs via bindString; null is illegal.
+        // Build only the optional predicates actually requested, identically in
+        // the receipt and outstanding-obligation queries. Empty strings remain
+        // literal values (not wildcards), and all values stay parameterized.
+        val filters=buildList<Pair<String,String>>{
+            category?.let{add("category" to it)}
+            name?.let{add("name" to it)}
         }
+        fun predicates(alias:String)=filters.joinToString(""){(column,_)->" AND "+alias+"."+column+"=?"}
+        val values=filters.map{it.second}
+        val args=(listOf(uri,scope)+values+values).toTypedArray()
+        return readableDatabase.rawQuery(
+            "SELECT remote_path,remote_size,remote_fs_id,remote_md5,verified_at "+
+                "FROM jobs WHERE content_uri=? AND state='VERIFIED' AND account_scope=? AND account_scope<>'' "+
+                predicates("jobs")+
+                " AND NOT ("+invalidReceipt("jobs")+") "+
+                "AND destination_folder IS NOT NULL AND receipt_path=destination_folder||'/'||name "+
+                "AND NOT EXISTS (SELECT 1 FROM jobs pending WHERE pending.content_uri=jobs.content_uri AND pending.account_scope=jobs.account_scope "+
+                predicates("pending")+" AND (pending.state<>'VERIFIED' OR "+invalidReceipt("pending")+")) "+
+                "ORDER BY verified_at DESC",
+            args).use{c->
+                while(c.moveToNext()){
+                    val receipt=NduRemoteReceipt(c.getString(0),c.getLong(1),c.getLong(2),c.getString(3),c.getLong(4))
+                    if(receipt.hashVerified)return@use receipt
+                }
+                null
+            }
+    }
     fun uploadedFor(uri:String):Boolean=receiptFor(uri)!=null
     data class NexusPublication(val uri:String,val name:String,val state:String,
         val error:String?,val size:Long,val path:String?,val scope:String="",val obligationKey:String="",val receiptValid:Boolean=false)
