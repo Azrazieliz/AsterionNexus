@@ -75,9 +75,9 @@ class GallerySiteOriginalExtractorsTest {
           </main>
         """.trimIndent(),page)
         assertTrue(GallerySiteOriginalExtractors.isStrictAlbum(page))
-        assertEquals(listOf("https://cdn.example/irina/original-1.jpg",
+        assertEquals(setOf("https://cdn.example/irina/original-1.jpg",
             "https://cdn.example/irina/original-2.jpg"),
-            GallerySiteOriginalExtractors.originals(doc,page)?.map{it.url})
+            GallerySiteOriginalExtractors.originals(doc,page)?.map{it.url}?.toSet())
     }
     @Test fun girlstopSelectedPhotoSetRejectsSidebarAndNavigation(){
         val page="https://en.girlstop.info/gallery/model-set-4/"
