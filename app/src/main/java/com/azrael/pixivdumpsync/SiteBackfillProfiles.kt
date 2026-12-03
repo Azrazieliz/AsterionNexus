@@ -63,6 +63,24 @@ internal object SiteBackfillProfiles {
             Regex("^/[0-9]{1,9}/?$"),"cosplay"),
         Profile("cosplaytele.com","COSPLAY",cosplay,
             Regex("^/[a-z0-9][a-z0-9_-]{2,180}/?$"),"cosplay")
+        // Photosets, never video-player pages or navigation menus.
+        Profile("pornpics.com","ADULT",
+            "a[href*='/galleries/'],main a[href*='/galleries/']",
+            Regex("^/galleries/[A-Za-z0-9][A-Za-z0-9_-]{2,190}/?$"),"gallery"),
+        // GirlsTop photo-set routes are kept explicit so profile rankings and
+        // model/category pages cannot be downloaded as selected galleries.
+        Profile("girlstop.info","ADULT",
+            "main a[href*='/gallery/'],main a[href*='/set/'],"+
+                ".gallery a[href],.photoset a[href],.gallery-item a[href]",
+            Regex("(?i)^/(?:gallery|galleries|sets?|photosets?)/[A-Za-z0-9][A-Za-z0-9_-]{1,190}/?$"),
+            "gallery"),
+        // Verified live 2026-12-03: ErosBerry galleries are root-level
+        // hyphenated article slugs; /page/N is listing pagination.
+        Profile("erosberry.com","ADULT",
+            "h2 a[href],h3 a[href],.post-title a[href],"+
+                ".gallery-card a[href],.post-card a[href]",
+            Regex("(?i)^/[a-z0-9]{2,40}(?:-[a-z0-9]{2,45}){3,24}/?$"),
+            "gallery"),
         // PimpBunny remains an approved video-only provider.
     ).associateBy{it.host}
 
@@ -76,7 +94,7 @@ internal object SiteBackfillProfiles {
         val origin=runCatching{URI(source)}.getOrNull()?:return false
         val url=runCatching{URI(target)}.getOrNull()?:return false
         val host=origin.host.orEmpty().lowercase(Locale.ROOT).removePrefix("www.")
-        val profile=profiles[host]?.takeIf{it.area=="COSPLAY"}?:return false
+        val profile=profiles[host]?.takeIf{it.area in setOf("COSPLAY","ADULT")}?:return false
         val matched=SiteControls.key(source)==SiteControls.key(target) &&
             profile.path.matches(url.path.orEmpty().lowercase(Locale.ROOT))
         val reserved=when(host){
@@ -84,6 +102,9 @@ internal object SiteBackfillProfiles {
                 setOf("home","page","category","categories","tag","tags",
                     "search","model","models","gallery","galleries",
                     "login","register","about","contact","privacy","terms")
+            "erosberry.com"->url.path.orEmpty().trim('/').lowercase(Locale.ROOT) in
+                setOf("home","page","models","videos","blog","categories",
+                    "channels","contact","terms","privacy","search")
             "4kgirl.com"->url.path.orEmpty().trim('/').lowercase(Locale.ROOT) in
                 setOf("page","category","tag","author","search","sitemaps",
                     "wp-admin","wp-content","feed","comments")
