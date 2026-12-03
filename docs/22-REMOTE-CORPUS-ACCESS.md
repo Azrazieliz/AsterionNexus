@@ -66,7 +66,7 @@ resolve through a unique existing registry/index binding. For unindexed assets,
 retain the path hint in the selected-asset manifest. A rename may require a new
 live listing/path hint; identity is account + fs_id, not filename. For reading
 supply account, asset_id, path (or uniquely resolvable ID), revision, offset and
-length (1 to 2 MiB). Each successful response is HTTP 206 with exact range,
+length (1 to 8 MiB). Each successful response is HTTP 206 with exact range,
 revision ETag and chunk SHA-256. Resume at the next byte offset under the same
 revision. Verify complete assembled content with provider MD5 and existing
 verified SHA-256 when available. Missing checksum is not fabricated. A metadata
@@ -93,3 +93,28 @@ remain follow-up work. Taxonomy mapping and future Character Sheet schemas are
 compatibility contracts, not writable synchronization engines. No Astra code
 is changed. Do not mark RC01–RC08 complete from synthetic fixtures or a metadata
 snapshot. Physical-device rejection issues #6 and #8 remain open.
+
+## Rate limits and interruption recovery
+
+HTTP 429 is an explicit provider constraint, not proof of missing media. The
+gateway shares a conservative request-spacing/concurrency gate across provider
+accounts and media hosts in a single process. It honors Retry-After (seconds
+or HTTP date) and a bounded exponential fallback; it never switches accounts
+or hosts to evade throttling. Deploy one gateway process per trusted host;
+do not shard this gate across parallel gateways. A restart does not guarantee
+provider readiness; the client retains the retry deadline separately.
+
+Live enumeration returns already processed items and the exact continuation
+cursor with state=rate_limited and retry_after_seconds if the provider
+throttles during recursion. Persist the returned items and cursor together,
+then wait before resuming. Never advance a cursor past an unreturned page.
+Original-range requests return HTTP 429 with Retry-After and do not release
+unverified bytes. Resume at the last verified offset, with the same asset ID
+and revision. A fresh exact metadata lookup supplies the initial original
+link; the gateway independently checks identity after each bounded read.
+Neither listing nor original reads require a working metadata index.
+
+An 8 MiB maximum range reduces request overhead for selected original media,
+without server-side whole-file storage. Client-side streaming and checkpoint
+helpers are described below. Synthetic tests validate the protocol, not the
+owner's actual provider quota or live files.

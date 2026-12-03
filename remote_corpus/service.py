@@ -114,9 +114,18 @@ class Gateway:
                 raise CorpusError("cursor_scope_or_revision_changed",409)
             return value
         knowledge=Knowledge(cfg.get("knowledge"))
+        def optional_revision():
+            # Missing/stale index must NEVER prevent direct original access.
+            if not any("knowledge" in x.get("permissions",[]) for x in grant.get("roots",[])):
+                return None
+            try:
+                return knowledge.revision()
+            except (CorpusError,sqlite3.Error,OSError):
+                return None
         if route=="/v1/scopes":
             roots=[x for x in grant.get("roots",[]) if x.get("path")!="/"]
-            return dict(version="1",roots=roots,knowledge_revision=knowledge.revision())
+            return dict(version="1",roots=roots,knowledge_revision=optional_revision(),
+                        max_range_bytes=MAX_RANGE)
         if route=="/v1/taxonomy":
             if grant.get("taxonomy") is not True:
                 raise CorpusError("taxonomy_not_authorized",403)
@@ -127,9 +136,9 @@ class Gateway:
             check()
             return page
         scope=checked_scope(body.get("account"))
-        reader=self.reader_factory(scope,cfg.get("accounts",{}).get(scope,{}))
         roots=self.roots(cfg,grant,scope,"read")
-        def asset(request):
+        reader=self.reader_factory(scope,cfg.get("accounts",{}).get(scope,{}))
+        def asset(request,include_link=False):
             path=request.get("path")
             expected=request.get("asset_id")
             if path is None:
@@ -140,18 +149,18 @@ class Gateway:
                 path=knowledge.resolve(scope,object_id,roots)
             path=self.authorize(cfg,grant,scope,path,"read")
             check()
-            value,_=reader.details(path)
+            value,link=reader.details(path)
             self.authorize(cfg,grant,scope,value["path"],"read")
             if expected is not None and value["asset_id"]!=expected:
                 raise CorpusError("original_identity_changed",409)
             if request.get("revision") is not None and request["revision"]!=value["revision"]:
                 raise CorpusError("original_revision_changed",409)
-            return value
+            return (value,link) if include_link else value
         def enrich(value):
             if any(within(value["path"],x) for x in self.optional_roots(cfg,grant,scope,"knowledge")):
                 try:
                     value["knowledge"]=knowledge.asset(value)
-                except (sqlite3.Error,CorpusError):
+                except (sqlite3.Error,CorpusError,OSError):
                     value["knowledge"]=dict(knowledge_status="knowledge_store_unavailable")
             else:
                 value["knowledge"]=dict(knowledge_status="not_authorized")
@@ -168,16 +177,18 @@ class Gateway:
                     raise CorpusError("invalid_asset_request")
                 values.append(enrich(asset(request)))
             check()
-            return dict(version="1",knowledge_revision=knowledge.revision(),items=values,
+            return dict(version="1",knowledge_revision=optional_revision(),items=values,
                         manifest_revision=digest(values))
         if route=="/v1/original":
             # Require exact source identity AND revision on every read.
             if not body.get("asset_id") or not body.get("revision"):
                 raise CorpusError("original_identity_and_revision_required")
-            value=asset(body)
             offset=integer(body.get("offset",0),"offset")
             length=integer(body.get("length"),"length",1)
-            data=reader.read(value,value["path"],offset,length,check)
+            if length>MAX_RANGE:
+                raise CorpusError("range_not_satisfiable",416)
+            value,link=asset(body,include_link=True)
+            data=reader.read(value,value["path"],offset,length,check,resolved=(value,link))
             check()
             return (data,value,offset)
         if route!="/v1/list":
@@ -223,14 +234,28 @@ class Gateway:
         stack=state["stack"] if state else [dict(path=root,page=1,index=0,fingerprint=None)]
         result=[]
         requests=0
+        fetched={}
+        throttled=None
         while stack and len(result)<limit and requests<16:
             if len(stack)>32:
                 raise CorpusError("folder_depth_limit",409)
             frame=stack[-1]
             path=self.authorize(cfg,grant,scope,frame["path"],"read")
             check()
-            rows=reader.list_page(path,frame["page"])
-            requests+=1
+            key=(path,frame["page"])
+            rows=fetched.get(key)
+            if rows is None:
+                try:
+                    rows=reader.list_page(path,frame["page"])
+                except CorpusError as error:
+                    if error.status!=429:
+                        raise
+                    # Preserve consumed rows AND the exact unconsumed frame.
+                    # The next call revalidates the page before advancing.
+                    throttled=error.retry_after or 30
+                    break
+                fetched[key]=rows
+                requests+=1
             fingerprint=digest([(v["asset_id"],v["path"],v["revision"]) for v in rows])
             if frame["fingerprint"] is not None and frame["fingerprint"]!=fingerprint:
                 raise CorpusError("listing_page_changed_restart_required",409)
@@ -257,7 +282,8 @@ class Gateway:
         check()
         return dict(version="1",consistency="live_page_checked_not_global_snapshot",
                     items=result,next_cursor=cursor(dict(context=context,stack=stack)) if stack else None,
-                    knowledge_revision=knowledge.revision())
+                    state="rate_limited" if throttled is not None else "page",
+                    retry_after_seconds=throttled,knowledge_revision=optional_revision())
 
     def optional_roots(self,cfg,grant,scope,permission):
         try:
@@ -283,9 +309,11 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Cache-Control","no-store")
         self.send_header("X-Content-Type-Options","nosniff")
         self.send_header("Connection","close")
-    def json_response(self,status,value):
+    def json_response(self,status,value,retry_after=None):
         data=canonical_json(value)
         self.headers_for(status,"application/json",len(data))
+        if retry_after is not None:
+            self.send_header("Retry-After",str(max(1,int(retry_after))))
         self.end_headers();self.wfile.write(data)
     def do_POST(self):
         try:
@@ -314,7 +342,8 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 self.json_response(200,value)
         except CorpusError as error:
-            self.json_response(error.status,{"error":error.code,"version":"1"})
+            self.json_response(error.status,{"error":error.code,"version":"1",
+                "retry_after_seconds":error.retry_after},error.retry_after)
         except (OSError,ConnectionError):
             pass
         except Exception:
@@ -332,7 +361,18 @@ class Server(ThreadingHTTPServer):
         super().__init__(address,Handler)
     def process_request(self,request,address):
         if not self.slots.acquire(blocking=False):
-            self.shutdown_request(request)
+            # Explicit retryable overload, rather than a silent EOF that
+            # resembles a lost original. TLS is already established here.
+            try:
+                request.settimeout(1)
+                payload=b'{"error":"gateway_busy","version":"1","retry_after_seconds":5}'
+                request.sendall(b"HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\n"
+                    b"Content-Type: application/json\r\nCache-Control: no-store\r\nRetry-After: 5\r\n"
+                    +f"Content-Length: {len(payload)}\r\n\r\n".encode()+payload)
+            except OSError:
+                pass
+            finally:
+                self.shutdown_request(request)
             return
         try:
             super().process_request(request,address)

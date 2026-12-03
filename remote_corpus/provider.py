@@ -11,21 +11,96 @@ import re
 import socket
 import ssl
 import stat
+import threading
+import time
+import math
+from email.utils import parsedate_to_datetime
 from urllib.parse import urlsplit, urlencode, urljoin
 from pathlib import PurePosixPath
 
 API = "https://www.terabox.com"
 PAGE_SIZE = 100
-MAX_RANGE = 2 * 1024 * 1024
+MAX_RANGE = 8 * 1024 * 1024
 MAX_METADATA = 5 * 1024 * 1024
 SCOPE = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\Z")
 SHA256 = re.compile(r"[0-9a-f]{64}\Z")
 MD5 = re.compile(r"[0-9a-f]{32}\Z")
 
 class CorpusError(Exception):
-    def __init__(self, code, status=400):
+    def __init__(self, code, status=400, retry_after=None):
         super().__init__(code)
         self.code, self.status = code, status
+        self.retry_after = retry_after
+
+def retry_seconds(value, now=None):
+    """Retry-After can be delay-seconds or an HTTP date."""
+    if value is None:
+        return None
+    try:
+        if re.fullmatch(r"[0-9]{1,10}",str(value).strip()):
+            return max(1,int(value))
+        date=parsedate_to_datetime(str(value))
+        if date.tzinfo is None:
+            return None
+        return max(1,math.ceil(date.timestamp()-(time.time() if now is None else now)))
+    except (ValueError,TypeError,OverflowError):
+        return None
+
+class ProviderRateGate:
+    """One conservative shared admission/cooldown for all Nexus gateway
+    TeraBox accounts and CDN destinations. Never rotate accounts/hosts to
+    evade a 429. No provider request during a reported cooldown."""
+    def __init__(self, spacing=0.35, concurrency=2, clock=time.monotonic,
+                 sleep=time.sleep):
+        self.spacing=spacing
+        self.clock,self.sleep=clock,sleep
+        self.lock=threading.Lock()
+        self.slots=threading.BoundedSemaphore(concurrency)
+        self.next_request=0.0
+        self.cooldown=0.0
+        self.last_throttle=None
+        self.strikes=0
+
+    def _check(self,now):
+        if self.cooldown>now:
+            raise CorpusError("provider_rate_limited",429,
+                              max(1,math.ceil(self.cooldown-now)))
+
+    def acquire(self):
+        with self.lock:
+            self._check(self.clock())
+        if not self.slots.acquire(timeout=5):
+            raise CorpusError("provider_concurrency_limit",503,5)
+        try:
+            while True:
+                with self.lock:
+                    now=self.clock()
+                    self._check(now)
+                    wait=self.next_request-now
+                    if wait<=0:
+                        self.next_request=now+self.spacing
+                        return
+                self.sleep(min(wait,0.5))
+        except BaseException:
+            self.slots.release()
+            raise
+
+    def release(self):
+        self.slots.release()
+
+    def throttle(self,header=None):
+        with self.lock:
+            now=self.clock()
+            if self.last_throttle is None or now-self.last_throttle>900:
+                self.strikes=0
+            self.strikes+=1
+            self.last_throttle=now
+            fallback=min(900,30*(2**min(5,self.strikes-1)))
+            delay=max(fallback,retry_seconds(header) or 0)
+            self.cooldown=max(self.cooldown,now+delay)
+            return max(1,math.ceil(self.cooldown-now))
+
+PROVIDER_RATE_GATE=ProviderRateGate()
 
 def canonical_json(value):
     return json.dumps(value, ensure_ascii=False, sort_keys=True,
@@ -107,21 +182,26 @@ def entry(scope, row):
     return result
 
 class Response:
-    def __init__(self, connection, response):
+    def __init__(self, connection, response, release):
         self.connection, self.response = connection,response
+        self.release=release
     def __enter__(self):
         return self.response
     def __exit__(self,*args):
         try:
             self.response.close()
         finally:
-            self.connection.close()
+            try:
+                self.connection.close()
+            finally:
+                self.release()
 
 class TeraBoxReader:
     """Credentials provisioned separately on trusted host. Only this process
     sees account credentials. Callers cannot supply provider URLs or headers."""
-    def __init__(self, scope, config):
+    def __init__(self, scope, config, rate_gate=PROVIDER_RATE_GATE):
         self.scope = checked_scope(scope)
+        self.rate_gate=rate_gate
         self.config = config
         self.media_hosts = set(config.get("media_hosts", [])) | {"www.terabox.com"}
         self.cookie_hosts = set(config.get("cookie_hosts", ["www.terabox.com"]))
@@ -149,20 +229,35 @@ class TeraBoxReader:
         host = parsed.hostname
         # The TLS peer is checked against the exact configured hostname.
         # No proxy inherited from environment and no automatic redirect.
-        conn = http.client.HTTPSConnection(host,443,timeout=35,
-                                           context=ssl.create_default_context())
         safe_headers = dict(headers)
         if credential and host in self.cookie_hosts:
             safe_headers["Cookie"]=self.cookie()
         target=parsed.path or "/"
         if parsed.query:
             target += "?"+parsed.query
+        self.rate_gate.acquire()
+        conn=None
+        handed_off=False
         try:
+            conn=http.client.HTTPSConnection(host,443,timeout=35,
+                                             context=ssl.create_default_context())
             conn.request("GET",target,headers=safe_headers)
-            return Response(conn,conn.getresponse())
+            response=conn.getresponse()
+            if response.status==429:
+                delay=self.rate_gate.throttle(response.getheader("Retry-After"))
+                response.close()
+                raise CorpusError("provider_rate_limited",429,delay)
+            handed_off=True
+            return Response(conn,response,self.rate_gate.release)
         except (OSError,http.client.HTTPException):
-            conn.close()
             raise CorpusError("provider_network_error",503) from None
+        finally:
+            if not handed_off:
+                try:
+                    if conn is not None:
+                        conn.close()
+                finally:
+                    self.rate_gate.release()
 
     @staticmethod
     def failure(status):
@@ -235,7 +330,7 @@ class TeraBoxReader:
         # dlink is a private credential-like capability; never expose to caller.
         return value,row.get("dlink")
 
-    def read(self,asset,path,offset,length,check):
+    def read(self,asset,path,offset,length,check,resolved=None):
         offset=integer(offset,"offset")
         length=integer(length,"length",1)
         if length>MAX_RANGE or offset+length>asset["size_bytes"]:
@@ -243,7 +338,10 @@ class TeraBoxReader:
         expected_end=offset+length-1
         for attempt in range(2):
             check()
-            current,url=self.details(path)
+            # The gateway has just checked the exact authorized identity.
+            # Reuse that lookup, not a stale signed URL. Resolve again only
+            # after an expired link. Keep the independent post-read check.
+            current,url=resolved if attempt==0 and resolved is not None else self.details(path)
             if current["asset_id"]!=asset["asset_id"] or current["revision"]!=asset["revision"]:
                 raise CorpusError("original_revision_changed",409)
             if not isinstance(url,str) or not url:

@@ -83,5 +83,12 @@
     "Full incremental revision journal and rating deletion replay not implemented",
     "Taxonomy mapping and future character sheet publication contracts only; no cross-application write route",
     "No complete semantic population filters, video timing, related assets, or model observation adapter yet"
-  ]
+  ],
+  "transport": {
+    "original_access": "live original bytes, independent of catalogue or knowledge store",
+    "max_range_bytes": 8388608,
+    "rate_limit": "shared provider gate, honor Retry-After, no account/host rotation",
+    "list_resume": "return committed partial page and continuation cursor on provider 429",
+    "original_resume": "same asset ID and revision, verified byte offset"
+  }
 }

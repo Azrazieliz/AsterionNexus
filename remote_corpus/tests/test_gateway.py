@@ -23,7 +23,7 @@ class Fake:
         return [metadata()] if page==1 else []
     def details(self,path):
         return metadata(path),"https://not-returned.example/original"
-    def read(self,asset,path,offset,length,check):
+    def read(self,asset,path,offset,length,check,resolved=None):
         check()
         return DATA[offset:offset+length]
 class TestGateway(unittest.TestCase):
