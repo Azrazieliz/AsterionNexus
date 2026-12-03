@@ -14,6 +14,7 @@ import uuid
 from contextlib import contextmanager
 from pathlib import Path
 from .knowledge import open_readonly
+from .publication import publication_config
 from .provider import CorpusError, canonical_json, integer, private_file
 
 NEXUS_TABLES={"tag":("fusion_tags","tag_id"),"character":("fusion_characters","character_id"),
@@ -248,6 +249,7 @@ class MappingLedger:
 def verify_taxonomies(record,config):
     # Both canonical populations must actually exist on the trusted host.
     # An unverified proposal is allowed, but never promoted to approved.
+    config=publication_config(config)
     fusion=(config.get("knowledge") or {}).get("fusion")
     with open_readonly(fusion) as db:
         row=db.execute("SELECT revision FROM fusion_taxonomy_revision WHERE id=1").fetchone()

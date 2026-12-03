@@ -86,7 +86,7 @@
   },
   "limitations": [
     "No live provider credential or approved host provisioned",
-    "Existing SQLite database set must be supplied consistently through an owner-authorized mechanism; automatic synchronization not implemented",
+    "Trusted-host snapshot publication implemented for already available authorized SQLite stores; initial/ongoing transfer from phone-local stores and actual host provisioning not implemented",
     "Live provider does not expose a proven immutable global listing snapshot",
     "Indexed snapshot excludes unindexed files; live access includes them",
     "Selected and population snapshot knowledge deltas and taxonomy deltas implemented; no live provider change/deletion journal; unavailable prior snapshot requires reconciliation",
@@ -165,5 +165,16 @@
       "location_removed_from_snapshot"
     ],
     "consistency": "existing approved immutable catalogue/knowledge publications; not a provider deletion journal or a global immutable live snapshot"
+  },
+  "knowledge_publication": {
+    "mode": "trusted host local SQLite backups; no network or new index",
+    "inputs": [
+      "source_knowledge",
+      "snapshot_directory",
+      "knowledge_publication_file",
+      "retain_publications"
+    ],
+    "consistency": "requires already consistent source set; rejects observed source changes during copy; SQLite quick_check and content receipts; atomic publication pointer; prior generations retained",
+    "automatic_phone_replication": false
   }
 }

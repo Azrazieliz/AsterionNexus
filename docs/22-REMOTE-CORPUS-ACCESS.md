@@ -85,8 +85,8 @@ The service is source implementation with synthetic tests. Real phone-off
 acceptance remains **blocked** until an approved reachable host, securely
 provisioned authorized provider session, exact canonical corpus roots, approved
 CDN destinations and existing knowledge database set are available. The tool
-session cannot provision those or verify the actual owner's files. Automatic knowledge publication/replication and a complete population-wide
-revision/deletion journal are not yet implemented. Selected knowledge and taxonomy
+session cannot provision those or verify the actual owner's files. Trusted-host publication of already available SQLite stores is implemented below;
+phone-to-host knowledge replication and a live provider event journal remain incomplete. Selected knowledge and taxonomy
 snapshot deltas are available as described below. Full population filters, all
 metadata relations and some model/version adapters remain follow-up work. Taxonomy mapping and future Character Sheet schemas are
 compatibility contracts, not writable synchronization engines. No Astra code
@@ -197,8 +197,7 @@ contain zero changes but have a continuation cursor. A removed tag is a
 synchronization tombstone, not permission to delete or overwrite Astra's
 taxonomy. A missing historical revision returns a conflict requiring explicit
 reconciliation. No duplicate recognition index or new private-media host is
-introduced. Semantic mapping review is implemented below; automatic snapshot publication
-and actual approved mappings are still incomplete.
+introduced. Semantic mapping review is implemented below; actual approved mappings are still incomplete; trusted-host snapshot publication is described below.
 
 ### Population queries and snapshot-to-snapshot changes
 
@@ -266,3 +265,27 @@ are created. Apply events in ascending revision order; only latest approved
 records for the intended taxonomy revisions are active. No mapping writes
 are exposed remotely. No actual Astra manifest or approvals are currently
 provisioned in the source repository.
+
+### Consistent knowledge publication on an approved existing host
+
+If the real catalogue, registry and Fusion SQLite stores are already available
+on an approved private host, configure source_knowledge (the existing DB paths),
+snapshot_directory (owner-only directory), knowledge_publication_file (private
+pointer path), and retain_publications (0–32, default 8). Do not point at a
+second recognition index. Run on that host:
+
+    python3 -m remote_corpus.publication --config /private/nexus-corpus.json
+
+The publisher takes SQLite read snapshots from the already consistent source
+set, creates verified read-only-generation backups in the same private host
+directory, checks SQLite integrity and content receipts, rejects detected
+source changes, and atomically publishes a pointer to current/retained prior
+generations. It does not modify the grant configuration, recognition databases,
+or originals, nor delete historical snapshot files. Existing local host
+scheduling can invoke the same command unattended when its data is ready.
+The gateway reads that pointer at request start and pins its revisions.
+A missing pointer never blocks direct live original access, but knowledge
+queries truthfully report unavailable data. The publisher does not establish
+a phone-to-host synchronization mechanism or guarantee cross-database logical
+consistency for independently changing source stores; supply an already
+consistent set. No source path, database copy or receipt is uploaded to GitHub.

@@ -18,6 +18,7 @@ from .provider import (CorpusError, TeraBoxReader, checked_scope, cloud_path,
 from .knowledge import Knowledge
 from .population import validated_filters, query_page, changes_page, PAGE_LIMIT
 from .mapping import MappingLedger
+from .publication import publication_config
 
 MAX_BODY=64*1024
 MAX_CURSOR=48*1024
@@ -115,6 +116,7 @@ class Gateway:
             if value.get("grant")!=grant_revision or value.get("context")!=expected:
                 raise CorpusError("cursor_scope_or_revision_changed",409)
             return value
+        cfg=publication_config(cfg)
         knowledge=Knowledge(cfg.get("knowledge"))
         def optional_revision():
             # Missing/stale index must NEVER prevent direct original access.
