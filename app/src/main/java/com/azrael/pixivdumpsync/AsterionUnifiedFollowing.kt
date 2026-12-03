@@ -207,9 +207,11 @@ object AsterionUnifiedFollowing {
             // Do not resurrect retired PornPics/Celeb collections from old
             // subscriptions, but leave their originals and history in place.
             .filter{!ProviderRetirement.isRetired(it.canonicalUrl)}
-            .filter{!creatorsOnly || it.kind !in setOf(
-                "site","selected_album","gallery_only")}
-        if(creatorsOnly && followed.isEmpty())return
+            .filter{!creatorsOnly || (it.selected && !CosplayGalleryVisibility.hasGalleryCards(it.kind))}
+        if(creatorsOnly && followed.isEmpty()){
+            put(a,p,ui.text(a,"No followed gallery creators. Provider subscriptions and saved albums are managed in Cosplay.",14f,ui.secondary),8)
+            return
+        }
         put(a,p,ui.text(a,"Cosplay · Following",22f,ui.white,true),8)
         put(a,p,ui.text(a,followed.size.toString()+" creators and collections",12f,ui.secondary),2)
         // Latest gallery thumbnails are embedded within each followed creator card.
