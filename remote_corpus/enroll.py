@@ -67,7 +67,8 @@ def enroll(config_path,request,reader_factory=TeraBoxReader):
         len(media_hosts)>64 or len(cookie_hosts)>16 or
         any(not isinstance(x,str) or not x for x in media_hosts+cookie_hosts)):
         raise CorpusError("invalid_provider_host")
-    account=dict(credential_file=credential,media_hosts=media_hosts,cookie_hosts=cookie_hosts)
+    account=dict(credential_file=credential,media_hosts=media_hosts,cookie_hosts=cookie_hosts,
+                 native_media_hosts=_boolean(request,"native_media_hosts"))
     # Validate the exact provider allowlist regardless of injected test reader.
     TeraBoxReader(scope,account)
     with _edit(config_path) as (config,save):

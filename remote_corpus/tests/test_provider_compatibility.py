@@ -63,3 +63,13 @@ class ProviderCompatibilityTest(unittest.TestCase):
         reader=Reader([{}])
         with self.assertRaises(CorpusError):
             reader.check_login()
+
+    def test_native_media_boundary(self):
+        reader=TeraBoxReader(SCOPE,{"native_media_hosts":True})
+        self.assertTrue(reader.permitted_destination("media.terabox.com",reader.media_hosts))
+        self.assertTrue(reader.permitted_destination("dubox.com",reader.media_hosts))
+        self.assertFalse(reader.permitted_destination("terabox.com.evil.example",reader.media_hosts))
+        self.assertFalse(reader.permitted_destination("unrelated.example",reader.media_hosts))
+        self.assertFalse(reader.permitted_destination("media.terabox.com",{"www.terabox.com"}))
+        strict=TeraBoxReader(SCOPE,{})
+        self.assertFalse(strict.permitted_destination("media.terabox.com",strict.media_hosts))

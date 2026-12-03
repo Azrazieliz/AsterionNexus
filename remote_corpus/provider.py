@@ -236,6 +236,7 @@ class TeraBoxReader:
         self.config = config
         self.media_hosts = set(config.get("media_hosts", [])) | {"www.terabox.com"}
         self.cookie_hosts = set(config.get("cookie_hosts", ["www.terabox.com"]))
+        self.native_media_hosts=config.get("native_media_hosts",False) is True
         # Exact allowlist, not a caller-supplied arbitrary URL or wildcard.
         for host in self.media_hosts:
             if not isinstance(host,str) or not re.fullmatch(r"[a-z0-9][a-z0-9.-]*\.[a-z]{2,63}",host):
@@ -252,9 +253,19 @@ class TeraBoxReader:
             raise CorpusError("provider_credential_invalid",503) from None
         return "ndus="+value
 
+    @staticmethod
+    def native_media_host(host):
+        # Same first-party domain boundary used by FgTeraboxClient.originalStream.
+        return isinstance(host,str) and any(host==root or host.endswith("."+root)
+            for root in ("terabox.com","dubox.com","freeterabox.com"))
+
+    def permitted_destination(self,host,allowed):
+        return host in allowed or (self.native_media_hosts and allowed is self.media_hosts
+                                    and self.native_media_host(host))
+
     def request(self,url,headers,allowed,credential=False):
         parsed = urlsplit(url)
-        if (parsed.scheme!="https" or parsed.hostname not in allowed
+        if (parsed.scheme!="https" or not self.permitted_destination(parsed.hostname,allowed)
                 or parsed.username is not None or parsed.password is not None
                 or parsed.port not in (None,443) or parsed.fragment):
             raise CorpusError("provider_destination_not_approved",502)
@@ -262,7 +273,8 @@ class TeraBoxReader:
         # The TLS peer is checked against the exact configured hostname.
         # No proxy inherited from environment and no automatic redirect.
         safe_headers = dict(headers)
-        if credential and host in self.cookie_hosts:
+        if credential and (host in self.cookie_hosts or (self.native_media_hosts and
+                allowed is self.media_hosts and self.native_media_host(host))):
             safe_headers["Cookie"]=self.cookie()
         target=parsed.path or "/"
         if parsed.query:

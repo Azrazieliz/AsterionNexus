@@ -33,3 +33,23 @@ class LocalSetupTest(unittest.TestCase):
             new=Gateway(cfg).config()
             self.assertEqual(new["grants"],config["grants"])
             self.assertEqual(private_file(new["accounts"][scope]["credential_file"]).strip(),b"synthetic-replacement==")
+
+    def test_verified_session_can_retry_without_reentry(self):
+        class Temporary(ScopedFake):
+            fail=True
+            def check_login(self):
+                return True
+            def directory_identity(self,path):
+                if Temporary.fail:
+                    raise CorpusError("provider_metadata_error",502)
+                return super().directory_identity(path)
+        with tempfile.TemporaryDirectory() as temp:
+            root=Path(temp)/"host";initialize(root)
+            with self.assertRaises(CorpusError):
+                provision(root,ROOT,prompt=lambda:"synthetic-session-padding==",reader_factory=Temporary)
+            self.assertTrue((root/"pending-enrollment.json").is_file())
+            self.assertFalse((root/"machine.token").exists())
+            Temporary.fail=False
+            cfg,token=provision(root,ROOT,prompt=lambda:self.fail("asked twice"),reader_factory=Temporary)
+            self.assertTrue(token.is_file())
+            self.assertFalse((root/"pending-enrollment.json").exists())

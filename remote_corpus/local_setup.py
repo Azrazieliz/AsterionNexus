@@ -10,6 +10,7 @@ import getpass
 import json
 import os
 import sys
+import time
 import uuid
 import warnings
 from pathlib import Path
@@ -47,7 +48,7 @@ def _prompt():
                 window.attributes("-topmost",True)
                 raw=simpledialog.askstring("Connect Nexus to TeraBox",
                     "Paste your existing NDUS value or Cookie header.\n"
-                    "The value is hidden and stored only on this PC.",
+                    "The value is hidden and stored only on this PC.\nA verified session is retained for a local retry if folder setup fails.",
                     show="*",parent=window)
                 if raw is None:
                     raise CorpusError("local_entry_cancelled")
@@ -112,26 +113,60 @@ def provision(root,folder,scope=None,replace=False,prompt=_prompt,reader_factory
     if folder=="/":
         raise CorpusError("account_wide_scope_not_supported",403)
     actual=checked_scope(scope) if scope is not None else str(uuid.uuid4())
-    # Validate exactly the explicitly selected folder with the actual provider,
-    # before granting anything. Failed enrollment discards the temporary secret.
-    secret=_save_secret(root,prompt())
+    # Keep a login-verified session locally for a limited retry window.
+    # This file is owner-only and is never read by diagnostics. A failed
+    # login creates no pending session and the attempted credential is removed.
+    pending=root/"pending-enrollment.json"
+    secret=None
+    verified=False
+    if pending.exists():
+        record=json.loads(private_file(pending))
+        name=record.get("credential_name","")
+        if (isinstance(name,str) and name.startswith("provider-session-") and name.endswith(".ndus")
+            and Path(name).name==name):
+            candidate=root/name
+            if (record.get("folder")==folder and record.get("expires_at",0)>time.time()
+                and (scope is None or record.get("account")==scope) and not replace):
+                securefs.check_file(candidate)
+                actual=checked_scope(record["account"])
+                secret=candidate
+                print("Reusing the login-verified local session for this folder.")
+            else:
+                securefs.check_file(candidate)
+                candidate.unlink()
+        if secret is None:
+            pending.unlink()
+    if secret is None:
+        secret=_save_secret(root,prompt())
     try:
-        reader=reader_factory(actual,dict(credential_file=str(secret)))
+        reader=reader_factory(actual,dict(credential_file=str(secret),native_media_hosts=True))
         if hasattr(reader,"check_login"):
             reader.check_login()
+            verified=True
+            _checkpoint(pending,dict(account=actual,folder=folder,credential_name=secret.name,
+                                    expires_at=int(time.time())+86400))
             print("TeraBox login accepted. Verifying the selected folder...")
         identity=reader.directory_identity(folder)
         enroll(cfg,dict(account=actual,credential_file=str(secret),token_file=str(token),
+            native_media_hosts=True,
             roots=[dict(path=folder,provider_directory_id=identity["asset_id"],permissions=["read"])]),
             reader_factory)
         with _edit(cfg) as (config,save):
             config["accounts"][actual]["identity_binding"]=(
                 "explicit_existing_namespace_unverified" if scope is not None else "provisional_host_original_only")
             save()
-    except Exception:
-        # Keep a committed credential only if the account was actually enrolled.
+        if pending.exists():
+            pending.unlink()
+    except Exception as error:
+        # Keep a verified temporary session only when the folder/transport
+        # operation failed, not when authentication itself was denied.
         if actual not in Gateway(cfg).config().get("accounts",{}):
-            secret.unlink()
+            if verified and not (isinstance(error,CorpusError) and error.status in (401,403)):
+                print("The validated session remains private on this PC for a retry of the same folder (24 hours).")
+            else:
+                if pending.exists():
+                    pending.unlink()
+                secret.unlink()
         raise
     return cfg,token
 
