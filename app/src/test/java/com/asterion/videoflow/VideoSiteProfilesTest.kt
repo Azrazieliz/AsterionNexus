@@ -30,6 +30,21 @@ class VideoSiteProfilesTest {
             "https://javideo.net/en/", "https://javideo.si.attacker.example/en/dvaj-724"))
     }
 
+    @Test fun liveDSYSAVRedirectAndJavideoMirrorKeepProviderIdentity(){
+        assertTrue(VideoSiteProfiles.isVideoPage(
+            "https://dsav.app/en/watch?v=MxWT7NmlUoT"))
+        assertTrue(VideoSiteProfiles.sameProvider(
+            "https://dsysav.com/en","https://dsav.app/en"))
+        assertEquals("dsysav.com",NetworkRoute.siteKey(
+            "https://dsav.app/en/watch?v=MxWT7NmlUoT"))
+        assertTrue(PublisherOriginalExtractors.owns(
+            "https://dsav.app/en/watch?v=MxWT7NmlUoT"))
+        assertFalse(VideoSiteProfiles.isVideoPage(
+            "https://dsav.app.evil.example/en/watch?v=MxWT7NmlUoT"))
+        assertTrue(VideoSiteProfiles.isVideoPage(
+            "https://javideo.si/en/fc2ppv-5010565"))
+    }
+
     @Test fun approvedFullPornerRecognizesOnlyRealWatchPages(){
         assertTrue(VideoSiteProfiles.isVideoPage(
             "https://fullporner.com/watch/6af501862f7835591446c7d3"))

@@ -17,6 +17,13 @@ class DsysavHttpSignatureTest {
             "content-digest: sha-256=:ZmFrZQ==:\n"))
     }
 
+    @Test fun redirectedOfficialSelectedPageKeepsOriginalId(){
+        assertEquals("MxWT7NmlUoT",DsysavSelectedOriginal.articleId(
+            "https://dsav.app/en/watch?v=MxWT7NmlUoT"))
+        assertNull(DsysavSelectedOriginal.articleId(
+            "https://dsav.app.evil.example/en/watch?v=MxWT7NmlUoT"))
+    }
+
     @Test fun rotatedPublisherSignatureCannotChangeSelectedMpdIdentity(){
         val first="https://oss.dsav.app/mpd/selected-123.mpd?sign=old&expire=123"
         val renewed="https://oss.dsav.app/mpd/selected-123.mpd?sign=new&expire=456"
