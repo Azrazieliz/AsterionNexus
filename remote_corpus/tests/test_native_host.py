@@ -5,6 +5,7 @@ exercises the same secure storage, SQLite publication, real grant workflow,
 and scoped read path used in deployment; the provider is deliberately fake.
 """
 import json
+from contextlib import closing
 import os
 import sqlite3
 import tempfile
@@ -47,7 +48,7 @@ class SyntheticHostTest(unittest.TestCase):
         source=securefs.create_private_directory(self.root/"source")
         registry=source/"registry.db"
         empty_db(registry)
-        with sqlite3.connect(registry) as db:
+        with closing(sqlite3.connect(registry)) as db, db:
             db.executescript("CREATE TABLE originals(sha256 TEXT,byte_length INTEGER); CREATE TABLE remote_content_proofs(account TEXT,fs_id INTEGER,sha256 TEXT,bytes INTEGER,md5 TEXT,verified_at INTEGER); CREATE TABLE file_ratings(sha256 TEXT,score INTEGER,updated_at INTEGER);")
             import hashlib
             a=metadata();sha=hashlib.sha256(DATA).hexdigest()
