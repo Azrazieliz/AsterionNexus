@@ -305,6 +305,7 @@ class DeviceTransferSimulation:Instrumentation() {
                 NexusMigrationSimulation.run(this,::status)
                 NexusDiscoverySimulation.run(this,::status)
                 PixivPublicationSimulation.run(this,::status)
+                SearchEvidenceSimulation.run(this,::status)
                 AcquisitionRecoverySimulation.run(this,::status)
                 com.asterion.nexus.NexusArtworkStorageSimulation.run(this,::status)
                 NexusMediaSimulation.run(this,::status)

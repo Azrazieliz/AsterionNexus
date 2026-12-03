@@ -27,6 +27,7 @@ import com.azrael.pixivdumpsync.AsterionUnifiedFollowing
 import com.azrael.pixivdumpsync.AssetsPanel
 import com.azrael.pixivdumpsync.CreatorArchiveUi
 import com.azrael.pixivdumpsync.NocturneDesign
+import com.azrael.pixivdumpsync.LatestSuggestionWork
 import com.azrael.pixivdumpsync.UnifiedVideoFlowFeatures
 
 internal enum class AcquisitionModule(val title:String, val symbol:Int) {
@@ -117,12 +118,53 @@ private class AcquisitionPanelView(private val activity: Activity, private val m
         refresh()
     }
 
+    private var pixivLoad:LatestSuggestionWork?=null
+    private val pixivState=AsterionAccountPanels.PixivPanelState()
+    private var refreshPosted=false
+    private fun alive()=isAttachedToWindow&&!activity.isFinishing&&!activity.isDestroyed
+
+    override fun onDetachedFromWindow(){
+        pixivLoad?.close();pixivLoad=null
+        refreshPosted=false
+        super.onDetachedFromWindow()
+    }
+
     fun refresh(): Unit = activity.runOnUiThread {
-        if (!isAttachedToWindow || activity.isFinishing || activity.isDestroyed) return@runOnUiThread
-        val position = scrollY
+        if(!alive()||refreshPosted)return@runOnUiThread
+        refreshPosted=true
+        post{
+            refreshPosted=false
+            if(!alive())return@post
+            val position=scrollY
+            if(module==AcquisitionModule.Pixiv){
+                if(body.childCount==0)body.addView(NocturneDesign.text(activity,"Opening Pixiv artists",14f,NocturneDesign.secondary))
+                val request=pixivLoad?:LatestSuggestionWork().also{pixivLoad=it}
+                request.submit({AsterionAccountPanels.readPixivSnapshot(activity.applicationContext)}){token,result->
+                    post{
+                        if(alive()&&pixivLoad===request&&request.isCurrent(token)){
+                            result.onSuccess{renderPanel(position,it)}.onFailure{renderFailure(it)}
+                        }
+                    }
+                }
+            }else renderPanel(position,null)
+        }
+    }
+
+    private fun renderFailure(failure:Throwable){
+        if(!alive())return
+        android.util.Log.w("NexusSpecialist","panel_failed module="+module.name+" type="+failure.javaClass.simpleName)
+        body.removeAllViews()
+        body.addView(NocturneDesign.text(activity,"Unable to open "+module.title,16f,NocturneDesign.white,true))
+        body.addView(NocturneDesign.action(activity,"Retry",true){refresh()})
+    }
+
+    private fun renderPanel(position:Int,snapshot:AsterionAccountPanels.PixivSnapshot?){
+        if(!alive())return
+        try{
         body.removeAllViews()
         when (module) {
-            AcquisitionModule.Pixiv -> AsterionAccountPanels.pixiv(activity, body, ::refresh)
+            AcquisitionModule.Pixiv -> AsterionAccountPanels.pixiv(activity,body,::refresh,
+                checkNotNull(snapshot),pixivState)
             AcquisitionModule.Social -> AsterionUnifiedFollowing.x(activity, body, ::refresh)
             AcquisitionModule.Cosplay -> AsterionCosplayGallery.render(activity, body, ::refresh)
             AcquisitionModule.Video -> {
@@ -139,6 +181,7 @@ private class AcquisitionPanelView(private val activity: Activity, private val m
             AcquisitionModule.Creators -> CreatorArchiveUi.render(activity,body,ArchiveSection.ALL)
             AcquisitionModule.Sources -> panels.sources()
         }
-        post { scrollTo(0, position) }
+        post { if(alive())scrollTo(0,position) }
+        }catch(failure:Exception){renderFailure(failure)}
     }
 }

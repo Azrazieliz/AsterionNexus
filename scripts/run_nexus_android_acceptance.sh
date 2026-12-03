@@ -41,6 +41,7 @@ grep -F 'AST_SIM: DISCOVERY_CATALOGUE_OK' nexus-android-instrumentation.txt
 grep -F 'AST_SIM: NATIVE_INFERENCE_CANCELLATION_OK' nexus-android-instrumentation.txt
 grep -F 'AST_SIM: ARTWORK_STAGING_RECOVERY_OK' nexus-android-instrumentation.txt
 grep -F 'AST_SIM: PIXIV_PUBLICATION_AUTHORIZATION_OK' nexus-android-instrumentation.txt
+grep -F 'AST_SIM: SEARCH_EVIDENCE_AND_ARTIST_PAGING_OK' nexus-android-instrumentation.txt
 grep -F 'AST_SIM: ACQUISITION_RECOVERY_POLICY_OK' nexus-android-instrumentation.txt
 grep -F 'AST_SIM: OPEN_PLATFORM_LEDGER_AUTHORIZATION_OK' nexus-android-instrumentation.txt
 grep -F 'AST_SIM: CONTINUATION_PAGING_OK' nexus-android-instrumentation.txt

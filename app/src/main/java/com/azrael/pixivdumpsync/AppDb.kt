@@ -337,7 +337,25 @@ class AppDb(context: Context) : SQLiteOpenHelper(context.applicationContext, "pi
         )
     }
 
-    private fun listArtistsWhere(selection: String): List<ArtistRecord> {
+    data class ArtistPage(val rows:List<ArtistRecord>,val total:Int,val selected:Int,val page:Int,val size:Int)
+    /** A bounded real artist page. Counts and order come from the same
+     * database snapshot, not from an ever-growing Android view hierarchy. */
+    fun readArtistPage(requestedPage:Int,pageSize:Int=20):ArtistPage{
+        val size=pageSize.coerceIn(1,100)
+        val db=readableDatabase
+        db.beginTransactionNonExclusive()
+        try{
+            val counts=db.rawQuery("SELECT COUNT(*),COALESCE(SUM(CASE WHEN selected=1 THEN 1 ELSE 0 END),0) FROM artists WHERE enabled=1",null).use{c->
+                check(c.moveToFirst());c.getInt(0) to c.getInt(1)
+            }
+            val page=requestedPage.coerceIn(0,((counts.first-1).coerceAtLeast(0))/size)
+            val rows=listArtistsWhere("enabled=1","${page*size},$size")
+            db.setTransactionSuccessful()
+            return ArtistPage(rows,counts.first,counts.second,page,size)
+        }finally{db.endTransaction()}
+    }
+
+    private fun listArtistsWhere(selection: String,limit:String?=null): List<ArtistRecord> {
         val out = mutableListOf<ArtistRecord>()
         readableDatabase.query(
             "artists",
@@ -350,7 +368,8 @@ class AppDb(context: Context) : SQLiteOpenHelper(context.applicationContext, "pi
             null,
             null,
             null,
-            "COALESCE(label, user_id) COLLATE NOCASE ASC"
+            "COALESCE(label, user_id) COLLATE NOCASE ASC, user_id ASC",
+            limit
         ).use { c ->
             while (c.moveToNext()) {
                 out += ArtistRecord(

@@ -282,8 +282,9 @@ internal object PixivUnifiedFeatures {
                 .setMessage("Only the artist subscription is removed. Existing images, bookmarks and download history are retained.")
                 .setNegativeButton("Cancel",null)
                 .setPositiveButton("Remove"){_,_->
-                    AppDb(a).use{it.removeArtist(artist.userId)}
-                    refresh()
+                    AsterionAccountPanels.pixivWrite(a,p,refresh){ctx->
+                        AppDb(ctx).use{it.removeArtist(artist.userId)}
+                    }
                 }.show()
         },LinearLayout.LayoutParams(0,-2,1f).apply{leftMargin=ui.px(a,6)})
         p.addView(row,ui.lp(a,6))
