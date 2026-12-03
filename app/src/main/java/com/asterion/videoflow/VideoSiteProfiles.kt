@@ -77,7 +77,11 @@ internal object VideoSiteProfiles {
                 .first{host.startsWith(it)}
             host=host.removePrefix(prefix)
         }
-        if(host=="omg.xxx")"omg.porn" else host
+        when(host){
+            "omg.xxx"->"omg.porn"
+            "javideo.si"->"javideo.net" // Publisher-announced regional backup.
+            else->host
+        }
     }.getOrDefault("")
     /** A provider may redirect between its own mobile, language and www host
      * without changing source ownership. Never treat unrelated domains or
