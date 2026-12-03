@@ -11,7 +11,7 @@ import java.util.Locale
 object ProviderRetirement {
     // Both OMG aliases expose the same public 34/34 video identifiers as
     // FreePornVideos in the 2026-11-11 verified listing comparison.
-    private val retired=setOf("chaturbate.com","camstreams.tv","pornpics.com","celeb.st","onscreens.me","cums.net","pornhits.com","omg.porn","omg.xxx","recu.me",
+    private val retired=setOf("chaturbate.com","camstreams.tv","celeb.st","onscreens.me","cums.net","pornhits.com","omg.porn","omg.xxx","recu.me",
         "porntrex.com","xnxx.com","xvideos.com","peekvids.com","tnaflix.com",
         "mp4hentai.com","hentaihaven.xxx","helloporn.com","pornavhd.com",
         "avple.tv","4kgirl.com")
