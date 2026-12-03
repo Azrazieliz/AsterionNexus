@@ -26,6 +26,8 @@ public final class FgDerivedPreviewCache {
     private static final long TEMPORARY_MS=5*60*1000L;
     private static final ReentrantLock[] locks=new ReentrantLock[SHARDS];
     private static final Semaphore decoders=new Semaphore(2,true);
+    // Fast provider thumbnails must not queue behind original staging/decoding.
+    private static final Semaphore thumbnailDecoders=new Semaphore(3,true);
     private static final AtomicLong memoryHits=new AtomicLong(), diskHits=new AtomicLong(),
         misses=new AtomicLong(), writes=new AtomicLong(), corrupt=new AtomicLong(),
         encodedBytes=new AtomicLong(), evictions=new AtomicLong(),
@@ -132,7 +134,7 @@ public final class FgDerivedPreviewCache {
         return scaled;
     }
     private interface Reader<T>{T read(Entry entry)throws Exception;}
-    private static <T> T resolve(Context context,String key,Generator generator,Reader<T> reader)throws Exception{
+    private static <T> T resolve(Context context,String key,Generator generator,Reader<T> reader,boolean quick)throws Exception{
         int shard=shard(key);File directory=directory(context,shard);
         locks[shard].lockInterruptibly();
         try{
@@ -148,7 +150,8 @@ public final class FgDerivedPreviewCache {
                     return result;
                 }
                 misses.incrementAndGet();
-                decoders.acquire();
+                Semaphore admission=quick?thumbnailDecoders:decoders;
+                admission.acquire();
                 Bitmap bitmap=null;File partial=null;
                 long generationStarted=android.os.SystemClock.elapsedRealtime();
                 try{
@@ -174,7 +177,7 @@ public final class FgDerivedPreviewCache {
                     if(bitmap!=null)bitmap.recycle();
                     if(partial!=null&&partial.exists())partial.delete();
                     generatedMs.addAndGet(android.os.SystemClock.elapsedRealtime()-generationStarted);
-                    decoders.release();
+                    admission.release();
                 }
             }
         }finally{locks[shard].unlock();}
@@ -191,6 +194,9 @@ public final class FgDerivedPreviewCache {
         return null;
     }
     public static Bitmap load(Context context,String identity,Generator generator)throws Exception{
+        return load(context,identity,generator,false);
+    }
+    public static Bitmap load(Context context,String identity,Generator generator,boolean quick)throws Exception{
         String key=key(identity),memoryKey=root(context).getAbsolutePath()+":"+key;
         Memory hit=memory.get(memoryKey);
         if(hit!=null&&current(hit.expires)&&!hit.image.isRecycled()){memoryHits.incrementAndGet();return hit.image;}
@@ -205,11 +211,11 @@ public final class FgDerivedPreviewCache {
                 if(image==null)throw new IOException("Derived preview could not be decoded");
                 memory.put(memoryKey,new Memory(image,entry.expires));
                 return image;
-            });
+            },quick);
         }finally{locks[shard].unlock();}
     }
     public static InputStream open(Context context,String identity,Generator generator)throws Exception{
-        return resolve(context,key(identity),generator,entry->new FileInputStream(entry.file));
+        return resolve(context,key(identity),generator,entry->new FileInputStream(entry.file),false);
     }
     /** Existence hint only: load/open still verify the checksum under lock. */
     public static boolean hasCached(Context context,String identity){

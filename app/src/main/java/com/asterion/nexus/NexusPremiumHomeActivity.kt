@@ -757,12 +757,12 @@ private fun NexusHome(
         }
         // Only small, independently anchored menus; no permanent reserved
         // toolbar or modal command board. Controls are restored after scrolling.
-        val controlsModifier=Modifier.align(Alignment.BottomEnd).navigationBarsPadding().padding(end=8.dp,bottom=8.dp)
+        val controlsModifier=Modifier.align(Alignment.BottomEnd).navigationBarsPadding().padding(end=12.dp,bottom=10.dp)
         AnimatedVisibility(visible=(!librarySearch||!showSearch)&&(chromeVisible||showMore||showTools||showStorage),
             modifier=controlsModifier,enter=fadeIn(tween(100)),exit=fadeOut(tween(120))){
             NexusFloatingPill{
                 if(destination=="Library")Box{
-                    NexusFloatingAction("Cloud","Storage"){showStorage=true}
+                    NexusFloatingAction("Cloud","Storage"){showMore=false;showTools=false;showStorage=true}
                     DropdownMenu(expanded=showStorage,onDismissRequest={showStorage=false}){
                         DropdownMenuItem(text={Text("All TeraBox accounts")},onClick={
                             showStorage=false;libraryContext="Folders";onStorage(true,"")
@@ -783,7 +783,7 @@ private fun NexusHome(
                     }
                 }else NexusFloatingAction("Review","Review"){select("Organising","Review")}
                 Box{
-                    NexusFloatingAction("Menu","Switch workspace"){navigationGroup="";showMore=true}
+                    NexusFloatingAction("Menu","Switch workspace"){showStorage=false;showTools=false;navigationGroup="";showMore=true}
                     DropdownMenu(expanded=showMore,onDismissRequest={showMore=false;navigationGroup=""},
                         modifier=Modifier.widthIn(min=176.dp,max=240.dp)){
                         if(navigationGroup.isEmpty()){
@@ -807,7 +807,7 @@ private fun NexusHome(
                     }
                 }
                 Box{
-                    NexusFloatingAction("More","Current view options"){toolGroup="";showTools=true}
+                    NexusFloatingAction("More","Current view options"){showStorage=false;showMore=false;toolGroup="";showTools=true}
                     DropdownMenu(expanded=showTools,onDismissRequest={showTools=false;toolGroup=""}){
                         fun done(action:()->Unit){showTools=false;toolGroup="";action()}
                         if(toolGroup.isNotEmpty()){
@@ -896,7 +896,8 @@ internal val LocalNexusChromeVisible=staticCompositionLocalOf{true}
 @Composable
 internal fun NexusFloatingPill(modifier:Modifier=Modifier,content:@Composable RowScope.()->Unit){
     Surface(modifier=modifier,shape=RoundedCornerShape(28.dp),
-        color=NexusVisual.panel.copy(alpha=.96f),shadowElevation=5.dp){
+        color=NexusVisual.panel.copy(alpha=.98f),shadowElevation=2.dp,
+        border=BorderStroke(.6.dp,NexusVisual.border)){
         Row(verticalAlignment=Alignment.CenterVertically,content=content)
     }
 }

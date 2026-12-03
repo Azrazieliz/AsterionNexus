@@ -164,8 +164,8 @@ internal fun NexusLibraryHome(
             }
         }},confirmButton={TextButton(onClick=onCloseCustomization){Text("Close")}})
     LazyVerticalStaggeredGrid(modifier=modifier,columns=StaggeredGridCells.Fixed(2),
-        contentPadding=PaddingValues(0.dp),horizontalArrangement=Arrangement.spacedBy(2.dp),
-        verticalItemSpacing=2.dp){
+        contentPadding=PaddingValues(start=10.dp,end=10.dp,top=12.dp,bottom=72.dp),horizontalArrangement=Arrangement.spacedBy(6.dp),
+        verticalItemSpacing=8.dp){
         // No permanent Library heading or redundant shortcut row on Home.
         // Real media and its own section actions provide the navigation.
         if(cloudArtwork.isNotEmpty()){
@@ -302,34 +302,31 @@ private fun HomeCloudMediaTile(entry:FgTeraboxSearchIndex.HomeMedia,onRead:(Uri,
             entry.objectId,entry.kind in setOf("book","comic","pdf"))
     }
     val preview by key(homeMediaKey(entry)){produceState<Bitmap?>(warm,homeMediaKey(entry)){
-        if(warm!=null)return@produceState
-        value=try{
-            kotlinx.coroutines.runInterruptible(Dispatchers.IO){
-                val client=FgTeraboxClient.forScope(context,entry.scope)
-                client.requireScope(entry.scope)
-                val image=if(entry.kind in setOf("book","comic","pdf"))
+        if(entry.kind in setOf("book","comic","pdf")){
+            if(warm==null)value=try{
+                kotlinx.coroutines.runInterruptible(Dispatchers.IO){
                     com.openlocal.office.core.ReaderCovers.load(context,uri,entry.name,entry.size,entry.modified,entry.objectId)
-                else NexusMediaPreviews.load(context,uri,homeMediaKey(entry),entry.size,entry.modified,entry.parent,entry.page,entry.objectId)
-                client.requireScope(entry.scope)
-                image
-            }
-        }catch(cancelled:CancellationException){throw cancelled}
-        catch(_:Exception){null}
-        catch(_:OutOfMemoryError){null}
+                }
+            }catch(cancelled:CancellationException){throw cancelled}catch(_:Exception){null}
+            catch(_:OutOfMemoryError){null}
+        }else NexusMediaPreviews.progressive(context,uri,homeMediaKey(entry),entry.size,entry.modified,
+            entry.parent,entry.page,entry.objectId,warm){value=it}
     }}
     val ratio=when(entry.kind){
         "video"->16f/9f
-        "image"->preview?.let{it.width.toFloat()/it.height.coerceAtLeast(1)}?.coerceIn(.35f,3.8f)?:1f
+        "image"->if(prominent)1.25f else .80f
         else->.70f
     }
     Column(Modifier.fillMaxWidth().clickable{onRead(uri,mime,entry.name,-1)}){
-        val size=if(preview!=null)Modifier.aspectRatio(if(prominent)ratio.coerceAtLeast(.76f) else ratio)
-            else Modifier.height(72.dp)
+        val size=Modifier.aspectRatio(ratio)
         Box(Modifier.fillMaxWidth().then(size).background(NexusVisual.imageBackdrop),contentAlignment=Alignment.Center){
             if(preview!=null){
                 Image(preview!!.asImageBitmap(),entry.name,Modifier.fillMaxSize(),contentScale=ContentScale.Fit)
                 if(entry.kind=="video")Text("▶",color=androidx.compose.ui.graphics.Color.White,fontSize=24.sp)
-            }else Text(entry.name,Modifier.padding(8.dp),maxLines=3,overflow=TextOverflow.Ellipsis,color=NexusVisual.muted,fontSize=12.sp)
+            }else Column(horizontalAlignment=Alignment.CenterHorizontally,modifier=Modifier.padding(10.dp)){
+                NexusMediaGlyph(if(entry.kind=="video")"video" else "image",NexusVisual.muted,Modifier.size(24.dp))
+                Text(entry.name,maxLines=2,overflow=TextOverflow.Ellipsis,color=NexusVisual.muted,fontSize=12.sp)
+            }
         }
         if(entry.kind!="image"&&preview!=null)Text(entry.name,Modifier.padding(horizontal=7.dp,vertical=5.dp),
             color=NexusVisual.text,fontSize=12.sp,maxLines=2,overflow=TextOverflow.Ellipsis)
@@ -350,14 +347,11 @@ private fun HomeRegistryMediaTile(entry:NexusRegistry.Item,onRead:(Uri,String,St
     }}
     val image=entry.mime.startsWith("image/")
     val video=entry.mime.startsWith("video/")
-    val ratio=if(video)16f/9f else if(image)
-        (preview?.let{it.width.toFloat()/it.height.coerceAtLeast(1)}?:1f).coerceIn(.35f,3.8f)
-        else .70f
+    val ratio=if(video)16f/9f else if(image)if(prominent)1.25f else .80f else .70f
     Column(Modifier.fillMaxWidth().clickable{
         onRead(NexusLibraryProvider.uriForItem(context,entry),entry.mime,entry.displayName,-1)
     }){
-        val sizing=if(preview==null)Modifier.height(72.dp)
-            else Modifier.aspectRatio(if(prominent)ratio.coerceAtLeast(.76f) else ratio)
+        val sizing=Modifier.aspectRatio(ratio)
         Box(Modifier.fillMaxWidth().then(sizing).background(NexusVisual.imageBackdrop),contentAlignment=Alignment.Center){
             if(preview!=null)Image(preview!!.asImageBitmap(),entry.displayName,Modifier.fillMaxSize(),contentScale=ContentScale.Fit)
             else Text(entry.displayName,Modifier.padding(8.dp),maxLines=3,overflow=TextOverflow.Ellipsis,

@@ -210,7 +210,7 @@ public final class FgRounderOriginalPreviews {
             if(quick==null)throw new IOException("Original and provider preview unavailable");
             Bitmap result=quick;quick=null;
             // Small server previews are temporary degraded results, not HD.
-            return new FgDerivedPreviewCache.Produced(result,false);
+            return new FgDerivedPreviewCache.Produced(result,!allowOriginal&&modified>0&&size>=0);
         }finally{if(quick!=null)quick.recycle();}
     }
     private String previewIdentity(String scope,String path,String objectId,long size,long modified,boolean allowOriginal){
@@ -219,7 +219,7 @@ public final class FgRounderOriginalPreviews {
     public Bitmap loadPreview(String path,long size,long modified,String objectId,String parent,int page,boolean allowOriginal)throws Exception{
         String scope=cloud.metadataScope();cloud.requireScope(scope);
         Bitmap result=FgDerivedPreviewCache.load(context,previewIdentity(scope,path,objectId,size,modified,allowOriginal),
-            ()->produce(path,size,modified,objectId,parent,page,allowOriginal));
+            ()->produce(path,size,modified,objectId,parent,page,allowOriginal),!allowOriginal);
         cloud.requireScope(scope);return result;
     }
     public InputStream openPreview(String path,long size,long modified,String parent,int page,boolean allowOriginal)throws Exception{

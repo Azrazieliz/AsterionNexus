@@ -158,6 +158,10 @@ def check():
     assert 'NexusImageSurface(item' in viewer and 'event.calculateZoom()' in shared and 'PointerEventPass.Initial' in shared, "One shared original viewer required"
     assert 'NexusOriginalImage.decode(context,item.uri,viewport)' in shared
     assert 'ImageDecoder.createSource(context.contentResolver,uri)' in shared
+    progressive=(ROOT/"app/src/main/java/com/asterion/nexus/NexusMediaPreviews.kt").read_text(encoding="utf-8")
+    assert "current=attempt(false)" in progressive and "current?.let(onPreview)" in progressive
+    assert "originalDispatcher=Dispatchers.IO.limitedParallelism(1)" in progressive
+    assert "NexusMediaPreviews.progressive" in (ROOT/"app/src/main/java/com/asterion/nexus/NexusCloudMediaPane.kt").read_text(encoding="utf-8")
     original_previews=(ROOT/"rounder/src/main/java/com/openlocal/office/core/FgRounderOriginalPreviews.java").read_text(encoding="utf-8")
     assert 'client.open(path)' in shared and 'stageOriginal(context,it,size)' in shared, "Cloud fallback must use the selected original and the common bounded source lease"
     assert 'received!=expectedSize' in original_previews and 'MAX_ORIGINAL_PREVIEW_BYTES' in original_previews

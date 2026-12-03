@@ -629,9 +629,10 @@ private fun FolderTile(item: CloudMedia, account: String?, modifier: Modifier, p
     Surface(modifier=modifier.clickable(onClick=onOpen),color=NexusVisual.panel,
         shape=RoundedCornerShape(12.dp),border=BorderStroke(.6.dp,NexusVisual.border)){
         Column(Modifier.fillMaxWidth()){
+            // Fixed cover geometry prevents the directory jumping when pixels arrive.
             if(preview!=null){
                 Box(Modifier.fillMaxWidth().aspectRatio(1.45f).background(NexusVisual.imageBackdrop)){
-                    Image(preview.asImageBitmap(),item.name,Modifier.fillMaxSize(),contentScale=ContentScale.Fit)
+                    Image(preview.asImageBitmap(),item.name,Modifier.fillMaxSize(),contentScale=ContentScale.Crop)
                 }
             }
             Row(Modifier.fillMaxWidth().padding(11.dp),verticalAlignment=Alignment.CenterVertically,
@@ -678,45 +679,37 @@ private fun cloudPreview(
     val context = LocalContext.current
     val classifyPng = onCard != null && item.mime == "image/png"
     val warm=remember(item.version,book,classifyPng){
-        if(classifyPng&&cloudCardTypes.get(item.version)!=false)null
+        if(classifyPng&&cloudCardTypes.get(item.version)==true)null
         else NexusMediaPreviews.cachedCloud(context,item.scope,item.path,item.size,item.modified,item.objectId,book)
     }
-    val bitmap by key(item.version,book,classifyPng){produceState<Bitmap?>(warm, item.version, book, classifyPng) {
-        // Warm pixels are present on the first frame after regrouping/recycling.
-        // An unknown PNG still passes the character-card classifier before use.
-        if(warm!=null)return@produceState
-        value = try {
-            val (preview, card) = runInterruptible(dispatcher) {
-                val client = clients.computeIfAbsent(item.scope) { FgTeraboxClient.forScope(context, item.scope) }
-                client.requireScope(item.scope)
-                if (classifyPng) {
-                    val known = cloudCardTypes.get(item.version) ?: runCatching {
-                        KoikatsuCards.isCharacterCard(item.size) { offset, count -> client.readRange(item.path, offset, count) }
-                    }.getOrNull()?.also { cloudCardTypes.put(item.version, it) }
-                    client.requireScope(item.scope)
-                    if (known == true) return@runInterruptible null to true
-                }
-                val image = if (book) {
+    val bitmap by key(item.version,book,classifyPng){produceState<Bitmap?>(warm,item.version,book,classifyPng){
+        if(book){
+            if(warm==null)value=try{
+                runInterruptible(dispatcher){
                     ReaderCovers.load(context,item.uri,item.name,item.size,item.modified,item.objectId)
-                } else if (item.mime.startsWith("image/") || item.mime.startsWith("video/")) {
-                    NexusMediaPreviews.load(context,item.uri,item.version,item.size,item.modified,item.parent,item.listingPage,
-                        objectId=item.objectId)
-                } else null
-                client.requireScope(item.scope)
-                image to false
-            }
-            if (card) onCard?.invoke()
-            preview
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (_: Exception) {
-            null
-        } catch (_: OutOfMemoryError) {
-            // Keep the compact file entry; a preview allocation must not
-            // terminate the entire Library.
-            null
+                }
+            }catch(cancelled:CancellationException){throw cancelled}catch(_:Exception){null}
+            catch(_:OutOfMemoryError){null}
+        }else{
+            // The costly PNG original-tail test must not block first pixels
+            // for ordinary artwork. Run it in the existing bounded lane
+            // independently and remove only a positively identified card.
+            NexusMediaPreviews.progressive(context,item.uri,item.version,item.size,item.modified,
+                item.parent,item.listingPage,item.objectId,warm){value=it}
         }
     }}
+    LaunchedEffect(item.version,classifyPng){
+        if(classifyPng){
+            val known=cloudCardTypes.get(item.version) ?: try{
+                runInterruptible(dispatcher){
+                    val client=clients.computeIfAbsent(item.scope){FgTeraboxClient.forScope(context,item.scope)}
+                    client.requireScope(item.scope)
+                    KoikatsuCards.isCharacterCard(item.size){offset,count->client.readRange(item.path,offset,count)}
+                }.also{cloudCardTypes.put(item.version,it)}
+            }catch(cancelled:CancellationException){throw cancelled}catch(_:Exception){null}
+            if(known==true)onCard?.invoke()
+        }
+    }
     return bitmap
 }
 
