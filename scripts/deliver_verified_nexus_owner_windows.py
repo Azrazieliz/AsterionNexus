@@ -26,7 +26,8 @@ import zipfile
 REPO = "Azrazieliz/AsterionNexus"
 FIRST_RELEASE_BRANCH = "work/nexus-completion-20261128b"
 BRANCH = os.environ.get("NEXUS_DELIVERY_BRANCH", FIRST_RELEASE_BRANCH)
-assert BRANCH in (FIRST_RELEASE_BRANCH, "work/nexus-functional-parity-recovery-20261129")
+assert BRANCH in (FIRST_RELEASE_BRANCH, "work/nexus-functional-parity-recovery-20261129",
+                  "work/nexus-provider-repair-forwardport-20261203")
 HEAD = os.environ["NEXUS_DELIVERY_SHA"]
 assert re.fullmatch(r"[a-f0-9]{40}", HEAD)
 BASE = Path("D:/AsterionNexusBuild")
