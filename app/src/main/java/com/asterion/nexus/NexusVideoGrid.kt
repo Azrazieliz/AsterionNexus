@@ -46,8 +46,8 @@ internal object NexusVideoViewportPolicy{
         if(end<=start)return null
         val center=(start.toDouble()+end)/2
         return items.asSequence().filter{item->
-            item.height>0&&(minOf(end,item.top+item.height)-maxOf(start,item.top)).coerceAtLeast(0)
-                >=item.height*.55
+            val visibleHeight=(minOf(end,item.top+item.height)-maxOf(start,item.top)).coerceAtLeast(0)
+            item.height>0 && visibleHeight>=item.height*0.55
         }.minByOrNull{kotlin.math.abs(it.top+it.height/2.0-center)}?.key
     }
 }
