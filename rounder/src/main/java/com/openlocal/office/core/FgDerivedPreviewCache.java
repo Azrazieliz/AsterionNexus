@@ -24,8 +24,22 @@ import java.util.concurrent.locks.ReentrantLock;
 public final class FgDerivedPreviewCache {
     private static final int SHARDS=32, MAX_ENCODED=8*1024*1024;
     private static final long TEMPORARY_MS=5*60*1000L;
+    private static final AtomicLong quickGenerations=new AtomicLong(), originalGenerations=new AtomicLong(),
+        rateLimited=new AtomicLong(), invalidPayload=new AtomicLong(), unavailable=new AtomicLong(), cancelled=new AtomicLong(),
+        encodeFailure=new AtomicLong();
+    public static void recordPreviewFailure(Exception error){
+        if(error instanceof FgProviderRateGate.RateLimitedException){rateLimited.incrementAndGet();return;}
+        if(error instanceof InterruptedIOException||error instanceof InterruptedException||Thread.currentThread().isInterrupted()){
+            cancelled.incrementAndGet();return;
+        }
+        // Bounded counters, never error strings, URLs, paths or credentials.
+        if(error instanceof android.graphics.ImageDecoder.DecodeException)invalidPayload.incrementAndGet();
+        else unavailable.incrementAndGet();
+    }
     private static final ReentrantLock[] locks=new ReentrantLock[SHARDS];
     private static final Semaphore decoders=new Semaphore(2,true);
+    // Fast provider thumbnails must not queue behind original staging/decoding.
+    private static final Semaphore thumbnailDecoders=new Semaphore(3,true);
     private static final AtomicLong memoryHits=new AtomicLong(), diskHits=new AtomicLong(),
         misses=new AtomicLong(), writes=new AtomicLong(), corrupt=new AtomicLong(),
         encodedBytes=new AtomicLong(), evictions=new AtomicLong(),
@@ -132,7 +146,7 @@ public final class FgDerivedPreviewCache {
         return scaled;
     }
     private interface Reader<T>{T read(Entry entry)throws Exception;}
-    private static <T> T resolve(Context context,String key,Generator generator,Reader<T> reader)throws Exception{
+    private static <T> T resolve(Context context,String key,Generator generator,Reader<T> reader,boolean quick)throws Exception{
         int shard=shard(key);File directory=directory(context,shard);
         locks[shard].lockInterruptibly();
         try{
@@ -148,9 +162,11 @@ public final class FgDerivedPreviewCache {
                     return result;
                 }
                 misses.incrementAndGet();
-                decoders.acquire();
+                Semaphore admission=quick?thumbnailDecoders:decoders;
+                admission.acquire();
                 Bitmap bitmap=null;File partial=null;
                 long generationStarted=android.os.SystemClock.elapsedRealtime();
+                (quick?quickGenerations:originalGenerations).incrementAndGet();
                 try{
                     Produced produced=generator.generate();
                     if(produced==null||produced.bitmap==null)throw new IOException("No attributable preview");
@@ -159,8 +175,9 @@ public final class FgDerivedPreviewCache {
                     partial=File.createTempFile(key+".",".part",directory);
                     try(FileOutputStream output=new FileOutputStream(partial)){
                         // Re-encode derived pixels, retaining transparency and color.
-                        if(!bitmap.compress(bitmap.hasAlpha()?Bitmap.CompressFormat.PNG:Bitmap.CompressFormat.JPEG,94,output))
-                            throw new IOException("Derived preview encoding failed");
+                        if(!bitmap.compress(bitmap.hasAlpha()?Bitmap.CompressFormat.PNG:Bitmap.CompressFormat.JPEG,94,output)){
+                            encodeFailure.incrementAndGet();throw new IOException("Derived preview encoding failed");
+                        }
                         output.getFD().sync();
                     }
                     if(partial.length()<32||partial.length()>MAX_ENCODED)throw new IOException("Derived preview size invalid");
@@ -170,11 +187,12 @@ public final class FgDerivedPreviewCache {
                     writes.incrementAndGet();encodedBytes.addAndGet(target.length());
                     prune(context,directory,target);
                     return reader.read(new Entry(target,expires));
-                }finally{
+                }catch(Exception failure){recordPreviewFailure(failure);throw failure;}
+                finally{
                     if(bitmap!=null)bitmap.recycle();
                     if(partial!=null&&partial.exists())partial.delete();
                     generatedMs.addAndGet(android.os.SystemClock.elapsedRealtime()-generationStarted);
-                    decoders.release();
+                    admission.release();
                 }
             }
         }finally{locks[shard].unlock();}
@@ -191,6 +209,9 @@ public final class FgDerivedPreviewCache {
         return null;
     }
     public static Bitmap load(Context context,String identity,Generator generator)throws Exception{
+        return load(context,identity,generator,false);
+    }
+    public static Bitmap load(Context context,String identity,Generator generator,boolean quick)throws Exception{
         String key=key(identity),memoryKey=root(context).getAbsolutePath()+":"+key;
         Memory hit=memory.get(memoryKey);
         if(hit!=null&&current(hit.expires)&&!hit.image.isRecycled()){memoryHits.incrementAndGet();return hit.image;}
@@ -205,11 +226,11 @@ public final class FgDerivedPreviewCache {
                 if(image==null)throw new IOException("Derived preview could not be decoded");
                 memory.put(memoryKey,new Memory(image,entry.expires));
                 return image;
-            });
+            },quick);
         }finally{locks[shard].unlock();}
     }
     public static InputStream open(Context context,String identity,Generator generator)throws Exception{
-        return resolve(context,key(identity),generator,entry->new FileInputStream(entry.file));
+        return resolve(context,key(identity),generator,entry->new FileInputStream(entry.file),false);
     }
     /** Existence hint only: load/open still verify the checksum under lock. */
     public static boolean hasCached(Context context,String identity){
@@ -235,7 +256,11 @@ public final class FgDerivedPreviewCache {
             .put("memory_hits",memoryHits.get()).put("disk_hits",diskHits.get())
             .put("misses",misses.get()).put("writes",writes.get()).put("corrupt",corrupt.get())
             .put("encoded_bytes_written",encodedBytes.get()).put("evictions",evictions.get())
-            .put("decoded_memory_bytes",memory.size());}
+            .put("decoded_memory_bytes",memory.size())
+            .put("quick_generations",quickGenerations.get()).put("original_generations",originalGenerations.get())
+            .put("rate_limited",rateLimited.get()).put("invalid_image_payload",invalidPayload.get())
+            .put("generation_unavailable",unavailable.get()).put("generation_cancelled",cancelled.get())
+            .put("encode_failed",encodeFailure.get());}
         catch(org.json.JSONException impossible){throw new IllegalStateException(impossible);}
         return result;
     }

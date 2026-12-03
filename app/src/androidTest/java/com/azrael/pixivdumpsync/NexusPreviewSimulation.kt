@@ -40,6 +40,16 @@ internal object NexusPreviewSimulation {
         status("PERSISTENT_PREVIEW_PROCESS_RESTART_OK old_pid="+previous+" new_pid="+current+" decoded=1440x945 disk_hit_ms="+elapsed+" source_requests=0")
     }
     fun run(instrumentation: Instrumentation, status: (String) -> Unit) {
+        if(android.os.Build.VERSION.SDK_INT>=29){
+            val target=instrumentation.targetContext
+            val component=android.content.ComponentName(target.packageName,
+                "androidx.work.impl.foreground.SystemForegroundService")
+            val service=target.packageManager.getServiceInfo(component,0)
+            check(service.foregroundServiceType and android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC != 0){
+                "WorkManager foreground dataSync type is missing from the installed manifest"
+            }
+        }
+
         val context = instrumentation.targetContext
         val fixture = File(context.cacheDir, "nexus-preview-noise-fixture.png")
         val source = Bitmap.createBitmap(3200, 2100, Bitmap.Config.ARGB_8888)
@@ -126,6 +136,40 @@ internal object NexusPreviewSimulation {
             } catch (_: InterruptedIOException) { }
             finally { Thread.interrupted() }
             check(staging.listFiles().orEmpty().none { it.name.endsWith(".part") }) { "Temporary originals survived preview processing" }
+            val fastPool=java.util.concurrent.Executors.newFixedThreadPool(3)
+            val entered=java.util.concurrent.CountDownLatch(2)
+            val release=java.util.concurrent.CountDownLatch(1)
+            val keys=ArrayList<String>()
+            val shards=HashSet<Int>()
+            var serial=0
+            while(keys.size<3){
+                val key="quick-lane-fixture:"+System.nanoTime()+":"+(serial++)
+                val shard=(java.security.MessageDigest.getInstance("SHA-256")
+                    .digest(key.toByteArray(Charsets.UTF_8))[0].toInt() and 255)%32
+                if(shards.add(shard))keys.add(key)
+            }
+            try{
+                val slow=(0..1).map{i->fastPool.submit<Bitmap>{
+                    com.openlocal.office.core.FgDerivedPreviewCache.load(context,keys[i]){
+                        entered.countDown()
+                        check(release.await(15,java.util.concurrent.TimeUnit.SECONDS))
+                        com.openlocal.office.core.FgDerivedPreviewCache.Produced(
+                            Bitmap.createBitmap(32,32,Bitmap.Config.ARGB_8888),false)
+                    }
+                }}
+                check(entered.await(10,java.util.concurrent.TimeUnit.SECONDS)){"Original lanes did not become active"}
+                val quick=fastPool.submit<Bitmap>{
+                    com.openlocal.office.core.FgDerivedPreviewCache.load(context,keys[2],{
+                        com.openlocal.office.core.FgDerivedPreviewCache.Produced(
+                            Bitmap.createBitmap(32,32,Bitmap.Config.ARGB_8888),false)
+                    },true)
+                }
+                check(quick.get(5,java.util.concurrent.TimeUnit.SECONDS).width==32){
+                    "Provider thumbnail waited behind original decodes"}
+                release.countDown()
+                slow.forEach{it.get(10,java.util.concurrent.TimeUnit.SECONDS)}
+            }finally{release.countDown();fastPool.shutdownNow()}
+
             // Exercise the production shared cache with the real large original,
             // cold decoded memory, concurrent consumers and distinct revisions/accounts.
             val key=com.openlocal.office.core.FgDerivedPreviewCache.identity("acceptance",java.util.UUID.randomUUID().toString(),"account-a","revision-1","1440")

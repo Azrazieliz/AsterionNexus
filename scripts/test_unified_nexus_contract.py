@@ -28,6 +28,9 @@ def check():
                 launchers.append(attr(node,"name"))
     assert launchers==["com.asterion.nexus.NexusPremiumHomeActivity"], launchers
     assert len(application.findall("activity"))>1, "Native readers/workers must stay registered"
+    work_service=[s for s in application.findall("service") if attr(s,"name")=="androidx.work.impl.foreground.SystemForegroundService"]
+    assert len(work_service)==1 and "dataSync" in attr(work_service[0],"foregroundServiceType"), "WorkManager dataSync type must match the native worker promotion"
+
     shell=(APP/"java/com/asterion/nexus/NexusPremiumHomeActivity.kt").read_text(encoding="utf-8")
     workspace=(APP/"java/com/asterion/nexus/NexusUnifiedWorkspace.kt").read_text(encoding="utf-8")
     nav=shell.split('NexusFloatingAction("Menu","Switch workspace")',1)[1].split('NexusFloatingAction("More","Current view options")',1)[0]
@@ -158,6 +161,10 @@ def check():
     assert 'NexusImageSurface(item' in viewer and 'event.calculateZoom()' in shared and 'PointerEventPass.Initial' in shared, "One shared original viewer required"
     assert 'NexusOriginalImage.decode(context,item.uri,viewport)' in shared
     assert 'ImageDecoder.createSource(context.contentResolver,uri)' in shared
+    progressive=(ROOT/"app/src/main/java/com/asterion/nexus/NexusMediaPreviews.kt").read_text(encoding="utf-8")
+    assert "current=attempt(false)" in progressive and "current?.let(onPreview)" in progressive
+    assert "originalDispatcher=Dispatchers.IO.limitedParallelism(1)" in progressive
+    assert "NexusMediaPreviews.progressive" in (ROOT/"app/src/main/java/com/asterion/nexus/NexusCloudMediaPane.kt").read_text(encoding="utf-8")
     original_previews=(ROOT/"rounder/src/main/java/com/openlocal/office/core/FgRounderOriginalPreviews.java").read_text(encoding="utf-8")
     assert 'client.open(path)' in shared and 'stageOriginal(context,it,size)' in shared, "Cloud fallback must use the selected original and the common bounded source lease"
     assert 'received!=expectedSize' in original_previews and 'MAX_ORIGINAL_PREVIEW_BYTES' in original_previews

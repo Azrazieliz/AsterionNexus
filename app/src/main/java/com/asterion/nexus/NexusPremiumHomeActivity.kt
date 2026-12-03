@@ -757,12 +757,12 @@ private fun NexusHome(
         }
         // Only small, independently anchored menus; no permanent reserved
         // toolbar or modal command board. Controls are restored after scrolling.
-        val controlsModifier=Modifier.align(Alignment.BottomEnd).navigationBarsPadding().padding(end=8.dp,bottom=8.dp)
+        val controlsModifier=Modifier.align(Alignment.BottomEnd).navigationBarsPadding().padding(end=12.dp,bottom=10.dp)
         AnimatedVisibility(visible=(!librarySearch||!showSearch)&&(chromeVisible||showMore||showTools||showStorage),
             modifier=controlsModifier,enter=fadeIn(tween(100)),exit=fadeOut(tween(120))){
             NexusFloatingPill{
                 if(destination=="Library")Box{
-                    NexusFloatingAction("Cloud","Storage"){showStorage=true}
+                    NexusFloatingAction("Cloud","Storage"){showMore=false;showTools=false;showStorage=true}
                     DropdownMenu(expanded=showStorage,onDismissRequest={showStorage=false}){
                         DropdownMenuItem(text={Text("All TeraBox accounts")},onClick={
                             showStorage=false;libraryContext="Folders";onStorage(true,"")
@@ -783,7 +783,7 @@ private fun NexusHome(
                     }
                 }else NexusFloatingAction("Review","Review"){select("Organising","Review")}
                 Box{
-                    NexusFloatingAction("Menu","Switch workspace"){navigationGroup="";showMore=true}
+                    NexusFloatingAction("Menu","Switch workspace"){showStorage=false;showTools=false;navigationGroup=destination;showMore=true}
                     DropdownMenu(expanded=showMore,onDismissRequest={showMore=false;navigationGroup=""},
                         modifier=Modifier.widthIn(min=176.dp,max=240.dp)){
                         if(navigationGroup.isEmpty()){
@@ -791,12 +791,19 @@ private fun NexusHome(
                             DropdownMenuItem(text={Text("Organising")},onClick={navigationGroup="Organising"})
                             DropdownMenuItem(text={Text("Downloading")},onClick={navigationGroup="Downloading"})
                         }else{
-                            DropdownMenuItem(text={Text("‹ "+navigationGroup)},onClick={navigationGroup=""})
+                            DropdownMenuItem(text={Row(verticalAlignment=Alignment.CenterVertically){
+                                NexusActionMark("Back",NexusVisual.muted,18)
+                                Spacer(Modifier.width(10.dp))
+                                Text(navigationGroup,color=NexusVisual.muted,fontWeight=FontWeight.Medium)
+                            }},onClick={navigationGroup=""})
                             contexts[navigationGroup].orEmpty().forEach{choice->
                                 val current=navigationGroup==destination&&choice==context
                                 DropdownMenuItem(text={
-                                    Text(if(choice=="Transfers")"Downloads" else choice,
-                                        fontWeight=if(current)FontWeight.SemiBold else FontWeight.Normal)
+                                    Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
+                                        Text(if(choice=="Transfers")"Downloads" else choice,Modifier.weight(1f),
+                                            fontWeight=if(current)FontWeight.SemiBold else FontWeight.Normal)
+                                        if(current)NexusActionMark("Review",NexusVisual.silver,18)
+                                    }
                                 },onClick={
                                     val group=navigationGroup
                                     showMore=false;navigationGroup=""
@@ -807,7 +814,7 @@ private fun NexusHome(
                     }
                 }
                 Box{
-                    NexusFloatingAction("More","Current view options"){toolGroup="";showTools=true}
+                    NexusFloatingAction("More","Current view options"){showStorage=false;showMore=false;toolGroup="";showTools=true}
                     DropdownMenu(expanded=showTools,onDismissRequest={showTools=false;toolGroup=""}){
                         fun done(action:()->Unit){showTools=false;toolGroup="";action()}
                         if(toolGroup.isNotEmpty()){
@@ -858,26 +865,19 @@ private fun NexusHome(
                             }
                             else->when(destination){
                                 "Library"->{
-                                    DropdownMenuItem(text={Text(if(section=="Home")"Browse folders" else "Home")},onClick={done{
-                                        select("Library",if(section=="Home")"Folders" else "Home")
-                                    }})
                                     if(section=="Home")DropdownMenuItem(text={Text("Customize Home")},onClick={done{customizeHome=true}})
                                     if(section=="Library"&&!cloudMedia)DropdownMenuItem(text={Text("Filter / layout")},onClick={toolGroup="filters"})
                                     DropdownMenuItem(text={Text("Library tools")},onClick={toolGroup="library"})
                                 }
                                 "Downloading"->{
-                                    if(section!="Modules")DropdownMenuItem(text={Text("Modules")},onClick={done{select("Downloading","Modules")}})
-                                    if(section!="Suggestions")DropdownMenuItem(text={Text("Suggestions")},onClick={done{select("Downloading","Suggestions")}})
                                     DropdownMenuItem(text={Text("Acquire direct URL")},onClick={done(onAcquire)})
                                     if(section!="Indexed sources"&&!section.startsWith("Indexed sources:"))
                                         DropdownMenuItem(text={Text("Indexed providers")},onClick={done{
                                             specialistOrigin=section
                                             onRoute(acquisitionModule?.indexedArea?.let{"Indexed sources:"+it}?:"Indexed sources")
                                         }})
-                                    if(section!="Transfers")DropdownMenuItem(text={Text("Downloads")},onClick={done{select("Downloading","Transfers")}})
                                 }
                                 else->{
-                                    DropdownMenuItem(text={Text("Processing activity")},onClick={done{select("Organising","Activity")}})
                                     DropdownMenuItem(text={Text("Knowledge")},onClick={toolGroup="knowledge"})
                                     DropdownMenuItem(text={Text("Processing tools")},onClick={toolGroup="processing"})
                                 }
@@ -896,7 +896,8 @@ internal val LocalNexusChromeVisible=staticCompositionLocalOf{true}
 @Composable
 internal fun NexusFloatingPill(modifier:Modifier=Modifier,content:@Composable RowScope.()->Unit){
     Surface(modifier=modifier,shape=RoundedCornerShape(28.dp),
-        color=NexusVisual.panel.copy(alpha=.96f),shadowElevation=5.dp){
+        color=NexusVisual.panel.copy(alpha=.98f),shadowElevation=2.dp,
+        border=BorderStroke(.6.dp,NexusVisual.border)){
         Row(verticalAlignment=Alignment.CenterVertically,content=content)
     }
 }
