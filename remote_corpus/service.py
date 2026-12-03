@@ -137,6 +137,19 @@ class Gateway:
             return page
         scope=checked_scope(body.get("account"))
         roots=self.roots(cfg,grant,scope,"read")
+        if route=="/v1/knowledge/changes":
+            knowledge_roots=self.roots(cfg,grant,scope,"knowledge")
+            requests=body.get("assets")
+            if not isinstance(requests,list) or not 1<=len(requests)<=100:
+                raise CorpusError("knowledge_batch_limit")
+            expected=body.get("knowledge_revision")
+            if expected is not None and expected!=knowledge.revision():
+                raise CorpusError("knowledge_snapshot_changed",409)
+            result=knowledge.selected_changes(scope,requests,roots,knowledge_roots)
+            if expected is not None and result["knowledge_revision"]!=expected:
+                raise CorpusError("knowledge_snapshot_changed",409)
+            check()
+            return result
         reader=self.reader_factory(scope,cfg.get("accounts",{}).get(scope,{}))
         def asset(request,include_link=False):
             path=request.get("path")
