@@ -8,7 +8,10 @@ class FirstReadTest(unittest.TestCase):
     def test_existing_native_padded_session_syntax(self):
         for value in ("synthetic-session-padding==","ndus=synthetic-session-padding=="):
             self.assertEqual(session_value(value),"synthetic-session-padding==")
-        for value in ("ndus=synthetic-credential; other=value","synthetic\ncredential",
+        self.assertEqual(session_value("Cookie: other=not-retained; NDUS=synthetic-session-padding==; another=x"),"synthetic-session-padding==")
+        self.assertEqual(session_value('NDUS="synthetic-session-padding=="'),"synthetic-session-padding==")
+        self.assertEqual(session_value("abcdefgh"),"abcdefgh")
+        for value in ("Cookie: other=value","ndus=synthetic-credential; NDUS=different-credential","synthetic\ncredential",
                       'synthetic"credential',"synthetic\\credential"):
             with self.assertRaises(CorpusError):
                 session_value(value)

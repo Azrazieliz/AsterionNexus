@@ -198,14 +198,30 @@ class Response:
                 self.release()
 
 def session_value(raw):
-    """Match the native connector's opaque cookie value, including padding.
-    Accept the explicit ndus= prefix, not a cookie list or HTTP header."""
+    """Match Nexus's native input forms, but retain only the single ndus value.
+    Reject header injection and ambiguous duplicate ndus cookies. Never send
+    the other cookies contained in a pasted Cookie header."""
     if not isinstance(raw,str):
         raise CorpusError("provider_credential_invalid",503)
     value=raw.strip()
-    if value.startswith("ndus="):
-        value=value[5:]
-    if not 12<=len(value)<=8192 or any(ord(c)<33 or ord(c)>126 or c in ';,\\"' for c in value):
+    if not value or len(value)>65536 or "\r" in value or "\n" in value:
+        raise CorpusError("provider_credential_invalid",503)
+    header=value.lower().startswith("cookie:")
+    if header:
+        value=value.split(":",1)[1].strip()
+    if header or ";" in value or value.lower().startswith("ndus="):
+        matches=[]
+        for item in value.split(";"):
+            name,sep,content=item.strip().partition("=")
+            if sep and name.strip().lower()=="ndus":
+                matches.append(content.strip())
+        if len(matches)!=1:
+            raise CorpusError("provider_ndus_not_unique_or_missing",503)
+        value=matches[0]
+    # Some tools represent a single cookie value in double quotes.
+    if len(value)>=2 and value[0]==value[-1]=='"':
+        value=value[1:-1]
+    if not 8<=len(value)<=8192 or any(ord(c)<33 or ord(c)>126 or c in ';,\\"' for c in value):
         raise CorpusError("provider_credential_invalid",503)
     return value
 

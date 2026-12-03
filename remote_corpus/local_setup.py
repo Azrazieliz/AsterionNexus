@@ -31,11 +31,58 @@ def _save_secret(root,value):
     return path
 
 def _prompt():
+    # Windows consoles can treat pasted characters differently in getpass's
+    # native input mode. A local masked entry widget permits ordinary Ctrl+V.
+    if os.name=="nt":
+        try:
+            import tkinter as tk
+            from tkinter import simpledialog
+        except ImportError:
+            pass
+        else:
+            window=None
+            try:
+                window=tk.Tk()
+                window.withdraw()
+                window.attributes("-topmost",True)
+                raw=simpledialog.askstring("Connect Nexus to TeraBox",
+                    "Paste your existing NDUS value or Cookie header.\n"
+                    "The value is hidden and stored only on this PC.",
+                    show="*",parent=window)
+                if raw is None:
+                    raise CorpusError("local_entry_cancelled")
+                return session_value(raw)
+            except tk.TclError:
+                # A headless console can use getpass instead.
+                pass
+            finally:
+                if window is not None:
+                    window.destroy()
     if not sys.stdin.isatty():
         raise CorpusError("local_interactive_console_required")
     with warnings.catch_warnings():
         warnings.simplefilter("error",getpass.GetPassWarning)
         return session_value(getpass.getpass("Paste your existing TeraBox ndus (input hidden), then Enter: "))
+
+def _report(directory,stage,result):
+    if directory is not None:
+        _checkpoint(directory/"first-read-result.json",dict(result,stage=stage))
+    messages={
+        "provider_credential_invalid":"The entered value was not in a valid NDUS format.",
+        "provider_ndus_not_unique_or_missing":"The pasted cookie header does not contain exactly one NDUS value.",
+        "invalid_path":"Invalid folder path. Press Enter at the folder prompt to retain /Art/Artworks.",
+        "provider_session_expired":"TeraBox rejected the session as expired.",
+        "provider_access_denied_or_expired":"TeraBox denied the session or folder access.",
+        "directory_missing":"The selected folder was not found in this TeraBox account.",
+        "provider_metadata_error":"TeraBox returned a metadata error. This does not establish that the NDUS is invalid.",
+        "local_entry_cancelled":"Credential entry cancelled.",
+        "provider_rate_limited":"TeraBox rate-limited the request; respect the reported retry delay.",
+        "provider_destination_not_approved":"The original link uses a host not approved by the reader.",
+    }
+    error=result.get("error")
+    if error in messages:
+        print(messages[error])
+    print(json.dumps(dict(result,stage=stage),ensure_ascii=False))
 
 def provision(root,folder,scope=None,replace=False,prompt=_prompt,reader_factory=TeraBoxReader):
     root=securefs.private_directory(root)
@@ -91,10 +138,13 @@ def main():
     parser.add_argument("--account-namespace",help="Optional actual existing Nexus namespace, if independently known")
     parser.add_argument("--replace-session",action="store_true")
     args=parser.parse_args()
+    directory=None
+    stage="local_storage"
     try:
         directory=securefs.private_directory(args.directory)
         cfg=directory/"nexus-corpus.json"
         existing=Gateway(cfg).config()
+        stage="folder_selection"
         folder=cloud_path(args.root)
         if not existing.get("accounts"):
             if not sys.stdin.isatty():
@@ -103,20 +153,26 @@ def main():
             answer=input("Press Enter to confirm this folder, or type the exact intended folder: ").strip()
             folder=cloud_path(answer or folder)
             print("This will use your existing TeraBox account, not create another account.")
+        stage="account_enrollment"
         cfg,token=provision(directory,folder,args.account_namespace,args.replace_session)
+        stage="original_read"
         print("Private host account configured. Testing direct original access...")
         try:
             result=verify(Gateway(cfg),private_file(token,512).decode("ascii").strip(),folder)
         except CorpusError as error:
             result=dict(state="blocked",error=error.code,retry_after_seconds=error.retry_after,
                         original_bytes_retrieved=0)
-        _checkpoint(directory/"first-read-result.json",result)
-        print(json.dumps(result,ensure_ascii=False))
+        _report(directory,stage,result)
         if result.get("state")!="passed":
             raise SystemExit(2)
     except (CorpusError,OSError,ValueError,TypeError,getpass.GetPassWarning) as error:
-        print(json.dumps(dict(state="blocked",error=error.code if isinstance(error,CorpusError)
-            else "private_local_setup_failed")))
+        result=dict(state="blocked",error=error.code if isinstance(error,CorpusError)
+                    else "private_local_setup_failed",original_bytes_retrieved=0,
+                    retry_after_seconds=error.retry_after if isinstance(error,CorpusError) else None)
+        try:
+            _report(directory,stage,result)
+        except OSError:
+            print(json.dumps(dict(result,stage=stage)))
         raise SystemExit(2)
     except (KeyboardInterrupt,EOFError):
         print("Setup cancelled.")
