@@ -3,10 +3,13 @@ The operator provisions a consistent, approved read-only snapshot on the
 trusted host. Stale or missing bindings are explicit, not inferred.
 """
 from pathlib import Path
+from contextlib import contextmanager
+import math
 import sqlite3
 import json
 from .provider import CorpusError,digest,within,MD5,SHA256
 
+@contextmanager
 def open_readonly(path):
     if not path:
         raise CorpusError("knowledge_store_unavailable",503)
@@ -15,9 +18,12 @@ def open_readonly(path):
         db=sqlite3.connect(uri,uri=True,timeout=2)
         db.row_factory=sqlite3.Row
         db.execute("PRAGMA query_only=ON")
-        return db
     except sqlite3.Error:
         raise CorpusError("knowledge_store_unavailable",503) from None
+    try:
+        yield db
+    finally:
+        db.close()
 
 class Knowledge:
     def __init__(self,config):
@@ -69,6 +75,7 @@ class Knowledge:
         result=dict(knowledge_status="store_unavailable",knowledge_revision=self.revision(),
                     core_image_id=None,canonical_tags=None,subjects=None,
                     characters=None,series=None,creators=None,review_decisions=None,
+                    subject_regions=None,subject_region_source=None,forms=None,
                     ratings=dict(owner=None,registry=None,core=None,
                                  predicted_preference=None,technical_quality=None,
                                  content_classification=None,status="unknown"),
@@ -93,10 +100,10 @@ class Knowledge:
                     asset["sha256"]=row["sha256"]
                     asset["verification"]="existing_verified_remote_sha256"
                     asset["verified_at_ms"]=row["verified_at"]
-                    if row["score"] is not None:
+                    if type(row["score"]) is int and 0<=row["score"]<=100:
                         ratings["registry"]=dict(score=row["score"],source="nexus.file_ratings",
                                                  manual=True,revision=row["updated_at"])
-                    else:
+                    elif row["score"] is None:
                         ratings["registry"]=dict(score=None,source="nexus.file_ratings",manual=True,revision=None)
         if self.config.get("fusion"):
             with open_readonly(self.config["fusion"]) as db:
@@ -138,7 +145,9 @@ class Knowledge:
                         if not isinstance(metadata,dict):
                             metadata={}
                         explicit=metadata.get("precision_overall_set")
-                        score=row["rating"]
+                        # The Fusion profile preserves precision_overall_score
+                        # separately from its legacy artwork/star rating.
+                        score=metadata.get("precision_overall_score")
                         if explicit is True and type(score) is int and 0<=score<=100:
                             ratings["core"]=dict(score=score,manual=True,source="fusion.precision_overall",
                                 revision=metadata.get("precision_overall_updated_at_ms"))
@@ -146,9 +155,29 @@ class Knowledge:
                             ratings["core"]=dict(score=None,manual=True,source="fusion.precision_overall",
                                 revision=metadata.get("precision_overall_updated_at_ms"))
                         # Never interpret a legacy default rating=0 as owner zero.
-                        if isinstance(metadata.get("aesthetic_score"),(int,float)):
-                            ratings["technical_quality"]=dict(raw_score=metadata["aesthetic_score"],
+                        raw_quality=metadata.get("aesthetic_score")
+                        if type(raw_quality) in (int,float) and math.isfinite(raw_quality):
+                            ratings["technical_quality"]=dict(raw_score=raw_quality,
                                 source=metadata.get("aesthetic_model_source"),scale="native_raw")
+                            stars=metadata.get("automatic_artwork_rating")
+                            if type(stars) is int and 1<=stars<=5:
+                                ratings["technical_quality"]["automatic_artwork_stars"]=stars
+                        # Content classification is not artistic appreciation.
+                        content_tags=[tag for tag in result["canonical_tags"] if tag["tag_scope"]=="content_rating"]
+                        if content_tags:
+                            ratings["content_classification"]=content_tags
+                        result["subject_regions"]=metadata.get("native_subject_regions")
+                        result["subject_region_source"]=metadata.get("native_subject_region_source")
+                        model=metadata.get("native_tagger_model_id")
+                        if isinstance(model,str) and model.strip():
+                            # Actual stored model provenance/observations only.
+                            # A model ID is not a model weight/version receipt.
+                            result["wd_vit"]=dict(model_id=model,model_version=None,
+                                family_coverage=metadata.get("taxonomy_family_coverage"),
+                                deferred_scored_tags=metadata.get("taxonomy_deferred_tags"),
+                                content_rating_head=metadata.get("native_content_rating_head"),
+                                unmapped_labels=metadata.get("native_tagger_unmapped_labels"),
+                                subject_family_coverage=metadata.get("native_subject_family_coverage"))
                         result["visual_features"]=metadata.get("artwork_visual_features_v1")
                 else:
                     result["knowledge_status"]="not_indexed_in_snapshot"
