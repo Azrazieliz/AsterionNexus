@@ -12,7 +12,9 @@
     "/v1/asset": "fresh asset metadata and existing knowledge",
     "/v1/manifest": "bounded selected asset metadata batch",
     "/v1/original": "revision-pinned bounded original bytes, 206",
-    "/v1/taxonomy": "existing versioned Nexus taxonomy, explicit separate grant"
+    "/v1/taxonomy": "existing versioned Nexus taxonomy, explicit separate grant",
+    "/v1/knowledge/changes": "up to 100 selected stable asset IDs/revisions; current authorized existing catalogue snapshot only; compare per-asset knowledge_etag; no provider requests",
+    "/v1/taxonomy/changes": "separately granted, signed cursor over canonical IDs; compare current and retained previous immutable knowledge snapshots; upserts including aliases and explicit removals"
   },
   "taxonomy_mapping": {
     "nexus_namespace": "nexus.fusion",
@@ -80,15 +82,47 @@
     "Existing SQLite database set must be supplied consistently through an owner-authorized mechanism; automatic synchronization not implemented",
     "Live provider does not expose a proven immutable global listing snapshot",
     "Indexed snapshot excludes unindexed files; live access includes them",
-    "Full incremental revision journal and rating deletion replay not implemented",
+    "Selected-asset knowledge deltas and taxonomy snapshot deltas implemented; no complete population-wide change/deletion journal; unavailable prior snapshot requires reconciliation",
     "Taxonomy mapping and future character sheet publication contracts only; no cross-application write route",
-    "No complete semantic population filters, video timing, related assets, or model observation adapter yet"
+    "No complete semantic population filters, video timing or all related asset adapters; native persisted tagger evidence and subject regions exposed where present; model version unknown unless stored"
   ],
   "transport": {
     "original_access": "live original bytes, independent of catalogue or knowledge store",
     "max_range_bytes": 8388608,
     "rate_limit": "shared provider gate, honor Retry-After, no account/host rotation",
-    "list_resume": "return committed partial page and continuation cursor on provider 429",
+    "list_resume": "partial live page and exact cursor on 429; optional private client JSONL manifest and atomic page checkpoint, retry deadline, crash suffix recovery",
     "original_resume": "same asset ID and revision, verified byte offset"
+  },
+  "knowledge_changes": {
+    "batch_limit": 100,
+    "request_fields": [
+      "account",
+      "assets[].asset_id",
+      "assets[].revision",
+      "assets[].knowledge_etag",
+      "knowledge_revision (optional pin)"
+    ],
+    "states": [
+      "changed",
+      "unchanged",
+      "source_revision_changed",
+      "not_available_in_authorized_snapshot",
+      "store_unavailable",
+      "binding_conflict",
+      "stale_or_unverified_binding"
+    ],
+    "consistency": "historical existing catalogue snapshot, no inference of deletion or proof of current original availability"
+  },
+  "taxonomy_changes": {
+    "request_fields": [
+      "from_knowledge_revision",
+      "cursor",
+      "limit"
+    ],
+    "operations": [
+      "upsert",
+      "remove"
+    ],
+    "consistency": "retained immutable existing snapshots; separate taxonomy grant"
   }
 }
