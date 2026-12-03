@@ -1,0 +1,209 @@
+"""Read existing Nexus SQLite stores; never create or rebuild an index.
+The operator provisions a consistent, approved read-only snapshot on the
+trusted host. Stale or missing bindings are explicit, not inferred.
+"""
+from pathlib import Path
+import sqlite3
+import json
+from .provider import CorpusError,digest,within,MD5,SHA256
+
+def open_readonly(path):
+    if not path:
+        raise CorpusError("knowledge_store_unavailable",503)
+    uri=Path(path).resolve().as_uri()+"?mode=ro"
+    try:
+        db=sqlite3.connect(uri,uri=True,timeout=2)
+        db.row_factory=sqlite3.Row
+        db.execute("PRAGMA query_only=ON")
+        return db
+    except sqlite3.Error:
+        raise CorpusError("knowledge_store_unavailable",503) from None
+
+class Knowledge:
+    def __init__(self,config):
+        self.config=config or {}
+
+    def revision(self):
+        # This is the identity of the provisioned immutable DB set, not a
+        # pretend provider-side snapshot. Include WAL/file changes so
+        # cursors cannot silently continue on a different database set.
+        if not self.config.get("snapshot_id"):
+            return None
+        values=[self.config["snapshot_id"]]
+        for kind in ("catalogue","registry","fusion"):
+            path=self.config.get(kind)
+            if path:
+                for suffix in ("","-wal"):
+                    try:
+                        st=Path(path+suffix).stat()
+                        values.append((kind,suffix,st.st_dev,st.st_ino,st.st_size,st.st_mtime_ns))
+                    except FileNotFoundError:
+                        if not suffix:
+                            raise CorpusError("knowledge_store_unavailable",503)
+        return digest(values)
+
+    def resolve(self,scope,object_id,roots):
+        paths=set()
+        # Existing registry and index locate a provider object by its
+        # native account/fs_id pair. A live filemetas check still follows.
+        for key in ("registry","catalogue"):
+            if not self.config.get(key):
+                continue
+            with open_readonly(self.config[key]) as db:
+                if key=="registry":
+                    rows=db.execute("SELECT path FROM remote_locations WHERE account=? AND fs_id=?",
+                                    (scope,int(object_id)))
+                else:
+                    rows=db.execute("""SELECT o.path FROM objects o JOIN accounts a
+                        ON a.scope=o.scope AND a.active=o.generation
+                        WHERE o.scope=? AND o.fs_id=? AND o.folder=0 LIMIT 3""",
+                        (scope,int(object_id)))
+                for row in rows:
+                    if any(within(row["path"],r) for r in roots):
+                        paths.add(row["path"])
+        if len(paths)!=1:
+            raise CorpusError("asset_path_hint_required" if not paths else "asset_binding_conflict",409)
+        return paths.pop()
+
+    def asset(self,asset):
+        result=dict(knowledge_status="store_unavailable",knowledge_revision=self.revision(),
+                    core_image_id=None,canonical_tags=None,subjects=None,
+                    characters=None,series=None,creators=None,review_decisions=None,
+                    ratings=dict(owner=None,registry=None,core=None,
+                                 predicted_preference=None,technical_quality=None,
+                                 content_classification=None,status="unknown"),
+                    width=None,height=None,video_duration_ms=None,frame_timing=None,
+                    wd_vit=None,visual_features=None,usage_authorization=None,
+                    source_provenance=None)
+        if not self.config.get("snapshot_id"):
+            return result
+        scope=asset["account"]
+        oid=int(asset["object_id"])
+        size=asset["size_bytes"]
+        md5=asset["provider_md5"]
+        ratings=result["ratings"]
+        if self.config.get("registry") and md5:
+            with open_readonly(self.config["registry"]) as db:
+                row=db.execute("""SELECT p.sha256,p.verified_at,r.score,r.updated_at
+                    FROM remote_content_proofs p JOIN originals o ON o.sha256=p.sha256
+                    LEFT JOIN file_ratings r ON r.sha256=p.sha256
+                    WHERE p.account=? AND p.fs_id=? AND p.bytes=? AND p.md5=?
+                    AND o.byte_length=?""",(scope,oid,size,md5,size)).fetchone()
+                if row and SHA256.fullmatch(row["sha256"]):
+                    asset["sha256"]=row["sha256"]
+                    asset["verification"]="existing_verified_remote_sha256"
+                    asset["verified_at_ms"]=row["verified_at"]
+                    if row["score"] is not None:
+                        ratings["registry"]=dict(score=row["score"],source="nexus.file_ratings",
+                                                 manual=True,revision=row["updated_at"])
+                    else:
+                        ratings["registry"]=dict(score=None,source="nexus.file_ratings",manual=True,revision=None)
+        if self.config.get("fusion"):
+            with open_readonly(self.config["fusion"]) as db:
+                row=db.execute("""SELECT i.image_id,i.width,i.height,i.size_bytes,i.modified_at_ms,
+                    b.checksum,p.rating,p.metadata_json,p.updated_at_ms
+                    FROM nexus_artwork_catalog_bindings b JOIN images i ON i.image_id=b.image_id
+                    JOIN nexus_artwork_catalog_accounts a ON a.account=b.account
+                    LEFT JOIN fusion_image_profiles p ON p.image_id=i.image_id
+                    WHERE b.account=? AND b.remote_id=? AND b.authorized=1 AND b.conflicted=0
+                    AND a.authorized=1 AND i.active=1
+                    AND NOT EXISTS(SELECT 1 FROM nexus_artwork_catalog_exclusions e WHERE e.image_id=i.image_id)
+                    LIMIT 2""",(scope,oid)).fetchall()
+                if len(row)>1:
+                    result["knowledge_status"]="binding_conflict"
+                elif row:
+                    row=row[0]
+                    if (not md5 or row["checksum"].lower()!=md5 or row["size_bytes"]!=size
+                            or row["modified_at_ms"]!=asset["modified_at_ms"]):
+                        result["knowledge_status"]="stale_or_unverified_binding"
+                    else:
+                        image_id=row["image_id"]
+                        result.update(knowledge_status="indexed_binding",core_image_id=image_id,
+                                      width=row["width"],height=row["height"])
+                        def rows(sql):
+                            return [dict(r) for r in db.execute(sql,(image_id,))]
+                        result["canonical_tags"]=rows("""SELECT tag_id,tag_name,tag_scope,confidence,source,added_at_ms
+                            FROM fusion_image_canonical_tags WHERE image_id=? ORDER BY tag_id,tag_scope""")
+                        result["subjects"]=rows("""SELECT subject_id,subject_index,prominence,observations_json,candidates_json,
+                            resolved_character_id,resolution_confidence,status,updated_at_ms
+                            FROM fusion_image_subjects WHERE image_id=? ORDER BY subject_index""")
+                        result["characters"]=rows("SELECT character_id,confidence,source,added_at_ms FROM fusion_image_characters WHERE image_id=? ORDER BY character_id")
+                        result["series"]=rows("SELECT series_code,confidence,source,added_at_ms FROM fusion_image_series WHERE image_id=? ORDER BY series_code")
+                        result["creators"]=rows("SELECT artist_id,confidence,source,added_at_ms FROM fusion_image_artists WHERE image_id=? ORDER BY artist_id")
+                        result["review_decisions"]=rows("SELECT review_type,cause,status,correction_json FROM fusion_review_decisions WHERE image_id=? ORDER BY review_type,cause")
+                        try:
+                            metadata=json.loads(row["metadata_json"] or "{}")
+                        except (ValueError,TypeError):
+                            metadata={}
+                        if not isinstance(metadata,dict):
+                            metadata={}
+                        explicit=metadata.get("precision_overall_set")
+                        score=row["rating"]
+                        if explicit is True and type(score) is int and 0<=score<=100:
+                            ratings["core"]=dict(score=score,manual=True,source="fusion.precision_overall",
+                                revision=metadata.get("precision_overall_updated_at_ms"))
+                        elif explicit is False:
+                            ratings["core"]=dict(score=None,manual=True,source="fusion.precision_overall",
+                                revision=metadata.get("precision_overall_updated_at_ms"))
+                        # Never interpret a legacy default rating=0 as owner zero.
+                        if isinstance(metadata.get("aesthetic_score"),(int,float)):
+                            ratings["technical_quality"]=dict(raw_score=metadata["aesthetic_score"],
+                                source=metadata.get("aesthetic_model_source"),scale="native_raw")
+                        result["visual_features"]=metadata.get("artwork_visual_features_v1")
+                else:
+                    result["knowledge_status"]="not_indexed_in_snapshot"
+        elif self.config.get("registry"):
+            result["knowledge_status"]="registry_only"
+        evidence=[ratings[k] for k in ("core","registry") if ratings[k] is not None]
+        actual=[x for x in evidence if x["score"] is not None]
+        if len({x["score"] for x in actual})>1:
+            ratings["status"]="owner_rating_conflict"
+        elif actual:
+            # A Core explicit clear newer than another persisted rating is
+            # reviewable, not silently replaced or interpreted as zero.
+            clear=ratings["core"]
+            if clear and clear["score"] is None and clear["revision"] is not None:
+                ratings["status"]="owner_rating_conflict"
+            else:
+                ratings["owner"]=actual[0]
+                ratings["status"]="rated"
+        elif evidence:
+            ratings["status"]="unrated"
+        return result
+
+    def indexed_page(self,scope,root,after,limit,media):
+        if not self.revision() or not self.config.get("catalogue"):
+            raise CorpusError("catalogue_snapshot_unavailable",503)
+        with open_readonly(self.config["catalogue"]) as db:
+            account=db.execute("SELECT active,building,completed_at FROM accounts WHERE scope=?",(scope,)).fetchone()
+            if not account or account["active"]<=0:
+                raise CorpusError("catalogue_generation_unavailable",503)
+            filters=["o.scope=?","o.generation=?","o.path>?",
+                     "(o.path=? OR substr(o.path,1,length(?)+1)=?||'/')","o.folder=0"]
+            args=[scope,account["active"],after,root,root,root]
+            if media in ("image","video"):
+                filters.append("o.kind=?");args.append(media)
+            args.append(limit+1)
+            rows=db.execute("""SELECT o.path,o.name,o.kind,o.size,o.modified,o.checksum,o.fs_id
+                FROM objects o WHERE """+" AND ".join(filters)+" ORDER BY o.path LIMIT ?",args).fetchall()
+            return dict(generation=account["active"],rows=[dict(r) for r in rows[:limit]],
+                        more=len(rows)>limit,completed_at_ms=account["completed_at"],
+                        building=bool(account["building"]))
+
+    def taxonomy(self,after,limit):
+        if not self.revision() or not self.config.get("fusion"):
+            raise CorpusError("taxonomy_store_unavailable",503)
+        with open_readonly(self.config["fusion"]) as db:
+            db.execute("BEGIN")
+            revision=db.execute("SELECT revision FROM fusion_taxonomy_revision WHERE id=1").fetchone()
+            if not revision:
+                raise CorpusError("taxonomy_revision_unavailable",503)
+            rows=db.execute("""SELECT tag_id,canonical_name,category,parent_tag_id,updated_at_ms
+                FROM fusion_tags WHERE tag_id>? ORDER BY tag_id LIMIT ?""",(after,limit+1)).fetchall()
+            tags=[]
+            for row in rows[:limit]:
+                tag=dict(row)
+                tag["aliases"]=[dict(a) for a in db.execute("""SELECT alias_id,alias_value,locale
+                    FROM fusion_tag_aliases WHERE tag_id=? ORDER BY alias_id""",(tag["tag_id"],))]
+                tags.append(tag)
+            return dict(namespace="nexus.fusion",revision=revision[0],items=tags,more=len(rows)>limit)

@@ -1,0 +1,95 @@
+# Remote corpus interface — issue #9 (initial implementation)
+
+This is a portable Nexus read-only HTTPS gateway, not an Android ContentProvider,
+not an Astra application, and not a deployment. It uses the already implemented
+FgTeraboxClient authenticated list/filemetas/original read protocol. Provider
+credentials stay in the trusted service process. No original media is stored,
+uploaded, shared publicly or copied to an additional provider by this service.
+
+## Provisioning (owner-authorized host only)
+
+Use an existing trusted Linux/Unix machine or authorized training environment;
+no paid hosting required. Python 3.11+ standard library only. Keep configuration,
+credentials, TLS key and cursor secret outside Git, with owner-only permissions.
+Use an existing private network/VPN and a trusted TLS certificate. Do not expose
+this service directly on the public Internet. The default listen address is
+127.0.0.1. Provision the provider's legitimate authorized session in a private
+file, not through GitHub, CI, chat, shell history, URL, or CLI parameters.
+Do not place actual credentials or library data in the repository. The account
+scope is the **existing** Nexus namespace, not a new random account identity.
+Verify actual canonical folder paths on the authorized host before granting them.
+
+Create the local bearer and cursor secrets using the host's secure secret
+management. Only the bearer SHA-256 belongs in the private grant configuration;
+the client receives its own bearer via an authorized secure channel. Each grant
+has an explicit expiration epoch and independently scoped roots. To revoke,
+atomically replace the private configuration with the grant removed/revoked.
+The service rereads it on requests and before releasing each original range.
+Do not use the example placeholders as credentials or grant paths.
+
+Configuration keys:
+- accounts: map of existing UUID -> {credential_file, media_hosts, cookie_hosts}.
+  media_hosts is an explicit operator-approved list of HTTPS origin/CDN hostnames;
+  unknown hosts fail closed. cookie_hosts defaults to www.terabox.com and is
+  independently limited to the existing provider's credential hosts.
+- grants: [{token_sha256, expires_at, revoked, taxonomy, roots:
+  [{account, path, permissions:["read","knowledge"]}]}]. Omit knowledge when
+  original-only access is required. No "/" account-wide grant.
+- cursor_key_file: owner-only random binary secret of at least 32 bytes.
+- knowledge (optional): {snapshot_id, catalogue, registry, fusion}, paths to
+  the existing consistent owner-authorized read-only SQLite database set.
+  Do not point at a live concurrently modified DB set and claim snapshot isolation.
+
+Run from repository root on the authorized host:
+
+    python3 -m remote_corpus.service --config /private/nexus-corpus.json \
+      --cert /private/service.crt --key /private/service.key
+
+The TLS client must verify the server certificate. Use POST JSON to /v1/scopes,
+ /v1/list, /v1/asset, /v1/manifest, /v1/original, /v1/taxonomy. Send Authorization:
+Bearer <client-specific secret> through the client secret store, not an argument
+visible to unrelated processes. No provider cookie is returned. See
+spec/remote-corpus.v1.json for the contract.
+
+## Example operations (synthetic placeholders, not actual owner paths or IDs)
+
+List approved roots with an empty JSON object. Then list with account, root,
+recursive=true, media=image, limit=50. Continue with the same parameters and
+next_cursor. Live mode checks the current provider page fingerprint on resume;
+it does not assert global immutable provider snapshots. Indexed mode uses the
+existing catalogue generation and file-set revision; rows are historical
+metadata and do not prove the live original remains at that path. Unindexed
+media remains accessible using live enumeration.
+
+Fetch an asset with account and path plus the returned asset_id; an ID alone can
+resolve through a unique existing registry/index binding. For unindexed assets,
+retain the path hint in the selected-asset manifest. A rename may require a new
+live listing/path hint; identity is account + fs_id, not filename. For reading
+supply account, asset_id, path (or uniquely resolvable ID), revision, offset and
+length (1 to 2 MiB). Each successful response is HTTP 206 with exact range,
+revision ETag and chunk SHA-256. Resume at the next byte offset under the same
+revision. Verify complete assembled content with provider MD5 and existing
+verified SHA-256 when available. Missing checksum is not fabricated. A metadata
+revision without checksum is not a content-verified immutable training sample.
+
+Knowledge joins require the same account, object ID, size, checksum and (for
+Fusion) modified timestamp. Existing verified remote SHA-256 is only returned
+from the actual proof table. Core manual ratings require precision_overall_set,
+so legacy zero defaults are not treated as explicit zero. Separate actual
+ratings from raw model observations. Conflicting owner values are reviewable;
+no rating or taxonomy is written by this service. Unknown fields remain null.
+
+## Acceptance status and boundaries
+
+The service is source implementation with synthetic tests. Real phone-off
+acceptance remains **blocked** until an approved reachable host, securely
+provisioned authorized provider session, exact canonical corpus roots, approved
+CDN destinations and existing knowledge database set are available. The tool
+session cannot provision those or verify the actual owner's files. Automatic
+knowledge replication and a complete revision/deletion journal are not yet
+implemented; existing snapshots only expose their own freshness. Full population
+filters, all metadata relations, model observations and incremental updates
+remain follow-up work. Taxonomy mapping and future Character Sheet schemas are
+compatibility contracts, not writable synchronization engines. No Astra code
+is changed. Do not mark RC01–RC08 complete from synthetic fixtures or a metadata
+snapshot. Physical-device rejection issues #6 and #8 remain open.

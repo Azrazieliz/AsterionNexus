@@ -1,0 +1,23 @@
+name: Nexus portable remote corpus contract
+on:
+  push:
+    paths:
+      - 'remote_corpus/**'
+      - 'spec/remote-corpus.v1.json'
+      - '.github/workflows/nexus-remote-corpus.yml'
+  pull_request:
+    paths:
+      - 'remote_corpus/**'
+      - 'spec/remote-corpus.v1.json'
+      - '.github/workflows/nexus-remote-corpus.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  synthetic-no-secrets:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 -m compileall -q remote_corpus
+      - run: python3 -m unittest discover -s remote_corpus/tests -v
+      - run: python3 -m json.tool spec/remote-corpus.v1.json > /dev/null

@@ -1,0 +1,369 @@
+"""Nexus remote corpus v1, stdlib-only HTTPS gateway. Run only on an
+owner-authorized host/private network. No media or secrets in Git.
+"""
+import argparse
+import base64
+import hashlib
+import hmac
+import json
+import os
+import secrets
+import ssl
+import time
+import threading
+import sqlite3
+from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
+from .provider import (CorpusError, TeraBoxReader, checked_scope, cloud_path,
+    within, private_file, canonical_json, digest, integer, MAX_RANGE, PAGE_SIZE)
+from .knowledge import Knowledge
+
+MAX_BODY=64*1024
+MAX_CURSOR=48*1024
+
+class Gateway:
+    def __init__(self,config_path,reader_factory=TeraBoxReader):
+        self.config_path=config_path
+        self.reader_factory=reader_factory
+
+    def config(self):
+        try:
+            cfg=json.loads(private_file(self.config_path))
+            if not isinstance(cfg,dict):
+                raise ValueError()
+            return cfg
+        except (ValueError,UnicodeError):
+            raise CorpusError("configuration_invalid",503) from None
+
+    def authenticate(self,token):
+        if not isinstance(token,str) or not 32<=len(token)<=256:
+            raise CorpusError("authentication_required",401)
+        key=hashlib.sha256(token.encode()).hexdigest()
+        cfg=self.config()
+        matches=[g for g in cfg.get("grants",[]) if
+                 hmac.compare_digest(str(g.get("token_sha256","")),key)]
+        if len(matches)!=1:
+            raise CorpusError("authentication_revoked_or_invalid",401)
+        grant=matches[0]
+        if grant.get("revoked") or not isinstance(grant.get("expires_at"),int) or grant["expires_at"]<=time.time():
+            raise CorpusError("authentication_revoked_or_expired",401)
+        # Includes roots, permissions, expiration. Any change invalidates
+        # cursor/resume authorizations, even while a request is running.
+        return cfg,grant,digest(grant)
+
+    def roots(self,cfg,grant,scope,permission):
+        checked_scope(scope)
+        if scope not in cfg.get("accounts",{}):
+            raise CorpusError("account_not_authorized",403)
+        allowed=[]
+        for binding in grant.get("roots",[]):
+            if binding.get("account")==scope and permission in binding.get("permissions",[]):
+                root=cloud_path(binding.get("path"))
+                # No account-wide grants by default or implicit root selection.
+                if root=="/":
+                    raise CorpusError("account_wide_scope_not_supported",403)
+                allowed.append(root)
+        if not allowed:
+            raise CorpusError("folder_not_authorized",403)
+        return allowed
+
+    def authorize(self,cfg,grant,scope,path,permission):
+        path=cloud_path(path)
+        roots=self.roots(cfg,grant,scope,permission)
+        if not any(within(path,r) for r in roots):
+            raise CorpusError("folder_not_authorized",403)
+        return path
+
+    def sign(self,cfg,value):
+        key=private_file(cfg["cursor_key_file"],128)
+        if len(key)<32:
+            raise CorpusError("cursor_key_invalid",503)
+        raw=canonical_json(value)
+        if len(raw)>MAX_CURSOR:
+            raise CorpusError("cursor_depth_limit",409)
+        return base64.urlsafe_b64encode(raw+hmac.digest(key,raw,"sha256")).decode().rstrip("=")
+
+    def unsign(self,cfg,token):
+        try:
+            if not isinstance(token,str) or len(token)>MAX_CURSOR*2:
+                raise ValueError()
+            raw=base64.b64decode(token+"="*((-len(token))%4),altchars=b"-_",validate=True)
+            data,signature=raw[:-32],raw[-32:]
+            key=private_file(cfg["cursor_key_file"],128)
+            if len(key)<32 or not hmac.compare_digest(hmac.digest(key,data,"sha256"),signature):
+                raise ValueError()
+            value=json.loads(data)
+            if not isinstance(value,dict) or value["expires"]<=time.time():
+                raise ValueError()
+            return value
+        except (KeyError,ValueError,TypeError):
+            raise CorpusError("cursor_invalid_or_expired",409) from None
+
+    def run(self,token,route,body):
+        cfg,grant,grant_revision=self.authenticate(token)
+        def check():
+            _,_,current=self.authenticate(token)
+            if not hmac.compare_digest(current,grant_revision):
+                raise CorpusError("authorization_changed",401)
+        def cursor(data):
+            return self.sign(cfg,dict(data,grant=grant_revision,expires=int(time.time())+86400))
+        def resume(expected):
+            if not body.get("cursor"):
+                return None
+            value=self.unsign(cfg,body["cursor"])
+            if value.get("grant")!=grant_revision or value.get("context")!=expected:
+                raise CorpusError("cursor_scope_or_revision_changed",409)
+            return value
+        knowledge=Knowledge(cfg.get("knowledge"))
+        if route=="/v1/scopes":
+            roots=[x for x in grant.get("roots",[]) if x.get("path")!="/"]
+            return dict(version="1",roots=roots,knowledge_revision=knowledge.revision())
+        if route=="/v1/taxonomy":
+            if grant.get("taxonomy") is not True:
+                raise CorpusError("taxonomy_not_authorized",403)
+            context=["taxonomy",knowledge.revision()]
+            state=resume(context)
+            page=knowledge.taxonomy(state["after"] if state else "",min(200,integer(body.get("limit",100),"limit",1)))
+            page["next_cursor"]=cursor(dict(context=context,after=page["items"][-1]["tag_id"])) if page.pop("more") else None
+            check()
+            return page
+        scope=checked_scope(body.get("account"))
+        reader=self.reader_factory(scope,cfg.get("accounts",{}).get(scope,{}))
+        roots=self.roots(cfg,grant,scope,"read")
+        def asset(request):
+            path=request.get("path")
+            expected=request.get("asset_id")
+            if path is None:
+                prefix="terabox:"+scope+":"
+                if not isinstance(expected,str) or not expected.startswith(prefix):
+                    raise CorpusError("asset_identity_required")
+                object_id=integer(expected[len(prefix):],"object_id",1)
+                path=knowledge.resolve(scope,object_id,roots)
+            path=self.authorize(cfg,grant,scope,path,"read")
+            check()
+            value,_=reader.details(path)
+            self.authorize(cfg,grant,scope,value["path"],"read")
+            if expected is not None and value["asset_id"]!=expected:
+                raise CorpusError("original_identity_changed",409)
+            if request.get("revision") is not None and request["revision"]!=value["revision"]:
+                raise CorpusError("original_revision_changed",409)
+            return value
+        def enrich(value):
+            if any(within(value["path"],x) for x in self.optional_roots(cfg,grant,scope,"knowledge")):
+                try:
+                    value["knowledge"]=knowledge.asset(value)
+                except (sqlite3.Error,CorpusError):
+                    value["knowledge"]=dict(knowledge_status="knowledge_store_unavailable")
+            else:
+                value["knowledge"]=dict(knowledge_status="not_authorized")
+            return value
+        if route=="/v1/asset":
+            value=enrich(asset(body));check();return value
+        if route=="/v1/manifest":
+            requests=body.get("assets")
+            if not isinstance(requests,list) or not 1<=len(requests)<=32:
+                raise CorpusError("manifest_batch_limit")
+            values=[]
+            for request in requests:
+                if not isinstance(request,dict):
+                    raise CorpusError("invalid_asset_request")
+                values.append(enrich(asset(request)))
+            check()
+            return dict(version="1",knowledge_revision=knowledge.revision(),items=values,
+                        manifest_revision=digest(values))
+        if route=="/v1/original":
+            # Require exact source identity AND revision on every read.
+            if not body.get("asset_id") or not body.get("revision"):
+                raise CorpusError("original_identity_and_revision_required")
+            value=asset(body)
+            offset=integer(body.get("offset",0),"offset")
+            length=integer(body.get("length"),"length",1)
+            data=reader.read(value,value["path"],offset,length,check)
+            check()
+            return (data,value,offset)
+        if route!="/v1/list":
+            raise CorpusError("unknown_operation",404)
+        root=self.authorize(cfg,grant,scope,body.get("root"),"read")
+        recursive=body.get("recursive",True)
+        if type(recursive) is not bool:
+            raise CorpusError("invalid_recursive")
+        limit=min(100,integer(body.get("limit",50),"limit",1))
+        media=body.get("media","all")
+        if media not in ("all","image","video"):
+            raise CorpusError("invalid_media_filter")
+        mode=body.get("mode","live")
+        if mode not in ("live","indexed"):
+            raise CorpusError("invalid_listing_mode")
+        if mode=="indexed":
+            if not recursive:
+                raise CorpusError("indexed_mode_is_recursive")
+            self.authorize(cfg,grant,scope,root,"knowledge")
+            context=[scope,root,media,mode,knowledge.revision()]
+            state=resume(context)
+            page=knowledge.indexed_page(scope,root,state["after"] if state else "",limit,media)
+            # Snapshot rows are historically authorized catalogue metadata,
+            # NOT a guarantee that an original still exists at this path.
+            for row in page["rows"]:
+                self.authorize(cfg,grant,scope,row["path"],"read")
+                self.authorize(cfg,grant,scope,row["path"],"knowledge")
+                if row["fs_id"]>0:
+                    row["asset_id"]="terabox:"+scope+":"+str(row["fs_id"])
+                else:
+                    row["asset_id"]=None
+            next_cursor=cursor(dict(context=context,after=page["rows"][-1]["path"])) if page.pop("more") else None
+            if context[-1]!=knowledge.revision():
+                raise CorpusError("knowledge_snapshot_changed",409)
+            check()
+            return dict(version="1",consistency="existing_catalogue_snapshot",
+                        knowledge_revision=context[-1],next_cursor=next_cursor,**page)
+        # Live DFS traversal uses provider pages, not an all-library copy.
+        # Resume checks the current page identity. The underlying provider
+        # does not advertise an immutable whole-account listing snapshot.
+        context=[scope,root,recursive,media,mode]
+        state=resume(context)
+        stack=state["stack"] if state else [dict(path=root,page=1,index=0,fingerprint=None)]
+        result=[]
+        requests=0
+        while stack and len(result)<limit and requests<16:
+            if len(stack)>32:
+                raise CorpusError("folder_depth_limit",409)
+            frame=stack[-1]
+            path=self.authorize(cfg,grant,scope,frame["path"],"read")
+            check()
+            rows=reader.list_page(path,frame["page"])
+            requests+=1
+            fingerprint=digest([(v["asset_id"],v["path"],v["revision"]) for v in rows])
+            if frame["fingerprint"] is not None and frame["fingerprint"]!=fingerprint:
+                raise CorpusError("listing_page_changed_restart_required",409)
+            frame["fingerprint"]=fingerprint
+            if frame["index"]>=len(rows):
+                if len(rows)<PAGE_SIZE:
+                    stack.pop()
+                else:
+                    frame.update(page=frame["page"]+1,index=0,fingerprint=None)
+                continue
+            # Process one page without network request per item.
+            while frame["index"]<len(rows) and len(result)<limit:
+                value=rows[frame["index"]]
+                self.authorize(cfg,grant,scope,value["path"],"read")
+                frame["index"]+=1
+                if value["folder"]:
+                    if media=="all":
+                        result.append(value)
+                    if recursive:
+                        stack.append(dict(path=value["path"],page=1,index=0,fingerprint=None))
+                        break
+                elif media=="all" or (value["mime"] or "").startswith(media+"/"):
+                    result.append(enrich(value))
+        check()
+        return dict(version="1",consistency="live_page_checked_not_global_snapshot",
+                    items=result,next_cursor=cursor(dict(context=context,stack=stack)) if stack else None,
+                    knowledge_revision=knowledge.revision())
+
+    def optional_roots(self,cfg,grant,scope,permission):
+        try:
+            return self.roots(cfg,grant,scope,permission)
+        except CorpusError as error:
+            if error.status==403:
+                return []
+            raise
+
+class Handler(BaseHTTPRequestHandler):
+    server_version="NexusCorpus/1"
+    sys_version=""
+    def log_message(self,*args):
+        # Do not log paths, tokens, links, provider errors or private media.
+        pass
+    def setup(self):
+        super().setup()
+        self.connection.settimeout(45)
+    def headers_for(self,status,mime,size):
+        self.send_response(status)
+        self.send_header("Content-Type",mime)
+        self.send_header("Content-Length",str(size))
+        self.send_header("Cache-Control","no-store")
+        self.send_header("X-Content-Type-Options","nosniff")
+        self.send_header("Connection","close")
+    def json_response(self,status,value):
+        data=canonical_json(value)
+        self.headers_for(status,"application/json",len(data))
+        self.end_headers();self.wfile.write(data)
+    def do_POST(self):
+        try:
+            auth=self.headers.get("Authorization","")
+            if not auth.startswith("Bearer "):
+                raise CorpusError("authentication_required",401)
+            if self.headers.get("Transfer-Encoding"):
+                raise CorpusError("unsupported_transfer_encoding")
+            length=integer(self.headers.get("Content-Length","0"),"body_length",1)
+            if length>MAX_BODY:
+                raise CorpusError("request_too_large",413)
+            try:
+                body=json.loads(self.rfile.read(length))
+            except (ValueError,UnicodeError):
+                raise CorpusError("invalid_json") from None
+            if not isinstance(body,dict):
+                raise CorpusError("invalid_json")
+            value=self.server.gateway.run(auth[7:],self.path,body)
+            if isinstance(value,tuple):
+                data,asset,offset=value
+                self.headers_for(206,"application/octet-stream",len(data))
+                self.send_header("Content-Range",f"bytes {offset}-{offset+len(data)-1}/{asset['size_bytes']}")
+                self.send_header("ETag",'"'+asset["revision"]+'"')
+                self.send_header("X-Nexus-Chunk-SHA256",hashlib.sha256(data).hexdigest())
+                self.end_headers();self.wfile.write(data)
+            else:
+                self.json_response(200,value)
+        except CorpusError as error:
+            self.json_response(error.status,{"error":error.code,"version":"1"})
+        except (OSError,ConnectionError):
+            pass
+        except Exception:
+            # No exception trace with a signed URL, secret or file path.
+            self.json_response(503,{"error":"operation_unavailable","version":"1"})
+        finally:
+            self.close_connection=True
+
+class Server(ThreadingHTTPServer):
+    daemon_threads=True
+    request_queue_size=8
+    def __init__(self,address,gateway,max_workers=4):
+        self.gateway=gateway
+        self.slots=threading.BoundedSemaphore(max_workers)
+        super().__init__(address,Handler)
+    def process_request(self,request,address):
+        if not self.slots.acquire(blocking=False):
+            self.shutdown_request(request)
+            return
+        try:
+            super().process_request(request,address)
+        except BaseException:
+            self.slots.release();raise
+    def process_request_thread(self,*args):
+        try:
+            super().process_request_thread(*args)
+        finally:
+            self.slots.release()
+    def handle_error(self,*args):
+        pass
+
+def main():
+    parser=argparse.ArgumentParser()
+    parser.add_argument("--config",required=True)
+    parser.add_argument("--cert",required=True)
+    parser.add_argument("--key",required=True)
+    parser.add_argument("--bind",default="127.0.0.1")
+    parser.add_argument("--port",type=int,default=9443)
+    args=parser.parse_args()
+    gateway=Gateway(args.config)
+    gateway.config()
+    # Explicit TLS certificate; no plain HTTP server or insecure client mode.
+    private_file(args.key)
+    context=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.minimum_version=ssl.TLSVersion.TLSv1_2
+    context.load_cert_chain(args.cert,args.key)
+    with Server((args.bind,args.port),gateway) as server:
+        server.socket=context.wrap_socket(server.socket,server_side=True)
+        server.serve_forever()
+
+if __name__=="__main__":
+    main()

@@ -1,0 +1,292 @@
+"""Read-only, phone-independent counterpart of FgTeraboxClient's existing
+list/filemetas/original HTTP read contract. No public shares, upload, download
+manager, Android runtime, or third-party credential forwarding.
+"""
+import hashlib
+import http.client
+import json
+import mimetypes
+import os
+import re
+import socket
+import ssl
+import stat
+from urllib.parse import urlsplit, urlencode, urljoin
+from pathlib import PurePosixPath
+
+API = "https://www.terabox.com"
+PAGE_SIZE = 100
+MAX_RANGE = 2 * 1024 * 1024
+MAX_METADATA = 5 * 1024 * 1024
+SCOPE = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\Z")
+SHA256 = re.compile(r"[0-9a-f]{64}\Z")
+MD5 = re.compile(r"[0-9a-f]{32}\Z")
+
+class CorpusError(Exception):
+    def __init__(self, code, status=400):
+        super().__init__(code)
+        self.code, self.status = code, status
+
+def canonical_json(value):
+    return json.dumps(value, ensure_ascii=False, sort_keys=True,
+                      separators=(",", ":"), allow_nan=False).encode("utf-8")
+
+def digest(value):
+    return hashlib.sha256(canonical_json(value)).hexdigest()
+
+def private_file(path, limit=256*1024):
+    # No symlink, world/group access, special files, or secret in a CLI arg.
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    try:
+        with os.fdopen(os.open(path, flags), "rb") as f:
+            s = os.fstat(f.fileno())
+            if (not stat.S_ISREG(s.st_mode) or s.st_mode & 0o077
+                    or s.st_uid != os.getuid() or s.st_size > limit):
+                raise CorpusError("insecure_private_file", 503)
+            data = f.read(limit+1)
+            if len(data) > limit:
+                raise CorpusError("private_file_too_large", 503)
+            return data
+    except OSError:
+        raise CorpusError("private_file_unavailable", 503) from None
+
+def cloud_path(value):
+    # Provider paths are literal Unicode, never URL-decoded or normalized
+    # into another asset identity. Reject instead of repairing ambiguity.
+    if not isinstance(value, str) or not value.startswith("/") or len(value) > 4096:
+        raise CorpusError("invalid_path")
+    if value == "/":
+        return value
+    if "\\" in value or any(ord(c)<32 or ord(c)==127 for c in value):
+        raise CorpusError("invalid_path")
+    if any(p in ("", ".", "..") for p in value[1:].split("/")):
+        raise CorpusError("invalid_path")
+    return value
+
+def within(path, root):
+    return path == root or path.startswith(root.rstrip("/") + "/")
+
+def checked_scope(value):
+    if not isinstance(value,str) or not SCOPE.fullmatch(value):
+        raise CorpusError("invalid_account_namespace")
+    return value
+
+def integer(value, name, minimum=0):
+    if isinstance(value,bool) or not isinstance(value,(int,str)):
+        raise CorpusError("invalid_"+name)
+    if isinstance(value,str) and not re.fullmatch(r"[0-9]+",value):
+        raise CorpusError("invalid_"+name)
+    result = int(value)
+    if result < minimum or result > 2**63-1:
+        raise CorpusError("invalid_"+name)
+    return result
+
+def original_id(scope, object_id):
+    return "terabox:"+checked_scope(scope)+":"+str(integer(object_id,"object_id",1))
+
+def entry(scope, row):
+    path = cloud_path(row.get("path"))
+    name = path.rsplit("/",1)[-1]
+    if not name or (row.get("server_filename") and row["server_filename"] != name):
+        raise CorpusError("provider_identity_conflict",502)
+    folder = str(row.get("isdir",0)) == "1"
+    object_id = integer(row.get("fs_id"),"object_id",1)
+    size = integer(row.get("size",0),"size")
+    modified = integer(row.get("server_mtime",0),"modified")
+    checksum = str(row.get("md5") or "").lower()
+    checksum = checksum if MD5.fullmatch(checksum) else None
+    mime = mimetypes.guess_type(name)[0] or "application/octet-stream"
+    result = dict(asset_id=original_id(scope,object_id), provider="terabox",
+                  account=scope, object_id=str(object_id), path=path, filename=name,
+                  folder=folder, size_bytes=size, modified_at_ms=modified*1000,
+                  mime=None if folder else mime, provider_md5=checksum,
+                  sha256=None, verification="provider_metadata_only")
+    # Path deliberately excluded: same object and content revision can move.
+    result["revision"] = digest([scope,str(object_id),size,modified,checksum])
+    result["revision_strength"] = "provider_checksum" if checksum else "metadata_only"
+    return result
+
+class Response:
+    def __init__(self, connection, response):
+        self.connection, self.response = connection,response
+    def __enter__(self):
+        return self.response
+    def __exit__(self,*args):
+        try:
+            self.response.close()
+        finally:
+            self.connection.close()
+
+class TeraBoxReader:
+    """Credentials provisioned separately on trusted host. Only this process
+    sees account credentials. Callers cannot supply provider URLs or headers."""
+    def __init__(self, scope, config):
+        self.scope = checked_scope(scope)
+        self.config = config
+        self.media_hosts = set(config.get("media_hosts", [])) | {"www.terabox.com"}
+        self.cookie_hosts = set(config.get("cookie_hosts", ["www.terabox.com"]))
+        # Exact allowlist, not a caller-supplied arbitrary URL or wildcard.
+        for host in self.media_hosts:
+            if not isinstance(host,str) or not re.fullmatch(r"[a-z0-9][a-z0-9.-]*\.[a-z]{2,63}",host):
+                raise CorpusError("invalid_provider_host",503)
+        for host in self.cookie_hosts:
+            if host not in self.media_hosts or not any(host==d or host.endswith("."+d)
+                    for d in ("terabox.com","dubox.com","freeterabox.com")):
+                raise CorpusError("invalid_credential_host",503)
+
+    def cookie(self):
+        value = private_file(self.config["credential_file"],8192).decode("ascii").strip()
+        if not re.fullmatch(r"[!-~]{12,8192}",value) or ";" in value or "=" in value:
+            raise CorpusError("provider_credential_invalid",503)
+        return "ndus="+value
+
+    def request(self,url,headers,allowed,credential=False):
+        parsed = urlsplit(url)
+        if (parsed.scheme!="https" or parsed.hostname not in allowed
+                or parsed.username is not None or parsed.password is not None
+                or parsed.port not in (None,443) or parsed.fragment):
+            raise CorpusError("provider_destination_not_approved",502)
+        host = parsed.hostname
+        # The TLS peer is checked against the exact configured hostname.
+        # No proxy inherited from environment and no automatic redirect.
+        conn = http.client.HTTPSConnection(host,443,timeout=35,
+                                           context=ssl.create_default_context())
+        safe_headers = dict(headers)
+        if credential and host in self.cookie_hosts:
+            safe_headers["Cookie"]=self.cookie()
+        target=parsed.path or "/"
+        if parsed.query:
+            target += "?"+parsed.query
+        try:
+            conn.request("GET",target,headers=safe_headers)
+            return Response(conn,conn.getresponse())
+        except (OSError,http.client.HTTPException):
+            conn.close()
+            raise CorpusError("provider_network_error",503) from None
+
+    @staticmethod
+    def failure(status):
+        if status in (401,403):
+            raise CorpusError("provider_access_denied_or_expired",403)
+        if status in (404,410):
+            raise CorpusError("original_missing",404)
+        if status==429:
+            raise CorpusError("provider_rate_limited",429)
+        raise CorpusError("provider_unavailable",502)
+
+    def api(self,endpoint,args):
+        common=dict(app_id="250528",channel="dubox",clienttype="0")
+        url=API+endpoint+"?"+urlencode({**common,**args})
+        headers={"Referer":API+"/","X-Requested-With":"XMLHttpRequest",
+                 "Accept":"application/json, text/plain, */*",
+                 "Accept-Encoding":"identity",
+                 "User-Agent":"Mozilla/5.0 (Linux; Android) AppleWebKit/537.36 Chrome/120.0 Mobile Safari/537.36"}
+        with self.request(url,headers,{"www.terabox.com"},True) as res:
+            if res.status!=200:
+                self.failure(res.status)
+            try:
+                payload=res.read(MAX_METADATA+1)
+                if len(payload)>MAX_METADATA:
+                    raise CorpusError("provider_metadata_limit",502)
+                value=json.loads(payload)
+            except (ValueError,OSError,http.client.HTTPException):
+                raise CorpusError("provider_metadata_invalid",502) from None
+        if not isinstance(value,dict):
+            raise CorpusError("provider_metadata_invalid",502)
+        errno=value.get("errno")
+        if errno not in (0,"0"):
+            if errno in (2,"2"):
+                raise CorpusError("provider_session_expired",403)
+            raise CorpusError("provider_metadata_error",502)
+        return value
+
+    def list_page(self,path,page):
+        path=cloud_path(path)
+        result=self.api("/api/list",dict(dir=path,page=str(integer(page,"page",1)),
+                   num=str(PAGE_SIZE),web="1",order="name",desc="0"))
+        rows=result.get("list")
+        if not isinstance(rows,list) or len(rows)>PAGE_SIZE:
+            raise CorpusError("provider_listing_invalid",502)
+        items=[]
+        for row in rows:
+            value=entry(self.scope,row)
+            if str(PurePosixPath(value["path"]).parent)!=path:
+                raise CorpusError("provider_listing_scope_conflict",502)
+            items.append(value)
+        if len({v["asset_id"] for v in items})!=len(items) or len({v["path"] for v in items})!=len(items):
+            raise CorpusError("provider_duplicate_listing",502)
+        return items
+
+    def details(self,path):
+        path=cloud_path(path)
+        result=self.api("/api/filemetas",dict(target=json.dumps([path],ensure_ascii=False),
+                                             dlink="1",origin="dlna"))
+        rows=result.get("info")
+        if rows==[]:
+            raise CorpusError("original_missing",404)
+        if not isinstance(rows,list) or len(rows)!=1:
+            raise CorpusError("provider_metadata_invalid",502)
+        row=rows[0]
+        if row.get("errno",0) not in (0,"0"):
+            raise CorpusError("original_unavailable",502)
+        value=entry(self.scope,row)
+        if value["path"]!=path or value["folder"]:
+            raise CorpusError("provider_identity_conflict",409)
+        # dlink is a private credential-like capability; never expose to caller.
+        return value,row.get("dlink")
+
+    def read(self,asset,path,offset,length,check):
+        offset=integer(offset,"offset")
+        length=integer(length,"length",1)
+        if length>MAX_RANGE or offset+length>asset["size_bytes"]:
+            raise CorpusError("range_not_satisfiable",416)
+        expected_end=offset+length-1
+        for attempt in range(2):
+            check()
+            current,url=self.details(path)
+            if current["asset_id"]!=asset["asset_id"] or current["revision"]!=asset["revision"]:
+                raise CorpusError("original_revision_changed",409)
+            if not isinstance(url,str) or not url:
+                raise CorpusError("original_link_unavailable",502)
+            for _ in range(7):
+                check()
+                with self.request(url,{"Range":f"bytes={offset}-{expected_end}",
+                                  "Accept-Encoding":"identity","Referer":API+"/",
+                                  "User-Agent":"Mozilla/5.0 (Linux; Android) AppleWebKit/537.36"},
+                                  self.media_hosts,True) as res:
+                    if res.status in (301,302,303,307,308):
+                        target=res.getheader("Location")
+                        if not target:
+                            raise CorpusError("provider_redirect_invalid",502)
+                        url=urljoin(url,target)
+                        continue
+                    if res.status in (401,403,404,410) and attempt==0:
+                        break
+                    if res.status!=206 and not (res.status==200 and offset==0 and length==asset["size_bytes"]):
+                        if res.status in (200,206):
+                            raise CorpusError("provider_range_unsupported",502)
+                        self.failure(res.status)
+                    if res.status==206 and res.getheader("Content-Range")!=f"bytes {offset}-{expected_end}/{asset['size_bytes']}":
+                        raise CorpusError("provider_range_mismatch",502)
+                    if res.getheader("Content-Encoding","identity").lower()!="identity":
+                        raise CorpusError("provider_encoded_original",502)
+                    if (res.getheader("Content-Type","").lower().startswith(("text/","application/json"))):
+                        raise CorpusError("provider_returned_document_not_media",502)
+                    try:
+                        data=res.read(length+1)
+                    except (OSError,http.client.HTTPException):
+                        raise CorpusError("provider_network_error",503) from None
+                    if len(data)!=length:
+                        raise CorpusError("original_incomplete",502)
+                    if offset==0 and length==asset["size_bytes"] and asset["provider_md5"]:
+                        if hashlib.md5(data).hexdigest()!=asset["provider_md5"]:
+                            raise CorpusError("original_integrity_mismatch",502)
+                    # Verify identity after the bounded read, before release.
+                    after,_=self.details(path)
+                    if after["revision"]!=asset["revision"] or after["asset_id"]!=asset["asset_id"]:
+                        raise CorpusError("original_revision_changed",409)
+                    check()
+                    return data
+            else:
+                raise CorpusError("provider_redirect_limit",502)
+        raise CorpusError("original_access_unavailable",403)

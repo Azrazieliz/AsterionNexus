@@ -1,0 +1,87 @@
+{
+  "version": "1.0",
+  "status": "partial_implementation_not_live_accepted",
+  "identity": {
+    "asset_id": "terabox:<existing Nexus account scope UUID>:<provider fs_id>",
+    "sha256": "existing verified registry SHA-256 if exact proof matches; otherwise null",
+    "revision": "digest of scope/object ID/size/server modification time/provider MD5; metadata-only when checksum unknown"
+  },
+  "operations": {
+    "/v1/scopes": "approved roots",
+    "/v1/list": "live page-checked recursive enumeration or existing indexed snapshot keyset",
+    "/v1/asset": "fresh asset metadata and existing knowledge",
+    "/v1/manifest": "bounded selected asset metadata batch",
+    "/v1/original": "revision-pinned bounded original bytes, 206",
+    "/v1/taxonomy": "existing versioned Nexus taxonomy, explicit separate grant"
+  },
+  "taxonomy_mapping": {
+    "nexus_namespace": "nexus.fusion",
+    "astra_namespace": "astra.art",
+    "relation": [
+      "exact",
+      "broader",
+      "narrower",
+      "related",
+      "unmapped"
+    ],
+    "review_states": [
+      "proposed",
+      "approved",
+      "rejected",
+      "superseded"
+    ],
+    "record_fields": [
+      "mapping_id",
+      "mapping_revision",
+      "nexus_id",
+      "astra_id",
+      "nexus_taxonomy_revision",
+      "astra_taxonomy_revision",
+      "relation",
+      "review_state",
+      "review_provenance",
+      "supersedes"
+    ],
+    "write_support": false
+  },
+  "future_character_sheet": {
+    "version": 1,
+    "owner": "Astra Art",
+    "consumer": "Nexus",
+    "publication_enabled": false,
+    "fields": [
+      "sheet_id",
+      "sheet_revision",
+      "canonical_character_id",
+      "form_id",
+      "form_relationships",
+      "source_provenance",
+      "reference_assets",
+      "reference_hashes",
+      "identity_embeddings",
+      "encoder_version",
+      "local_identity_feature_banks",
+      "regions",
+      "views",
+      "confirmed_visual_attributes",
+      "distinguishing_characteristics"
+    ],
+    "form_types": [
+      "Base",
+      "Alter",
+      "Awakened",
+      "Berserker",
+      "Grand Convergence",
+      "other"
+    ]
+  },
+  "limitations": [
+    "No live provider credential or approved host provisioned",
+    "Existing SQLite database set must be supplied consistently through an owner-authorized mechanism; automatic synchronization not implemented",
+    "Live provider does not expose a proven immutable global listing snapshot",
+    "Indexed snapshot excludes unindexed files; live access includes them",
+    "Full incremental revision journal and rating deletion replay not implemented",
+    "Taxonomy mapping and future character sheet publication contracts only; no cross-application write route",
+    "No complete semantic population filters, video timing, related assets, or model observation adapter yet"
+  ]
+}
