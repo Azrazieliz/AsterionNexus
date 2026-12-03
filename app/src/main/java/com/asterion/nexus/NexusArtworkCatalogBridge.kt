@@ -16,6 +16,10 @@ object NexusArtworkCatalogBridge {
 
     fun install(context: Context) {
         val app = context.applicationContext
+        StandaloneRuntime.installNexusOriginalReader { imageId, uri ->
+            if(uri.authority!=FgTeraboxDocumentsProvider.AUTHORITY) null
+            else NexusCloudIdentity.openForAnalysis(app,imageId,uri)
+        }
         StandaloneRuntime.installNexusArtworkCatalogPreparation { keepGoing -> prepare(app, keepGoing) }
     }
 

@@ -42,6 +42,12 @@ object StandaloneRuntime {
     @Volatile private var nexusCloudArtworkMover: ((NexusCloudArtworkRequest)->Map<String,Any>?)? = null
     @Volatile private var nexusArtworkCatalogPreparation: ((() -> Boolean) -> Map<String, Any>)? = null
 
+    @Volatile private var nexusOriginalReader: ((Int, Uri) -> java.io.InputStream?)? = null
+
+    fun installNexusOriginalReader(reader: (Int, Uri) -> java.io.InputStream?) {
+        nexusOriginalReader = reader
+    }
+
     fun installNexusArtworkCatalogPreparation(preparer: (() -> Boolean) -> Map<String, Any>) {
         nexusArtworkCatalogPreparation = preparer
     }
@@ -7092,17 +7098,19 @@ object StandaloneRuntime {
             val sourceStream = if (parsed.scheme.isNullOrBlank()) {
                 File(sourceUri).inputStream()
             } else {
-                storageProvider.openInputStream(sourceUri)
+                nexusOriginalReader?.invoke(imageId, parsed) ?: storageProvider.openInputStream(sourceUri)
             } ?: return failed("provider_returned_no_stream")
             sourceStream.use { input ->
                 target.outputStream().use { output ->
                     val buffer = ByteArray(64 * 1024)
                     var bytes = 0L
                     while (true) {
+                        if (Thread.currentThread().isInterrupted) throw java.io.InterruptedIOException()
                         val n = input.read(buffer)
                         if (n < 0) break
                         if (n == 0) continue
                         bytes += n.toLong()
+                        if (expectedBytes > 0 && bytes > expectedBytes) return failed("source_size_mismatch")
                         if (bytes > 256L * 1024L * 1024L) {
                             throw java.io.IOException("source_exceeds_safe_stage_limit")
                         }

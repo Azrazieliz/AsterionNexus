@@ -6698,5 +6698,323 @@
       "id": "dedicated-rating-execution-correction",
       "finding": "Successful pinned WD execution must return all four finite isolated rating-head scores with model/version/hash. Missing/invalid evidence still dispatches the required real specialist; available specialists continue to execute. No general tags or free-form guesses substitute for content-rating evidence."
     }
-  ]
+  ],
+  "owner_rejection_20261203": {
+    "issues": [
+      6,
+      8,
+      9,
+      10
+    ],
+    "android_base": "637d62613e2dc04aef8bb68fb505b6a6870c3310",
+    "integrated_base": "a229665859f6a434e63633746c77e86e095be9ef",
+    "inherited": "known_defects, current_execution_audit and original_requirements above remain binding. Source changes require exact-candidate physical verification and owner acceptance.",
+    "defects": [
+      {
+        "id": "D01",
+        "priority": "Critical",
+        "observed": "A 07:27–07:33 and 09:27–09:33 explicit Android crash dialogs after failed analysis/Review and creator-input activity. Other launcher exits are ambiguous. Owner separately reports self-crash while demonstrating Pixiv's 16 commands; reconcile with crash logs rather than inventing a distinct count.",
+        "inherited": "NX-001, NX-002, NX-007",
+        "acceptance": "open"
+      },
+      {
+        "id": "D02",
+        "priority": "Critical",
+        "observed": "A 05:18–07:27: a viewable 2560×3840 PNG has available file details, selected-artwork analysis waits ~23 s, then Review records “Image decoding failed; original retained for review”; original opening fails; subsequent crash.",
+        "inherited": "A08, A15, NX-025",
+        "acceptance": "open"
+      },
+      {
+        "id": "D03",
+        "priority": "Critical",
+        "observed": "A 07:02–07:06, 07:41–07:52 and B 01:34–01:39: “Processing complete” despite queued/running indication, zero attempted/processed and separate pending Review items. Actual automation unproven; distinguish old Review items from current run.",
+        "inherited": "A15",
+        "acceptance": "open"
+      },
+      {
+        "id": "D04",
+        "priority": "High",
+        "observed": "A 07:07–07:24 / B 01:20–01:36: Review source image blank; original fails to open. Confirmation controls unusable without source evidence.",
+        "inherited": "A08",
+        "acceptance": "open"
+      },
+      {
+        "id": "D05",
+        "priority": "High",
+        "observed": "A 00:04–00:29 query yields unrelated entries then empty results; matching accessible video manually found ~00:52 and plays ~01:02. Search scope, normalization, catalogue intake, ranking and incomplete-index states require repair.",
+        "inherited": "NX-012",
+        "acceptance": "open"
+      },
+      {
+        "id": "D06",
+        "priority": "High",
+        "observed": "A 05:25–05:44 technical metadata N/A in artwork metadata but available in file details; manual rating 70/100 reflected in both. Decimal/binary file-size units are not necessarily inconsistent.",
+        "inherited": "NX-016, NX-026",
+        "acceptance": "open"
+      },
+      {
+        "id": "D07",
+        "priority": "High",
+        "observed": "A 05:42 visual similarity shows 0 indexed comparisons and no compatible whole-image descriptor; subsequent analysis fails, so prerequisite cannot be obtained. Do not invent matches.",
+        "inherited": "NX-030",
+        "acceptance": "open"
+      },
+      {
+        "id": "D08",
+        "priority": "High",
+        "observed": "A 02:48–03:53 / B 02:44–03:23: density changes and scrolling repeatedly lose previously visible previews and show blank filename cells; gradual recovery ~38 s then another reset. Persistent cache/reuse behavior unacceptable; cause unproven.",
+        "inherited": "A07, A10, NX-014, NX-032",
+        "acceptance": "open"
+      },
+      {
+        "id": "D09",
+        "priority": "High",
+        "observed": "Same gallery sequences: asynchronous preview loading and density changes produce unstable row geometry/position; Samsung Gallery comparison A 06:18–06:35 gives owner reference. Preserve justified aspect-adaptive layout, do not impose fixed columns.",
+        "inherited": "A10",
+        "acceptance": "open"
+      },
+      {
+        "id": "D10",
+        "priority": "High",
+        "observed": "A 03:54–04:39, annotated arrows A 04:00–04:06: opened viewer leaks previous gallery/system-bar imagery and unrelated loading UI.",
+        "inherited": "A09",
+        "acceptance": "open"
+      },
+      {
+        "id": "D11",
+        "priority": "High",
+        "observed": "A 04:12–04:26 handwritten wasted-space annotation; A 04:40–05:12 viewing modes show inadequate viewport use. Center true aspect fit; legitimate letterboxing is not itself a defect.",
+        "inherited": "A09, A10",
+        "acceptance": "open"
+      },
+      {
+        "id": "D12",
+        "priority": "High",
+        "observed": "A 05:00–05:12 zoom detail visibly degraded; verify original/decode dimensions and progressive detail on actual device, accounting for re-recording compression.",
+        "inherited": "A07, A09",
+        "acceptance": "open"
+      },
+      {
+        "id": "D13",
+        "priority": "High",
+        "observed": "A 00:00 onward and B 03:24–03:37; video grid full-width or narrow mixed adaptive rows rather than approved distinct two-column portrait presentation. Earlier screenshot shows four narrow portrait cells.",
+        "inherited": "A10, A14",
+        "acceptance": "open"
+      },
+      {
+        "id": "D14",
+        "priority": "High",
+        "observed": "A 00:53–02:04 repeated connection/zero-duration states, ~6 s initial playback delay, loading transitions and selection/orientation friction; some actual playback succeeds. Verify state retention and history separately.",
+        "inherited": "NX-015, NX-018",
+        "acceptance": "open"
+      },
+      {
+        "id": "D15",
+        "priority": "High",
+        "observed": "A 02:05–02:39 / B 01:40–02:33: book cover-flow oversized/sparse with missing covers and isolated filenames; retain proper real cover-flow and native reader modes.",
+        "inherited": "NX-014, NX-021",
+        "acceptance": "open"
+      },
+      {
+        "id": "D16",
+        "priority": "High",
+        "observed": "B ~02:09–02:19 blank reader until first imagery, 60-page count available; ~02:21–02:23 previously visible page becomes placeholder, later pages populate. Slow startup and inconsistent page retention.",
+        "inherited": "NX-004, NX-014",
+        "acceptance": "open"
+      },
+      {
+        "id": "D17",
+        "priority": "Medium",
+        "observed": "A 02:42–02:47 / B 00:06–00:10 and ZIP screenshot: technical assets/archives presented as oversized text-only media cards. Use genuine specialist rendering/operations.",
+        "inherited": "NX-024, A14",
+        "acceptance": "open"
+      },
+      {
+        "id": "D18",
+        "priority": "High",
+        "observed": "A 09:00–09:21 / B 00:40–00:47, 01:05–01:11: heavily blurred external Search and Suggestions preview regions remain unusable; distinguish intentional concealment from loading/failure and preserve applicable content/access controls.",
+        "inherited": "A07, A14, NX-009, NX-030",
+        "acceptance": "open"
+      },
+      {
+        "id": "D19",
+        "priority": "High",
+        "observed": "A 10:06–10:31 and 10:42–11:05: owner circles numerous missing provider previews; some populate later. Catalogue rows are not proof of usable preview or acquired original.",
+        "inherited": "A07, NX-009, NX-014",
+        "acceptance": "open"
+      },
+      {
+        "id": "D20",
+        "priority": "Critical",
+        "observed": "A 08:07–08:15 / B 01:12–01:19: failed downloads, original unavailable, missing saved files, HTTP 401/403, interrupted worker, retained partial bytes, webpage rather than expected media. Diagnose separately; exact provider failures D26/D27.",
+        "inherited": "A01–A06, NX-005, NX-006",
+        "acceptance": "open"
+      },
+      {
+        "id": "D21",
+        "priority": "High",
+        "observed": "A 08:16–08:23, 09:22–09:56 / B 00:48–01:04: Tina/tina are the owner's repeated input, not distinct identities; owner says search does not occur. Verified label with zero associated indexed content is not proof of real verification. Creator input also crashes.",
+        "inherited": "A04, NX-011",
+        "acceptance": "open"
+      },
+      {
+        "id": "D22",
+        "priority": "High",
+        "observed": "A 11:19–11:27: Pixiv disconnected state visible, but owner's explicit complaint is 16 commands and self-crash during demonstration. Verify authorized migration as separate inherited requirement; no claim of credential/data loss.",
+        "inherited": "NX-028, A14",
+        "acceptance": "open"
+      },
+      {
+        "id": "D23",
+        "priority": "High",
+        "observed": "A 06:53–07:01, 08:34–08:45 / B 00:12, 01:25–01:33 and 1000192956.jpg: Home sparse and incoherent; continuation setting lacks demonstrated useful refresh. Owner explicitly rejects Home.",
+        "inherited": "A14",
+        "acceptance": "open"
+      },
+      {
+        "id": "D24",
+        "priority": "High",
+        "observed": "A 06:36–06:49 and both recordings: filters, loading, reset of gallery context; inconsistent contextual controls, navigation, empty routes and restoration.",
+        "inherited": "A11, A13",
+        "acceptance": "open"
+      },
+      {
+        "id": "D25",
+        "priority": "High",
+        "observed": "A 08:42–10:41 / B 00:14–00:33 and screenshots: specialist modules retain repetitive administrative forms, oversized buttons, diagnostics and poor information architecture. Preserve real advanced functionality while redesigning presentation.",
+        "inherited": "A12, A14",
+        "acceptance": "open"
+      },
+      {
+        "id": "D26",
+        "priority": "Critical",
+        "observed": "Owner identifies 4KHD cosplay original content retrieval/resolution failure even though download should be possible; 1000192960.jpg documents repeated failed jobs. Root-cause source-specific retrieval; not generic “provider unavailable” dismissal.",
+        "inherited": "A01–A06, NX-006",
+        "acceptance": "open"
+      },
+      {
+        "id": "D27",
+        "priority": "Critical",
+        "observed": "Owner identifies failing video providers DSYSAV, XChina, JAV Guru, JAVideo. Other supported providers previously worked before merger; full current provider regression is required.",
+        "inherited": "NX-005, NX-006, full donor parity",
+        "acceptance": "open"
+      },
+      {
+        "id": "D28",
+        "priority": "High",
+        "observed": "Pixiv has 16 exposed commands and reportedly self-crashes during demonstration; reduce visible action overload through workflow/contextual grouping, test each retained action.",
+        "inherited": "A12, A14, NX-007",
+        "acceptance": "open"
+      },
+      {
+        "id": "D29",
+        "priority": "High",
+        "observed": "1000192952.jpg: centralized navigation popup duplicates destinations and obscures content; explicitly rejected, violates approved contextual anchored menu.",
+        "inherited": "A11, A13, A14",
+        "acceptance": "open"
+      },
+      {
+        "id": "D30",
+        "priority": "High",
+        "observed": "1000192954.jpg and owner report: buttons leading to empty/unclear/nonsensical destinations. Enumerate every visible control and route, validate real purpose, prerequisites, result and Back state.",
+        "inherited": "A12, A11",
+        "acceptance": "open"
+      },
+      {
+        "id": "D31",
+        "priority": "High",
+        "observed": "1000192958.jpg: followed-creators page blends cosplay provider sources with model/creator search terms. Separate semantic entities and real follow state; case-normalize repeated same query without merging unrelated source identities.",
+        "inherited": "A04, NX-011, A14",
+        "acceptance": "open"
+      },
+      {
+        "id": "D32",
+        "priority": "High",
+        "observed": "1000192960.jpg and owner directive: replace rejected Transfers log with Downloads visual status board showing downloaded/failed/queued counts, only active downloads displayed as downloading; retain history/actions contextually.",
+        "inherited": "A01–A06, A12–A14",
+        "acceptance": "open"
+      }
+    ],
+    "remote_requirements": [
+      {
+        "id": "RC01",
+        "requirement": "Phone-independent secure access",
+        "acceptance": "open"
+      },
+      {
+        "id": "RC02",
+        "requirement": "Authorized corpus scope",
+        "acceptance": "open"
+      },
+      {
+        "id": "RC03",
+        "requirement": "Reuse existing knowledge, no second index",
+        "acceptance": "open"
+      },
+      {
+        "id": "RC04",
+        "requirement": "Efficient population queries and reproducibility",
+        "acceptance": "open"
+      },
+      {
+        "id": "RC05",
+        "requirement": "Independent taxonomy synchronization",
+        "acceptance": "open"
+      },
+      {
+        "id": "RC06",
+        "requirement": "Authoritative owner ratings",
+        "acceptance": "open"
+      },
+      {
+        "id": "RC07",
+        "requirement": "Future Character Sheet compatibility",
+        "acceptance": "open"
+      },
+      {
+        "id": "RC08",
+        "requirement": "Actual remote acceptance (release gate)",
+        "acceptance": "open"
+      }
+    ],
+    "execution": [
+      {
+        "ids": [
+          "D08",
+          "D09",
+          "D18",
+          "NX-014",
+          "NX-032"
+        ],
+        "source": "fd1f0e6272e052daf66212fccbc5405e95278fca",
+        "cause": "A slow generator held a shard-wide disk read lock. A new process requested server thumbnails before checking a persisted full-quality preview. Search awaited original upgrades.",
+        "regression": "NexusPreviewSimulation uses colliding shard IDs for held originals and a visible thumbnail. Exact Android execution pending at checkpoint.",
+        "device": "Rejected installed build had 13 misses, 4 writes, 2 disk hits, 2 memory hits and 98774 ms cumulative generation time. These process totals do not establish cold or warm screen latency."
+      },
+      {
+        "ids": [
+          "D01",
+          "D02",
+          "D03",
+          "D20",
+          "D27",
+          "NX-001",
+          "NX-005",
+          "NX-025"
+        ],
+        "receipt": "nexus-20261203-installed-evidence-mx7mnye1",
+        "device": "0.1.4/10005 on Android SDK 37. WorkManager foreground service crash signature; catalogue intake UnknownHostException, one enqueued worker. Video ledger: 3 done, 4 error, 1 queued. No attribution of every recorded crash to the same exception."
+      },
+      {
+        "ids": [
+          "RC01",
+          "RC02",
+          "RC08"
+        ],
+        "source": "a229665859f6a434e63633746c77e86e095be9ef",
+        "receipt": "nexus-20261203-two-collection-range-mx7moewh",
+        "host": "Paired PC executed account-wide, direct provider read with no phone relay. Artwork: 562515 bytes, 3508 x 4961. Cosplay: 149982 bytes, 1200 x 1800. Both provider checksums matched after resuming at 65536. No provider mutations. Knowledge publication unavailable."
+      }
+    ]
+  }
 }

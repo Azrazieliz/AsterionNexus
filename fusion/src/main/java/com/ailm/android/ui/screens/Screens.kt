@@ -4347,6 +4347,7 @@ private fun AiAutomationScreen(
                         status == "pausing" -> "Finishing current image"
                         status == "paused" -> "Paused"
                         status == "stopping" -> "Stopping"
+                        status == "no_work" || (status == "completed" && total == 0) -> "No eligible artwork"
                         status == "completed" -> "Finished"
                         status == "completed_with_errors" -> "Finished with unresolved items"
                         status == "failed" -> "Needs attention"

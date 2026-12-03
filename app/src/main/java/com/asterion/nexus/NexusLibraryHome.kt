@@ -9,6 +9,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
@@ -115,7 +116,7 @@ internal fun NexusLibraryHome(
     val cloudHome by produceState(emptyList<FgTeraboxSearchIndex.HomeMedia>(),refresh,resumeEpoch){
         homeLoading=true
         try{
-            val result=withContext(Dispatchers.IO){
+            val result=kotlinx.coroutines.runInterruptible(Dispatchers.IO){
                 val result=ArrayList<FgTeraboxSearchIndex.HomeMedia>()
                 var failures=0
                 val folderPrefs=activity.getSharedPreferences("nexus_folder_views",Context.MODE_PRIVATE)
@@ -132,6 +133,9 @@ internal fun NexusLibraryHome(
                         result.addAll(FgTeraboxSearchIndex.cachedHomeDirectoryMedia(client,remembered))
                         for(kind in listOf("image","video","book","comic","pdf")){
                             result.addAll(FgTeraboxSearchIndex.cachedHomeMedia(activity,client,kind,if(kind=="image")8 else 4))
+                        }
+                        if(result.none{it.scope==account.scope}){
+                            result.addAll(FgTeraboxSearchIndex.homeDirectoryMedia(client,remembered,true))
                         }
                     }catch(cancelled:CancellationException){throw cancelled}
                     catch(_:Exception){failures++}
@@ -168,29 +172,6 @@ internal fun NexusLibraryHome(
         verticalItemSpacing=8.dp){
         // No permanent Library heading or redundant shortcut row on Home.
         // Real media and its own section actions provide the navigation.
-        if(cloudArtwork.isNotEmpty()){
-            item(span=StaggeredGridItemSpan.FullLine){
-                Row(Modifier.fillMaxWidth().padding(horizontal=14.dp),verticalAlignment=Alignment.CenterVertically){
-                    Text("From your artwork library",Modifier.weight(1f),color=NexusVisual.text,fontWeight=FontWeight.Medium,fontSize=18.sp)
-                    TextButton(onClick={onRoute("Images")}){Text("All")}
-                }
-            }
-            item(key=homeMediaKey(cloudArtwork.first()),span=StaggeredGridItemSpan.FullLine){
-                HomeCloudMediaTile(cloudArtwork.first(),onRead,prominent=true)
-            }
-            staggeredItems(cloudArtwork.drop(1),key={homeMediaKey(it)}){entry->HomeCloudMediaTile(entry,onRead)}
-        }else if(recentArtwork.isNotEmpty()){
-            item(span=StaggeredGridItemSpan.FullLine){
-                Row(Modifier.fillMaxWidth().padding(horizontal=14.dp),verticalAlignment=Alignment.CenterVertically){
-                    Text("Recent artwork",Modifier.weight(1f),color=NexusVisual.text,fontWeight=FontWeight.Medium,fontSize=18.sp)
-                    TextButton(onClick={onRoute("Images")}){Text("All")}
-                }
-            }
-            item(key="recent:"+recentArtwork.first().locationId,span=StaggeredGridItemSpan.FullLine){
-                HomeRegistryMediaTile(recentArtwork.first(),onRead,prominent=true)
-            }
-            staggeredItems(recentArtwork.drop(1),key={"recent:"+it.locationId}){entry->HomeRegistryMediaTile(entry,onRead)}
-        }
         if (reading.isNotEmpty()) {
             item(span=StaggeredGridItemSpan.FullLine) {
                 Column{
@@ -233,6 +214,29 @@ internal fun NexusLibraryHome(
                 }
             }
         }
+        if(cloudArtwork.isNotEmpty()){
+            item(span=StaggeredGridItemSpan.FullLine){
+                Row(Modifier.fillMaxWidth().padding(horizontal=14.dp),verticalAlignment=Alignment.CenterVertically){
+                    Text("Recent artwork",Modifier.weight(1f),color=NexusVisual.text,fontWeight=FontWeight.Medium,fontSize=18.sp)
+                    TextButton(onClick={onRoute("Images")}){Text("All")}
+                }
+            }
+            item(key=homeMediaKey(cloudArtwork.first()),span=StaggeredGridItemSpan.FullLine){
+                HomeCloudMediaTile(cloudArtwork.first(),onRead,prominent=true)
+            }
+            staggeredItems(cloudArtwork.drop(1),key={homeMediaKey(it)}){entry->HomeCloudMediaTile(entry,onRead)}
+        }else if(recentArtwork.isNotEmpty()){
+            item(span=StaggeredGridItemSpan.FullLine){
+                Row(Modifier.fillMaxWidth().padding(horizontal=14.dp),verticalAlignment=Alignment.CenterVertically){
+                    Text("Recent artwork",Modifier.weight(1f),color=NexusVisual.text,fontWeight=FontWeight.Medium,fontSize=18.sp)
+                    TextButton(onClick={onRoute("Images")}){Text("All")}
+                }
+            }
+            item(key="recent:"+recentArtwork.first().locationId,span=StaggeredGridItemSpan.FullLine){
+                HomeRegistryMediaTile(recentArtwork.first(),onRead,prominent=true)
+            }
+            staggeredItems(recentArtwork.drop(1),key={"recent:"+it.locationId}){entry->HomeRegistryMediaTile(entry,onRead)}
+        }
         if(cloudVideos.isNotEmpty()||(recentVideos.isNotEmpty()&&watching.isEmpty())){
             item(span=StaggeredGridItemSpan.FullLine){
                 Row(Modifier.fillMaxWidth().padding(horizontal=14.dp),verticalAlignment=Alignment.CenterVertically){
@@ -273,7 +277,7 @@ internal fun NexusLibraryHome(
             Column(Modifier.fillMaxWidth().padding(20.dp),horizontalAlignment=Alignment.CenterHorizontally){
                 if(homeLoading)LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp))
                 else{
-                    Text("No browsed or indexed media available yet",color=NexusVisual.muted,fontSize=14.sp)
+                    Text("No media available in the folders checked",color=NexusVisual.muted,fontSize=14.sp)
                     TextButton(onClick={onRoute("Folders")}){Text("Browse library")}
                 }
             }
@@ -402,8 +406,7 @@ private fun ContinuationPreview(entry:NexusRegistry.Continuation,video:Boolean,e
         .combinedClickable(enabled=enabled,onClick=onOpen,onLongClick={
             NexusFileDetails.show(activity,entry.uri(),entry.mime(),entry.name())
         })){
-        val previewSize=if(preview!=null)Modifier.aspectRatio(if(video)16f/9f else .70f)
-            else Modifier.height(72.dp)
+        val previewSize=Modifier.aspectRatio(if(video)16f/9f else .70f)
         Box(Modifier.fillMaxWidth().then(previewSize)
             .background(NexusVisual.imageBackdrop),contentAlignment=Alignment.Center){
             if(preview!=null)Image(preview!!.asImageBitmap(),entry.name(),Modifier.fillMaxSize(),contentScale=ContentScale.Fit)

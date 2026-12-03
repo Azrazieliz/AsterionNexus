@@ -85,19 +85,23 @@ internal fun <T> NexusAdaptiveGallery(
     val onVisibleCurrent by rememberUpdatedState(onVisible)
     val updateDensity by rememberUpdatedState(onDensity)
     val currentDensity by rememberUpdatedState(density)
-    var anchor by remember{mutableStateOf<Pair<String,Int>?>(null)}
-    LaunchedEffect(list,rows){
-        val prior=anchor
+    var anchorKey by androidx.compose.runtime.saveable.rememberSaveable{mutableStateOf<String?>(null)}
+    var anchorOffset by androidx.compose.runtime.saveable.rememberSaveable{mutableIntStateOf(0)}
+    LaunchedEffect(list,rows,keys){
+        val prior=anchorKey
         if(prior!=null&&!list.isScrollInProgress){
-            val entry=keys.indexOf(prior.first)
+            val entry=keys.indexOf(prior)
             val row=rows.indexOfFirst{entry>=it.start&&entry<it.end}
-            if(row>=0&&row!=list.firstVisibleItemIndex)list.scrollToItem(row,prior.second)
+            if(row>=0&&row!=list.firstVisibleItemIndex)list.scrollToItem(row,anchorOffset)
         }
         snapshotFlow{list.firstVisibleItemIndex to list.firstVisibleItemScrollOffset}.collect{position->
-            rows.getOrNull(position.first)?.let{anchor=keys[it.start] to position.second}
+            rows.getOrNull(position.first)?.let{
+                anchorKey=keys[it.start]
+                anchorOffset=position.second
+            }
         }
     }
-    LaunchedEffect(list,rows){
+    LaunchedEffect(list,rows,keys){
         snapshotFlow{
             val last=list.layoutInfo.visibleItemsInfo.lastOrNull()?.index?:-1
             rows.getOrNull(last)?.end?.minus(1)?:if(last>=rows.size)entries.lastIndex else -1

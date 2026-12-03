@@ -345,6 +345,17 @@ class NexusArtworkCatalogStore(private val database: LocalDatabase) {
         } finally { db.endTransaction() }
     }
 
+    /** Selected-only files may have no catalogue row yet. For an existing
+     * binding the live provider object must still be the one Fusion indexed. */
+    fun matchesOriginal(imageId:Int, account:String, path:String, objectId:Long, checksum:String):Boolean =
+        database.readableDatabase.rawQuery("SELECT account,path,remote_id,checksum,authorized,conflicted " +
+                "FROM nexus_artwork_catalog_bindings WHERE image_id=?", arrayOf(imageId.toString())).use { row ->
+            !row.moveToFirst() || (row.getString(0)==account && row.getString(1)==path &&
+                (row.getLong(2)==0L || row.getLong(2)==objectId) &&
+                (row.getString(3).isNullOrEmpty() || row.getString(3).equals(checksum,ignoreCase=true)) &&
+                row.getInt(4)==1 && row.getInt(5)==0)
+        }
+
     fun hasSourceConflict(imageId: Int): Boolean = database.readableDatabase.rawQuery(
         "SELECT EXISTS(SELECT 1 FROM nexus_artwork_catalog_bindings WHERE image_id=? AND conflicted=1) " +
             "OR EXISTS(SELECT 1 FROM nexus_artwork_catalog_exclusions WHERE image_id=?)",

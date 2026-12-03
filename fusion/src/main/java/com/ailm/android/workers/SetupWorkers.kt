@@ -509,10 +509,6 @@ class LibraryAutomationWorker(
             var lastFailureSignature = ""
             var consecutiveSourceDeferrals = 0
             var lastSourceFailure = ""
-            // Provider-level circuit breaker: skip inaccessible cloud rows
-            // cheaply and durably, continue processing other sources.
-            val unavailableProviders = mutableSetOf<String>()
-
             fun status(label: String, message: String, imageId: Int = 0, saveCursor: Boolean = false) {
                 val published = StandaloneRuntime.updateAutomationStatus(
                     expectedGeneration = generation,
@@ -530,6 +526,24 @@ class LibraryAutomationWorker(
                         "deferred=$skipped currentImageId=$imageId cursorSaved=$saveCursor")
             }
 
+            fun finishRun(): Result {
+                if (processed < total) {
+                    status("interrupted", "The eligible catalogue changed. Attempted $processed of $total. Resume to reconcile remaining files.")
+                    return Result.success()
+                }
+                val unfinished = failed > 0 || skipped > 0
+                if (unfinished) scheduleDeferredRecovery(generation) else cancelDeferredRecovery(generation)
+                val label = when {
+                    unfinished -> "completed_with_errors"
+                    processed == 0 -> "no_work"
+                    else -> "completed"
+                }
+                val message = if (processed == 0) "No eligible artwork in the prepared catalogue."
+                    else "Attempted $processed of $total. Organised ${(processed - failed - skipped - review).coerceAtLeast(0)}, review $review, failed $failed, deferred $skipped."
+                status(label, message)
+                return Result.success()
+            }
+
             val readiness = StandaloneRuntime.automationReadiness()
             if (readiness["ready"] != true) {
                 status("failed", readiness["message"]?.toString().orEmpty()
@@ -538,15 +552,7 @@ class LibraryAutomationWorker(
             }
 
             val firstBatch = StandaloneRuntime.automationImageBatch(forceAll, cursorOrder, cursorId, BATCH_SIZE)
-            if (firstBatch.isEmpty()) {
-                if (failed > 0 || skipped > 0) scheduleDeferredRecovery(generation)
-                else cancelDeferredRecovery(generation)
-                status(
-                    if (failed > 0 || skipped > 0) "completed_with_errors" else "completed",
-                    "Attempted $processed / $total; succeeded ${(processed - failed - skipped - review).coerceAtLeast(0)}, review $review, failed $failed, deferred $skipped.",
-                )
-                return Result.success()
-            }
+            if (firstBatch.isEmpty()) return finishRun()
 
             safeForeground(processed, total, "Preparing library automation")
             status("running", "Waiting for existing AI tasks to release memory before validation.")
@@ -611,23 +617,6 @@ class LibraryAutomationWorker(
                 for (candidate in batch) {
                     if (isStopped || !StandaloneRuntime.automationRunIsCurrent(generation)) break
                     val imageId = candidate.imageId
-                    val provider = runCatching {
-                        android.net.Uri.parse(candidate.uri).authority.orEmpty()
-                    }.getOrDefault("")
-                    if (provider in unavailableProviders) {
-                        if (!StandaloneRuntime.registerAutomationWork(generation) {
-                            StandaloneRuntime.deferUnavailableAutomationSource(imageId, provider)
-                        }) return Result.success()
-                        skipped++
-                        processed++
-                        imagesThisWorker++
-                        cursorOrder = candidate.importedOrder
-                        cursorId = imageId
-                        status("running",
-                            "Source $provider temporarily unavailable; moved to other sources.",
-                            imageId, saveCursor = true)
-                        continue
-                    }
                     if (nativeResourcePressure()) {
                         // Defer BEFORE starting another expensive ONNX image.
                         // The prior image cursor remains durable and unchanged.
@@ -711,23 +700,11 @@ class LibraryAutomationWorker(
                     // Commit progress + cursor after every complete image. Android
                     // process death or worker restart cannot reset the 300K run.
                     status("running", "Attempted $processed / $total; success ${(processed - failed - skipped - review).coerceAtLeast(0)}, failed $failed, review $review, deferred $skipped.", imageId, saveCursor = true)
-                    // Stop a systemic provider outage early. Retain every
-                    // deferred catalog entry for the retry worker.
+                    // A shared DocumentsProvider authority can serve multiple
+                    // accounts. Never mark an unread sibling file as attempted.
                     if (consecutiveSourceDeferrals >= 5) {
-                        if (provider.isNotBlank()) {
-                            unavailableProviders.add(provider)
-                            status("running",
-                                "Cloud provider $provider is unavailable. " +
-                                    "Other sources will continue; affected files remain retryable.",
-                                imageId, saveCursor = true)
-                            consecutiveSourceDeferrals = 0
-                        } else {
-                            status("failed",
-                                "Repeated local source failures: $lastSourceFailure. " +
-                                    "Originals retained; other files remain eligible for retry.",
-                                imageId)
-                            return Result.failure()
-                        }
+                        status("queued", "Five source reads were deferred. Retrying from the saved checkpoint.", imageId)
+                        return Result.retry()
                     }
                     if (consecutiveFailures >= 3) {
                         status("failed", "Stopped after three identical failures; failed image IDs remain pending for next retry run: $lastFailureSignature", imageId)
@@ -757,15 +734,9 @@ class LibraryAutomationWorker(
             }
             if (!finished && StandaloneRuntime.automationImageBatch(forceAll, cursorOrder, cursorId, 1).isEmpty()) finished = true
             if (finished) {
-                if (failed > 0 || skipped > 0) scheduleDeferredRecovery(generation)
-                else cancelDeferredRecovery(generation)
-                status(
-                    if (failed > 0 || skipped > 0) "completed_with_errors" else "completed",
-                    "Attempted $processed / $total; succeeded ${(processed - failed - skipped - review).coerceAtLeast(0)}, review $review, failed $failed, deferred $skipped.",
-                )
                 setProgress(workDataOf("processed" to processed, "total" to total,
                     "failed" to failed, "review" to review, "skipped" to skipped))
-                Result.success()
+                finishRun()
             } else {
                 // Chain a bounded continuation. Each WorkRequest runs for a short
                 // timeslice; WorkManager persists the chain across app process death.

@@ -703,6 +703,14 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
      * Each row is an exact direct child with a complete provider revision. */
     public static java.util.List<HomeMedia> cachedHomeDirectoryMedia(FgTeraboxClient client,
             java.util.List<String> rememberedFolders)throws java.io.IOException{
+        try{return homeDirectoryMedia(client,rememberedFolders,false);}
+        catch(java.io.IOException failure){throw failure;}
+        catch(Exception failure){throw new java.io.IOException("Home catalogue unavailable",failure);}
+    }
+    /** On first use populate existing directory metadata a page at a time,
+     * stopping at the first shelf. This is independent of recursive indexing. */
+    public static java.util.List<HomeMedia> homeDirectoryMedia(FgTeraboxClient client,
+            java.util.List<String> rememberedFolders,boolean firstVisit)throws Exception{
         String scope=client.metadataScope();client.requireScope(scope);
         java.util.ArrayDeque<String> pending=new java.util.ArrayDeque<>();
         if(rememberedFolders!=null)for(String folder:rememberedFolders){
@@ -713,14 +721,16 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
         java.util.HashSet<String> visited=new java.util.HashSet<>();
         java.util.LinkedHashMap<String,HomeMedia> matches=new java.util.LinkedHashMap<>();
         int reads=0;
-        while(!pending.isEmpty()&&reads<24){
+        int budget=firstVisit?8:24;
+        while(!pending.isEmpty()&&reads<budget&&(!firstVisit||matches.isEmpty())){
             if(Thread.currentThread().isInterrupted())throw new java.io.InterruptedIOException("Home metadata cancelled");
             String folder=pending.removeFirst();
             if(!visited.add(folder))continue;
             String prefix=folder.equals("/")?"/":folder+"/";
-            for(int page=1;page<=2&&reads<24;page++){
+            for(int page=1;page<=(firstVisit?1:2)&&reads<budget;page++){
                 reads++;
                 JSONArray rows=client.cachedDirectoryPage(folder,page,true);
+                if(rows==null&&firstVisit)rows=client.listPageCached(folder,page);
                 if(rows==null)break;
                 for(int i=0;i<rows.length();i++){
                     JSONObject row=rows.optJSONObject(i);

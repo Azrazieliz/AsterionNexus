@@ -1185,6 +1185,11 @@ private fun NexusUnifiedTransfers(onOpen:(Uri,String,String,Int)->Unit){
             else->false
         }}
     }
+    androidx.activity.compose.BackHandler(enabled=filter!="Board"&&issueDetails==null&&pendingRemove==null&&!showCounts){
+        filter="Board"
+    }
+    val active=remember(entries){entries.filter{!it.isPublication&&it.state=="ACTIVE"}}
+    val activeCount=totals?.values?.sumOf{it.active}
     var transferOptions by remember{mutableStateOf(false)}
     Box(Modifier.fillMaxSize()){
     Column(Modifier.fillMaxSize().padding(horizontal=12.dp)){
@@ -1214,13 +1219,27 @@ private fun NexusUnifiedTransfers(onOpen:(Uri,String,String,Int)->Unit){
                             }
                         }
                     }
-                    Text("Recorded acquisition jobs · includes direct cloud imports; uploads are separate. Recent details below.",
-                        color=C_MUTED,fontSize=11.sp)
                     Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
                         Text(if(filter=="Board")"Downloading now" else if(filter=="Publication")"Cloud publication" else filter,
                             color=C_TEXT,fontSize=17.sp,fontWeight=FontWeight.Medium,modifier=Modifier.weight(1f))
                         if(filter!="Board")TextButton(onClick={filter="Board"}){Text("Back to board")}
-                        else TextButton(onClick={transferOptions=true}){Text("More")}
+                    }
+                    if(filter=="Board"&&latestReadOk&&(active.isNotEmpty()||(activeCount?:0)>0)){
+                        val received=active.sumOf{it.transferred.coerceAtLeast(0L)}
+                        val completeCoverage=activeCount==active.size&&active.isNotEmpty()&&
+                            active.all{it.expected>0&&it.transferred in 0L..it.expected}
+                        fun mib(value:Long)=String.format(java.util.Locale.ROOT,"%.1f MiB",value/1048576.0)
+                        if(completeCoverage){
+                            val totalBytes=active.sumOf{it.expected}
+                            val fraction=(received.toDouble()/totalBytes).coerceIn(0.0,1.0).toFloat()
+                            LinearProgressIndicator(progress={fraction},modifier=Modifier.fillMaxWidth(),
+                                color=C_SILVER,trackColor=C_BORDER)
+                            Text("${mib(received)} of ${mib(totalBytes)} · ${(fraction*100).toInt()}%",color=C_TEXT,fontSize=13.sp)
+                        }else{
+                            LinearProgressIndicator(modifier=Modifier.fillMaxWidth(),color=C_SILVER,trackColor=C_BORDER)
+                            Text(if(received>0)"${mib(received)} reported · total size unavailable"
+                                else "Waiting for download sizes",color=C_MUTED,fontSize=12.sp)
+                        }
                     }
                     if(!latestReadOk)Text(status,color=C_MUTED,fontSize=12.sp)
                 }
@@ -1291,6 +1310,7 @@ private fun NexusUnifiedTransfers(onOpen:(Uri,String,String,Int)->Unit){
             if(visible.isEmpty())item{
                 Text(if(!loaded&&refreshing)"Reading download records…"
                     else if(!latestReadOk)"Download records unavailable"
+                    else if(filter=="Board"&&(activeCount?:0)>0)"Waiting for active download details"
                     else if(filter=="Board")"No downloads in progress"
                     else "No recent "+filter.lowercase()+" records",color=C_MUTED,fontSize=13.sp,
                     modifier=Modifier.fillMaxWidth().padding(top=22.dp))

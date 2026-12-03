@@ -171,22 +171,18 @@ object AsterionAccountPanels {
               snapshot:PixivSnapshot,panelState:PixivPanelState){
         val artists=snapshot.page.rows
         val connected=snapshot.connected
-        title(a,p,"Pixiv · Artists & Sync",
-            "Keep artist collections, following feed, archived works and automatic updates.")
         val account=card(a,p)
-        add(a,account,ui.text(a,
-            if(connected)"Pixiv account connected" else "Pixiv account not connected",
-            17f,if(connected)ui.primary else ui.danger,true),0)
-        add(a,account,ui.text(a,"${snapshot.page.total} artists · "+
-            "${snapshot.page.selected} selected · "+
-            "Last sync: "+snapshot.summary,12f,ui.secondary))
-        action(a,account,"PIXIV ACCOUNT / LOGIN",false){
-            a.startActivity(Intent(a,LoginActivity::class.java))
-        }
-        action(a,account,"Sync new art",true){pixivSync(a,SyncMode.LIVE)}
-        action(a,account,"Backfill artists"){pixivSync(a,SyncMode.BACKFILL)}
-        // Keep the original actions, but instantiate the advanced controls only
-        // when requested. A disconnected account does not need sixteen commands.
+        add(a,account,ui.text(a,"Pixiv",21f,ui.white,true),0)
+        add(a,account,ui.text(a,if(connected)
+            "${snapshot.page.total} artists · ${snapshot.page.selected} selected · ${snapshot.summary}"
+            else "Account disconnected · ${snapshot.page.total} saved artists",13f,ui.secondary),3)
+        val primary=ui.row(a)
+        primary.addView(ui.action(a,if(connected)"Sync new art" else "Connect Pixiv",true){
+            if(connected)pixivSync(a,SyncMode.LIVE) else a.startActivity(Intent(a,LoginActivity::class.java))
+        },LinearLayout.LayoutParams(0,-2,1f))
+        val options=ui.action(a,"Options",false){}
+        primary.addView(options,LinearLayout.LayoutParams(-2,-2))
+        add(a,account,primary)
         val advanced=LinearLayout(a).apply{orientation=LinearLayout.VERTICAL;visibility=View.GONE}
         var prepared=false
         fun prepareAccountOptions(){
@@ -202,36 +198,63 @@ object AsterionAccountPanels {
                 prepared=true
             }
         }
-        action(a,account,"Account and sync options"){
-            panelState.accountExpanded=!panelState.accountExpanded
-            if(panelState.accountExpanded)prepareAccountOptions()
-            advanced.visibility=if(panelState.accountExpanded)View.VISIBLE else View.GONE
+        options.setOnClickListener {
+            val menu=android.widget.PopupMenu(a,options)
+            menu.menu.add("Add artists").setOnMenuItemClickListener{
+                val input=entry(a,"Artist ID or profile link")
+                val dialog=android.app.AlertDialog.Builder(a).setTitle("Add Pixiv artists").setView(input)
+                    .setPositiveButton("Add",null).setNegativeButton("Cancel",null).create()
+                dialog.setOnShowListener{
+                    dialog.getButton(android.app.AlertDialog.BUTTON_POSITIVE).setOnClickListener{
+                        val ids=InputParser.parseUserIds(input.text.toString())
+                        if(ids.isEmpty())input.error="Enter a Pixiv artist ID or profile link"
+                        else{
+                            dialog.dismiss()
+                            pixivWrite(a,p,refresh){ctx->AppDb(ctx).use{db->ids.forEach{db.addArtist(it)}}}
+                        }
+                    }
+                }
+                dialog.show()
+                true
+            }
+            if(connected){
+                menu.menu.add("Backfill artists").setOnMenuItemClickListener{pixivSync(a,SyncMode.BACKFILL);true}
+                menu.menu.add("Manage account").setOnMenuItemClickListener{a.startActivity(Intent(a,LoginActivity::class.java));true}
+            }
+            menu.menu.add(if(panelState.accountExpanded)"Hide sync settings" else "Sync settings").setOnMenuItemClickListener{
+                panelState.accountExpanded=!panelState.accountExpanded
+                if(panelState.accountExpanded)prepareAccountOptions()
+                advanced.visibility=if(panelState.accountExpanded)View.VISIBLE else View.GONE
+                true
+            }
+            menu.show()
         }
         add(a,account,advanced,0)
         if(panelState.accountExpanded){prepareAccountOptions();advanced.visibility=View.VISIBLE}
-        val create=card(a,p)
-        add(a,create,ui.text(a,"Add artists",17f,ui.white,true),0)
-        add(a,create,ui.text(a,
-            "Enter Pixiv artist IDs or profile links (separate with spaces or new lines).",
-            12f,ui.secondary))
-        val input=entry(a,"Artist IDs / pixiv.net/users/…")
-        add(a,create,input)
-        action(a,create,"ADD TO SYNC",true){
-            val ids=InputParser.parseUserIds(input.text.toString())
-            if(ids.isEmpty())say(a,"Enter a valid Pixiv artist ID or profile")
-            else{
-                pixivWrite(a,p,refresh){ctx->AppDb(ctx).use{db->ids.forEach{db.addArtist(it)}}}
+        val sections=ui.row(a)
+        add(a,p,sections)
+        val artistList=LinearLayout(a).apply{orientation=LinearLayout.VERTICAL}
+        val feed=LinearLayout(a).apply{orientation=LinearLayout.VERTICAL}
+        add(a,p,artistList,0)
+        add(a,p,feed,0)
+        fun showSection(following:Boolean){
+            panelState.feedExpanded=following
+            artistList.visibility=if(following)View.GONE else View.VISIBLE
+            feed.visibility=if(following)View.VISIBLE else View.GONE
+            if(following&&feed.childCount==0)PixivUnifiedFeatures.feed(a,feed,refresh)
+            sections.removeAllViews()
+            for((label,isFeed) in listOf("Artists" to false,"Following artwork" to true)){
+                sections.addView(ui.action(a,label,following==isFeed){showSection(isFeed)},
+                    LinearLayout.LayoutParams(0,-2,1f))
             }
         }
-        add(a,p,ui.text(a,"Tracked artists",19f,ui.white,true),20)
-        if(artists.isEmpty())add(a,p,ui.text(a,
-            "No artists in this installation yet. Connect Pixiv or import existing artists.",
-            13f,ui.secondary))
+        showSection(panelState.feedExpanded)
+        if(artists.isEmpty())add(a,artistList,ui.text(a,"No tracked artists. Add an artist from Options.",13f,ui.secondary))
         val pixivUi=a.getSharedPreferences("asterion_pixiv_unified",0)
         val page=snapshot.page
         val pages=((page.total-1).coerceAtLeast(0)/page.size)+1
         if(pages>1){
-            add(a,p,ui.text(a,"Artists ${page.page*page.size+1}–${page.page*page.size+artists.size} of ${page.total}",12f,ui.secondary),3)
+            add(a,artistList,ui.text(a,"Artists ${page.page*page.size+1}–${page.page*page.size+artists.size} of ${page.total}",12f,ui.secondary),3)
             val nav=ui.row(a)
             if(page.page>0)nav.addView(ui.action(a,"Previous",false){
                 panelState.artistExpanded=null
@@ -241,11 +264,11 @@ object AsterionAccountPanels {
                 panelState.artistExpanded=null
                 pixivUi.edit().putInt("artists_page",page.page+1).apply();refresh()
             },LinearLayout.LayoutParams(0,-2,1f))
-            add(a,p,nav,5)
+            add(a,artistList,nav,5)
         }
         var expandedActions:LinearLayout?=null
         for(artist in artists){
-            val c=card(a,p)
+            val c=card(a,artistList)
             val head=ui.row(a)
             val avatar=ImageView(a).apply{
                 scaleType=ImageView.ScaleType.CENTER_CROP
@@ -305,7 +328,9 @@ object AsterionAccountPanels {
                     artistActionsPrepared=true
                 }
             }
-            action(a,c,"Artist options"){
+            head.contentDescription="Artist options for "+(artist.label?.takeIf{it.isNotBlank()}?:artist.userId)
+            head.isFocusable=true
+            head.setOnClickListener{
                 if(artistActions.visibility==View.VISIBLE){
                     artistActions.visibility=View.GONE
                     if(panelState.artistExpanded==artist.userId)panelState.artistExpanded=null
@@ -324,16 +349,6 @@ object AsterionAccountPanels {
                 prepareArtistOptions();artistActions.visibility=View.VISIBLE
             }
         }
-        val feed=LinearLayout(a).apply{orientation=LinearLayout.VERTICAL;visibility=View.GONE}
-        var feedPrepared=false
-        fun prepareFeed(){if(!feedPrepared){PixivUnifiedFeatures.feed(a,feed,refresh);feedPrepared=true}}
-        action(a,p,"Latest following artwork"){
-            panelState.feedExpanded=!panelState.feedExpanded
-            if(panelState.feedExpanded)prepareFeed()
-            feed.visibility=if(panelState.feedExpanded)View.VISIBLE else View.GONE
-        }
-        add(a,p,feed,0)
-        if(panelState.feedExpanded){prepareFeed();feed.visibility=View.VISIBLE}
     }
     private fun cosplaySync(a:Activity,mode:GallerySyncMode,id:String?=null){
         val service=Intent(a,com.azrael.galleryflow.SyncForegroundService::class.java).apply{

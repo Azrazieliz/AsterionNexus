@@ -167,12 +167,14 @@ private fun NexusAutomationActivity(vm:AppViewModel,onRoute:(String)->Unit,activ
                         "pausing"->"Finishing current file"
                         "paused"->"Processing paused"
                         "completed"->if(total==0)"No eligible artwork in last run" else "Processing complete"
+                        "no_work"->"No eligible artwork"
+                        "completed_with_errors"->"Finished with unresolved files"
                         "failed","blocked"->"Needs attention"
                         "stopped"->"Processing stopped"
                         "interrupted"->"Processing interrupted"
                         else->"Automatic organisation"
                     },style=MaterialTheme.typography.titleLarge,fontWeight=FontWeight.Medium)
-                    if(total>0)Text("$processed of $total processed",style=MaterialTheme.typography.bodySmall,
+                    if(total>0)Text("$processed of $total attempted",style=MaterialTheme.typography.bodySmall,
                         color=MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 Box{
