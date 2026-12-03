@@ -86,8 +86,14 @@ class NduCloudQueue(context: Context) :
         try{
             // Reuse a migrated or not-yet-routed obligation only for the same
             // provider/name/destination. Equal content is not enough.
-            val existing=db.rawQuery("SELECT 1 FROM jobs WHERE category=? AND content_uri=? AND account_scope=? AND name=? AND (? IS NULL OR destination_folder=? OR destination_folder IS NULL) LIMIT 1",
-                arrayOf(category,uri.toString(),scope,name,destination,destination)).use{it.moveToFirst()}
+            // SQLite rawQuery selectionArgs are strings: a null entry is rejected
+            // by SQLiteProgram.bindAllArgsAsStrings before SQL is evaluated.
+            // Retain the previous SQL semantics without binding a null value.
+            val predicate=if(destination==null) "" else " AND (destination_folder=? OR destination_folder IS NULL)"
+            val args=if(destination==null) arrayOf(category,uri.toString(),scope,name)
+                else arrayOf(category,uri.toString(),scope,name,destination)
+            val existing=db.rawQuery("SELECT 1 FROM jobs WHERE category=? AND content_uri=? AND account_scope=? AND name=?"+predicate+" LIMIT 1",
+                args).use{it.moveToFirst()}
             if(!existing)check(db.insertWithOnConflict("jobs",null,row,SQLiteDatabase.CONFLICT_IGNORE)!=-1L){"Publication obligation was not recorded"}
             db.setTransactionSuccessful()
         }finally{db.endTransaction()}

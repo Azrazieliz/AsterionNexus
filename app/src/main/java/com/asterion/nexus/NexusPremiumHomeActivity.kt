@@ -479,6 +479,7 @@ private fun NexusHome(
     }
     val workspaceStates=rememberSaveableStateHolder()
     var showMore by rememberSaveable { mutableStateOf(false) }
+    var navigationGroup by rememberSaveable { mutableStateOf("") }
     var showStorage by remember{mutableStateOf(false)}
     var showTools by remember{mutableStateOf(false)}
     var toolGroup by remember{mutableStateOf("")}
@@ -580,14 +581,14 @@ private fun NexusHome(
     // reveals navigation; Android Back returns to the preceding workspace.
     androidx.activity.compose.BackHandler{
         when{
-            showMore->showMore=false
+            showMore->{if(navigationGroup.isNotEmpty())navigationGroup="" else showMore=false}
             showStorage->showStorage=false
             showTools->{showTools=false;toolGroup=""}
             showSearch->{focus.clearFocus();onShowSearch(false);onQuery("")}
-            else->if(!onReturn()){chromeVisible=true;showMore=true}
+            else->if(!onReturn()){chromeVisible=true;navigationGroup="";showMore=true}
         }
     }
-    val openNavigation by rememberUpdatedState(newValue={chromeVisible=true;showMore=true})
+    val openNavigation by rememberUpdatedState(newValue={chromeVisible=true;navigationGroup="";showMore=true})
     val scrollObserver=remember{
         object:NestedScrollConnection{
             override fun onPreScroll(available:Offset,source:NestedScrollSource):Offset{
@@ -603,7 +604,7 @@ private fun NexusHome(
     val mediaWorkspace=section in setOf("Home","Library","CoreGallery","Collections")
     CompositionLocalProvider(LocalNexusChromeVisible provides (!showSearch&&(chromeVisible||showMore||showTools||showStorage))){
     Box(Modifier.fillMaxSize().background(CanvasColor).imePadding().nestedScroll(scrollObserver)
-        .semantics{customActions=listOf(CustomAccessibilityAction("Open navigation"){showMore=true;true})}
+        .semantics{customActions=listOf(CustomAccessibilityAction("Open navigation"){navigationGroup="";showMore=true;true})}
         .pointerInput(Unit){
             awaitEachGesture{
                 val down=awaitFirstDown(requireUnconsumed=false,pass=androidx.compose.ui.input.pointer.PointerEventPass.Initial)
@@ -778,29 +779,25 @@ private fun NexusHome(
                     }
                 }else NexusFloatingAction("Review","Review"){select("Organising","Review")}
                 Box{
-                    NexusFloatingAction("Menu","Switch workspace"){showMore=true}
-                    DropdownMenu(expanded=showMore,onDismissRequest={showMore=false},modifier=Modifier.widthIn(min=272.dp,max=320.dp)){
-                        DropdownMenuItem(text={Text("Library")},onClick={showMore=false;select("Library",libraryContext)})
-                        DropdownMenuItem(text={Text("Organising")},onClick={showMore=false;select("Organising",organisingContext)})
-                        DropdownMenuItem(text={Text("Downloading")},onClick={showMore=false;select("Downloading",downloadingContext)})
-                        HorizontalDivider()
-                        contexts.forEach{(group,choices)->
-                            Text(group,color=MutedColor,fontSize=11.sp,modifier=Modifier.padding(horizontal=16.dp,vertical=4.dp))
-                            choices.chunked(2).forEach{pair->
-                                Row(Modifier.fillMaxWidth().padding(horizontal=12.dp,vertical=3.dp),horizontalArrangement=Arrangement.spacedBy(6.dp)){
-                                    pair.forEach{choice->
-                                        val current=group==destination&&choice==context
-                                        Surface(onClick={showMore=false;select(group,choice)},modifier=Modifier.weight(1f).heightIn(min=46.dp),
-                                            shape=RoundedCornerShape(10.dp),color=if(current)SilverColor else PaneColor,
-                                            border=BorderStroke(.7.dp,BorderColor)){
-                                            Box(Modifier.padding(10.dp),contentAlignment=Alignment.CenterStart){
-                                                Text(choice,color=if(current)CanvasColor else IvoryColor,fontSize=13.sp,
-                                                    fontWeight=if(current)FontWeight.SemiBold else FontWeight.Normal)
-                                            }
-                                        }
-                                    }
-                                    if(pair.size==1)Spacer(Modifier.weight(1f))
-                                }
+                    NexusFloatingAction("Menu","Switch workspace"){navigationGroup="";showMore=true}
+                    DropdownMenu(expanded=showMore,onDismissRequest={showMore=false;navigationGroup=""},
+                        modifier=Modifier.widthIn(min=176.dp,max=240.dp)){
+                        if(navigationGroup.isEmpty()){
+                            DropdownMenuItem(text={Text("Library")},onClick={navigationGroup="Library"})
+                            DropdownMenuItem(text={Text("Organising")},onClick={navigationGroup="Organising"})
+                            DropdownMenuItem(text={Text("Downloading")},onClick={navigationGroup="Downloading"})
+                        }else{
+                            DropdownMenuItem(text={Text("‹ "+navigationGroup)},onClick={navigationGroup=""})
+                            contexts[navigationGroup].orEmpty().forEach{choice->
+                                val current=navigationGroup==destination&&choice==context
+                                DropdownMenuItem(text={
+                                    Text(if(choice=="Transfers")"Downloads" else choice,
+                                        fontWeight=if(current)FontWeight.SemiBold else FontWeight.Normal)
+                                },onClick={
+                                    val group=navigationGroup
+                                    showMore=false;navigationGroup=""
+                                    select(group,choice)
+                                })
                             }
                         }
                     }
@@ -872,7 +869,7 @@ private fun NexusHome(
                                         specialistOrigin=section
                                         onRoute(acquisitionModule?.indexedArea?.let{"Indexed sources:"+it}?:"Indexed sources")
                                     }})
-                                    DropdownMenuItem(text={Text("Acquisition activity")},onClick={done{select("Downloading","Transfers")}})
+                                    if(section!="Transfers")DropdownMenuItem(text={Text("Downloads")},onClick={done{select("Downloading","Transfers")}})
                                 }
                                 else->{
                                     DropdownMenuItem(text={Text("Processing activity")},onClick={done{select("Organising","Activity")}})

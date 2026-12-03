@@ -127,16 +127,8 @@ internal fun NexusLibraryHome(
     LazyVerticalStaggeredGrid(modifier=modifier,columns=StaggeredGridCells.Fixed(2),
         contentPadding=PaddingValues(0.dp),horizontalArrangement=Arrangement.spacedBy(2.dp),
         verticalItemSpacing=2.dp){
-        item(span=StaggeredGridItemSpan.FullLine){
-            Column(Modifier.fillMaxWidth().padding(horizontal=14.dp,vertical=12.dp)){
-                Text("Library",fontWeight=FontWeight.SemiBold,fontSize=27.sp,color=NexusVisual.text)
-                Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp)){
-                    TextButton(onClick={onRoute("Folders")}){Text("Folders")}
-                    TextButton(onClick={onRoute("Videos")}){Text("Videos")}
-                    TextButton(onClick={onRoute("Books")}){Text("Books")}
-                }
-            }
-        }
+        // No permanent Library heading or redundant shortcut row on Home.
+        // Real media and its own section actions provide the navigation.
         if(cloudArtwork.isNotEmpty()){
             item(span=StaggeredGridItemSpan.FullLine){
                 Row(Modifier.fillMaxWidth().padding(horizontal=14.dp),verticalAlignment=Alignment.CenterVertically){

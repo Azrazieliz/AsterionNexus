@@ -90,13 +90,18 @@ internal fun NexusFollowingPane(area:String,onManageSpecialist:((String)->Unit)?
                 {enabled->ChapterQueue(a).use{it.setSync(job.id,enabled)};if(enabled)ChapterRecovery.ensure(a)},
                 {check(AppPower.enabled(a)){"Resume downloads first"};ChapterQueue(a).use{it.retry(job.id)};ChapterArchives.start(a)})
         }
-        "COSPLAY"->GalleryDb(a).use{it.listEntities()}.map{entity->
-            Subscription("gallery:"+entity.displayName,entity.displayName,"Gallery creator",provider,null)
+        // A provider site/selected album is not a followed creator.
+        // Preserve those records in the gallery specialist; don't project them
+        // into this directory. Search history is likewise not a follow.
+        "COSPLAY"->GalleryDb(a).use{it.listEntities()}.filter{entity->
+            entity.selected && !CosplayGalleryVisibility.hasGalleryCards(entity.kind)
+        }.map{entity->
+            Subscription("gallery:"+entity.source+":"+entity.entityId,entity.displayName,"Gallery creator",provider,entity.liveEnabled)
         }
-        "CREATORS"->(NameWatchDb(a).use{it.list().map{x->x.name}}+
-            CreatorNameDb(a).use{it.chosen(null,150)}).distinct().map{name->
-            Subscription("creator:"+name,name,"Tracked identity",provider,null)
-        }
+        "CREATORS"->NameWatchDb(a).use{it.list().map{x->x.name}}
+            .distinctBy{it.trim().lowercase(java.util.Locale.ROOT)}.map{name->
+                Subscription("creator:"+name.trim().lowercase(java.util.Locale.ROOT),name,"Tracked identity",provider,null)
+            }
         "KOIKATSU"->KoikatsuFollowDb(a).use{it.follows()}.map{follow->
             Subscription("asset:"+follow.name,follow.name,"Character asset creator",provider,follow.enabled)
         }
@@ -161,7 +166,7 @@ internal fun NexusFollowingPane(area:String,onManageSpecialist:((String)->Unit)?
             IconButton(onClick={options=true}){NexusActionMark("More",NexusVisual.silver,20,"Creator directory options")}
             DropdownMenu(expanded=options,onDismissRequest={options=false}){
                 DropdownMenuItem(text={Text("Follow creator or series")},onClick={options=false;query="";addProvider=if(selectedProvider in setOf("ARTWORK","X","COMICS"))selectedProvider else "ARTWORK";add=true})
-                DropdownMenuItem(text={Text("All followed sources")},onClick={options=false;selectedProvider="ALL"})
+                DropdownMenuItem(text={Text("All followed creators")},onClick={options=false;selectedProvider="ALL"})
                 if(area=="ALL")providers.forEach{(id,label)->
                     DropdownMenuItem(text={Text("Show "+label)},onClick={options=false;selectedProvider=id})
                 }
@@ -186,6 +191,7 @@ internal fun NexusFollowingPane(area:String,onManageSpecialist:((String)->Unit)?
                     verticalAlignment=Alignment.CenterVertically){
                     Column(Modifier.weight(1f)){
                         Text(row.title,color=NexusVisual.text,maxLines=2,overflow=TextOverflow.Ellipsis)
+                        Text(providers[row.provider]?:row.provider,color=NexusVisual.muted,style=MaterialTheme.typography.bodySmall)
                         if(row.live!=null)Text(if(row.live)"Following · automatic sync" else "Following · sync paused",
                             color=NexusVisual.muted,style=MaterialTheme.typography.bodySmall)
                     }

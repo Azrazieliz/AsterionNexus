@@ -1069,8 +1069,9 @@ private fun NexusUnifiedTransfers(onOpen:(Uri,String,String,Int)->Unit){
     var totals by remember{mutableStateOf<Map<String,UnifiedDownloadsUi.NexusQueueTotals>?>(null)}
     var showCounts by remember{mutableStateOf(false)}
     var issueDetails by remember{mutableStateOf<UnifiedDownloadsUi.NexusQueueEntry?>(null)}
-    var filter by remember{mutableStateOf("Unfinished")}
-    var status by remember{mutableStateOf("Reading saved transfer receipts")}
+    // The board is the default. History is opened deliberately by status.
+    var filter by rememberSaveable{mutableStateOf("Board")}
+    var status by remember{mutableStateOf("Reading download records")}
     var refreshing by remember{mutableStateOf(false)}
     var loaded by remember{mutableStateOf(false)}
     var latestReadOk by remember{mutableStateOf(false)}
@@ -1103,12 +1104,12 @@ private fun NexusUnifiedTransfers(onOpen:(Uri,String,String,Int)->Unit){
                 entries=snapshot.first
                 totals=snapshot.second
                 loaded=true;latestReadOk=true
-                status="Showing "+entries.size+" recent transfer records"
+                status="Showing "+entries.size+" recent download records"
             }catch(cancel:CancellationException){throw cancel}
             catch(error:Exception){
                 latestReadOk=false
                 totals=null
-                status=if(loaded)"Refresh failed · showing previous records" else "Transfer queue unavailable"
+                status=if(loaded)"Refresh failed · showing previous records" else "Downloads unavailable"
             }finally{refreshing=false}
             withTimeoutOrNull(3000L){requests.receive()}
             delay(300L)
@@ -1116,17 +1117,55 @@ private fun NexusUnifiedTransfers(onOpen:(Uri,String,String,Int)->Unit){
     }
     val visible=remember(entries,filter){
         entries.filter{row->when(filter){
-            "Active"->row.state=="ACTIVE"
-            "Saved"->row.state=="DONE"
-            "Issues"->row.state in setOf("FAILED","HELD")
+            "Board","Active"->row.state=="ACTIVE"
+            "Downloaded"->row.state=="DONE"
+            "Failed"->row.state=="FAILED"
+            "Queued"->row.state=="QUEUED"
+            "Needs action"->row.state in setOf("HELD","PAUSED")
             "All"->true
-            else->row.state!="DONE"
+            else->false
         }}
     }
     var transferOptions by remember{mutableStateOf(false)}
     Box(Modifier.fillMaxSize()){
-    Column(Modifier.fillMaxSize().padding(horizontal=4.dp)){
-        LazyColumn(verticalArrangement=Arrangement.spacedBy(9.dp)){
+    Column(Modifier.fillMaxSize().padding(horizontal=12.dp)){
+        LazyColumn(modifier=Modifier.weight(1f),contentPadding=PaddingValues(top=12.dp,bottom=80.dp),
+            verticalArrangement=Arrangement.spacedBy(9.dp)){
+            item(key="download-summary"){
+                Column(verticalArrangement=Arrangement.spacedBy(8.dp)){
+                    // These exact source-ledger counters are independent of
+                    // bounded recent rows and exclude cloud publication to
+                    // avoid counting a local download and its upload twice.
+                    val sourceCounts=totals?.filterKeys{it!="TeraBox"}?.values
+                    val values=listOf(
+                        Triple("Downloaded",sourceCounts?.sumOf{it.saved},Color(0xFF91C4AC)),
+                        Triple("Failed",sourceCounts?.sumOf{it.failed},Color(0xFFE5A19A)),
+                        Triple("Queued",sourceCounts?.sumOf{it.queued},C_SILVER))
+                    Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp)){
+                        values.forEach{(label,count,tint)->
+                            Surface(onClick={filter=label},modifier=Modifier.weight(1f),
+                                color=if(filter==label)C_BORDER else C_CARD,
+                                shape=RoundedCornerShape(14.dp),border=BorderStroke(1.dp,C_BORDER)){
+                                Column(Modifier.padding(horizontal=10.dp,vertical=14.dp),
+                                    verticalArrangement=Arrangement.spacedBy(4.dp)){
+                                    Text(if(latestReadOk)count?.toString()?:"—" else "—",
+                                        color=tint,fontSize=24.sp,fontWeight=FontWeight.SemiBold)
+                                    Text(label,color=C_TEXT,fontSize=12.sp)
+                                }
+                            }
+                        }
+                    }
+                    Text("Counts from available source ledgers · excludes publication; recent details below",
+                        color=C_MUTED,fontSize=11.sp)
+                    Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
+                        Text(if(filter=="Board")"Downloading now" else filter,
+                            color=C_TEXT,fontSize=17.sp,fontWeight=FontWeight.Medium,modifier=Modifier.weight(1f))
+                        if(filter!="Board")TextButton(onClick={filter="Board"}){Text("Back to board")}
+                        else TextButton(onClick={transferOptions=true}){Text("More")}
+                    }
+                    if(!latestReadOk)Text(status,color=C_MUTED,fontSize=12.sp)
+                }
+            }
             items(visible,key={it.key}){item->
                 Card(colors=CardDefaults.cardColors(containerColor=C_CARD),
                     border=BorderStroke(1.dp,C_BORDER),
@@ -1138,7 +1177,7 @@ private fun NexusUnifiedTransfers(onOpen:(Uri,String,String,Int)->Unit){
                                 overflow=TextOverflow.Ellipsis,
                                 modifier=Modifier.weight(1f))
                             Spacer(Modifier.width(10.dp))
-                            Text(item.state,color=C_SILVER,fontSize=11.sp)
+                            Text(when(item.state){"ACTIVE"->"In progress";"DONE"->"Downloaded";"HELD"->"Needs action";"PAUSED"->"Paused";"QUEUED"->"Queued";else->"Failed"},color=C_SILVER,fontSize=11.sp)
                         }
                         Text(item.source+" · "+item.detail,
                             color=C_MUTED,fontSize=12.sp,
@@ -1191,18 +1230,20 @@ private fun NexusUnifiedTransfers(onOpen:(Uri,String,String,Int)->Unit){
                 }
             }
             if(visible.isEmpty())item{
-                Text(if(!loaded&&refreshing)"Reading transfer records…"
-                    else if(!latestReadOk)"Transfer records unavailable"
-                    else "No "+filter.lowercase()+" recent transfers",color=C_MUTED,fontSize=13.sp,
+                Text(if(!loaded&&refreshing)"Reading download records…"
+                    else if(!latestReadOk)"Download records unavailable"
+                    else if(filter=="Board")"No downloads in progress"
+                    else "No recent "+filter.lowercase()+" records",color=C_MUTED,fontSize=13.sp,
                     modifier=Modifier.fillMaxWidth().padding(top=22.dp))
             }
         }
     }
-    if(LocalNexusChromeVisible.current)NexusFloatingPill(Modifier.align(Alignment.TopStart).padding(6.dp)){
-        Box{
-            NexusFloatingAction("Filter","Transfer filters and controls"){transferOptions=true}
+    // Anchor secondary commands away from the top of the first download card.
+    if(LocalNexusChromeVisible.current)Box(Modifier.align(Alignment.BottomStart).padding(8.dp)){
+        NexusFloatingPill{
+            NexusFloatingAction("Filter","Download options"){transferOptions=true}
             DropdownMenu(expanded=transferOptions,onDismissRequest={transferOptions=false}){
-                listOf("Unfinished","Active","Issues","Saved","All").forEach{option->
+                listOf("Board","Active","Downloaded","Failed","Queued","Needs action","All").forEach{option->
                     DropdownMenuItem(text={Text(option)},onClick={transferOptions=false;filter=option})
                 }
                 HorizontalDivider()
@@ -1246,15 +1287,15 @@ private fun NexusUnifiedTransfers(onOpen:(Uri,String,String,Int)->Unit){
     }
     pendingRemove?.let{selected->
         AlertDialog(onDismissRequest={pendingRemove=null},
-            title={Text(if(selected.state=="DONE")"Hide saved transfer?" else "Remove queued transfer?")},
-            text={Text("Use the existing transfer engine's removal action. "+
+            title={Text(if(selected.state=="DONE")"Hide downloaded record?" else "Remove download record?")},
+            text={Text("Use the existing download engine's removal action. "+
                 "Original files are not deleted by Nexus navigation.")},
             confirmButton={
                 TextButton(onClick={
                     pendingRemove=null
                     val action=entries.firstOrNull{it.key==selected.key&&it.state==selected.state}?.remove
                     if(!latestReadOk||action==null){
-                        status="Transfer changed · refresh before removing"
+                        status="Download changed · refresh before removing"
                     }else runCatching{action.invoke()}
                         .onFailure{status="Removal failed: "+it.message.orEmpty().take(110)}
                     refresh()

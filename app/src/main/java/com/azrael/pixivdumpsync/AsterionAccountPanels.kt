@@ -106,18 +106,27 @@ object AsterionAccountPanels {
         action(a,account,"PIXIV ACCOUNT / LOGIN",false){
             a.startActivity(Intent(a,LoginActivity::class.java))
         }
-        switch(a,account,"Automatic Pixiv updates",SessionStore.autoSync(a)){
-            SessionStore.setAutoSync(a,it)
-            if(it)Scheduler.ensure(a) else Scheduler.cancel(a)
+        action(a,account,"Sync new art",true){pixivSync(a,SyncMode.LIVE)}
+        action(a,account,"Backfill artists"){pixivSync(a,SyncMode.BACKFILL)}
+        // Keep the original actions, but instantiate the advanced controls only
+        // when requested. A disconnected account does not need sixteen commands.
+        val advanced=LinearLayout(a).apply{orientation=LinearLayout.VERTICAL;visibility=View.GONE}
+        var prepared=false
+        action(a,account,"Account and sync options"){
+            if(!prepared){
+                switch(a,advanced,"Automatic Pixiv updates",SessionStore.autoSync(a)){
+                    SessionStore.setAutoSync(a,it)
+                    if(it)Scheduler.ensure(a) else Scheduler.cancel(a)
+                }
+                pair(a,advanced,"Enable all artists","Disable all artists",
+                    {AppDb(a).use{it.setAllSelected(true);it.setAllLiveEnabled(true)};refresh()},
+                    {AppDb(a).use{it.setAllSelected(false);it.setAllLiveEnabled(false)};refresh()})
+                PixivUnifiedFeatures.controls(a,advanced,refresh)
+                prepared=true
+            }
+            advanced.visibility=if(advanced.visibility==View.VISIBLE)View.GONE else View.VISIBLE
         }
-        pair(a,account,"ENABLE ALL ARTISTS","DISABLE ALL ARTISTS",
-            {AppDb(a).use{it.setAllSelected(true);it.setAllLiveEnabled(true)};refresh()},
-            {AppDb(a).use{it.setAllSelected(false);it.setAllLiveEnabled(false)};refresh()})
-        pair(a,account,"SYNC NEW ART","BACKFILL ARTISTS",
-            {pixivSync(a,SyncMode.LIVE)},{pixivSync(a,SyncMode.BACKFILL)})
-        // Former Pixiv archive, Following feed, cloud and filter controls
-        // are first-class actions here, not links to competing legacy screens.
-        PixivUnifiedFeatures.controls(a,account,refresh)
+        add(a,account,advanced,0)
         val create=card(a,p)
         add(a,create,ui.text(a,"Add artists",17f,ui.white,true),0)
         add(a,create,ui.text(a,
@@ -185,16 +194,25 @@ object AsterionAccountPanels {
                 12f,ui.secondary),3)
             if(!artist.lastError.isNullOrBlank())
                 add(a,c,ui.text(a,artist.lastError.take(130),12f,ui.danger),5)
-            switch(a,c,"Include in sync",artist.selected){
-                AppDb(a).use{db->db.setArtistSelected(artist.userId,it)}
+            val artistActions=LinearLayout(a).apply{orientation=LinearLayout.VERTICAL;visibility=View.GONE}
+            var artistActionsPrepared=false
+            action(a,c,"Artist options"){
+                if(!artistActionsPrepared){
+                    switch(a,artistActions,"Include in sync",artist.selected){
+                        AppDb(a).use{db->db.setArtistSelected(artist.userId,it)}
+                    }
+                    switch(a,artistActions,"Sync new works automatically",artist.liveEnabled){
+                        AppDb(a).use{db->db.setArtistLiveEnabled(artist.userId,it)}
+                    }
+                    pair(a,artistActions,"Check new","Backfill",
+                        {pixivSync(a,SyncMode.LIVE,artist.userId)},
+                        {pixivSync(a,SyncMode.BACKFILL,artist.userId)})
+                    PixivUnifiedFeatures.artistExtras(a,artistActions,artist,refresh)
+                    artistActionsPrepared=true
+                }
+                artistActions.visibility=if(artistActions.visibility==View.VISIBLE)View.GONE else View.VISIBLE
             }
-            switch(a,c,"Sync new works automatically",artist.liveEnabled){
-                AppDb(a).use{db->db.setArtistLiveEnabled(artist.userId,it)}
-            }
-            pair(a,c,"CHECK NEW","BACKFILL",
-                {pixivSync(a,SyncMode.LIVE,artist.userId)},
-                {pixivSync(a,SyncMode.BACKFILL,artist.userId)})
-            PixivUnifiedFeatures.artistExtras(a,c,artist,refresh)
+            add(a,c,artistActions,0)
         }
         if(artists.size>artistLimit)action(a,p,
             "SHOW NEXT ${minOf(20,artists.size-artistLimit)} · ${artists.size-artistLimit} REMAINING",false){
