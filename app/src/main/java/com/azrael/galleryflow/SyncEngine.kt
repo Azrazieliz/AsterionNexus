@@ -804,6 +804,10 @@ class SyncEngine(private val context: Context) {
             if (!SyncControl.checkpoint()) throw SyncCancelledException()
             try {
                 return files.download(meta, media)
+            } catch(e:GalleryMetadataTimeoutException){
+                // The full bounded metadata attempt is already exhausted.
+                // Repeating it four times only hides the failed stage.
+                throw e
             } catch (e: HttpStatusException) {
                 if (e.code !in listOf(408, 429, 500, 502, 503, 504)) throw e
                 last = e

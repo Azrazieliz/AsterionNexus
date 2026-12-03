@@ -46,7 +46,7 @@ open class HttpClient(private val context:android.content.Context?=null) {
         val contentType: String?
     )
 
-    fun textResponse(
+    open fun textResponse(
         url: String,
         referer: String? = null,
         accept: String = "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
@@ -171,6 +171,9 @@ open class HttpClient(private val context:android.content.Context?=null) {
     }
 
     fun resolveDownloadUrl(url: String, referer: String? = null, provider: String? = null): String =
+        resolveOriginalTarget(url,referer,provider).url
+
+    internal fun resolveOriginalTarget(url:String,referer:String?=null,provider:String?=null):ResolvedGalleryOriginal =
         resolveDownloadUrlInternal(url, referer, provider, 0,
             requireArchive=provider.equals("4KHD",true))
 
@@ -180,7 +183,7 @@ open class HttpClient(private val context:android.content.Context?=null) {
         provider: String?,
         depth: Int,
         requireArchive:Boolean=false
-    ): String {
+    ): ResolvedGalleryOriginal {
         if (!SyncControl.checkpoint()) throw SyncCancelledException()
         if (depth > 6) {
             throw InteractiveProviderRequiredException(
@@ -195,7 +198,7 @@ open class HttpClient(private val context:android.content.Context?=null) {
         val host = uri?.host?.lowercase(Locale.ROOT).orEmpty()
         val path = uri?.path?.lowercase(Locale.ROOT).orEmpty()
 
-        if (isDirectFilePath(path)) return url
+        if (isDirectFilePath(path)) return ResolvedGalleryOriginal(url,referer.takeIf{depth>0})
 
         if (normalizedProvider == "mediafire" || "mediafire.com" in host) {
             val page = textResponse(url, referer)
@@ -208,7 +211,7 @@ open class HttpClient(private val context:android.content.Context?=null) {
                 }.firstOrNull()
                 ?: extractDirectFromText(page.body)
 
-            if (!direct.isNullOrBlank()) return direct
+            if (!direct.isNullOrBlank()) return ResolvedGalleryOriginal(direct,page.finalUrl)
             throw InteractiveProviderRequiredException(
                 "MediaFire",
                 page.finalUrl,
@@ -216,7 +219,7 @@ open class HttpClient(private val context:android.content.Context?=null) {
             )
         }
 
-        if (host == "m.4khd.com" || host.endsWith(".4khd.com")) {
+        if (host == "4khd.com" || host.endsWith(".4khd.com")) {
             // The selected bridge can return HTTP 403 (or 200 masking 403)
             // to Jsoup while remaining accessible in the authorized browser.
             // Previously the exception escaped BEFORE the existing official
@@ -275,7 +278,7 @@ open class HttpClient(private val context:android.content.Context?=null) {
 
             val finalHost = hostOf(page.finalUrl)
             if (isTeraBoxHost(finalHost)) {
-                return TeraBoxResolver(this).resolvePublicShare(page.finalUrl, referer,requireArchive)
+                return TeraBoxResolver(this).resolvePublicShareTarget(page.finalUrl, referer,requireArchive)
             }
 
             throw InteractiveProviderRequiredException(
@@ -286,7 +289,7 @@ open class HttpClient(private val context:android.content.Context?=null) {
         }
 
         if (normalizedProvider == "terabox" || isTeraBoxHost(host)) {
-            return TeraBoxResolver(this).resolvePublicShare(url, referer,requireArchive)
+            return TeraBoxResolver(this).resolvePublicShareTarget(url, referer,requireArchive)
         }
 
         if (normalizedProvider == "sorafolder" || "sorafolder.com" in host) {
@@ -303,9 +306,9 @@ open class HttpClient(private val context:android.content.Context?=null) {
                 }.firstOrNull()
                 ?: extractDirectFromText(page.body)
 
-            if (!direct.isNullOrBlank() && hostOf(direct) != host) return direct
+            if (!direct.isNullOrBlank() && hostOf(direct) != host) return ResolvedGalleryOriginal(direct,page.finalUrl)
             if (!direct.isNullOrBlank() && isDirectFilePath(runCatching { URI(direct).path.lowercase(Locale.ROOT) }.getOrDefault(""))) {
-                return direct
+                return ResolvedGalleryOriginal(direct,page.finalUrl)
             }
             throw InteractiveProviderRequiredException(
                 "SoraFolder",
@@ -330,7 +333,7 @@ open class HttpClient(private val context:android.content.Context?=null) {
             )
         }
 
-        return url
+        return ResolvedGalleryOriginal(url)
     }
 
     /** Only a real selected file/share route, never a placeholder

@@ -7,17 +7,23 @@ import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
 import java.util.Locale
 
+internal data class ResolvedGalleryOriginal(val url:String,val publisherReferer:String?=null)
+
 class TeraBoxResolver(private val http: HttpClient) {
     fun resolvePublicShare(url: String, referer: String? = null,
-                           requireArchive:Boolean=false): String {
+                           requireArchive:Boolean=false): String =
+        resolvePublicShareTarget(url,referer,requireArchive).url
+
+    internal fun resolvePublicShareTarget(url:String,referer:String?=null,
+                                          requireArchive:Boolean=false):ResolvedGalleryOriginal {
         val budget=GalleryAcquisitionBudget()
         val landing = http.textResponse(url, referer, timeoutMs=budget.nextTimeoutMs())
         val html = unescape(landing.body)
 
         // A selected 4KHD album must resolve an actual archive, not a
         // share landing page's generic direct URL or promotional video.
-        if(!requireArchive)extractDirect(html)?.let { return it }
-        else uniqueArchiveLandingLink(html)?.let{return it}
+        if(!requireArchive)extractDirect(html)?.let { return ResolvedGalleryOriginal(it,landing.finalUrl) }
+        else uniqueArchiveLandingLink(html)?.let{return ResolvedGalleryOriginal(it,landing.finalUrl)}
 
         val jsToken = extractJsToken(html)
             ?: throw InteractiveProviderRequiredException(
@@ -39,7 +45,8 @@ class TeraBoxResolver(private val http: HttpClient) {
             logId = publishedLogId(html),
             directory = null,
             depth = 0,
-            budget = budget
+            budget = budget,
+            visitedDirectories=hashSetOf()
         )
         if (files.isEmpty()) {
             throw InteractiveProviderRequiredException(
@@ -50,24 +57,26 @@ class TeraBoxResolver(private val http: HttpClient) {
         }
 
         val preferred = if(requireArchive){
-            val candidates=files.filter{
-                it.size>0 && isArchive(it.name) && secureFileUrl(it.url)
-            }.distinctBy{it.name to it.url}
+            // A second archive without a usable link is still a second
+            // candidate. Do not silently choose another file from the share.
+            val candidates=files.filter{isArchive(it.name)}.distinctBy{it.identity}
             if(candidates.size!=1)
                 throw InteractiveProviderRequiredException(
                     "TeraBox",landing.finalUrl,
                     if(candidates.isEmpty())"Selected share exposed no complete archive"
                     else "Selected share contains multiple archives; choose the matching file")
-            candidates.single()
-        }else files.firstOrNull { isArchive(it.name) }
-            ?: files.firstOrNull { isMedia(it.name) }
-            ?: files.maxByOrNull { it.size }
+            candidates.single().takeIf{it.size>0}
+        }else files.filter{it.url.isNotBlank()}.let{available->
+            available.firstOrNull { isArchive(it.name) }
+                ?: available.firstOrNull { isMedia(it.name) }
+                ?: available.maxByOrNull { it.size }
+        }
 
         val direct = preferred?.url?.takeIf {
             if(requireArchive)secureFileUrl(it)
             else it.startsWith("http://") || it.startsWith("https://")
         }
-        if (!direct.isNullOrBlank()) return direct
+        if (!direct.isNullOrBlank()) return ResolvedGalleryOriginal(direct,landing.finalUrl)
 
         throw InteractiveProviderRequiredException(
             "TeraBox",
@@ -76,6 +85,8 @@ class TeraBoxResolver(private val http: HttpClient) {
         )
     }
 
+    private data class ListRoute(val base:String,val variant:Int)
+
     private fun listFiles(
         sharePage: String,
         jsToken: String,
@@ -83,101 +94,115 @@ class TeraBoxResolver(private val http: HttpClient) {
         logId: String?,
         directory: String?,
         depth: Int,
-        budget:GalleryAcquisitionBudget
+        budget:GalleryAcquisitionBudget,
+        visitedDirectories:MutableSet<String>
     ): List<RemoteFile> {
         budget.nextTimeoutMs()
-        if (depth > 4) return emptyList()
-        // Public shares currently have multiple first-party request shapes.
-        // The prior implementation always forced channel=dubox and
-        // clienttype=0; some shares reply errno=-4 with this shape even
-        // when their own /share/list contract accepts the minimal fields.
-        // We never invent a token, guess a password or bypass verification.
-        val queries = shareListQueries(jsToken,shortUrl,directory,logId)
-        val hosts = linkedSetOf(
-            apiBase(sharePage),
-            "https://www.1024tera.com",
-            "https://www.terabox.com",
-            "https://www.terabox.app"
-        )
-
-        var lastError: String? = null
-        for (base in hosts) for ((variant,query) in queries.withIndex()) {
-            val timeout=budget.nextTimeoutMs()
-            val response = try {
-                http.textResponse("$base/share/list?$query", sharePage,
-                    "application/json,text/plain,*/*",timeoutMs=timeout)
-            } catch (t: Exception) {
-                if(t is SyncCancelledException || t is InterruptedException ||
-                    Thread.currentThread().isInterrupted)throw t
-                if(t is HttpStatusException && t.code in setOf(401,403,429))throw t
-                lastError = t.message?.take(150)
-                continue
+        if(depth>4)throw AdapterException("Share directory depth exceeds the bounded listing limit")
+        if(!visitedDirectories.add(directory.orEmpty()))return emptyList()
+        val queries=shareListQueries(jsToken,shortUrl,directory,logId)
+        val hosts=linkedSetOf(apiBase(sharePage),"https://www.1024tera.com",
+            "https://www.terabox.com","https://www.terabox.app")
+        var lastError="Share listing unavailable"
+        fun fetch(route:ListRoute,page:Int):JSONObject?{
+            val query=shareListQueries(jsToken,shortUrl,directory,logId,page)[route.variant]
+            val response=try{
+                http.textResponse("${route.base}/share/list?$query",sharePage,
+                    "application/json,text/plain,*/*",timeoutMs=budget.nextTimeoutMs())
+            }catch(t:Exception){
+                if(t is SyncCancelledException||t is InterruptedException||
+                    t is GalleryMetadataTimeoutException||Thread.currentThread().isInterrupted)throw t
+                if(t is HttpStatusException&&t.code in setOf(401,403,429))throw t
+                lastError="Share-list request failed: "+t.javaClass.simpleName
+                return null
             }
-            val json = try {
-                JSONObject(response.body)
-            } catch (_: org.json.JSONException) {
-                lastError = "TeraBox share-list response was not JSON"
-                continue
+            val json=try{JSONObject(response.body)}catch(_:org.json.JSONException){
+                lastError="Share-list response was not JSON";return null
             }
-            val errno = json.optInt("errno", -1)
-            if (errno != 0) {
-                lastError = "public share/list error $errno on "+
-                    URI(base).host+" request shape "+(variant+1)
-                // A password/captcha requirement is not a retryable route.
-                if(errno in setOf(400141,4000020,400210))throw
-                    InteractiveProviderRequiredException(
-                        "TeraBox",sharePage,
-                        "Share requires its normal website verification.")
-                continue
+            val errno=json.optInt("errno",-1)
+            if(errno!=0){
+                if(errno in setOf(400141,4000020,400210))throw InteractiveProviderRequiredException(
+                    "TeraBox",sharePage,"Share requires its normal website verification.")
+                lastError="Public share-list error $errno"
+                return null
             }
-            val list = json.optJSONArray("list") ?: JSONArray()
-            val files = mutableListOf<RemoteFile>()
-            for (i in 0 until list.length()) {
-                val item = list.optJSONObject(i) ?: continue
-                val isDir = item.optInt("isdir", 0) == 1 || item.optString("isdir") == "1"
-                if (isDir) {
-                    val path = item.optString("path").takeIf { it.isNotBlank() } ?: continue
-                    // Keep the ORIGINAL public share URL as Referer through
-                    // nested directory traversal. An API /share/list URL is
-                    // not the authorized share page and can cause errno=-4.
-                    files += listFiles(sharePage, jsToken, shortUrl,
-                        logId, path, depth + 1,budget)
-                    continue
-                }
-                val name = item.optString("server_filename").ifBlank { "file-$i" }
-                val dlink = item.optString("dlink")
-                val size = when (val value = item.opt("size")) {
-                    is Number -> value.toLong()
-                    is String -> value.toLongOrNull() ?: 0L
-                    else -> 0L
-                }
-                if (dlink.isNotBlank()) files += RemoteFile(name, dlink, size)
+            if(json.optJSONArray("list")==null){
+                lastError="Share-list response omitted file metadata";return null
             }
-            if (files.isNotEmpty()) return files
+            return json
         }
 
-        if (!lastError.isNullOrBlank()) {
-            throw InteractiveProviderRequiredException(
-                "TeraBox",
-                sharePage,
-                "TeraBox public-share API could not be resolved: $lastError"
-            )
+        // Discover the supported first-party request form once. Once a
+        // directory's page 1 succeeds, keep its route for all later pages.
+        // An authorized empty page is not a reason to try other hosts.
+        var route:ListRoute?=null
+        var first:JSONObject?=null
+        routeSearch@for(base in hosts)for(variant in queries.indices){
+            val candidate=ListRoute(base,variant)
+            val page=fetch(candidate,1)?:continue
+            route=candidate;first=page
+            break@routeSearch
         }
-        return emptyList()
+        val selected=route?:throw AdapterException(lastError)
+        var json=checkNotNull(first)
+        val files=ArrayList<RemoteFile>()
+        val seenPages=HashSet<List<String>>()
+        var pageNumber=1
+        while(true){
+            budget.nextTimeoutMs()
+            val list=json.getJSONArray("list")
+            val fingerprint=ArrayList<String>()
+            for(i in 0 until list.length()){
+                val item=list.optJSONObject(i)?:throw AdapterException("Invalid share file metadata")
+                val isDir=item.optInt("isdir",0)==1||item.optString("isdir")=="1"
+                val path=item.optString("path")
+                val name=item.optString("server_filename")
+                val id=item.optString("fs_id").takeIf{it.isNotBlank()&&it!="0"}
+                    ?:path.takeIf{it.isNotBlank()}
+                    ?: (directory.orEmpty()+"/"+name)
+                fingerprint.add((if(isDir)"directory:" else "file:")+id)
+                if(isDir){
+                    if(path.isBlank())throw AdapterException("Share directory metadata is incomplete")
+                    files+=listFiles(sharePage,jsToken,shortUrl,logId,path,depth+1,budget,visitedDirectories)
+                }else{
+                    val size=when(val value=item.opt("size")){
+                        is Number->value.toLong()
+                        is String->value.toLongOrNull()?:0L
+                        else->0L
+                    }
+                    // Retain unavailable files as metadata so uniqueness is
+                    // established over the complete share, not usable links.
+                    files+=RemoteFile(name,item.optString("dlink"),size,id)
+                }
+            }
+            if(list.length()>0&&!seenPages.add(fingerprint))
+                throw AdapterException("Share listing repeated a page; original identity is incomplete")
+            val more=when(val flag=json.opt("has_more")?:json.opt("hasMore")){
+                is Boolean->flag
+                is Number->flag.toInt()!=0
+                is String->when(flag.lowercase(Locale.ROOT)){"1","true"->true;"0","false"->false;else->list.length()>=100}
+                else->list.length()>=100
+            }
+            if(!more)return files
+            if(list.length()==0||pageNumber>=100)
+                throw AdapterException("Share listing did not complete within the bounded page limit")
+            pageNumber++
+            json=fetch(selected,pageNumber)?:throw AdapterException("Share page $pageNumber unavailable: $lastError")
+        }
     }
 
     /** Equivalent first-party public-share forms, in conservative order.
      * Do not derive a guessed access token or send a private account cookie to
      * third-party domains. Only the public share's actual jsToken is reused. */
     internal fun shareListQueries(
-        token:String,shortUrl:String,dir:String?,publishedLogId:String?=null
+        token:String,shortUrl:String,dir:String?,publishedLogId:String?=null,page:Int=1
     ):List<String> {
-        require(token.length in 4..512 && shortUrl.length in 3..250)
+        require(token.length in 4..512 && shortUrl.length in 3..250 && page in 1..100)
         val standard=linkedMapOf(
             "app_id" to "250528",
             "jsToken" to token,
             "shorturl" to shortUrl,
-            "page" to "1",
+            "page" to page.toString(),
             "num" to "100"
         )
         standard[if(dir.isNullOrBlank())"root" else "dir"]=
@@ -314,6 +339,7 @@ class TeraBoxResolver(private val http: HttpClient) {
     private data class RemoteFile(
         val name: String,
         val url: String,
-        val size: Long
+        val size: Long,
+        val identity:String
     )
 }

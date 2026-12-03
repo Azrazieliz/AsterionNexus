@@ -78,13 +78,15 @@ class MediaStoreFiles(private val context: Context, private val http: HttpClient
         if (!SyncControl.checkpoint()) throw SyncCancelledException()
         SyncControl.updateMessage("Resolving original file · "+gallery.title.take(90))
         val resolved = if (media.provider.equals("SoraFolder", ignoreCase = true)) {
-            SoraFolderWebResolver(context).resolve(media.url)
+            ResolvedGalleryOriginal(SoraFolderWebResolver(context).resolve(media.url))
         } else {
-            http.resolveDownloadUrl(media.url, media.referer, media.provider)
+            http.resolveOriginalTarget(media.url, media.referer, media.provider)
         }
-        val resolvedReferer = GalleryArchiveRefererPolicy.preferred(media)
+        // Keep the actual published share reference through the HTTP open.
+        // Never substitute a guessed reference after a resolved share denial.
+        val resolvedReferer = resolved.publisherReferer?:GalleryArchiveRefererPolicy.preferred(media)
         SyncControl.updateMessage("Opening original file · "+gallery.title.take(90))
-        openWithFallback(media, resolved, resolvedReferer).use { response ->
+        openWithFallback(media, resolved.url, resolvedReferer,resolved.publisherReferer!=null).use { response ->
             val responseMime = response.contentType?.lowercase()
             if (media.kind == MediaKind.ARCHIVE && responseMime?.startsWith("text/html") == true) {
                 throw InteractiveProviderRequiredException(media.provider ?: "Archive provider", response.finalUrl)
@@ -166,7 +168,8 @@ class MediaStoreFiles(private val context: Context, private val http: HttpClient
     private fun openWithFallback(
         media: MediaRef,
         resolved: String,
-        preferredReferer: String?
+        preferredReferer: String?,
+        exactPublisherReference:Boolean=false
     ): HttpClient.OpenResponse {
         val referers = linkedSetOf<String?>()
         referers += preferredReferer
@@ -175,8 +178,10 @@ class MediaStoreFiles(private val context: Context, private val http: HttpClient
             val uri = URI(resolved)
             uri.scheme + "://" + uri.host + "/"
         }.getOrNull()
-        referers += root
-        referers += null
+        if(!exactPublisherReference){
+            referers += root
+            referers += null
+        }
 
         var last: Throwable? = null
         for (referer in referers) {
