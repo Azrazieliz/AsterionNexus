@@ -199,3 +199,33 @@ taxonomy. A missing historical revision returns a conflict requiring explicit
 reconciliation. No duplicate recognition index or new private-media host is
 introduced. Semantic mapping review and automatic snapshot publication are
 still incomplete.
+
+### Population queries and snapshot-to-snapshot changes
+
+POST /v1/population with account, approved root, recursive (default true),
+media (all/image/video), filters and limit (up to 50). Both read and knowledge
+permission must cover the entire root. Use the same filter values and the
+returned next_cursor until it is null; optionally pin knowledge_revision.
+The bounded scan reads up to 128 catalogue rows per page using the existing
+path primary key, then applies real persisted knowledge filters. It can
+return an empty page with a continuation cursor. Unknown data never matches
+a positive numeric or identity filter; excluded_unknown reports missing
+information encountered. Canonical IDs, not name guesses, drive tag, character,
+creator and series filters. Owner rating filters use only the reconciled
+actual 0–100 score, including zero; rating_status can explicitly select
+unrated, unknown or conflicts. Width, height, size, duration and Fusion
+indexing status are also supported when known. No provider request, original
+download, or recognition index rebuild occurs.
+
+POST /v1/population/changes with account, root, from_knowledge_revision,
+recursive, media and limit. Compare the current and retained previous
+approved immutable publications; both revisions are pinned in the cursor.
+The feed includes changed knowledge (including rating clears), new catalogue
+locations and location_removed_from_snapshot tombstones. Moves appear as a
+location removal plus an upsert with the same stable asset ID when the provider
+ID is unchanged. Apply changes to the location membership of the selected
+snapshot, not as permission to delete media or erase previously known evidence.
+An unavailable historical publication requires reconciliation. An empty page
+may have a cursor. The feed compares the existing snapshot rows in bounded
+pages; it is not a provider event journal and never infers live file deletion.
+Live listing and original access remain independent of catalogue completeness.

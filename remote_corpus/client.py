@@ -123,6 +123,18 @@ class Client:
             request["cursor"]=cursor
         return self.json("/v1/list",request)
 
+    def population(self,account,root,cursor=None,**options):
+        request=dict(account=account,root=root,**options)
+        if cursor is not None:
+            request["cursor"]=cursor
+        return self.json("/v1/population",request)
+
+    def population_changes(self,account,root,from_knowledge_revision,cursor=None,**options):
+        request=dict(account=account,root=root,from_knowledge_revision=from_knowledge_revision,**options)
+        if cursor is not None:
+            request["cursor"]=cursor
+        return self.json("/v1/population/changes",request)
+
     def asset(self, account, asset_id=None, path=None, revision=None):
         request={"account":account}
         for key,value in (("asset_id",asset_id),("path",path),("revision",revision)):

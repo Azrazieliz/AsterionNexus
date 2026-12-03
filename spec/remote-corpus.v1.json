@@ -14,7 +14,9 @@
     "/v1/original": "revision-pinned bounded original bytes, 206",
     "/v1/taxonomy": "existing versioned Nexus taxonomy, explicit separate grant",
     "/v1/knowledge/changes": "up to 100 selected stable asset IDs/revisions; current authorized existing catalogue snapshot only; compare per-asset knowledge_etag; no provider requests",
-    "/v1/taxonomy/changes": "separately granted, signed cursor over canonical IDs; compare current and retained previous immutable knowledge snapshots; upserts including aliases and explicit removals"
+    "/v1/taxonomy/changes": "separately granted, signed cursor over canonical IDs; compare current and retained previous immutable knowledge snapshots; upserts including aliases and explicit removals",
+    "/v1/population": "scoped, revision-pinned existing-catalogue filter query, bounded path-keyset scans",
+    "/v1/population/changes": "scoped snapshot-to-snapshot location and knowledge delta; bounded path-keyset scans, not live deletion proof"
   },
   "taxonomy_mapping": {
     "nexus_namespace": "nexus.fusion",
@@ -82,9 +84,9 @@
     "Existing SQLite database set must be supplied consistently through an owner-authorized mechanism; automatic synchronization not implemented",
     "Live provider does not expose a proven immutable global listing snapshot",
     "Indexed snapshot excludes unindexed files; live access includes them",
-    "Selected-asset knowledge deltas and taxonomy snapshot deltas implemented; no complete population-wide change/deletion journal; unavailable prior snapshot requires reconciliation",
+    "Selected and population snapshot knowledge deltas and taxonomy deltas implemented; no live provider change/deletion journal; unavailable prior snapshot requires reconciliation",
     "Taxonomy mapping and future character sheet publication contracts only; no cross-application write route",
-    "No complete semantic population filters, video timing or all related asset adapters; native persisted tagger evidence and subject regions exposed where present; model version unknown unless stored"
+    "Existing metadata population filters implemented; video timing and all related asset adapters not yet complete; native model version unknown unless stored"
   ],
   "transport": {
     "original_access": "live original bytes, independent of catalogue or knowledge store",
@@ -124,5 +126,39 @@
       "remove"
     ],
     "consistency": "retained immutable existing snapshots; separate taxonomy grant"
+  },
+  "population": {
+    "page_limit": 50,
+    "scan_limit": 128,
+    "media": [
+      "all",
+      "image",
+      "video"
+    ],
+    "filters": [
+      "tag_ids_all",
+      "tag_ids_any",
+      "character_ids",
+      "creator_ids",
+      "series_codes",
+      "owner_rating_min",
+      "owner_rating_max",
+      "rating_status",
+      "width_min",
+      "width_max",
+      "height_min",
+      "height_max",
+      "size_bytes_min",
+      "size_bytes_max",
+      "video_duration_ms_min",
+      "video_duration_ms_max",
+      "fusion_indexed_only"
+    ],
+    "unknown": "positive metadata filters exclude unknowns; excluded_unknown counts missing information encountered while evaluating candidates; an empty page may have next_cursor",
+    "changes": [
+      "upsert",
+      "location_removed_from_snapshot"
+    ],
+    "consistency": "existing approved immutable catalogue/knowledge publications; not a provider deletion journal or a global immutable live snapshot"
   }
 }

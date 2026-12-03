@@ -16,6 +16,7 @@ from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
 from .provider import (CorpusError, TeraBoxReader, checked_scope, cloud_path,
     within, private_file, canonical_json, digest, integer, MAX_RANGE, PAGE_SIZE)
 from .knowledge import Knowledge
+from .population import validated_filters, query_page, changes_page, PAGE_LIMIT
 
 MAX_BODY=64*1024
 MAX_CURSOR=48*1024
@@ -126,34 +127,36 @@ class Gateway:
             roots=[x for x in grant.get("roots",[]) if x.get("path")!="/"]
             return dict(version="1",roots=roots,knowledge_revision=optional_revision(),
                         max_range_bytes=MAX_RANGE)
+        def retained_knowledge(previous_revision,current_revision):
+            if (not isinstance(previous_revision,str) or
+                    len(previous_revision)!=64 or any(c not in "0123456789abcdef" for c in previous_revision)):
+                raise CorpusError("previous_knowledge_revision_required")
+            if not current_revision:
+                raise CorpusError("knowledge_snapshot_unavailable",503)
+            if previous_revision==current_revision:
+                return knowledge
+            history=cfg.get("previous_knowledge",[])
+            if not isinstance(history,list) or len(history)>32:
+                raise CorpusError("knowledge_history_configuration_invalid",503)
+            matches=[]
+            for config in history:
+                if not isinstance(config,dict):
+                    raise CorpusError("knowledge_history_configuration_invalid",503)
+                candidate=Knowledge(config)
+                try:
+                    if candidate.revision()==previous_revision:
+                        matches.append(candidate)
+                except (CorpusError,OSError):
+                    continue
+            if len(matches)!=1:
+                raise CorpusError("previous_knowledge_revision_unavailable",409)
+            return matches[0]
         if route=="/v1/taxonomy/changes":
             if grant.get("taxonomy") is not True:
                 raise CorpusError("taxonomy_not_authorized",403)
             previous_revision=body.get("from_knowledge_revision")
             current_revision=knowledge.revision()
-            if not isinstance(previous_revision,str) or len(previous_revision)!=64:
-                raise CorpusError("previous_knowledge_revision_required")
-            if not current_revision:
-                raise CorpusError("taxonomy_snapshot_unavailable",503)
-            if previous_revision==current_revision:
-                previous=knowledge
-            else:
-                history=cfg.get("previous_knowledge",[])
-                if not isinstance(history,list) or len(history)>32:
-                    raise CorpusError("knowledge_history_configuration_invalid",503)
-                matches=[]
-                for config in history:
-                    if not isinstance(config,dict):
-                        raise CorpusError("knowledge_history_configuration_invalid",503)
-                    candidate=Knowledge(config)
-                    try:
-                        if candidate.revision()==previous_revision:
-                            matches.append(candidate)
-                    except (CorpusError,OSError):
-                        continue
-                if len(matches)!=1:
-                    raise CorpusError("previous_knowledge_revision_unavailable",409)
-                previous=matches[0]
+            previous=retained_knowledge(previous_revision,current_revision)
             context=["taxonomy_changes",previous_revision,current_revision]
             state=resume(context)
             page=knowledge.taxonomy_changes(previous,state["after"] if state else "",
@@ -174,6 +177,40 @@ class Gateway:
             return page
         scope=checked_scope(body.get("account"))
         roots=self.roots(cfg,grant,scope,"read")
+        if route in ("/v1/population","/v1/population/changes"):
+            root=self.authorize(cfg,grant,scope,body.get("root"),"read")
+            self.authorize(cfg,grant,scope,root,"knowledge")
+            recursive=body.get("recursive",True)
+            media=body.get("media","all")
+            if type(recursive) is not bool or media not in ("all","image","video"):
+                raise CorpusError("invalid_population_scope")
+            limit=min(PAGE_LIMIT,integer(body.get("limit",50),"limit",1))
+            current_revision=knowledge.revision()
+            expected=body.get("knowledge_revision")
+            if expected is not None and expected!=current_revision:
+                raise CorpusError("knowledge_snapshot_changed",409)
+            if route=="/v1/population":
+                filters=validated_filters(body.get("filters",{}))
+                context=["population",scope,root,recursive,media,filters,current_revision]
+                state=resume(context)
+                page=query_page(knowledge,scope,root,state["after"] if state else "",
+                                recursive,media,filters,limit)
+                if page["knowledge_revision"]!=current_revision:
+                    raise CorpusError("knowledge_snapshot_changed",409)
+            else:
+                if "filters" in body:
+                    raise CorpusError("population_change_filters_not_supported")
+                previous_revision=body.get("from_knowledge_revision")
+                previous=retained_knowledge(previous_revision,current_revision)
+                context=["population_changes",scope,root,recursive,media,previous_revision,current_revision]
+                state=resume(context)
+                page=changes_page(knowledge,previous,scope,root,state["after"] if state else "",
+                                  recursive,media,limit)
+                if page["from_knowledge_revision"]!=previous_revision or page["to_knowledge_revision"]!=current_revision:
+                    raise CorpusError("knowledge_snapshot_changed",409)
+            page["next_cursor"]=cursor(dict(context=context,after=page["last_scanned_path"])) if page.pop("more") else None
+            check()
+            return dict(version="1",**page)
         if route=="/v1/knowledge/changes":
             knowledge_roots=self.roots(cfg,grant,scope,"knowledge")
             requests=body.get("assets")
