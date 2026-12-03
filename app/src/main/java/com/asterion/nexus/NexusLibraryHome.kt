@@ -98,19 +98,26 @@ internal fun NexusLibraryHome(
             runCatching { registry.recentContinuation(false, 4) }.getOrDefault(emptyList())
         } else emptyList()
     }
-    val recentMedia by produceState(emptyMap<String,List<NexusRegistry.Item>>(),refresh,resumeEpoch) {
-        value=withContext(Dispatchers.IO){runCatching{
-            val connected=FgTeraboxClient.accounts(activity).map{it.scope}.toSet()
-            listOf("Images","Videos","Books").associateWith{category->
-                registry.searchPage("",0,48,category)
-                    .filter{it.sourceKind!="cloud-verified"||it.accountKey in connected}
-                    .distinctBy{it.sha256}.take(if(category=="Images")6 else 4)
+    var localMediaFailed by remember{mutableStateOf(false)}
+    val recentMedia by produceState<Map<String,List<NexusRegistry.Item>>?>(null,refresh,resumeEpoch) {
+        try{
+            value=withContext(Dispatchers.IO){
+                val connected=FgTeraboxClient.accounts(activity).map{it.scope}.toSet()
+                listOf("Images","Videos","Books").associateWith{category->
+                    // Do not surface temporary publication copies or evicted
+                    // originals as device media. Keep verified cloud receipts
+                    // as a fallback when a folder listing is not available.
+                    val device=registry.searchDevicePage("",0,48,category)
+                    val verified=if(connected.isEmpty())emptyList() else registry.searchPage("",0,48,category)
+                        .filter{it.sourceKind=="cloud-verified"&&it.accountKey in connected}
+                    (device+verified).distinctBy{it.sha256}.take(if(category=="Images")6 else 8)
+                }
             }
-        }.getOrDefault(emptyMap())}
+            localMediaFailed=false
+        }catch(cancelled:CancellationException){throw cancelled}
+        catch(_:Exception){localMediaFailed=true}
     }
-    val recentArtwork=recentMedia["Images"].orEmpty()
-    val recentVideos=recentMedia["Videos"].orEmpty()
-    val recentBooks=recentMedia["Books"].orEmpty()
+    val recentArtwork=recentMedia?.get("Images").orEmpty()
     var homeLoading by remember{mutableStateOf(true)}
     var unavailableAccounts by remember{mutableIntStateOf(0)}
     val cloudHome by produceState(emptyList<FgTeraboxSearchIndex.HomeMedia>(),refresh,resumeEpoch){
@@ -156,6 +163,18 @@ internal fun NexusLibraryHome(
     val watchingUris=watching.map{it.uri().toString()}.toSet()
     val cloudVideos=cloudHome.filter{it.kind=="video"&&it.uri().toString() !in watchingUris}.take(4)
     val cloudBooks=cloudHome.filter{it.kind in setOf("book","comic","pdf")&&it.uri().toString() !in readingUris}.take(4)
+    fun recentRegistry(category:String,continuing:List<NexusRegistry.Continuation>,listed:Boolean):List<NexusRegistry.Item>{
+        val continuingHashes=continuing.mapNotNull{entry->
+            entry.uri().takeIf{it.authority==activity.packageName+".library"&&
+                it.pathSegments.firstOrNull()=="original"}?.lastPathSegment
+        }.toSet()
+        return recentMedia?.get(category).orEmpty().filter{
+            it.sha256 !in continuingHashes&&(!listed||it.sourceKind!="cloud-verified")
+        }.take(4)
+    }
+    val recentVideos=recentRegistry("Videos",watching,cloudVideos.isNotEmpty())
+    val recentBooks=recentRegistry("Books",reading,cloudBooks.isNotEmpty())
+
     if(customization)androidx.compose.material3.AlertDialog(
         onDismissRequest=onCloseCustomization,
         title={Text("Home content")},
@@ -237,7 +256,7 @@ internal fun NexusLibraryHome(
             }
             staggeredItems(recentArtwork.drop(1),key={"recent:"+it.locationId}){entry->HomeRegistryMediaTile(entry,onRead)}
         }
-        if(cloudVideos.isNotEmpty()||(recentVideos.isNotEmpty()&&watching.isEmpty())){
+        if(cloudVideos.isNotEmpty()||recentVideos.isNotEmpty()){
             item(span=StaggeredGridItemSpan.FullLine){
                 Row(Modifier.fillMaxWidth().padding(horizontal=14.dp),verticalAlignment=Alignment.CenterVertically){
                     Text("Videos",Modifier.weight(1f),color=NexusVisual.text,fontWeight=FontWeight.Medium,fontSize=18.sp)
@@ -254,11 +273,16 @@ internal fun NexusLibraryHome(
                     }
                 }
             }
-            if(cloudVideos.isEmpty()&&watching.isEmpty()){
-                staggeredItems(recentVideos,key={"video:"+it.locationId}){entry->HomeRegistryMediaTile(entry,onRead)}
+            recentVideos.take((4-cloudVideos.size).coerceAtLeast(0)).chunked(2).forEach{entries->
+                item(key="home-registry-videos:"+entries.first().locationId,span=StaggeredGridItemSpan.FullLine){
+                    Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(2.dp)){
+                        entries.forEach{entry->Box(Modifier.weight(1f)){HomeRegistryMediaTile(entry,onRead)}}
+                        if(entries.size==1)Spacer(Modifier.weight(1f))
+                    }
+                }
             }
         }
-        if(cloudBooks.isNotEmpty()||(recentBooks.isNotEmpty()&&reading.isEmpty())){
+        if(cloudBooks.isNotEmpty()||recentBooks.isNotEmpty()){
             item(span=StaggeredGridItemSpan.FullLine){
                 Row(Modifier.fillMaxWidth().padding(horizontal=14.dp),verticalAlignment=Alignment.CenterVertically){
                     Text("Books",Modifier.weight(1f),color=NexusVisual.text,fontWeight=FontWeight.Medium,fontSize=18.sp)
@@ -266,18 +290,21 @@ internal fun NexusLibraryHome(
                 }
             }
             if(cloudBooks.isNotEmpty())staggeredItems(cloudBooks,key={homeMediaKey(it)}){entry->HomeCloudMediaTile(entry,onRead)}
-            else if(reading.isEmpty())staggeredItems(recentBooks,key={"book:"+it.locationId}){entry->HomeRegistryMediaTile(entry,onRead)}
+            staggeredItems(recentBooks.take((4-cloudBooks.size).coerceAtLeast(0)),key={"book:"+it.locationId}){
+                entry->HomeRegistryMediaTile(entry,onRead)
+            }
         }
         if (status.isNotBlank()) item(span=StaggeredGridItemSpan.FullLine) { Text(status, style = MaterialTheme.typography.bodySmall) }
         if(unavailableAccounts>0)item(span=StaggeredGridItemSpan.FullLine){
             Text("Some library accounts are unavailable",color=NexusVisual.muted,fontSize=12.sp,
                 modifier=Modifier.padding(12.dp))
         }
-        if(reading.isEmpty()&&watching.isEmpty()&&recentMedia.values.all{it.isEmpty()}&&cloudHome.isEmpty())item(span=StaggeredGridItemSpan.FullLine){
+        if(reading.isEmpty()&&watching.isEmpty()&&recentMedia?.values.orEmpty().all{it.isEmpty()}&&cloudHome.isEmpty())item(span=StaggeredGridItemSpan.FullLine){
             Column(Modifier.fillMaxWidth().padding(20.dp),horizontalAlignment=Alignment.CenterHorizontally){
-                if(homeLoading)LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp))
+                if(homeLoading||(recentMedia==null&&!localMediaFailed))LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp))
                 else{
-                    Text("No media available in the folders checked",color=NexusVisual.muted,fontSize=14.sp)
+                    Text(if(localMediaFailed||unavailableAccounts>0)"Library media could not be loaded"
+                        else "No media available in the folders checked",color=NexusVisual.muted,fontSize=14.sp)
                     TextButton(onClick={onRoute("Folders")}){Text("Browse library")}
                 }
             }

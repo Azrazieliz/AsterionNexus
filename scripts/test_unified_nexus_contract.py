@@ -130,6 +130,13 @@ def check():
     assert 'fun select(target:String,choice:String)' in shell and 'onRoute("Cloud")' in shell and 'openSpecialist("CloudConnect")' in shell, "Source workflows must remain reachable"
     assert 'AnimatedVisibility(visible=(!librarySearch||!showSearch)&&(chromeVisible||showMore||showTools||showStorage)' in shell and 'nestedScroll(scrollObserver)' in shell and 'chromeVisible=false;scrollEpoch++' in shell, "Contextual controls must yield to scrolling"
     assert 'val ratio=thumbnail?.let{' in shell, "Media tiles must preserve original aspect ratio"
+    home=(APP/"java/com/asterion/nexus/NexusLibraryHome.kt").read_text(encoding="utf-8")
+    assert 'registry.searchDevicePage("",0,48,category)' in home, "Never surface publication staging on Home"
+    assert 'recentRegistry("Videos",watching,cloudVideos.isNotEmpty())' in home
+    assert 'recentRegistry("Books",reading,cloudBooks.isNotEmpty())' in home
+    assert 'recentVideos.isNotEmpty()&&watching.isEmpty()' not in home
+    assert 'recentBooks.isNotEmpty()&&reading.isEmpty()' not in home
+    assert 'if(homeLoading||(recentMedia==null&&!localMediaFailed))' in home
     registry=(APP/"java/com/asterion/nexus/NexusRegistry.java").read_text(encoding="utf-8")
     assert 'searchPage(String query,int offset,int limit,String category)' in registry
     assert 'val chosenCategory=category' in shell and 'loadPage(reset=true)' in shell
