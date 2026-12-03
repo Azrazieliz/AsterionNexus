@@ -19,7 +19,7 @@ from .knowledge import Knowledge
 from .population import validated_filters, query_page, changes_page, PAGE_LIMIT
 from .mapping import MappingLedger
 from .publication import publication_config
-from .grants import matches_credential, authorization_revision
+from .grants import matches_credential, authorization_revision, account_read_scopes
 from . import concepts, asset_evidence
 
 MAX_BODY=64*1024
@@ -60,6 +60,8 @@ class Gateway:
         checked_scope(scope)
         if scope not in cfg.get("accounts",{}):
             raise CorpusError("account_not_authorized",403)
+        if permission=="read" and scope in account_read_scopes(grant):
+            return ["/"]
         allowed=[]
         for binding in grant.get("roots",[]):
             if binding.get("account")==scope and permission in binding.get("permissions",[]):
@@ -106,6 +108,10 @@ class Gateway:
 
     def run(self,token,route,body):
         cfg,grant,grant_revision=self.authenticate(token)
+        # Client-supplied approval flags never authorize provider mutations.
+        if route in ("/v1/add","/v1/upload","/v1/copy","/v1/move","/v1/delete","/v1/rename",
+                     "/v1/share","/v1/create","/v1/mkdir","/v1/overwrite"):
+            raise CorpusError("provider_mutation_not_authorized",403)
         def check():
             _,_,current=self.authenticate(token)
             if not hmac.compare_digest(current,grant_revision):
@@ -134,7 +140,11 @@ class Gateway:
                 return None
         if route=="/v1/scopes":
             roots=[x for x in grant.get("roots",[]) if x.get("path")!="/"]
+            roots.extend(dict(account=account,path="/",permissions=["read"],account_wide_read=True)
+                         for account in account_read_scopes(grant) if account in cfg.get("accounts",{}))
             return dict(version="1",roots=roots,knowledge_revision=optional_revision(),
+                        account_actions=dict(retrieve="granted",add="explicit_owner_approval_required_unavailable",
+                                             copy="explicit_owner_approval_required_unavailable",move="denied",delete="denied"),
                         grant_id=grant.get("grant_id"),grant_expires_at=grant.get("expires_at"),max_range_bytes=MAX_RANGE)
         def retained_knowledge(previous_revision,current_revision):
             if (not isinstance(previous_revision,str) or
@@ -305,6 +315,11 @@ class Gateway:
         reader=self.reader_factory(scope,cfg.get("accounts",{}).get(scope,{}))
         verified_roots=set()
         def verify_live_root(path):
+            # Account-wide read is an explicit grant on the existing verified
+            # account, not on a particular folder. Refresh still verifies the
+            # original account binding before replacing its provider session.
+            if scope in account_read_scopes(grant):
+                return
             # Stable machine grants pin the actual provider directory ID.
             # Do not silently authorize a newly created replacement folder.
             for binding in grant.get("roots",[]):

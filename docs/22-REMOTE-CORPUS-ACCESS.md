@@ -22,7 +22,7 @@ Verify actual canonical folder paths on the authorized host before granting them
 Create the local bearer and cursor secrets using the host's secure secret
 management. Only the bearer SHA-256 belongs in the private grant configuration;
 the client receives its own bearer via an authorized secure channel. Each grant
-has an explicit expiration epoch and independently scoped roots. To revoke,
+has an explicit expiration epoch and independently scoped roots, or an explicit owner-authorized account read scope. To revoke,
 atomically replace the private configuration with the grant removed/revoked.
 The service rereads it on requests and before releasing each original range.
 Do not use the example placeholders as credentials or grant paths.
@@ -34,7 +34,7 @@ Configuration keys:
   independently limited to the existing provider's credential hosts.
 - grants: [{token_sha256, expires_at, revoked, taxonomy, roots:
   [{account, path, permissions:["read","knowledge"]}]}]. Omit knowledge when
-  original-only access is required. No "/" account-wide grant.
+  original-only access is required. An explicit local authorize-account-read operation may extend an existing verified grant to an account-wide read scope. Ordinary root grants still cannot use "/".
 - cursor_key_file: owner-only random binary secret of at least 32 bytes.
 - knowledge (optional): {snapshot_id, catalogue, registry, fusion}, paths to
   the existing consistent owner-authorized read-only SQLite database set.
@@ -468,3 +468,31 @@ encoded dimensions and full checksum, and resumes at a nonzero offset.
 The diagnostic emits no paths, IDs, credential or private image data.
 It is a host-local provider test, not remote network/TLS or full RC08
 acceptance. Repeat for the exact authorized Cosplay root only when known.
+
+## Owner-approved account-wide original access (2026-12-03)
+
+The owner explicitly supersedes the earlier folder-only limitation for the
+already connected TeraBox account. Read/list/resolve/stream operations may cover
+the entire connected account. The permission is **not** granted automatically
+to every configured account, and no new provider account or public share is
+created. The local trusted operator invokes authorize-account-read with the
+existing grant_id, account namespace and authorization value
+owner_explicit_account_read_only. Before changing the private grant, the
+operation verifies login, its existing canonical account binding(s), and the
+provider root listing. This does not read media or print directory contents.
+
+The resulting account_read_scopes field is separate from folder roots.
+A /v1/scopes entry with path "/" and account_wide_read=true allows live
+enumeration from "/" or any folder in that same account. Read access no longer
+depends on the initial folder remaining present. Explicit knowledge/taxonomy
+grants do not expand. Existing credential expiry/revocation applies, and the
+grant scope revision changes. Session replacement still verifies existing
+canonical account bindings; if these no longer exist, independent account
+verification is required.
+
+No provider mutation is authorized by this read grant. Delete, move, rename,
+overwrite, and sharing are denied. Add/upload and copy may only be implemented
+and executed after a separate explicit owner approval of the concrete action;
+these execution paths are currently unavailable. A client-supplied approval
+flag cannot grant any write operation. No account data is modified by the
+account-read extension.

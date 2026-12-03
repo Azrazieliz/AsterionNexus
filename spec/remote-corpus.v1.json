@@ -7,7 +7,7 @@
     "revision": "digest of scope/object ID/size/server modification time/provider MD5; metadata-only when checksum unknown"
   },
   "operations": {
-    "/v1/scopes": "approved roots",
+    "/v1/scopes": "approved folder bindings and explicitly owner-authorized account-wide read scopes; separate knowledge permissions and mutation policy",
     "/v1/list": "live page-checked recursive enumeration or existing indexed snapshot keyset",
     "/v1/asset": "fresh asset metadata and existing knowledge",
     "/v1/manifest": "bounded selected asset metadata batch",
@@ -235,5 +235,22 @@
     "mode": "trusted host local enrollment; independently authorized provider credential file; existing Nexus account UUID and exact owner-confirmed provider directory IDs",
     "session_replacement": "verify all active pinned root identities before atomically replacing credential file reference; no scope expansion",
     "rc08_runner": "two explicitly selected original image streams; actual encoded header dimensions and independent checksum; pagination, stable ID, rating, taxonomy, scope denial; separate real revocation receipt and operator phone-unavailable attestation"
+  },
+  "account_access_policy": {
+    "owner_revision": "2026-12-03",
+    "account_wide_read": "Explicit local owner authorization may extend a verified existing account's machine grant to all folders and original retrieval; never implicit or cross-account.",
+    "credential_binding": "Use the existing independently authorized provider session. Verify enrolled account anchor and live root listing before upgrade. Session replacement retains verification of existing canonical account bindings.",
+    "knowledge": "Unchanged separately granted roots and taxonomy permissions.",
+    "provider_mutations": {
+      "delete": "denied",
+      "move": "denied",
+      "rename": "denied",
+      "overwrite": "denied",
+      "share": "denied",
+      "add": "only after separately reviewed explicit owner authorization; execution not implemented",
+      "copy": "only after separately reviewed explicit owner authorization; execution not implemented"
+    },
+    "client_supplied_approval": "Never authorizes a mutation. No provider write operation is exposed.",
+    "revocation": "Existing machine revocation and expiry apply to the entire read grant; scope changes invalidate cursors."
   }
 }

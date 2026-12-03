@@ -141,6 +141,55 @@ def create(config_path,request,reader_factory=TeraBoxReader):
         save()
         return dict(grant_id=grant["grant_id"],expires_at=grant["expires_at"],roots=roots)
 
+def account_read_scopes(grant):
+    values=grant.get("account_read_scopes",[])
+    if not isinstance(values,list) or len(values)>16 or len(values)!=len(set(values)):
+        raise CorpusError("invalid_account_read_scope",503)
+    return [checked_scope(x) for x in values]
+
+def authorize_account_read(config_path,request,reader_factory=TeraBoxReader):
+    """Explicit trusted-host owner operation. Extend the existing grant only.
+    The existing account binding is verified before broadening read scope;
+    knowledge grants and provider credentials are not modified. No writes
+    to provider storage are performed, even if a caller requests them."""
+    if (not isinstance(request,dict) or set(request)!={"grant_id","account","authorization"}
+            or request["authorization"]!="owner_explicit_account_read_only"):
+        raise CorpusError("explicit_account_read_authorization_required",403)
+    account=checked_scope(request["account"])
+    with _edit(config_path) as (config,save):
+        grant=_find(config,request["grant_id"])
+        if grant.get("revoked") or grant.get("expires_at",0)<=time.time():
+            raise CorpusError("machine_grant_revoked_or_expired",403)
+        if account not in config.get("accounts",{}):
+            raise CorpusError("account_not_authorized",403)
+        scopes=account_read_scopes(grant)
+        if account in scopes:
+            return dict(grant_id=grant["grant_id"],account_read_enabled=True,
+                        changed=False,provider_mutations_performed=0)
+        anchors=[r for r in grant.get("roots",[]) if r.get("account")==account
+                 and "read" in r.get("permissions",[]) and r.get("provider_directory_id")
+                 and r.get("path")!="/"]
+        if not anchors:
+            raise CorpusError("verified_existing_account_binding_required",409)
+        reader=reader_factory(account,config["accounts"][account])
+        if not reader.check_login():
+            raise CorpusError("provider_session_expired",403)
+        # Match the already enrolled account before any scope expansion.
+        # This is an enrollment proof, not a folder dependency for reads.
+        for anchor in anchors:
+            current=reader.directory_identity(anchor["path"])
+            if (current.get("account")!=account or current.get("path")!=anchor["path"]
+                    or current.get("folder") is not True
+                    or current.get("asset_id")!=anchor["provider_directory_id"]):
+                raise CorpusError("canonical_root_conflict",409)
+        # Verify the authorized provider account's actual root listing.
+        # Never output root contents in the grant operation receipt.
+        reader.list_page("/",1)
+        grant["account_read_scopes"]=sorted(scopes+[account])
+        save()
+        return dict(grant_id=grant["grant_id"],account_read_enabled=True,
+                    changed=True,provider_mutations_performed=0)
+
 def rotate(config_path,request):
     if not isinstance(request,dict):
         raise CorpusError("invalid_grant_request")
@@ -209,7 +258,7 @@ def matches_credential(grant,key,now):
 def main():
     parser=argparse.ArgumentParser(description="Authorized trusted-host Nexus machine grants")
     parser.add_argument("--config",required=True)
-    parser.add_argument("command",choices=["create","rotate","revoke"])
+    parser.add_argument("command",choices=["create","rotate","revoke","authorize-account-read"])
     parser.add_argument("--request-file",required=True)
     parser.add_argument("--receipt-file",help="Optional new private operation receipt")
     args=parser.parse_args()
@@ -217,7 +266,7 @@ def main():
         request=json.loads(private_file(args.request_file,64*1024))
         if args.receipt_file and os.path.lexists(args.receipt_file):
             raise CorpusError("grant_receipt_exists",409)
-        result={"create":create,"rotate":rotate,"revoke":revoke}[args.command](args.config,request)
+        result={"create":create,"rotate":rotate,"revoke":revoke,"authorize-account-read":authorize_account_read}[args.command](args.config,request)
         if args.receipt_file:
             _checkpoint(Path(args.receipt_file),result)
             print(json.dumps({"receipt_saved":True,"grant_id":result["grant_id"]}))
