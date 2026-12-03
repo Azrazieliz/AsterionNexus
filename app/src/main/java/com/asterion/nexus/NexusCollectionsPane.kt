@@ -66,6 +66,11 @@ private fun collectionCover(ctx:android.content.Context,item:CollectionMedia):Bi
         val original=NexusRegistry(ctx).find(item.sha)?:return null
         return NexusContentThumbnail.load(ctx,original)
     }
+    if(item.mime.startsWith("video/")&&item.uri.authority!=com.openlocal.office.core.FgTeraboxDocumentsProvider.AUTHORITY){
+        val file=if(item.uri.scheme=="file")item.uri.path?.let{java.io.File(it)} else null
+        return com.openlocal.office.core.FgRounderVideoPreviews.local(ctx,item.uri,file?.length()?:-1L,file?.lastModified()?:0L)
+            .use{com.openlocal.office.core.FgRounderOriginalPreviews.decodePreview(it)}
+    }
     if(item.mime.startsWith("image/")||item.mime.startsWith("video/"))
         return NexusMediaPreviews.load(ctx,item.uri)
     com.openlocal.office.core.ReaderCovers.open(ctx,item.uri,item.title,

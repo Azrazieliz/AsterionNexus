@@ -338,16 +338,18 @@ private fun searchPreview(match:FolderMatch):Bitmap?{
             match.modified,match.objectId,match.book)
     }
     val preview by key(match.version){produceState<Bitmap?>(warm,match.version){
-        if(warm!=null)return@produceState
-        value=try{
-            runInterruptible(Dispatchers.IO){
-                if(match.book)ReaderCovers.load(context,match.uri,match.name,match.size,match.modified,match.objectId)
-                else NexusMediaPreviews.load(context,match.uri,match.version,match.size,match.modified,
-                    match.parent,match.page,objectId=match.objectId)
-            }
-        }catch(cancelled:CancellationException){throw cancelled}
-        catch(_:Exception){null}
-        catch(_:OutOfMemoryError){null}
+        if(match.book){
+            if(warm==null)value=try{
+                runInterruptible(Dispatchers.IO){
+                    ReaderCovers.load(context,match.uri,match.name,match.size,match.modified,match.objectId)
+                }
+            }catch(cancelled:CancellationException){throw cancelled}
+            catch(_:Exception){null}
+            catch(_:OutOfMemoryError){null}
+        }else{
+            NexusMediaPreviews.progressive(context,match.uri,match.version,match.size,match.modified,
+                match.parent,match.page,match.objectId,warm){value=it}
+        }
     }}
     return preview
 }

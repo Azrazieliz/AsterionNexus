@@ -140,13 +140,15 @@ internal object NexusPreviewSimulation {
             val entered=java.util.concurrent.CountDownLatch(2)
             val release=java.util.concurrent.CountDownLatch(1)
             val keys=ArrayList<String>()
-            val shards=HashSet<Int>()
+            var commonShard:Int?=null
+            val stripes=HashSet<Int>()
             var serial=0
             while(keys.size<3){
                 val key="quick-lane-fixture:"+System.nanoTime()+":"+(serial++)
-                val shard=(java.security.MessageDigest.getInstance("SHA-256")
-                    .digest(key.toByteArray(Charsets.UTF_8))[0].toInt() and 255)%32
-                if(shards.add(shard))keys.add(key)
+                val digest=java.security.MessageDigest.getInstance("SHA-256").digest(key.toByteArray(Charsets.UTF_8))
+                val shard=(digest[0].toInt() and 255)%32
+                if(commonShard==null)commonShard=shard
+                if(commonShard==shard&&stripes.add((digest[1].toInt() and 255) ushr 4))keys.add(key)
             }
             try{
                 val slow=(0..1).map{i->fastPool.submit<Bitmap>{
@@ -186,7 +188,8 @@ internal object NexusPreviewSimulation {
             com.openlocal.office.core.FgDerivedPreviewCache.clearMemory()
             check(com.openlocal.office.core.FgDerivedPreviewCache.hasCached(context,key)){"Persistent preview was not discoverable after decoded-memory eviction"}
             check(!com.openlocal.office.core.FgDerivedPreviewCache.hasCached(context,key+":unseen")){"Unknown revision incorrectly reported cached"}
-            val diskPreview=load(key)
+            val diskPreview=checkNotNull(com.openlocal.office.core.FgDerivedPreviewCache.loadCached(context,key))
+            check(com.openlocal.office.core.FgDerivedPreviewCache.loadCached(context,key+":unseen")==null)
             check(diskPreview.width==1440&&diskPreview.height==945&&generated.get()==1){"Disk hit regenerated the source"}
             val after=com.openlocal.office.core.FgDerivedPreviewCache.statistics()
             check(after.getLong("memory_hits")>before.getLong("memory_hits")&&after.getLong("disk_hits")>before.getLong("disk_hits"))

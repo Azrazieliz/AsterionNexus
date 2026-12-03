@@ -18,11 +18,15 @@ class FirstReadTest(unittest.TestCase):
 
     def test_original_smoke_without_knowledge(self):
         class Gateway:
+            wide=False
             def run(self,token,route,body):
                 if route=="/v1/scopes":
+                    if self.wide:
+                        return dict(roots=[dict(account=SCOPE,path="/",account_wide_read=True,permissions=["read"])])
                     return dict(roots=[dict(account=SCOPE,path=ROOT,
                         provider_directory_id="terabox:"+SCOPE+":111",permissions=["read"])])
-                asset=image(ROOT+"/fixture.png",9)
+                asset=image((body.get("root") or ROOT).rstrip("/")+"/fixture.png",9)
+                if "path" in body:asset=image(body["path"],9)
                 asset.pop("knowledge")
                 if route=="/v1/list":
                     return dict(state="page",items=[asset],next_cursor=None)
@@ -39,3 +43,9 @@ class FirstReadTest(unittest.TestCase):
         self.assertNotIn("asset_id",proof)
         with self.assertRaises(CorpusError):
             verify(Gateway(),"fixture-only-token","/Other")
+        wide=Gateway()
+        wide.wide=True
+        for root in ("/","/Other"):
+            self.assertTrue(verify(wide,"fixture-only-token",root,account=SCOPE)["provider_checksum_verified"])
+        with self.assertRaises(CorpusError):
+            verify(wide,"fixture-only-token","/Other",account="wrong-account")

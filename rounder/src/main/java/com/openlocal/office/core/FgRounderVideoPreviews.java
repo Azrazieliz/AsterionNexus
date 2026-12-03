@@ -27,10 +27,7 @@ public final class FgRounderVideoPreviews {
     private FgRounderVideoPreviews(){}
 
     public static boolean isVideo(String name){
-        if(name==null)return false;
-        String lower=name.toLowerCase(Locale.ROOT);
-        return lower.endsWith(".mp4")||lower.endsWith(".webm")||
-            lower.endsWith(".mkv")||lower.endsWith(".mov")||lower.endsWith(".avi");
+        return name!=null&&FgTeraboxClient.mime(name).startsWith("video/");
     }
     public static Bitmap frame(MediaMetadataRetriever retriever){
         int width=0,height=0,rotation=0;

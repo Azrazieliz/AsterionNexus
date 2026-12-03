@@ -33,7 +33,7 @@ public final class FgTeraboxClient {
     private final String fixedScope;
     private static final String DEFAULT_PREFS="fg_terabox_secure";
     private static final String ACCOUNTS_PREFS="fg_terabox_account_slots";
-    private final java.util.concurrent.atomic.AtomicInteger thumbnailWrites=
+    private static final java.util.concurrent.atomic.AtomicInteger thumbnailWrites=
         new java.util.concurrent.atomic.AtomicInteger();
     private final Map<String,String> thumbUrls=Collections.synchronizedMap(
         new LinkedHashMap<String,String>(1200,0.75f,true){
@@ -95,18 +95,22 @@ public final class FgTeraboxClient {
         }
         return result;
     }
+    private static final android.util.LruCache<String,FgTeraboxClient> scopedClients=new android.util.LruCache<>(8);
     public static FgTeraboxClient forScope(Context context,String scope)throws IOException{
         if(!validScope(scope))throw new IOException("Cloud account identity unavailable");
-        FgTeraboxClient primary=new FgTeraboxClient(context);
-        if(primary.configured()&&scope.equals(primary.metadataScope())){
-            FgTeraboxClient pinned=new FgTeraboxClient(context,null,scope);
-            pinned.requireScope(scope);return pinned;
+        synchronized(scopedClients){
+            FgTeraboxClient client=scopedClients.get(scope);
+            if(client==null){
+                SharedPreferences primary=context.getSharedPreferences(DEFAULT_PREFS,Context.MODE_PRIVATE);
+                String slot=scope.equals(primary.getString("preview_scope",""))?null:scope;
+                client=new FgTeraboxClient(context,slot,scope);
+            }
+            if(client.accountSlot!=null&&!context.getSharedPreferences(ACCOUNTS_PREFS,Context.MODE_PRIVATE).contains(scope))
+                throw new IOException("Cloud account is no longer authorized");
+            client.requireScope(scope);
+            scopedClients.put(scope,client);
+            return client;
         }
-        if(!context.getSharedPreferences(ACCOUNTS_PREFS,Context.MODE_PRIVATE).contains(scope))
-            throw new IOException("Cloud account is no longer authorized");
-        FgTeraboxClient account=new FgTeraboxClient(context,scope,scope);
-        account.requireScope(scope);
-        return account;
     }
     public void requireScope(String scope)throws IOException{
         if(!configured()||!validScope(scope)||!scope.equals(metadataScope())||
@@ -881,6 +885,7 @@ public final class FgTeraboxClient {
             for(int redirect=0;redirect<7;redirect++){
                 if(!"https".equalsIgnoreCase(url.getProtocol()))
                     throw new IOException("Insecure TeraBox media redirect");
+                FgProviderRateGate.admit(app);
                 HttpURLConnection c=(HttpURLConnection)url.openConnection();
                 c.setInstanceFollowRedirects(false);
                 c.setConnectTimeout(9000);
@@ -897,6 +902,7 @@ public final class FgTeraboxClient {
                     c.setRequestProperty("Cookie",cookie());
                 try{
                     int status=c.getResponseCode();
+                    if(status==429)throw FgProviderRateGate.throttle(app,c.getHeaderField("Retry-After"));
                     if(status>=300&&status<400){
                         String location=c.getHeaderField("Location");
                         if(location==null||location.isEmpty())
@@ -948,6 +954,7 @@ public final class FgTeraboxClient {
             for(int redirect=0;redirect<7;redirect++){
                 if(!"https".equalsIgnoreCase(url.getProtocol()))
                     throw new IOException("Insecure TeraBox range redirect");
+                FgProviderRateGate.admit(app);
                 HttpURLConnection c=(HttpURLConnection)url.openConnection();
                 c.setInstanceFollowRedirects(false);
                 c.setConnectTimeout(9000);c.setReadTimeout(30000);
@@ -962,6 +969,7 @@ public final class FgTeraboxClient {
                     c.setRequestProperty("Cookie",cookie());
                 try{
                     int status=c.getResponseCode();
+                    if(status==429)throw FgProviderRateGate.throttle(app,c.getHeaderField("Retry-After"));
                     if(status>=300&&status<400){
                         String location=c.getHeaderField("Location");
                         if(location==null||location.isEmpty())throw new IOException("Missing redirect");
@@ -1012,12 +1020,12 @@ public final class FgTeraboxClient {
     }
     private File coverDir() throws IOException{
         File dir=new File(app.getFilesDir(),"terabox-thumbnails-v4");
-        if(!dir.isDirectory()&&!dir.mkdirs())throw new IOException("Private thumbnail cache unavailable");
+        if(!dir.isDirectory()&&!dir.mkdirs()&&!dir.isDirectory())throw new IOException("Private thumbnail cache unavailable");
         return dir;
     }
     private void pruneCovers(File shard){
         File[] files=shard.listFiles((d,name)->name.endsWith(".jpg"));
-        if(files==null||files.length<20)return;
+        if(files==null)return;
         // 256 independent hash shards keep each maintenance pass bounded
         // even for 300,000+ private thumbnails. Leave most device space free.
         long quota=Math.min(12L*1024*1024*1024,
@@ -1075,7 +1083,7 @@ public final class FgTeraboxClient {
         File dir=coverDir();
         String key=cacheId(scope+":"+safe+(revision==null||revision.isEmpty()?"":":"+revision));
         File shard=new File(dir,key.substring(0,2));
-        if(!shard.isDirectory()&&!shard.mkdirs())
+        if(!shard.isDirectory()&&!shard.mkdirs()&&!shard.isDirectory())
             throw new IOException("Private thumbnail shard unavailable");
         File cached=new File(shard,key+".jpg");
         // Migrate older cache entries on demand. Moving a cached preview
@@ -1129,6 +1137,7 @@ public final class FgTeraboxClient {
         boolean refreshedSignedUrl=false;
         // TeraBox may redirect thumbnails to a signed CDN.
         for(int hop=0;hop<6;hop++){
+            FgProviderRateGate.admit(app);
             HttpURLConnection request=(HttpURLConnection)url.openConnection();
             request.setInstanceFollowRedirects(false);
             request.setConnectTimeout(7000);

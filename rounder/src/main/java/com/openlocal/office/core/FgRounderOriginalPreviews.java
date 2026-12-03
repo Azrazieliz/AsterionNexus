@@ -231,7 +231,15 @@ public final class FgRounderOriginalPreviews {
     }
     public Bitmap loadPreview(String path,long size,long modified,String objectId,String parent,int page,boolean allowOriginal)throws Exception{
         String scope=cloud.metadataScope();cloud.requireScope(scope);
-        Bitmap result=FgDerivedPreviewCache.load(context,previewIdentity(scope,path,objectId,size,modified,allowOriginal),
+        String fullIdentity=previewIdentity(scope,path,objectId,size,modified,true);
+        Bitmap result;
+        if(!allowOriginal){
+            // A previous full-quality generation may be the only persisted
+            // preview. A fresh process must be able to display it offline.
+            result=FgDerivedPreviewCache.loadCached(context,fullIdentity);
+            if(result!=null){cloud.requireScope(scope);return result;}
+        }
+        result=FgDerivedPreviewCache.load(context,previewIdentity(scope,path,objectId,size,modified,allowOriginal),
             ()->produce(path,size,modified,objectId,parent,page,allowOriginal),!allowOriginal);
         cloud.requireScope(scope);return result;
     }

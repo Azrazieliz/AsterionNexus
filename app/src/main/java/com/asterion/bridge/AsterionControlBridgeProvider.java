@@ -308,6 +308,7 @@ public final class AsterionControlBridgeProvider extends ContentProvider {
             .put("version_name", pkg.versionName == null ? "unknown" : pkg.versionName)
             .put("version_code", Build.VERSION.SDK_INT >= 28 ?
                 pkg.getLongVersionCode() : pkg.versionCode)
+            .put("source_revision", ctx.getString(com.azrael.pixivdumpsync.R.string.nexus_source_revision))
             .put("package_last_update_ms", pkg.lastUpdateTime)
             .put("apk_signer_sha256", signerDigests)
             .put("base_apk_sha256", baseApkSha256)

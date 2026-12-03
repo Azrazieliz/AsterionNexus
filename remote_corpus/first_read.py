@@ -1,6 +1,6 @@
 """Live original-only smoke test for an already provisioned Nexus host.
 
-No knowledge database required. Only approved canonical root bindings are used.
+No knowledge database required. Uses a verified folder grant or the existing explicit account-wide read grant.
 No provider credentials, signed links, asset IDs, file paths or media are
 emitted. The test does not discover or extract credentials from any app.
 """
@@ -30,16 +30,22 @@ class LocalClient:
             offset+=len(chunk)
             yield chunk
 
-def verify(gateway,token,root,max_pages=12):
+def verify(gateway,token,root,max_pages=12,account=None):
     root=cloud_path(root)
-    if root=="/":
-        raise CorpusError("account_wide_scope_not_supported",403)
     scopes=gateway.run(token,"/v1/scopes",{})
-    roots=[r for r in scopes.get("roots",[]) if r.get("path")==root and
-           r.get("provider_directory_id") and "read" in r.get("permissions",[])]
-    if len(roots)!=1:
+    accounts=set()
+    for binding in scopes.get("roots",[]):
+        if "read" not in binding.get("permissions",[]):
+            continue
+        if account is not None and binding.get("account")!=account:
+            continue
+        pinned=binding.get("path")==root and binding.get("provider_directory_id")
+        account_wide=binding.get("path")=="/" and binding.get("account_wide_read") is True
+        if pinned or account_wide:
+            accounts.add(binding["account"])
+    if len(accounts)!=1:
         raise CorpusError("verified_root_not_unique_or_absent",409)
-    account=roots[0]["account"]
+    account=accounts.pop()
     cursor=None
     for _ in range(max_pages):
         body=dict(account=account,root=root,recursive=True,media="image",limit=25)
@@ -68,6 +74,7 @@ def main():
     parser.add_argument("--config",required=True)
     parser.add_argument("--token-file",required=True)
     parser.add_argument("--root",required=True)
+    parser.add_argument("--account",help="Select the account namespace when multiple grants cover the request")
     args=parser.parse_args()
     try:
         token=private_file(args.token_file,512).decode("ascii").strip()

@@ -12,6 +12,7 @@ import java.util.Arrays;
 import java.util.Comparator;
 import java.util.Locale;
 import java.util.concurrent.Semaphore;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.locks.ReentrantLock;
 
@@ -37,6 +38,9 @@ public final class FgDerivedPreviewCache {
         else unavailable.incrementAndGet();
     }
     private static final ReentrantLock[] locks=new ReentrantLock[SHARDS];
+    // The JVM rejects overlapping channel locks, even on different threads.
+    // These local generation locks match the bounded set of on-disk stripes.
+    private static final ConcurrentHashMap<String,ReentrantLock> generators=new ConcurrentHashMap<>();
     private static final Semaphore decoders=new Semaphore(2,true);
     // Fast provider thumbnails must not queue behind original staging/decoding.
     private static final Semaphore thumbnailDecoders=new Semaphore(3,true);
@@ -146,56 +150,82 @@ public final class FgDerivedPreviewCache {
         return scaled;
     }
     private interface Reader<T>{T read(Entry entry)throws Exception;}
-    private static <T> T resolve(Context context,String key,Generator generator,Reader<T> reader,boolean quick)throws Exception{
-        int shard=shard(key);File directory=directory(context,shard);
-        locks[shard].lockInterruptibly();
+    private interface Locked<T>{T run()throws Exception;}
+    private static <T> T underFileLock(ReentrantLock local,File lockFile,Locked<T> action)throws Exception{
+        local.lockInterruptibly();
         try{
-            if(!directory.isDirectory()&&!directory.mkdirs())throw new IOException("Derived cache unavailable");
-            try(RandomAccessFile owner=new RandomAccessFile(new File(directory,"cache.lock"),"rw");
+            File dir=lockFile.getParentFile();
+            if(!dir.isDirectory()&&!dir.mkdirs()&&!dir.isDirectory())throw new IOException("Derived cache unavailable");
+            try(RandomAccessFile owner=new RandomAccessFile(lockFile,"rw");
                 FileLock ignored=owner.getChannel().lock()){
-                long lookupStarted=android.os.SystemClock.elapsedRealtime();
-                Entry existing=find(directory,key);
-                if(existing!=null){
-                    T result=reader.read(existing);
-                    diskHits.incrementAndGet();diskBytesRead.addAndGet(existing.file.length());
-                    diskHitMs.addAndGet(android.os.SystemClock.elapsedRealtime()-lookupStarted);
-                    return result;
-                }
-                misses.incrementAndGet();
-                Semaphore admission=quick?thumbnailDecoders:decoders;
-                admission.acquire();
-                Bitmap bitmap=null;File partial=null;
-                long generationStarted=android.os.SystemClock.elapsedRealtime();
-                (quick?quickGenerations:originalGenerations).incrementAndGet();
-                try{
-                    Produced produced=generator.generate();
-                    if(produced==null||produced.bitmap==null)throw new IOException("No attributable preview");
-                    bitmap=bounded(produced.bitmap);
-                    if(Thread.currentThread().isInterrupted())throw new InterruptedIOException("Preview cancelled");
-                    partial=File.createTempFile(key+".",".part",directory);
-                    try(FileOutputStream output=new FileOutputStream(partial)){
-                        // Re-encode derived pixels, retaining transparency and color.
-                        if(!bitmap.compress(bitmap.hasAlpha()?Bitmap.CompressFormat.PNG:Bitmap.CompressFormat.JPEG,94,output)){
-                            encodeFailure.incrementAndGet();throw new IOException("Derived preview encoding failed");
-                        }
-                        output.getFD().sync();
-                    }
-                    if(partial.length()<32||partial.length()>MAX_ENCODED)throw new IOException("Derived preview size invalid");
-                    long expires=produced.durable?0:System.currentTimeMillis()+TEMPORARY_MS;
-                    File target=new File(directory,key+"."+expires+"."+checksum(partial)+".preview");
-                    if(!partial.renameTo(target))throw new IOException("Derived preview atomic commit failed");
-                    writes.incrementAndGet();encodedBytes.addAndGet(target.length());
-                    prune(context,directory,target);
-                    return reader.read(new Entry(target,expires));
-                }catch(Exception failure){recordPreviewFailure(failure);throw failure;}
-                finally{
-                    if(bitmap!=null)bitmap.recycle();
-                    if(partial!=null&&partial.exists())partial.delete();
-                    generatedMs.addAndGet(android.os.SystemClock.elapsedRealtime()-generationStarted);
-                    admission.release();
-                }
+                return action.run();
             }
-        }finally{locks[shard].unlock();}
+        }finally{local.unlock();}
+    }
+    private static <T> T readExisting(File directory,String key,Reader<T> reader)throws Exception{
+        long started=android.os.SystemClock.elapsedRealtime();
+        Entry entry=find(directory,key);
+        if(entry==null)return null;
+        T result=reader.read(entry);
+        diskHits.incrementAndGet();
+        diskBytesRead.addAndGet(entry.file.length());
+        diskHitMs.addAndGet(android.os.SystemClock.elapsedRealtime()-started);
+        return result;
+    }
+    private static <T> T resolve(Context context,String key,Generator generator,Reader<T> reader,boolean quick)throws Exception{
+        int shard=shard(key);
+        File directory=directory(context,shard);
+        File shardFile=new File(directory,"cache.lock");
+        T cached=underFileLock(locks[shard],shardFile,()->readExisting(directory,key,reader));
+        if(cached!=null||generator==null)return cached;
+
+        // Never hold the eviction/read lock while waiting for a provider,
+        // a temporary original slot, a decoder permit or another generator.
+        String stripe=(quick?"thumbnail-":"source-")+key.charAt(2);
+        File generationFile=new File(directory,stripe+".lock");
+        ReentrantLock generationLock=generators.computeIfAbsent(generationFile.getAbsolutePath(),
+            ignored->new ReentrantLock(true));
+        return underFileLock(generationLock,generationFile,()->{
+            T raced=underFileLock(locks[shard],shardFile,()->readExisting(directory,key,reader));
+            if(raced!=null)return raced;
+            Semaphore admission=quick?thumbnailDecoders:decoders;
+            admission.acquire();
+            misses.incrementAndGet();
+            long started=android.os.SystemClock.elapsedRealtime();
+            (quick?quickGenerations:originalGenerations).incrementAndGet();
+            try{
+                Produced produced=generator.generate();
+                if(produced==null||produced.bitmap==null)throw new IOException("No attributable preview");
+                Bitmap bitmap=bounded(produced.bitmap);
+                try{
+                    if(Thread.currentThread().isInterrupted())throw new InterruptedIOException("Preview cancelled");
+                    return underFileLock(locks[shard],shardFile,()->{
+                        File partial=File.createTempFile(key+".",".part",directory);
+                        try{
+                            try(FileOutputStream output=new FileOutputStream(partial)){
+                                if(!bitmap.compress(bitmap.hasAlpha()?Bitmap.CompressFormat.PNG:Bitmap.CompressFormat.JPEG,94,output)){
+                                    encodeFailure.incrementAndGet();
+                                    throw new IOException("Derived preview encoding failed");
+                                }
+                                output.getFD().sync();
+                            }
+                            if(partial.length()<32||partial.length()>MAX_ENCODED)throw new IOException("Derived preview size invalid");
+                            long expires=produced.durable?0:System.currentTimeMillis()+TEMPORARY_MS;
+                            File target=new File(directory,key+"."+expires+"."+checksum(partial)+".preview");
+                            if(!partial.renameTo(target))throw new IOException("Derived preview atomic commit failed");
+                            writes.incrementAndGet();
+                            encodedBytes.addAndGet(target.length());
+                            prune(context,directory,target);
+                            return reader.read(new Entry(target,expires));
+                        }finally{if(partial.exists())partial.delete();}
+                    });
+                }finally{bitmap.recycle();}
+            }catch(Exception failure){recordPreviewFailure(failure);throw failure;}
+            finally{
+                generatedMs.addAndGet(android.os.SystemClock.elapsedRealtime()-started);
+                admission.release();
+            }
+        });
     }
     /** Memory-only lookup for a view which has already checked source authorization.
      * Never touches disk, generates pixels or returns an expired entry. */
@@ -215,19 +245,16 @@ public final class FgDerivedPreviewCache {
         String key=key(identity),memoryKey=root(context).getAbsolutePath()+":"+key;
         Memory hit=memory.get(memoryKey);
         if(hit!=null&&current(hit.expires)&&!hit.image.isRecycled()){memoryHits.incrementAndGet();return hit.image;}
-        // The returned file is opened under the shard lock by open(). Reuse
-        // the same lock here so eviction cannot race with decoding.
-        int shard=shard(key);locks[shard].lockInterruptibly();
-        try{
-            hit=memory.get(memoryKey);
-            if(hit!=null&&current(hit.expires)&&!hit.image.isRecycled()){memoryHits.incrementAndGet();return hit.image;}
-            return resolve(context,key,generator,entry->{
-                Bitmap image=BitmapFactory.decodeFile(entry.file.getAbsolutePath());
-                if(image==null)throw new IOException("Derived preview could not be decoded");
-                memory.put(memoryKey,new Memory(image,entry.expires));
-                return image;
-            },quick);
-        }finally{locks[shard].unlock();}
+        return resolve(context,key,generator,entry->{
+            Bitmap image=BitmapFactory.decodeFile(entry.file.getAbsolutePath());
+            if(image==null)throw new IOException("Derived preview could not be decoded");
+            memory.put(memoryKey,new Memory(image,entry.expires));
+            return image;
+        },quick);
+    }
+    /** Disk or decoded memory only. Returns null on a miss without scheduling source work. */
+    public static Bitmap loadCached(Context context,String identity)throws Exception{
+        return load(context,identity,null,false);
     }
     public static InputStream open(Context context,String identity,Generator generator)throws Exception{
         return resolve(context,key(identity),generator,entry->new FileInputStream(entry.file),false);
