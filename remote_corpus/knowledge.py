@@ -79,7 +79,7 @@ class Knowledge:
                     ratings=dict(owner=None,registry=None,core=None,
                                  predicted_preference=None,technical_quality=None,
                                  content_classification=None,status="unknown"),
-                    width=None,height=None,video_duration_ms=None,frame_timing=None,
+                    width=None,height=None,video_duration_ms=None,video_duration_provenance=None,frame_timing=None,
                     wd_vit=None,native_tagger=None,visual_features=None,usage_authorization=None,
                     source_provenance=None)
         if not self.config.get("snapshot_id"):
@@ -100,6 +100,14 @@ class Knowledge:
                     asset["sha256"]=row["sha256"]
                     asset["verification"]="existing_verified_remote_sha256"
                     asset["verified_at_ms"]=row["verified_at"]
+                    if (asset.get("mime") or "").startswith("video/") and db.execute(
+                            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='playback_progress'").fetchone():
+                        timing=db.execute("SELECT duration_ms,updated_at FROM playback_progress WHERE sha256=?",
+                                          (row["sha256"],)).fetchone()
+                        if timing and type(timing["duration_ms"]) is int and timing["duration_ms"]>0:
+                            result["video_duration_ms"]=timing["duration_ms"]
+                            result["video_duration_provenance"]=dict(source="nexus.playback_progress",
+                                revision=timing["updated_at"],sha256=row["sha256"])
                     if type(row["score"]) is int and 0<=row["score"]<=100:
                         ratings["registry"]=dict(score=row["score"],source="nexus.file_ratings",
                                                  manual=True,revision=row["updated_at"])

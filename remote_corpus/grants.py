@@ -169,7 +169,7 @@ def rotate(config_path,request):
         # Save the new hash before atomically delivering the new token.
         # Old credentials have a bounded grace period, not permanent access.
         grant.update(token_sha256=_token_hash(token),expires_at=now+lifetime,
-                     previous_credentials=[x for x in old_credentials if x["expires_at"]>now])
+                     previous_credentials=old_credentials)
         save()
         _secret_file(token_file,token,True)
         return dict(grant_id=grant["grant_id"],expires_at=grant["expires_at"],

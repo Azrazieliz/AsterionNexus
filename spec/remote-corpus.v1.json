@@ -91,14 +91,15 @@
     "Indexed snapshot excludes unindexed files; live access includes them",
     "Selected and population snapshot knowledge deltas and taxonomy deltas implemented; no live provider change/deletion journal; unavailable prior snapshot requires reconciliation",
     "Semantic mapping proposal/review ledger implemented; actual Astra concept manifest and approved mappings not provisioned; future Character Sheet remains a compatibility contract",
-    "Existing metadata population filters implemented; video timing and all related asset adapters not yet complete; native model version unknown unless stored"
+    "Existing metadata population filters and verified stored playback duration implemented; frame timing and related asset adapters not yet complete; native model version unknown unless stored"
   ],
   "transport": {
     "original_access": "live original bytes, independent of catalogue or knowledge store",
     "max_range_bytes": 8388608,
     "rate_limit": "shared provider gate, honor Retry-After, no account/host rotation",
     "list_resume": "partial live page and exact cursor on 429; optional private client JSONL manifest and atomic page checkpoint, retry deadline, crash suffix recovery",
-    "original_resume": "same asset ID and revision, verified byte offset"
+    "original_resume": "same asset ID and revision, verified byte offset",
+    "android_catalogue_rate_limit": "durable provider admission cooldown and exact saved page continuation; Android acceptance separately tracked"
   },
   "knowledge_changes": {
     "batch_limit": 100,

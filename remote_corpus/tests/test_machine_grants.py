@@ -43,6 +43,23 @@ class MachineGrantTest(TestGateway):
         with self.assertRaises(CorpusError):
             rotate(self.cfg,dict(grant_id=self.receipt["grant_id"],token_file=str(self.token_file)))
 
+    def test_rotation_recovers_after_interrupted_delivery_without_old_access(self):
+        from unittest.mock import patch
+        old=self.token
+        request=dict(grant_id=self.receipt["grant_id"],token_file=str(self.token_file),grace_seconds=0)
+        with patch("remote_corpus.grants._secret_file",side_effect=OSError("interrupted delivery")):
+            with self.assertRaises(OSError):
+                rotate(self.cfg,request)
+        self.assertEqual(self.token_file.read_text().strip(),old)
+        with self.assertRaises(CorpusError):
+            self.machine_call("/v1/scopes",{},old)
+        rotate(self.cfg,request)
+        self.token=self.token_file.read_text().strip()
+        self.assertNotEqual(self.token,old)
+        self.machine_call("/v1/scopes",{})
+        with self.assertRaises(CorpusError):
+            self.machine_call("/v1/scopes",{},old)
+
     def test_scope_edit_invalidates_machine_cursor(self):
         first=self.machine_call("/v1/list",dict(root=ROOT,limit=1))
         config=json.loads(self.cfg.read_text())
