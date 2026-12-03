@@ -67,8 +67,9 @@ internal object NexusMediaPreviews {
             val indexed=if(modified<=0||knownObjectId.isEmpty())
                 com.openlocal.office.core.FgTeraboxSearchIndex.cachedPreviewMetadata(context,cloud,path,length)
                 else null
-            val compatible=indexed?.takeIf{modified<=0||it.modified==modified}
-            val revision=if(modified>0)modified else compatible?.modified?:0L
+            val suppliedRevision=com.openlocal.office.core.FgCloudRevision.canonicalMillis(modified)
+            val compatible=indexed?.takeIf{suppliedRevision<=0||it.modified==suppliedRevision}
+            val revision=if(suppliedRevision>0)suppliedRevision else compatible?.modified?:0L
             val id=knownObjectId.ifEmpty{compatible?.objectId.orEmpty()}
             val actualSize=if(length>=0)length else compatible?.size?:-1L
             // The common service checks both memory and persistent derived

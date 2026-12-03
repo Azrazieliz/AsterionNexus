@@ -105,7 +105,7 @@ private class CloudDirectory(private val category: String) {
                 val size = entry.optLong("size", -1L)
                 if (!directory && size < 0L) continue
                 add(CloudMedia(account, entry.optString("server_filename", child.substringAfterLast('/')),
-                    child, path, size, entry.optLong("server_mtime"), page, directory, entry.optString("fs_id")))
+                    child, path, size, com.openlocal.office.core.FgCloudRevision.fromProviderSeconds(entry.optLong("server_mtime")), page, directory, entry.optString("fs_id")))
             }
         }
         if (refresh && page == 1) pages.keys.removeAll { it.first == account && it.second > 1 }
@@ -596,7 +596,7 @@ private fun folderPreview(
                             val isFolder=entry.optInt("isdir")==1
                             val size=entry.optLong("size",-1L)
                             if(!isFolder&&size<0)continue
-                            add(CloudMedia(folder.scope,name,child,parent,size,entry.optLong("server_mtime"),
+                            add(CloudMedia(folder.scope,name,child,parent,size,com.openlocal.office.core.FgCloudRevision.fromProviderSeconds(entry.optLong("server_mtime")),
                                 1,isFolder,entry.optString("fs_id")))
                         }
                     }.sortedWith{left,right->

@@ -349,7 +349,7 @@ internal fun checkPlaybackSource(context: Context, entry: NexusRegistry.Continua
     val revisionMatches = if (expected.size == 4 && expected[0] == file.scope) {
         val modified = metadata.optLong("server_mtime", 0L)
         metadata.optString("fs_id") == expected[1] &&
-            (modified == 0L || expected[3] == "0" || modified.toString() == expected[3])
+            com.openlocal.office.core.FgCloudRevision.matchesProviderSeconds(modified,expected[3].toLongOrNull()?:-1L)
     } else true
     client.requireScope(file.scope)
     check(metadata.optString("path") == file.path && metadata.optInt("isdir", 0) == 0 &&

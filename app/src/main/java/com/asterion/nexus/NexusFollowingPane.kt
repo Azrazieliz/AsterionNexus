@@ -35,7 +35,7 @@ internal fun NexusFollowingPane(area:String,onManageSpecialist:((String)->Unit)?
     val a=LocalContext.current as Activity
     val scope=rememberCoroutineScope()
     val providers=linkedMapOf("ARTWORK" to "Pixiv","X" to "X","COMICS" to "Comic series",
-        "COSPLAY" to "Gallery creators","CREATORS" to "Creator archives","KOIKATSU" to "Character assets")
+        "COSPLAY" to "Gallery creators","CREATORS" to "Creator archives","PERFORMERS" to "Tracked names and profiles","KOIKATSU" to "Character assets")
     var refresh by remember{mutableIntStateOf(0)}
     var message by remember{mutableStateOf("")}
     var search by rememberSaveable{mutableStateOf("")}
@@ -98,9 +98,15 @@ internal fun NexusFollowingPane(area:String,onManageSpecialist:((String)->Unit)?
         }.map{entity->
             Subscription("gallery:"+entity.source+":"+entity.entityId,entity.displayName,"Gallery creator",provider,entity.liveEnabled)
         }
-        "CREATORS"->NameWatchDb(a).use{it.list().map{x->x.name}}
-            .distinctBy{it.trim().lowercase(java.util.Locale.ROOT)}.map{name->
-                Subscription("creator:"+name.trim().lowercase(java.util.Locale.ROOT),name,"Tracked identity",provider,null)
+        "CREATORS"->CreatorArchiveStore.list(a).map{creator->
+            Subscription("archive:"+creator.url,creator.name.ifBlank{creator.id},
+                "Saved creator archive",provider,null)
+        }
+        "PERFORMERS"->NameWatchDb(a).use{it.list()}
+            .distinctBy{it.name.trim().lowercase(java.util.Locale.ROOT) to it.source}.map{watch->
+                Subscription("tracked:"+watch.id,watch.name,
+                    if(watch.source.isBlank())"Name matches · unverified" else "Saved profile · verify attribution in its specialist",
+                    provider,null)
             }
         "KOIKATSU"->KoikatsuFollowDb(a).use{it.follows()}.map{follow->
             Subscription("asset:"+follow.name,follow.name,"Character asset creator",provider,follow.enabled)
@@ -135,6 +141,7 @@ internal fun NexusFollowingPane(area:String,onManageSpecialist:((String)->Unit)?
         when(provider){
             "COSPLAY","CREATORS"->specialist=provider
             "KOIKATSU"->onManageSpecialist?.invoke(AcquisitionModule.Assets.route)
+            "PERFORMERS"->onManageSpecialist?.invoke(AcquisitionModule.Models.route)
             "ARTWORK"->a.startActivity(Intent(a,LoginActivity::class.java))
             "X"->a.startActivity(Intent(a,com.azrael.galleryflow.SiteLoginActivity::class.java)
                 .putExtra(com.azrael.galleryflow.SiteLoginActivity.EXTRA_URL,"https://x.com/"))
@@ -161,7 +168,7 @@ internal fun NexusFollowingPane(area:String,onManageSpecialist:((String)->Unit)?
     Column(Modifier.fillMaxSize().padding(horizontal=12.dp,vertical=4.dp)){
         Row(verticalAlignment=Alignment.CenterVertically){
             IconButton(onClick={back()}){NexusActionMark("Back",NexusVisual.silver,20,"Back")}
-            OutlinedTextField(search,{search=it},placeholder={Text("Find followed creators")},singleLine=true,
+            OutlinedTextField(search,{search=it},placeholder={Text("Filter followed creators")},singleLine=true,
                 modifier=Modifier.weight(1f),shape=RoundedCornerShape(24.dp))
             IconButton(onClick={options=true}){NexusActionMark("More",NexusVisual.silver,20,"Creator directory options")}
             DropdownMenu(expanded=options,onDismissRequest={options=false}){
@@ -178,7 +185,8 @@ internal fun NexusFollowingPane(area:String,onManageSpecialist:((String)->Unit)?
                 DropdownMenuItem(text={Text("Import X follows")},onClick={options=false;a.startActivity(Intent(a,XFollowingImportActivity::class.java))})
                 DropdownMenuItem(text={Text("Sync new X photos")},enabled=!busy,onClick={options=false;runAction{check(AppPower.enabled(a));XPhotoScheduler.ensure(a);XPhotoEngine.start(a)}})
                 DropdownMenuItem(text={Text("Gallery creator settings")},onClick={options=false;manage("COSPLAY")})
-                DropdownMenuItem(text={Text("Creator archive settings")},onClick={options=false;manage("CREATORS")})
+                DropdownMenuItem(text={Text("Search creator archives")},onClick={options=false;manage("CREATORS")})
+                if(onManageSpecialist!=null)DropdownMenuItem(text={Text("Search tracked profiles")},onClick={options=false;manage("PERFORMERS")})
                 if(onManageSpecialist!=null)DropdownMenuItem(text={Text("Character asset settings")},onClick={options=false;manage("KOIKATSU")})
                 DropdownMenuItem(text={Text("Refresh")},onClick={options=false;refresh++})
             }
@@ -214,7 +222,8 @@ internal fun NexusFollowingPane(area:String,onManageSpecialist:((String)->Unit)?
                 if(row.backfill!=null)TextButton(enabled=!busy,onClick={
                     runAction{check(NexusCloudPublication.canPublish(a)){"Connect TeraBox first"};row.backfill.invoke()}
                 }){Text("Backfill existing works")}
-                if(row.provider in setOf("COSPLAY","CREATORS","KOIKATSU"))TextButton(onClick={manage(row.provider)}){Text("Manage following")}
+                if(row.provider in setOf("COSPLAY","CREATORS","KOIKATSU","PERFORMERS")&&
+                    (row.provider!="PERFORMERS"||onManageSpecialist!=null))TextButton(onClick={manage(row.provider)}){Text("Manage following")}
             }},confirmButton={TextButton(onClick={selectedKey=null}){Text("Close")}})
     }
     if(add){

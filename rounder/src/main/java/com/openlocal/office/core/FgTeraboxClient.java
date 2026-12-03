@@ -1188,7 +1188,7 @@ public final class FgTeraboxClient {
         if(name.isEmpty()||path.isEmpty())throw new IOException("Cloud item missing name/path");
         boolean folder=source.optInt("isdir",0)!=0;
         long size=source.optLong("size",-1);
-        long modified=source.optLong("server_mtime",0)*1000L;
+        long modified=FgCloudRevision.fromProviderSeconds(source.optLong("server_mtime",0));
         return new JSONObject().put("id",path).put("path",path)
             .put("name",name).put("title",name).put("folder",folder)
             .put("size",size).put("modified",modified)

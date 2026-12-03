@@ -87,20 +87,40 @@ object CreatorNames {
         val adapter=ArrayAdapter(a,android.R.layout.simple_dropdown_item_1line,
             ArrayList<String>())
         view.setAdapter(adapter)
+        // SQLite vocabulary lookup must not block a keyboard callback or
+        // deliver a stale result to a detached/recreated specialist panel.
+        var lookup:LatestSuggestionWork?=null
+        view.addOnAttachStateChangeListener(object:android.view.View.OnAttachStateChangeListener{
+            override fun onViewAttachedToWindow(v:android.view.View)=Unit
+            override fun onViewDetachedFromWindow(v:android.view.View){
+                lookup?.close();lookup=null
+            }
+        })
         view.addTextChangedListener(object:TextWatcher {
             override fun beforeTextChanged(s:CharSequence?,start:Int,count:Int,after:Int){}
             override fun onTextChanged(s:CharSequence?,start:Int,before:Int,count:Int){}
             override fun afterTextChanged(s:Editable?){
-                if(s.isNullOrBlank()){
+                val query=s?.toString().orEmpty()
+                if(query.isBlank()){
+                    lookup?.close();lookup=null
                     adapter.clear()
                     adapter.notifyDataSetChanged()
+                    view.dismissDropDown()
                     return
                 }
-                val results=CreatorNameDb(a).use{it.suggest(s.toString(),category)}
-                adapter.clear()
-                adapter.addAll(results)
-                adapter.notifyDataSetChanged()
-                if(results.isNotEmpty() && view.hasFocus())view.showDropDown()
+                val request=lookup?:LatestSuggestionWork().also{lookup=it}
+                request.submit({CreatorNameDb(a.applicationContext).use{it.suggest(query,category)}}){token,outcome->
+                    view.post{
+                        if(lookup!==request||!request.isCurrent(token)||!view.isAttachedToWindow||
+                            a.isFinishing||a.isDestroyed||view.text.toString()!=query)return@post
+                        val results=outcome.getOrDefault(emptyList())
+                        adapter.clear()
+                        adapter.addAll(results)
+                        adapter.notifyDataSetChanged()
+                        if(results.isNotEmpty()&&view.hasFocus())runCatching{view.showDropDown()}
+                        else view.dismissDropDown()
+                    }
+                }
             }
         })
         return view

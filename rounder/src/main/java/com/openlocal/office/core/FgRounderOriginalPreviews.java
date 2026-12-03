@@ -185,7 +185,7 @@ public final class FgRounderOriginalPreviews {
         String scope=cloud.metadataScope();cloud.requireScope(scope);
         boolean still=FgTeraboxClient.image(path)&&!path.toLowerCase(Locale.ROOT).endsWith(".gif");
         boolean video=FgRounderVideoPreviews.isVideo(path);
-        String revision=FgDerivedPreviewCache.identity(objectId,Long.toString(size),Long.toString(modified));
+        String revision=FgDerivedPreviewCache.identity(objectId,Long.toString(size),Long.toString(FgCloudRevision.canonicalMillis(modified)));
         Bitmap quick=null;
         try{
             try(InputStream thumbnail=cloud.openVersionedThumbnail(path,parent,page,revision)){

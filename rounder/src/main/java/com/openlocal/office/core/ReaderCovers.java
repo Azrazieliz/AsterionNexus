@@ -31,6 +31,8 @@ public final class ReaderCovers {
         final FgTeraboxClient cloud;
         final boolean durable;
         CoverIdentity(Context ctx,Uri uri,long size,long modified,String objectId)throws IOException{
+            if(uri!=null&&FgTeraboxDocumentsProvider.AUTHORITY.equals(uri.getAuthority()))
+                modified=FgCloudRevision.canonicalMillis(modified);
             if(uri==null)throw new IOException("Missing cover identity");
             cloud=FgTeraboxDocumentsProvider.AUTHORITY.equals(uri.getAuthority())?
                 FgTeraboxDocumentsProvider.clientForUri(ctx,uri):null;
