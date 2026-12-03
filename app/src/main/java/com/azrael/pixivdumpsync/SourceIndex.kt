@@ -639,7 +639,13 @@ internal object SourceIndexParser {
             name=listOf("www.","m.","fr.","en.").firstOrNull{name.startsWith(it)}
                 ?.let{name.removePrefix(it)}?:name
         }
-        when(name){"omg.xxx"->"omg.porn";"novelbuddy.com"->"novelbuddy.me";else->name}
+        when(name){
+            "omg.xxx"->"omg.porn"
+            "novelbuddy.com"->"novelbuddy.me"
+            // Same publisher's verified live redirect; do not allow suffix lookalikes.
+            "dsav.app"->"dsysav.com"
+            else->name
+        }
     }.getOrDefault("")
     internal fun sameSite(a:String,b:String):Boolean{
         val x=host(a)
