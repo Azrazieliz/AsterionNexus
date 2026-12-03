@@ -346,6 +346,7 @@ class TeraBoxReader:
                 raise CorpusError("original_revision_changed",409)
             if not isinstance(url,str) or not url:
                 raise CorpusError("original_link_unavailable",502)
+            data=None
             for _ in range(7):
                 check()
                 with self.request(url,{"Range":f"bytes={offset}-{expected_end}",
@@ -379,12 +380,15 @@ class TeraBoxReader:
                     if offset==0 and length==asset["size_bytes"] and asset["provider_md5"]:
                         if hashlib.md5(data).hexdigest()!=asset["provider_md5"]:
                             raise CorpusError("original_integrity_mismatch",502)
-                    # Verify identity after the bounded read, before release.
-                    after,_=self.details(path)
-                    if after["revision"]!=asset["revision"] or after["asset_id"]!=asset["asset_id"]:
-                        raise CorpusError("original_revision_changed",409)
-                    check()
-                    return data
+                    break
             else:
                 raise CorpusError("provider_redirect_limit",502)
+            # Release the media response's admission slot before taking a
+            # metadata slot; two simultaneous readers must never deadlock.
+            if data is not None:
+                after,_=self.details(path)
+                if after["revision"]!=asset["revision"] or after["asset_id"]!=asset["asset_id"]:
+                    raise CorpusError("original_revision_changed",409)
+                check()
+                return data
         raise CorpusError("original_access_unavailable",403)

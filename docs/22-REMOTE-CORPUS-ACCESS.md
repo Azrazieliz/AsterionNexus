@@ -118,3 +118,30 @@ An 8 MiB maximum range reduces request overhead for selected original media,
 without server-side whole-file storage. Client-side streaming and checkpoint
 helpers are described below. Synthetic tests validate the protocol, not the
 owner's actual provider quota or live files.
+
+### Training-side client
+
+The Nexus repository includes a standard-library client, not an Astra change.
+Use a private bearer file and the gateway's trusted TLS CA/certificate. Example
+operations (paths are synthetic placeholders):
+
+    python3 -m remote_corpus.client --origin https://nexus.private.example:9443 --token-file /private/client.token --ca-file /private/ca.pem scopes
+    python3 -m remote_corpus.client --origin https://nexus.private.example:9443 --token-file /private/client.token --ca-file /private/ca.pem get --manifest-file /private/selected-asset.json --output /private/selected-original.png
+
+The selected-asset JSON is an actual /v1/asset or /v1/manifest item. The Python
+Client.iter_original method yields original byte chunks without retaining a
+whole file or library. Client.range validates the range, length, revision
+ETag and chunk SHA-256. retrieve() is optional selected-file materialization:
+it writes private .nexus-part and .nexus-resume.json files, flushes each
+verified prefix, saves a provider-imposed retry deadline, and resumes only
+the exact same asset/revision after checking the stored prefix hash. It
+does not overwrite existing output. Final provider MD5 and verified
+registry SHA-256 are checked when present; a computed local SHA-256 alone
+does not prove provider-side content identity. Use the same command after
+an interruption, and honor the saved retry deadline. No secret is included
+in the checkpoint. An existing unowned partial is preserved, not deleted.
+
+For enumeration, persist each returned live page and its next_cursor together;
+a rate-limited page may still contain useful results. Reissue page after its
+retry_after_seconds with the returned cursor. Cursor expiration or changed
+provider page requires explicit reconciliation, not silent skipping.
