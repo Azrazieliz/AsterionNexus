@@ -283,7 +283,9 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
                 updateLayoutControls();
                 if(layoutMode!=0){
                     current=initial;updatePosition();
-                    openContinuous(samePosition?preferences.getInt(sourceKey+":scroll-offset",0):0);
+                    int anchor=samePosition?preferences.getInt(sourceKey+":scroll-anchor",initial):initial;
+                    openContinuous(samePosition?preferences.getInt(sourceKey+":scroll-offset",0):0,
+                        Math.max(0,Math.min(count-1,anchor)));
                 }
                 else display(initial);
             });
@@ -458,12 +460,13 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
         if(old!=null)view.removeView(old.getView());
     }
 
-    private void openContinuous(int offset){
+    private void openContinuous(int offset){openContinuous(offset,current);}
+    private void openContinuous(int offset,int anchor){
         closeContinuous();
         image.setVisibility(View.GONE);
         web.stopLoading();web.setVisibility(View.GONE);
         final boolean horizontal=layoutMode==2;
-        NexusContinuousReader reader=new NexusContinuousReader(this,count,current,Math.max(0,offset),horizontal,
+        NexusContinuousReader reader=new NexusContinuousReader(this,count,anchor,Math.max(0,offset),horizontal,
             (index,viewport)->decodePage(index,viewport,horizontal),
             (index,viewport)->cachedPage(index,viewport,horizontal),
             index->{
@@ -580,7 +583,8 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
         if(count>0&&sourceKey!=null){
             var editor=getPreferences(Context.MODE_PRIVATE).edit().putInt(sourceKey+":scroll-page",current)
                 .putInt(sourceKey+":scroll-layout",layoutMode);
-            if(continuous!=null)editor.putInt(sourceKey+":scroll-offset",continuous.scrollOffset());
+            if(continuous!=null)editor.putInt(sourceKey+":scroll-offset",continuous.scrollOffset())
+                .putInt(sourceKey+":scroll-anchor",continuous.scrollAnchor());
             else if(restoreGeneration<0)editor.putFloat(sourceKey+":scroll-fraction",(float)fraction());
             editor.apply();
         }

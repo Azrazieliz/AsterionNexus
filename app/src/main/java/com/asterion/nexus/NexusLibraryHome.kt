@@ -44,6 +44,12 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.key
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
@@ -79,40 +85,73 @@ internal fun NexusLibraryHome(
     var status by remember { mutableStateOf("") }
     var opening by remember { mutableStateOf(false) }
     val tasks = rememberCoroutineScope()
-    val reading by produceState(emptyList<NexusRegistry.Continuation>(), refresh, continuation) {
+    val lifecycle=LocalLifecycleOwner.current.lifecycle
+    var resumeEpoch by remember{mutableIntStateOf(0)}
+    DisposableEffect(lifecycle){
+        val observer=LifecycleEventObserver{_,event->if(event==Lifecycle.Event.ON_RESUME)resumeEpoch++}
+        lifecycle.addObserver(observer)
+        onDispose{lifecycle.removeObserver(observer)}
+    }
+    val reading by produceState(emptyList<NexusRegistry.Continuation>(), refresh, continuation,resumeEpoch) {
         value = if (continuation) withContext(Dispatchers.IO) {
             runCatching { registry.recentContinuation(false, 4) }.getOrDefault(emptyList())
         } else emptyList()
     }
-    val recentArtwork by produceState(emptyList<NexusRegistry.Item>(),refresh) {
+    val recentMedia by produceState(emptyMap<String,List<NexusRegistry.Item>>(),refresh,resumeEpoch) {
         value=withContext(Dispatchers.IO){runCatching{
             val connected=FgTeraboxClient.accounts(activity).map{it.scope}.toSet()
-            registry.searchPage("",0,48,"Images").filter{it.sourceKind!="cloud-verified"||it.accountKey in connected}.take(6)
-        }.getOrDefault(emptyList())}
-    }
-    val cloudHome by produceState(emptyList<FgTeraboxSearchIndex.HomeMedia>(),refresh){
-        value=withContext(Dispatchers.IO){
-            val result=ArrayList<FgTeraboxSearchIndex.HomeMedia>()
-            for(account in FgTeraboxClient.accounts(activity)){
-                try{
-                    val client=FgTeraboxClient.forScope(activity,account.scope)
-                    for(kind in listOf("image","video","book","comic","pdf")){
-                        result.addAll(FgTeraboxSearchIndex.cachedHomeMedia(activity,client,kind,if(kind=="image")6 else 4))
-                    }
-                }catch(cancelled:CancellationException){throw cancelled}
-                catch(_:Exception){/* One disconnected account must not hide another. */}
+            listOf("Images","Videos","Books").associateWith{category->
+                registry.searchPage("",0,48,category)
+                    .filter{it.sourceKind!="cloud-verified"||it.accountKey in connected}
+                    .distinctBy{it.sha256}.take(if(category=="Images")6 else 4)
             }
-            result.sortedByDescending{it.modified}
-        }
+        }.getOrDefault(emptyMap())}
+    }
+    val recentArtwork=recentMedia["Images"].orEmpty()
+    val recentVideos=recentMedia["Videos"].orEmpty()
+    val recentBooks=recentMedia["Books"].orEmpty()
+    var homeLoading by remember{mutableStateOf(true)}
+    var unavailableAccounts by remember{mutableIntStateOf(0)}
+    val cloudHome by produceState(emptyList<FgTeraboxSearchIndex.HomeMedia>(),refresh,resumeEpoch){
+        homeLoading=true
+        try{
+            val result=withContext(Dispatchers.IO){
+                val result=ArrayList<FgTeraboxSearchIndex.HomeMedia>()
+                var failures=0
+                val folderPrefs=activity.getSharedPreferences("nexus_folder_views",Context.MODE_PRIVATE)
+                for(account in FgTeraboxClient.accounts(activity)){
+                    try{
+                        val client=FgTeraboxClient.forScope(activity,account.scope)
+                        val remembered=folderPrefs.all.entries.mapNotNull{(key,value)->
+                            if(!key.startsWith("folder:")||value !is String)return@mapNotNull null
+                            val owner=folderPrefs.getString("scope:"+key.removePrefix("folder:"),"")
+                            value.takeIf{owner==account.scope}
+                        }.distinct().take(8)
+                        // An index can be incomplete. Already browsed real
+                        // metadata is useful immediately, with no new scan.
+                        result.addAll(FgTeraboxSearchIndex.cachedHomeDirectoryMedia(client,remembered))
+                        for(kind in listOf("image","video","book","comic","pdf")){
+                            result.addAll(FgTeraboxSearchIndex.cachedHomeMedia(activity,client,kind,if(kind=="image")8 else 4))
+                        }
+                    }catch(cancelled:CancellationException){throw cancelled}
+                    catch(_:Exception){failures++}
+                }
+                result.distinctBy{it.scope+":"+it.path}.sortedByDescending{it.modified} to failures
+            }
+            value=result.first
+            unavailableAccounts=result.second
+        }finally{homeLoading=false}
     }
     val cloudArtwork=cloudHome.filter{it.kind=="image"}.take(6)
-    val cloudVideos=cloudHome.filter{it.kind=="video"}.take(4)
-    val cloudBooks=cloudHome.filter{it.kind in setOf("book","comic","pdf")}.take(4)
-    val watching by produceState(emptyList<NexusRegistry.Continuation>(), refresh, continuation) {
+    val watching by produceState(emptyList<NexusRegistry.Continuation>(), refresh, continuation,resumeEpoch) {
         value = if (continuation) withContext(Dispatchers.IO) {
             runCatching { registry.recentContinuation(true, 4) }.getOrDefault(emptyList())
         } else emptyList()
     }
+    val readingUris=reading.map{it.uri().toString()}.toSet()
+    val watchingUris=watching.map{it.uri().toString()}.toSet()
+    val cloudVideos=cloudHome.filter{it.kind=="video"&&it.uri().toString() !in watchingUris}.take(4)
+    val cloudBooks=cloudHome.filter{it.kind in setOf("book","comic","pdf")&&it.uri().toString() !in readingUris}.take(4)
     if(customization)androidx.compose.material3.AlertDialog(
         onDismissRequest=onCloseCustomization,
         title={Text("Home content")},
@@ -136,7 +175,9 @@ internal fun NexusLibraryHome(
                     TextButton(onClick={onRoute("Images")}){Text("All")}
                 }
             }
-            staggeredItems(cloudArtwork,key={homeMediaKey(it)}){entry->HomeCloudMediaTile(entry,onRead)}
+            if(cloudArtwork.size==1)item(key=homeMediaKey(cloudArtwork.first()),span=StaggeredGridItemSpan.FullLine){
+                HomeCloudMediaTile(cloudArtwork.first(),onRead,prominent=true)
+            }else staggeredItems(cloudArtwork,key={homeMediaKey(it)}){entry->HomeCloudMediaTile(entry,onRead)}
         }else if(recentArtwork.isNotEmpty()){
             item(span=StaggeredGridItemSpan.FullLine){
                 Row(Modifier.fillMaxWidth().padding(horizontal=14.dp),verticalAlignment=Alignment.CenterVertically){
@@ -144,18 +185,9 @@ internal fun NexusLibraryHome(
                     TextButton(onClick={onRoute("Images")}){Text("All")}
                 }
             }
-            staggeredItems(recentArtwork,key={"recent:"+it.locationId}){entry->
-                val preview by produceState<Bitmap?>(null,entry.locationId,entry.accountKey,entry.sha256){
-                    value=kotlinx.coroutines.runInterruptible(Dispatchers.IO){NexusContentThumbnail.load(activity,entry)}
-                }
-                val ratio=preview?.let{it.width.toFloat()/it.height.coerceAtLeast(1)}?.coerceIn(.35f,3.8f)?:1f
-                Box(Modifier.fillMaxWidth().aspectRatio(ratio).background(NexusVisual.imageBackdrop)
-                    .clickable{onRead(NexusLibraryProvider.uriForItem(activity,entry),entry.mime,entry.displayName,-1)},
-                    contentAlignment=Alignment.Center){
-                    if(preview!=null)Image(preview!!.asImageBitmap(),entry.displayName,Modifier.fillMaxSize(),contentScale=ContentScale.Fit)
-                    else Text(entry.displayName,Modifier.padding(8.dp),maxLines=2,overflow=TextOverflow.Ellipsis,color=NexusVisual.muted)
-                }
-            }
+            if(recentArtwork.size==1)item(key="recent:"+recentArtwork.first().locationId,span=StaggeredGridItemSpan.FullLine){
+                HomeRegistryMediaTile(recentArtwork.first(),onRead,prominent=true)
+            }else staggeredItems(recentArtwork,key={"recent:"+it.locationId}){entry->HomeRegistryMediaTile(entry,onRead)}
         }
         if (reading.isNotEmpty()) {
             item(span=StaggeredGridItemSpan.FullLine) {
@@ -199,7 +231,7 @@ internal fun NexusLibraryHome(
                 }
             }
         }
-        if(watching.isEmpty()&&cloudVideos.isNotEmpty()){
+        if(cloudVideos.isNotEmpty()||(recentVideos.isNotEmpty()&&watching.isEmpty())){
             item(span=StaggeredGridItemSpan.FullLine){
                 Row(Modifier.fillMaxWidth().padding(horizontal=14.dp),verticalAlignment=Alignment.CenterVertically){
                     Text("Videos",Modifier.weight(1f),color=NexusVisual.text,fontWeight=FontWeight.Medium,fontSize=18.sp)
@@ -216,20 +248,32 @@ internal fun NexusLibraryHome(
                     }
                 }
             }
+            if(cloudVideos.isEmpty()&&watching.isEmpty()){
+                staggeredItems(recentVideos,key={"video:"+it.locationId}){entry->HomeRegistryMediaTile(entry,onRead)}
+            }
         }
-        if(reading.isEmpty()&&cloudBooks.isNotEmpty()){
+        if(cloudBooks.isNotEmpty()||(recentBooks.isNotEmpty()&&reading.isEmpty())){
             item(span=StaggeredGridItemSpan.FullLine){
                 Row(Modifier.fillMaxWidth().padding(horizontal=14.dp),verticalAlignment=Alignment.CenterVertically){
                     Text("Books",Modifier.weight(1f),color=NexusVisual.text,fontWeight=FontWeight.Medium,fontSize=18.sp)
                     TextButton(onClick={onRoute("Books")}){Text("All")}
                 }
             }
-            staggeredItems(cloudBooks,key={homeMediaKey(it)}){entry->HomeCloudMediaTile(entry,onRead)}
+            if(cloudBooks.isNotEmpty())staggeredItems(cloudBooks,key={homeMediaKey(it)}){entry->HomeCloudMediaTile(entry,onRead)}
+            else if(reading.isEmpty())staggeredItems(recentBooks,key={"book:"+it.locationId}){entry->HomeRegistryMediaTile(entry,onRead)}
         }
         if (status.isNotBlank()) item(span=StaggeredGridItemSpan.FullLine) { Text(status, style = MaterialTheme.typography.bodySmall) }
-        if(reading.isEmpty()&&watching.isEmpty()&&recentArtwork.isEmpty()&&cloudHome.isEmpty())item(span=StaggeredGridItemSpan.FullLine){
-            Box(Modifier.fillMaxWidth().padding(12.dp),contentAlignment=Alignment.Center){
-                TextButton(onClick={onRoute("Folders")}){Text("Browse library")}
+        if(unavailableAccounts>0)item(span=StaggeredGridItemSpan.FullLine){
+            Text("Some library accounts are unavailable",color=NexusVisual.muted,fontSize=12.sp,
+                modifier=Modifier.padding(12.dp))
+        }
+        if(reading.isEmpty()&&watching.isEmpty()&&recentMedia.values.all{it.isEmpty()}&&cloudHome.isEmpty())item(span=StaggeredGridItemSpan.FullLine){
+            Column(Modifier.fillMaxWidth().padding(20.dp),horizontalAlignment=Alignment.CenterHorizontally){
+                if(homeLoading)LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp))
+                else{
+                    Text("No browsed or indexed media available yet",color=NexusVisual.muted,fontSize=14.sp)
+                    TextButton(onClick={onRoute("Folders")}){Text("Browse library")}
+                }
             }
         }
     }
@@ -241,7 +285,8 @@ private fun homeMediaKey(entry:FgTeraboxSearchIndex.HomeMedia):String=
 /** Render attributable, existing cloud media. Full source identity is used by
  * the shared preview pipeline, and a missing preview is never called loaded. */
 @Composable
-private fun HomeCloudMediaTile(entry:FgTeraboxSearchIndex.HomeMedia,onRead:(Uri,String,String,Int)->Unit){
+private fun HomeCloudMediaTile(entry:FgTeraboxSearchIndex.HomeMedia,onRead:(Uri,String,String,Int)->Unit,
+                              prominent:Boolean=false){
     val context=LocalContext.current
     val uri=remember(homeMediaKey(entry)){entry.uri()}
     val mime=remember(entry.kind,entry.path){
@@ -252,7 +297,12 @@ private fun HomeCloudMediaTile(entry:FgTeraboxSearchIndex.HomeMedia,onRead:(Uri,
             else->FgTeraboxClient.mime(entry.path)
         }
     }
-    val preview by produceState<Bitmap?>(null,homeMediaKey(entry)){
+    val warm=remember(homeMediaKey(entry)){
+        NexusMediaPreviews.cachedCloud(context,entry.scope,entry.path,entry.size,entry.modified,
+            entry.objectId,entry.kind in setOf("book","comic","pdf"))
+    }
+    val preview by key(homeMediaKey(entry)){produceState<Bitmap?>(warm,homeMediaKey(entry)){
+        if(warm!=null)return@produceState
         value=try{
             kotlinx.coroutines.runInterruptible(Dispatchers.IO){
                 val client=FgTeraboxClient.forScope(context,entry.scope)
@@ -266,14 +316,14 @@ private fun HomeCloudMediaTile(entry:FgTeraboxSearchIndex.HomeMedia,onRead:(Uri,
         }catch(cancelled:CancellationException){throw cancelled}
         catch(_:Exception){null}
         catch(_:OutOfMemoryError){null}
-    }
+    }}
     val ratio=when(entry.kind){
         "video"->16f/9f
         "image"->preview?.let{it.width.toFloat()/it.height.coerceAtLeast(1)}?.coerceIn(.35f,3.8f)?:1f
         else->.70f
     }
     Column(Modifier.fillMaxWidth().clickable{onRead(uri,mime,entry.name,-1)}){
-        val size=if(preview!=null||entry.kind=="video")Modifier.aspectRatio(ratio)
+        val size=if(preview!=null)Modifier.aspectRatio(if(prominent)ratio.coerceAtLeast(.76f) else ratio)
             else Modifier.height(72.dp)
         Box(Modifier.fillMaxWidth().then(size).background(NexusVisual.imageBackdrop),contentAlignment=Alignment.Center){
             if(preview!=null){
@@ -286,13 +336,45 @@ private fun HomeCloudMediaTile(entry:FgTeraboxSearchIndex.HomeMedia,onRead:(Uri,
     }
 }
 
+/** Verified registry media remains available even before a recursive
+ * cloud index supplies an item of that type. No artificial cover is generated. */
+@Composable
+private fun HomeRegistryMediaTile(entry:NexusRegistry.Item,onRead:(Uri,String,String,Int)->Unit,
+                                  prominent:Boolean=false){
+    val context=LocalContext.current
+    val preview by key(entry.locationId,entry.sha256){produceState<Bitmap?>(null,entry.locationId,entry.sha256){
+        value=try{kotlinx.coroutines.runInterruptible(Dispatchers.IO){NexusContentThumbnail.load(context,entry)}}
+        catch(cancelled:CancellationException){throw cancelled}
+        catch(_:Exception){null}
+        catch(_:OutOfMemoryError){null}
+    }}
+    val image=entry.mime.startsWith("image/")
+    val video=entry.mime.startsWith("video/")
+    val ratio=if(video)16f/9f else if(image)
+        (preview?.let{it.width.toFloat()/it.height.coerceAtLeast(1)}?:1f).coerceIn(.35f,3.8f)
+        else .70f
+    Column(Modifier.fillMaxWidth().clickable{
+        onRead(NexusLibraryProvider.uriForItem(context,entry),entry.mime,entry.displayName,-1)
+    }){
+        val sizing=if(preview==null)Modifier.height(72.dp)
+            else Modifier.aspectRatio(if(prominent)ratio.coerceAtLeast(.76f) else ratio)
+        Box(Modifier.fillMaxWidth().then(sizing).background(NexusVisual.imageBackdrop),contentAlignment=Alignment.Center){
+            if(preview!=null)Image(preview!!.asImageBitmap(),entry.displayName,Modifier.fillMaxSize(),contentScale=ContentScale.Fit)
+            else Text(entry.displayName,Modifier.padding(8.dp),maxLines=3,overflow=TextOverflow.Ellipsis,
+                color=NexusVisual.muted,fontSize=12.sp)
+        }
+        if(preview!=null&&!image)Text(entry.displayName,Modifier.padding(horizontal=7.dp,vertical=5.dp),
+            color=NexusVisual.text,fontSize=12.sp,maxLines=2,overflow=TextOverflow.Ellipsis)
+    }
+}
+
 /** Actual existing media covers, never a downloaded library duplicate. */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun ContinuationPreview(entry:NexusRegistry.Continuation,video:Boolean,enabled:Boolean,onOpen:()->Unit){
     val context=LocalContext.current
     val activity=context as Activity
-    val preview by produceState<Bitmap?>(null,entry.identity(),entry.uri(),entry.position()){
+    val preview by key(entry.identity(),entry.uri()){produceState<Bitmap?>(null,entry.identity(),entry.uri()){
         value=withContext(Dispatchers.IO){
             runCatching{
                 val uri=entry.uri()
@@ -319,8 +401,8 @@ private fun ContinuationPreview(entry:NexusRegistry.Continuation,video:Boolean,e
                 }
             }.getOrNull()
         }
-    }
-    Column(Modifier.width(if(video)252.dp else 142.dp).clip(RoundedCornerShape(3.dp))
+    }}
+    Column(Modifier.width(if(video)252.dp else 168.dp).clip(RoundedCornerShape(3.dp))
         .combinedClickable(enabled=enabled,onClick=onOpen,onLongClick={
             NexusFileDetails.show(activity,entry.uri(),entry.mime(),entry.name())
         })){
@@ -333,6 +415,8 @@ private fun ContinuationPreview(entry:NexusRegistry.Continuation,video:Boolean,e
                 color=NexusVisual.muted,fontSize=12.sp)
             if(video&&preview!=null)Text("▶",Modifier.align(Alignment.Center),color=androidx.compose.ui.graphics.Color.White,fontSize=26.sp)
         }
+        if(preview!=null)Text(entry.name(),Modifier.padding(horizontal=6.dp,vertical=5.dp),
+            color=NexusVisual.text,maxLines=2,overflow=TextOverflow.Ellipsis,fontSize=12.sp)
         val progress=(entry.position().toDouble()/entry.total().coerceAtLeast(1L)).coerceIn(0.0,1.0).toFloat()
         if(entry.total()>0)LinearProgressIndicator(progress={progress},modifier=Modifier.fillMaxWidth().height(2.dp),
             color=NexusVisual.silver,trackColor=NexusVisual.panel)

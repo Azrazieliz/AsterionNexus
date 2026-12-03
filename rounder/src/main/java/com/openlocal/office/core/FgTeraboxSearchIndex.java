@@ -637,9 +637,12 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
         public final long size,modified;
         public final int page;
         HomeMedia(String scope,Cursor row){
-            this.scope=scope;path=row.getString(0);name=row.getString(1);
-            kind=row.getString(2);size=row.getLong(3);modified=row.getLong(4);
-            objectId=Long.toString(row.getLong(5));parent=row.getString(6);page=row.getInt(7);
+            this(scope,row.getString(0),row.getString(1),row.getString(2),
+                row.getLong(3),row.getLong(4),Long.toString(row.getLong(5)),row.getString(6),row.getInt(7));
+        }
+        HomeMedia(String scope,String path,String name,String kind,long size,long modified,String objectId,String parent,int page){
+            this.scope=scope;this.path=path;this.name=name;this.kind=kind;this.size=size;
+            this.modified=modified;this.objectId=objectId;this.parent=parent;this.page=page;
         }
         public Uri uri(){return FgTeraboxDocumentsProvider.uriForAccount(scope,path,size);}
     }
@@ -665,6 +668,66 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
         client.requireScope(scope);
         return result;
     }
+    /** Recent real media from previously browsed directory metadata. Home
+     * need not wait for a recursive scan of an entire cloud account. Cache
+     * only, bounded breadth-first traversal, no provider listing or media read.
+     * Each row is an exact direct child with a complete provider revision. */
+    public static java.util.List<HomeMedia> cachedHomeDirectoryMedia(FgTeraboxClient client,
+            java.util.List<String> rememberedFolders)throws java.io.IOException{
+        String scope=client.metadataScope();client.requireScope(scope);
+        java.util.ArrayDeque<String> pending=new java.util.ArrayDeque<>();
+        if(rememberedFolders!=null)for(String folder:rememberedFolders){
+            if(folder!=null&&folder.startsWith("/")&&folder.length()<=4096&&pending.size()<8)
+                pending.addLast(folder);
+        }
+        pending.addLast("/");
+        java.util.HashSet<String> visited=new java.util.HashSet<>();
+        java.util.LinkedHashMap<String,HomeMedia> matches=new java.util.LinkedHashMap<>();
+        int reads=0;
+        while(!pending.isEmpty()&&reads<24){
+            if(Thread.currentThread().isInterrupted())throw new java.io.InterruptedIOException("Home metadata cancelled");
+            String folder=pending.removeFirst();
+            if(!visited.add(folder))continue;
+            String prefix=folder.equals("/")?"/":folder+"/";
+            for(int page=1;page<=2&&reads<24;page++){
+                reads++;
+                JSONArray rows=client.cachedDirectoryPage(folder,page,true);
+                if(rows==null)break;
+                for(int i=0;i<rows.length();i++){
+                    JSONObject row=rows.optJSONObject(i);
+                    if(row==null)continue;
+                    String path=row.optString("path","");
+                    if(!path.startsWith(prefix))continue;
+                    String child=path.substring(prefix.length());
+                    if(child.isEmpty()||child.equals(".")||child.equals("..")||child.contains("/")||child.indexOf('\\')>=0)continue;
+                    if(row.optInt("isdir",0)!=0){
+                        if(pending.size()<48&&!visited.contains(path))pending.addLast(path);
+                        continue;
+                    }
+                    String name=row.optString("server_filename",child);
+                    String kind=category(name);
+                    if(!java.util.Arrays.asList("image","video","book","comic","pdf").contains(kind))continue;
+                    long size=row.optLong("size",-1),modified=FgCloudRevision.fromProviderSeconds(row.optLong("server_mtime",0));
+                    long id=row.optLong("fs_id",0);
+                    if(size<=0||modified<=0||id<=0)continue;
+                    matches.put(path,new HomeMedia(scope,path,name,kind,size,modified,Long.toString(id),folder,page));
+                }
+                if(rows.length()<FgTeraboxClient.pageSize())break;
+            }
+        }
+        client.requireScope(scope);
+        ArrayList<HomeMedia> ranked=new ArrayList<>(matches.values());
+        ranked.sort(java.util.Comparator.comparingLong((HomeMedia item)->item.modified).reversed().thenComparing(item->item.path));
+        java.util.HashMap<String,Integer> counts=new java.util.HashMap<>();
+        ArrayList<HomeMedia> result=new ArrayList<>();
+        for(HomeMedia item:ranked){
+            int count=counts.getOrDefault(item.kind,0);
+            if(count>=12)continue;
+            result.add(item);counts.put(item.kind,count+1);
+        }
+        return result;
+    }
+
     /** Metadata snapshot, never opens file contents. */
     public SQLiteDatabase metadata(){return getReadableDatabase();}
     public String currentScope(){return connectedScope();}

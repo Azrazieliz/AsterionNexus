@@ -100,6 +100,7 @@ internal class NexusContinuousReader(
     }
 
     fun scrollOffset() = list.firstVisibleItemScrollOffset
+    fun scrollAnchor() = list.firstVisibleItemIndex
 
     @Composable
     private fun Page(index: Int, viewportPixels: Int, horizontal: Boolean, decoder: Decoder, cached: CachedPage) {
