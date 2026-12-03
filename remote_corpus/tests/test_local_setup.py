@@ -7,12 +7,19 @@ from remote_corpus.local_setup import provision
 from remote_corpus.provider import private_file,CorpusError
 from remote_corpus.service import Gateway
 from remote_corpus.tests.test_gateway import Fake,ROOT
+from remote_corpus.provider import original_id
+
+class ScopedFake(Fake):
+    def directory_identity(self,path):
+        value=super().directory_identity(path)
+        value.update(account=self.scope,asset_id=original_id(self.scope,111))
+        return value
 
 class LocalSetupTest(unittest.TestCase):
     def test_existing_account_session_creates_only_read_grant(self):
         with tempfile.TemporaryDirectory() as temp:
             root=Path(temp)/"host";initialize(root)
-            cfg,token=provision(root,ROOT,prompt=lambda:"synthetic-session-padding==",reader_factory=Fake)
+            cfg,token=provision(root,ROOT,prompt=lambda:"synthetic-session-padding==",reader_factory=ScopedFake)
             config=Gateway(cfg).config()
             scope=next(iter(config["accounts"]))
             account=config["accounts"][scope]
@@ -21,8 +28,8 @@ class LocalSetupTest(unittest.TestCase):
             self.assertNotIn("synthetic-session-padding",cfg.read_text())
             self.assertEqual(config["grants"][0]["roots"][0]["permissions"],["read"])
             self.assertFalse(config["grants"][0]["taxonomy"])
-            self.assertEqual(provision(root,ROOT,prompt=lambda:self.fail("asked twice"),reader_factory=Fake),(cfg,token))
-            provision(root,ROOT,replace=True,prompt=lambda:"synthetic-replacement==",reader_factory=Fake)
+            self.assertEqual(provision(root,ROOT,prompt=lambda:self.fail("asked twice"),reader_factory=ScopedFake),(cfg,token))
+            provision(root,ROOT,replace=True,prompt=lambda:"synthetic-replacement==",reader_factory=ScopedFake)
             new=Gateway(cfg).config()
             self.assertEqual(new["grants"],config["grants"])
             self.assertEqual(private_file(new["accounts"][scope]["credential_file"]).strip(),b"synthetic-replacement==")
