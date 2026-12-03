@@ -1116,7 +1116,7 @@ private fun NexusUnifiedTransfers(onOpen:(Uri,String,String,Int)->Unit){
         }
     }
     val visible=remember(entries,filter){
-        entries.filter{row->when(filter){
+        entries.filter{row->if(filter=="Publication")row.isPublication else !row.isPublication&&when(filter){
             "Board","Active"->row.state=="ACTIVE"
             "Downloaded"->row.state=="DONE"
             "Failed"->row.state=="FAILED"
@@ -1136,7 +1136,7 @@ private fun NexusUnifiedTransfers(onOpen:(Uri,String,String,Int)->Unit){
                     // These exact source-ledger counters are independent of
                     // bounded recent rows and exclude cloud publication to
                     // avoid counting a local download and its upload twice.
-                    val sourceCounts=totals?.filterKeys{it!="TeraBox"}?.values
+                    val sourceCounts=totals?.values
                     val values=listOf(
                         Triple("Downloaded",sourceCounts?.sumOf{it.saved},Color(0xFF91C4AC)),
                         Triple("Failed",sourceCounts?.sumOf{it.failed},Color(0xFFE5A19A)),
@@ -1155,10 +1155,10 @@ private fun NexusUnifiedTransfers(onOpen:(Uri,String,String,Int)->Unit){
                             }
                         }
                     }
-                    Text("Counts from available source ledgers · excludes publication; recent details below",
+                    Text("Recorded acquisition jobs · includes direct cloud imports; uploads are separate. Recent details below.",
                         color=C_MUTED,fontSize=11.sp)
                     Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
-                        Text(if(filter=="Board")"Downloading now" else filter,
+                        Text(if(filter=="Board")"Downloading now" else if(filter=="Publication")"Cloud publication" else filter,
                             color=C_TEXT,fontSize=17.sp,fontWeight=FontWeight.Medium,modifier=Modifier.weight(1f))
                         if(filter!="Board")TextButton(onClick={filter="Board"}){Text("Back to board")}
                         else TextButton(onClick={transferOptions=true}){Text("More")}
@@ -1177,7 +1177,7 @@ private fun NexusUnifiedTransfers(onOpen:(Uri,String,String,Int)->Unit){
                                 overflow=TextOverflow.Ellipsis,
                                 modifier=Modifier.weight(1f))
                             Spacer(Modifier.width(10.dp))
-                            Text(when(item.state){"ACTIVE"->"In progress";"DONE"->"Downloaded";"HELD"->"Needs action";"PAUSED"->"Paused";"QUEUED"->"Queued";else->"Failed"},color=C_SILVER,fontSize=11.sp)
+                            Text(when(item.state){"ACTIVE"->"In progress";"DONE"->if(item.isPublication)"Published" else "Downloaded";"HELD"->"Needs action";"PAUSED"->"Paused";"QUEUED"->"Queued";else->"Failed"},color=C_SILVER,fontSize=11.sp)
                         }
                         Text(item.source+" · "+item.detail,
                             color=C_MUTED,fontSize=12.sp,
@@ -1243,7 +1243,7 @@ private fun NexusUnifiedTransfers(onOpen:(Uri,String,String,Int)->Unit){
         NexusFloatingPill{
             NexusFloatingAction("Filter","Download options"){transferOptions=true}
             DropdownMenu(expanded=transferOptions,onDismissRequest={transferOptions=false}){
-                listOf("Board","Active","Downloaded","Failed","Queued","Needs action","All").forEach{option->
+                listOf("Board","Active","Downloaded","Failed","Queued","Needs action","All","Publication").forEach{option->
                     DropdownMenuItem(text={Text(option)},onClick={transferOptions=false;filter=option})
                 }
                 HorizontalDivider()

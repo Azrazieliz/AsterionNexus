@@ -950,8 +950,8 @@ object UnifiedDownloadsUi {
         VideoDb(a).use{db->
             val found=query(db.readableDatabase,"videos","state")
             val listed=aggregate(found,
-                setOf("done"),setOf("error","full_only_hold"),
-                setOf("queued","retry_wait"),setOf("running"),setOf("paused"))
+                setOf("done"),setOf("error"),
+                setOf("queued","publication_pending"),setOf("running"),setOf("paused"))
             // Full persisted count, not the 50 newest video rows. A former
             // DONE without readable positive bytes is a missing original,
             // never both Saved and Failed or a silently successful job.
@@ -962,7 +962,7 @@ object UnifiedDownloadsUi {
         }
         XPhotoQueue(a).use{db->
             counts["X"]=aggregate(db.counts(),setOf("done"),
-                setOf("error"),setOf("queued","retry_wait"),
+                setOf("error"),setOf("queued","retry_wait","publication_pending"),
                 setOf("running"),setOf("paused"))
         }
         ChapterQueue(a).use{db->
@@ -974,18 +974,21 @@ object UnifiedDownloadsUi {
         NovelEpubQueue(a).use{db->
             val byType=LinkedHashMap<String,MutableMap<String,Int>>()
             db.readableDatabase.rawQuery(
-                "SELECT url,state FROM novels",null).use{c->
+                "SELECT url,state,last_error FROM novels",null).use{c->
                 while(c.moveToNext()){
                     val kind=if(NovelEpubParser.readableZipSeries(
                         c.getString(0)))"Novel ZIP" else "EPUB"
-                    val state=c.getString(1).orEmpty()
+                    val rawState=c.getString(1).orEmpty()
+                    val error=c.getString(2)
+                    val state=if(rawState=="RETRY"&&!error.isNullOrBlank()&&
+                        !error.startsWith("Chapter extraction continuing:"))"HELD" else rawState
                     val values=byType.getOrPut(kind){LinkedHashMap()}
                     values[state]=(values[state]?:0)+1
                 }
             }
             for((kind,values) in byType){
                 counts[kind]=aggregate(values,setOf("DONE"),
-                    setOf("ERROR","WAIT_LOGIN"),setOf("PENDING","RETRY"),
+                    setOf("ERROR"),setOf("PENDING","RETRY"),
                     setOf("WORKING"),setOf("PAUSED"))
             }
         }
@@ -1061,6 +1064,43 @@ object UnifiedDownloadsUi {
                 }
             }
         }
+        // These engines have separate durable ledgers. Count their retained
+        // records, not the UI's recent subset; an unverified OS success is
+        // not a verified acquisition. Publication remains a separate phase.
+        val manager=a.getSystemService(DownloadManager::class.java)
+        val direct=DirectDownloadTracker.states(a,500)
+        val directStates=direct.mapNotNull{item->
+            val receipt=OriginalReceiptState.get(a,item.job.id)
+            when{
+                receipt in setOf("STAGED","DISMISSED")->null
+                item.status==DownloadManager.STATUS_FAILED->"FAILED"
+                item.status==DownloadManager.STATUS_RUNNING->"ACTIVE"
+                item.status==DownloadManager.STATUS_PAUSED->"HELD"
+                item.status==DownloadManager.STATUS_SUCCESSFUL&&receipt=="INVALID"->"FAILED"
+                item.status==DownloadManager.STATUS_SUCCESSFUL&&item.job.requiresPublication->"QUEUED"
+                item.status==DownloadManager.STATUS_SUCCESSFUL&&receipt=="VERIFIED"->{
+                    val uri=runCatching{manager.getUriForDownloadedFile(item.job.id)?.toString()}.getOrNull()
+                    if(readable(a,uri))"DONE" else "FAILED"
+                }
+                item.status==DownloadManager.STATUS_SUCCESSFUL->"HELD"
+                else->"QUEUED"
+            }
+        }.groupingBy{it}.eachCount()
+        counts["Direct downloads (retained)"]=aggregate(directStates,setOf("DONE"),
+            setOf("FAILED"),setOf("QUEUED"),setOf("ACTIVE"),setOf("PAUSED"))
+        val torrentStates=TorrentTransfers.allSnapshots(a).mapNotNull{item->
+            when(item.stage){
+                "CANCELLED"->null
+                "TRANSFERRING","EXPORTING"->"ACTIVE"
+                "EXPORTED"->"DONE"
+                "FAILED"->"FAILED"
+                "PAUSED"->"PAUSED"
+                "QUARANTINED"->"HELD"
+                else->"QUEUED"
+            }
+        }.groupingBy{it}.eachCount()
+        counts["Torrents"]=aggregate(torrentStates,setOf("DONE"),
+            setOf("FAILED"),setOf("QUEUED"),setOf("ACTIVE"),setOf("PAUSED"))
         return counts
     }
 
@@ -1152,7 +1192,9 @@ object UnifiedDownloadsUi {
         val state:String,val progress:Int?,val transferred:Long,val expected:Long,
         val actionLabel:String?,val perform:(()->Unit)?,val remove:(()->Unit)?,
         val savedUri:String?,val mime:String
-    )
+    ) {
+        val isPublication:Boolean get()=NexusQueueRowLimiter.isPublication(key)
+    }
     @JvmStatic
     fun snapshotForNexus(activity:Activity):List<NexusQueueEntry> {
         val accounts=NduSettings.uploadAccounts(activity).associateBy{it.scope}
@@ -1201,7 +1243,6 @@ object UnifiedDownloadsUi {
                 "Original verified · waiting for a TeraBox upload account",
                 "HELD",null,item.length,item.length,null,null,null,null,item.mime)
         }
-        val stagedUris=publications.map{row->row.uri}.toSet()
         val openPlatform=CloudUploadQueue(activity).use{queue->
             val session=TeraboxSettings.session(activity)
             queue.visibleRows().map{row->
@@ -1227,7 +1268,7 @@ object UnifiedDownloadsUi {
                     com.openlocal.office.core.FgTeraboxClient.mime(row.filename))
             }
         }
-        return (staged+waiting+openPlatform+collect(activity).filterNot{row->row.saved?.let{it in stagedUris}==true}.map{row->
+        return (staged+waiting+openPlatform+collect(activity).map{row->
             NexusQueueEntry(
                 rowId(row),row.source,row.filename,
                 row.info,row.state.name,
@@ -1243,7 +1284,7 @@ object UnifiedDownloadsUi {
     /** Preserve each state's recent records independently. A large saved
      * history or cloud publication queue must not hide failed/active jobs. */
     internal fun boundedNexusRows(rows:List<NexusQueueEntry>):List<NexusQueueEntry> =
-        NexusQueueRowLimiter.bounded(rows) { it.state }
+        NexusQueueRowLimiter.boundedByPhase(rows, { it.key }, { it.state })
 
     data class NexusQueueTotals(val saved:Int,val failed:Int,val queued:Int,val active:Int,val paused:Int)
 

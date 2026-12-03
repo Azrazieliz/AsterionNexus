@@ -5,6 +5,20 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class DownloadOverviewPolicyTest {
+    @Test fun publicationCannotConsumeTheAcquisitionHistoryBudget(){
+        val publication=(1..120).map{"nexus-publication:$it" to "DONE"}
+        val acquisition=(1..120).map{"video:$it" to "DONE"}
+        val directCloud="terabox:import" to "ACTIVE"
+        val rows=NexusQueueRowLimiter.boundedByPhase(
+            publication+acquisition+directCloud,{it.first},{it.second})
+        org.junit.Assert.assertEquals(100,rows.count{it.first.startsWith("video:")})
+        org.junit.Assert.assertEquals(100,rows.count{NexusQueueRowLimiter.isPublication(it.first)})
+        assertTrue(rows.contains(directCloud))
+        assertTrue(NexusQueueRowLimiter.isPublication("nexus-staging:sha"))
+        assertTrue(NexusQueueRowLimiter.isPublication("open-platform:account"))
+        assertFalse(NexusQueueRowLimiter.isPublication("terabox:import"))
+    }
+
     @Test fun activeNonImageOriginalsAreVisible() {
         for(pair in listOf(
             "Video" to "publisher-original.mp4",

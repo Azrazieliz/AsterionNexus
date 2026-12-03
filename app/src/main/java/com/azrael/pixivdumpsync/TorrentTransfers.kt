@@ -159,7 +159,9 @@ object TorrentTransfers {
     /** Read ONLY existing isolated torrent ledger; do not create/launch
      * another native torrent engine from the main Android process.
      */
-    fun snapshots(c:Context,limit:Int=100):List<Snapshot> {
+    fun snapshots(c:Context,limit:Int=100):List<Snapshot> = readSnapshots(c,limit.coerceIn(1,200))
+    internal fun allSnapshots(c:Context):List<Snapshot> = readSnapshots(c,null)
+    private fun readSnapshots(c:Context,limit:Int?):List<Snapshot> {
         val prefs=c.getSharedPreferences("torrent_transfers",Context.MODE_PRIVATE)
         val ids=(prefs.all.keys.asSequence()
             .filter{it.startsWith("job_")}.map{it.removePrefix("job_")}
@@ -167,8 +169,8 @@ object TorrentTransfers {
             statusDir(c).listFiles().orEmpty().asSequence()
                 .filter{it.isFile && it.name.endsWith(".status")}
                 .map{it.name.removeSuffix(".status")}.filter(::validJob)
-                .toList()).distinct().take(limit.coerceIn(1,200))
-        return ids.map{id->
+                .toList()).distinct()
+        return (if(limit==null)ids else ids.take(limit)).map{id->
             val value=status(c,id,prefs)
             val values=runCatching{
                 val file=metricsFile(c,id)
