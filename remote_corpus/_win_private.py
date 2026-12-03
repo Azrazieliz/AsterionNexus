@@ -108,14 +108,14 @@ def current_sid():
     finally:
         CloseHandle(token)
 
-def _handle(path,access,creation=OPEN_EXISTING,directory=False):
+def _handle(path,access,creation=OPEN_EXISTING,directory=False,attrs=None):
     flags=FILE_FLAG_OPEN_REPARSE_POINT
     if directory:
         flags|=FILE_FLAG_BACKUP_SEMANTICS
     else:
         flags|=0x80  # FILE_ATTRIBUTE_NORMAL
     value=CreateFile(str(Path(path).absolute()),access|READ_CONTROL|READ_ATTRIBUTES,
-                     SHARE,None,creation,flags,None)
+                     SHARE,C.byref(attrs) if attrs is not None else None,creation,flags,None)
     if value==INVALID or value is None:
         raise error()
     return value
@@ -198,7 +198,22 @@ def open_private(path,flags):
              GENERIC_WRITE if access==os.O_WRONLY else GENERIC_READ)
     create=(CREATE_NEW if flags&os.O_CREAT and flags&os.O_EXCL else
             OPEN_ALWAYS if flags&os.O_CREAT else OPEN_EXISTING)
-    handle=_handle(path,desired,creation=create)
+    # An elevated token can have BUILTIN\\Administrators as its default
+    # owner even in an owner-only parent. Give every newly created file an
+    # explicit user owner and protected DACL at creation, not after writing.
+    descriptor=P()
+    attrs=None
+    if flags&os.O_CREAT:
+        sid=current_sid()
+        sddl="O:"+sid+"D:P(A;;FA;;;"+sid+")(A;;FA;;;SY)"
+        if not ConvertSD(sddl,1,C.byref(descriptor),None):
+            raise error()
+        attrs=SECURITY_ATTRIBUTES(C.sizeof(SECURITY_ATTRIBUTES),descriptor,False)
+    try:
+        handle=_handle(path,desired,creation=create,attrs=attrs)
+    finally:
+        if descriptor.value:
+            LocalFree(descriptor)
     try:
         validate_handle(handle)
         fd=msvcrt.open_osfhandle(handle,access|os.O_BINARY|(flags&os.O_APPEND))
