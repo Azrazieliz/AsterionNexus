@@ -337,11 +337,15 @@ class GenericSiteAdapter(private val http: HttpClient) : SourceAdapter {
         for (a in doc.select("a[href]")) {
             val link = absolute(doc.baseUri(), a.attr("href")) ?: continue
             val uri = runCatching { URI(link) }.getOrNull() ?: continue
-            if (uri.host?.lowercase(Locale.ROOT) != host) continue
+            if (com.azrael.pixivdumpsync.SiteControls.key(link) !=
+                com.azrael.pixivdumpsync.SiteControls.key("https://" + host + "/"))
+                continue
+            val photoSet = com.azrael.pixivdumpsync.SiteBackfillProfiles
+                .recognizesGalleryPage("https://" + host + "/", link)
             val celebImageSet=host.removePrefix("www.")=="celeb.st" &&
                 Regex("""(?i)^/creator/[^/]+/(?:images|posts)/?$""")
                     .matches(uri.path.orEmpty())
-            if ((!looksGalleryPage(uri.path) && !celebImageSet) ||
+            if ((!looksGalleryPage(uri.path) && !celebImageSet && !photoSet) ||
                 Regex("/(?:photo|pic|picture|image)/[^/]+$", RegexOption.IGNORE_CASE)
                     .containsMatchIn(uri.path)) continue
             found.putIfAbsent(canonical(uri), a.text().ifBlank { uri.path })
@@ -371,8 +375,10 @@ class GenericSiteAdapter(private val http: HttpClient) : SourceAdapter {
                 absolute(current, anchor.attr("href")).orEmpty()
             }
             val uri = runCatching { URI(href) }.getOrNull() ?: return@mapNotNull null
-            if (href in visited || uri.host?.lowercase(Locale.ROOT) !=
-                currentUri.host?.lowercase(Locale.ROOT)) return@mapNotNull null
+            if (href in visited ||
+                com.azrael.pixivdumpsync.SiteControls.key(href) !=
+                    com.azrael.pixivdumpsync.SiteControls.key(current))
+                return@mapNotNull null
             val sameListing = uri.path.trimEnd('/') == basePath ||
                 uri.path.trimEnd('/').matches(Regex(Regex.escape(basePath) +
                     "/(?:page|p)/\\d+", RegexOption.IGNORE_CASE)) ||

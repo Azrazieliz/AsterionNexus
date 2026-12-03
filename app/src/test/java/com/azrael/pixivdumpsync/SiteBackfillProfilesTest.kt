@@ -121,13 +121,15 @@ class SiteBackfillProfilesTest {
         for((source,album) in cases)
             assertTrue("$source should own $album",
                 SiteBackfillProfiles.recognizesGalleryPage(source,album))
-        for(retired in listOf(
-            "https://www.pornpics.com/galleries/example/",
-            "https://celeb.st/creator/sample-123/images")){
-            assertFalse(ProviderRetirement.isRetired("https://pimpbunny.com/models/"))
-            assertTrue(ProviderRetirement.isRetired(retired))
-            assertFalse(SiteBackfillProfiles.supports(SiteControls.key(retired)))
-        }
+        assertTrue(SiteBackfillProfiles.recognizesGalleryPage(
+            "https://www.pornpics.com/",
+            "https://www.pornpics.com/galleries/example/"))
+        assertTrue(SiteBackfillProfiles.supports("pornpics.com"))
+        assertFalse(ProviderRetirement.isRetired(
+            "https://www.pornpics.com/galleries/example/"))
+        assertTrue(ProviderRetirement.isRetired("https://celeb.st/creator/sample-123/images"))
+        assertFalse(SiteBackfillProfiles.supports("celeb.st"))
+        assertFalse(ProviderRetirement.isRetired("https://pimpbunny.com/models/"))
         assertFalse(SiteBackfillProfiles.recognizesGalleryPage(
             "https://pimpbunny.com/models/",
             "https://pimpbunny.com/models/some-creator/"))

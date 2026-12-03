@@ -639,7 +639,15 @@ class SyncEngine(private val context: Context) {
                             allComplete = false
                             val detail=when(cause){
                                 is HttpStatusException->"Publisher returned HTTP "+cause.code
-                                is InteractiveProviderRequiredException->"Normal provider access required"
+                                is InteractiveProviderRequiredException->
+                                    // Preserve the publisher's concrete reason for the
+                                    // owner's 4KHD original-resolution failures.
+                                    // Do not leak share URLs, tokens or access cookies.
+                                    (cause.provider+": "+
+                                        cause.message.orEmpty()
+                                            .substringBefore("https://")
+                                            .substringBefore("http://")
+                                            .take(135)).take(150)
                                 else->(cause.message?:cause.javaClass.simpleName).substringBefore("https://").take(150)
                             }
                             transferError=detail

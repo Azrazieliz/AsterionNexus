@@ -770,6 +770,10 @@ internal object SourceIndexParser {
         // Prefer a validated source-specific listing path over arbitrary
         // navigation links. Generic indexing remains for other providers.
         val dedicated=SiteBackfillProfiles.entries(doc,base,area,clock)
+        // A known photographic publisher with zero recognized album cards
+        // must never silently fall through to menus, models or site adverts.
+        if(area=="ADULT" && AdultGalleryActions.owns(base) &&
+            dedicated.isNullOrEmpty())return emptyList()
         // For PimpBunny, /models/ contains profile portraits, not proven
         // photo albums. An empty first-party photo listing must NEVER fall
         // through to a permissive generic model/thumbnail scraper.

@@ -9,12 +9,13 @@ import org.junit.Test
 class AllSiteGalleryCoverageTest {
     @Test fun approvedPornCatalogExcludesRetiredProvider() {
         val sites=AlohaSources.by(AlohaArea.ADULT)
-        assertEquals(20,sites.size)
-        assertFalse(AlohaSources.all.any{it.host in setOf("pornpics.com","celeb.st")})
+        assertEquals(23,sites.size)
+        assertTrue(AlohaSources.all.any{it.host=="pornpics.com"})
+        assertFalse(AlohaSources.all.any{it.host=="celeb.st"})
         assertFalse(sites.any{it.host in setOf("pornhits.com","omg.porn","omg.xxx",
             "porntrex.com","xnxx.com","pornone.com","sunporno.com",
             "xvideos.com","peekvids.com","tnaflix.com","helloporn.com","pornavhd.com","avple.tv")})
-        assertEquals(20,sites.map{SiteControls.key(it.url)}.distinct().size)
+        assertEquals(23,sites.map{SiteControls.key(it.url)}.distinct().size)
     }
 
     @Test fun publicListingRecognizesRealNestedMediaCovers() {

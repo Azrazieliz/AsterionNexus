@@ -11,17 +11,22 @@ import java.util.Locale
  */
 internal object GallerySiteOriginalExtractors {
     private fun host(url:String):String = runCatching{
-        URI(url).host.orEmpty().lowercase(Locale.ROOT).removePrefix("www.")
+        URI(url).host.orEmpty().lowercase(Locale.ROOT).removePrefix("www.").removePrefix("en.")
     }.getOrDefault("")
 
-    fun isSpecial(url:String)=host(url) in setOf("pornpics.com","celeb.st")
+    fun isSpecial(url:String)=host(url) in setOf("pornpics.com","celeb.st","girlstop.info","erosberry.com")
     /** PornPics has direct gallery originals; missing originals must fail
      * closed rather than following links to unrelated galleries. */
-    fun isStrictAlbum(url:String)=host(url)=="pornpics.com"
+    fun isStrictAlbum(url:String)=host(url) in setOf("pornpics.com","girlstop.info","erosberry.com")
 
     fun originals(doc:Document,selectedUrl:String):List<AlbumImageExtractor.Item>?{
         val source=host(selectedUrl)
-        if(source !in setOf("pornpics.com","celeb.st"))return null
+        if(source !in setOf("pornpics.com","celeb.st","girlstop.info","erosberry.com"))
+            return null
+        if(source in setOf("girlstop.info","erosberry.com") &&
+            !com.azrael.pixivdumpsync.SiteBackfillProfiles
+                .recognizesGalleryPage(selectedUrl,selectedUrl))
+            return emptyList()
         // PornPics category/channel/search cards are not albums. Accept only
         // the selected /galleries/<slug> page; never download other results.
         if(source=="pornpics.com" &&
@@ -37,6 +42,13 @@ internal object GallerySiteOriginalExtractors {
             "celeb.st" ->
                 "main .creator-gallery,main .post-gallery,main .image-viewer,"+
                 "main .media-gallery,article .post-images,main .gallery-grid"
+            "girlstop.info" ->
+                "main .gallery,main .photoset,main .photo-set,"+
+                "#gallery,.gallery-photos,.gallery-images,.photos-gallery"
+            "erosberry.com" ->
+                "main .gallery,main .post-gallery,main .gallery-images,"+
+                "main .post-content,article .gallery,article .post-content,"+
+                "#gallery,.gallery-content"
             else->return emptyList()
         }
         val exact=doc.select(selectors)
@@ -45,7 +57,7 @@ internal object GallerySiteOriginalExtractors {
         // entire main/article document where unrelated recommendations live.
         // Only a publisher page without those selectors uses the conservative
         // main/article fallback.
-        val containers=if(exact.isNotEmpty())exact else if(source=="pornpics.com")
+        val containers=if(exact.isNotEmpty())exact else if(source in setOf("pornpics.com","girlstop.info","erosberry.com"))
             doc.select("main,article")
                 .filter{it.closest("aside,.related,.recommended,.sidebar,nav,footer")==null}
         else emptyList()
@@ -71,7 +83,7 @@ internal object GallerySiteOriginalExtractors {
             // PornPics publishes original JPG links as anchors on the selected
             // gallery page; they are not always wrapped around a thumbnail.
             // Exact image URLs inside the scoped gallery are valid originals.
-            if(source=="pornpics.com"){
+            if(source in setOf("pornpics.com","girlstop.info","erosberry.com")){
                 for(anchor in isolated.select("a[href]")){
                     val href=anchor.absUrl("href")
                     val uri=runCatching{URI(href)}.getOrNull()?:continue

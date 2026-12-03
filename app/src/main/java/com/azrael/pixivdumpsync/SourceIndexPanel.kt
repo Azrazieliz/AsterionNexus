@@ -321,6 +321,18 @@ object SourceIndexPanel {
      * a website or an intermediary source-page dialog.
      */
     internal fun details(a:Activity,item:IndexedItem){
+        if(item.area=="ADULT" && AdultGalleryActions.isAlbum(item.source,item.url)){
+            thread(name="asterion-adult-selected-album"){
+                val result=runCatching {
+                    AdultGalleryActions.selectedGallery(a,item.source,item.url,item.title)
+                }.getOrElse{it.message?:"Photo album selection failed"}
+                a.runOnUiThread{
+                    if(!a.isDestroyed && !a.isFinishing)
+                        Toast.makeText(a,result,Toast.LENGTH_LONG).show()
+                }
+            }
+            return
+        }
         if(item.area=="COSPLAY" &&
             ApprovedCosplayActions.isGalleryPage(item.url)){
             // Use a single first-party selected-gallery route for all indexed
