@@ -47,7 +47,7 @@ object BrowserPageFetch {
         // DSYSAV is a Next.js site: HTTP returns 200/10 KB but zero watch
         // anchors. Its first-party catalog appears only after authorized
         // browser JS requests; never index the empty SSR shell as success.
-        "dsysav.com")
+        "dsysav.com","dsav.app")
     fun publicEligible(url:String):Boolean {
         val uri=runCatching{java.net.URI(url)}.getOrNull()?:return false
         val host=uri.host.orEmpty().lowercase().removePrefix("www.")
@@ -102,7 +102,13 @@ object BrowserPageFetch {
             return html
         }
         val host=Uri.parse(url).host.orEmpty().lowercase().removePrefix("www.")
-            .let { if(it=="javideo.si") "javideo.net" else it }
+            .let{
+                when(it){
+                    "javideo.si"->"javideo.net"
+                    "dsav.app"->"dsysav.com"
+                    else->it
+                }
+            }
         val result=AtomicReference<String?>()
         val error=AtomicReference<String?>()
         val latch=CountDownLatch(1)
@@ -440,7 +446,8 @@ object BrowserPageFetch {
                             // the selected element's normal HTML5 source,
                             // never intercept unrelated browser requests.
                             const selectedPlayerHost=location.hostname.replace(/^www\./,'')
-                                .replace(/^javideo\.si$/,'javideo.net');
+                                .replace(/^javideo\.si$/,'javideo.net')
+                                .replace(/^dsav\.app$/,'dsysav.com');
                             // The owner-selected UncensoredHentai NHPlayer
                             // /v/ page publishes exactly one /player.php
                             // server (keys i,s,vid). The ordinary first-party
@@ -826,7 +833,8 @@ object BrowserPageFetch {
                             // documented player iframe. Never serialize ad,
                             // social/comment or recommendation iframe URLs.
                             const publisher=location.hostname.replace(/^www\./,'')
-                                .replace(/^javideo\.si$/,'javideo.net');
+                                .replace(/^javideo\.si$/,'javideo.net')
+                                .replace(/^dsav\.app$/,'dsysav.com');
                             // Only a first-party selected page's own poster
                             // metadata, not a card from a related-video list.
                             // The compact browser snapshot previously stripped
@@ -1230,8 +1238,8 @@ object BrowserPageFetch {
                                         const params=[...link.searchParams.keys()];
                                         const id=link.searchParams.get('v')||'';
                                         if(link.protocol==='https:' &&
-                                            link.hostname.replace(/^www\./,'')===
-                                                'dsysav.com' &&
+                                            ['dsysav.com','dsav.app'].includes(
+                                                link.hostname.replace(/^www\./,'')) &&
                                             link.pathname==='/en/watch' &&
                                             params.length===1 && params[0]==='v' &&
                                             /^[A-Za-z0-9_-]{8,45}$/.test(id))

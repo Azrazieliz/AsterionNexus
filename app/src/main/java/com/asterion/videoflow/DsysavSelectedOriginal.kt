@@ -38,7 +38,7 @@ internal object DsysavSelectedOriginal {
     fun articleId(selected:String):String? {
         val uri=runCatching{URI(selected)}.getOrNull()?:return null
         if(uri.scheme!="https" || uri.host.orEmpty().lowercase() !in
-            setOf("dsysav.com","www.dsysav.com") ||
+            setOf("dsysav.com","www.dsysav.com","dsav.app","www.dsav.app") ||
             uri.port!=-1 || uri.userInfo!=null ||
             uri.rawFragment!=null || uri.path!="/en/watch")return null
         val parts=uri.rawQuery.orEmpty().split('&')

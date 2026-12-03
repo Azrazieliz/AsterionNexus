@@ -24,6 +24,7 @@ object SiteControls {
             "omg.xxx"->"omg.porn"
             // JAVIDEO publishes javideo.si as its own regional backup.
             "javideo.si"->"javideo.net"
+            "dsav.app"->"dsysav.com"
             "novelbuddy.com"->"novelbuddy.me"
             else->host
         }

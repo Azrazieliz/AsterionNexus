@@ -80,6 +80,7 @@ internal object VideoSiteProfiles {
         when(host){
             "omg.xxx"->"omg.porn"
             "javideo.si"->"javideo.net" // Publisher-announced regional backup.
+            "dsav.app"->"dsysav.com" // Verified first-party redirect.
             else->host
         }
     }.getOrDefault("")

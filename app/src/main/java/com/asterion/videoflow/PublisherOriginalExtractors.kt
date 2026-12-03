@@ -122,6 +122,8 @@ internal object PublisherOriginalExtractors {
         val h=u.host.lowercase(Locale.ROOT)
         if(h in setOf("javideo.si","www.javideo.si","en.javideo.si",
                 "m.javideo.si"))return "javideo.net"
+        if(h in setOf("dsav.app","www.dsav.app","en.dsav.app"))
+            return "dsysav.com"
         return sites.keys.firstOrNull { h==it || h=="www.$it" || h=="m.$it" ||
             h=="fr.$it" || h=="en.$it" }
     }

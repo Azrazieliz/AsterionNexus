@@ -110,16 +110,16 @@ object WebDiscovery {
     ):Boolean {
         val root=runCatching{URI(address)}.getOrNull()?:return false
         if(root.scheme!="https" ||
-            root.host.orEmpty().lowercase()!="dsysav.com" ||
+            !VideoSiteProfiles.sameProvider(address,"https://dsysav.com/en") ||
             root.userInfo!=null || root.port!=-1 ||
             root.rawQuery!=null || root.rawFragment!=null ||
             root.path.orEmpty().trimEnd('/')!="/en")return false
         return document.select("a[href]").none{a->
             val link=runCatching{
-                root.resolve(a.attr("href"))
+                URI(document.location().ifBlank{address}).resolve(a.attr("href"))
             }.getOrNull()
             link?.scheme=="https" &&
-                link.host.orEmpty().lowercase()=="dsysav.com" &&
+                VideoSiteProfiles.sameProvider(address,link.toString()) &&
                 link.userInfo==null && link.port==-1 &&
                 link.path=="/en/watch" && link.rawFragment==null &&
                 Regex("""v=[A-Za-z0-9_-]{8,45}""")

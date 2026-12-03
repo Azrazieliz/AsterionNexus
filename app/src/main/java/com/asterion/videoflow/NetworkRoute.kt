@@ -28,7 +28,11 @@ internal object NetworkRoute {
                     .first{host.startsWith(it)}
                 host=host.removePrefix(prefix)
             }
-            if(host=="javideo.si")"javideo.net" else host
+            when(host){
+                "javideo.si"->"javideo.net"
+                "dsav.app"->"dsysav.com"
+                else->host
+            }
         }.getOrDefault("")
     }
     fun configured(context:Context?,url:String):Route? {

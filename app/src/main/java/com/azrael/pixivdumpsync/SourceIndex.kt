@@ -716,7 +716,7 @@ internal object SourceIndexParser {
     internal fun dsysavEntries(doc:Document,base:String,area:String,
                                clock:Long):List<IndexedItem>? {
         val uri=runCatching{URI(base)}.getOrNull()?:return null
-        if(uri.host.orEmpty().lowercase(Locale.ROOT).removePrefix("www.")!="dsysav.com" ||
+        if(SiteControls.key(base)!="dsysav.com" ||
             area !in setOf("ADULT","HENTAI","VIDEOS"))return null
         val out=LinkedHashMap<String,IndexedItem>()
         for(link in doc.select("a[href]").take(2000)){
@@ -725,7 +725,7 @@ internal object SourceIndexParser {
                 !com.asterion.videoflow.VideoSiteProfiles.isVideoPage(url))
                 continue
             val target=runCatching{URI(url)}.getOrNull()?:continue
-            if(target.host.orEmpty().lowercase(Locale.ROOT).removePrefix("www.")!="dsysav.com" ||
+            if(SiteControls.key(url)!="dsysav.com" ||
                 !Regex("""^/en/watch$""").matches(target.path.orEmpty()) ||
                 !Regex("""^v=[A-Za-z0-9_-]{8,45}$""").matches(target.rawQuery.orEmpty()))
                 continue
