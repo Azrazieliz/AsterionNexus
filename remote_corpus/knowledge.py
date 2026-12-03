@@ -322,3 +322,50 @@ class Knowledge:
                     FROM fusion_tag_aliases WHERE tag_id=? ORDER BY alias_id""",(tag["tag_id"],))]
                 tags.append(tag)
             return dict(namespace="nexus.fusion",revision=revision[0],items=tags,more=len(rows)>limit)
+
+    def taxonomy_changes(self,previous,after,limit):
+        """Compare two existing immutable Nexus knowledge publications.
+        Keyset across the union of canonical IDs; alias edits and deletions
+        are represented, without creating or updating either taxonomy.
+        """
+        current_revision,old_revision=self.revision(),previous.revision()
+        if not current_revision or not old_revision or not self.config.get("fusion") or not previous.config.get("fusion"):
+            raise CorpusError("taxonomy_snapshot_unavailable",503)
+        with open_readonly(self.config["fusion"]) as current, open_readonly(previous.config["fusion"]) as old:
+            def read_revision(db):
+                row=db.execute("SELECT revision FROM fusion_taxonomy_revision WHERE id=1").fetchone()
+                if not row:
+                    raise CorpusError("taxonomy_revision_unavailable",503)
+                return row[0]
+            current.execute("BEGIN")
+            old.execute("BEGIN")
+            from_taxonomy,to_taxonomy=read_revision(old),read_revision(current)
+            def ids(db):
+                return [r[0] for r in db.execute("SELECT tag_id FROM fusion_tags WHERE tag_id>? ORDER BY tag_id LIMIT ?",(after,limit+1))]
+            combined=sorted(set(ids(current))|set(ids(old)))
+            selected=combined[:limit]
+            def tag(db,tag_id):
+                row=db.execute("""SELECT tag_id,canonical_name,category,parent_tag_id,updated_at_ms
+                    FROM fusion_tags WHERE tag_id=?""",(tag_id,)).fetchone()
+                if row is None:
+                    return None
+                value=dict(row)
+                value["aliases"]=[dict(a) for a in db.execute("""SELECT alias_id,alias_value,locale
+                    FROM fusion_tag_aliases WHERE tag_id=? ORDER BY alias_id""",(tag_id,))]
+                return value
+            changes=[]
+            for tag_id in selected:
+                before,after_value=tag(old,tag_id),tag(current,tag_id)
+                if before==after_value:
+                    continue
+                if after_value is None:
+                    changes.append(dict(tag_id=tag_id,operation="remove"))
+                else:
+                    changes.append(dict(tag_id=tag_id,operation="upsert",tag=after_value))
+        if self.revision()!=current_revision or previous.revision()!=old_revision:
+            raise CorpusError("knowledge_snapshot_changed",409)
+        return dict(namespace="nexus.fusion",from_knowledge_revision=old_revision,
+                    to_knowledge_revision=current_revision,from_taxonomy_revision=from_taxonomy,
+                    to_taxonomy_revision=to_taxonomy,items=changes,
+                    last_scanned_id=selected[-1] if selected else after,more=len(combined)>limit,
+                    consistency="two_existing_immutable_knowledge_snapshots")
