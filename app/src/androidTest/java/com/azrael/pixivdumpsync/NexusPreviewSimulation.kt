@@ -40,6 +40,16 @@ internal object NexusPreviewSimulation {
         status("PERSISTENT_PREVIEW_PROCESS_RESTART_OK old_pid="+previous+" new_pid="+current+" decoded=1440x945 disk_hit_ms="+elapsed+" source_requests=0")
     }
     fun run(instrumentation: Instrumentation, status: (String) -> Unit) {
+        if(android.os.Build.VERSION.SDK_INT>=29){
+            val target=instrumentation.targetContext
+            val component=android.content.ComponentName(target.packageName,
+                "androidx.work.impl.foreground.SystemForegroundService")
+            val service=target.packageManager.getServiceInfo(component,0)
+            check(service.foregroundServiceType and android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC != 0){
+                "WorkManager foreground dataSync type is missing from the installed manifest"
+            }
+        }
+
         val context = instrumentation.targetContext
         val fixture = File(context.cacheDir, "nexus-preview-noise-fixture.png")
         val source = Bitmap.createBitmap(3200, 2100, Bitmap.Config.ARGB_8888)

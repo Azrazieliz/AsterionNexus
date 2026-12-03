@@ -783,7 +783,7 @@ private fun NexusHome(
                     }
                 }else NexusFloatingAction("Review","Review"){select("Organising","Review")}
                 Box{
-                    NexusFloatingAction("Menu","Switch workspace"){showStorage=false;showTools=false;navigationGroup="";showMore=true}
+                    NexusFloatingAction("Menu","Switch workspace"){showStorage=false;showTools=false;navigationGroup=destination;showMore=true}
                     DropdownMenu(expanded=showMore,onDismissRequest={showMore=false;navigationGroup=""},
                         modifier=Modifier.widthIn(min=176.dp,max=240.dp)){
                         if(navigationGroup.isEmpty()){
@@ -791,12 +791,19 @@ private fun NexusHome(
                             DropdownMenuItem(text={Text("Organising")},onClick={navigationGroup="Organising"})
                             DropdownMenuItem(text={Text("Downloading")},onClick={navigationGroup="Downloading"})
                         }else{
-                            DropdownMenuItem(text={Text("‹ "+navigationGroup)},onClick={navigationGroup=""})
+                            DropdownMenuItem(text={Row(verticalAlignment=Alignment.CenterVertically){
+                                NexusActionMark("Back",NexusVisual.muted,18)
+                                Spacer(Modifier.width(10.dp))
+                                Text(navigationGroup,color=NexusVisual.muted,fontWeight=FontWeight.Medium)
+                            }},onClick={navigationGroup=""})
                             contexts[navigationGroup].orEmpty().forEach{choice->
                                 val current=navigationGroup==destination&&choice==context
                                 DropdownMenuItem(text={
-                                    Text(if(choice=="Transfers")"Downloads" else choice,
-                                        fontWeight=if(current)FontWeight.SemiBold else FontWeight.Normal)
+                                    Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
+                                        Text(if(choice=="Transfers")"Downloads" else choice,Modifier.weight(1f),
+                                            fontWeight=if(current)FontWeight.SemiBold else FontWeight.Normal)
+                                        if(current)NexusActionMark("Review",NexusVisual.silver,18)
+                                    }
                                 },onClick={
                                     val group=navigationGroup
                                     showMore=false;navigationGroup=""
@@ -858,26 +865,19 @@ private fun NexusHome(
                             }
                             else->when(destination){
                                 "Library"->{
-                                    DropdownMenuItem(text={Text(if(section=="Home")"Browse folders" else "Home")},onClick={done{
-                                        select("Library",if(section=="Home")"Folders" else "Home")
-                                    }})
                                     if(section=="Home")DropdownMenuItem(text={Text("Customize Home")},onClick={done{customizeHome=true}})
                                     if(section=="Library"&&!cloudMedia)DropdownMenuItem(text={Text("Filter / layout")},onClick={toolGroup="filters"})
                                     DropdownMenuItem(text={Text("Library tools")},onClick={toolGroup="library"})
                                 }
                                 "Downloading"->{
-                                    if(section!="Modules")DropdownMenuItem(text={Text("Modules")},onClick={done{select("Downloading","Modules")}})
-                                    if(section!="Suggestions")DropdownMenuItem(text={Text("Suggestions")},onClick={done{select("Downloading","Suggestions")}})
                                     DropdownMenuItem(text={Text("Acquire direct URL")},onClick={done(onAcquire)})
                                     if(section!="Indexed sources"&&!section.startsWith("Indexed sources:"))
                                         DropdownMenuItem(text={Text("Indexed providers")},onClick={done{
                                             specialistOrigin=section
                                             onRoute(acquisitionModule?.indexedArea?.let{"Indexed sources:"+it}?:"Indexed sources")
                                         }})
-                                    if(section!="Transfers")DropdownMenuItem(text={Text("Downloads")},onClick={done{select("Downloading","Transfers")}})
                                 }
                                 else->{
-                                    DropdownMenuItem(text={Text("Processing activity")},onClick={done{select("Organising","Activity")}})
                                     DropdownMenuItem(text={Text("Knowledge")},onClick={toolGroup="knowledge"})
                                     DropdownMenuItem(text={Text("Processing tools")},onClick={toolGroup="processing"})
                                 }

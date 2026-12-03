@@ -28,6 +28,9 @@ def check():
                 launchers.append(attr(node,"name"))
     assert launchers==["com.asterion.nexus.NexusPremiumHomeActivity"], launchers
     assert len(application.findall("activity"))>1, "Native readers/workers must stay registered"
+    work_service=[s for s in application.findall("service") if attr(s,"name")=="androidx.work.impl.foreground.SystemForegroundService"]
+    assert len(work_service)==1 and "dataSync" in attr(work_service[0],"foregroundServiceType"), "WorkManager dataSync type must match the native worker promotion"
+
     shell=(APP/"java/com/asterion/nexus/NexusPremiumHomeActivity.kt").read_text(encoding="utf-8")
     workspace=(APP/"java/com/asterion/nexus/NexusUnifiedWorkspace.kt").read_text(encoding="utf-8")
     nav=shell.split('NexusFloatingAction("Menu","Switch workspace")',1)[1].split('NexusFloatingAction("More","Current view options")',1)[0]
