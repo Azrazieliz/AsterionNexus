@@ -448,7 +448,7 @@ internal fun NexusCloudMediaPane(
                         val book=NexusFolderPolicy.visible("Books",item.path,item.mime,false)
                         val visual=book||item.mime.startsWith("image/")||item.mime.startsWith("video/")
                         val bitmap=if(visual)cloudPreview(item,clients,previewDispatcher,book,
-                            onCard={if(category=="Images")directory.excludeCard(item)}) else null
+                            onCard=if(category=="Images")({directory.excludeCard(item)}) else null) else null
                         bitmap?.let{image->SideEffect{onRatio(image.width.toFloat()/image.height.coerceAtLeast(1))}}
                         val chosen=item.key in selectedKeys
                         Box(cellSize
@@ -629,7 +629,8 @@ private fun FolderTile(item: CloudMedia, account: String?, modifier: Modifier, p
     Surface(modifier=modifier.clickable(onClick=onOpen),color=NexusVisual.panel,
         shape=RoundedCornerShape(12.dp),border=BorderStroke(.6.dp,NexusVisual.border)){
         Column(Modifier.fillMaxWidth()){
-            // Fixed cover geometry prevents the directory jumping when pixels arrive.
+            // Mixed directory chips remain compact. Folder-only grid tiles
+            // use identical cover geometry before and after the image arrives.
             if(preview!=null){
                 Box(Modifier.fillMaxWidth().aspectRatio(1.45f).background(NexusVisual.imageBackdrop)){
                     Image(preview.asImageBitmap(),item.name,Modifier.fillMaxSize(),contentScale=ContentScale.Crop)
@@ -700,6 +701,7 @@ private fun cloudPreview(
     }}
     LaunchedEffect(item.version,classifyPng){
         if(classifyPng){
+            kotlinx.coroutines.delay(750L)
             val known=cloudCardTypes.get(item.version) ?: try{
                 runInterruptible(dispatcher){
                     val client=clients.computeIfAbsent(item.scope){FgTeraboxClient.forScope(context,item.scope)}

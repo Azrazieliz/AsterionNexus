@@ -1060,6 +1060,15 @@ public final class FgTeraboxClient {
         android.graphics.BitmapFactory.decodeFile(file.getAbsolutePath(),bounds);
         return bounds.outWidth>0&&bounds.outHeight>0&&bounds.outWidth<=20000&&bounds.outHeight<=20000;
     }
+    public void invalidateVersionedThumbnail(String path,String revision)throws Exception{
+        String scope=metadataScope();requireScope(scope);
+        String safe=safePath(path);
+        String key=cacheId(scope+":"+safe+(revision==null||revision.isEmpty()?"":":"+revision));
+        File file=new File(new File(coverDir(),key.substring(0,2)),key+".jpg");
+        if(file.isFile())file.delete();
+        thumbUrls.remove(safe);
+        requireScope(scope);
+    }
     public InputStream openVersionedThumbnail(String path,String folder,int page,String revision) throws Exception{
         final String safe=safePath(path);
         String scope=metadataScope();requireScope(scope);

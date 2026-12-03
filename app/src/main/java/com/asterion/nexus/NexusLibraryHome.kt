@@ -175,9 +175,10 @@ internal fun NexusLibraryHome(
                     TextButton(onClick={onRoute("Images")}){Text("All")}
                 }
             }
-            if(cloudArtwork.size==1)item(key=homeMediaKey(cloudArtwork.first()),span=StaggeredGridItemSpan.FullLine){
+            item(key=homeMediaKey(cloudArtwork.first()),span=StaggeredGridItemSpan.FullLine){
                 HomeCloudMediaTile(cloudArtwork.first(),onRead,prominent=true)
-            }else staggeredItems(cloudArtwork,key={homeMediaKey(it)}){entry->HomeCloudMediaTile(entry,onRead)}
+            }
+            staggeredItems(cloudArtwork.drop(1),key={homeMediaKey(it)}){entry->HomeCloudMediaTile(entry,onRead)}
         }else if(recentArtwork.isNotEmpty()){
             item(span=StaggeredGridItemSpan.FullLine){
                 Row(Modifier.fillMaxWidth().padding(horizontal=14.dp),verticalAlignment=Alignment.CenterVertically){
@@ -185,9 +186,10 @@ internal fun NexusLibraryHome(
                     TextButton(onClick={onRoute("Images")}){Text("All")}
                 }
             }
-            if(recentArtwork.size==1)item(key="recent:"+recentArtwork.first().locationId,span=StaggeredGridItemSpan.FullLine){
+            item(key="recent:"+recentArtwork.first().locationId,span=StaggeredGridItemSpan.FullLine){
                 HomeRegistryMediaTile(recentArtwork.first(),onRead,prominent=true)
-            }else staggeredItems(recentArtwork,key={"recent:"+it.locationId}){entry->HomeRegistryMediaTile(entry,onRead)}
+            }
+            staggeredItems(recentArtwork.drop(1),key={"recent:"+it.locationId}){entry->HomeRegistryMediaTile(entry,onRead)}
         }
         if (reading.isNotEmpty()) {
             item(span=StaggeredGridItemSpan.FullLine) {
@@ -317,7 +319,7 @@ private fun HomeCloudMediaTile(entry:FgTeraboxSearchIndex.HomeMedia,onRead:(Uri,
         "image"->if(prominent)1.25f else .80f
         else->.70f
     }
-    Column(Modifier.fillMaxWidth().clickable{onRead(uri,mime,entry.name,-1)}){
+    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).clickable{onRead(uri,mime,entry.name,-1)}){
         val size=Modifier.aspectRatio(ratio)
         Box(Modifier.fillMaxWidth().then(size).background(NexusVisual.imageBackdrop),contentAlignment=Alignment.Center){
             if(preview!=null){
@@ -348,7 +350,7 @@ private fun HomeRegistryMediaTile(entry:NexusRegistry.Item,onRead:(Uri,String,St
     val image=entry.mime.startsWith("image/")
     val video=entry.mime.startsWith("video/")
     val ratio=if(video)16f/9f else if(image)if(prominent)1.25f else .80f else .70f
-    Column(Modifier.fillMaxWidth().clickable{
+    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).clickable{
         onRead(NexusLibraryProvider.uriForItem(context,entry),entry.mime,entry.displayName,-1)
     }){
         val sizing=Modifier.aspectRatio(ratio)

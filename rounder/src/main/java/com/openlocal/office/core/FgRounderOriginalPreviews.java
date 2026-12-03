@@ -188,10 +188,22 @@ public final class FgRounderOriginalPreviews {
         String revision=FgDerivedPreviewCache.identity(objectId,Long.toString(size),Long.toString(FgCloudRevision.canonicalMillis(modified)));
         Bitmap quick=null;
         try{
-            try(InputStream thumbnail=cloud.openVersionedThumbnail(path,parent,page,revision)){
-                quick=decodePreview(thumbnail);
-            }catch(InterruptedIOException interrupted){throw interrupted;}
-            catch(Exception unavailable){cloud.requireScope(scope);}
+            for(int attempt=0;attempt<2;attempt++){
+                try(InputStream thumbnail=cloud.openVersionedThumbnail(path,parent,page,revision)){
+                    quick=decodePreview(thumbnail);
+                    break;
+                }catch(InterruptedIOException interrupted){throw interrupted;}
+                catch(FgProviderRateGate.RateLimitedException throttle){throw throttle;}
+                catch(android.graphics.ImageDecoder.DecodeException invalid){
+                    cloud.requireScope(scope);
+                    cloud.invalidateVersionedThumbnail(path,revision);
+                    if(attempt==1)FgDerivedPreviewCache.recordPreviewFailure(invalid);
+                }catch(Exception unavailable){
+                    cloud.requireScope(scope);
+                    FgDerivedPreviewCache.recordPreviewFailure(unavailable);
+                    break;
+                }
+            }
             if(quick!=null&&Math.max(quick.getWidth(),quick.getHeight())>=1080){
                 Bitmap result=quick;quick=null;
                 return new FgDerivedPreviewCache.Produced(result,modified>0&&size>=0);
@@ -205,7 +217,8 @@ public final class FgRounderOriginalPreviews {
                     }
                 }catch(InterruptedIOException interrupted){throw interrupted;}
                 catch(InterruptedException interrupted){Thread.currentThread().interrupt();throw interrupted;}
-                catch(Exception unavailable){cloud.requireScope(scope);}
+                catch(FgProviderRateGate.RateLimitedException throttle){if(quick==null)throw throttle;}
+                catch(Exception unavailable){cloud.requireScope(scope);FgDerivedPreviewCache.recordPreviewFailure(unavailable);}
             }
             if(quick==null)throw new IOException("Original and provider preview unavailable");
             Bitmap result=quick;quick=null;
