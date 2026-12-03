@@ -126,6 +126,43 @@ class Gateway:
             roots=[x for x in grant.get("roots",[]) if x.get("path")!="/"]
             return dict(version="1",roots=roots,knowledge_revision=optional_revision(),
                         max_range_bytes=MAX_RANGE)
+        if route=="/v1/taxonomy/changes":
+            if grant.get("taxonomy") is not True:
+                raise CorpusError("taxonomy_not_authorized",403)
+            previous_revision=body.get("from_knowledge_revision")
+            current_revision=knowledge.revision()
+            if not isinstance(previous_revision,str) or len(previous_revision)!=64:
+                raise CorpusError("previous_knowledge_revision_required")
+            if not current_revision:
+                raise CorpusError("taxonomy_snapshot_unavailable",503)
+            if previous_revision==current_revision:
+                previous=knowledge
+            else:
+                history=cfg.get("previous_knowledge",[])
+                if not isinstance(history,list) or len(history)>32:
+                    raise CorpusError("knowledge_history_configuration_invalid",503)
+                matches=[]
+                for config in history:
+                    if not isinstance(config,dict):
+                        raise CorpusError("knowledge_history_configuration_invalid",503)
+                    candidate=Knowledge(config)
+                    try:
+                        if candidate.revision()==previous_revision:
+                            matches.append(candidate)
+                    except (CorpusError,OSError):
+                        continue
+                if len(matches)!=1:
+                    raise CorpusError("previous_knowledge_revision_unavailable",409)
+                previous=matches[0]
+            context=["taxonomy_changes",previous_revision,current_revision]
+            state=resume(context)
+            page=knowledge.taxonomy_changes(previous,state["after"] if state else "",
+                    min(200,integer(body.get("limit",100),"limit",1)))
+            if page["from_knowledge_revision"]!=previous_revision or page["to_knowledge_revision"]!=current_revision:
+                raise CorpusError("knowledge_snapshot_changed",409)
+            page["next_cursor"]=cursor(dict(context=context,after=page["last_scanned_id"])) if page.pop("more") else None
+            check()
+            return page
         if route=="/v1/taxonomy":
             if grant.get("taxonomy") is not True:
                 raise CorpusError("taxonomy_not_authorized",403)
