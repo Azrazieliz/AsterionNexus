@@ -15,7 +15,7 @@ import threading
 import time
 import math
 from email.utils import parsedate_to_datetime
-from urllib.parse import urlsplit, urlencode, urljoin
+from urllib.parse import urlsplit, urlencode, urljoin, quote
 from pathlib import PurePosixPath
 
 API = "https://www.terabox.com"
@@ -27,10 +27,12 @@ SHA256 = re.compile(r"[0-9a-f]{64}\Z")
 MD5 = re.compile(r"[0-9a-f]{32}\Z")
 
 class CorpusError(Exception):
-    def __init__(self, code, status=400, retry_after=None):
+    def __init__(self, code, status=400, retry_after=None, provider_errno=None, provider_operation=None):
         super().__init__(code)
         self.code, self.status = code, status
         self.retry_after = retry_after
+        self.provider_errno = provider_errno
+        self.provider_operation = provider_operation
 
 def retry_seconds(value, now=None):
     """Retry-After can be delay-seconds or an HTTP date."""
@@ -299,13 +301,36 @@ class TeraBoxReader:
             raise CorpusError("provider_rate_limited",429)
         raise CorpusError("provider_unavailable",502)
 
+    @staticmethod
+    def metadata_error(errno,operation):
+        # The existing Nexus login implementation explicitly recognizes
+        # -6, -9 and 2 as expired/not-signed-in. Preserve all other numeric
+        # provider errors without inventing their meaning.
+        number=None
+        if type(errno) is int or (isinstance(errno,str) and re.fullmatch(r"-?[0-9]{1,10}",errno)):
+            try:
+                number=int(errno)
+                if abs(number)>2147483647:
+                    number=None
+            except ValueError:
+                pass
+        code="provider_session_expired" if number in (-6,-9,2) else "provider_metadata_error"
+        return CorpusError(code,403 if code=="provider_session_expired" else 502,
+                           provider_errno=number,provider_operation=operation)
+
     def api(self,endpoint,args):
         common=dict(app_id="250528",channel="dubox",clienttype="0")
-        url=API+endpoint+"?"+urlencode({**common,**args})
+        login=endpoint=="/api/check/login"
+        operation={"/api/check/login":"login","/api/list":"list","/api/filemetas":"filemetas"}.get(endpoint,"metadata")
+        if login:
+            # Match NduTeraboxClient.connect(), read-only authentication check.
+            common["web"]="1"
+        url=API+endpoint+"?"+urlencode({**common,**args},quote_via=quote)
         headers={"Referer":API+"/","X-Requested-With":"XMLHttpRequest",
                  "Accept":"application/json, text/plain, */*",
                  "Accept-Encoding":"identity",
-                 "User-Agent":"Mozilla/5.0 (Linux; Android) AppleWebKit/537.36 Chrome/120.0 Mobile Safari/537.36"}
+                 "User-Agent":("terabox;1.37.0.7;PC;PC-Windows;10.0.22631;WindowsTeraBox" if login else
+                  "Mozilla/5.0 (Linux; Android) AppleWebKit/537.36 Chrome/120.0 Mobile Safari/537.36")}
         with self.request(url,headers,{"www.terabox.com"},True) as res:
             if res.status!=200:
                 self.failure(res.status)
@@ -315,20 +340,27 @@ class TeraBoxReader:
                     raise CorpusError("provider_metadata_limit",502)
                 value=json.loads(payload)
             except (ValueError,OSError,http.client.HTTPException):
-                raise CorpusError("provider_metadata_invalid",502) from None
+                raise CorpusError("provider_metadata_invalid",502,provider_operation=operation) from None
         if not isinstance(value,dict):
-            raise CorpusError("provider_metadata_invalid",502)
-        errno=value.get("errno")
-        if errno not in (0,"0"):
-            if errno in (2,"2"):
-                raise CorpusError("provider_session_expired",403)
-            raise CorpusError("provider_metadata_error",502)
+            raise CorpusError("provider_metadata_invalid",502,provider_operation=operation)
+        # Native read client defaults absent errno to zero, but structural
+        # evidence must still be present. Login always requires explicit zero.
+        if "errno" not in value:
+            if login or not isinstance(value.get("list" if operation=="list" else "info"),list):
+                raise CorpusError("provider_metadata_invalid",502,provider_operation=operation)
+        elif value["errno"] not in (0,"0") or type(value["errno"]) is bool:
+            raise self.metadata_error(value["errno"],operation)
         return value
+
+    def check_login(self):
+        self.api("/api/check/login",{})
+        return True
 
     def list_page(self,path,page):
         path=cloud_path(path)
+        # Preserve provider's native directory ordering and request shape.
         result=self.api("/api/list",dict(dir=path,page=str(integer(page,"page",1)),
-                   num=str(PAGE_SIZE),web="1",order="name",desc="0"))
+                   num=str(PAGE_SIZE),web="1"))
         rows=result.get("list")
         if not isinstance(rows,list) or len(rows)>PAGE_SIZE:
             raise CorpusError("provider_listing_invalid",502)
@@ -346,24 +378,48 @@ class TeraBoxReader:
         path=cloud_path(path)
         if path=="/":
             raise CorpusError("account_wide_scope_not_supported",403)
-        result=self.api("/api/filemetas",dict(target=json.dumps([path],ensure_ascii=False),
-                                             dlink="0",origin="dlna"))
-        rows=result.get("info")
-        if rows==[]:
-            raise CorpusError("directory_missing",404)
-        if not isinstance(rows,list) or len(rows)!=1 or not isinstance(rows[0],dict):
-            raise CorpusError("provider_metadata_invalid",502)
-        row=rows[0]
-        if row.get("errno",0) not in (0,"0"):
-            raise CorpusError("directory_unavailable",502)
-        value=entry(self.scope,row)
-        if value["path"]!=path or not value["folder"]:
-            raise CorpusError("canonical_root_conflict",409)
-        return value
+        # Nexus's native fileDetails request uses dlink=1. The upload
+        # verification uses dlink=0 without origin. Neither requires a write.
+        # Directory metadata may be unsupported by the filemetas operation.
+        try:
+            result=self.api("/api/filemetas",dict(target=json.dumps([path],ensure_ascii=False,separators=(",",":")),
+                                                 dlink="1",origin="dlna"))
+            rows=result.get("info")
+            if rows==[]:
+                raise CorpusError("directory_missing",404)
+            if not isinstance(rows,list) or len(rows)!=1 or not isinstance(rows[0],dict):
+                raise CorpusError("provider_metadata_invalid",502,provider_operation="filemetas")
+            row=rows[0]
+            if row.get("errno",0) not in (0,"0"):
+                raise self.metadata_error(row["errno"],"filemetas")
+            value=entry(self.scope,row)
+            if value["path"]!=path or not value["folder"]:
+                raise CorpusError("canonical_root_conflict",409)
+            return value
+        except CorpusError as error:
+            if error.code not in ("provider_metadata_error","provider_metadata_invalid","directory_missing"):
+                raise
+            original_error=error
+        # Obtain the actual directory ID from its parent's native listing.
+        # Only the exact selected folder is retained. Never expose sibling
+        # metadata, authorize the parent or enumerate the account root.
+        parent=str(PurePosixPath(path).parent)
+        if parent=="/":
+            raise original_error
+        for page in range(1,11):
+            rows=self.list_page(parent,page)
+            matches=[row for row in rows if row["path"]==path]
+            if matches:
+                if len(matches)!=1 or not matches[0]["folder"]:
+                    raise CorpusError("canonical_root_conflict",409)
+                return matches[0]
+            if len(rows)<PAGE_SIZE:
+                raise CorpusError("directory_missing",404,provider_operation="list")
+        raise CorpusError("directory_verification_page_limit",409,provider_operation="list")
 
     def details(self,path):
         path=cloud_path(path)
-        result=self.api("/api/filemetas",dict(target=json.dumps([path],ensure_ascii=False),
+        result=self.api("/api/filemetas",dict(target=json.dumps([path],ensure_ascii=False,separators=(",",":")),
                                              dlink="1",origin="dlna"))
         rows=result.get("info")
         if rows==[]:
@@ -372,7 +428,7 @@ class TeraBoxReader:
             raise CorpusError("provider_metadata_invalid",502)
         row=rows[0]
         if row.get("errno",0) not in (0,"0"):
-            raise CorpusError("original_unavailable",502)
+            raise self.metadata_error(row["errno"],"filemetas")
         value=entry(self.scope,row)
         if value["path"]!=path or value["folder"]:
             raise CorpusError("provider_identity_conflict",409)

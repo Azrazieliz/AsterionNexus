@@ -75,7 +75,9 @@ def main():
     except (CorpusError,OSError,ValueError,TypeError) as error:
         print(json.dumps(dict(state="blocked",error=error.code if isinstance(error,CorpusError)
                          else "private_host_configuration_error",
-                         retry_after_seconds=error.retry_after if isinstance(error,CorpusError) else None)))
+                         retry_after_seconds=error.retry_after if isinstance(error,CorpusError) else None,
+                         provider_errno=error.provider_errno if isinstance(error,CorpusError) else None,
+                         provider_operation=error.provider_operation if isinstance(error,CorpusError) else None)))
         raise SystemExit(2)
 if __name__=="__main__":
     main()

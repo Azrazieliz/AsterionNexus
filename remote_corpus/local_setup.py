@@ -74,7 +74,8 @@ def _report(directory,stage,result):
         "provider_session_expired":"TeraBox rejected the session as expired.",
         "provider_access_denied_or_expired":"TeraBox denied the session or folder access.",
         "directory_missing":"The selected folder was not found in this TeraBox account.",
-        "provider_metadata_error":"TeraBox returned a metadata error. This does not establish that the NDUS is invalid.",
+        "provider_metadata_error":"TeraBox rejected a metadata request. The provider operation and numeric code are shown below.",
+        "directory_verification_page_limit":"The selected folder could not be verified within the bounded parent listing.",
         "local_entry_cancelled":"Credential entry cancelled.",
         "provider_rate_limited":"TeraBox rate-limited the request; respect the reported retry delay.",
         "provider_destination_not_approved":"The original link uses a host not approved by the reader.",
@@ -116,6 +117,9 @@ def provision(root,folder,scope=None,replace=False,prompt=_prompt,reader_factory
     secret=_save_secret(root,prompt())
     try:
         reader=reader_factory(actual,dict(credential_file=str(secret)))
+        if hasattr(reader,"check_login"):
+            reader.check_login()
+            print("TeraBox login accepted. Verifying the selected folder...")
         identity=reader.directory_identity(folder)
         enroll(cfg,dict(account=actual,credential_file=str(secret),token_file=str(token),
             roots=[dict(path=folder,provider_directory_id=identity["asset_id"],permissions=["read"])]),
@@ -161,6 +165,7 @@ def main():
             result=verify(Gateway(cfg),private_file(token,512).decode("ascii").strip(),folder)
         except CorpusError as error:
             result=dict(state="blocked",error=error.code,retry_after_seconds=error.retry_after,
+                        provider_errno=error.provider_errno,provider_operation=error.provider_operation,
                         original_bytes_retrieved=0)
         _report(directory,stage,result)
         if result.get("state")!="passed":
@@ -168,7 +173,9 @@ def main():
     except (CorpusError,OSError,ValueError,TypeError,getpass.GetPassWarning) as error:
         result=dict(state="blocked",error=error.code if isinstance(error,CorpusError)
                     else "private_local_setup_failed",original_bytes_retrieved=0,
-                    retry_after_seconds=error.retry_after if isinstance(error,CorpusError) else None)
+                    retry_after_seconds=error.retry_after if isinstance(error,CorpusError) else None,
+                    provider_errno=error.provider_errno if isinstance(error,CorpusError) else None,
+                    provider_operation=error.provider_operation if isinstance(error,CorpusError) else None)
         try:
             _report(directory,stage,result)
         except OSError:
