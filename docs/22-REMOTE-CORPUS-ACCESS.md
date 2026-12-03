@@ -387,3 +387,60 @@ authorized independent provider credential and existing canonical account
 namespace, approved root selections, private TLS material and authorized
 knowledge stores. Do not extract Android Keystore secrets, browser cookies
 or print any credential. The default listener remains loopback.
+
+### One-time independent account enrollment and RC08 live acceptance
+
+On the approved private host, use remote_corpus.bootstrap to initialize an
+owner-only directory. Supply the actual existing Nexus account UUID, an
+independently authorized TeraBox credential file obtained through the approved
+provider authorization procedure, and the actual owner-confirmed folder
+provider IDs. Do not extract Keystore secrets, browser credentials, or
+send them through GitHub. No root path or provider directory identity is
+guessed. Keep the enrollment request private. Its fields are account,
+credential_file, token_file, roots [{path,provider_directory_id,permissions}],
+optional exact media_hosts/cookie_hosts, taxonomy, taxonomy_mappings and
+expires_in_seconds.
+
+    python -m remote_corpus.enroll --config /private/nexus-corpus.json enroll --request-file /private/enroll.json
+
+Each selected canonical directory must match the independently authenticated
+provider metadata before account configuration and a new scoped machine grant
+are committed. A legitimate provider session replacement uses refresh with
+account and credential_file; all active pinned root IDs must still match.
+This never renews an expired provider session by bypassing authorization,
+changes grant scopes, or grants account-wide access.
+
+Use the actual client environment and a dedicated expiring acceptance grant
+with read/knowledge permission to the explicitly authorized Artwork and
+Cosplay roots, plus taxonomy permission. Prepare a private acceptance request:
+origin, token_file, ca_file (if required), grant_id, selected (exactly two
+records {collection: artwork/cosplay, account, root, path, asset_id, revision}),
+denied_root {account,path}, optional max_selected_image_bytes, and optional
+phone_unavailable_attestation (an actual operator observation, never inferred
+from architecture). Select existing originals from real provider metadata.
+At least one must have actual recorded tags and an owner rating.
+
+    python -m remote_corpus.acceptance verify --request-file /private/rc08.json --receipt-file /private/rc08-receipt.json
+
+The runner verifies distinct live pages, unindexed-capable stable-ID resolution,
+original ranges, full selected-image checksum/size and actual encoded raster
+dimensions, stored tag/rating provenance, unchanged knowledge delta, canonical
+taxonomy revision and scope denial. It stores a private receipt only, not a
+media mirror. A header parse is not a full image-decode test; unsupported
+formats and inconsistent stored dimensions require review. Any provider
+throttle/error is surfaced; no fabricated evidence.
+
+For the dedicated acceptance grant only, the trusted host administrator uses
+the existing grants revoke command with --receipt-file to create a private
+revocation receipt. Add its local path as revocation_receipt_file to the
+private acceptance request; use the same test credential before natural expiry:
+
+    python -m remote_corpus.acceptance confirm-revocation --request-file /private/rc08.json --receipt-file /private/rc08-receipt.json
+
+The result verifies actual denial after revocation, with the same credential
+and origin. The RC08 receipt is complete only with the actual operator's
+phone-unavailable attestation. A synthetic fixture, host initialization,
+enrollment metadata check, or receipt for a different token is not live RC08
+acceptance. The owner must supply the live authorized inputs; no provider
+secrets, actual private paths, selected originals, or owner receipts are
+committed to the source repository.

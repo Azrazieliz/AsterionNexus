@@ -230,5 +230,10 @@
     "private_storage": "owner mode 0600/0700 on POSIX; same-handle native owner and restrictive DACL validation on Windows; reject reparse points/hardlinks; Windows write-through publication",
     "bootstrap": "local owner-only new directory, empty accounts and grants, no network listener or credentials",
     "status": "platform implementation; actual deployment requires authorized live provider session, TLS and owner-approved host"
+  },
+  "host_enrollment": {
+    "mode": "trusted host local enrollment; independently authorized provider credential file; existing Nexus account UUID and exact owner-confirmed provider directory IDs",
+    "session_replacement": "verify all active pinned root identities before atomically replacing credential file reference; no scope expansion",
+    "rc08_runner": "two explicitly selected original image streams; actual encoded header dimensions and independent checksum; pagination, stable ID, rating, taxonomy, scope denial; separate real revocation receipt and operator phone-unavailable attestation"
   }
 }

@@ -135,7 +135,7 @@ class Gateway:
         if route=="/v1/scopes":
             roots=[x for x in grant.get("roots",[]) if x.get("path")!="/"]
             return dict(version="1",roots=roots,knowledge_revision=optional_revision(),
-                        max_range_bytes=MAX_RANGE)
+                        grant_id=grant.get("grant_id"),grant_expires_at=grant.get("expires_at"),max_range_bytes=MAX_RANGE)
         def retained_knowledge(previous_revision,current_revision):
             if (not isinstance(previous_revision,str) or
                     len(previous_revision)!=64 or any(c not in "0123456789abcdef" for c in previous_revision)):

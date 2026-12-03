@@ -184,7 +184,7 @@ def revoke(config_path,request):
         grant=_find(config,request.get("grant_id"))
         grant.update(revoked=True,previous_credentials=[])
         save()
-        return dict(grant_id=grant["grant_id"],revoked=True)
+        return dict(grant_id=grant["grant_id"],revoked=True,revoked_at=int(time.time()))
 
 def authorization_revision(grant):
     # Legacy grants preserve the historical invalidation rule. New stable
@@ -211,11 +211,18 @@ def main():
     parser.add_argument("--config",required=True)
     parser.add_argument("command",choices=["create","rotate","revoke"])
     parser.add_argument("--request-file",required=True)
+    parser.add_argument("--receipt-file",help="Optional new private operation receipt")
     args=parser.parse_args()
     try:
         request=json.loads(private_file(args.request_file,64*1024))
+        if args.receipt_file and os.path.lexists(args.receipt_file):
+            raise CorpusError("grant_receipt_exists",409)
         result={"create":create,"rotate":rotate,"revoke":revoke}[args.command](args.config,request)
-        print(json.dumps(result,ensure_ascii=False))
+        if args.receipt_file:
+            _checkpoint(Path(args.receipt_file),result)
+            print(json.dumps({"receipt_saved":True,"grant_id":result["grant_id"]}))
+        else:
+            print(json.dumps(result,ensure_ascii=False))
     except (CorpusError,KeyError,ValueError,TypeError,OSError) as error:
         print(json.dumps({"error":error.code if isinstance(error,CorpusError) else "machine_grant_operation_failed"}),
               file=__import__("sys").stderr)
