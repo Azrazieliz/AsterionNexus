@@ -63,6 +63,44 @@ class GallerySiteOriginalExtractorsTest {
             doc,"https://www.pornpics.com/channels/channel/").orEmpty().isEmpty())
     }
 
+    @Test fun erosberrySelectedPhotoArticleDoesNotFollowRelatedGallery(){
+        val page="https://www.erosberry.com/irina-paisley-scarf-yellow-wall"
+        val doc=Jsoup.parse("""
+          <main><div class="gallery-images">
+            <img data-original="https://cdn.example/irina/original-1.jpg"
+                 src="https://cdn.example/thumbs/irina-1.jpg"/>
+            <a href="https://cdn.example/irina/original-2.jpg">Full image</a>
+          </div>
+          <div class="related"><img src="https://cdn.example/other/full.jpg"/></div>
+          </main>
+        """.trimIndent(),page)
+        assertTrue(GallerySiteOriginalExtractors.isStrictAlbum(page))
+        assertEquals(listOf("https://cdn.example/irina/original-1.jpg",
+            "https://cdn.example/irina/original-2.jpg"),
+            GallerySiteOriginalExtractors.originals(doc,page)?.map{it.url})
+    }
+    @Test fun girlstopSelectedPhotoSetRejectsSidebarAndNavigation(){
+        val page="https://en.girlstop.info/gallery/model-set-4/"
+        val doc=Jsoup.parse("""
+            <main><div class="photoset">
+            <img data-full="https://cdn.example/sets/full-1.jpg"
+                 src="https://cdn.example/thumbs/1.jpg"/></div></main>
+            <aside><img src="https://cdn.example/other.jpg"/></aside>
+        """.trimIndent(),page)
+        assertTrue(GallerySiteOriginalExtractors.isStrictAlbum(page))
+        assertEquals(listOf("https://cdn.example/sets/full-1.jpg"),
+            GallerySiteOriginalExtractors.originals(doc,page)?.map{it.url})
+    }
+    @Test fun erosberryVideoOrCategoryCannotBePromotedToPhotoAlbum(){
+        for(page in listOf("https://www.erosberry.com/videos/scene-example",
+            "https://www.erosberry.com/models",
+            "https://www.erosberry.com/page/2")) {
+            assertTrue(GallerySiteOriginalExtractors.originals(Jsoup.parse(
+                "<main><img src='https://cdn.example/photo.jpg'></main>",page),
+                page).orEmpty().isEmpty())
+        }
+    }
+
     @Test fun unrelatedSitesUseExistingNativeOrGenericAdapter(){
         val page="https://kiutaku.com/7440"
         assertNull(GallerySiteOriginalExtractors.originals(
