@@ -25,6 +25,10 @@ class AdultGalleryProviderIntegrationTest {
             "https://javideo.net/en/fc2ppv-5010565"))
         assertFalse(AdultGalleryActions.isAlbum("https://erosberry.com/",
             "https://www.erosberry.com/videos/ambar-lapiedra-couple-closeup"))
+        assertFalse(AdultGalleryActions.isAlbum("https://en.girlstop.info/",
+            "https://en.girlstop.info/psto.php"))
+        assertFalse(AdultGalleryActions.isAlbum("https://en.girlstop.info/",
+            "https://en.girlstop.info/psto.php?id=258008&category=other"))
     }
 
     @Test fun allPhotoPublishersHaveFirstPartyCatalogCards(){

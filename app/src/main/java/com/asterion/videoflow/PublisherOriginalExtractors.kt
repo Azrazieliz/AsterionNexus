@@ -120,6 +120,8 @@ internal object PublisherOriginalExtractors {
         val u=runCatching{URI(raw)}.getOrNull()?:return null
         if(u.scheme!="https" || u.userInfo!=null || u.host.isNullOrBlank())return null
         val h=u.host.lowercase(Locale.ROOT)
+        if(h in setOf("javideo.si","www.javideo.si","en.javideo.si",
+                "m.javideo.si"))return "javideo.net"
         return sites.keys.firstOrNull { h==it || h=="www.$it" || h=="m.$it" ||
             h=="fr.$it" || h=="en.$it" }
     }

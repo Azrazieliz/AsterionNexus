@@ -18,6 +18,12 @@ class VideoSiteProfilesTest {
             "https://javideo.si/en/dvaj-724-mosaic"))
         assertTrue(VideoSiteProfiles.sameProvider(
             "https://javideo.net/en/", "https://javideo.si/en/dvaj-724-mosaic"))
+        assertTrue(PublisherOriginalExtractors.owns(
+            "https://javideo.si/en/fc2ppv-5010565"))
+        assertEquals("javideo.net",NetworkRoute.siteKey(
+            "https://javideo.si/en/fc2ppv-5010565"))
+        assertFalse(PublisherOriginalExtractors.owns(
+            "https://javideo.si.attacker.example/en/fc2ppv-5010565"))
         assertFalse(VideoSiteProfiles.isVideoPage(
             "https://javideo.si/en/contact"))
         assertFalse(VideoSiteProfiles.sameProvider(

@@ -165,6 +165,17 @@ class GenericSiteAdapter(private val http: HttpClient) : SourceAdapter {
                 next=null
                 continue
             }
+            // ErosBerry's exact selected album links to individual full-size
+            // photo pages. Its #eb-gallery contains only 400px thumbnails.
+            if(GallerySiteOriginalExtractors.isErosberryAlbum(url)){
+                photoLinks.addAll(GallerySiteOriginalExtractors.erosberryPhotoPages(doc,url))
+                if(photoLinks.isEmpty())throw AdapterException(
+                    "ErosBerry selected album exposed no first-party photo pages")
+                if(photoLinks.size>MAX_PHOTO_PAGES)throw AdapterException(
+                    "ErosBerry album exceeds bounded photo-page capacity")
+                next=null
+                continue
+            }
             // Dedicated gallery publishers expose originals on the selected
             // page itself. Do not crawl unrelated recommendation/photo cards
             // when a parser reports no images on that page.
@@ -219,7 +230,17 @@ class GenericSiteAdapter(private val http: HttpClient) : SourceAdapter {
                 expectedArchivePhotos=expected))
         }
         val images = linkedMapOf<String, AlbumImageExtractor.Item>()
-        if (GallerySiteOriginalExtractors.isStrictAlbum(url) ||
+        if(GallerySiteOriginalExtractors.isErosberryAlbum(url)){
+            for((n,link) in photoLinks.withIndex()){
+                if(!SyncControl.checkpoint())throw SyncCancelledException()
+                val detail=documentWithRetry(link,url)
+                val image=GallerySiteOriginalExtractors
+                    .erosberryPhotoOriginal(detail,url,link)
+                    ?:throw AdapterException(
+                        "ErosBerry photo "+(n+1)+" lacks a verified full original")
+                images.putIfAbsent(image.url,image)
+            }
+        }else if (GallerySiteOriginalExtractors.isStrictAlbum(url) ||
             SelectedAlbumScope.owns(url)) {
             // An empty PornPics original parse is a failure, not permission
             // to import recommendations or thumbnails from another album.

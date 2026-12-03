@@ -19,6 +19,83 @@ internal object GallerySiteOriginalExtractors {
      * closed rather than following links to unrelated galleries. */
     fun isStrictAlbum(url:String)=host(url) in setOf("pornpics.com","girlstop.info","erosberry.com")
 
+
+    /** ErosBerry's selected album is an index of one-photo HTML pages.
+     * Each page must belong to this exact selected gallery, never to related posts.
+     */
+    internal fun isErosberryAlbum(address:String):Boolean {
+        val uri=runCatching{URI(address)}.getOrNull()?:return false
+        return host(address)=="erosberry.com" && uri.scheme=="https" &&
+            uri.userInfo==null && uri.port==-1 &&
+            uri.rawQuery==null && uri.rawFragment==null &&
+            com.azrael.pixivdumpsync.SiteBackfillProfiles
+                .recognizesGalleryPage(address,address)
+    }
+
+    internal fun erosberryPhotoPages(doc:Document,album:String):List<String> {
+        if(!isErosberryAlbum(album))return emptyList()
+        val slug=URI(album).path.orEmpty().trim('/')
+        val page=Regex("^/"+Regex.escape(slug)+"-([0-9]{2,3})\\.html$",
+            RegexOption.IGNORE_CASE)
+        val found=sortedMapOf<Int,String>()
+        for(link in doc.select("#eb-gallery a.thumb-card[href]").take(300)){
+            val uri=runCatching{
+                URI(doc.baseUri().ifBlank{album}).resolve(link.attr("href"))
+            }.getOrNull()?:continue
+            if(uri.scheme!="https" || uri.userInfo!=null || uri.port!=-1 ||
+                uri.rawQuery!=null || uri.rawFragment!=null ||
+                host(uri.toString())!="erosberry.com")continue
+            val index=page.matchEntire(uri.path.orEmpty())
+                ?.groupValues?.getOrNull(1)?.toIntOrNull()?:continue
+            if(index in 0..200)found.putIfAbsent(index,uri.toString())
+        }
+        return found.values.toList()
+    }
+
+    /** The detail page exposes its actual full file with a first-party CDN
+     * download button and displayed image. Its thumb is not an original.
+     */
+    internal fun erosberryPhotoOriginal(doc:Document,album:String,
+                                        photo:String):AlbumImageExtractor.Item? {
+        if(!isErosberryAlbum(album))return null
+        val uri=runCatching{URI(photo)}.getOrNull()?:return null
+        if(uri.scheme!="https" || uri.userInfo!=null || uri.port!=-1 ||
+            uri.rawQuery!=null || uri.rawFragment!=null ||
+            host(photo)!="erosberry.com")return null
+        val slug=URI(album).path.orEmpty().trim('/')
+        val page=Regex("^/"+Regex.escape(slug)+"-([0-9]{2,3})\\.html$",
+            RegexOption.IGNORE_CASE)
+        val index=page.matchEntire(uri.path.orEmpty())
+            ?.groupValues?.getOrNull(1)?.toIntOrNull()?:return null
+        if(index !in 0..200)return null
+        val candidates=doc.select("a.btn[href]").mapNotNull{link->
+            val source=runCatching{
+                URI(doc.baseUri().ifBlank{photo}).resolve(link.attr("href"))
+            }.getOrNull()?:return@mapNotNull null
+            val publisher=source.host.orEmpty().lowercase(Locale.ROOT)
+            if(source.scheme!="https" || source.userInfo!=null ||
+                source.port!=-1 || source.rawQuery!=null ||
+                source.rawFragment!=null ||
+                !Regex("""^content[0-9]{1,3}\.erosberry\.com$""")
+                    .matches(publisher) ||
+                !Regex("""(?i)\.(?:jpe?g|png|webp|avif)$""")
+                    .containsMatchIn(source.path.orEmpty()) ||
+                source.path.orEmpty().substringAfterLast('/')
+                    .substringBeforeLast('.').toIntOrNull()!=index)
+                return@mapNotNull null
+            // A download button on an unrelated advertisement is not proof.
+            val sameImage=doc.select("img[src]").any{img->
+                runCatching{
+                    URI(doc.baseUri().ifBlank{photo})
+                        .resolve(img.attr("src"))==source
+                }.getOrDefault(false)
+            }
+            if(!sameImage)return@mapNotNull null
+            AlbumImageExtractor.Item(source.toString(),photo)
+        }.distinctBy{it.url}
+        return candidates.singleOrNull()
+    }
+
     fun originals(doc:Document,selectedUrl:String):List<AlbumImageExtractor.Item>?{
         val source=host(selectedUrl)
         if(source !in setOf("pornpics.com","celeb.st","girlstop.info","erosberry.com"))
@@ -43,6 +120,7 @@ internal object GallerySiteOriginalExtractors {
                 "main .creator-gallery,main .post-gallery,main .image-viewer,"+
                 "main .media-gallery,article .post-images,main .gallery-grid"
             "girlstop.info" ->
+                "td#main_body_psto ul#wookmark1,"+
                 "main .gallery,main .photoset,main .photo-set,"+
                 "#gallery,.gallery-photos,.gallery-images,.photos-gallery"
             "erosberry.com" ->
