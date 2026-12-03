@@ -444,3 +444,27 @@ enrollment metadata check, or receipt for a different token is not live RC08
 acceptance. The owner must supply the live authorized inputs; no provider
 secrets, actual private paths, selected originals, or owner receipts are
 committed to the source repository.
+
+### Remote-original-first operational gate
+
+The installed Nexus Android app may already have a valid TeraBox account,
+while the independent Windows host has none. These are separate process and
+device credential boundaries. The existing Control partner endpoint exposes
+diagnostics and signed download requests, not account/session delegation.
+Do not extract its Keystore data or route a credential through the command
+repository. A supported provider authorization or explicit app-mediated
+trusted-host delegation must provision the host once. It need not create
+another TeraBox account. Padded ndus session values now match the existing
+native account connector's syntax.
+
+After the independent host account and a canonical read grant are actually
+provisioned, run:
+
+    python -m remote_corpus.first_read --config /private/nexus-corpus.json --token-file /private/machine.token --root /Art/Artworks
+
+This gate intentionally needs no Fusion/index snapshot or ratings. It streams
+one bounded checksum-bearing image from the existing provider, verifies
+encoded dimensions and full checksum, and resumes at a nonzero offset.
+The diagnostic emits no paths, IDs, credential or private image data.
+It is a host-local provider test, not remote network/TLS or full RC08
+acceptance. Repeat for the exact authorized Cosplay root only when known.

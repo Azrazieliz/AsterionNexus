@@ -197,6 +197,18 @@ class Response:
             finally:
                 self.release()
 
+def session_value(raw):
+    """Match the native connector's opaque cookie value, including padding.
+    Accept the explicit ndus= prefix, not a cookie list or HTTP header."""
+    if not isinstance(raw,str):
+        raise CorpusError("provider_credential_invalid",503)
+    value=raw.strip()
+    if value.startswith("ndus="):
+        value=value[5:]
+    if not 12<=len(value)<=8192 or any(ord(c)<33 or ord(c)>126 or c in ';,\\"' for c in value):
+        raise CorpusError("provider_credential_invalid",503)
+    return value
+
 class TeraBoxReader:
     """Credentials provisioned separately on trusted host. Only this process
     sees account credentials. Callers cannot supply provider URLs or headers."""
@@ -216,9 +228,10 @@ class TeraBoxReader:
                 raise CorpusError("invalid_credential_host",503)
 
     def cookie(self):
-        value = private_file(self.config["credential_file"],8192).decode("ascii").strip()
-        if not re.fullmatch(r"[!-~]{12,8192}",value) or ";" in value or "=" in value:
-            raise CorpusError("provider_credential_invalid",503)
+        try:
+            value=session_value(private_file(self.config["credential_file"],8200).decode("ascii"))
+        except UnicodeError:
+            raise CorpusError("provider_credential_invalid",503) from None
         return "ndus="+value
 
     def request(self,url,headers,allowed,credential=False):

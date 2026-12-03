@@ -14,18 +14,16 @@ import uuid
 from pathlib import Path
 from .client import _checkpoint
 from .grants import _edit,_private_parent,_roots,_duration,_boolean,_secret_file,_token_hash
-from .provider import CorpusError,TeraBoxReader,checked_scope,cloud_path,integer,private_file,original_id
+from .provider import CorpusError,TeraBoxReader,checked_scope,cloud_path,integer,private_file,original_id,session_value
 
 def _credential(path):
     if not isinstance(path,str) or not path:
         raise CorpusError("independent_provider_credential_required")
     path=Path(path).absolute()
-    raw=private_file(path,8192)
+    raw=private_file(path,8200)
     try:
-        value=raw.decode("ascii").strip()
-        if not 12<=len(value)<=8192 or any(ord(c)<33 or ord(c)>126 or c in ";=" for c in value):
-            raise ValueError()
-    except (UnicodeError,ValueError):
+        session_value(raw.decode("ascii"))
+    except UnicodeError:
         raise CorpusError("provider_credential_invalid",503) from None
     return str(path)
 

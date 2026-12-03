@@ -27,5 +27,5 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: python -m compileall -q remote_corpus
-      - run: python -m unittest remote_corpus.tests.test_securefs remote_corpus.tests.test_native_host remote_corpus.tests.test_enrollment_acceptance -v
+      - run: python -m unittest remote_corpus.tests.test_securefs remote_corpus.tests.test_native_host remote_corpus.tests.test_enrollment_acceptance remote_corpus.tests.test_first_read -v
       - run: python -c "from remote_corpus.service import Gateway, Server; from remote_corpus.publication import publish; from remote_corpus.grants import create,rotate,revoke; print('native Windows imports verified')"
