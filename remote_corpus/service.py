@@ -19,6 +19,7 @@ from .knowledge import Knowledge
 from .population import validated_filters, query_page, changes_page, PAGE_LIMIT
 from .mapping import MappingLedger
 from .publication import publication_config
+from .grants import matches_credential, authorization_revision
 
 MAX_BODY=64*1024
 MAX_CURSOR=48*1024
@@ -42,8 +43,9 @@ class Gateway:
             raise CorpusError("authentication_required",401)
         key=hashlib.sha256(token.encode()).hexdigest()
         cfg=self.config()
-        matches=[g for g in cfg.get("grants",[]) if
-                 hmac.compare_digest(str(g.get("token_sha256","")),key)]
+        now=time.time()
+        matches=[g for g in cfg.get("grants",[]) if isinstance(g,dict) and
+                 matches_credential(g,key,now)]
         if len(matches)!=1:
             raise CorpusError("authentication_revoked_or_invalid",401)
         grant=matches[0]
@@ -51,7 +53,7 @@ class Gateway:
             raise CorpusError("authentication_revoked_or_expired",401)
         # Includes roots, permissions, expiration. Any change invalidates
         # cursor/resume authorizations, even while a request is running.
-        return cfg,grant,digest(grant)
+        return cfg,grant,authorization_revision(grant)
 
     def roots(self,cfg,grant,scope,permission):
         checked_scope(scope)
@@ -108,7 +110,10 @@ class Gateway:
             if not hmac.compare_digest(current,grant_revision):
                 raise CorpusError("authorization_changed",401)
         def cursor(data):
-            return self.sign(cfg,dict(data,grant=grant_revision,expires=int(time.time())+86400))
+            ttl=integer(cfg.get("cursor_ttl_seconds",7*86400),"cursor_ttl",3600)
+            if ttl>30*86400:
+                raise CorpusError("cursor_ttl_limit",503)
+            return self.sign(cfg,dict(data,grant=grant_revision,expires=int(time.time())+ttl))
         def resume(expected):
             if not body.get("cursor"):
                 return None

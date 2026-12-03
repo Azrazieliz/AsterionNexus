@@ -289,3 +289,39 @@ queries truthfully report unavailable data. The publisher does not establish
 a phone-to-host synchronization mechanism or guarantee cross-database logical
 consistency for independently changing source stores; supply an already
 consistent set. No source path, database copy or receipt is uploaded to GitHub.
+
+### Unattended machine grant lifecycle
+
+The trusted host can initialize and renew a persistent scoped machine grant
+without approving each training run. Run the local admin CLI with a private
+request file, not credential values on the command line:
+
+    python3 -m remote_corpus.grants --config /private/nexus-corpus.json create --request-file /private/grant-request.json
+
+The request supplies token_file, roots [{account,path,permissions}],
+optional taxonomy/taxonomy_mappings booleans and expires_in_seconds
+(1 hour–90 days, default 30 days). Each root is explicitly selected by the
+authorized operator and verified through the existing authenticated provider
+directory metadata endpoint. The actual canonical directory ID is recorded.
+Account-wide or implicit root selection is refused. The command writes a
+private bearer file and stores only its hash, expiry and scope; bearer
+plaintext is not printed. The initial authorized provider session is still
+required, and actual owner roots are not guessed.
+
+The same local administrator can run rotate with a private request containing
+grant_id, token_file, expires_in_seconds and optional grace_seconds (0–3600).
+A stable machine grant preserves cursor authorization across a credential
+rotation with unchanged scope. Both the client and provider credential files
+are re-read on use. A short old-token grace permits delivery of the new token;
+revoke immediately disables the entire grant, including grace credentials.
+Use the local host's existing secure secret distribution if the client is
+on another machine, and existing scheduling for renewal. The CLI has no
+remote write endpoint and never adds new folder grants during rotation.
+Use this CLI rather than editing grant configuration concurrently.
+
+The provider's ndus session is not the Nexus machine credential. The
+existing provider implementation has no demonstrated unattended renewal of
+an expired ndus session; a legitimately refreshed provider credential can be
+installed in its private file by the existing authorized infrastructure.
+An expired provider session fails explicitly. Do not bypass it. The source
+repository contains no actual provider session, host or owner corpus paths.

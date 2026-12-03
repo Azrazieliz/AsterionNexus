@@ -312,6 +312,25 @@ class TeraBoxReader:
             raise CorpusError("provider_duplicate_listing",502)
         return items
 
+    def directory_identity(self,path):
+        path=cloud_path(path)
+        if path=="/":
+            raise CorpusError("account_wide_scope_not_supported",403)
+        result=self.api("/api/filemetas",dict(target=json.dumps([path],ensure_ascii=False),
+                                             dlink="0",origin="dlna"))
+        rows=result.get("info")
+        if rows==[]:
+            raise CorpusError("directory_missing",404)
+        if not isinstance(rows,list) or len(rows)!=1 or not isinstance(rows[0],dict):
+            raise CorpusError("provider_metadata_invalid",502)
+        row=rows[0]
+        if row.get("errno",0) not in (0,"0"):
+            raise CorpusError("directory_unavailable",502)
+        value=entry(self.scope,row)
+        if value["path"]!=path or not value["folder"]:
+            raise CorpusError("canonical_root_conflict",409)
+        return value
+
     def details(self,path):
         path=cloud_path(path)
         result=self.api("/api/filemetas",dict(target=json.dumps([path],ensure_ascii=False),

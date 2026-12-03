@@ -176,5 +176,13 @@
     ],
     "consistency": "requires already consistent source set; rejects observed source changes during copy; SQLite quick_check and content receipts; atomic publication pointer; prior generations retained",
     "automatic_phone_replication": false
+  },
+  "machine_grants": {
+    "local_admin_only": true,
+    "root_verification": "exact canonical provider directory filemetas on previously authorized account",
+    "rotation": "stable scope identity, bounded expiry and optional short old-token grace, atomic private token file delivery, no token plaintext in config or output",
+    "revocation": "whole grant including previous credentials; checked every request and original range",
+    "cursor": "signed up to 7 days default, max 30 days; credential rotation does not invalidate unchanged stable grant; scope changes do",
+    "provider_session": "existing ndus file reloaded per request; no undocumented session renewal"
   }
 }
