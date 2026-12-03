@@ -23,7 +23,7 @@ def dimensions(data):
     """Read the actual original's encoded raster size, not a thumbnail.
     Unknown or unsupported formats fail; this is not a full image decoder.
     """
-    if len(data)>=24 and data[:8]==b"\\x89PNG\\r\\n\\x1a\\n" and data[12:16]==b"IHDR":
+    if len(data)>=24 and data[:8]==b"\x89PNG\r\n\x1a\n" and data[12:16]==b"IHDR":
         w,h=struct.unpack(">II",data[16:24])
     elif len(data)>=10 and data[:6] in (b"GIF87a",b"GIF89a"):
         w,h=struct.unpack("<HH",data[6:10])
@@ -42,12 +42,12 @@ def dimensions(data):
         elif data[12:16]==b"VP8L" and data[20]==0x2f:
             bits=int.from_bytes(data[21:25],"little")
             w=1+(bits&0x3fff);h=1+((bits>>14)&0x3fff)
-        elif data[12:16]==b"VP8 " and data[23:26]==b"\\x9d\\x01\\x2a":
+        elif data[12:16]==b"VP8 " and data[23:26]==b"\x9d\x01\x2a":
             w=int.from_bytes(data[26:28],"little")&0x3fff
             h=int.from_bytes(data[28:30],"little")&0x3fff
         else:
             raise CorpusError("original_dimension_format_unavailable",409)
-    elif len(data)>=4 and data[:2]==b"\\xff\\xd8":
+    elif len(data)>=4 and data[:2]==b"\xff\xd8":
         i=2;w=h=0
         while i<len(data):
             if data[i]!=0xff:
