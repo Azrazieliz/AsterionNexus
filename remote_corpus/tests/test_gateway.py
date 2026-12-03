@@ -21,6 +21,9 @@ class Fake:
         self.scope=scope
     def list_page(self,path,page):
         return [metadata()] if page==1 else []
+    def directory_identity(self,path):
+        value=metadata(path,111);value.update(folder=True,mime=None)
+        return value
     def details(self,path):
         return metadata(path),"https://not-returned.example/original"
     def read(self,asset,path,offset,length,check,resolved=None):
@@ -84,6 +87,27 @@ class TestGateway(unittest.TestCase):
         with self.assertRaises(CorpusError):
             TeraBoxReader(SCOPE,{"media_hosts":["unrelated.example"],
                                 "cookie_hosts":["unrelated.example"]})
+    def test_live_id_resolution_without_catalogue(self):
+        target=metadata()
+        result=self.call("/v1/resolve",dict(root=ROOT,asset_id=target["asset_id"]))
+        self.assertEqual(result["state"],"resolved")
+        self.assertEqual(result["items"][0]["asset_id"],target["asset_id"])
+        self.assertIsNone(result["next_cursor"])
+        self.assertEqual(self.call("/v1/resolve",dict(root=ROOT,asset_id=metadata(oid=80)["asset_id"]))["state"],
+                         "not_found_in_live_traversal")
+        with self.assertRaises(CorpusError):
+            self.call("/v1/resolve",dict(root="/Unapproved",asset_id=target["asset_id"]))
+
+    def test_machine_root_replacement_denies_live_access(self):
+        root=self.config["grants"][0]["roots"][0]
+        root["provider_directory_id"]="terabox:"+SCOPE+":111"
+        self.save()
+        self.call("/v1/asset",dict(path=metadata()["path"]))
+        root["provider_directory_id"]="terabox:"+SCOPE+":112"
+        self.save()
+        with self.assertRaises(CorpusError) as changed:
+            self.call("/v1/asset",dict(path=metadata()["path"]))
+        self.assertEqual(changed.exception.code,"authorized_root_identity_changed")
     def test_private_file_permissions(self):
         self.cfg.chmod(0o644)
         with self.assertRaises(CorpusError):

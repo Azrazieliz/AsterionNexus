@@ -20,6 +20,7 @@ from .population import validated_filters, query_page, changes_page, PAGE_LIMIT
 from .mapping import MappingLedger
 from .publication import publication_config
 from .grants import matches_credential, authorization_revision
+from . import concepts, asset_evidence
 
 MAX_BODY=64*1024
 MAX_CURSOR=48*1024
@@ -159,6 +160,33 @@ class Gateway:
             if len(matches)!=1:
                 raise CorpusError("previous_knowledge_revision_unavailable",409)
             return matches[0]
+        if route in ("/v1/taxonomy/concepts","/v1/taxonomy/concepts/changes"):
+            if grant.get("taxonomy") is not True:
+                raise CorpusError("taxonomy_not_authorized",403)
+            kind=body.get("kind")
+            concepts.domain(kind)
+            current_revision=knowledge.revision()
+            expected=body.get("knowledge_revision")
+            if expected is not None and expected!=current_revision:
+                raise CorpusError("knowledge_snapshot_changed",409)
+            limit=min(100,integer(body.get("limit",50),"limit",1))
+            if route.endswith("/changes"):
+                previous_revision=body.get("from_knowledge_revision")
+                previous=retained_knowledge(previous_revision,current_revision)
+                context=["concept_changes",kind,previous_revision,current_revision]
+                state=resume(context)
+                page=concepts.changes(knowledge,previous,kind,state["after"] if state else "",limit)
+                if page["from_knowledge_revision"]!=previous_revision or page["to_knowledge_revision"]!=current_revision:
+                    raise CorpusError("knowledge_snapshot_changed",409)
+            else:
+                context=["concepts",kind,current_revision]
+                state=resume(context)
+                page=concepts.page(knowledge,kind,state["after"] if state else "",limit)
+                if page["knowledge_revision"]!=current_revision:
+                    raise CorpusError("knowledge_snapshot_changed",409)
+            page["next_cursor"]=cursor(dict(context=context,after=page["last_scanned_id"])) if page.pop("more") else None
+            check()
+            return dict(version="1",**page)
         if route=="/v1/taxonomy/mappings":
             if grant.get("taxonomy") is not True or grant.get("taxonomy_mappings") is not True:
                 raise CorpusError("taxonomy_mapping_not_authorized",403)
@@ -203,6 +231,30 @@ class Gateway:
             return page
         scope=checked_scope(body.get("account"))
         roots=self.roots(cfg,grant,scope,"read")
+        if route in ("/v1/features","/v1/relations"):
+            knowledge_roots=self.roots(cfg,grant,scope,"knowledge")
+            current_revision=knowledge.revision()
+            expected=body.get("knowledge_revision")
+            if expected is not None and expected!=current_revision:
+                raise CorpusError("knowledge_snapshot_changed",409)
+            if route=="/v1/features":
+                context=["features",scope,body.get("asset_id"),body.get("revision"),current_revision]
+                state=resume(context)
+                page=asset_evidence.features_page(knowledge,scope,body,roots,knowledge_roots,
+                    state["after"] if state else -3,min(16,integer(body.get("limit",8),"limit",1)))
+                last=page["last_scanned_subject"]
+            else:
+                kind=body.get("kind","duplicate")
+                context=["relations",scope,body.get("asset_id"),body.get("revision"),kind,current_revision]
+                state=resume(context)
+                page=asset_evidence.relations_page(knowledge,scope,body,roots,knowledge_roots,kind,
+                    state["after"] if state else 0,min(50,integer(body.get("limit",25),"limit",1)))
+                last=page["last_scanned_id"]
+            if page["knowledge_revision"]!=current_revision:
+                raise CorpusError("knowledge_snapshot_changed",409)
+            page["next_cursor"]=cursor(dict(context=context,after=last)) if page.pop("more") else None
+            check()
+            return dict(version="1",**page)
         if route in ("/v1/population","/v1/population/changes"):
             root=self.authorize(cfg,grant,scope,body.get("root"),"read")
             self.authorize(cfg,grant,scope,root,"knowledge")
@@ -251,6 +303,26 @@ class Gateway:
             check()
             return result
         reader=self.reader_factory(scope,cfg.get("accounts",{}).get(scope,{}))
+        verified_roots=set()
+        def verify_live_root(path):
+            # Stable machine grants pin the actual provider directory ID.
+            # Do not silently authorize a newly created replacement folder.
+            for binding in grant.get("roots",[]):
+                root=binding.get("path")
+                if (binding.get("account")!=scope or "read" not in binding.get("permissions",[]) or
+                        not isinstance(root,str) or not within(path,root)):
+                    continue
+                expected=binding.get("provider_directory_id")
+                if expected is None: # older explicitly configured path grants
+                    continue
+                if root in verified_roots:
+                    continue
+                check()
+                actual=reader.directory_identity(root)
+                if actual["asset_id"]!=expected or actual["path"]!=root or not actual["folder"]:
+                    raise CorpusError("authorized_root_identity_changed",403)
+                verified_roots.add(root)
+
         def asset(request,include_link=False):
             path=request.get("path")
             expected=request.get("asset_id")
@@ -261,6 +333,7 @@ class Gateway:
                 object_id=integer(expected[len(prefix):],"object_id",1)
                 path=knowledge.resolve(scope,object_id,roots)
             path=self.authorize(cfg,grant,scope,path,"read")
+            verify_live_root(path)
             check()
             value,link=reader.details(path)
             self.authorize(cfg,grant,scope,value["path"],"read")
@@ -304,7 +377,7 @@ class Gateway:
             data=reader.read(value,value["path"],offset,length,check,resolved=(value,link))
             check()
             return (data,value,offset)
-        if route!="/v1/list":
+        if route not in ("/v1/list","/v1/resolve"):
             raise CorpusError("unknown_operation",404)
         root=self.authorize(cfg,grant,scope,body.get("root"),"read")
         recursive=body.get("recursive",True)
@@ -315,6 +388,16 @@ class Gateway:
         if media not in ("all","image","video"):
             raise CorpusError("invalid_media_filter")
         mode=body.get("mode","live")
+        resolve_id=None
+        if route=="/v1/resolve":
+            prefix="terabox:"+scope+":"
+            resolve_id=body.get("asset_id")
+            if not isinstance(resolve_id,str) or not resolve_id.startswith(prefix):
+                raise CorpusError("asset_identity_required")
+            oid=integer(resolve_id[len(prefix):],"object_id",1)
+            if resolve_id!=prefix+str(oid) or mode!="live" or not recursive or media!="all":
+                raise CorpusError("invalid_live_resolve_request")
+            limit=1
         if mode not in ("live","indexed"):
             raise CorpusError("invalid_listing_mode")
         if mode=="indexed":
@@ -343,7 +426,10 @@ class Gateway:
         # Resume checks the current page identity. The underlying provider
         # does not advertise an immutable whole-account listing snapshot.
         context=[scope,root,recursive,media,mode]
+        if resolve_id is not None:
+            context=["resolve",resolve_id]+context
         state=resume(context)
+        verify_live_root(root)
         stack=state["stack"] if state else [dict(path=root,page=1,index=0,fingerprint=None)]
         result=[]
         requests=0
@@ -385,17 +471,35 @@ class Gateway:
                 self.authorize(cfg,grant,scope,value["path"],"read")
                 frame["index"]+=1
                 if value["folder"]:
-                    if media=="all":
+                    if media=="all" and resolve_id is None:
                         result.append(value)
                     if recursive:
                         stack.append(dict(path=value["path"],page=1,index=0,fingerprint=None))
                         break
+                elif resolve_id is not None:
+                    if value["asset_id"]==resolve_id:
+                        # Re-resolve the exact original path and revision with
+                        # live file metadata before returning the ID binding.
+                        try:
+                            confirmed=asset(dict(path=value["path"],asset_id=resolve_id,revision=value["revision"]))
+                        except CorpusError as error:
+                            if error.status!=429:
+                                raise
+                            frame["index"]-=1
+                            throttled=error.retry_after or 30
+                            break
+                        result.append(enrich(confirmed))
+                        stack.clear()
+                        break
                 elif media=="all" or (value["mime"] or "").startswith(media+"/"):
                     result.append(enrich(value))
+            if throttled is not None:
+                break
         check()
         return dict(version="1",consistency="live_page_checked_not_global_snapshot",
                     items=result,next_cursor=cursor(dict(context=context,stack=stack)) if stack else None,
-                    state="rate_limited" if throttled is not None else "page",
+                    state="rate_limited" if throttled is not None else
+                        ("resolved" if result else "searching" if stack else "not_found_in_live_traversal") if resolve_id is not None else "page",
                     retry_after_seconds=throttled,knowledge_revision=optional_revision())
 
     def optional_roots(self,cfg,grant,scope,permission):

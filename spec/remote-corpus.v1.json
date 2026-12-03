@@ -17,7 +17,12 @@
     "/v1/taxonomy/changes": "separately granted, signed cursor over canonical IDs; compare current and retained previous immutable knowledge snapshots; upserts including aliases and explicit removals",
     "/v1/population": "scoped, revision-pinned existing-catalogue filter query, bounded path-keyset scans",
     "/v1/population/changes": "scoped snapshot-to-snapshot location and knowledge delta; bounded path-keyset scans, not live deletion proof",
-    "/v1/taxonomy/mappings": "read-only review events from a trusted-host semantic mapping ledger, monotonic high-water revision, separately granted"
+    "/v1/taxonomy/mappings": "read-only review events from a trusted-host semantic mapping ledger, monotonic high-water revision, separately granted",
+    "/v1/resolve": "bounded live scoped stable-ID lookup independent of index, page-validated continuation",
+    "/v1/taxonomy/concepts": "canonical tag/character/series/franchise/creator/outfit/weapon populations from existing Fusion tables",
+    "/v1/taxonomy/concepts/changes": "bounded concept-level deltas between retained immutable knowledge publications",
+    "/v1/features": "source-fingerprint and encoder-bound stored WD visual vectors, separately paginated",
+    "/v1/relations": "verified same-account scoped exact duplicate/source/derivative location evidence, not live availability"
   },
   "taxonomy_mapping": {
     "nexus_namespace": "nexus.fusion",
@@ -91,7 +96,7 @@
     "Indexed snapshot excludes unindexed files; live access includes them",
     "Selected and population snapshot knowledge deltas and taxonomy deltas implemented; no live provider change/deletion journal; unavailable prior snapshot requires reconciliation",
     "Semantic mapping proposal/review ledger implemented; actual Astra concept manifest and approved mappings not provisioned; future Character Sheet remains a compatibility contract",
-    "Existing metadata population filters and verified stored playback duration implemented; frame timing and related asset adapters not yet complete; native model version unknown unless stored"
+    "Existing metadata population filters, verified stored playback duration, scoped duplicate/derivative/source relations, collections and source-bound visual descriptors implemented; frame timing, source-album and usage-rights metadata remain unknown unless stored; no fabricated model version"
   ],
   "transport": {
     "original_access": "live original bytes, independent of catalogue or knowledge store",
@@ -185,5 +190,36 @@
     "revocation": "whole grant including previous credentials; checked every request and original range",
     "cursor": "signed up to 7 days default, max 30 days; credential rotation does not invalidate unchanged stable grant; scope changes do",
     "provider_session": "existing ndus file reloaded per request; no undocumented session renewal"
+  },
+  "canonical_domains": {
+    "kinds": [
+      "tag",
+      "character",
+      "series",
+      "franchise",
+      "creator",
+      "outfit",
+      "weapon"
+    ],
+    "revision": "native tag counter for tag; immutable existing knowledge publication revision for other domains"
+  },
+  "encoder_features": {
+    "dimensions": 768,
+    "formats": [
+      "signed_int8_maxabs_v1",
+      "float32_le"
+    ],
+    "encoding": "base64",
+    "proof": "existing fingerprint matches exact bound source size and hash; vectors match source_hash; actual encoder SHA-256 required",
+    "limit": 16
+  },
+  "relations": {
+    "kinds": [
+      "duplicate",
+      "source",
+      "derivative"
+    ],
+    "scope": "same account and read/knowledge grant intersection, verified content proof and exact SHA-256",
+    "limit": 50
   }
 }

@@ -13,12 +13,12 @@ import time
 import uuid
 from contextlib import contextmanager
 from pathlib import Path
-from .knowledge import open_readonly
+from .knowledge import Knowledge, open_readonly
+from .concepts import DOMAINS
 from .publication import publication_config
 from .provider import CorpusError, canonical_json, integer, private_file
 
-NEXUS_TABLES={"tag":("fusion_tags","tag_id"),"character":("fusion_characters","character_id"),
-              "series":("fusion_series","series_code"),"creator":("fusion_artists","artist_id")}
+NEXUS_TABLES={kind:(values[0],values[1]) for kind,values in DOMAINS.items()}
 RELATIONS={"exact","broader","narrower","related","unmapped"}
 NAMESPACE_NEXUS="nexus.fusion"
 NAMESPACE_ASTRA="astra.art"
@@ -252,8 +252,14 @@ def verify_taxonomies(record,config):
     config=publication_config(config)
     fusion=(config.get("knowledge") or {}).get("fusion")
     with open_readonly(fusion) as db:
-        row=db.execute("SELECT revision FROM fusion_taxonomy_revision WHERE id=1").fetchone()
-        if not row or str(row[0])!=record["nexus_taxonomy_revision"]:
+        if record["nexus_kind"]=="tag":
+            row=db.execute("SELECT revision FROM fusion_taxonomy_revision WHERE id=1").fetchone()
+            actual=str(row[0]) if row else None
+        else:
+            # The native tag counter does not revision character/series/
+            # creator/etc rows. Pin the actual knowledge publication instead.
+            actual=Knowledge(config.get("knowledge")).revision()
+        if actual!=record["nexus_taxonomy_revision"]:
             raise CorpusError("nexus_taxonomy_revision_changed",409)
         if record["nexus_id"] is not None:
             table,column=NEXUS_TABLES[record["nexus_kind"]]

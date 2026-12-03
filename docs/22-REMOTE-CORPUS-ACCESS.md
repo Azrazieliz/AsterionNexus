@@ -325,3 +325,40 @@ an expired ndus session; a legitimately refreshed provider credential can be
 installed in its private file by the existing authorized infrastructure.
 An expired provider session fails explicitly. Do not bypass it. The source
 repository contains no actual provider session, host or owner corpus paths.
+
+### Canonical concept populations, original ID lookup and stored visual evidence
+
+POST /v1/resolve takes account, root, asset_id and optional cursor. It
+traverses only the explicitly granted root, in bounded provider pages, with
+no index prerequisite and no local recognition copy. A match is checked
+again against live file metadata. The response distinguishes resolved,
+searching, rate_limited and not_found_in_live_traversal; the last is not
+proof of deletion because the provider offers no global immutable snapshot.
+New machine grants pin the actual directory provider ID and live reads
+reject a replaced directory at the same path.
+
+POST /v1/taxonomy/concepts and /v1/taxonomy/concepts/changes expose tag,
+character, series, franchise, creator, outfit and weapon domains under the
+explicit taxonomy grant. Canonical IDs, recorded aliases, lineage and
+series links are not collapsed or inferred. The native counter covers only
+tags/aliases; other domains pin the immutable knowledge revision. Mapping
+approval uses that same revision rule. Existing sheet references contain
+IDs and recorded hashes, never local sheet paths. Bounded nested arrays
+carry completeness fields.
+
+POST /v1/features takes account, asset_id, exact revision, optional cursor
+and limit. This exports already stored whole-image signed-int8 max-absolute
+quantized descriptors and float32 little-endian cached vectors from the
+existing Fusion visual index/cache (768 components, base64). Each vector
+has the existing source fingerprint, encoder SHA-256 and update time.
+Subject index -2 denotes quantized search vector, -1 cached whole image,
+and nonnegative indices refer to native subject regions. Invalid/stale rows
+are never synthesized. There is no new inference. No full cache download.
+POST /v1/relations uses the same identity and knowledge grant plus kind
+duplicate/source/derivative; it returns only existing proof-bound same-account
+locations in the intersection of read and knowledge roots. These are stored
+relationships, not live file availability or inferred duplicates.
+The original asset response now includes existing character lineage, collection
+membership, fingerprint and encoder availability; source provenance is
+limited to the actual verified registry record. Unknown rights, frame timing,
+model versions and unavailable source provenance are not guessed.

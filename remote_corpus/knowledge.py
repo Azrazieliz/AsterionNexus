@@ -81,7 +81,7 @@ class Knowledge:
                                  content_classification=None,status="unknown"),
                     width=None,height=None,video_duration_ms=None,video_duration_provenance=None,frame_timing=None,
                     wd_vit=None,native_tagger=None,visual_features=None,usage_authorization=None,
-                    source_provenance=None)
+                    source_provenance=None,fingerprint=None,collections=None,encoder_features=None)
         if not self.config.get("snapshot_id"):
             return result
         scope=asset["account"]
@@ -100,6 +100,9 @@ class Knowledge:
                     asset["sha256"]=row["sha256"]
                     asset["verification"]="existing_verified_remote_sha256"
                     asset["verified_at_ms"]=row["verified_at"]
+                    result["source_provenance"]=dict(provider=asset["provider"],account=scope,
+                        asset_id=asset["asset_id"],verified_at_ms=row["verified_at"],
+                        proof="nexus.remote_content_proofs")
                     if (asset.get("mime") or "").startswith("video/") and db.execute(
                             "SELECT 1 FROM sqlite_master WHERE type='table' AND name='playback_progress'").fetchone():
                         timing=db.execute("SELECT duration_ms,updated_at FROM playback_progress WHERE sha256=?",
@@ -190,6 +193,8 @@ class Knowledge:
                             if "wd" in model.lower() and "vit" in model.lower():
                                 result["wd_vit"]=result["native_tagger"]
                         result["visual_features"]=metadata.get("artwork_visual_features_v1")
+                        from .asset_evidence import image_evidence
+                        result.update(image_evidence(db,image_id,asset,result["characters"]))
                 else:
                     result["knowledge_status"]="not_indexed_in_snapshot"
         elif self.config.get("registry"):

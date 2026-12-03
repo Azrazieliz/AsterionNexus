@@ -135,6 +135,36 @@ class Client:
             request["cursor"]=cursor
         return self.json("/v1/population/changes",request)
 
+    def resolve(self,account,root,asset_id,cursor=None):
+        request=dict(account=account,root=root,asset_id=asset_id)
+        if cursor is not None:
+            request["cursor"]=cursor
+        return self.json("/v1/resolve",request)
+
+    def concepts(self,kind,cursor=None,**options):
+        request=dict(kind=kind,**options)
+        if cursor is not None: request["cursor"]=cursor
+        return self.json("/v1/taxonomy/concepts",request)
+
+    def concept_changes(self,kind,from_knowledge_revision,cursor=None,**options):
+        request=dict(kind=kind,from_knowledge_revision=from_knowledge_revision,**options)
+        if cursor is not None: request["cursor"]=cursor
+        return self.json("/v1/taxonomy/concepts/changes",request)
+
+    def features(self,asset,cursor=None,**options):
+        identity=asset_identity(asset)
+        request={k:identity[k] for k in ("account","asset_id","revision")}
+        request.update(options)
+        if cursor is not None: request["cursor"]=cursor
+        return self.json("/v1/features",request)
+
+    def relations(self,asset,kind="duplicate",cursor=None,**options):
+        identity=asset_identity(asset)
+        request={k:identity[k] for k in ("account","asset_id","revision")}
+        request.update(kind=kind,**options)
+        if cursor is not None: request["cursor"]=cursor
+        return self.json("/v1/relations",request)
+
     def asset(self, account, asset_id=None, path=None, revision=None):
         request={"account":account}
         for key,value in (("asset_id",asset_id),("path",path),("revision",revision)):
