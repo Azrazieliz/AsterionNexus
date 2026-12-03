@@ -4,6 +4,7 @@ import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URI
 import java.net.URL
+import java.net.URLEncoder
 import java.util.Locale
 
 /**
@@ -55,6 +56,58 @@ internal object MangaDexChapters {
         require(isReader(url)){"Select a specific MangaDex chapter"}
         return requireNotNull(chapter.matchEntire(path(url).orEmpty()))
             .groupValues[1].lowercase(Locale.ROOT)
+    }
+
+    data class TitleHit(val title:String,val url:String,val cover:String,val creators:List<String>)
+    data class TitlePage(val titles:List<TitleHit>,val hasMore:Boolean)
+    private const val TITLE_PAGE_SIZE=24
+
+    fun searchTitles(term:String,page:Int):TitlePage{
+        require(page>=0)
+        val offset=page.toLong()*TITLE_PAGE_SIZE
+        val title=URLEncoder.encode(term,"UTF-8").replace(".","%2E")
+        val result=json("/manga?limit=$TITLE_PAGE_SIZE&offset=$offset&title=$title"+
+            "&order%5Brelevance%5D=desc&availableTranslatedLanguage%5B%5D=en"+
+            "&includes%5B%5D=cover_art&includes%5B%5D=author&includes%5B%5D=artist")
+        return parseTitles(result,offset)
+    }
+
+    internal fun parseTitles(result:JSONObject,offset:Long):TitlePage{
+        require(result.optString("result")=="ok"){"MangaDex title search unavailable"}
+        val records=result.getJSONArray("data")
+        val total=result.optLong("total",-1)
+        require(total>=0&&result.optLong("offset",-1)==offset){"MangaDex returned an invalid title page"}
+        val titles=buildList{
+            for(i in 0 until records.length()){
+                val record=records.optJSONObject(i)?:continue
+                val id=record.optString("id")
+                if(record.optString("type")!="manga"||!uuid.matches(id))continue
+                val attributes=record.optJSONObject("attributes")?:continue
+                val names=attributes.optJSONObject("title")?:continue
+                val title=names.optString("en")
+                    .ifBlank{names.optString(attributes.optString("originalLanguage"))}
+                    .ifBlank{names.keys().asSequence().map{names.optString(it)}.firstOrNull{it.isNotBlank()}.orEmpty()}
+                if(title.isBlank())continue
+                val relationships=record.optJSONArray("relationships")?:org.json.JSONArray()
+                var cover=""
+                val creators=linkedSetOf<String>()
+                for(j in 0 until relationships.length()){
+                    val relation=relationships.optJSONObject(j)?:continue
+                    val metadata=relation.optJSONObject("attributes")?:continue
+                    when(relation.optString("type")){
+                        "cover_art"->{
+                            val file=metadata.optString("fileName")
+                            if(name.matches(file)&&!file.contains("..")){
+                                cover="https://uploads.mangadex.org/covers/$id/$file.256.jpg"
+                            }
+                        }
+                        "author","artist"->metadata.optString("name").takeIf{it.isNotBlank()}?.let(creators::add)
+                    }
+                }
+                add(TitleHit(title.take(220),"https://mangadex.org/title/$id",cover,creators.toList()))
+            }
+        }
+        return TitlePage(titles,records.length()>0&&offset+records.length()<total)
     }
 
     /** HTTP is restricted to the MangaDex API, with bounded responses. */

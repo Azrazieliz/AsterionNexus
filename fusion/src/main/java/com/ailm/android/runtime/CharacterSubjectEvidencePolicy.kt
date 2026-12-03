@@ -70,8 +70,9 @@ internal object CharacterSubjectEvidencePolicy {
         runnerUp: Double,
         hasValidatedVisualReference: Boolean,
         acceptanceThreshold: Double,
+        canonicalReviewRequired: Boolean = false,
     ): Boolean =
-        hasValidatedVisualReference &&
+        !canonicalReviewRequired && hasValidatedVisualReference &&
             finalScore.isFinite() && finalScore >= acceptanceThreshold &&
             visualScore != null && visualScore.isFinite() && visualScore >= 0.72 &&
             runnerUp.isFinite() && finalScore - runnerUp >= 0.12

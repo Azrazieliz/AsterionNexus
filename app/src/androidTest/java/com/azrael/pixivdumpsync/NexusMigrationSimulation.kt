@@ -69,12 +69,22 @@ internal object NexusMigrationSimulation {
                 db.execSQL("UPDATE fusion_tags SET canonical_name='Recovered fixture' WHERE tag_id='fixture-tag'")
                 check(revision(db)==before+1)
                 db.execSQL("DROP TABLE fusion_taxonomy_revision")
+                // Remove only the new, empty fixture catalogue tables to exercise the v17 upgrade.
+                for(table in listOf("nexus_artwork_catalog_bindings","nexus_artwork_catalog_exclusions",
+                    "nexus_artwork_catalog_roots","nexus_artwork_catalog_conflicts","nexus_artwork_catalog_accounts")){
+                    db.execSQL("DROP TABLE IF EXISTS "+table)
+                }
                 db.version=17
             }
             com.ailm.android.runtime.LocalDatabase(context,name).use{helper->
                 val db=helper.writableDatabase
                 val before=revision(db)
-                check(db.version==18)
+                check(db.version==19){"Unexpected Core schema after v17 migration: "+db.version}
+                val tables=listOf("nexus_artwork_catalog_accounts","nexus_artwork_catalog_bindings",
+                    "nexus_artwork_catalog_conflicts","nexus_artwork_catalog_exclusions","nexus_artwork_catalog_roots")
+                for(table in tables){
+                    check(db.rawQuery("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",arrayOf(table)).use{it.moveToFirst()}){"Missing v19 catalogue table: "+table}
+                }
                 check(rating(db,"images")==73&&rating(db,"fusion_image_profiles")==73)
                 db.execSQL("INSERT INTO fusion_tag_aliases(alias_id,tag_id,alias_value,created_at_ms) VALUES('fixture-alias','fixture-tag','Fixture alias',1)")
                 check(revision(db)==before+1)

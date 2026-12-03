@@ -1,0 +1,63 @@
+package com.asterion.nexus
+
+import java.util.Locale
+
+/** Remote directories are authoritative; no global file-type flattening.
+ * A folder must remain reachable even if its contents are not media for this tab. */
+internal object NexusFolderPolicy {
+    private val comicFolders = setOf("manga", "manhwa", "manwha", "manhua", "comics", "webtoons", "graphic novels", "doujin", "douhjin", "doujinshi", "douhjinshi")
+    private val bookFolders = comicFolders + setOf("books", "ebooks", "novels", "light novels", "web novels", "literature")
+    private val artFolders = setOf("art", "artwork", "artworks", "illustrations", "gallery", "pixiv", "cosplay", "photography", "fan art")
+    private val videoFolders = setOf("video", "videos", "anime", "films", "movies", "episodes", "tv shows")
+    private val bookExt = setOf("epub", "cbz", "cbr", "mobi", "azw", "azw3", "fb2")
+    private val proseExt = setOf("pdf", "txt", "docx", "rtf", "odt", "html", "htm")
+    private val separator = Regex("[\\s_-]+")
+
+    private fun normalized(name: String) = name.lowercase(Locale.ROOT).trim().replace(separator, " ").trim()
+    fun directChild(parent:String,child:String):Boolean{
+        val prefix=if(parent=="/")"/" else parent.trimEnd('/')+"/"
+        if(!child.startsWith(prefix))return false
+        val rest=child.substring(prefix.length)
+        return rest.isNotBlank()&&!rest.contains('/')&&rest!="."&&rest!=".."
+    }
+    fun visible(category:String,path:String,mime:String,folder:Boolean):Boolean{
+        if(folder||category=="Assets"||category=="Assets/Files")return true
+        val names = path.split('/').filter(String::isNotBlank)
+        val parents = names.dropLast(1).map(::normalized)
+        val name = names.lastOrNull().orEmpty()
+        val ext = name.substringAfterLast('.', "").lowercase(Locale.ROOT)
+        return when(category){
+            "Gallery","Images" -> mime.startsWith("image/")
+            "Books" -> mime == "application/epub+zip" || ext in bookExt ||
+                ext in proseExt && parents.any { it in bookFolders } ||
+                ext == "zip" && parents.any { it in comicFolders }
+            "Videos"->mime.startsWith("video/")
+            "Audio"->mime.startsWith("audio/")
+            else->true
+        }
+    }
+
+    /** A nested title/chapter directory inherits its library context.
+     * This never changes the actual cloud name or location. */
+    fun bookLocation(path:String):Boolean =
+        path.split('/').filter(String::isNotBlank).any{normalized(it) in bookFolders}
+
+    /** All is a browsing scope, not a forced generic layout. A homogeneous
+     * book shelf opens as a deck automatically; mixed folders remain usable
+     * as ordinary files. Explicit filters and layout overrides take priority. */
+    fun useBookDeck(category:String,path:String,fileCount:Int,bookCount:Int,folderCount:Int):Boolean{
+        if(category!="All"&&category!="Books")return false
+        if(fileCount>0)return fileCount==bookCount
+        return folderCount>0&&bookLocation(path)
+    }
+
+    fun preferredFolder(category: String, path: String): Boolean {
+        val folder = normalized(path.substringAfterLast('/'))
+        return when (category) {
+            "Gallery" -> folder in artFolders
+            "Books" -> folder in bookFolders
+            "Videos" -> folder in videoFolders
+            else -> false
+        }
+    }
+}

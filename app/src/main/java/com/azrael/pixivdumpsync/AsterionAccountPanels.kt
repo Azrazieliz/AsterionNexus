@@ -63,7 +63,7 @@ object AsterionAccountPanels {
             LinearLayout.LayoutParams(0,-2,1f).apply{leftMargin=ui.px(a,8)})
         add(a,p,row)
     }
-    private fun pixivSync(a:Activity,mode:SyncMode,id:String?=null){
+    internal fun pixivSync(a:Activity,mode:SyncMode,id:String?=null){
         if(!AppPower.enabled(a)){
             say(a,"Asterion is globally paused. Tap RESUME before Pixiv sync or backfill.")
             return
@@ -91,57 +91,184 @@ object AsterionAccountPanels {
                 else "Pixiv "+mode.name.lowercase()+" requested for artist "+id)}
             .onFailure{say(a,"Pixiv sync error: "+it.message)}
     }
+    data class PixivSnapshot(val page:AppDb.ArtistPage,val connected:Boolean,val summary:String)
+    class PixivPanelState(var accountExpanded:Boolean=false,var artistExpanded:String?=null,var feedExpanded:Boolean=false)
+
+    fun readPixivSnapshot(c:android.content.Context):PixivSnapshot{
+        val page=c.getSharedPreferences("asterion_pixiv_unified",0).getInt("artists_page",0)
+        return PixivSnapshot(AppDb(c).use{it.readArtistPage(page)},SessionStore.isLoggedIn(c),SessionStore.lastSyncSummary(c))
+    }
+
+    /** A view owns its snapshot read, including legacy callers. Closing the
+     * request on detach prevents a former panel from repainting a new route. */
+    internal fun <T> readWhileAttached(view:View,work:()->T,deliver:(Result<T>)->Unit){
+        var request:LatestSuggestionWork?=null
+        var completed=false
+        fun start(){
+            if(completed||request!=null||!view.isAttachedToWindow)return
+            val active=LatestSuggestionWork()
+            request=active
+            active.submit(work){token,result->
+                view.post{
+                    if(request!==active||!active.isCurrent(token)||!view.isAttachedToWindow)return@post
+                    completed=true;request=null;active.close()
+                    deliver(result)
+                }
+            }
+        }
+        view.addOnAttachStateChangeListener(object:View.OnAttachStateChangeListener{
+            override fun onViewAttachedToWindow(v:View){start()}
+            override fun onViewDetachedFromWindow(v:View){request?.close();request=null}
+        })
+        if(view.isAttachedToWindow)start()
+    }
+
+    /** Source-compatible trailing-lambda entry point used by the retained
+     * specialist Activity. Do not execute SQLite during its render. */
     fun pixiv(a:Activity,p:LinearLayout,refresh:()->Unit){
-        val artists=AppDb(a).use{it.listArtists()}
-        val connected=SessionStore.isLoggedIn(a)
-        title(a,p,"Pixiv · Artists & Sync",
-            "Keep artist collections, following feed, archived works and automatic updates.")
-        val account=card(a,p)
-        add(a,account,ui.text(a,
-            if(connected)"Pixiv account connected" else "Pixiv account not connected",
-            17f,if(connected)ui.primary else ui.danger,true),0)
-        add(a,account,ui.text(a,"${artists.size} artists · "+
-            "${artists.count{it.selected}} selected · "+
-            "Last sync: "+SessionStore.lastSyncSummary(a),12f,ui.secondary))
-        action(a,account,"PIXIV ACCOUNT / LOGIN",false){
-            a.startActivity(Intent(a,LoginActivity::class.java))
+        val host=LinearLayout(a).apply{orientation=LinearLayout.VERTICAL}
+        add(a,p,host,0)
+        add(a,host,ui.text(a,"Opening Pixiv artists",14f,ui.secondary),4)
+        readWhileAttached(host,{readPixivSnapshot(a.applicationContext)}){result->
+            if(!a.isFinishing&&!a.isDestroyed){
+                host.removeAllViews()
+                val failure=result.fold(
+                    onSuccess={snapshot->runCatching{pixiv(a,host,refresh,snapshot,PixivPanelState())}.exceptionOrNull()},
+                    onFailure={it})
+                if(failure!=null){
+                    android.util.Log.w("NexusPixiv","panel_read_failed type="+failure.javaClass.simpleName)
+                    host.removeAllViews()
+                    add(a,host,ui.text(a,"Unable to open Pixiv artists",14f,ui.secondary),4)
+                    action(a,host,"Retry"){refresh()}
+                }
+            }
         }
-        switch(a,account,"Automatic Pixiv updates",SessionStore.autoSync(a)){
-            SessionStore.setAutoSync(a,it)
-            if(it)Scheduler.ensure(a) else Scheduler.cancel(a)
+    }
+
+    private val pixivMutation=java.util.concurrent.atomic.AtomicBoolean(false)
+    internal fun pixivWrite(a:Activity,p:LinearLayout,refresh:()->Unit,work:(android.content.Context)->Unit){
+        if(!pixivMutation.compareAndSet(false,true)){
+            say(a,"An artist change is already in progress")
+            // Reconcile any optimistic switch with the stored value.
+            if(p.isAttachedToWindow)refresh()
+            return
         }
-        pair(a,account,"ENABLE ALL ARTISTS","DISABLE ALL ARTISTS",
-            {AppDb(a).use{it.setAllSelected(true);it.setAllLiveEnabled(true)};refresh()},
-            {AppDb(a).use{it.setAllSelected(false);it.setAllLiveEnabled(false)};refresh()})
-        pair(a,account,"SYNC NEW ART","BACKFILL ARTISTS",
-            {pixivSync(a,SyncMode.LIVE)},{pixivSync(a,SyncMode.BACKFILL)})
-        // Former Pixiv archive, Following feed, cloud and filter controls
-        // are first-class actions here, not links to competing legacy screens.
-        PixivUnifiedFeatures.controls(a,account,refresh)
-        val create=card(a,p)
-        add(a,create,ui.text(a,"Add artists",17f,ui.white,true),0)
-        add(a,create,ui.text(a,
-            "Enter Pixiv artist IDs or profile links (separate with spaces or new lines).",
-            12f,ui.secondary))
-        val input=entry(a,"Artist IDs / pixiv.net/users/…")
-        add(a,create,input)
-        action(a,create,"ADD TO SYNC",true){
-            val ids=InputParser.parseUserIds(input.text.toString())
-            if(ids.isEmpty())say(a,"Enter a valid Pixiv artist ID or profile")
-            else{
-                AppDb(a).use{db->ids.forEach{db.addArtist(it)}}
-                say(a,"${ids.size} artists added")
+        kotlin.concurrent.thread(name="nexus-pixiv-artist-change"){
+            val result=runCatching{work(a.applicationContext)}
+            pixivMutation.set(false)
+            a.runOnUiThread{
+                if(a.isDestroyed||a.isFinishing||!p.isAttachedToWindow)return@runOnUiThread
+                if(result.isFailure){
+                    android.util.Log.w("NexusPixiv","artist_change_failed type="+result.exceptionOrNull()?.javaClass?.simpleName)
+                    say(a,"Artist change failed. Refresh and retry.")
+                }
                 refresh()
             }
         }
-        add(a,p,ui.text(a,"Tracked artists",19f,ui.white,true),20)
-        if(artists.isEmpty())add(a,p,ui.text(a,
-            "No artists in this installation yet. Connect Pixiv or import existing artists.",
-            13f,ui.secondary))
+    }
+
+    fun pixiv(a:Activity,p:LinearLayout,refresh:()->Unit,
+              snapshot:PixivSnapshot,panelState:PixivPanelState){
+        val artists=snapshot.page.rows
+        val connected=snapshot.connected
+        val account=card(a,p)
+        add(a,account,ui.text(a,"Pixiv",21f,ui.white,true),0)
+        add(a,account,ui.text(a,if(connected)
+            "${snapshot.page.total} artists · ${snapshot.page.selected} selected · ${snapshot.summary}"
+            else "Account disconnected · ${snapshot.page.total} saved artists",13f,ui.secondary),3)
+        val primary=ui.row(a)
+        primary.addView(ui.action(a,if(connected)"Sync new art" else "Connect Pixiv",true){
+            if(connected)pixivSync(a,SyncMode.LIVE) else a.startActivity(Intent(a,LoginActivity::class.java))
+        },LinearLayout.LayoutParams(0,-2,1f))
+        val options=ui.action(a,"Options",false){}
+        primary.addView(options,LinearLayout.LayoutParams(-2,-2))
+        add(a,account,primary)
+        val advanced=LinearLayout(a).apply{orientation=LinearLayout.VERTICAL;visibility=View.GONE}
+        var prepared=false
+        fun prepareAccountOptions(){
+            if(!prepared){
+                switch(a,advanced,"Automatic Pixiv updates",SessionStore.autoSync(a)){
+                    SessionStore.setAutoSync(a,it)
+                    if(it)Scheduler.ensure(a) else Scheduler.cancel(a)
+                }
+                pair(a,advanced,"Enable all artists","Disable all artists",
+                    {pixivWrite(a,p,refresh){ctx->AppDb(ctx).use{it.setAllSelected(true);it.setAllLiveEnabled(true)}}},
+                    {pixivWrite(a,p,refresh){ctx->AppDb(ctx).use{it.setAllSelected(false);it.setAllLiveEnabled(false)}}})
+                PixivUnifiedFeatures.controls(a,advanced,refresh)
+                prepared=true
+            }
+        }
+        options.setOnClickListener {
+            val menu=android.widget.PopupMenu(a,options)
+            menu.menu.add("Add artists").setOnMenuItemClickListener{
+                val input=entry(a,"Artist ID or profile link")
+                val dialog=android.app.AlertDialog.Builder(a).setTitle("Add Pixiv artists").setView(input)
+                    .setPositiveButton("Add",null).setNegativeButton("Cancel",null).create()
+                dialog.setOnShowListener{
+                    dialog.getButton(android.app.AlertDialog.BUTTON_POSITIVE).setOnClickListener{
+                        val ids=InputParser.parseUserIds(input.text.toString())
+                        if(ids.isEmpty())input.error="Enter a Pixiv artist ID or profile link"
+                        else{
+                            dialog.dismiss()
+                            pixivWrite(a,p,refresh){ctx->AppDb(ctx).use{db->ids.forEach{db.addArtist(it)}}}
+                        }
+                    }
+                }
+                dialog.show()
+                true
+            }
+            if(connected){
+                menu.menu.add("Backfill artists").setOnMenuItemClickListener{pixivSync(a,SyncMode.BACKFILL);true}
+                menu.menu.add("Manage account").setOnMenuItemClickListener{a.startActivity(Intent(a,LoginActivity::class.java));true}
+            }
+            menu.menu.add(if(panelState.accountExpanded)"Hide sync settings" else "Sync settings").setOnMenuItemClickListener{
+                panelState.accountExpanded=!panelState.accountExpanded
+                if(panelState.accountExpanded)prepareAccountOptions()
+                advanced.visibility=if(panelState.accountExpanded)View.VISIBLE else View.GONE
+                true
+            }
+            menu.show()
+        }
+        add(a,account,advanced,0)
+        if(panelState.accountExpanded){prepareAccountOptions();advanced.visibility=View.VISIBLE}
+        val sections=ui.row(a)
+        add(a,p,sections)
+        val artistList=LinearLayout(a).apply{orientation=LinearLayout.VERTICAL}
+        val feed=LinearLayout(a).apply{orientation=LinearLayout.VERTICAL}
+        add(a,p,artistList,0)
+        add(a,p,feed,0)
+        fun showSection(following:Boolean){
+            panelState.feedExpanded=following
+            artistList.visibility=if(following)View.GONE else View.VISIBLE
+            feed.visibility=if(following)View.VISIBLE else View.GONE
+            if(following&&feed.childCount==0)PixivUnifiedFeatures.feed(a,feed,refresh)
+            sections.removeAllViews()
+            for((label,isFeed) in listOf("Artists" to false,"Following artwork" to true)){
+                sections.addView(ui.action(a,label,following==isFeed){showSection(isFeed)},
+                    LinearLayout.LayoutParams(0,-2,1f))
+            }
+        }
+        showSection(panelState.feedExpanded)
+        if(artists.isEmpty())add(a,artistList,ui.text(a,"No tracked artists. Add an artist from Options.",13f,ui.secondary))
         val pixivUi=a.getSharedPreferences("asterion_pixiv_unified",0)
-        val artistLimit=pixivUi.getInt("artists_visible",20).coerceIn(20,2000)
-        for(artist in artists.take(artistLimit)){
-            val c=card(a,p)
+        val page=snapshot.page
+        val pages=((page.total-1).coerceAtLeast(0)/page.size)+1
+        if(pages>1){
+            add(a,artistList,ui.text(a,"Artists ${page.page*page.size+1}–${page.page*page.size+artists.size} of ${page.total}",12f,ui.secondary),3)
+            val nav=ui.row(a)
+            if(page.page>0)nav.addView(ui.action(a,"Previous",false){
+                panelState.artistExpanded=null
+                pixivUi.edit().putInt("artists_page",page.page-1).apply();refresh()
+            },LinearLayout.LayoutParams(0,-2,1f))
+            if(page.page+1<pages)nav.addView(ui.action(a,"Next",false){
+                panelState.artistExpanded=null
+                pixivUi.edit().putInt("artists_page",page.page+1).apply();refresh()
+            },LinearLayout.LayoutParams(0,-2,1f))
+            add(a,artistList,nav,5)
+        }
+        var expandedActions:LinearLayout?=null
+        for(artist in artists){
+            val c=card(a,artistList)
             val head=ui.row(a)
             val avatar=ImageView(a).apply{
                 scaleType=ImageView.ScaleType.CENTER_CROP
@@ -185,24 +312,43 @@ object AsterionAccountPanels {
                 12f,ui.secondary),3)
             if(!artist.lastError.isNullOrBlank())
                 add(a,c,ui.text(a,artist.lastError.take(130),12f,ui.danger),5)
-            switch(a,c,"Include in sync",artist.selected){
-                AppDb(a).use{db->db.setArtistSelected(artist.userId,it)}
+            val artistActions=LinearLayout(a).apply{orientation=LinearLayout.VERTICAL;visibility=View.GONE}
+            var artistActionsPrepared=false
+            fun prepareArtistOptions(){
+                if(!artistActionsPrepared){
+                    switch(a,artistActions,"Include in sync",artist.selected){
+                        val selected=it
+                        pixivWrite(a,p,refresh){ctx->AppDb(ctx).use{db->db.setArtistSelected(artist.userId,selected)}}
+                    }
+                    switch(a,artistActions,"Sync new works automatically",artist.liveEnabled){
+                        val enabled=it
+                        pixivWrite(a,p,refresh){ctx->AppDb(ctx).use{db->db.setArtistLiveEnabled(artist.userId,enabled)}}
+                    }
+                    PixivUnifiedFeatures.artistExtras(a,artistActions,artist,refresh)
+                    artistActionsPrepared=true
+                }
             }
-            switch(a,c,"Sync new works automatically",artist.liveEnabled){
-                AppDb(a).use{db->db.setArtistLiveEnabled(artist.userId,it)}
+            head.contentDescription="Artist options for "+(artist.label?.takeIf{it.isNotBlank()}?:artist.userId)
+            head.isFocusable=true
+            head.setOnClickListener{
+                if(artistActions.visibility==View.VISIBLE){
+                    artistActions.visibility=View.GONE
+                    if(panelState.artistExpanded==artist.userId)panelState.artistExpanded=null
+                    if(expandedActions===artistActions)expandedActions=null
+                }else{
+                    expandedActions?.visibility=View.GONE
+                    expandedActions=artistActions
+                    panelState.artistExpanded=artist.userId
+                    prepareArtistOptions()
+                    artistActions.visibility=View.VISIBLE
+                }
             }
-            pair(a,c,"CHECK NEW","BACKFILL",
-                {pixivSync(a,SyncMode.LIVE,artist.userId)},
-                {pixivSync(a,SyncMode.BACKFILL,artist.userId)})
-            PixivUnifiedFeatures.artistExtras(a,c,artist,refresh)
+            add(a,c,artistActions,0)
+            if(panelState.artistExpanded==artist.userId){
+                expandedActions=artistActions
+                prepareArtistOptions();artistActions.visibility=View.VISIBLE
+            }
         }
-        if(artists.size>artistLimit)action(a,p,
-            "SHOW NEXT ${minOf(20,artists.size-artistLimit)} · ${artists.size-artistLimit} REMAINING",false){
-            pixivUi.edit().putInt("artists_visible",
-                (artistLimit+20).coerceAtMost(2000)).apply()
-            refresh()
-        }
-        PixivUnifiedFeatures.feed(a,p,refresh)
     }
     private fun cosplaySync(a:Activity,mode:GallerySyncMode,id:String?=null){
         val service=Intent(a,com.azrael.galleryflow.SyncForegroundService::class.java).apply{

@@ -34,8 +34,36 @@ internal object ImageFingerprinting {
         file: File,
         reportedSizeBytes: Long = 0L,
         precomputedSha256: String? = null,
-    ): ImageFingerprintInspection =
-        inspectStream({ FileInputStream(file) }, reportedSizeBytes, precomputedSha256)
+    ): ImageFingerprintInspection {
+        val primary=inspectStream({ FileInputStream(file) }, reportedSizeBytes, precomputedSha256)
+        if(primary.status!="invalid_image"||android.os.Build.VERSION.SDK_INT<28)return primary
+        // Match the native viewer's ImageDecoder fallback on the SAME
+        // verified staged bytes. Unsupported decode is not source deletion.
+        return try{
+            var width=0
+            var height=0
+            val bitmap=android.graphics.ImageDecoder.decodeBitmap(android.graphics.ImageDecoder.createSource(file)){decoder,info,_->
+                width=info.size.width;height=info.size.height
+                require(width>0&&height>0)
+                var sample=1
+                while(width/sample>512||height/sample>512)sample*=2
+                decoder.setTargetSampleSize(sample)
+                decoder.allocator=android.graphics.ImageDecoder.ALLOCATOR_SOFTWARE
+            }
+            try{
+                val exact=precomputedSha256?.takeIf{it.matches(Regex("[a-f0-9]{64}"))}
+                    ?:sha256Stream({FileInputStream(file)})
+                    ?:return ImageFingerprintInspection("unreadable",failureCode="fallback_hash_failed")
+                ImageFingerprintInspection("ready",ImageFingerprint(exact,signature(bitmap),
+                    width,height,file.length()))
+            }finally{bitmap.recycle()}
+        }catch(error:Exception){
+            Log.w("AsterionFingerprint","image_decoder_fallback_failed type=${error.javaClass.simpleName}")
+            primary.copy(failureCode="native_decoder_rejected_source")
+        }catch(_:OutOfMemoryError){
+            ImageFingerprintInspection("unreadable",failureCode="decode_memory_limit")
+        }
+    }
 
     private fun inspectStream(
         open: () -> InputStream?,
@@ -96,7 +124,8 @@ internal object ImageFingerprinting {
             sample *= 2
         }
         val bitmap = try {
-            checkedOpen()?.use { input ->
+            val source=checkedOpen()?:return ImageFingerprintInspection("unreadable",failureCode=failureCode)
+            source.use { input ->
                 BitmapFactory.decodeStream(
                     input,
                     null,

@@ -63,7 +63,7 @@ class OnnxRuntimeBackend(
         if (supportsModel(model)) AiRuntimeModelHandle(model.modelId, model.version, runtimeId) else null
 
     override suspend fun unloadModel(handle: AiRuntimeModelHandle): Boolean = handle.providerId == runtimeId
-    override suspend fun cancel(sessionId: String): Boolean = false
+    override suspend fun cancel(sessionId: String): Boolean = NativeInferenceCancellation.cancelSession(sessionId)
     override suspend fun release(): Boolean {
         OnnxRuntimeClient.releaseTaggerSession()
         return true
@@ -525,7 +525,7 @@ internal object OnnxRuntimeClient {
         val environment = OrtEnvironment.getEnvironment()
         val tensors = inputs.associate { input -> input.name to createTensor(environment, input) }
         try {
-            session.run(tensors).use { result ->
+            NativeInferenceCancellation.run(session, tensors).use { result ->
                 val outputMap = linkedMapOf<String, OnnxRuntimeTensorOutput>()
                 result.forEach { output ->
                     val info = output.value.info as? TensorInfo
@@ -839,11 +839,19 @@ internal object RuntimeOutputMapper {
         val candidates = (request.payload["candidates"] as? List<*>)
             ?.mapNotNull { item -> item as? Map<*, *> }
             ?: throw ModelInferenceContractException("$taskType requires candidates whose scores are produced by the model")
-        val scores = scores(contract, primaryOutput(contract, outputs))
-        require(scores.size >= candidates.size) { "Model returned ${scores.size} scores for ${candidates.size} candidates" }
+        // Similarity scores belong to the supplied candidate identities, not
+        // to a classification label vocabulary. Similarity contracts are
+        // allowed to have no labels; truncating to labels.size discarded every
+        // valid model score. Padding is ignored, never assigned a made-up ID.
+        val raw = primaryOutput(contract, outputs)
+        require(raw.size >= candidates.size) { "Model returned ${raw.size} scores for ${candidates.size} candidates" }
+        val candidateScores = raw.take(candidates.size)
+        require(candidateScores.all(Float::isFinite)) { "Model returned a non-finite similarity score" }
+        val scores = scoreValues(contract.confidence, candidateScores)
         val matches = candidates.mapIndexed { index, candidate ->
             val score = scores[index].toDouble()
-            val id = candidate["image_id"] ?: candidate["id"] ?: index
+            val id = candidate["image_id"] ?: candidate["id"]
+                ?: throw ModelInferenceContractException("Similarity candidate identity is missing")
             mapOf("image_id" to id, "score" to score, "rank" to 0)
         }.filter { (it["score"] as Double) >= contract.confidence.threshold }
             .sortedByDescending { it["score"] as Double }

@@ -280,6 +280,18 @@ internal class FusionReferenceMigration(
                                 changed = true
                             }
                         }
+                        val incoming = runCatching { JSONObject(item.metadata) }.getOrDefault(JSONObject())
+                        val keys = incoming.keys()
+                        while (keys.hasNext()) {
+                            val key = keys.next()
+                            val value = incoming.opt(key) ?: continue
+                            if (!key.startsWith("workbook_") || value.toString().isBlank() ||
+                                value == JSONObject.NULL) continue
+                            if (!prior.has(key) || prior.isNull(key) || prior.optString(key).isBlank()) {
+                                prior.put(key, value)
+                                changed = true
+                            }
+                        }
                         if (changed) db.update(
                             "fusion_characters", ContentValues().apply {
                                 put("metadata_json", prior.toString())

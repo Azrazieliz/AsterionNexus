@@ -1,6 +1,5 @@
 package com.azrael.pixivdumpsync
 
-import android.app.DownloadManager
 import android.app.job.JobInfo
 import android.app.job.JobParameters
 import android.app.job.JobScheduler
@@ -8,7 +7,6 @@ import android.app.job.JobService
 import android.content.ComponentName
 import android.content.Context
 import android.net.Uri
-import android.os.Environment
 import com.azrael.galleryflow.HttpClient
 import com.azrael.galleryflow.SiteSession
 import org.jsoup.Jsoup
@@ -138,47 +136,11 @@ object Mp4SeriesSync {
            !SourceIndexParser.safe(candidate.url))return null
         if(RounderInventoryIndex.isConfirmedPresent(context,work.name,
                 candidate.volume,work.type))return -1L
-        if(NduSettings.cloudOnly(context)){
-            // Genuine source URL is reserved directly on TeraBox. A remote
-            // task is not proof that the whole volume has been saved.
-            // A forum/article or private mirror is not a verified original.
-            return runCatching{
-                CloudOriginalRouting.enqueue(context,candidate.url,
-                    if(work.type=="EPUB")"BOOKS" else "COMICS",
-                    nameFor(candidate.url,work))
-                1L // accepted cloud reservation; not completed file
-            }.getOrNull()
-        }
-        // A handoff without an actual file receipt is not completion.
-        if(!CrossSourceDedup(context).use{it.reserve(candidate.url)})
-            return null
-        return try {
-            val filename=nameFor(candidate.url,work)
+        return runCatching{
             val folder=if(work.type=="EPUB")"Books" else "Comics"
-            val request=DownloadManager.Request(Uri.parse(candidate.url)).apply{
-                setTitle(work.name+" volume "+candidate.volume)
-                setNotificationVisibility(
-                    DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
-                setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS,
-                    "AsterionDownloader/"+folder+"/MP4Directs/"+filename)
-                addRequestHeader("User-Agent",HttpClient.USER_AGENT)
-                SiteSession.cookie(candidate.url)?.let{addRequestHeader("Cookie",it)}
-                ResourceDownloads.privacyReferer(candidate.url,referer)?.let{
-                    addRequestHeader("Referer",it)
-                }
-            }
-            val manager=context.getSystemService(DownloadManager::class.java)
-            val id=manager.enqueue(request)
-            CrossSourceDedup(context).use{it.attach(candidate.url,id)}
-            DirectDownloadTracker.record(context,id,filename,folder,candidate.url)
-            DirectDownloadRetry.remember(context,id,candidate.url,
-                "$folder/MP4Directs",filename,referer)
-            RounderDispatch.ensure(context)
-            id
-        }catch(e:Exception){
-            CrossSourceDedup(context).use{it.release(candidate.url)}
-            null
-        }
+            NexusDownloadStaging.enqueue(context,candidate.url,folder,nameFor(candidate.url,work),referer)
+                ?: CrossSourceDedup(context).use{if(it.alreadyHandled(candidate.url))-1L else null}
+        }.getOrNull()
     }
     private fun scanWork(context:Context,db:Mp4SeriesStore,work:Mp4Follow,
                          manual:Boolean=false,stop:()->Boolean={false}){

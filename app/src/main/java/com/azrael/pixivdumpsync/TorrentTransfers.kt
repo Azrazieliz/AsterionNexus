@@ -159,7 +159,9 @@ object TorrentTransfers {
     /** Read ONLY existing isolated torrent ledger; do not create/launch
      * another native torrent engine from the main Android process.
      */
-    fun snapshots(c:Context,limit:Int=100):List<Snapshot> {
+    fun snapshots(c:Context,limit:Int=100):List<Snapshot> = readSnapshots(c,limit.coerceIn(1,200))
+    internal fun allSnapshots(c:Context):List<Snapshot> = readSnapshots(c,null)
+    private fun readSnapshots(c:Context,limit:Int?):List<Snapshot> {
         val prefs=c.getSharedPreferences("torrent_transfers",Context.MODE_PRIVATE)
         val ids=(prefs.all.keys.asSequence()
             .filter{it.startsWith("job_")}.map{it.removePrefix("job_")}
@@ -167,8 +169,8 @@ object TorrentTransfers {
             statusDir(c).listFiles().orEmpty().asSequence()
                 .filter{it.isFile && it.name.endsWith(".status")}
                 .map{it.name.removeSuffix(".status")}.filter(::validJob)
-                .toList()).distinct().take(limit.coerceIn(1,200))
-        return ids.map{id->
+                .toList()).distinct()
+        return (if(limit==null)ids else ids.take(limit)).map{id->
             val value=status(c,id,prefs)
             val values=runCatching{
                 val file=metricsFile(c,id)
@@ -476,9 +478,11 @@ class TorrentTransferService : Service() {
             .edit().remove("job_deferred_$id").commit()
         stopRequests.remove(id)
         val worker=thread(start=false,name="asterion-torrent-$id"){
+            var admittedNative=false
             try {
                 val admitted=TorrentSafetyGate.begin(applicationContext)
                 if(!admitted.allowed)throw java.io.IOException(admitted.reason)
+                admittedNative=true
                 transfer(id,folder,indices)
                 // A completed transfer is QUARANTINED until an actual scanner
                 // clears it. Keep its selected file indices and target
@@ -500,14 +504,17 @@ class TorrentTransferService : Service() {
             }finally {
                 nativeCleanup.incrementAndGet()
                 try{
-                    TorrentSafetyGate.finished(applicationContext)
                     workers.remove(id)
                     inFlight.remove(id)
                     if(inFlight.isEmpty() && metadataWorkers.isEmpty() &&
                         exportWorkers.isEmpty()){
                         // JNI shutdown may block. Keep the cleanup lease so
                         // another command cannot mistake the process for idle.
-                        runCatching{TorrentTransfers.stopSessionWhenIdle()}
+                        runCatching{
+                            TorrentServiceLifetimePolicy.completeNativeRequest(
+                                {TorrentTransfers.stopSessionWhenIdle()},
+                                {if(admittedNative)TorrentSafetyGate.finished(applicationContext)})
+                        }
                             .onFailure{android.util.Log.e("AsterionTorrent",
                                 "Native session shutdown failed",it)}
                     }
@@ -662,10 +669,12 @@ class TorrentTransferService : Service() {
                 return START_NOT_STICKY
             }
             val worker=thread(start=false,name="asterion-torrent-metadata"){
+                var admittedNative=false
                 try{
                     val admitted=TorrentSafetyGate.begin(applicationContext)
                     if(!admitted.allowed)
                         throw java.io.IOException(admitted.reason)
+                    admittedNative=true
                     val hash=TorrentMetadataBridge.prepareInTorrentProcess(
                         applicationContext,action,intent,chosen)
                     receiver?.send(1,android.os.Bundle().apply{putString("job",hash)})
@@ -676,11 +685,14 @@ class TorrentTransferService : Service() {
                 }finally{
                     nativeCleanup.incrementAndGet()
                     try{
-                        TorrentSafetyGate.finished(applicationContext)
                         metadataWorkers.remove(Thread.currentThread())
                         if(metadataWorkers.isEmpty() && inFlight.isEmpty() &&
                             exportWorkers.isEmpty()){
-                            runCatching{TorrentTransfers.stopSessionWhenIdle()}
+                            runCatching{
+                                TorrentServiceLifetimePolicy.completeNativeRequest(
+                                    {TorrentTransfers.stopSessionWhenIdle()},
+                                    {if(admittedNative)TorrentSafetyGate.finished(applicationContext)})
+                            }
                                 .onFailure{android.util.Log.e("AsterionTorrent",
                                     "Native session shutdown failed",it)}
                         }

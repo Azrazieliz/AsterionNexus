@@ -35,7 +35,7 @@ object NexusDirectAcquisition {
             }
             registry.job(url, "BYTES_COMPLETE", media.length(), null)
             val result = media.inputStream().use { input ->
-                registry.ingest(input, URI(url).path.substringAfterLast('/').ifBlank { media.name },
+                registry.ingestForPublication(input, URI(url).path.substringAfterLast('/').ifBlank { media.name },
                     "video/" + when(media.extension.lowercase()) {
                         "mp4", "m4v" -> "mp4"
                         "webm" -> "webm"

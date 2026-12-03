@@ -258,7 +258,24 @@ public final class FgTeraboxDocumentsProvider extends DocumentsProvider {
             if(!FgTeraboxClient.image(cloud))
                 throw new IOException("Not an image with a cloud thumbnail");
             FgTeraboxClient selected=clientForDocument(documentId);
-            try(java.io.InputStream source=selected.openThumbnail(cloud)){
+            long length=hintedLength(documentId);
+            JSONObject known;
+            synchronized(foldersLock){known=knownItems.get(selected.metadataScope()+"|"+cloud);}
+            long modified=known==null?0L:known.optLong("server_mtime",0L);
+            String objectId=known==null?"":known.optString("fs_id");
+            if("0".equals(objectId))objectId="";
+            FgTeraboxSearchIndex.PreviewMetadata indexed=(modified<=0||objectId.isEmpty())?
+                FgTeraboxSearchIndex.cachedPreviewMetadata(getContext(),selected,cloud,length):null;
+            if(indexed!=null&&(modified<=0||modified==indexed.modified)){
+                if(modified<=0)modified=indexed.modified;
+                if(objectId.isEmpty())objectId=indexed.objectId;
+                if(length<0)length=indexed.size;
+            }
+            // Offscreen 720px warmup keeps its cheap server-only policy. A
+            // visible HD request shares Nexus/Rounder's bounded source preview.
+            boolean detailed=sizeHint!=null&&Math.max(sizeHint.x,sizeHint.y)>=1080;
+            try(java.io.InputStream source=new FgRounderOriginalPreviews(getContext(),selected)
+                    .openPreview(cloud,length,modified,objectId,indexed==null?null:indexed.parent,indexed==null?-1:indexed.page,detailed)){
                 if(!(source instanceof java.io.FileInputStream))
                     throw new IOException("Thumbnail was not file backed");
                 ParcelFileDescriptor fd=ParcelFileDescriptor.dup(

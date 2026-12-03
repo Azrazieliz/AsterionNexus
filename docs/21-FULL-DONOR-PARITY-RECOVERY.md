@@ -1,0 +1,24 @@
+# Full donor parity — binding recovery scope
+
+The owner rejected the entire merger, not just the visible recording defects. Every inherited function and data behavior is mandatory unless explicitly superseded. The immutable source inventory in spec/donor-parity-audit.v1.json compares all main-source files at the mapped paths and preserves donor and target Git blob IDs. It is not a function test or acceptance claim. Rounder assembly/hotfix and installed donor identities still need separate reconciliation.
+
+Recovery must retain the actual source-specific acquisition workflows, complete albums/chapters, following and live/backfill cursors, transfer lifecycle and provenance; Core Fusion recognition, taxonomy, aliases, character/series knowledge, correction and preference learning, rating and all file/automation commands; Rounder cloud tree operations, native original previews and media, three reading modes, documents/spreadsheets including editing, 3D and contextual integrations. All approved Nexus additions remain mandatory. No invented provider replacement, generic metadata-only UI or assumption of feature parity from file presence.
+
+The current commit adds contextual access to the retained Core screens, removes acquisition search's unused private index initialization, and incorporates the independently tested translation branch without rewriting its history. These are recovery steps, not final visual or functional acceptance. Every ledger entry remains unverified until real output and phone evidence is recorded. Do not mark the release complete while any inherited function remains missing or unverified.
+
+## Reconstruction after the physical review
+
+The complete 173-second recording was reviewed at 0.5-second intervals, including the final sample. Core's opening screen remained visible until the owner switched away. Nexus showed character-card-heavy results, two original-image decode failures, technical files in Books, and a Videos shelf that stayed in a loading state until the owner left it. Downloading displayed a cloud indexing status after the acquisition query. The hierarchy, cover recovery, source-specific acquisition, control legibility and preserved data are tracked as separate workflows in `spec/donor-parity-audit.v1.json`.
+
+- The cloud library now shows available scoped directory metadata immediately, validates each account independently and pages the selected directory. Fullscreen video and muted previews use the same Rounder original stream. Original image viewing shares one bounded original read for still and animated formats.
+- Core publishes the first gallery page before statistics, diagnostics and model state. Taxonomy schema recovery remains synchronous with database opening. Full integrity diagnostics run in background maintenance.
+- Downloading renders the original provider panels inside the Nexus navigation. Book, torrent and monitored-source commands share their existing implementation, and the original job bootstrap runs independently of donor launchers.
+- The assembled Rounder source at `d6c9a1725a3fdc91d8e325625c25395b5e3962c4` supplies the restored DOCX, XLSX, CSV and SDOCX sessions. The reader can open the original format and reopen a verified edited copy. The donor session checksums are recorded with the parity inventory.
+- The launcher uses actual option 6 from `Premium Silver App Icon Collection.png`, SHA-256 `a41707e446d9ea2dde1f27efabeacd95689c7d4e314343c6e105dd4272b1d134`. The 445 × 445 crop at (1069, 523) was toned to near-black and silver. The corner outside the badge excludes the printed option number. The splash fades the recovered raster mark.
+- The embedded translator receives neighbouring sentences within a bounded paragraph. Comic lettering preserves native dimensions and interpolates only detected ink over confidently enclosed backgrounds. Uncertain regions and quality validation remain in the translation workflow register.
+
+## Original-file workflows
+
+- Library's **Search all folders** command queries the existing account-scoped Rounder index and resumes its progressive metadata scan. The current folder remains available independently. Downloading uses external acquisition engines, and leaving a search cancels its outstanding request.
+- The Gallery checks visible original PNGs for the donor's serialized character-card trailer using bounded byte ranges. Confirmed cards stay available through Assets/Files. The analysis action runs Core Fusion on the selected original, with its folder and original bytes retained even when Core finds a duplicate or suggests filing.
+- Cloud RAR4 comics read selected pages through the existing TeraBox range transport. The reader validates archive bounds and page checksums and loads pages on demand. Encrypted, solid, multipart and RAR5 archives still require reader support and validation.

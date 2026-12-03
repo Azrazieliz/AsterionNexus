@@ -145,7 +145,7 @@ public final class NexusAudioExtraction {
             registry.job(identity,"VERIFIED",output.length(),null);
             NexusRegistry.Item result;
             try(InputStream input=new FileInputStream(output)){
-                result=registry.ingest(input,NexusDerivativePolicy.name(item.displayName,"audio track "+(track+1),"m4a"),
+                result=registry.ingestForPublication(input,NexusDerivativePolicy.name(item.displayName,"audio track "+(track+1),"m4a"),
                     "audio/mp4","nexus-derivative","device",identity,output.length(),null);
             }
             require(registry.verifyOriginal(result),"Registered output failed readback");

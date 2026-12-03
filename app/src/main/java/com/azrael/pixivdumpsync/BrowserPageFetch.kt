@@ -733,7 +733,7 @@ object BrowserPageFetch {
                                             'streamtape.net','streamtape.site',
                                             'sbtape.com']);
                                         if(link.protocol!=='https:' ||
-                                            !allowed.has(link.hostname) ||
+                                            !allowed.has(link.hostname.replace(/^www\./,'')) ||
                                             link.port || link.username ||
                                             link.password || link.hash ||
                                             link.pathname!=='/get_video' ||
@@ -1005,7 +1005,7 @@ object BrowserPageFetch {
                                         host==='voe.sx' &&
                                         /^\/e\/[A-Za-z0-9_-]{6,80}\/?$/.test(u.pathname);
                                 if(publisher==='uncensoredhentai.xxx')
-                                    return /^\/(?:watch|video)\//.test(currentPath) &&
+                                    return /^\/(?:watch|videos?)\//.test(currentPath) &&
                                         host==='nhplayer.com' &&
                                         /^\/v\/[A-Za-z0-9]{8,40}\/?$/.test(u.pathname);
                                 if(publisher==='fullporner.com')
@@ -1104,11 +1104,18 @@ object BrowserPageFetch {
                                 const match=currentPath.match(
                                     /^\/video\/(?:id-)?([a-f0-9]{10,32})(?:\.html)?\/?$/i);
                                 const nodes=[...document.querySelectorAll(
-                                    '#video-player[data-src]')].filter(el=>
+                                    '#video-player')].filter(el=>
                                     !el.closest('aside,.related,.recommended,'+
                                         '.recommendations,.ads,.advertisement,.sidebar,[data-ad]'));
                                 if(match && nodes.length===1){
-                                    const source=nodes[0].getAttribute('data-src')||'';
+                                    const player=nodes[0].querySelector('video');
+                                    const sources=[
+                                        nodes[0].getAttribute('data-src'),
+                                        player?.currentSrc,
+                                        player?.getAttribute('src'),
+                                        player?.querySelector('source[src]')?.getAttribute('src')
+                                    ];
+                                    for(const source of sources.filter(Boolean)){
                                     try{
                                         const link=new URL(source,location.href);
                                         const valid=link.protocol==='https:' &&
@@ -1131,6 +1138,7 @@ object BrowserPageFetch {
                                                 ' data-src="'+esc(link.href)+'"></div>'+
                                                 '</main></body></html>';
                                     }catch(_){}
+                                    }
                                 }
                             }
                             // The original PimpBunny KVS flashvars contains a
@@ -1157,6 +1165,23 @@ object BrowserPageFetch {
                                         '</head><body><main>'+
                                         '<div id="kt_player"></div><script>'+
                                         scripts[0]+'</script></main></body></html>';
+                            }
+                            // A selected JAV Guru STREAM button opens its own
+                            // first-party /searcho/ JS wrapper before the LU/SB
+                            // hoster. Preserve that wrapper's actual HTML
+                            // (not generic video tags); the strict token
+                            // parser still requires the selected script and
+                            // its matching data-* element.
+                            if(publisher==='jav.guru' &&
+                                currentPath==='/searcho/' &&
+                                /^\?[a-z]{2}=[a-f0-9]{10,150}(?:&bg=[^&]{1,600})?$/i
+                                    .test(location.search)){
+                                const html=document.documentElement.outerHTML;
+                                if(html.length>100 && html.length<400000 &&
+                                    html.includes('activate_real_stream') &&
+                                    html.includes('fullToken.rev()') &&
+                                    html.includes('window.cfg'))
+                                    return html;
                             }
                             // Jav Guru's real shortcode player is not a normal
                             // iframe. The old synthetic DOM omitted its article

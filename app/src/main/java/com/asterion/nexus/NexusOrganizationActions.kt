@@ -2,6 +2,7 @@ package com.asterion.nexus
 
 import android.app.Activity
 import android.app.AlertDialog
+import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.TextView
@@ -36,7 +37,7 @@ object NexusOrganizationActions{
     }
     private fun account(a:Activity,scope:String,label:String){
         run(a,"Load organization settings",{NexusAutomaticOrganization.sources(a,scope)}){sources->
-            val options=sources.map{it.name+" · "+if(it.enabled)"Enabled" else "Paused"}.toMutableList()
+            val options=sources.map{it.name+" · "+(if(it.enabled)"Enabled" else "Paused")+(if(it.recursive)" · Nested folders" else "")}.toMutableList()
             options.add("Run enabled sources now");options.add("Move history and rollback");options.add("Last cycle status");options.add("Artwork identity routing · "+if(NexusArtworkOrganization.settings(a,scope).enabled)"Enabled" else "Paused")
             AlertDialog.Builder(a).setTitle(label)
                 .setItems(options.toTypedArray()){_,i->
@@ -54,7 +55,7 @@ object NexusOrganizationActions{
     private fun artwork(a:Activity,scope:String,label:String){
         val config=NexusArtworkOrganization.settings(a,scope)
         val layout=LinearLayout(a).apply{orientation=LinearLayout.VERTICAL;val p=(18*resources.displayMetrics.density).toInt();setPadding(p,p,p,p)}
-        layout.addView(TextView(a).apply{text="Use Core's verified character and content routing. Only artwork analyzed by Core inside this ingress folder is eligible. The destination root must already exist; canonical subfolders may be created. No overwrite or deletion."})
+        layout.addView(TextView(a).apply{text="Use Core's verified character and content routing for this ingress folder. Nexus moves files into existing folders and suggests missing destinations for review."})
         val source=EditText(a).apply{hint="Existing artwork ingress folder";setText(config.source);setSingleLine()}
         val destination=EditText(a).apply{hint="Existing organized artwork root";setText(config.destination);setSingleLine()}
         layout.addView(source);layout.addView(destination)
@@ -81,6 +82,8 @@ object NexusOrganizationActions{
         layout.addView(TextView(a).apply{text="Select a dedicated folder of independent, complete media. Existing destination rules are retained. Complete standalone documents and media are routed by existing rules. Confirmed model and cosplay identities are reused; packages with unresolved dependencies and unidentified artwork remain for review."})
         val root=EditText(a).apply{hint="Existing cloud ingress folder";setText(source.root);setSingleLine()}
         layout.addView(root)
+        val recursive=CheckBox(a).apply{text="Include nested folders";isChecked=source.recursive||source.root.isBlank()}
+        layout.addView(recursive)
         val d=AlertDialog.Builder(a).setTitle(source.name).setView(layout)
             .setNegativeButton("Cancel",null)
             .setNeutralButton("Pause"){_,_->run(a,"Pause automatic source",{NexusAutomaticOrganization.configure(a,scope,source.id,source.root,false)}){account(a,scope,label)}}
@@ -89,15 +92,18 @@ object NexusOrganizationActions{
             d.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener{
                 val path=root.text.toString().trim()
                 if(path.isBlank()){root.error="Choose the actual standalone-file folder";return@setOnClickListener}
+                val nested=recursive.isChecked
                 d.dismiss()
                 AlertDialog.Builder(a).setTitle("Enable this source?")
-                    .setMessage(path+"\nOnly this account and direct standalone files. No overwrites or deletions. Verified moves can be undone in history.")
+                    .setMessage(path+"\n"+(if(nested)"Include nested folders; move only independent book/document containers from nested folders. Dependency-sensitive groups stay intact." else "Direct standalone files only.")+"\nOnly this account. No overwrites or deletions. Verified moves can be undone in history.")
                     .setNegativeButton("Cancel",null)
-                    .setPositiveButton("Enable"){_,_->run(a,"Enable automatic source",{NexusAutomaticOrganization.configure(a,scope,source.id,path,true)}){account(a,scope,label)}}.show()
+                    .setPositiveButton("Enable"){_,_->run(a,"Enable automatic source",{NexusAutomaticOrganization.configure(a,scope,source.id,path,true,nested)}){account(a,scope,label)}}.show()
             }
         }
         d.show()
     }
+    fun runNow(a:Activity,scope:String,label:String)=cycle(a,scope,label)
+    fun configureAccount(a:Activity,scope:String,label:String)=account(a,scope,label)
     private fun cycle(a:Activity,scope:String,label:String){
         val stop=AtomicBoolean(false)
         val progress=AlertDialog.Builder(a).setTitle("Organizing "+label).setMessage("Checking approved ingress files and remote identities")

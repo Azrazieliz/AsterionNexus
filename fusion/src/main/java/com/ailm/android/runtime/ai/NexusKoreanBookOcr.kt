@@ -7,11 +7,14 @@ import ai.onnxruntime.OnnxTensor
 import ai.onnxruntime.OrtEnvironment
 import ai.onnxruntime.OrtSession
 import ai.onnxruntime.TensorInfo
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.runBlocking
 import org.json.JSONObject
 import java.io.File
 import java.io.IOException
 import java.nio.FloatBuffer
 import java.security.MessageDigest
+import java.util.UUID
 import java.util.zip.ZipFile
 import kotlin.math.ceil
 import kotlin.math.max
@@ -99,6 +102,19 @@ object NexusKoreanBookOcr {
             ?:error("Unreadable OCR page")
     }
     @JvmStatic fun recognize(context:Context,file:File):Result? {
+        val requestId=UUID.randomUUID().toString()
+        val request=AiExecutionRequest(
+            sessionId=requestId,taskId=requestId,taskType="ocr",modelId=ID,version=VERSION,
+            runtimeHint="onnx",attempt=1,deadlineAtMs=System.currentTimeMillis()+180_000L,
+            payload=mapOf("independent_request" to true),
+        )
+        // A book page owns one deadline across detection and every text crop.
+        // Automation Pause/Stop must not cancel an independent reader request.
+        return runBlocking(Dispatchers.IO){
+            NativeInferenceCancellation.withRequest(request){recognizePage(context,file)}
+        }
+    }
+    private fun recognizePage(context:Context,file:File):Result? {
         val model=install(context.applicationContext)?:return null
         val image=source(file)
         try{
@@ -111,7 +127,7 @@ object NexusKoreanBookOcr {
                 env.createSession(File(model.directory,"det.onnx").path,options).use{det->
                     val input=normalized(image,w,h,w,floatArrayOf(.485f,.456f,.406f),floatArrayOf(.229f,.224f,.225f))
                     OnnxTensor.createTensor(env,FloatBuffer.wrap(input),longArrayOf(1,3,h.toLong(),w.toLong())).use{tensor->
-                        det.run(mapOf("x" to tensor)).use{result->
+                        NativeInferenceCancellation.run(det,mapOf("x" to tensor)).use{result->
                             val out=result[0] as OnnxTensor;val shape=(out.info as TensorInfo).shape
                             require(shape.size==4&&shape[0]==1L&&shape[1]==1L)
                             val ow=shape[3].toInt();val oh=shape[2].toInt()
@@ -136,7 +152,7 @@ object NexusKoreanBookOcr {
                             val width=ceil(model.height*crop.width.toDouble()/crop.height).toInt().coerceIn(1,320)
                             val input=normalized(crop,width,model.height,320,floatArrayOf(.5f,.5f,.5f),floatArrayOf(.5f,.5f,.5f))
                             OnnxTensor.createTensor(env,FloatBuffer.wrap(input),longArrayOf(1,3,model.height.toLong(),320)).use{tensor->
-                                rec.run(mapOf("x" to tensor)).use{result->
+                                NativeInferenceCancellation.run(rec,mapOf("x" to tensor)).use{result->
                                     val out=result[0] as OnnxTensor;val shape=(out.info as TensorInfo).shape
                                     require(shape.size==3&&shape[0]==1L&&shape[2]==model.classes.toLong()&&shape[1] in 1L..1024L)
                                     val scores=out.floatBuffer;require(scores.remaining().toLong()==shape[1]*shape[2])

@@ -19,22 +19,29 @@ import kotlin.math.max
  * Requires a valid, authorized Open Platform access token and the app-assigned
  * sandbox path. No NDUS cookie scraping or undocumented web endpoints.
  */
-class TeraboxUploader(private val context: Context) {
+internal class TeraboxUploader(private val context:Context,
+    private val session:TeraboxSettings.Session,
+    private val cancelled:()->Boolean={false}) {
     private data class Domains(val api: String, val upload: String)
     private data class LocalFile(val uri: Uri, val size: Long)
     private val TARGET_CHUNK = 8 * 1024 * 1024
+    private fun requireAuthorization(){
+        if(!SyncControl.checkpoint()||cancelled()||Thread.currentThread().isInterrupted)throw SyncCancelledException()
+        if(!TeraboxSettings.stillAuthorized(context,session))
+            throw IOException("Open Platform account or destination changed; upload retained")
+    }
 
     fun uploadArtwork(filename: String): NduRemoteReceipt {
         if (!filename.matches(Regex("[0-9]+_p[0-9]+\\.(jpg|jpeg|png|gif|webp)"))) {
             throw IOException("Invalid artwork filename")
         }
-        val token = TeraboxSettings.accessToken(context)
-            ?: throw IOException("TeraBox access token not configured")
-        val remoteDir = TeraboxSettings.remoteDirectory(context)
+        requireAuthorization()
+        val token = session.token
+        val remoteDir = session.directory
         if (!TeraboxSettings.validDirectory(remoteDir)) {
             throw IOException("TeraBox application folder not configured")
         }
-        val uri = FileStore.findUri(context, filename)
+        val uri = FileStore.findLegacyUri(context, filename)
             ?: throw IOException("Local file missing: $filename")
         val size = contentSize(uri)
         if (size <= 0) throw IOException("Local file is empty: $filename")
@@ -64,19 +71,26 @@ class TeraboxUploader(private val context: Context) {
             }.toSet()
         }
         uploadBlocks(domains.upload, token, uri, remotePath, uploadId, size, chunks, missing)
-        val created = requestForm(
+        val created = try{requestForm(
             domains.api, "/openapi/api/create", token,
             mapOf(
                 "path" to remotePath,
                 "size" to size.toString(),
                 "uploadid" to uploadId,
                 "block_list" to md5List,
-                "rtype" to "2"
+                // Official Open Platform policy 0 fails on a path collision;
+                // automatic rename would violate the selected destination.
+                "rtype" to "0"
             )
-        )
+        )}catch(problem:Exception){
+            requireAuthorization()
+            // Recover an interrupted create only through fresh exact proof,
+            // never by silently creating another name or overwriting a file.
+            return try{verifyRemote(domains.api,token,uri,remotePath,size)}catch(_:Exception){throw problem}
+        }
         val actualSize = created.optLong("size", -1L)
         val createdPath = created.optString("path", "")
-        if (!createdPath.startsWith(remoteDir.trimEnd('/') + "/") ||
+        if (createdPath != remotePath ||
             created.optLong("fs_id", 0L) <= 0L || actualSize != size
         ) throw IOException("TeraBox did not confirm the expected cloud folder and size")
         // A successful create is a handoff response, not evidence that the
@@ -88,14 +102,13 @@ class TeraboxUploader(private val context: Context) {
      * an old request was recorded as successful.
      */
     fun verifyHistoricalArtwork(filename:String,previousPath:String?):NduRemoteReceipt{
+        requireAuthorization()
         require(filename.matches(Regex("[0-9]+_p[0-9]+\\.(jpg|jpeg|png|gif|webp)")))
         val path=previousPath?.takeIf{it.isNotBlank()}
             ?: throw IOException("Historical remote path is unknown")
-        val folder=TeraboxSettings.remoteDirectory(context).trimEnd('/')+"/"
-        require(path.startsWith(folder)){"Historic remote destination differs from configured TeraBox folder"}
-        val token=TeraboxSettings.accessToken(context)
-            ?:throw IOException("TeraBox access token not configured")
-        val uri=FileStore.findUri(context,filename)
+        require(path==session.directory+"/"+filename){"Historic remote destination differs from the authorized TeraBox folder"}
+        val token=session.token
+        val uri=FileStore.findLegacyUri(context,filename)
             ?:throw IOException("Original artwork unavailable for remote verification")
         val size=contentSize(uri)
         require(size>0L){"Original file is empty"}
@@ -107,6 +120,7 @@ class TeraboxUploader(private val context: Context) {
         var lastError:Exception?=null
         repeat(4){attempt->
             try{
+                requireAuthorization()
                 val conn=openConnection(buildUrl(domain,"/openapi/api/filemetas",
                     mapOf("access_tokens" to token,
                         "target" to JSONArray(listOf(path)).toString(),
@@ -121,15 +135,21 @@ class TeraboxUploader(private val context: Context) {
                     if(item.optString("path")!=path || item.optLong("size",-1L)!=size ||
                         item.optLong("fs_id",0L)<=0L)continue
                     val remoteHash=item.optString("md5").trim()
-                    if(remoteHash.isNotBlank()){
+                    if(!remoteHash.matches(Regex("[0-9a-fA-F]{32}")))throw IOException("TeraBox has not supplied a verifiable original hash")
+                    run{
                         val md5=java.security.MessageDigest.getInstance("MD5")
                         context.contentResolver.openInputStream(local)?.use{stream->
                             val buffer=ByteArray(131072)
+                            var received=0L
                             while(true){
+                                requireAuthorization()
                                 val count=stream.read(buffer)
                                 if(count<0)break
+                                received+=count
+                                if(received>size)throw IOException("Local artwork changed during remote verification")
                                 md5.update(buffer,0,count)
                             }
+                            if(received!=size)throw IOException("Local artwork changed during remote verification")
                         }?:throw IOException("Local file unavailable for remote hash comparison")
                         val digest=md5.digest().joinToString(""){
                             "%02x".format(it.toInt() and 255)
@@ -137,10 +157,11 @@ class TeraboxUploader(private val context: Context) {
                         if(!remoteHash.equals(digest,true))
                             throw IOException("TeraBox remote file hash mismatch")
                     }
+                    requireAuthorization()
                     return NduRemoteReceipt(path,size,item.optLong("fs_id"),
-                        remoteHash.ifBlank{null},System.currentTimeMillis())
+                        remoteHash,System.currentTimeMillis())
                 }
-            }catch(e:Exception){lastError=e}
+            }catch(e:Exception){requireAuthorization();lastError=e}
             if(attempt<3)Thread.sleep(900L*(attempt+1))
         }
         throw IOException("TeraBox metadata did not independently verify remote copy",lastError)
@@ -163,7 +184,7 @@ class TeraboxUploader(private val context: Context) {
                 var remaining = minOf(bytesPerPart, size - part * bytesPerPart)
                 val buffer = ByteArray(128 * 1024)
                 while (remaining > 0) {
-                    if (SyncControl.isStopping()) throw SyncCancelledException()
+                    requireAuthorization()
                     val read = input.read(buffer, 0, minOf(remaining, buffer.size.toLong()).toInt())
                     if (read <= 0) throw IOException("Truncated local artwork file")
                     digest.update(buffer, 0, read)
@@ -194,7 +215,7 @@ class TeraboxUploader(private val context: Context) {
                 val buffer = ByteArray(remaining.toInt())
                 var cursor = 0
                 while (remaining > 0L) {
-                    if (SyncControl.isStopping()) throw SyncCancelledException()
+                    requireAuthorization()
                     val count = input.read(buffer, cursor, remaining.toInt())
                     if (count <= 0) throw IOException("Truncated local artwork during upload")
                     cursor += count
@@ -290,7 +311,12 @@ class TeraboxUploader(private val context: Context) {
                 connection.setFixedLengthStreamingMode(prefix.size + bytes.size + suffix.size)
                 connection.outputStream.use { output ->
                     output.write(prefix)
-                    output.write(bytes)
+                    var offset=0
+                    while(offset<bytes.size){
+                        requireAuthorization()
+                        val count=minOf(65536,bytes.size-offset)
+                        output.write(bytes,offset,count);offset+=count
+                    }
                     output.write(suffix)
                 }
             parseResponse(connection)
@@ -301,6 +327,7 @@ class TeraboxUploader(private val context: Context) {
     }
 
     private fun parseResponse(connection: HttpURLConnection): JSONObject {
+        requireAuthorization()
         val status = connection.responseCode
         if (status !in 200..299) throw IOException("TeraBox HTTP $status")
         val body = connection.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
@@ -309,11 +336,13 @@ class TeraboxUploader(private val context: Context) {
         }
         val errno = result.optInt("errno", Int.MIN_VALUE)
         if (errno != 0) throw IOException("TeraBox API error $errno")
+        requireAuthorization()
         return result
     }
 
     private fun openConnection(url: URL): HttpURLConnection =
         (url.openConnection() as HttpURLConnection).apply {
+            requireAuthorization()
             NetworkRequestRegistry.register(this)
             instanceFollowRedirects = false
             connectTimeout = 12_000

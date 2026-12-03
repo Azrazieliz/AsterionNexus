@@ -6,6 +6,8 @@ import android.content.ContentProvider;
 import android.content.ContentValues;
 import android.content.Context;
 import android.content.SharedPreferences;
+import android.content.pm.ApkChecksum;
+import android.content.pm.Checksum;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 import android.content.pm.Signature;
@@ -18,21 +20,27 @@ import android.os.Bundle;
 import android.os.Debug;
 import android.os.Process;
 
+import com.azrael.pixivdumpsync.NexusSignedDownloads;
+
 import org.json.JSONArray;
 import org.json.JSONObject;
 
+import java.io.IOException;
+import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
+import java.security.cert.CertificateEncodingException;
 import java.util.List;
 import java.util.Locale;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
- * Explicit, read-only Asterion Control v1 partner endpoint.
+ * Asterion Control v1 signed partner endpoint.
  *
  * This provider does not share files, models, request bodies, secrets, private
  * app logs, or permissions. Each Binder call verifies the ORIGINAL owner Control
  * signer and package. Adding a favorite in Control cannot bypass verification.
- * Only real package/process/Android exit observations are advertised.
+ * Package diagnostics and the owning Nexus Downloader queue are exposed.
  *
  * VideoFlow database summaries expose stored counts and sanitized categories;
  * they do not attest running transfer workers or completed media.
@@ -43,6 +51,10 @@ public final class AsterionControlBridgeProvider extends ContentProvider {
         "9bc439712a0a460cc4703ebf254aaaf9bf3cc6e67b0ced6fc12162ed3ca3b9ad";
     private static final String PREFS = "asterion_control_bridge_receipts_v1";
     private static final int MAX_EXITS = 8;
+    private static final int MAX_FAILURE_EVIDENCE_CHARS = 3600;
+    private final AtomicBoolean baseChecksumRequested = new AtomicBoolean();
+    private volatile String baseApkSha256;
+    private volatile boolean baseChecksumFinished;
 
     @Override public boolean onCreate() { return getContext() != null; }
 
@@ -79,16 +91,51 @@ public final class AsterionControlBridgeProvider extends ContentProvider {
             if (certificates == null || certificates.length != 1)
                 throw new SecurityException("Unexpected owner certificate count");
             byte[] hash = MessageDigest.getInstance("SHA-256").digest(certificates[0].toByteArray());
-            StringBuilder hex = new StringBuilder();
-            for (byte b : hash) hex.append(String.format(Locale.US, "%02x", b & 255));
             if (!MessageDigest.isEqual(
                     OWNER_SHA256.getBytes(StandardCharsets.UTF_8),
-                    hex.toString().getBytes(StandardCharsets.UTF_8)))
+                    hex(hash).getBytes(StandardCharsets.UTF_8)))
                 throw new SecurityException("Asterion Control signing certificate mismatch");
         } catch (PackageManager.NameNotFoundException exception) {
             throw new SecurityException("Owner Control is not installed", exception);
         } catch (java.security.NoSuchAlgorithmException exception) {
             throw new SecurityException("Cannot verify owner certificate", exception);
+        }
+    }
+
+    private static String hex(byte[] hash) {
+        StringBuilder text = new StringBuilder(hash.length * 2);
+        for (byte b : hash) text.append(String.format(Locale.US, "%02x", b & 255));
+        return text.toString();
+    }
+
+    private void requestBaseChecksum(PackageManager pm, String ownPackage) {
+        if (Build.VERSION.SDK_INT < 31 || !baseChecksumRequested.compareAndSet(false, true)) return;
+        try {
+            // Ask Android for the whole installed base APK digest. An installer's
+            // assertion or a manifest/version digest is insufficient for delivery.
+            pm.requestChecksums(ownPackage, false, Checksum.TYPE_WHOLE_SHA256,
+                PackageManager.TRUST_NONE, results -> {
+                    for (ApkChecksum checksum : results) {
+                        if (checksum.getSplitName() == null &&
+                            checksum.getType() == Checksum.TYPE_WHOLE_SHA256 &&
+                            checksum.getValue().length == 32) {
+                            baseApkSha256 = hex(checksum.getValue());
+                            break;
+                        }
+                    }
+                    baseChecksumFinished = true;
+                });
+        } catch (PackageManager.NameNotFoundException | CertificateEncodingException |
+                 RuntimeException unavailable) {
+            baseChecksumFinished = true;
+        }
+    }
+
+    private static boolean exitTraceAvailable(ApplicationExitInfo exit) {
+        try (InputStream trace = exit.getTraceInputStream()) {
+            return trace != null;
+        } catch (IOException | RuntimeException unavailable) {
+            return false;
         }
     }
 
@@ -198,6 +245,7 @@ public final class AsterionControlBridgeProvider extends ContentProvider {
             cursor = database.rawQuery(
                 "SELECT id,updated,error,url,attempts,retry_after,request_origin " +
                 "FROM videos WHERE state='error' ORDER BY updated DESC LIMIT 16", null);
+            int failureChars = 0;
             while (cursor.moveToNext()) {
                 long id = cursor.getLong(0);
                 String raw = cursor.getString(2);
@@ -209,7 +257,7 @@ public final class AsterionControlBridgeProvider extends ContentProvider {
                     }
                 } catch (RuntimeException ignored) { /* unavailable URL */ }
                 JSONObject stage = transferStage(ctx, id);
-                failures.put(new JSONObject()
+                JSONObject entry = new JSONObject()
                     .put("item_id", id)
                     .put("last_updated_ms", cursor.getLong(1))
                     .put("error_category", diagnosticCategory(raw))
@@ -221,7 +269,10 @@ public final class AsterionControlBridgeProvider extends ContentProvider {
                     .put("verified_bytes", stage.optLong("verified_bytes"))
                     .put("attempts", cursor.getInt(4))
                     .put("retry_after_ms", cursor.getLong(5))
-                    .put("request_origin", cursor.getString(6)));
+                    .put("request_origin", shortIdentifier(cursor.getString(6), 48));
+                failureChars += entry.toString().length() + 1;
+                if (failureChars > MAX_FAILURE_EVIDENCE_CHARS) break;
+                failures.put(entry);
             }
             return evidence.put("stored_queue_counts_verified", true)
                 .put("counts", counts).put("items_counted", total)
@@ -240,15 +291,29 @@ public final class AsterionControlBridgeProvider extends ContentProvider {
     private JSONObject processEvidence() throws Exception {
         Context ctx = context();
         PackageManager pm = ctx.getPackageManager();
-        PackageInfo pkg = pm.getPackageInfo(ctx.getPackageName(), 0);
+        String ownPackage = ctx.getPackageName();
+        PackageInfo pkg = pm.getPackageInfo(ownPackage, PackageManager.GET_SIGNING_CERTIFICATES);
+        requestBaseChecksum(pm, ownPackage);
+        JSONArray signerDigests = new JSONArray();
+        if (pkg.signingInfo != null) {
+            for (Signature signer : pkg.signingInfo.getApkContentsSigners()) {
+                signerDigests.put(hex(MessageDigest.getInstance("SHA-256").digest(signer.toByteArray())));
+            }
+        }
         Runtime runtime = Runtime.getRuntime();
         Debug.MemoryInfo memory = new Debug.MemoryInfo();
         Debug.getMemoryInfo(memory);
         JSONObject evidence = new JSONObject()
-            .put("package", ctx.getPackageName())
+            .put("package", ownPackage)
             .put("version_name", pkg.versionName == null ? "unknown" : pkg.versionName)
             .put("version_code", Build.VERSION.SDK_INT >= 28 ?
                 pkg.getLongVersionCode() : pkg.versionCode)
+            .put("source_revision", ctx.getString(com.azrael.pixivdumpsync.R.string.nexus_source_revision))
+            .put("package_last_update_ms", pkg.lastUpdateTime)
+            .put("apk_signer_sha256", signerDigests)
+            .put("base_apk_sha256", baseApkSha256)
+            .put("base_apk_sha256_status", baseApkSha256 != null ? "verified" :
+                Build.VERSION.SDK_INT < 31 || baseChecksumFinished ? "unavailable" : "pending")
             .put("android_sdk", Build.VERSION.SDK_INT)
             .put("process_response_verified", true)
             .put("process_heap_used_bytes", Math.max(0L,
@@ -260,31 +325,67 @@ public final class AsterionControlBridgeProvider extends ContentProvider {
             .put("models_available_verified", false)
             .put("private_files_read", false)
             .put("supported_actions",
-                new JSONArray().put("status").put("diagnostics.summary").put("capabilities"));
+                new JSONArray().put("status").put("diagnostics.summary").put("capabilities")
+                    .put(NexusSignedDownloads.ACTION));
         JSONArray exits = new JSONArray();
         if (Build.VERSION.SDK_INT >= 30) {
             ActivityManager manager =
                 (ActivityManager) ctx.getSystemService(Context.ACTIVITY_SERVICE);
             if (manager != null) {
                 List<ApplicationExitInfo> historic =
-                    manager.getHistoricalProcessExitReasons(ctx.getPackageName(), 0, MAX_EXITS);
+                    manager.getHistoricalProcessExitReasons(ownPackage, 0, MAX_EXITS);
                 for (ApplicationExitInfo exit : historic) {
-                    exits.put(new JSONObject()
+                    JSONObject entry = new JSONObject()
                         .put("reason_code", exit.getReason())
                         .put("timestamp_ms", exit.getTimestamp())
                         .put("pss_kb", Math.max(0L, exit.getPss()))
-                        .put("rss_kb", Math.max(0L, exit.getRss())));
+                        .put("rss_kb", Math.max(0L, exit.getRss()))
+                        .put("trace_available", exitTraceAvailable(exit));
+                    if (exit.getReason() == ApplicationExitInfo.REASON_SIGNALED ||
+                        exit.getReason() == ApplicationExitInfo.REASON_EXIT_SELF) {
+                        entry.put("status_code", exit.getStatus());
+                    }
+                    String name = exit.getProcessName();
+                    if (name != null && (name.equals(ownPackage) || name.startsWith(ownPackage + ":"))) {
+                        entry.put("process_name", name);
+                    }
+                    exits.put(entry);
                 }
             }
         }
-        if (ctx.getPackageName().startsWith("com.azrael.pixivdumpsync")) {
+        if (ctx.getPackageName().startsWith("com.azrael.pixivdumpsync") ||
+            ctx.getPackageName().startsWith("com.asterion.nexus")) {
+            evidence.put("java_crash_signatures", com.azrael.pixivdumpsync.CrashDiagnostics.signatures(ctx));
+            evidence.put("private_crash_messages_exported", false);
+            evidence.put("preview_cache",com.openlocal.office.core.FgDerivedPreviewCache.statistics());
             JSONObject video = videoFlowEvidence(ctx);
             evidence.put("videoflow", video)
                 .put("engine_telemetry_available",
                     video.optBoolean("stored_queue_counts_verified", false));
+            try {
+                JSONObject automation=com.ailm.android.runtime.StandaloneRuntime.bridgeAutomationEvidence(ctx);
+                evidence.put("automation",automation)
+                    .put("engine_queue_state_verified",automation.optBoolean("worker_state_verified",false))
+                    .put("engine_telemetry_available",true);
+            } catch (Exception unavailable) {
+                evidence.put("automation",new JSONObject().put("status","unavailable")
+                    .put("worker_state_verified",false));
+            }
         }
-        return evidence.put("android_historical_exits", exits)
+        evidence.put("android_historical_exits", exits)
             .put("android_historical_exits_count", exits.length());
+        // Keep the authenticated Binder response usable even when several
+        // independent crash and provider records are present at once.
+        if (evidence.toString().length() > 7300) {
+            JSONObject video = evidence.optJSONObject("videoflow");
+            if (video != null) {
+                JSONArray failures = video.optJSONArray("recent_failed_items");
+                while (failures != null && failures.length() > 1 && evidence.toString().length() > 7300)
+                    failures.remove(failures.length() - 1);
+                video.put("failure_details_bounded", true);
+            }
+        }
+        return evidence;
     }
 
     private static Bundle reply(JSONObject result) {
@@ -301,14 +402,36 @@ public final class AsterionControlBridgeProvider extends ContentProvider {
             throw new IllegalArgumentException("Unsupported bridge protocol");
         if ("asterion.v1.capabilities".equals(method)) {
             JSONArray actions = new JSONArray();
-            actions.put(new JSONObjectBuilder().put("name","status").put("intent","status.read").build());
-            actions.put(new JSONObjectBuilder().put("name","diagnostics.summary").put("intent","diagnostics.read").build());
-            actions.put(new JSONObjectBuilder().put("name","capabilities").put("intent","capabilities.read").build());
-            return reply(new JSONObjectBuilder().put("pack_version",1).put("actions",actions).build());
+            actions.put(new JSONObjectBuilder().put("name","status").put("intent","status.read")
+                .put("module","diagnostics").build());
+            actions.put(new JSONObjectBuilder().put("name","diagnostics.summary").put("intent","diagnostics.read")
+                .put("module","diagnostics").build());
+            actions.put(new JSONObjectBuilder().put("name","capabilities").put("intent","capabilities.read")
+                .put("module","diagnostics").build());
+            actions.put(new JSONObjectBuilder().put("name",NexusSignedDownloads.ACTION).put("intent","download")
+                .put("module","downloader").build());
+            JSONArray knowledge = new JSONArray()
+                .put(new JSONObjectBuilder().put("category","data_format").put("id","downloader.https")
+                    .put("description","Submit the original HTTPS URL with the signed download action. Nexus owns its durable acquisition receipt.").build())
+                .put(new JSONObjectBuilder().put("category","limit").put("id","downloader.peer")
+                    .put("description","The Control app requires local Nexus peer approval. Status exposes available byte counts. Cancellation can stop a queued request.").build());
+            return reply(new JSONObjectBuilder().put("pack_version",2).put("actions",actions)
+                .put("knowledge",knowledge).build());
         }
         String requestId = extras.getString("request_id", "");
         if (!requestIdValid(requestId))
             throw new IllegalArgumentException("Invalid durable request ID");
+        int callerUid = Binder.getCallingUid();
+        if ("asterion.v1.invoke".equals(method) &&
+                NexusSignedDownloads.ACTION.equals(extras.getString("action", ""))) {
+            return reply(NexusSignedDownloads.submit(context(), callerUid, requestId,
+                extras.getString("payload_json", "")));
+        }
+        if ("asterion.v1.cancel".equals(method) || "asterion.v1.status".equals(method)) {
+            JSONObject download = NexusSignedDownloads.operation(context(), callerUid, requestId,
+                "asterion.v1.cancel".equals(method));
+            if (download != null) return reply(download);
+        }
         SharedPreferences receipts = context().getSharedPreferences(PREFS, Context.MODE_PRIVATE);
         if ("asterion.v1.cancel".equals(method))
             return reply(new JSONObjectBuilder().put("ok", false)

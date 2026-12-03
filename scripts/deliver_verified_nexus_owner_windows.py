@@ -24,7 +24,9 @@ from urllib.parse import urlparse
 import zipfile
 
 REPO = "Azrazieliz/AsterionNexus"
-BRANCH = "work/nexus-completion-20261128b"
+FIRST_RELEASE_BRANCH = "work/nexus-completion-20261128b"
+BRANCH = os.environ.get("NEXUS_DELIVERY_BRANCH", FIRST_RELEASE_BRANCH)
+assert BRANCH in (FIRST_RELEASE_BRANCH, "work/nexus-functional-parity-recovery-20261129")
 HEAD = os.environ["NEXUS_DELIVERY_SHA"]
 assert re.fullmatch(r"[a-f0-9]{40}", HEAD)
 BASE = Path("D:/AsterionNexusBuild")
@@ -249,6 +251,7 @@ def _ensure_owner_signing_identity_locked(env):
     assert keytool.is_file(), "Pinned first-release JDK keytool unavailable"
     existing = [p.is_file() for p in (key, encrypted, pin)]
     if not any(existing):
+        assert BRANCH == FIRST_RELEASE_BRANCH, "Existing owner signing identity required for recovery update"
         # Creating a new identity is valid only on the FIRST verified release.
         password = secrets.token_urlsafe(48)
         env["NEXUS_OWNER_STORE_PASS"] = password

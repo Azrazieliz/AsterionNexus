@@ -8,7 +8,7 @@ internal data class ArtworkPreviewSources(val preferred: String?, val original: 
     companion object {
         fun fromImage(image: Map<String, Any>): ArtworkPreviewSources {
             fun value(key: String): String? = (image[key] as? String)?.trim()?.takeIf(String::isNotBlank)
-            val original = value("file_url") ?: value("uri")
+            val original = value("file_url") ?: value("uri") ?: value("image_uri") ?: value("original_uri") ?: value("path")
             return ArtworkPreviewSources(value("thumbnail_url") ?: original, original)
         }
 

@@ -98,6 +98,7 @@ public final class NexusEpisodeAssembly {
         ByteBuffer data=ByteBuffer.allocateDirect(1024*1024);
         MediaCodec.BufferInfo info=new MediaCodec.BufferInfo();
         while(extractor.getSampleTrackIndex()>=0){
+            if(Thread.currentThread().isInterrupted())throw new InterruptedIOException("Assembly paused");
             int index=extractor.getSampleTrackIndex(),k=index==l.tracks[0]?0:1;
             long time=extractor.getSampleTime()-start;
             long size=extractor.getSampleSize();
@@ -288,7 +289,10 @@ public final class NexusEpisodeAssembly {
             JSONObject previous=new JSONObject(new String(java.nio.file.Files.readAllBytes(manifest.toPath()),java.nio.charset.StandardCharsets.UTF_8));
             if("INDEXED".equals(previous.optString("state"))){
                 NexusRegistry.Item existing=registry.find(previous.optString("output_sha256"));
-                if(existing!=null&&NexusOriginalStore.matches(registry.original(existing),existing.length,existing.sha256))return existing;
+                if(existing!=null){
+                    try{NexusCloudRetention.requireProcessingSource(app,existing);return existing;}
+                    catch(Exception unavailable){/* Rebuild only if neither verified location is readable. */}
+                }
             }
         }
         JSONArray sources=new JSONArray();ArrayList<File> inputs=new ArrayList<>();
@@ -297,13 +301,14 @@ public final class NexusEpisodeAssembly {
             .put("policy","exact_repeated_edges_only").put("state","QUEUED").put("sources",sources);
         journal(manifest,project);registry.job(identity,"QUEUED",0,null);
         File output=null;MediaMuxer muxer=null;boolean started=false;
+        NexusVideoInputs.begin(app);
         try{
             Layout expected=null;
             ArrayList<NexusRepeatedEdges.Episode> episodeEdges=new ArrayList<>();
             for(String sha:ids){
                 NexusRegistry.Item item=registry.find(sha);
-                require(item!=null&&item.mime.startsWith("video/"),"Verified local episode unavailable");
-                File original=registry.original(item);
+                require(item!=null&&item.mime.startsWith("video/"),"Verified episode unavailable");
+                File original=NexusVideoInputs.file(app,item);
                 require(NexusOriginalStore.matches(original,item.length,item.sha256),"Source integrity verification failed");
                 bytes=Math.addExact(bytes,item.length);inputs.add(original);
                 MediaExtractor extractor=open(original);
@@ -368,7 +373,7 @@ public final class NexusEpisodeAssembly {
             registry.job(identity,"VERIFIED",output.length(),null);
             NexusRegistry.Item result;
             try(InputStream in=new FileInputStream(output)){
-                result=registry.ingest(in,name.replaceFirst("(?i)\\.mp4$","")+".mp4","video/mp4","nexus-assembly","device",identity,output.length(),null);
+                result=registry.ingestForPublication(in,name.replaceFirst("(?i)\\.mp4$","")+".mp4","video/mp4","nexus-assembly","device",identity,output.length(),null);
             }
             for(String sha:ids)registry.linkDerivative(result.sha256,sha,"assembled_from","exact-packet-assembly");
             project.put("state","INDEXED").put("output_sha256",result.sha256).put("duration_us",offset);
@@ -380,6 +385,7 @@ public final class NexusEpisodeAssembly {
         }finally{
             if(muxer!=null){if(started)try{muxer.stop();}catch(Exception ignored){}try{muxer.release();}catch(Exception ignored){}}
             if(output!=null)output.delete();
+            NexusVideoInputs.end(app);
         }
     }
 }

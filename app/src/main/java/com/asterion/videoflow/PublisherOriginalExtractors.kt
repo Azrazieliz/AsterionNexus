@@ -225,8 +225,11 @@ internal object PublisherOriginalExtractors {
                     .map{Candidate(it,selected,host)}
             }
         }
-        if(host=="xchina.co" &&
-            doc.select("#video-player[data-src]").isNotEmpty()){
+        if(host=="xchina.co"){
+            // Recorded selected route: /video/<hex> -> the main player's
+            // /hls/<same-hex>/master.m3u8. A 200/empty JS shell or a
+            // related HTML5 clip is NOT permission to fall through to the
+            // generic article-video scraper. Only the exact player counts.
             // Current selected xChina articles identify their real HLS
             // original in #video-player[data-src], NOT a <video> element.
             // Publisher observed /video/<hex> -> /hls/<same-hex>/master.m3u8.
@@ -234,22 +237,30 @@ internal object PublisherOriginalExtractors {
             // accept a recommendation, ad iframe or someone else's playlist.
             val pageId=Regex("""(?i)^/video/(?:id-)?([a-f0-9]{10,32})(?:\.html)?/?$""")
                 .matchEntire(URI(selected).path.orEmpty())?.groupValues?.get(1)
-            val players=doc.select("#video-player[data-src]").filter{
+            val players=doc.select("#video-player").filter{
                 it.closest("aside,.related,.recommended,.recommendations,"+
                     ".ads,.advertisement,.sidebar,[data-ad]")==null
             }
             val main=players.singleOrNull()
-            val source=main?.attr("data-src").orEmpty()
-            val link=pageId?.let{
-                url(selected,source)?.takeIf{published->
-                    val uri=URI(published)
-                    uri.host.orEmpty().lowercase(Locale.ROOT) in
-                        setOf("xchina.co","www.xchina.co",
-                            "en.xchina.co") &&
-                    uri.rawFragment==null && uri.port==-1 &&
-                    uri.path.orEmpty().equals(
-                        "/hls/$it/master.m3u8",ignoreCase=true)
-                }
+            // The publisher can promote the same selected HLS master
+            // from data-src into HTML5 currentSrc after JS initialization.
+            // Accept that promotion ONLY inside the one selected player.
+            val sources=listOfNotNull(
+                main?.attr("data-src")?.takeIf{it.isNotBlank()},
+                main?.selectFirst("video[src]")?.attr("src")?.takeIf{it.isNotBlank()},
+                main?.selectFirst("video source[src]")?.attr("src")?.takeIf{it.isNotBlank()}
+            )
+            val link=pageId?.let{id->
+                sources.asSequence().mapNotNull{source->
+                    url(selected,source)?.takeIf{published->
+                        val uri=URI(published)
+                        uri.host.orEmpty().lowercase(Locale.ROOT) in
+                            setOf("xchina.co","www.xchina.co","en.xchina.co") &&
+                        uri.rawFragment==null && uri.port==-1 &&
+                        uri.path.orEmpty().equals(
+                            "/hls/$id/master.m3u8",ignoreCase=true)
+                    }
+                }.firstOrNull()
             }
             if(link!=null)return listOf(Candidate(link,selected,host))
             // No broad JavaScript media/related-card fallback may replace

@@ -11,9 +11,13 @@ internal object OriginalReceiptState {
             .getString(key(id),"UNVERIFIED").orEmpty()
     fun set(context:Context,id:Long,state:String){
         require(state in setOf("VERIFIED","INVALID","UNVERIFIED","STALLED","MISSING",
-            "DISMISSED"))
+            "NEEDS_GALLERY","DISMISSED"))
         context.getSharedPreferences(PREF,Context.MODE_PRIVATE)
             .edit().putString(key(id),state).apply()
+    }
+    fun recordStaged(context:Context,id:Long){
+        check(context.getSharedPreferences(PREF,Context.MODE_PRIVATE)
+            .edit().putString(key(id),"STAGED").commit()){"Temporary original handoff could not be saved"}
     }
     fun clear(context:Context,id:Long){
         context.getSharedPreferences(PREF,Context.MODE_PRIVATE)

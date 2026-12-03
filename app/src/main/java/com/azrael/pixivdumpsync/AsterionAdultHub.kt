@@ -108,7 +108,10 @@ object AsterionAdultHub {
      * only this Adult/Hentai section after the next section is prepared.
      */
     @Suppress("UNUSED_PARAMETER")
-    fun render(a:Activity,parent:LinearLayout,area:String,refresh:()->Unit){
+    fun render(a:Activity,parent:LinearLayout,area:String,refresh:()->Unit)=
+        render(a,parent,area,refresh,false)
+
+    fun render(a:Activity,parent:LinearLayout,area:String,refresh:()->Unit,websitesOnly:Boolean){
         require(area in setOf("ADULT","HENTAI"))
         val surface=LinearLayout(a).apply{orientation=LinearLayout.VERTICAL}
         parent.addView(surface)
@@ -123,14 +126,14 @@ object AsterionAdultHub {
                     val next=LinearLayout(a).apply{
                         orientation=LinearLayout.VERTICAL
                     }
-                    renderContents(a,next,area,repaint)
+                    renderContents(a,next,area,repaint,websitesOnly)
                     surface.removeAllViews()
                     surface.addView(next)
                 }
             },1_200L)
         }
         val first=LinearLayout(a).apply{orientation=LinearLayout.VERTICAL}
-        renderContents(a,first,area,repaint)
+        renderContents(a,first,area,repaint,websitesOnly)
         surface.addView(first)
 
         // SourceIndexDb and KyoraCreatorPreviews now notify a shared
@@ -208,12 +211,12 @@ object AsterionAdultHub {
     }
 
     private fun renderContents(a:Activity,parent:LinearLayout,area:String,
-                               refresh:()->Unit){
+                               refresh:()->Unit,websitesOnly:Boolean){
         require(area in setOf("ADULT","HENTAI"))
         val isAdult=area=="ADULT"
         val title=if(isAdult)"Porn" else "Hentai"
         val preferences=a.getSharedPreferences("asterion_gallery_layout",0)
-        val showModels=isAdult && preferences.getBoolean("adult_models",false)
+        val showModels=!websitesOnly&&isAdult && preferences.getBoolean("adult_models",false)
         val sources=sites(a,area)
         val header=ui.row(a).apply{gravity=Gravity.CENTER_VERTICAL}
         header.addView(ui.text(a,title,22f,ui.white,true),
@@ -223,7 +226,7 @@ object AsterionAdultHub {
             preferences.edit().putBoolean("adult_models",!showModels).apply()
             refresh()
         },LinearLayout.LayoutParams(-2,-2))
-        parent.addView(header,ui.lp(a,9))
+        if(!websitesOnly)parent.addView(header,ui.lp(a,9))
         if(showModels){
             // The original followed-name database owns these model cards,
             // and searches are never relabelled as a site-wide recommendation.

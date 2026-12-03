@@ -211,8 +211,24 @@ fun ScreenScaffold(
     destination: AppDestination,
     onNavigate: (AppDestination) -> Unit,
     appViewModel: AppViewModel,
+    artworkMetadataOnly:Boolean=false,
+    artworkSuggestionsOnly:Boolean=false,
 ) {
     val state by appViewModel.uiState.collectAsState()
+    if(artworkSuggestionsOnly){
+        ArtworkPreferenceSuggestions(
+            lowRatingSuggestions = state.lowRatingSuggestions,
+            lowRatingLoading = state.lowRatingLoading,
+            lowRatingHasMore = state.lowRatingHasMore,
+            lowRatingStatus = state.lowRatingStatus,
+            lowRatingSamples = state.lowRatingSamples,
+            lowRatingAppliedThreshold = state.lowRatingAppliedThreshold,
+            onKeepLowRated = appViewModel::keepLowRatedArtwork,
+            onFindLowRated = appViewModel::findLowRatedArtwork,
+            onOpenImageById={id->appViewModel.openImageById(id){onNavigate(AppDestination.ImageViewer)}}
+        )
+        return
+    }
     val context = LocalContext.current
     val prefs = remember(context) {
         context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -574,6 +590,7 @@ fun ScreenScaffold(
             onFavorite = appViewModel::setArtworkFavorite,
             onSelectImage = appViewModel::selectImage,
             onNavigate = onNavigate,
+            metadataOnly=artworkMetadataOnly,
         )
 
         AppDestination.RecognitionResults -> RecognitionWorkbenchScreen(
@@ -593,14 +610,6 @@ fun ScreenScaffold(
             queueLoaded = state.reviewQueueLoaded,
             queueLoading = state.reviewQueueLoading,
             queueError = state.reviewQueueError,
-            lowRatingSuggestions = state.lowRatingSuggestions,
-            lowRatingLoading = state.lowRatingLoading,
-            lowRatingHasMore = state.lowRatingHasMore,
-            lowRatingStatus = state.lowRatingStatus,
-            lowRatingSamples = state.lowRatingSamples,
-            lowRatingAppliedThreshold = state.lowRatingAppliedThreshold,
-            onKeepLowRated = appViewModel::keepLowRatedArtwork,
-            onFindLowRated = appViewModel::findLowRatedArtwork,
             onRefreshQueue = appViewModel::refreshReviewQueue,
             busy = state.reviewActionBusy,
             familyOptions = state.reviewCanonicalOptions,
@@ -1231,7 +1240,7 @@ private fun FolderBrowserScreen(
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Text("Folder Browser", style = MaterialTheme.typography.headlineMedium)
+        if(!LocalEmbeddedCore.current)Text("Folder Browser", style = MaterialTheme.typography.headlineMedium)
         Card(modifier = Modifier.fillMaxWidth()) {
             Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text("Selected folder")
@@ -1818,7 +1827,7 @@ private fun LegacyLibraryBrowserScreen(
     ) {
         item(span = { GridItemSpan(maxLineSpan) }) {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 12.dp)) {
-                Text("Library", style = MaterialTheme.typography.headlineMedium)
+                if(!LocalEmbeddedCore.current)Text("Library", style = MaterialTheme.typography.headlineMedium)
                 TextButton(onClick = onBrowseCloudFiles) { Text("Browse TeraBox / Round Sync files") }
                 if (cloudOpenFeedback.isNotBlank()) {
                     AsterionStatusNotice(cloudOpenFeedback, isError = true)
@@ -2494,9 +2503,10 @@ private fun ImageViewerScreen(
     onFavorite: (Int, Boolean) -> Unit,
     onSelectImage: (Map<String, Any>) -> Unit,
     onNavigate: (AppDestination) -> Unit,
+    metadataOnly:Boolean=false,
 ) {
     var tagsText by rememberSaveable { mutableStateOf("") }
-    var showMetadata by rememberSaveable { mutableStateOf(false) }
+    var showMetadata by rememberSaveable { mutableStateOf(metadataOnly) }
     var showPersonalLabels by rememberSaveable { mutableStateOf(false) }
     var imageScale by rememberSaveable { mutableStateOf(1f) }
     var imageOffset by remember { mutableStateOf(Offset.Zero) }
@@ -2536,7 +2546,7 @@ private fun ImageViewerScreen(
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         if (selected == null) {
-            Text("Viewer", style = MaterialTheme.typography.headlineMedium)
+            if(!LocalEmbeddedCore.current)Text("Viewer", style = MaterialTheme.typography.headlineMedium)
             AsterionEmptyState(
                 title = "No image selected",
                 detail = "Open an image from the library or search results.",
@@ -2548,6 +2558,10 @@ private fun ImageViewerScreen(
         val title = artworkDisplayTitle(selected)
         val imageId = selected.imageId()
         val visualSources = ArtworkPreviewSources.fromImage(selected)
+        val sharedRenderer=LocalNexusArtworkRenderer.current
+        val sharedOpener=LocalNexusArtworkOpener.current
+        val original=visualSources.original
+        val nativeViewer=sharedRenderer!=null && !original.isNullOrBlank()
         val shownImage = if (useOriginalResolution) visualSources.original
             else visualSources.preferred
         val fallbackImage = if (useOriginalResolution) visualSources.preferred
@@ -2575,9 +2589,22 @@ private fun ImageViewerScreen(
             modifier = Modifier.fillMaxWidth(),
             shape = RoundedCornerShape(22.dp),
         ) {
-            if (!shownImage.isNullOrBlank() || !imageUrl.isNullOrBlank()) {
+            if(metadataOnly){
+                // The original remains in Nexus's full-resolution viewer.
+                // Keep the native Core controls without another image surface.
+            }else if (!shownImage.isNullOrBlank() || !imageUrl.isNullOrBlank()) {
                 val artwork: @Composable (Modifier) -> Unit = { viewport ->
-                    Box(
+                    if(nativeViewer && sharedRenderer!=null && original!=null){
+                        Box(viewport.pointerInput(selectedId,imageScale){
+                            if(imageScale<=1.05f)detectHorizontalDragGestures(
+                                onHorizontalDrag={_,delta->swipeAccumLocal+=delta},
+                                onDragEnd={finishSwipe()},onDragCancel={swipeAccumLocal=0f})
+                        }){
+                            sharedRenderer(original,title,Modifier.fillMaxSize(),
+                                { if(!fullScreen && sharedOpener?.open(original,title)!=true)fullScreen=true },
+                                {zoomed->imageScale=if(zoomed)2f else 1f})
+                        }
+                    }else Box(
                     modifier = viewport
                         .background(Color.Black)
                         .pointerInput(selectedId, imageScale) {
@@ -2694,6 +2721,10 @@ private fun ImageViewerScreen(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
+                    if(!metadataOnly){
+                    if(nativeViewer && original!=null){
+                        AssistChip(onClick={if(sharedOpener?.open(original,title)!=true)fullScreen=true},label={Text("Open original")})
+                    }else{
                     AssistChip(
                         onClick = {
                             imageScale = 1f
@@ -2707,6 +2738,8 @@ private fun ImageViewerScreen(
                         onClick = { useOriginalResolution = !useOriginalResolution },
                         label = { Text(if (useOriginalResolution) "Use preview" else "View original") },
                     )
+                    }
+                    }
                     AssistChip(
                         onClick = { showMetadata = !showMetadata },
                         label = { Text(if (showMetadata) "Hide info" else "Info") },
@@ -2890,7 +2923,7 @@ private fun ImageViewerScreen(
         }
 
         TextButton(onClick = { onNavigate(AppDestination.Dashboard) }) {
-            Text("Back to gallery")
+            Text(if(metadataOnly)"Back to artwork" else "Back to gallery")
         }
     }
 }
@@ -2908,7 +2941,9 @@ private fun ReviewSourcePreview(
     item: Map<String, Any>,
     onOpenOriginal: (String) -> Unit,
 ) {
-    val uri = item["path"]?.toString().orEmpty()
+    val visual=ArtworkPreviewSources.fromImage(item)
+    val uri=visual.original.orEmpty()
+    val opener=LocalNexusArtworkOpener.current
     val name = artworkDisplayTitle(item)
     val tagged = (item["canonical_tag_count"] as? Number)?.toInt() ?: 0
     val tagNames = item["canonical_tags"]?.toString().orEmpty()
@@ -2920,13 +2955,23 @@ private fun ReviewSourcePreview(
     if (uri.isNotBlank()) {
         // Reuse durable thumbnail/cache; never load full cloud resolution first.
         ImageTile(
-            model = uri,
+            model = visual.preferred ?: uri,
+            fallbackModel = uri,
+            artworkSource = uri,
+            showRetry = true,
             contentDescription = "Artwork under review",
-            modifier = Modifier.fillMaxWidth().height(280.dp),
+            modifier = Modifier.fillMaxWidth().height(320.dp).clickable { if(opener?.open(uri,name)!=true)onOpenOriginal(uri) },
             contentScale = ContentScale.Fit,
             preferPreview = true,
         )
-        TextButton(onClick = { onOpenOriginal(uri) }) { Text("Open original image") }
+        if(opener!=null){
+            Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){
+                TextButton(onClick={if(!opener.open(uri,name))onOpenOriginal(uri)}){Text("Open original")}
+                TextButton(onClick={onOpenOriginal(uri)}){Text("Recognition details")}
+            }
+        }
+    } else {
+        Text("Original location unavailable. Refresh Review before correcting visual observations.",color=MaterialTheme.colorScheme.error)
     }
     Text(
         if (organized) "File organization recorded" else "Original file retained; not renamed or moved while awaiting review",
@@ -2950,6 +2995,10 @@ private fun ReviewSourcePreview(
         "LI" to "Lighting", "OF" to "Clothing", "WP" to "Item",
         "AC" to "Activity", "RT" to "Content",
     )
+    var showTechnical by rememberSaveable(item["image_id"]?.toString().orEmpty()) {
+        mutableStateOf(false)
+    }
+    if(showTechnical){
     Text(
         if (tagged > 0) tagged.toString() + " visual tags saved" else "No reliable visual tags yet",
         style = MaterialTheme.typography.titleSmall,
@@ -2986,11 +3035,8 @@ private fun ReviewSourcePreview(
             }
         }
     }
-    // Technical family matrices are useful for diagnostics, not for the
-    // primary consumer-facing Review card.
-    var showTechnical by rememberSaveable(item["image_id"]?.toString().orEmpty()) {
-        mutableStateOf(false)
     }
+    // Known tags and technical evidence are accessible, not mandatory review fields.
     TextButton(onClick = { showTechnical = !showTechnical }) {
         Text(if (showTechnical) "Hide analysis details" else "Analysis details")
     }
@@ -3233,11 +3279,7 @@ private fun CanonicalTagPicker(
 }
 
 @Composable
-private fun ReviewQueueScreen(
-    items: List<Map<String, Any>>,
-    queueLoaded: Boolean,
-    queueLoading: Boolean,
-    queueError: String?,
+private fun ArtworkPreferenceSuggestions(
     lowRatingSuggestions: List<Map<String, Any>>,
     lowRatingLoading: Boolean,
     lowRatingHasMore: Boolean,
@@ -3246,551 +3288,10 @@ private fun ReviewQueueScreen(
     lowRatingAppliedThreshold: Int,
     onKeepLowRated: (Int, String, Int) -> Unit,
     onFindLowRated: (Int, Boolean) -> Unit,
-    onRefreshQueue: () -> Unit,
-    busy: Boolean,
-    familyOptions: List<Map<String, String>>,
-    pickerFamilies: List<Map<String, Any>>,
-    onLoadPickerFamilies: () -> Unit,
-    tagMatches: List<Map<String, Any>>,
-    onTagSuggest: (String) -> Unit,
-    onFamilySelect: (String) -> Unit,
-    onApprove: (String, String) -> Unit,
-    onCorrect: (String, String, Boolean, Int?) -> Unit,
-    onReject: (String, String) -> Unit,
-    onSaveNote: (String, String) -> Unit,
-    onResolveMany: (List<String>, String) -> Unit,
-    onDiscardAll: () -> Unit,
-    onUndo: (String) -> Unit,
-    onReviewTagChange: (Int, String, Boolean, Int?) -> Unit,
-    onOpenImageById: (Int) -> Unit,
-    onNavigate: (AppDestination) -> Unit,
-) {
-    var currentIndex by rememberSaveable { mutableStateOf(0) }
-    var pageStarts by rememberSaveable { mutableStateOf(longArrayOf()) }
-    var olderItems by remember { mutableStateOf<List<Map<String, Any>>>(emptyList()) }
-    var pageLoading by remember { mutableStateOf(false) }
-    var pageError by remember { mutableStateOf("") }
-    var pageRetry by remember { mutableStateOf(0) }
-    LaunchedEffect(pageStarts, items, pageRetry) {
-        if (pageStarts.isNotEmpty()) {
-            pageLoading = true
-            pageError = ""
-            try {
-                val beforeTime = pageStarts[pageStarts.size - 2]
-                val beforeId = pageStarts.last()
-                olderItems = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                    StandaloneRuntime.getOlderReviewPage(beforeTime, beforeId)
-                }
-            } catch (cancelled: kotlinx.coroutines.CancellationException) {
-                throw cancelled
-            } catch (failure: Exception) {
-                pageError = failure.message ?: "Could not load older reviews."
-            } finally {
-                pageLoading = false
-            }
-        }
-    }
-    val visibleItems = if (pageStarts.isEmpty()) items else olderItems
-    var confirmDiscardAll by rememberSaveable { mutableStateOf(false) }
-    var lowRatingThreshold by rememberSaveable { mutableStateOf(25f) }
-    LaunchedEffect(Unit) {
-        onRefreshQueue()
-        // Preference-derived suggestions are an explicit separate operation.
-        // Do not race queue initialization with another rating scan.
-    }
-    val context = LocalContext.current
-    var openImageError by rememberSaveable { mutableStateOf("") }
-    val boundedIndex = currentIndex.coerceIn(0, (visibleItems.size - 1).coerceAtLeast(0))
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        if(queueError!=null){
-            Text(queueError,color=MaterialTheme.colorScheme.error)
-            TextButton(onClick=onRefreshQueue,enabled=!queueLoading){Text("Retry")}
-        }
-
-        TextButton(onClick = { onUndo("last") }, enabled = !busy) { Text("Undo last Review decision") }
-        if (pageStarts.isNotEmpty()) TextButton(onClick = {
-            olderItems = emptyList()
-            currentIndex = 0
-            pageStarts = pageStarts.copyOf(pageStarts.size - 2)
-        }) { Text("Newer reviews") }
-        if (pageLoading) {
-            Text("Loading older reviews…")
-        } else if (pageError.isNotBlank() && pageStarts.isNotEmpty()) {
-            Text(pageError)
-            TextButton(onClick = { pageRetry++ }) { Text("Retry") }
-        } else if (visibleItems.isEmpty() && (!queueLoaded || queueLoading || queueError!=null)) {
-            if(queueLoading||queueError==null)Text("Reading saved Review notices…")
-        } else if (visibleItems.isEmpty()) {
-            AsterionEmptyState(
-                title = if (pageStarts.isEmpty()) "Review queue is clear" else "No older pending reviews",
-                detail = "New low-confidence recognition and automation results will appear here for confirmation.",
-            )
-        } else {
-            val item = visibleItems[boundedIndex]
-            val id = item["id"]?.toString()
-                ?: item["item_id"]?.toString()
-                ?: item["path"]?.toString()
-                ?: item.hashCode().toString()
-            val reviewType = item["review_type"]?.toString().orEmpty()
-            val referencedId = if (reviewType in setOf("duplicate_candidate", "visual_variant")) runCatching {
-                org.json.JSONObject(item["payload_json"]?.toString().orEmpty())
-                    .optInt("duplicate_of_image_id", 0)
-            }.getOrDefault(0) else 0
-            val isCharacterReview = reviewType == "character_resolution"
-            val isJunkReview = reviewType == "junk_candidate"
-            val isQwenVisualReview = reviewType == "visual_observation_review"
-            var correctedCharacters by rememberSaveable(id) { mutableStateOf("") }
-            var markOriginalCharacter by rememberSaveable(id) { mutableStateOf(false) }
-            var manualTagQuery by rememberSaveable(id) { mutableStateOf("") }
-            var reviewNote by rememberSaveable(id) {
-                mutableStateOf(item["user_note"]?.toString().orEmpty())
-            }
-            val canonicalMissing = runCatching {
-                org.json.JSONArray(item["canonical_missing_families"]?.toString() ?: "[]")
-            }.getOrNull()?.let { values ->
-                (0 until values.length()).map { index -> values.optString(index) }
-                    .filter(String::isNotBlank)
-            }.orEmpty()
-            val firstRequiredFamily = canonicalMissing.firstOrNull().orEmpty()
-            var showAllFamilyOptions by rememberSaveable(id) { mutableStateOf(false) }
-            var manualPickerOpen by rememberSaveable(id) { mutableStateOf(false) }
-            LaunchedEffect(id, firstRequiredFamily) {
-                if (firstRequiredFamily.isNotBlank()) onFamilySelect(firstRequiredFamily)
-            }
-            LaunchedEffect(id, manualTagQuery) {
-                delay(180)
-                onTagSuggest(manualTagQuery)
-            }
-
-            Text("Item " + (boundedIndex + 1) + " of " + visibleItems.size, style = MaterialTheme.typography.labelLarge)
-            if (isJunkReview) {
-                val kind = runCatching {
-                    org.json.JSONObject(item["payload_json"]?.toString().orEmpty())
-                        .optString("junk_kind", "junk")
-                }.getOrDefault("junk")
-                Text(
-                    "Junk suggestion ($kind). Approve to move it to Junk using verified relocation; " +
-                        "reject to keep it where it is. The first cases teach the classifier " +
-                        "when to route similar evidence automatically.",
-                    style = MaterialTheme.typography.bodyMedium,
-                )
-            }
-            Card(modifier = Modifier.fillMaxWidth()) {
-                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    ReviewSourcePreview(item = item, onOpenOriginal = { imageUri ->
-                        openImageError = ""
-                        try {
-                            context.startActivity(Intent(Intent.ACTION_VIEW).apply {
-                                setDataAndType(Uri.parse(imageUri), "image/*")
-                                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                            })
-                        } catch (_: Exception) {
-                            openImageError = "No external image viewer can open this source. Use the preview above."
-                        }
-                    })
-                    if (openImageError.isNotBlank()) Text(openImageError, color = MaterialTheme.colorScheme.error)
-                    if (referencedId > 0) TextButton(onClick = {
-                        onOpenImageById(referencedId)
-                    }) { Text("View referenced image #$referencedId") }
-                    val currentImageId = (item["image_id"] as? Number)?.toInt() ?: 0
-                    if (currentImageId > 0) TextButton(onClick = {
-                        onOpenImageById(currentImageId)
-                    }) { Text("Open reviewed artwork") }
-                    if (reviewType == "visual_tag_role" && currentImageId > 0) {
-                        val roles = remember(item["payload_json"]) {
-                            runCatching { org.json.JSONObject(item["payload_json"].toString())
-                                .optJSONArray("role_choices") }.getOrNull()
-                        }
-                        for (index in 0 until (roles?.length() ?: 0)) {
-                            val group = roles?.optJSONObject(index) ?: continue
-                            val subject = group.optInt("subject_index", -1).takeIf { it >= 0 }
-                            Text((subject?.let { "Character " + (it + 1) } ?: "Image") +
-                                " · " + group.optString("channel"))
-                            val choices = group.optJSONArray("choices") ?: continue
-                            for (choice in 0 until choices.length()) {
-                                val tag = choices.optJSONObject(choice) ?: continue
-                                val code = tag.optString("id")
-                                Text(tag.optString("name") + " · " + tag.optString("parent") + " · " + code)
-                                Row {
-                                    TextButton(onClick = { onReviewTagChange(currentImageId,code,true,subject) }) { Text("Confirm tag") }
-                                    TextButton(onClick = { onReviewTagChange(currentImageId,code,false,subject) }) { Text("Reject tag") }
-                                }
-                            }
-                        }
-                    }
-                    val subjectIndices = remember(id, item["payload_json"]) {
-                        runCatching {
-                            val subjects = org.json.JSONObject(
-                                item["payload_json"]?.toString().orEmpty()
-                            ).optJSONArray("subjects") ?: org.json.JSONArray()
-                            (0 until subjects.length()).mapNotNull { index ->
-                                subjects.optJSONObject(index)?.optInt("subject_index", index)
-                            }.distinct().sorted()
-                        }.getOrDefault(emptyList())
-                    }
-                    var selectedSubjectIndex by rememberSaveable(id) {
-                        mutableStateOf<Int?>(null)
-                    }
-                    LaunchedEffect(id, subjectIndices) {
-                        if (selectedSubjectIndex !in subjectIndices) {
-                            selectedSubjectIndex = subjectIndices.firstOrNull()
-                        }
-                    }
-                    if (subjectIndices.isNotEmpty()) {
-                        Text("Character-specific tags — select the character",
-                            style = MaterialTheme.typography.titleMedium)
-                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            subjectIndices.forEach { subjectIndex ->
-                                AssistChip(onClick = { selectedSubjectIndex = subjectIndex },
-                                    label = { Text(
-                                        (if (selectedSubjectIndex == subjectIndex) "✓ " else "") +
-                                            "Character " + (subjectIndex + 1)
-                                    ) })
-                            }
-                        }
-                    }
-                    if (currentImageId > 0 && firstRequiredFamily.isNotBlank()) {
-                        Text("Next required: $firstRequiredFamily",
-                            style = MaterialTheme.typography.titleMedium,
-                            color = MaterialTheme.colorScheme.primary)
-                        Text("Select the observed canonical attribute. The next " +
-                            "family unlocks after this one is saved.",
-                            style = MaterialTheme.typography.bodySmall)
-                        val candidateOptions = familyOptions
-                            .filter { option ->
-                                option["id"]?.startsWith(firstRequiredFamily) == true &&
-                                    (manualTagQuery.isBlank() ||
-                                        option["name"].orEmpty().contains(
-                                            manualTagQuery, ignoreCase = true
-                                        ) || option["id"].orEmpty().contains(
-                                            manualTagQuery, ignoreCase = true
-                                        ))
-                            }
-                        val shownOptions = if (showAllFamilyOptions) candidateOptions
-                            else candidateOptions.take(12)
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(5.dp),
-                            verticalArrangement = Arrangement.spacedBy(5.dp),
-                        ) {
-                            shownOptions.forEach { option ->
-                                val code = option["id"].orEmpty()
-                                val label = option["name"].orEmpty()
-                                AssistChip(onClick = {
-                                    onReviewTagChange(currentImageId, code, true, selectedSubjectIndex)
-                                }, label = { Text("$label · $code") })
-                            }
-                            if (!showAllFamilyOptions && candidateOptions.size > 12) {
-                                TextButton(onClick = { showAllFamilyOptions = true }) {
-                                    Text("All " + candidateOptions.size + " values")
-                                }
-                            }
-                        }
-                        if (candidateOptions.isEmpty()) Text(
-                            "No native Fusion values loaded. Search by canonical name below.",
-                            style = MaterialTheme.typography.bodySmall)
-                    }
-                    if (currentImageId > 0) {
-                        TextButton(onClick = { manualPickerOpen = true }, enabled = !busy) {
-                            Text("Add another Fusion tag · choose family first")
-                        }
-                        if (manualPickerOpen) {
-                            CanonicalTagPicker(
-                                imageId = currentImageId,
-                                families = pickerFamilies,
-                                options = familyOptions,
-                                onLoadFamilies = onLoadPickerFamilies,
-                                onSelectFamily = onFamilySelect,
-                                onAddTag = { code ->
-                                    onReviewTagChange(currentImageId, code, true, selectedSubjectIndex)
-                                },
-                                onDismiss = { manualPickerOpen = false },
-                            )
-                        }
-                        val currentTags = item["canonical_tags"]?.toString().orEmpty()
-                            .split('|').map(String::trim).filter(String::isNotBlank)
-                            .distinctBy { it.substringBefore(':').trim().uppercase() }
-                        val selectedTagIds = reviewSubjectTagIds(
-                            item["payload_json"]?.toString().orEmpty(),
-                            selectedSubjectIndex,
-                        )
-                        val displayedTags = if (selectedTagIds == null) currentTags
-                            else currentTags.filter {
-                                it.substringBefore(':').trim().uppercase() in selectedTagIds
-                            }
-                        Text("Correct canonical tags — image #$currentImageId",
-                            style = MaterialTheme.typography.titleMedium)
-                        Text("HC hair color · HL hair length · HS hairstyle · EC eye color · " +
-                                "BH height · BS breast size. Other families retain their canonical IDs.",
-                            style = MaterialTheme.typography.bodySmall)
-                        displayedTags.forEach { record ->
-                            val tagId = record.substringBefore(':').trim().uppercase()
-                            if (Regex("[A-Z]{2}[0-9]{2,}(?:-[0-9]+)*").matches(tagId)) {
-                                Row(verticalAlignment = Alignment.CenterVertically,
-                                    modifier = Modifier.fillMaxWidth()) {
-                                    Text(record, modifier = Modifier.weight(1f),
-                                        style = MaterialTheme.typography.bodySmall)
-                                    TextButton(onClick = {
-                                        onReviewTagChange(currentImageId, tagId, false, selectedSubjectIndex)
-                                    }) { Text("Reject") }
-                                }
-                            }
-                        }
-                        OutlinedTextField(
-                            value = manualTagQuery,
-                            onValueChange = { manualTagQuery = it.take(100) },
-                            label = { Text("Find a tag by name") },
-                            placeholder = { Text("e.g. Pink Hair") },
-                            modifier = Modifier.fillMaxWidth(),
-                            singleLine = true,
-                        )
-                        if (manualTagQuery.isNotBlank()) {
-                            val suggestions = tagMatches.take(8)
-                            if (suggestions.isNotEmpty()) {
-                                Card(modifier = Modifier.fillMaxWidth()) {
-                                    Column(
-                                        modifier = Modifier.padding(8.dp),
-                                        verticalArrangement = Arrangement.spacedBy(2.dp),
-                                    ) {
-                                        suggestions.forEach { match ->
-                                            val code = match["id"]?.toString().orEmpty()
-                                            val label = match["name"]?.toString().orEmpty()
-                                            val family = match["category"]?.toString().orEmpty()
-                                            TextButton(
-                                                onClick = {
-                                                    if (code.isNotBlank()) {
-                                                        onReviewTagChange(currentImageId, code, true, selectedSubjectIndex)
-                                                        manualTagQuery = ""
-                                                    }
-                                                },
-                                                modifier = Modifier.fillMaxWidth(),
-                                            ) {
-                                                Text("$label · $family")
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                        val explicitId = manualTagQuery.trim().uppercase()
-                        if (Regex("[A-Z]{2}[0-9]{2,}(?:-[0-9]+)*").matches(explicitId)) {
-                            TextButton(onClick = {
-                                onReviewTagChange(currentImageId, explicitId, true, selectedSubjectIndex)
-                                manualTagQuery = ""
-                            }) { Text("Use canonical ID $explicitId") }
-                        }
-                        TextButton(onClick = { onNavigate(AppDestination.Tags) }) {
-                            Text("Create a new tag")
-                        }
-                    }
-                    if (canonicalMissing.isNotEmpty()) {
-                        Text("Remaining required families: " +
-                            canonicalMissing.joinToString(" · "),
-                            color = MaterialTheme.colorScheme.primary,
-                            style = MaterialTheme.typography.bodyMedium)
-                    }
-                    val reason = item["reason"]?.toString().orEmpty()
-                    if (reason.isNotBlank()) {
-                        Text(reason, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error)
-                    }
-                    if (isQwenVisualReview) {
-                        val payloadJson = item["payload_json"]?.toString().orEmpty()
-                        val candidateTags = remember(payloadJson) {
-                            reviewQwenVisualSuggestions(payloadJson)
-                        }
-                        Text(
-                            "Suggestions from on-device visual description — not verified tags. " +
-                                "Accept only details you can see in this image.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        if (candidateTags.isEmpty()) {
-                            Text("No matching canonical visual labels. Keep the original unchanged.")
-                        } else {
-                            candidateTags.forEach { candidate ->
-                                val tagId = candidate["tag_id"].orEmpty()
-                                val name = candidate["tag_name"].orEmpty()
-                                val scope = candidate["scope"].orEmpty()
-                                val index = candidate["subject_index"].orEmpty().toIntOrNull() ?: -1
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    Text(
-                                        name + " · " + if (scope == "subject" && index >= 0) {
-                                            "Subject " + (index + 1)
-                                        } else "Image",
-                                        modifier = Modifier.weight(1f),
-                                        style = MaterialTheme.typography.bodySmall,
-                                    )
-                                    TextButton(
-                                        enabled = currentImageId > 0 && tagId.isNotBlank(),
-                                        onClick = { onReviewTagChange(currentImageId, tagId, true,
-                                            if (scope == "subject" && index >= 0) index
-                                            else selectedSubjectIndex) },
-                                    ) { Text("Confirm") }
-                                }
-                            }
-                        }
-                    }
-                    if (isCharacterReview) {
-                        val payloadJson = item["payload_json"]?.toString().orEmpty()
-                        val suggestion = remember(payloadJson) { reviewCandidateSummary(payloadJson) }
-                        if (suggestion.isNotBlank()) {
-                            Text("Candidates: " + suggestion, style = MaterialTheme.typography.bodySmall)
-                        }
-                        val speciesOptions = remember(payloadJson, selectedSubjectIndex) {
-                            reviewSpeciesCandidates(payloadJson, selectedSubjectIndex)
-                        }
-                        if (speciesOptions.isNotEmpty() && currentImageId > 0) {
-                            Text("Species candidates based on observed SA traits — confirm the correct species",
-                                style = MaterialTheme.typography.bodySmall)
-                            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                speciesOptions.forEach { candidate ->
-                                    val sp = candidate["species_id"].orEmpty()
-                                    AssistChip(onClick = {
-                                        onReviewTagChange(currentImageId, sp, true, selectedSubjectIndex)
-                                    }, label = { Text(sp + " · SA " +
-                                        candidate["trait_ids"].orEmpty()) })
-                                }
-                            }
-                        }
-                        Text(
-                            "Correct character identities using canonical Character Knowledge names or IDs, separated by | in subject order. Series is derived automatically.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        OutlinedTextField(
-                            value = correctedCharacters,
-                            onValueChange = { correctedCharacters = it },
-                            label = { Text("Canonical character name(s) or ID(s)") },
-                            placeholder = { Text("Separate multiple characters with |") },
-                            enabled = !markOriginalCharacter,
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                        TextButton(onClick = { markOriginalCharacter = !markOriginalCharacter }) {
-                            Text(if (markOriginalCharacter) "Original Character selected" else "Mark as Original Character")
-                        }
-                        Button(
-                            onClick = {
-                                onCorrect(id, correctedCharacters, markOriginalCharacter, selectedSubjectIndex)
-                            },
-                            enabled = markOriginalCharacter || correctedCharacters.isNotBlank(),
-                        ) {
-                            Text("Apply correction")
-                        }
-                    } else {
-                        // Never dump arbitrarily large raw model JSON into
-                        // the actionable review surface. Diagnostics remain
-                        // available in the dedicated AI workbench.
-                        item.entries
-                            .filter { it.key in setOf(
-                                "image_id", "review_type", "automation_state",
-                                "pipeline_complete", "organization_complete",
-                                "canonical_tag_count", "last_updated_ms",
-                            ) }
-                            .forEach { entry ->
-                                Text(entry.key.toString() + ": " +
-                                    entry.value.toString().take(140),
-                                    style = MaterialTheme.typography.bodySmall)
-                            }
-                    }
-
-                    OutlinedTextField(
-                        value = reviewNote,
-                        onValueChange = { reviewNote = it.take(1000) },
-                        label = { Text("Your correction or explanation") },
-                        placeholder = { Text(if (reviewType == "visual_variant")
-                            "Different skin tone, variant, detail, composition…"
-                            else "Describe what the automation got wrong") },
-                        modifier = Modifier.fillMaxWidth(),
-                        minLines = 2,
-                        maxLines = 4,
-                    )
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        TextButton(onClick = { onSaveNote(id, reviewNote) },
-                            enabled = !busy && reviewNote.isNotBlank()) {
-                            Text("Save explanation")
-                        }
-                        if (!isCharacterReview) {
-                            Button(onClick = { onApprove(id, reviewNote) }, enabled = !busy) {
-                                Text(when (reviewType) {
-                                    "junk_candidate" -> "Confirm Junk and move"
-                                    "visual_variant" -> "Confirm related variant"
-                                    "visual_observation_review" -> "Finish review"
-                                    else -> "Accept"
-                                })
-                            }
-                        }
-                        val canonicalDecisionPending = reviewType in setOf(
-                            "character_resolution", "runtime_failure",
-                            "visual_observation_review", "organization_unresolved",
-                            "organization_failure",
-                        ) && canonicalMissing.isNotEmpty()
-                        Button(
-                            onClick = { onReject(id, reviewNote) },
-                            enabled = !busy && !canonicalDecisionPending,
-                        ) {
-                            Text(when {
-                                reviewType == "junk_candidate" -> "Keep original (not Junk)"
-                                reviewType == "visual_variant" -> "Keep as distinct"
-                                canonicalDecisionPending -> "Complete required tags first"
-                                else -> "Reject"
-                            })
-                        }
-                    }
-                }
-            }
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                AssistChip(onClick = { currentIndex = (boundedIndex - 1).coerceAtLeast(0) }, label = { Text("Previous") })
-                if (boundedIndex == visibleItems.lastIndex && visibleItems.size == 250) {
-                    AssistChip(onClick = {
-                        val time = (item["updated_at_ms"] as? Number)?.toLong()
-                        val reviewId = item["id"]?.toString()?.toLongOrNull()
-                        if (time != null && reviewId != null) {
-                            pageLoading = true
-                            olderItems = emptyList()
-                            currentIndex = 0
-                            pageStarts = pageStarts + longArrayOf(time, reviewId)
-                        }
-                    }, label = { Text("Older reviews") })
-                } else {
-                    AssistChip(onClick = { currentIndex = (boundedIndex + 1).coerceAtMost(visibleItems.lastIndex) },
-                        enabled = boundedIndex < visibleItems.lastIndex, label = { Text("Next unresolved") })
-                }
-                if (!isCharacterReview && !isQwenVisualReview) {
-                    Button(onClick = {
-                        onResolveMany(visibleItems.drop(boundedIndex)
-                            .filter { it["review_type"] !in setOf(
-                                "visual_observation_review", "visual_variant", "character_resolution",
-                            ) }
-                            .map { row -> row.reviewItemId() }, "approve")
-                    }, enabled = !busy) { Text("Accept Remaining") }
-                }
-                Button(onClick = {
-                    onResolveMany(visibleItems.drop(boundedIndex).filter { item ->
-                        item["review_type"] !in setOf(
-                            "character_resolution", "runtime_failure",
-                            "visual_observation_review", "organization_unresolved",
-                            "organization_failure",
-                        )
-                    }.map { it.reviewItemId() }, "reject")
-                }, enabled = !busy) { Text("Reject optional remaining") }
-                Button(onClick = { confirmDiscardAll = true }, enabled = !busy) {
-                    Text("Discard everything from Review")
-                }
-            }
-        }
-
-        // Quality is separate from RT, character Review and file deletion.
-        // The user must explicitly open and delete any suggested image.
+    onOpenImageById:(Int)->Unit
+){
+    var lowRatingThreshold by rememberSaveable{mutableStateOf(25f)}
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp)){
         Card(modifier = Modifier.fillMaxWidth()) {
             Column(
                 modifier = Modifier.padding(12.dp),
@@ -3882,6 +3383,562 @@ private fun ReviewQueueScreen(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun ReviewQueueScreen(
+    items: List<Map<String, Any>>,
+    queueLoaded: Boolean,
+    queueLoading: Boolean,
+    queueError: String?,
+    onRefreshQueue: () -> Unit,
+    busy: Boolean,
+    familyOptions: List<Map<String, String>>,
+    pickerFamilies: List<Map<String, Any>>,
+    onLoadPickerFamilies: () -> Unit,
+    tagMatches: List<Map<String, Any>>,
+    onTagSuggest: (String) -> Unit,
+    onFamilySelect: (String) -> Unit,
+    onApprove: (String, String) -> Unit,
+    onCorrect: (String, String, Boolean, Int?) -> Unit,
+    onReject: (String, String) -> Unit,
+    onSaveNote: (String, String) -> Unit,
+    onResolveMany: (List<String>, String) -> Unit,
+    onDiscardAll: () -> Unit,
+    onUndo: (String) -> Unit,
+    onReviewTagChange: (Int, String, Boolean, Int?) -> Unit,
+    onOpenImageById: (Int) -> Unit,
+    onNavigate: (AppDestination) -> Unit,
+) {
+    var currentIndex by rememberSaveable { mutableStateOf(0) }
+    var pageStarts by rememberSaveable { mutableStateOf(longArrayOf()) }
+    var olderItems by remember { mutableStateOf<List<Map<String, Any>>>(emptyList()) }
+    var pageLoading by remember { mutableStateOf(false) }
+    var pageError by remember { mutableStateOf("") }
+    var pageRetry by remember { mutableStateOf(0) }
+    LaunchedEffect(pageStarts, items, pageRetry) {
+        if (pageStarts.isNotEmpty()) {
+            pageLoading = true
+            pageError = ""
+            try {
+                val beforeTime = pageStarts[pageStarts.size - 2]
+                val beforeId = pageStarts.last()
+                olderItems = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    StandaloneRuntime.getOlderReviewPage(beforeTime, beforeId)
+                }
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                pageError = failure.message ?: "Could not load older reviews."
+            } finally {
+                pageLoading = false
+            }
+        }
+    }
+    val visibleItems = if (pageStarts.isEmpty()) items else olderItems
+    var confirmDiscardAll by rememberSaveable { mutableStateOf(false) }
+    var batchOptions by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        onRefreshQueue()
+    }
+    val context = LocalContext.current
+    var openImageError by rememberSaveable { mutableStateOf("") }
+    val boundedIndex = currentIndex.coerceIn(0, (visibleItems.size - 1).coerceAtLeast(0))
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal=8.dp,vertical=6.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        if(queueError!=null){
+            Text(queueError,color=MaterialTheme.colorScheme.error)
+            TextButton(onClick=onRefreshQueue,enabled=!queueLoading){Text("Retry")}
+        }
+
+        TextButton(onClick = { onUndo("last") }, enabled = !busy) { Text("Undo last Review decision") }
+        if (pageStarts.isNotEmpty()) TextButton(onClick = {
+            olderItems = emptyList()
+            currentIndex = 0
+            pageStarts = pageStarts.copyOf(pageStarts.size - 2)
+        }) { Text("Newer reviews") }
+        if (pageLoading) {
+            Text("Loading older reviews…")
+        } else if (pageError.isNotBlank() && pageStarts.isNotEmpty()) {
+            Text(pageError)
+            TextButton(onClick = { pageRetry++ }) { Text("Retry") }
+        } else if (visibleItems.isEmpty() && (!queueLoaded || queueLoading || queueError!=null)) {
+            if(queueLoading||queueError==null)Text("Reading saved Review notices…")
+        } else if (visibleItems.isEmpty()) {
+            AsterionEmptyState(
+                title = if (pageStarts.isEmpty()) "Review queue is clear" else "No older pending reviews",
+                detail = "New low-confidence recognition and automation results will appear here for confirmation.",
+            )
+        } else {
+            val item = visibleItems[boundedIndex]
+            val id = item["id"]?.toString()
+                ?: item["item_id"]?.toString()
+                ?: item["path"]?.toString()
+                ?: item.hashCode().toString()
+            val reviewType = item["review_type"]?.toString().orEmpty()
+            val referencedId = if (reviewType in setOf("duplicate_candidate", "visual_variant")) runCatching {
+                org.json.JSONObject(item["payload_json"]?.toString().orEmpty())
+                    .optInt("duplicate_of_image_id", 0)
+            }.getOrDefault(0) else 0
+            val isCharacterReview = reviewType == "character_resolution"
+            val isJunkReview = reviewType == "junk_candidate"
+            val isQwenVisualReview = reviewType == "visual_observation_review"
+            var correctedCharacters by rememberSaveable(id) { mutableStateOf("") }
+            var markOriginalCharacter by rememberSaveable(id) { mutableStateOf(false) }
+            var manualTagQuery by rememberSaveable(id) { mutableStateOf("") }
+            var reviewNote by rememberSaveable(id) {
+                mutableStateOf(item["user_note"]?.toString().orEmpty())
+            }
+            val canonicalMissing = runCatching {
+                org.json.JSONArray(item["canonical_missing_families"]?.toString() ?: "[]")
+            }.getOrNull()?.let { values ->
+                (0 until values.length()).map { index -> values.optString(index) }
+                    .filter(String::isNotBlank)
+            }.orEmpty()
+            val firstRequiredFamily = canonicalMissing.firstOrNull().orEmpty()
+            var showAllFamilyOptions by rememberSaveable(id) { mutableStateOf(false) }
+            var manualPickerOpen by rememberSaveable(id) { mutableStateOf(false) }
+            var showTagEditing by rememberSaveable(id){mutableStateOf(false)}
+            var showNote by rememberSaveable(id){mutableStateOf(reviewNote.isNotBlank())}
+            LaunchedEffect(id, firstRequiredFamily) {
+                if (firstRequiredFamily.isNotBlank()) onFamilySelect(firstRequiredFamily)
+            }
+            LaunchedEffect(id, manualTagQuery,showTagEditing) {
+                if(showTagEditing&&manualTagQuery.isNotBlank()){
+                    delay(180)
+                    onTagSuggest(manualTagQuery)
+                }
+            }
+
+            val reason = item["reason"]?.toString().orEmpty()
+            Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
+                Text(when(reviewType){
+                    "character_resolution"->"Confirm character identity"
+                    "duplicate_candidate"->"Possible duplicate"
+                    "visual_variant"->"Related artwork"
+                    "junk_candidate"->"Confirm routing"
+                    "visual_observation_review","visual_tag_role"->"Confirm visual details"
+                    "runtime_failure","organization_failure","organization_unresolved"->"Resolve incomplete processing"
+                    else->"Review decision"
+                },modifier=Modifier.weight(1f),style=MaterialTheme.typography.titleMedium)
+                Text((boundedIndex+1).toString()+" / "+visibleItems.size,style=MaterialTheme.typography.labelMedium)
+            }
+            if(reason.isNotBlank())Text(reason,style=MaterialTheme.typography.bodyMedium)
+            if (isJunkReview) {
+                val kind = runCatching {
+                    org.json.JSONObject(item["payload_json"]?.toString().orEmpty())
+                        .optString("junk_kind", "junk")
+                }.getOrDefault("junk")
+                Text(
+                    "Proposed Junk category: $kind. Confirm the move or keep the original in place.",
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+            }
+            Card(modifier = Modifier.fillMaxWidth()) {
+                Column(modifier = Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    val currentImageId = (item["image_id"] as? Number)?.toInt() ?: 0
+                    ReviewSourcePreview(item = item, onOpenOriginal = {
+                        openImageError = ""
+                        if(currentImageId>0)onOpenImageById(currentImageId)
+                        else openImageError="Original identity is not yet linked. Preview retained."
+                    })
+                    if (openImageError.isNotBlank()) Text(openImageError, color = MaterialTheme.colorScheme.error)
+                    if (referencedId > 0) TextButton(onClick = {
+                        onOpenImageById(referencedId)
+                    }) { Text("View referenced image #$referencedId") }
+                    if (reviewType == "visual_tag_role" && currentImageId > 0) {
+                        val roles = remember(item["payload_json"]) {
+                            runCatching { org.json.JSONObject(item["payload_json"].toString())
+                                .optJSONArray("role_choices") }.getOrNull()
+                        }
+                        for (index in 0 until (roles?.length() ?: 0)) {
+                            val group = roles?.optJSONObject(index) ?: continue
+                            val subject = group.optInt("subject_index", -1).takeIf { it >= 0 }
+                            Text((subject?.let { "Character " + (it + 1) } ?: "Image") +
+                                " · " + group.optString("channel"))
+                            val choices = group.optJSONArray("choices") ?: continue
+                            for (choice in 0 until choices.length()) {
+                                val tag = choices.optJSONObject(choice) ?: continue
+                                val code = tag.optString("id")
+                                Text(tag.optString("name") + " · " + tag.optString("parent") + " · " + code)
+                                Row {
+                                    TextButton(onClick = { onReviewTagChange(currentImageId,code,true,subject) }) { Text("Confirm tag") }
+                                    TextButton(onClick = { onReviewTagChange(currentImageId,code,false,subject) }) { Text("Reject tag") }
+                                }
+                            }
+                        }
+                    }
+                    val subjectIndices = remember(id, item["payload_json"]) {
+                        runCatching {
+                            val subjects = org.json.JSONObject(
+                                item["payload_json"]?.toString().orEmpty()
+                            ).optJSONArray("subjects") ?: org.json.JSONArray()
+                            (0 until subjects.length()).mapNotNull { index ->
+                                subjects.optJSONObject(index)?.optInt("subject_index", index)
+                            }.distinct().sorted()
+                        }.getOrDefault(emptyList())
+                    }
+                    var selectedSubjectIndex by rememberSaveable(id) {
+                        mutableStateOf<Int?>(null)
+                    }
+                    LaunchedEffect(id, subjectIndices) {
+                        if (selectedSubjectIndex !in subjectIndices) {
+                            selectedSubjectIndex = subjectIndices.firstOrNull()
+                        }
+                    }
+                    if (subjectIndices.isNotEmpty()) {
+                        Text("Character-specific tags — select the character",
+                            style = MaterialTheme.typography.titleMedium)
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            subjectIndices.forEach { subjectIndex ->
+                                AssistChip(onClick = { selectedSubjectIndex = subjectIndex },
+                                    label = { Text(
+                                        (if (selectedSubjectIndex == subjectIndex) "✓ " else "") +
+                                            "Character " + (subjectIndex + 1)
+                                    ) })
+                            }
+                        }
+                    }
+                    if (currentImageId > 0 && firstRequiredFamily.isNotBlank()) {
+                        Text("Next required: $firstRequiredFamily",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = MaterialTheme.colorScheme.primary)
+                        Text("Choose the observed value.",style=MaterialTheme.typography.bodySmall)
+                        val candidateOptions = familyOptions
+                            .filter { option ->
+                                option["id"]?.startsWith(firstRequiredFamily) == true &&
+                                    (manualTagQuery.isBlank() ||
+                                        option["name"].orEmpty().contains(
+                                            manualTagQuery, ignoreCase = true
+                                        ) || option["id"].orEmpty().contains(
+                                            manualTagQuery, ignoreCase = true
+                                        ))
+                            }
+                        val shownOptions = if (showAllFamilyOptions) candidateOptions
+                            else candidateOptions.take(12)
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            verticalArrangement = Arrangement.spacedBy(5.dp),
+                        ) {
+                            shownOptions.forEach { option ->
+                                val code = option["id"].orEmpty()
+                                val label = option["name"].orEmpty()
+                                AssistChip(onClick = {
+                                    onReviewTagChange(currentImageId, code, true, selectedSubjectIndex)
+                                }, label = { Text(label.ifBlank{code}) })
+                            }
+                            if (!showAllFamilyOptions && candidateOptions.size > 12) {
+                                TextButton(onClick = { showAllFamilyOptions = true }) {
+                                    Text("All " + candidateOptions.size + " values")
+                                }
+                            }
+                        }
+                        if (candidateOptions.isEmpty()) Text(
+                            "No native Fusion values loaded. Search by canonical name below.",
+                            style = MaterialTheme.typography.bodySmall)
+                    }
+                    if(currentImageId>0)TextButton(onClick={showTagEditing=!showTagEditing}){
+                        Text(if(showTagEditing)"Hide other tags" else "Correct other tags")
+                    }
+                    if (currentImageId > 0 && showTagEditing) {
+                        TextButton(onClick = { manualPickerOpen = true }, enabled = !busy) {
+                            Text("Add a canonical tag")
+                        }
+                        if (manualPickerOpen) {
+                            CanonicalTagPicker(
+                                imageId = currentImageId,
+                                families = pickerFamilies,
+                                options = familyOptions,
+                                onLoadFamilies = onLoadPickerFamilies,
+                                onSelectFamily = onFamilySelect,
+                                onAddTag = { code ->
+                                    onReviewTagChange(currentImageId, code, true, selectedSubjectIndex)
+                                },
+                                onDismiss = { manualPickerOpen = false },
+                            )
+                        }
+                        val currentTags = item["canonical_tags"]?.toString().orEmpty()
+                            .split('|').map(String::trim).filter(String::isNotBlank)
+                            .distinctBy { it.substringBefore(':').trim().uppercase() }
+                        val selectedTagIds = reviewSubjectTagIds(
+                            item["payload_json"]?.toString().orEmpty(),
+                            selectedSubjectIndex,
+                        )
+                        val displayedTags = if (selectedTagIds == null) currentTags
+                            else currentTags.filter {
+                                it.substringBefore(':').trim().uppercase() in selectedTagIds
+                            }
+                        Text("Existing tags",style=MaterialTheme.typography.titleSmall)
+                        displayedTags.forEach { record ->
+                            val tagId = record.substringBefore(':').trim().uppercase()
+                            if (Regex("[A-Z]{2}[0-9]{2,}(?:-[0-9]+)*").matches(tagId)) {
+                                Row(verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.fillMaxWidth()) {
+                                    Text(record, modifier = Modifier.weight(1f),
+                                        style = MaterialTheme.typography.bodySmall)
+                                    TextButton(onClick = {
+                                        onReviewTagChange(currentImageId, tagId, false, selectedSubjectIndex)
+                                    }) { Text("Reject") }
+                                }
+                            }
+                        }
+                        OutlinedTextField(
+                            value = manualTagQuery,
+                            onValueChange = { manualTagQuery = it.take(100) },
+                            label = { Text("Find a tag by name") },
+                            placeholder = { Text("e.g. Pink Hair") },
+                            modifier = Modifier.fillMaxWidth(),
+                            singleLine = true,
+                        )
+                        if (manualTagQuery.isNotBlank()) {
+                            val suggestions = tagMatches.take(8)
+                            if (suggestions.isNotEmpty()) {
+                                Card(modifier = Modifier.fillMaxWidth()) {
+                                    Column(
+                                        modifier = Modifier.padding(8.dp),
+                                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                                    ) {
+                                        suggestions.forEach { match ->
+                                            val code = match["id"]?.toString().orEmpty()
+                                            val label = match["name"]?.toString().orEmpty()
+                                            val family = match["category"]?.toString().orEmpty()
+                                            TextButton(
+                                                onClick = {
+                                                    if (code.isNotBlank()) {
+                                                        onReviewTagChange(currentImageId, code, true, selectedSubjectIndex)
+                                                        manualTagQuery = ""
+                                                    }
+                                                },
+                                                modifier = Modifier.fillMaxWidth(),
+                                            ) {
+                                                Text("$label · $family")
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        val explicitId = manualTagQuery.trim().uppercase()
+                        if (Regex("[A-Z]{2}[0-9]{2,}(?:-[0-9]+)*").matches(explicitId)) {
+                            TextButton(onClick = {
+                                onReviewTagChange(currentImageId, explicitId, true, selectedSubjectIndex)
+                                manualTagQuery = ""
+                            }) { Text("Use canonical ID $explicitId") }
+                        }
+                        TextButton(onClick = { onNavigate(AppDestination.Tags) }) {
+                            Text("Create a new tag")
+                        }
+                    }
+                    if (canonicalMissing.isNotEmpty()) {
+                        Text("Remaining required families: " +
+                            canonicalMissing.joinToString(" · "),
+                            color = MaterialTheme.colorScheme.primary,
+                            style = MaterialTheme.typography.bodyMedium)
+                    }
+                    if (isQwenVisualReview) {
+                        val payloadJson = item["payload_json"]?.toString().orEmpty()
+                        val candidateTags = remember(payloadJson) {
+                            reviewQwenVisualSuggestions(payloadJson)
+                        }
+                        Text(
+                            "Suggestions from on-device visual description — not verified tags. " +
+                                "Accept only details you can see in this image.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        if (candidateTags.isEmpty()) {
+                            Text("No matching canonical visual labels. Keep the original unchanged.")
+                        } else {
+                            candidateTags.forEach { candidate ->
+                                val tagId = candidate["tag_id"].orEmpty()
+                                val name = candidate["tag_name"].orEmpty()
+                                val scope = candidate["scope"].orEmpty()
+                                val index = candidate["subject_index"].orEmpty().toIntOrNull() ?: -1
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text(
+                                        name + " · " + if (scope == "subject" && index >= 0) {
+                                            "Subject " + (index + 1)
+                                        } else "Image",
+                                        modifier = Modifier.weight(1f),
+                                        style = MaterialTheme.typography.bodySmall,
+                                    )
+                                    TextButton(
+                                        enabled = currentImageId > 0 && tagId.isNotBlank(),
+                                        onClick = { onReviewTagChange(currentImageId, tagId, true,
+                                            if (scope == "subject" && index >= 0) index
+                                            else selectedSubjectIndex) },
+                                    ) { Text("Confirm") }
+                                }
+                            }
+                        }
+                    }
+                    if (isCharacterReview) {
+                        val payloadJson = item["payload_json"]?.toString().orEmpty()
+                        val suggestion = remember(payloadJson) { reviewCandidateSummary(payloadJson) }
+                        if (suggestion.isNotBlank()) {
+                            Text("Candidates: " + suggestion, style = MaterialTheme.typography.bodySmall)
+                        }
+                        val speciesOptions = remember(payloadJson, selectedSubjectIndex) {
+                            reviewSpeciesCandidates(payloadJson, selectedSubjectIndex)
+                        }
+                        if (speciesOptions.isNotEmpty() && currentImageId > 0) {
+                            Text("Species candidates based on observed SA traits — confirm the correct species",
+                                style = MaterialTheme.typography.bodySmall)
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                speciesOptions.forEach { candidate ->
+                                    val sp = candidate["species_id"].orEmpty()
+                                    AssistChip(onClick = {
+                                        onReviewTagChange(currentImageId, sp, true, selectedSubjectIndex)
+                                    }, label = { Text(sp + " · SA " +
+                                        candidate["trait_ids"].orEmpty()) })
+                                }
+                            }
+                        }
+                        Text(
+                            "Correct character identities using canonical Character Knowledge names or IDs, separated by | in subject order. Series is derived automatically.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        OutlinedTextField(
+                            value = correctedCharacters,
+                            onValueChange = { correctedCharacters = it },
+                            label = { Text("Canonical character name(s) or ID(s)") },
+                            placeholder = { Text("Separate multiple characters with |") },
+                            enabled = !markOriginalCharacter,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        TextButton(onClick = { markOriginalCharacter = !markOriginalCharacter }) {
+                            Text(if (markOriginalCharacter) "Original Character selected" else "Mark as Original Character")
+                        }
+                        Button(
+                            onClick = {
+                                onCorrect(id, correctedCharacters, markOriginalCharacter, selectedSubjectIndex)
+                            },
+                            enabled = markOriginalCharacter || correctedCharacters.isNotBlank(),
+                        ) {
+                            Text("Apply correction")
+                        }
+                    } else if(showTagEditing) {
+                        // Metadata remains contextual, not a required confirmation.
+                        item.entries
+                            .filter { it.key in setOf(
+                                "image_id", "review_type", "automation_state",
+                                "pipeline_complete", "organization_complete",
+                                "canonical_tag_count", "last_updated_ms",
+                            ) }
+                            .forEach { entry ->
+                                Text(entry.key.toString() + ": " +
+                                    entry.value.toString().take(140),
+                                    style = MaterialTheme.typography.bodySmall)
+                            }
+                    }
+
+                    TextButton(onClick={showNote=!showNote}){
+                        Text(if(showNote)"Hide correction note" else "Add correction note")
+                    }
+                    if(showNote)OutlinedTextField(
+                        value = reviewNote,
+                        onValueChange = { reviewNote = it.take(1000) },
+                        label = { Text("Your correction or explanation") },
+                        placeholder = { Text(if (reviewType == "visual_variant")
+                            "Different skin tone, variant, detail, composition…"
+                            else "Describe what the automation got wrong") },
+                        modifier = Modifier.fillMaxWidth(),
+                        minLines = 2,
+                        maxLines = 4,
+                    )
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        if(showNote)TextButton(onClick = { onSaveNote(id, reviewNote) },
+                            enabled = !busy && reviewNote.isNotBlank()) {
+                            Text("Save explanation")
+                        }
+                        if (!isCharacterReview) {
+                            Button(onClick = { onApprove(id, reviewNote) }, enabled = !busy) {
+                                Text(when (reviewType) {
+                                    "junk_candidate" -> "Confirm Junk and move"
+                                    "visual_variant" -> "Confirm related variant"
+                                    "visual_observation_review" -> "Finish review"
+                                    else -> "Accept"
+                                })
+                            }
+                        }
+                        val canonicalDecisionPending = reviewType in setOf(
+                            "character_resolution", "runtime_failure",
+                            "visual_observation_review", "organization_unresolved",
+                            "organization_failure",
+                        ) && canonicalMissing.isNotEmpty()
+                        Button(
+                            onClick = { onReject(id, reviewNote) },
+                            enabled = !busy && !canonicalDecisionPending,
+                        ) {
+                            Text(when {
+                                reviewType == "junk_candidate" -> "Keep original (not Junk)"
+                                reviewType == "visual_variant" -> "Keep as distinct"
+                                canonicalDecisionPending -> "Complete required tags first"
+                                else -> "Reject"
+                            })
+                        }
+                    }
+                }
+            }
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                AssistChip(onClick = { currentIndex = (boundedIndex - 1).coerceAtLeast(0) },
+                    enabled = boundedIndex > 0, label = { Text("Previous") })
+                if (boundedIndex == visibleItems.lastIndex && visibleItems.size == 250) {
+                    val time = (item["updated_at_ms"] as? Number)?.toLong()
+                    val reviewId = item["id"]?.toString()?.toLongOrNull()
+                    AssistChip(onClick = {
+                        if (time != null && reviewId != null) {
+                            pageLoading = true
+                            olderItems = emptyList()
+                            currentIndex = 0
+                            pageStarts = pageStarts + longArrayOf(time, reviewId)
+                        }
+                    }, enabled = time != null && reviewId != null, label = { Text("Older reviews") })
+                } else {
+                    AssistChip(onClick = { currentIndex = (boundedIndex + 1).coerceAtMost(visibleItems.lastIndex) },
+                        enabled = boundedIndex < visibleItems.lastIndex, label = { Text("Next unresolved") })
+                }
+                Box{
+                    TextButton(onClick={batchOptions=true}){Text("More")}
+                    DropdownMenu(expanded=batchOptions,onDismissRequest={batchOptions=false}){
+                        val remaining = visibleItems.drop(boundedIndex)
+                        val eligibleApprovals = remaining.filter { it["review_type"] !in setOf(
+                            "visual_observation_review", "visual_variant", "character_resolution",
+                        ) }.map { it.reviewItemId() }.filter(String::isNotBlank)
+                        val optionalRejections = remaining.filter { it["review_type"] !in setOf(
+                            "character_resolution", "runtime_failure", "visual_observation_review",
+                            "organization_unresolved", "organization_failure",
+                        ) }.map { it.reviewItemId() }.filter(String::isNotBlank)
+                        if (!isCharacterReview && !isQwenVisualReview) {
+                            DropdownMenuItem(text={Text("Accept eligible remaining")},enabled=!busy&&eligibleApprovals.isNotEmpty(),onClick={
+                                batchOptions=false
+                                onResolveMany(eligibleApprovals, "approve")
+                            })
+                        }
+                        DropdownMenuItem(text={Text("Reject optional remaining")},enabled=!busy&&optionalRejections.isNotEmpty(),onClick={
+                            batchOptions=false
+                            onResolveMany(optionalRejections, "reject")
+                        })
+                        DropdownMenuItem(text={Text("Discard all Review notices")},enabled=!busy,onClick={
+                            batchOptions=false;confirmDiscardAll=true
+                        })
+                    }
+                }
+            }
+        }
+
 
         if (confirmDiscardAll) {
             AlertDialog(
@@ -3984,7 +4041,7 @@ private fun RecognitionWorkbenchScreen(
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Text("AI Workbench", style = MaterialTheme.typography.headlineMedium)
+        if(!LocalEmbeddedCore.current)Text("AI Workbench", style = MaterialTheme.typography.headlineMedium)
 
         Card(modifier = Modifier.fillMaxWidth()) {
             Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -4141,7 +4198,7 @@ private fun AiTaskFilterScreen(
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Text(title, style = MaterialTheme.typography.headlineMedium)
+        if(!LocalEmbeddedCore.current)Text(title, style = MaterialTheme.typography.headlineMedium)
         Text("Matching tasks: ${filtered.size}")
 
         if (filtered.isEmpty()) {
@@ -4290,6 +4347,7 @@ private fun AiAutomationScreen(
                         status == "pausing" -> "Finishing current image"
                         status == "paused" -> "Paused"
                         status == "stopping" -> "Stopping"
+                        status == "no_work" || (status == "completed" && total == 0) -> "No eligible artwork"
                         status == "completed" -> "Finished"
                         status == "completed_with_errors" -> "Finished with unresolved items"
                         status == "failed" -> "Needs attention"
@@ -4576,7 +4634,7 @@ private fun AiModelManagerScreen(
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text("Models", style = MaterialTheme.typography.headlineMedium)
+            if(!LocalEmbeddedCore.current)Text("Models", style = MaterialTheme.typography.headlineMedium)
             Text(
                 "${state.aiInstalledModels.size} installed · ${executionReadyModels.size} execution-ready",
                 style = MaterialTheme.typography.bodyMedium,
@@ -5028,7 +5086,7 @@ private fun KnowledgePackManagerScreen(
             .padding(horizontal = 14.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Text("Knowledge Management", style = MaterialTheme.typography.headlineMedium)
+        if(!LocalEmbeddedCore.current)Text("Knowledge Management", style = MaterialTheme.typography.headlineMedium)
 
         Card(modifier = Modifier.fillMaxWidth()) {
             Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -5182,7 +5240,7 @@ private fun FusionDatabaseScreen(
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text("Fusion", style = MaterialTheme.typography.headlineMedium)
+            if(!LocalEmbeddedCore.current)Text("Fusion", style = MaterialTheme.typography.headlineMedium)
             Text(
                 "Library health and maintenance",
                 style = MaterialTheme.typography.bodyMedium,
@@ -5288,7 +5346,7 @@ private fun RuntimeLogsScreen(
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Text("Logs", style = MaterialTheme.typography.headlineMedium)
+        if(!LocalEmbeddedCore.current)Text("Logs", style = MaterialTheme.typography.headlineMedium)
 
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Button(onClick = onRefresh) { Text("Refresh") }
@@ -5456,7 +5514,7 @@ private fun SearchScreen(
             .padding(horizontal = 14.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        Text(if (mode == "semantic") "Semantic search" else "Search", style = MaterialTheme.typography.headlineMedium)
+        if(!LocalEmbeddedCore.current)Text(if (mode == "semantic") "Semantic search" else "Search", style = MaterialTheme.typography.headlineMedium)
 
         OutlinedTextField(
             value = query,
@@ -5698,7 +5756,7 @@ private fun SettingsScreen(
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
-        Text("Settings", style = MaterialTheme.typography.headlineMedium)
+        if(!LocalEmbeddedCore.current)Text("Settings", style = MaterialTheme.typography.headlineMedium)
         Card(modifier = Modifier.fillMaxWidth()) {
             Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text("Artwork library", style = MaterialTheme.typography.titleMedium)
@@ -5787,7 +5845,7 @@ private fun StatisticsScreen(
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Text("Statistics", style = MaterialTheme.typography.headlineMedium)
+        if(!LocalEmbeddedCore.current)Text("Statistics", style = MaterialTheme.typography.headlineMedium)
 
         Button(onClick = onRefresh) {
             Text("Refresh Statistics")
@@ -6061,7 +6119,7 @@ private fun MapListScreen(
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Text(title, style = MaterialTheme.typography.headlineMedium)
+        if(!LocalEmbeddedCore.current)Text(title, style = MaterialTheme.typography.headlineMedium)
         if (!subtitle.isNullOrBlank()) {
             Text(subtitle)
         }
@@ -6310,7 +6368,7 @@ private fun TagScreen(
         modifier = Modifier.fillMaxSize().padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Text("Tags", style = MaterialTheme.typography.headlineMedium)
+        if(!LocalEmbeddedCore.current)Text("Tags", style = MaterialTheme.typography.headlineMedium)
         Text(
             "Create and organize tags directly in your library.",
             style = MaterialTheme.typography.bodyMedium,
@@ -6478,7 +6536,7 @@ private fun AsterionAboutScreen(onNavigate: (AppDestination) -> Unit) {
                 .height(260.dp),
             contentScale = ContentScale.Fit,
         )
-        Text("AsterionCore", style = MaterialTheme.typography.headlineMedium)
+        if(!LocalEmbeddedCore.current)Text("AsterionCore", style = MaterialTheme.typography.headlineMedium)
         Text(
             "Illustration intelligence, organized.",
             style = MaterialTheme.typography.bodyMedium,
@@ -6608,7 +6666,7 @@ private fun FileManagerScreen(
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Text("File Manager", style = MaterialTheme.typography.headlineMedium)
+        if(!LocalEmbeddedCore.current)Text("File Manager", style = MaterialTheme.typography.headlineMedium)
         Text("Select folders and images, then run SAF file operations from the right panel.")
 
         Row(
@@ -7146,6 +7204,9 @@ private fun ImageTile(
     val source = model as? String
     val originalSource = artworkSource ?: fallbackModel?.takeIf(String::isNotBlank) ?: source
     val alternate = fallbackModel?.takeIf(String::isNotBlank) ?: originalSource
+    val sharedPreview = LocalNexusArtworkPreviewRenderer.current
+    if (preferPreview && !originalSource.isNullOrBlank() && sharedPreview != null &&
+        sharedPreview(originalSource, contentDescription, modifier, contentScale, showRetry, onDecodedAspectRatio)) return
     var attempt by remember(model, fallbackModel, preferPreview) { mutableStateOf(0) }
     val preferStoredPreview = preferPreview
     // A content:// gallery tile must not start a full-resolution remote
@@ -7179,6 +7240,7 @@ private fun ImageTile(
         }
     }
     Box(modifier = modifier, contentAlignment = Alignment.Center) {
+    if (resolvedModel == null && !imageFailed) CircularProgressIndicator(modifier=Modifier.size(24.dp),strokeWidth=2.dp)
     if (resolvedModel != null) androidx.compose.runtime.key(attempt) { AsyncImage(
         model = resolvedModel,
         contentDescription = contentDescription,

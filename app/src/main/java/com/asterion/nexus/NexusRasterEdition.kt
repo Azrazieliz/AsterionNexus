@@ -36,20 +36,20 @@ internal object NexusRasterEdition{
         }
         out.toByteArray()
     }
-    private fun raster(bytes:ByteArray):Bitmap{
+    private fun raster(bytes:ByteArray,native:Boolean=false):Bitmap{
         val options=BitmapFactory.Options().apply{inJustDecodeBounds=true}
         BitmapFactory.decodeByteArray(bytes,0,bytes.size,options)
         require(options.outWidth>0&&options.outHeight>0){"Source page is not decodable"}
+        if(native)require(options.outWidth.toLong()*options.outHeight<=12_000_000L){"Native page exceeds safe processing memory; tiled processing required"}
         var sample=1
-        while(maxOf(options.outWidth,options.outHeight)/sample>2048||
-            options.outWidth.toLong()/sample*(options.outHeight.toLong()/sample)>4_194_304L)sample*=2
+        while(!native&&(maxOf(options.outWidth,options.outHeight)/sample>2048||
+            options.outWidth.toLong()/sample*(options.outHeight.toLong()/sample)>4_194_304L))sample*=2
         return BitmapFactory.decodeByteArray(bytes,0,bytes.size,BitmapFactory.Options().apply{
             inSampleSize=sample;inPreferredConfig=Bitmap.Config.ARGB_8888
         })?:error("Page decoding failed")
     }
-    private interface Pages:Closeable{val count:Int;fun page(i:Int):Bitmap}
-    private fun open(context:Context,item:NexusRegistry.Item):Pages{
-        val registry=NexusRegistry(context)
+    internal interface Pages:Closeable{val count:Int;fun page(i:Int):Bitmap}
+    internal fun open(context:Context,item:NexusRegistry.Item,native:Boolean=false):Pages{
         val uri=NexusLibraryProvider.uriFor(context,item.sha256)
         if(item.mime=="application/pdf"){
             val fd=context.contentResolver.openFileDescriptor(uri,"r")?:error("PDF original unavailable")
@@ -66,10 +66,10 @@ internal object NexusRasterEdition{
             }
         }
         if(NexusRarBook.supported(item.mime)){
-            val rar=NexusRarBook(registry.original(item))
+            val rar=NexusCloudRetention.openRar(context,item)
             return object:Pages{
                 override val count=rar.count()
-                override fun page(i:Int)=raster(rar.page(i))
+                override fun page(i:Int)=raster(rar.page(i),native)
                 override fun close(){rar.close()}
             }
         }
@@ -79,7 +79,7 @@ internal object NexusRasterEdition{
             override fun page(i:Int):Bitmap{
                 val path=Uri.parse(comic.archiveEntry(i)).encodedPath?:error("Comic page path missing")
                 val response=comic.response(path)?:error("Comic page unavailable")
-                return raster(bounded(response.data?:error("Comic page data missing")))
+                return raster(bounded(response.data?:error("Comic page data missing")),native)
             }
             override fun close(){comic.close()}
         }

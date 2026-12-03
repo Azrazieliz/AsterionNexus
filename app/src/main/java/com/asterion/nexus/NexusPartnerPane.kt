@@ -100,19 +100,37 @@ internal fun NexusPartnerPane(){
 
 object NexusPartnerActions{
     private val worker=Executors.newSingleThreadExecutor()
-    fun show(activity:Activity,uri:Uri){
-        val sha=uri.lastPathSegment?:return
+    fun show(activity:Activity,uri:Uri,title:String,mime:String){
+        val context=activity.applicationContext
+        val stop=java.util.concurrent.atomic.AtomicBoolean()
+        val progress=NativeAlertDialog.Builder(activity).setTitle("Preparing asset access")
+            .setMessage("Checking the selected original and compatible specialists")
+            .setNegativeButton("Cancel"){_,_->stop.set(true)}.create()
+        progress.setOnCancelListener{stop.set(true)}
+        progress.show()
         worker.execute{
             val result=runCatching{
-                val item=NexusRegistry(activity).find(sha)?:error("Verified local item required")
-                val choices=NexusPartnerBridge.discover(activity).filter{it.approved}.flatMap{p->
-                    runCatching{NexusPartnerBridge.capabilities(activity,p)}.getOrDefault(emptyList())
+                val registry=NexusRegistry(context)
+                val item=if(uri.authority==com.openlocal.office.core.FgTeraboxDocumentsProvider.AUTHORITY){
+                    val known=NexusCloudIdentity.known(context,uri)?.let(registry::find)
+                    known?:NexusCloudIdentity.verify(context,uri,title,mime,
+                        {stop.get()||activity.isDestroyed||activity.isFinishing}){read,total->
+                        activity.runOnUiThread{
+                            if(progress.isShowing)progress.setMessage("Verifying original · "+
+                                android.text.format.Formatter.formatFileSize(activity,read)+" / "+
+                                android.text.format.Formatter.formatFileSize(activity,total))
+                        }
+                    }
+                }else registry.find(uri.lastPathSegment)?:error("Verified original unavailable")
+                val choices=NexusPartnerBridge.discover(context).filter{it.approved}.flatMap{p->
+                    runCatching{NexusPartnerBridge.capabilities(context,p)}.getOrDefault(emptyList())
                         .filter{NexusPartnerBridge.supports(it,item)}.map{p to it}
                 }
                 item to choices
             }
             activity.runOnUiThread{
-                if(activity.isFinishing||activity.isDestroyed)return@runOnUiThread
+                if(progress.isShowing)progress.dismiss()
+                if(stop.get()||activity.isFinishing||activity.isDestroyed)return@runOnUiThread
                 result.onFailure{NativeAlertDialog.Builder(activity).setMessage(it.message?:"Discovery failed").setPositiveButton("OK",null).show()}
                 result.onSuccess{(item,choices)->
                     if(choices.isEmpty()){

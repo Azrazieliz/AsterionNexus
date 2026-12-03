@@ -513,7 +513,7 @@ object NovelEpubService {
     private fun commit(context:Context,file:File,title:String,asZip:Boolean,source:String):String {
         val extension=if(asZip)".zip" else ".epub"
         val item=file.inputStream().use{input->
-            com.asterion.nexus.NexusRegistry(context).ingest(input,safeName(title)+extension,
+            com.asterion.nexus.NexusRegistry(context).ingestForPublication(input,safeName(title)+extension,
                 if(asZip)"application/zip" else "application/epub+zip",
                 "nexus-novel","owner",source,file.length(),null)
         }

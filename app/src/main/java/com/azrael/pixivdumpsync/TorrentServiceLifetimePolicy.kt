@@ -12,4 +12,11 @@ internal object TorrentServiceLifetimePolicy {
 
     fun mayStop(transfers:Int,metadata:Int,exports:Int,cleanup:Int=0):Boolean =
         transfers==0 && metadata==0 && exports==0 && cleanup==0
+
+    /** A failed or interrupted JNI shutdown must leave the persisted
+     * running marker intact for the original reboot incident policy. */
+    fun completeNativeRequest(shutdown:()->Unit,recordFinished:()->Unit){
+        shutdown()
+        recordFinished()
+    }
 }

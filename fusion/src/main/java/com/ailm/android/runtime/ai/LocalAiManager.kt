@@ -116,8 +116,8 @@ class LocalAiManager(
     @Volatile
     private var initialized = false
 
-    @Volatile
-    private var bundledTaggerInstallRequested = false
+    private val bundledTaggerInstall = BundledModelInstallGate()
+    fun bundledArtworkTaggerState():String=bundledTaggerInstall.state
 
     fun initialize() {
         if (initialized) {
@@ -178,13 +178,12 @@ class LocalAiManager(
     }
 
     fun requestBundledArtworkTaggerInstallation() {
-        if (!initialized || bundledTaggerInstallRequested) return
-        synchronized(this) {
-            if (bundledTaggerInstallRequested) return
-            bundledTaggerInstallRequested = true
-        }
-        runCatching { bootstrapBundledArtworkTagger() }.onFailure {
-            Log.e(TAG, "Deferred bundled visual model setup could not start", it)
+        if (!initialized || !bundledTaggerInstall.begin(android.os.SystemClock.elapsedRealtime())) return
+        runtimeScope.launch(Dispatchers.IO) {
+            runCatching { bootstrapBundledArtworkTagger() }.onFailure {
+                bundledTaggerInstall.finish("failed", android.os.SystemClock.elapsedRealtime())
+                Log.e(TAG, "Bundled visual model setup will retry after cooldown", it)
+            }
         }
     }
 
@@ -199,19 +198,25 @@ class LocalAiManager(
         // the earlier installed artifact intact and admit this upgrade as a
         // distinct version so existing users actually receive new RT labels.
         val version = "3.0.1"
-        if (repository.getModel(modelId, version)?.let(::modelArtifactsPresent) == true) return
+        if (repository.getModel(modelId, version)?.let(::modelArtifactsPresent) == true &&
+            modelTaskExecutionReadiness(modelId,version,"tag_prediction")["ready"]==true){
+            bundledTaggerInstall.finish("ready", android.os.SystemClock.elapsedRealtime()); return
+        }
         val assetName = "bundled_wd_vit_v3.zip"
         if (appContext.assets.list("")?.contains(assetName) != true) {
+            bundledTaggerInstall.finish("unavailable", android.os.SystemClock.elapsedRealtime())
             Log.w("AsterionBundledTagger", "Alternate bundled model asset is missing")
             return
         }
-        runtimeScope.launch(Dispatchers.IO) {
             runCatching {
                 val stagingDir = File(appContext.filesDir, "bundled-model-staging").apply { mkdirs() }
                 // Do not reuse a v3.0.0 staging ZIP when this APK supplies
                 // the corrected dedicated SFW/Ecchi/NSFW rating head.
                 val staged = File(stagingDir, "bundled_wd_vit_v3_3_0_1.zip")
-                if (!staged.isFile || staged.length() == 0L) {
+                // A failed/interrupted prior import may leave a corrupt ZIP.
+                // Recreate only this private staging copy from this APK's asset;
+                // existing installed models and owner model files stay intact.
+                run {
                     val temporary = File(stagingDir, "$assetName.part")
                     temporary.delete()
                     appContext.assets.open(assetName).use { input ->
@@ -220,6 +225,7 @@ class LocalAiManager(
                     check(temporary.isFile && temporary.length() > 300_000_000L) {
                         "Bundled visual model is truncated"
                     }
+                    check(!staged.exists() || staged.delete()) { "Bundled model staging could not be replaced" }
                     check(temporary.renameTo(staged)) { "Bundled model staging could not be finalized" }
                 }
                 val installed = importLocalModel(
@@ -239,11 +245,12 @@ class LocalAiManager(
                     "Bundled visual model not execution ready: ${readiness["message"]}"
                 }
                 staged.delete()
+                bundledTaggerInstall.finish("ready", android.os.SystemClock.elapsedRealtime())
                 Log.i("AsterionBundledTagger", "Installed and registered WD ViT v3 for native Fusion tagging")
             }.onFailure { error ->
+                bundledTaggerInstall.finish("failed", android.os.SystemClock.elapsedRealtime())
                 Log.e("AsterionBundledTagger", "Bundled visual classifier is not ready", error)
             }
-        }
     }
 
     fun executionChain(): Map<String, Any> {
@@ -1428,13 +1435,13 @@ class LocalAiManager(
         )
     }
 
-    fun cancelActiveAutomationInference() {
-        // Generative Qwen backend has been retired; ONNX/TFLite stages are
-        // bounded by their own dispatcher and worker cancellation.
+    fun cancelActiveAutomationInference(beforeGeneration: Long) {
+        NativeInferenceCancellation.cancelAutomation(beforeGeneration)
     }
 
     fun resetActiveAutomationInferenceCancellation() {
-        // No resident Qwen generation or native cancellation flag remains.
+        // Each request owns fresh RunOptions; no cancelled flag can leak into
+        // the next image or an independent selected-image request.
     }
 
     fun cancelTask(taskId: String): Boolean {
@@ -1822,29 +1829,11 @@ class LocalAiManager(
             finalStageModel = stageModel
 
             if (inlineAutomation) {
-                // Runs the REAL model backend, not a simulated result. Dispatch
-                // atomically changes pending->running, so no duplicate execution.
-                // The direct native call is synchronous. A timeout checked
-                // only AFTER dispatch could not stop a 10+ minute generation.
-                // Signal the active llama.cpp cancellation flag at the actual
-                // deadline. No model files, checkpoints or source images change.
-                val nativeWatchdog = if (stageType in setOf("captioning", "tag_prediction")) {
-                    java.util.concurrent.Executors.newSingleThreadScheduledExecutor { runnable ->
-                        Thread(runnable, "asterion-native-deadline").apply { isDaemon = true }
-                    }
-                } else null
-                val timeoutTask = nativeWatchdog?.schedule({
-                    Log.w(TAG, "Native inference deadline reached for $stageType")
-                    cancelActiveAutomationInference()
-                }, timeoutMs.coerceAtLeast(1L), java.util.concurrent.TimeUnit.MILLISECONDS)
-                val directError = try {
-                    runCatching {
-                        runBlocking { taskDispatcher.dispatch(task) }
-                    }.exceptionOrNull()
-                } finally {
-                    timeoutTask?.cancel(false)
-                    nativeWatchdog?.shutdownNow()
-                }
+                // The runtime gateway owns a per-request native deadline and
+                // real ONNX termination. It cannot cancel an unrelated image.
+                val directError = runCatching {
+                    runBlocking { taskDispatcher.dispatch(task) }
+                }.exceptionOrNull()
                 if (directError != null) {
                     executionScheduler.cancelTask(task.taskId)
                     val message = "Direct model runtime failed: " +

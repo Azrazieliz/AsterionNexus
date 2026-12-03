@@ -76,6 +76,7 @@ class LocalRepository(
             values,
             SQLiteDatabase.CONFLICT_IGNORE,
         )
+        NexusArtworkCatalogStore.rememberFolderScope(database.writableDatabase, folderUri)
     }
 
     fun setFolderEnabled(folderUri: String, enabled: Boolean): Boolean {
@@ -88,6 +89,7 @@ class LocalRepository(
             "folder_uri = ?",
             arrayOf(folderUri),
         )
+        if (count > 0) NexusArtworkCatalogStore.rememberFolderScope(database.writableDatabase, folderUri)
         return count > 0
     }
 
@@ -217,19 +219,20 @@ class LocalRepository(
         tagsText: String = "",
         taxonomyText: String = "",
         metadataText: String = "",
+        detectRename: Boolean = true,
     ): ImageUpsertResult {
         if (node.isDirectory) {
             return ImageUpsertResult(imageId = 0, needsAiProcessing = false)
         }
 
         val existing = readImagePreferences(node.uri)
-            ?: findUniqueRenameCandidate(
+            ?: if (detectRename) findUniqueRenameCandidate(
                 folderUri = folderUri,
                 newUri = node.uri,
                 sizeBytes = metadata.sizeBytes ?: node.sizeBytes,
                 modifiedAtMs = metadata.modifiedAtMs ?: node.lastModifiedMs,
                 currentScanStartedAtMs = scannedAtMs,
-            )
+            ) else null
         // For unchanged files only refresh scan presence, preserving all
         // tags, dimensions, classifications, previews and FTS search tokens.
         // This is the dominant path in repeated 100k+ image scans.
@@ -864,7 +867,7 @@ class LocalRepository(
     fun reviewQueue(limit: Int = 250, beforeTime: Long = Long.MAX_VALUE, beforeId: Long = Long.MAX_VALUE): List<Map<String, Any>> {
         val rows = mutableListOf<Map<String, Any>>()
         val sql = """
-            SELECT r.review_id, r.image_uri, COALESCE(r.image_id, 0), r.status, r.review_type,
+            SELECT r.review_id, CASE WHEN i.image_id IS NOT NULL THEN CASE WHEN i.active=1 AND NOT EXISTS (SELECT 1 FROM nexus_artwork_catalog_bindings nb WHERE nb.image_id=i.image_id AND nb.conflicted=1) AND NOT EXISTS (SELECT 1 FROM nexus_artwork_catalog_exclusions ne WHERE ne.image_id=i.image_id) THEN COALESCE(i.uri,'') ELSE '' END WHEN COALESCE(r.image_id,0)=0 THEN COALESCE(r.image_uri,'') ELSE '' END, COALESCE(r.image_id, 0), r.status, r.review_type,
                    COALESCE(r.reason, ''), r.payload_json, r.correction_json, r.last_updated_ms,
                    COALESCE(i.filename, ''), COALESCE(i.folder_uri, ''),
                    COALESCE(s.state, 'unknown'), COALESCE(s.pipeline_complete, 0),
@@ -881,7 +884,9 @@ class LocalRepository(
                                      AND older.tag_scope != 'character_reference'
                                      AND older.rowid < t.rowid
                                )), ''),
-                   COALESCE(p.metadata_json, '{}')
+                   COALESCE(p.metadata_json, '{}'),
+                   (EXISTS (SELECT 1 FROM nexus_artwork_catalog_bindings nb WHERE nb.image_id=i.image_id AND nb.conflicted=1)
+                    OR EXISTS (SELECT 1 FROM nexus_artwork_catalog_exclusions ne WHERE ne.image_id=i.image_id))
             FROM review_items r
             LEFT JOIN images i ON i.image_id = r.image_id
             LEFT JOIN fusion_automation_state s ON s.image_id = r.image_id
@@ -902,16 +907,22 @@ class LocalRepository(
                 // Stale first-pass errors must not obscure the actual next
                 // required family after the user corrects an earlier field.
                 val originalReason = cursor.getString(5).orEmpty()
-                val visibleReason = if (cursor.getString(4) in setOf("character_resolution", "visual_observation_review") && missingFamilies.isNotEmpty()) {
+                val visibleReason = if (cursor.getInt(17) == 1) {
+                    "The provider identity at this path changed. Previous recognition is retained; the current file cannot be shown as that original."
+                } else if (cursor.getString(4) in setOf("character_resolution", "visual_observation_review") && missingFamilies.isNotEmpty()) {
                     "Next required Fusion family: " +
                         firstMissing.ifBlank { missingFamilies.first() } +
                         ". Remaining: " + missingFamilies.joinToString(", ") +
                         ". Review the affected subject to continue."
                 } else originalReason
+                val currentUri=cursor.getString(1).orEmpty()
                 rows += mapOf(
                     "id" to cursor.getLong(0).toString(),
                     "item_id" to cursor.getLong(0).toString(),
-                    "path" to cursor.getString(1),
+                    "path" to currentUri,
+                    "uri" to currentUri,
+                    "file_url" to currentUri,
+                    "thumbnail_url" to (if(currentUri.isBlank()) "" else durableThumbnailUri(currentUri) ?: currentUri),
                     "image_id" to cursor.getInt(2),
                     "status" to cursor.getString(3),
                     "review_type" to cursor.getString(4),
@@ -1375,6 +1386,7 @@ class LocalRepository(
             WHERE i.active = 1
               AND (i.imported_order < ? OR (i.imported_order = ? AND i.image_id < ?))
               AND cache.image_uri IS NULL
+              AND COALESCE(generation.state,'') != 'evicted'
               AND (generation.state IS NULL OR generation.state != 'failed'
                    OR generation.updated_at_ms < ?)
             ORDER BY i.imported_order DESC, i.image_id DESC
@@ -1413,7 +1425,8 @@ class LocalRepository(
             """
             SELECT COUNT(*) FROM images i
             LEFT JOIN thumbnail_cache cache ON cache.image_uri = i.uri
-            WHERE i.active = 1 AND cache.image_uri IS NULL
+            LEFT JOIN thumbnail_generation_state generation ON generation.image_uri=i.uri
+            WHERE i.active = 1 AND cache.image_uri IS NULL AND COALESCE(generation.state,'')!='evicted'
             """.trimIndent(), emptyArray(),
         ).use { cursor -> if (cursor.moveToFirst()) cursor.getInt(0) else 0 }
 
@@ -1588,7 +1601,12 @@ class LocalRepository(
         return removed
     }
 
+    fun thumbnailCacheUsageBytes():Long=database.readableDatabase.rawQuery("SELECT COALESCE(SUM(size_bytes),0) FROM thumbnail_cache",null).use{if(it.moveToFirst())it.getLong(0) else 0L}
+
     fun pruneThumbnailCache(maxBytes: Long, cacheDir: File): Map<String, Any> {
+        require(maxBytes>=0)
+        val root=cacheDir.canonicalFile
+        fun owned(file:File)=runCatching{file.canonicalFile.parentFile==root && file.name.endsWith(".webp") && !java.nio.file.Files.isSymbolicLink(file.toPath())}.getOrDefault(false)
         var totalBytes = 0L
         val entries = mutableListOf<Triple<String, String, Long>>()
         database.readableDatabase.rawQuery(
@@ -1611,10 +1629,12 @@ class LocalRepository(
                     break
                 }
                 val file = File(path)
-                if (file.exists()) {
-                    file.delete()
-                }
+                // Never delete a catalog original, legacy external path or symlink.
+                if(owned(file) && file.exists() && !file.delete())continue
                 database.writableDatabase.delete("thumbnail_cache", "image_uri = ?", arrayOf(uri))
+                database.writableDatabase.insertWithOnConflict("thumbnail_generation_state",null,ContentValues().apply{
+                    put("image_uri",uri);put("state","evicted");put("updated_at_ms",System.currentTimeMillis());put("last_error","")
+                },SQLiteDatabase.CONFLICT_REPLACE)
                 totalBytes -= size
                 removed += 1
             }
@@ -1628,7 +1648,7 @@ class LocalRepository(
             while (cursor.moveToNext()) {
                 val uri = cursor.getString(0)
                 val path = cursor.getString(1)
-                if (!File(path).exists() || !path.startsWith(cacheDir.absolutePath)) {
+                if (!File(path).exists() || !owned(File(path))) {
                     database.writableDatabase.delete("thumbnail_cache", "image_uri = ?", arrayOf(uri))
                 }
             }

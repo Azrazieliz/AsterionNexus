@@ -3,7 +3,7 @@ package com.azrael.pixivdumpsync
 enum class ArchiveSection(val label:String,val folder:String) {
     ARTWORK("Artwork","Artwork"), COSPLAY("Kyora","Cosplay"),
     VIDEOS("Videos","Videos"), ASSETS("Assets","Assets"),
-    BOOKS("Books","Books"), GAMES("Games","Games")
+    BOOKS("Books","Books"), GAMES("Games","Games"), ALL("Creators","")
 }
 object ArchiveContent {
     fun category(file:ArchiveFile,post:ArchivePost):ArchiveSection {
@@ -33,7 +33,8 @@ object ArchiveContent {
             else ArchiveSection.ARTWORK
     }
     fun filtered(section:ArchiveSection,post:ArchivePost):ArchivePost=
-        post.copy(files=post.files.filter{category(it,post)==section})
+        if(section==ArchiveSection.ALL)post
+        else post.copy(files=post.files.filter{category(it,post)==section})
     fun preview(post:ArchivePost):String?=post.files.firstOrNull{
         it.title.lowercase().substringAfterLast('.') in setOf("jpg","jpeg","png","webp","gif")
     }?.url

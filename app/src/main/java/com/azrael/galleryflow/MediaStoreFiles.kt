@@ -1,12 +1,11 @@
 package com.azrael.galleryflow
 
-import android.content.ContentValues
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
-import android.os.Environment
-import android.provider.MediaStore
+import com.asterion.nexus.NexusCloudPublication
+import com.asterion.nexus.NexusLibraryProvider
 import com.github.junrar.Archive
 import net.lingala.zip4j.ZipFile
 import java.io.File
@@ -43,6 +42,23 @@ internal object GalleryArchiveRefererPolicy {
 }
 
 class MediaStoreFiles(private val context: Context, private val http: HttpClient) {
+    private data class StagedFile(
+        val file:File,val name:String,val mime:String,val bytes:Long,
+        val sha256:String,val averageHash:String?
+    )
+    private data class StagedMember(val media:MediaRef,val staged:StagedFile)
+
+    private fun stage(file:StagedFile,media:MediaRef):DownloadResult {
+        val original=file.file.inputStream().use{input->
+            NexusCloudPublication.stage(context,input,file.name,file.mime,"kyora",
+                media.source.wireName+":"+media.galleryStableId+":"+media.stableId,file.bytes,file.sha256)
+        }
+        return DownloadResult(NexusLibraryProvider.uriFor(context,original.sha256).toString(),
+            file.name,file.mime,file.bytes,file.sha256,file.averageHash)
+    }
+
+    private fun tempOriginal():File=File.createTempFile("kyora-original-",".part",context.cacheDir)
+
     fun exists(contentUri: String?): Boolean {
         if (contentUri.isNullOrBlank()) return false
         return runCatching {
@@ -58,19 +74,19 @@ class MediaStoreFiles(private val context: Context, private val http: HttpClient
         }.getOrDefault(false)
     }
 
-    fun download(entity: EntityRecord, gallery: GalleryMeta, media: MediaRef): DownloadOutcome {
+    fun download(gallery: GalleryMeta, media: MediaRef): DownloadOutcome {
         if (!SyncControl.checkpoint()) throw SyncCancelledException()
-        if(media.kind==MediaKind.ARCHIVE)
-            SyncControl.updateMessage("Resolving selected archive · "+gallery.title.take(90))
+        SyncControl.updateMessage("Resolving original file · "+gallery.title.take(90))
         val resolved = if (media.provider.equals("SoraFolder", ignoreCase = true)) {
-            SoraFolderWebResolver(context).resolve(media.url)
+            ResolvedGalleryOriginal(SoraFolderWebResolver(context).resolve(media.url))
         } else {
-            http.resolveDownloadUrl(media.url, media.referer, media.provider)
+            http.resolveOriginalTarget(media.url, media.referer, media.provider)
         }
-        val resolvedReferer = GalleryArchiveRefererPolicy.preferred(media)
-        if(media.kind==MediaKind.ARCHIVE)
-            SyncControl.updateMessage("Opening selected archive · "+gallery.title.take(90))
-        openWithFallback(media, resolved, resolvedReferer).use { response ->
+        // Keep the actual published share reference through the HTTP open.
+        // Never substitute a guessed reference after a resolved share denial.
+        val resolvedReferer = resolved.publisherReferer?:GalleryArchiveRefererPolicy.preferred(media)
+        SyncControl.updateMessage("Opening original file · "+gallery.title.take(90))
+        openWithFallback(media, resolved.url, resolvedReferer,resolved.publisherReferer!=null).use { response ->
             val responseMime = response.contentType?.lowercase()
             if (media.kind == MediaKind.ARCHIVE && responseMime?.startsWith("text/html") == true) {
                 throw InteractiveProviderRequiredException(media.provider ?: "Archive provider", response.finalUrl)
@@ -87,15 +103,16 @@ class MediaStoreFiles(private val context: Context, private val http: HttpClient
             val ext = extensionFor(mime, dispositionName ?: response.finalUrl, media.kind)
             val filename = FlatStoragePolicy.filename(media, ext)
 
-            val uri = createRow(filename, mime, relativePath(entity, gallery))
+            SyncControl.updateMessage("Receiving original bytes · "+gallery.title.take(90))
+            val file = tempOriginal()
             val digest = MessageDigest.getInstance("SHA-256")
             var bytes = 0L
             val signature=ByteArray(40)
             var signatureSize=0
             var lastProgress=0L
-            var extracted:List<ExtractedDownload> = emptyList()
+            var extracted:List<StagedMember> = emptyList()
             try {
-                context.contentResolver.openOutputStream(uri, "w")!!.use { out ->
+                file.outputStream().buffered().use { out ->
                     val buffer = ByteArray(DEFAULT_BUFFER_SIZE * 4)
                     while (true) {
                         if (!SyncControl.checkpoint()) throw SyncCancelledException()
@@ -109,13 +126,13 @@ class MediaStoreFiles(private val context: Context, private val http: HttpClient
                         }
                         digest.update(buffer, 0, read)
                         bytes += read
-                        if(media.kind==MediaKind.ARCHIVE){
+                        if(media.kind!=MediaKind.IMAGE){
                             val now=android.os.SystemClock.elapsedRealtime()
                             if(now-lastProgress>=2000L){
                                 lastProgress=now
                                 val total=if(response.contentLength>0)
                                     " / "+(response.contentLength/1048576L)+" MiB" else ""
-                                SyncControl.updateMessage("Archive transfer · "+
+                                SyncControl.updateMessage("Original transfer · "+
                                     (bytes/1048576L)+" MiB"+total+" · "+gallery.title.take(60))
                             }
                         }
@@ -124,33 +141,26 @@ class MediaStoreFiles(private val context: Context, private val http: HttpClient
                 if (bytes <= 0L || (response.contentLength > 0L && bytes != response.contentLength))
                     throw java.io.IOException("Incomplete download: " + bytes + " of " + response.contentLength)
                 OriginalPayloadVerifier.verify(media.kind,bytes,signature,signatureSize)
-                val primary = DownloadResult(
-                    contentUri = uri.toString(),
-                    filename = filename,
-                    mimeType = mime,
-                    bytes = bytes,
-                    sha256 = digest.digest().joinToString("") { byte -> "%02x".format(byte) },
-                    aHash64 = if (mime.startsWith("image/")) averageHash64(uri) else null
-                )
+                val primary=StagedFile(file,filename,mime,bytes,
+                    digest.digest().joinToString(""){byte->"%02x".format(byte)},
+                    if(mime.startsWith("image/"))averageHash64(file) else null)
                 if(media.kind==MediaKind.ARCHIVE)
                     SyncControl.updateMessage("Verifying and extracting selected archive · "+gallery.title.take(90))
-                extracted = when {
-                    media.kind != MediaKind.ARCHIVE -> emptyList()
-                    isZip(filename, mime) -> extractZip(entity, gallery, media, uri)
-                    isRar(filename, mime) -> extractRar(entity, gallery, media, uri)
-                    media.archiveVideosOnly || media.expectedArchivePhotos!=null ->
+                extracted=when{
+                    media.kind!=MediaKind.ARCHIVE->emptyList()
+                    isZip(filename,mime)->extractZip(media,{file.inputStream()},verifiedFile=file)
+                    isRar(filename,mime)->extractRar(media,{file.inputStream()},verifiedFile=file)
+                    media.archiveVideosOnly||media.expectedArchivePhotos!=null->
                         throw AdapterException("Archive format is not supported: $filename")
-                    else -> emptyList()
+                    else->emptyList()
                 }
-                // All members have been checked before exposing any new
-                // original. Roll back only rows belonging to this attempt.
-                extracted.forEach { finishRow(Uri.parse(it.result.contentUri)) }
-                finishRow(uri)
-                return DownloadOutcome(primary, extracted)
-            } catch (t: Throwable) {
-                extracted.forEach { delete(it.result.contentUri) }
-                runCatching { context.contentResolver.delete(uri, null, null) }
-                throw t
+                SyncControl.updateMessage("Saving verified original for cloud publication · "+gallery.title.take(70))
+                val accepted=stage(primary,media)
+                val members=extracted.map{ExtractedDownload(it.media,stage(it.staged,it.media))}
+                return DownloadOutcome(accepted,members)
+            }finally{
+                extracted.forEach{it.staged.file.delete()}
+                file.delete()
             }
         }
     }
@@ -158,7 +168,8 @@ class MediaStoreFiles(private val context: Context, private val http: HttpClient
     private fun openWithFallback(
         media: MediaRef,
         resolved: String,
-        preferredReferer: String?
+        preferredReferer: String?,
+        exactPublisherReference:Boolean=false
     ): HttpClient.OpenResponse {
         val referers = linkedSetOf<String?>()
         referers += preferredReferer
@@ -167,8 +178,10 @@ class MediaStoreFiles(private val context: Context, private val http: HttpClient
             val uri = URI(resolved)
             uri.scheme + "://" + uri.host + "/"
         }.getOrNull()
-        referers += root
-        referers += null
+        if(!exactPublisherReference){
+            referers += root
+            referers += null
+        }
 
         var last: Throwable? = null
         for (referer in referers) {
@@ -205,17 +218,8 @@ class MediaStoreFiles(private val context: Context, private val http: HttpClient
         throw last ?: AdapterException("Could not open media URL.")
     }
 
-    fun delete(contentUri: String?) {
-        if (!contentUri.isNullOrBlank()) runCatching {
-            context.contentResolver.delete(Uri.parse(contentUri), null, null)
-        }
-    }
-
-    /** Re-open only an existing exact archive receipt; verify its recorded
-     * SHA-256 while copying into private temporary storage. Publication and
-     * rollback concern only newly recovered members. */
-    internal fun recoverArchiveMembers(entity:EntityRecord,gallery:GalleryMeta,
-                                       archive:MediaRef,record:MediaRecord):List<ExtractedDownload>{
+    /** Re-open an exact recorded archive, then validate any recovered members. */
+    internal fun recoverArchiveMembers(archive:MediaRef,record:MediaRecord):List<ExtractedDownload>{
         require(record.source==archive.source && record.mediaId==archive.stableId &&
             record.galleryId==archive.galleryStableId &&
             record.state==TransferState.COMPLETE){"No matching saved archive"}
@@ -225,23 +229,22 @@ class MediaStoreFiles(private val context: Context, private val http: HttpClient
         require(uri.scheme=="content"){"Invalid saved archive URI"}
         val name=record.filename.orEmpty()
         val mime=context.contentResolver.getType(uri).orEmpty()
+        val open={ context.contentResolver.openInputStream(uri) ?: throw java.io.IOException("Archive unavailable") }
         val members=when{
-            isZip(name,mime)->extractZip(entity,gallery,archive,uri,hash)
-            isRar(name,mime)->extractRar(entity,gallery,archive,uri,hash)
+            isZip(name,mime)->extractZip(archive,open,hash)
+            isRar(name,mime)->extractRar(archive,open,hash)
             else->throw AdapterException("Saved archive format is unsupported")
         }
         try{
-            members.forEach{finishRow(Uri.parse(it.result.contentUri))}
-            return members
-        }catch(t:Throwable){
-            members.forEach{delete(it.result.contentUri)}
-            throw t
+            return members.map{ExtractedDownload(it.media,stage(it.staged,it.media))}
+        }finally{
+            members.forEach{it.staged.file.delete()}
         }
     }
 
-    private fun copyArchiveToTemp(uri:Uri,temp:File,expectedHash:String?){
+    private fun copyArchiveToTemp(open:()->java.io.InputStream,temp:File,expectedHash:String?){
         val digest=MessageDigest.getInstance("SHA-256")
-        context.contentResolver.openInputStream(uri)!!.use{source->
+        open().use{source->
             temp.outputStream().buffered().use{output->
                 val buffer=ByteArray(128*1024)
                 while(true){
@@ -262,16 +265,14 @@ class MediaStoreFiles(private val context: Context, private val http: HttpClient
     }
 
     private fun extractZip(
-        entity: EntityRecord,
-        gallery: GalleryMeta,
-        archive: MediaRef,
-        archiveUri: Uri,
-        expectedHash:String?=null
-    ): List<ExtractedDownload> {
-        val temp = File.createTempFile("galleryflow_", ".zip", context.cacheDir)
-        val createdUris = mutableListOf<Uri>()
+        archive:MediaRef,open:()->java.io.InputStream,expectedHash:String?=null,verifiedFile:File?=null
+    ):List<StagedMember>{
+        require(verifiedFile==null||expectedHash==null){"Previously saved archives require hash revalidation"}
+        // Freshly verified bytes already reside in a private seekable file.
+        val temp = verifiedFile ?: File.createTempFile("galleryflow_", ".zip", context.cacheDir)
+        val createdFiles = mutableListOf<File>()
         try {
-            copyArchiveToTemp(archiveUri,temp,expectedHash)
+            if(verifiedFile==null)copyArchiveToTemp(open,temp,expectedHash)
             val zip = ZipFile(temp)
             if (zip.isEncrypted) {
                 val password = archive.archivePassword?.takeIf { it.isNotBlank() }
@@ -279,7 +280,7 @@ class MediaStoreFiles(private val context: Context, private val http: HttpClient
                 zip.setPassword(password.toCharArray())
             }
 
-            val out = mutableListOf<ExtractedDownload>()
+            val out = mutableListOf<StagedMember>()
             var extractedIndex = 0
             for (header in zip.fileHeaders) {
                 if (!SyncControl.checkpoint()) throw SyncCancelledException()
@@ -292,11 +293,11 @@ class MediaStoreFiles(private val context: Context, private val http: HttpClient
                 if (archive.archiveVideosOnly && kind != MediaKind.VIDEO) continue
                 val base = safeFileName(entryName.substringAfterLast('/').ifBlank { "file.$ext" })
                 val filename = archive.source.wireName + "_" + archive.galleryStableId + "_" + archive.stableId + "_" + (extractedIndex + 1) + "_" + base
-                val uri = createRow(filename, mime, relativePath(entity, gallery))
-                createdUris += uri
+                val file = tempOriginal()
+                createdFiles += file
                 val digest = MessageDigest.getInstance("SHA-256")
                 val bytes = zip.getInputStream(header).use { input ->
-                    writeVerifiedMember(input,uri,kind,header.uncompressedSize,digest)
+                    writeVerifiedMember(input,file,kind,header.uncompressedSize,digest)
                 }
                 val syntheticUrl = "archive:" + archive.normalizedUrl + "#" + entryName
                 val media = MediaRef(
@@ -311,15 +312,10 @@ class MediaStoreFiles(private val context: Context, private val http: HttpClient
                     kind = kind,
                     provider = archive.provider
                 )
-                val result = DownloadResult(
-                    contentUri = uri.toString(),
-                    filename = filename,
-                    mimeType = mime,
-                    bytes = bytes,
-                    sha256 = digest.digest().joinToString("") { byte -> "%02x".format(byte) },
-                    aHash64 = if (mime.startsWith("image/")) averageHash64(uri) else null
-                )
-                out += ExtractedDownload(media, result)
+                val staged=StagedFile(file,filename,mime,bytes,
+                    digest.digest().joinToString(""){byte->"%02x".format(byte)},
+                    if(mime.startsWith("image/"))averageHash64(file) else null)
+                out+=StagedMember(media,staged)
                 extractedIndex++
             }
             verifyArchivePhotos(archive, out)
@@ -329,29 +325,26 @@ class MediaStoreFiles(private val context: Context, private val http: HttpClient
             }
             return out
         } catch (t: Throwable) {
-            createdUris.forEach { runCatching { context.contentResolver.delete(it, null, null) } }
+            createdFiles.forEach { it.delete() }
             throw t
         } finally {
-            runCatching { temp.delete() }
+            if(verifiedFile==null)runCatching { temp.delete() }
         }
     }
 
     private fun extractRar(
-        entity: EntityRecord,
-        gallery: GalleryMeta,
-        archive: MediaRef,
-        archiveUri: Uri,
-        expectedHash:String?=null
-    ): List<ExtractedDownload> {
-        val temp = File.createTempFile("galleryflow_", ".rar", context.cacheDir)
-        val createdUris = mutableListOf<Uri>()
+        archive:MediaRef,open:()->java.io.InputStream,expectedHash:String?=null,verifiedFile:File?=null
+    ):List<StagedMember>{
+        require(verifiedFile==null||expectedHash==null){"Previously saved archives require hash revalidation"}
+        val temp = verifiedFile ?: File.createTempFile("galleryflow_", ".rar", context.cacheDir)
+        val createdFiles = mutableListOf<File>()
         try {
-            copyArchiveToTemp(archiveUri,temp,expectedHash)
+            if(verifiedFile==null)copyArchiveToTemp(open,temp,expectedHash)
 
             val password = archive.archivePassword?.takeIf { it.isNotBlank() }
             val rar = if (password == null) Archive(temp) else Archive(temp, password)
             rar.use { opened ->
-                val out = mutableListOf<ExtractedDownload>()
+                val out = mutableListOf<StagedMember>()
                 var extractedIndex = 0
 
                 while (true) {
@@ -368,12 +361,12 @@ class MediaStoreFiles(private val context: Context, private val http: HttpClient
 
                     val base = safeFileName(entryName.substringAfterLast('/').ifBlank { "file.$ext" })
                     val filename = archive.source.wireName + "_" + archive.galleryStableId + "_" + archive.stableId + "_" + (extractedIndex + 1) + "_" + base
-                    val uri = createRow(filename, mime, relativePath(entity, gallery))
-                    createdUris += uri
+                    val file = tempOriginal()
+                    createdFiles += file
 
                     val digest = MessageDigest.getInstance("SHA-256")
                     val bytes = opened.getInputStream(header).use { input ->
-                        writeVerifiedMember(input,uri,kind,header.fullUnpackSize,digest)
+                        writeVerifiedMember(input,file,kind,header.fullUnpackSize,digest)
                     }
 
                     val syntheticUrl = "archive:" + archive.normalizedUrl + "#" + entryName
@@ -389,15 +382,10 @@ class MediaStoreFiles(private val context: Context, private val http: HttpClient
                         kind = kind,
                         provider = archive.provider
                     )
-                    val result = DownloadResult(
-                        contentUri = uri.toString(),
-                        filename = filename,
-                        mimeType = mime,
-                        bytes = bytes,
-                        sha256 = digest.digest().joinToString("") { byte -> "%02x".format(byte) },
-                        aHash64 = if (mime.startsWith("image/")) averageHash64(uri) else null
-                    )
-                    out += ExtractedDownload(media, result)
+                    val staged=StagedFile(file,filename,mime,bytes,
+                        digest.digest().joinToString(""){byte->"%02x".format(byte)},
+                        if(mime.startsWith("image/"))averageHash64(file) else null)
+                    out+=StagedMember(media,staged)
                     extractedIndex++
                 }
 
@@ -409,19 +397,19 @@ class MediaStoreFiles(private val context: Context, private val http: HttpClient
                 return out
             }
         } catch (t: Throwable) {
-            createdUris.forEach { runCatching { context.contentResolver.delete(it, null, null) } }
+            createdFiles.forEach { it.delete() }
             throw t
         } finally {
-            runCatching { temp.delete() }
+            if(verifiedFile==null)runCatching { temp.delete() }
         }
     }
 
-    private fun writeVerifiedMember(input:java.io.InputStream,uri:Uri,
+    private fun writeVerifiedMember(input:java.io.InputStream,file:File,
                                     kind:MediaKind,declared:Long,digest:MessageDigest):Long {
         val signature=ByteArray(40)
         var signatureSize=0
         var bytes=0L
-        context.contentResolver.openOutputStream(uri,"w")!!.use{output->
+        file.outputStream().buffered().use{output->
             val buffer=ByteArray(DEFAULT_BUFFER_SIZE*4)
             while(true){
                 if(!SyncControl.checkpoint())throw SyncCancelledException()
@@ -443,31 +431,6 @@ class MediaStoreFiles(private val context: Context, private val http: HttpClient
         OriginalPayloadVerifier.verifyArchiveMember(kind,bytes,declared,signature,signatureSize)
         return bytes
     }
-
-    private fun createRow(filename: String, mime: String, relativePath: String): Uri {
-        val values = ContentValues().apply {
-            put(MediaStore.Downloads.DISPLAY_NAME, filename)
-            put(MediaStore.Downloads.MIME_TYPE, mime)
-            put(MediaStore.Downloads.RELATIVE_PATH, relativePath)
-            put(MediaStore.Downloads.IS_PENDING, 1)
-        }
-        return context.contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
-            ?: error("Could not create MediaStore row")
-    }
-
-    private fun finishRow(uri: Uri) {
-        check(context.contentResolver.update(
-            uri,
-            ContentValues().apply { put(MediaStore.Downloads.IS_PENDING, 0) },
-            null,
-            null
-        )==1){"Unable to publish verified original"}
-    }
-
-    // Every media entry, including extracted archive entries, lives in one flat folder.
-    private fun relativePath(entity: EntityRecord, gallery: GalleryMeta): String =
-        CosplayStoragePolicy.relativePath(
-            context.getString(com.azrael.pixivdumpsync.R.string.gallery_download_folder))
 
     private fun safe(value: String): String = value
         .replace(Regex("[\\\\/:*?\"<>|]"), "_")
@@ -523,7 +486,7 @@ class MediaStoreFiles(private val context: Context, private val http: HttpClient
             .find(value)?.groupValues?.get(1)?.trim()?.takeIf { it.isNotBlank() }
     }
 
-    private fun verifyArchivePhotos(archive: MediaRef, files: List<ExtractedDownload>) {
+    private fun verifyArchivePhotos(archive: MediaRef, files: List<StagedMember>) {
         val expected=archive.expectedArchivePhotos
         // Original 4KHD archives still need per-image signature/size
         // verification when the publisher does not disclose a photo count.
@@ -534,13 +497,8 @@ class MediaStoreFiles(private val context: Context, private val http: HttpClient
             throw AdapterException("4KHD official archive contained no original photos")
         SelectedAlbumScope.verifyAdvertisedCount(expected, images.size)
         for(image in images){
-            val first=context.contentResolver.openInputStream(Uri.parse(image.result.contentUri))
-                ?.buffered()?.use { input ->
-                    ByteArray(minOf(image.result.bytes,40L).toInt()).also {
-                        java.io.DataInputStream(input).readFully(it)
-                    }
-                } ?: byteArrayOf()
-            OriginalPayloadVerifier.verify(MediaKind.IMAGE,image.result.bytes,first,first.size)
+            val first=image.staged.file.inputStream().use{it.readNBytes(40)}
+            OriginalPayloadVerifier.verify(MediaKind.IMAGE,image.staged.bytes,first,first.size)
         }
     }
 
@@ -566,12 +524,12 @@ class MediaStoreFiles(private val context: Context, private val http: HttpClient
         else -> null
     }
 
-    private fun averageHash64(uri: Uri): String? = runCatching {
+    private fun averageHash64(file: File): String? = runCatching {
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        context.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
+        file.inputStream().use { BitmapFactory.decodeStream(it, null, bounds) }
         if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return@runCatching null
         val sample = max(1, max(bounds.outWidth / 256, bounds.outHeight / 256))
-        val bitmap = context.contentResolver.openInputStream(uri)?.use {
+        val bitmap = file.inputStream().use {
             BitmapFactory.decodeStream(it, null, BitmapFactory.Options().apply { inSampleSize = sample })
         } ?: return@runCatching null
         bitmap.useBitmap { source ->

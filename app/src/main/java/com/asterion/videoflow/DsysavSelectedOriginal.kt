@@ -53,6 +53,18 @@ internal object DsysavSelectedOriginal {
             uri.path.orEmpty().endsWith(".mpd",ignoreCase=true) &&
             !uri.path.orEmpty().contains("..")
     }
+    /** The selected publisher may renew query signatures on the same MPD
+     * between discovery and the actual transfer. Preserve the recorded
+     * selected resource identity while using the freshly signed URL.
+     * A changed path or host is never silently accepted. */
+    internal fun sameSelectedMpd(previous:String,renewed:String):Boolean {
+        if(!verifiedMpd(previous)||!verifiedMpd(renewed))return false
+        val a=runCatching{URI(previous)}.getOrNull()?:return false
+        val b=runCatching{URI(renewed)}.getOrNull()?:return false
+        return a.scheme==b.scheme && a.host==b.host &&
+            a.port==b.port && a.rawPath==b.rawPath
+    }
+
     private fun digest(algorithm:String,bytes:ByteArray):ByteArray =
         MessageDigest.getInstance(algorithm).digest(bytes)
     private fun hex(bytes:ByteArray)=bytes.joinToString("") {
@@ -66,6 +78,19 @@ internal object DsysavSelectedOriginal {
             SecretKeySpec(KEY,"AES"),IvParameterSpec(IV))
         return cipher.doFinal(input)
     }
+    internal data class HttpSignatureInput(val parameters:String,val canonical:String)
+    /** HTTP Message Signatures cover the actual POST URI, not the
+     * encrypted payload's logical /videos/search route. */
+    internal fun httpSignatureInput(created:Long,id:String,contentDigest:String):HttpSignatureInput {
+        require(id.isNotBlank() && !id.contains('"') && !id.contains('\n'))
+        val params="(\"@method\" \"@target-uri\" \"content-digest\" "+
+            "\"@created\");created=$created;keyid=\"$id\";alg=\"hmac-sha256\""
+        val canonical="\"@method\": POST\n\"@target-uri\": $API\n"+
+            "content-digest: $contentDigest\n\"@created\": $created\n"+
+            "\"@signature-params\": $params"
+        return HttpSignatureInput(params,canonical)
+    }
+
     private fun post(context:Context,article:String,route:String,
                      params:JSONObject,config:JSONObject?=null):String {
         val payload=JSONObject(params.toString())
@@ -79,7 +104,7 @@ internal object DsysavSelectedOriginal {
         val body=JSONObject().put("sign",sign).put("nonce",nonce)
             .put("timestamp",timestamp).put("data",data)
             .toString().toByteArray(Charsets.UTF_8)
-        val conn=(NetworkRoute.javaProxy(context,article)?.let{
+        val conn=(NetworkRoute.javaProxyForSelected(context,article,API)?.let{
             URL(API).openConnection(it)
         }?:URL(API).openConnection()) as HttpURLConnection
         try {
@@ -103,11 +128,9 @@ internal object DsysavSelectedOriginal {
                     throw IOException("DSYSAV selected API signing configuration missing")
                 val created=System.currentTimeMillis()/1000L
                 val contentDigest="sha-256=:"+base(digest("SHA-256",body))+":"
-                val sigParams="(\"@method\" \"@target-uri\" \"content-digest\" "+
-                    "\"@created\");created=$created;keyid=\"$signId\";alg=\"hmac-sha256\""
-                val signingText="\"@method\": POST\n\"@target-uri\": $route\n"+
-                    "content-digest: $contentDigest\n\"@created\": $created\n"+
-                    "\"@signature-params\": $sigParams"
+                val signature=httpSignatureInput(created,signId,contentDigest)
+                val sigParams=signature.parameters
+                val signingText=signature.canonical
                 val mac=Mac.getInstance("HmacSHA256")
                 mac.init(SecretKeySpec(signKey.toByteArray(Charsets.UTF_8),
                     "HmacSHA256"))

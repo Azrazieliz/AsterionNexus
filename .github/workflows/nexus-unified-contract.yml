@@ -1,14 +1,7 @@
 name: Nexus one-app UI contract
 on:
   push:
-    branches: [work/nexus-harmonization-20261126, work/nexus-completion-20261128b]
-    paths:
-      - 'scripts/test_unified_nexus_contract.py'
-      - '.github/workflows/nexus-unified-contract.yml'
-      - 'app/src/main/AndroidManifest.xml'
-      - 'app/src/main/java/com/asterion/nexus/NexusPremiumHomeActivity.kt'
-      - 'app/src/main/java/com/asterion/nexus/NexusUnifiedWorkspace.kt'
-      - 'app/build.gradle.kts'
+    branches: [work/nexus-harmonization-20261126, work/nexus-completion-20261128b, work/nexus-functional-parity-recovery-20261129]
 permissions:
   contents: read
 jobs:

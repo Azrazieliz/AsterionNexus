@@ -3,7 +3,6 @@ package com.azrael.pixivdumpsync
 import android.app.DownloadManager
 import android.content.Context
 import android.net.Uri
-import android.os.Environment
 import com.azrael.galleryflow.HttpClient
 import com.azrael.galleryflow.SiteSession
 import java.net.URI
@@ -133,37 +132,10 @@ internal object VisibleMediaSupport {
                 } else already++
                 continue
             }
-            if(NduSettings.cloudOnly(context)){
-                val ok=runCatching{
-                    CloudOriginalRouting.enqueue(
-                        context,media.url,folder,fileName(media))
-                }.isSuccess
-                if(ok)queued++ else failed++
-                continue
-            }
-            if(!CrossSourceDedup(context).use{it.reserve(media.url)}){already++;continue}
             try{
-                val filename=fileName(media)
-                val req=DownloadManager.Request(Uri.parse(media.url)).apply{
-                    setTitle(filename)
-                    setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS,
-                        "AsterionDownloader/$folder/$filename")
-                    setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
-                    addRequestHeader("User-Agent",HttpClient.USER_AGENT)
-                    SiteSession.cookie(media.url)?.let{addRequestHeader("Cookie",it)}
-                    ResourceDownloads.privacyReferer(media.url,source)?.let{
-                        addRequestHeader("Referer",it)
-                    }
-                }
-                val id=context.getSystemService(DownloadManager::class.java).enqueue(req)
-                CrossSourceDedup(context).use{it.attach(media.url,id)}
-                DirectDownloadTracker.record(context,id,filename,folder,media.url)
-                DirectDownloadRetry.remember(context,id,media.url,folder,filename,source)
-                queued++
-            }catch(t:Exception){
-                CrossSourceDedup(context).use{it.release(media.url)}
-                failed++
-            }
+                if(NexusDownloadStaging.enqueue(context,media.url,folder,fileName(media),source)!=null)queued++
+                else already++
+            }catch(_:Exception){failed++}
         }
         return VisibleMediaResult(queued,already,failed)
     }

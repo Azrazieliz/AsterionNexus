@@ -469,8 +469,10 @@ object KeywordSources {
     private fun broadWebIndex(context:Context,keyword:String,
                               area:VideoSearchArea,page:Int=0):List<RankedHit>{
         val url=webIndexUrl(keyword,area,page)
+        // Both normal and fallback requests must fit the shared route
+        // deadline, rather than letting the second request always expire.
         val response=connection(context,url).ignoreHttpErrors(true)
-            .maxBodySize(3_000_000).timeout(18_000).execute()
+            .maxBodySize(3_000_000).timeout(12_000).execute()
         require(response.statusCode() in 200..299){
             "Web index HTTP "+response.statusCode()
         }
@@ -484,7 +486,7 @@ object KeywordSources {
         check(page==0){"Bing returned no parseable organic page "+(page+1)}
         val rssUrl=webIndexUrl(keyword,area,0)+"&format=rss"
         val rss=connection(context,rssUrl).ignoreHttpErrors(true)
-            .maxBodySize(3_000_000).timeout(12_000).execute()
+            .maxBodySize(3_000_000).timeout(10_000).execute()
         require(rss.statusCode() in 200..299){
             "Bing RSS HTTP "+rss.statusCode()
         }
@@ -508,10 +510,14 @@ object KeywordSources {
 
     fun searchDetailed(context:Context,keyword:String,
                        area:VideoSearchArea=VideoSearchArea.PORN,
-                       indexPage:Int=0):SearchOutcome {
+                       indexPage:Int=0,externalOnly:Boolean=false):SearchOutcome {
         require(keyword.trim().isNotBlank()){"Enter a search term"}
         require(indexPage>=0){"Negative search page"}
-        val providers=searchProviders(context,area)
+        val registered=if(externalOnly)NexusSourceScope.registeredHosts(context) else emptySet()
+        val providers=searchProviders(context,area).filterNot{provider->
+            externalOnly&&provider.kind==SearchProviderKind.HTML&&
+                NexusSourceScope.covered(registered,provider.url.replace("{query}","sample").replace("{name}","sample"))
+        }
         val tasks=ArrayList<Pair<String,()->List<RankedHit>>>()
         // Internet indexes are PRIMARY. Individual provider adapters are
         // optional enrichment, never an allowlist or a prerequisite for search.
@@ -536,15 +542,32 @@ object KeywordSources {
         val errors=ArrayList<String>()
         var finished=0
         var successful=0
+        // Future identity is kept independently of the provider display name:
+        // two configured sources may share a label.
+        val outstanding=linkedMapOf<java.util.concurrent.Future<Triple<String,List<RankedHit>,String?>>,String>()
+        fun consume(future:java.util.concurrent.Future<Triple<String,List<RankedHit>,String?>>){
+            val label=outstanding.remove(future)?:return
+            finished++
+            try{
+                val (_,hits,error)=future.get()
+                collected.addAll(hits)
+                if(error!=null)errors.add(label+": "+error)
+                else successful++
+            }catch(interrupted:InterruptedException){throw interrupted}
+            catch(error:Exception){errors.add(label+": "+(error.cause?.message?:error.message?:error.javaClass.simpleName))}
+        }
         try {
-            for((label,task) in scheduled)completion.submit(java.util.concurrent.Callable {
-                try {
-                    Triple(label,task(),null)
-                }catch(t:Exception){
-                    Triple(label,emptyList<RankedHit>(),
-                        t.message?:t.javaClass.simpleName)
-                }
-            })
+            for((label,task) in scheduled){
+                val future=completion.submit(java.util.concurrent.Callable {
+                    try {
+                        Triple(label,task(),null)
+                    }catch(t:Exception){
+                        Triple(label,emptyList<RankedHit>(),
+                            t.message?:t.javaClass.simpleName)
+                    }
+                })
+                outstanding[future]=label
+            }
             // Search engines and direct publishers run in parallel. Results
             // are only source-page candidates until original resolution.
             val deadline=System.nanoTime()+
@@ -554,14 +577,17 @@ object KeywordSources {
                 if(remaining<=0L)break
                 val result=completion.poll(remaining,
                     java.util.concurrent.TimeUnit.NANOSECONDS)?:break
-                val (label,hits,error)=result.get()
-                finished++
-                collected.addAll(hits)
-                if(error!=null)errors.add(label+": "+error)
-                else successful++
+                consume(result)
             }
-            if(finished<tasks.size)
-                errors.add((tasks.size-finished).toString()+" search sources timed out")
+            // A provider can finish at the deadline while its completion
+            // notification is still queued. Keep its actual result.
+            for(future in outstanding.keys.toList()){
+                if(future.isDone&&!future.isCancelled)consume(future)
+            }
+            outstanding.forEach{(future,label)->
+                errors.add(label+": search deadline exceeded")
+                future.cancel(true)
+            }
         }finally{pool.shutdownNow()}
         return SearchOutcome(
             if(area==VideoSearchArea.PIRACY_DARKWEB)

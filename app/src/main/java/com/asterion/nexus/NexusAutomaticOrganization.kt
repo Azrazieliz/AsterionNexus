@@ -5,12 +5,17 @@ import com.openlocal.office.core.FgRounderSources
 import com.openlocal.office.core.FgTeraboxClient
 import com.openlocal.office.core.FgTeraboxSearchIndex
 import java.util.Locale
+import org.json.JSONArray
+import org.json.JSONObject
 
 /** Account-specific, opt-in routing of standalone files from actual owner
  * registered ingress folders. Reuse Rounder's route authority and Nexus's
  * reversible move path; never use the legacy unjournaled organizer. */
 object NexusAutomaticOrganization {
-    data class Source(val id:String,val name:String,val root:String,val enabled:Boolean)
+    private val sourceIds=FgRounderSources.IDS.toList()
+    private val sourceKinds=setOf("book","comic","pdf","audio","midi","video","document")
+    private val independentContainers=setOf("epub","cbz","cbr","cb7","pdf")
+    data class Source(val id:String,val name:String,val root:String,val enabled:Boolean,val recursive:Boolean=false)
     data class Cycle(val scanned:Int,val moved:Int,val review:Int,val deferred:Int,val message:String)
     private fun prefs(c:Context)=c.getSharedPreferences("nexus_automatic_organization_v1",Context.MODE_PRIVATE)
     private fun key(account:String,id:String)=account+":"+id
@@ -28,13 +33,15 @@ object NexusAutomaticOrganization {
             for(i in 0 until profiles.length()){
                 val j=profiles.getJSONObject(i)
                 val id=j.getString("id")
-                if(id in setOf("downloader","sound","converter"))rows.add(Source(id,j.getString("name"),j.optString("root"),prefs(c).getBoolean(key(account,id)+":enabled",false)))
+                if(id in sourceIds)rows.add(Source(id,j.getString("name"),j.optString("root"),prefs(c).getBoolean(key(account,id)+":enabled",false),prefs(c).getBoolean(key(account,id)+":recursive",false)))
             }
         }
         return rows
     }
-    fun configure(c:Context,account:String,id:String,root:String,enable:Boolean){
-        require(id in setOf("downloader","sound","converter"))
+    fun configure(c:Context,account:String,id:String,root:String,enable:Boolean)=
+        configure(c,account,id,root,enable,false)
+    fun configure(c:Context,account:String,id:String,root:String,enable:Boolean,recursive:Boolean){
+        require(id in sourceIds)
         // Pause before waiting on a running cycle. Never change its source root mid-cycle.
         check(prefs(c).edit().putBoolean(key(account,id)+":enabled",false).commit())
         if(!enable){NexusOrganizationJob.schedule(c);return}
@@ -45,33 +52,66 @@ object NexusAutomaticOrganization {
                 sources.configure(id,root,false) // legacy automatic worker remains disabled
             }
             check(prefs(c).edit().putBoolean(key(account,id)+":enabled",enable)
-                .remove(key(account,id)+":page").commit())
+                .putBoolean(key(account,id)+":recursive",recursive)
+                .remove(key(account,id)+":page").remove(key(account,id)+":cursor").commit())
         }}
-        NexusOrganizationJob.schedule(c)
+        NexusOrganizationJob.schedule(c,immediate=enable)
     }
     fun anyEnabled(c:Context)=prefs(c).all.any{it.key.endsWith(":enabled")&&it.value==true}
     fun lastStatus(c:Context,account:String):String=prefs(c).getString(account+":status","No automatic cycle recorded").orEmpty()
     internal fun standalone(name:String):Boolean{
-        val ext=name.substringAfterLast('.',"").lowercase(Locale.ROOT)
-        // No loose 3D meshes, packages, project files, installers, artwork
-        // needing identity classification, or dependent sidecar formats.
-        return ext in setOf("epub","cbz","cbr","pdf","mp3","m4a","flac","wav","ogg","opus","aac","mid","midi","mp4","mkv","webm","mov","m4v","txt","docx","xlsx","pptx","odt","ods","csv","md","rtf")
+        return FgRounderSources.classify(name) in sourceKinds
+    }
+    // Persist a depth-first traversal, one folder page per scheduled cycle.
+    // The parent is retained until its children finish; no giant in-memory
+    // tree or cloud-to-device mirror is required.
+    private data class Frame(val folder:String,var page:Int=1,var afterChild:String="",var filesDone:Boolean=false)
+    private fun within(path:String,root:String)=path==root||path.startsWith(root+"/")
+    private fun traversal(raw:String?,root:String):MutableList<Frame>{
+        val saved=runCatching{
+            val rows=JSONArray(raw?:"[]")
+            (0 until rows.length()).map{ i ->
+                val row=rows.getJSONObject(i)
+                Frame(row.getString("folder"),row.optInt("page",1).coerceIn(1,100000),
+                    row.optString("child"),row.optBoolean("filesDone"))
+            }.toMutableList()
+        }.getOrDefault(mutableListOf())
+        if(saved.isEmpty()||saved.first().folder!=root||
+            saved.any{!within(it.folder,root)}||
+            saved.zipWithNext().any{(a,b)->b.folder.substringBeforeLast('/')!=a.folder})
+            return mutableListOf(Frame(root))
+        return saved
+    }
+    private fun saveTraversal(settings:android.content.SharedPreferences,key:String,stack:List<Frame>){
+        val rows=JSONArray()
+        for(frame in stack)rows.put(JSONObject().put("folder",frame.folder).put("page",frame.page)
+            .put("child",frame.afterChild).put("filesDone",frame.filesDone))
+        check(settings.edit().putString(key,rows.toString()).commit()){"Organization cursor not saved"}
     }
     @Synchronized fun run(c:Context,account:String,stop:()->Boolean):Cycle{
         var scanned=0;var moved=0;var review=0;var deferred=0
         val failures=mutableSetOf<String>()
         val settings=prefs(c)
+        val registry=NexusRegistry(c)
         val blocked=NexusCloudOperations.priorMoves(c,account).toMutableSet()
         scoped(c,account){client,sources->
-            for(id in listOf("downloader","sound","converter")){
+            val start=settings.getInt(account+":source_cursor",0).coerceIn(0,sourceIds.lastIndex)
+            for(step in sourceIds.indices){
+                if(stop()||moved>=12)break
+                val position=(start+step)%sourceIds.size
+                val id=sourceIds[position]
+                settings.edit().putInt(account+":source_cursor",(position+1)%sourceIds.size).commit()
                 val base=key(account,id)
                 if(stop()||!settings.getBoolean(base+":enabled",false))continue
                 val root=sources.root(id)
                 if(root.isBlank())continue
-                var page=settings.getInt(base+":page",1).coerceIn(1,100000)
+                val recursive=settings.getBoolean(base+":recursive",false)
+                val stack=if(recursive)traversal(settings.getString(base+":cursor",null),root) else mutableListOf(Frame(root,settings.getInt(base+":page",1).coerceIn(1,100000)))
+                val frame=stack.last()
+                val folder=frame.folder
+                val page=frame.page
                 try{
-                    // One bounded listing per configured source per cycle.
-                    val rows=client.listPage(root,page)
+                    val rows=client.listPage(folder,page)
                     var changed=false
                     var completed=true
                     // A partial page cannot prove that a companion subtitle,
@@ -80,39 +120,62 @@ object NexusAutomaticOrganization {
                     // routing sidecar-sensitive media; otherwise leave them.
                     val names=mutableListOf<String>()
                     var completeSiblings=false
-                    for(p in 1..10){
+                    if(!frame.filesDone)for(p in 1..10){
                         if(stop()){completed=false;break}
-                        val list=if(p==page)rows else client.listPage(root,p)
+                        val list=if(p==page)rows else client.listPage(folder,p)
                         for(k in 0 until list.length()){
                             val candidate=list.optJSONObject(k)?.optString("path")?:continue
-                            if(candidate.substringBeforeLast('/')==root)names.add(candidate.substringAfterLast('/'))
+                            if(candidate.substringBeforeLast('/')==folder)names.add(candidate.substringAfterLast('/'))
                         }
                         if(list.length()<FgTeraboxClient.pageSize()){completeSiblings=true;break}
                     }
                     val sidecarStems=names.filter{it.substringAfterLast('.',"").lowercase(Locale.ROOT) in setOf("srt","ass","ssa","vtt","sub","idx","nfo","cue","m3u","m3u8","lrc","xmp","json")}
                         .map{it.substringBeforeLast('.').lowercase(Locale.ROOT)}.toSet()
-                    for(i in 0 until rows.length()){
+                    if(!frame.filesDone)for(i in 0 until rows.length()){
                         if(stop()||!settings.getBoolean(base+":enabled",false)||moved>=12){completed=false;break}
                         val item=rows.optJSONObject(i)?:continue
                         if(item.optInt("isdir",0)!=0)continue
                         val path=item.optString("path")
-                        if(path.substringBeforeLast('/')!=root)continue
+                        if(path.substringBeforeLast('/')!=folder)continue
                         scanned++
                         val name=path.substringAfterLast('/')
                         val ext=name.substringAfterLast('.',"").lowercase(Locale.ROOT)
                         val kind=FgRounderSources.classify(name)
+                        val fsId=item.optLong("fs_id",0)
+                        val bytes=item.optLong("size",-1)
+                        fun needsReview(reason:String,folder:String=""){
+                            review++
+                            registry.noteOrganizationReview(account,path,fsId,bytes,reason,folder)
+                        }
                         val identityAsset=kind=="image"||kind=="model"
-                        if((!standalone(name)&&!identityAsset)||(!completeSiblings&&ext !in setOf("epub","cbz","cbr","pdf"))||
-                            name.substringBeforeLast('.').lowercase(Locale.ROOT) in sidecarStems){review++;continue}
+                        // Nested folders can carry package/collection structure. Only independent
+                        // book/document containers are automatically detached there; the rest
+                        // remain intact until the existing identity/dependency workflow resolves them.
                         val route=sources.route(path)
-                        if(route==null||route.source!=id||path.startsWith(route.destination+"/")){deferred++;continue}
+                        if(route!=null&&path.startsWith(route.destination+"/")){
+                            registry.resolveOrganizationReview(account,path,fsId);continue
+                        }
+                        if(route==null||route.source!=id){
+                            needsReview("No established destination");continue
+                        }
+                        if((folder!=root&&ext !in independentContainers)||
+                            name.substringBeforeLast('.').lowercase(Locale.ROOT) in sidecarStems){
+                            needsReview("Related files or package structure need verification",route.destination);continue
+                        }
+                        if(kind !in sourceKinds&&!identityAsset){
+                            needsReview("File type or dependency classification unresolved",route.destination);continue
+                        }
+                        if(!completeSiblings&&ext !in independentContainers){
+                            needsReview("Complete related-file listing unavailable",route.destination);continue
+                        }
                         try{
                             val current=NexusCloudOperations.inspect(c,account,path)
-                            if(current.fsId in blocked){deferred++;continue}
-                            if(current.md5.isEmpty()){review++;continue}
+                            if(current.fsId in blocked){needsReview("Previous move needs reconciliation",route.destination);continue}
+                            if(current.md5.isEmpty()){needsReview("Original checksum unavailable",route.destination);continue}
                             // Only use the existing accepted destination. Missing
                             // paths are reported, not silently guessed or created.
-                            client.listPage(route.destination,1)
+                            try{NexusPublicationFolders.requireExisting(client,account,route.destination)}
+                            catch(e:Exception){needsReview("Existing destination unavailable",route.destination);continue}
                             client.requireScope(account)
                             if(stop()||!settings.getBoolean(base+":enabled",false)){completed=false;break}
                             var outputName=name
@@ -121,7 +184,9 @@ object NexusAutomaticOrganization {
                                 val sha=NexusCloudIdentity.known(c,uri)
                                 val identity=sha?.let{NexusCanonicalNaming.known(c,it)}
                                 if(identity==null||(kind=="image"&&identity.kind!="cosplay")||
-                                    (kind=="model"&&identity.kind !in setOf("character_model","object_model"))){review++;continue}
+                                    (kind=="model"&&identity.kind !in setOf("character_model","object_model"))){
+                                    needsReview("Canonical identity needs confirmation",route.destination);continue
+                                }
                                 NexusCanonicalNaming.independentlyNamed(c,uri,name,identity)
                                 val siblings=mutableListOf<String>()
                                 var complete=false
@@ -131,20 +196,61 @@ object NexusAutomaticOrganization {
                                     for(k in 0 until entries.length())siblings.add(entries.getJSONObject(k).getString("path").substringAfterLast('/'))
                                     if(entries.length()<FgTeraboxClient.pageSize()){complete=true;break}
                                 }
-                                if(!complete){review++;continue}
+                                if(!complete){needsReview("Destination naming sequence unavailable",route.destination);continue}
                                 outputName=NexusCanonicalNaming.candidate(identity,name,siblings,false)
                             }
                             if(stop()||!settings.getBoolean(base+":enabled",false)){completed=false;break}
                             val receipt=NexusCloudOperations.move(c,current,route.destination,outputName,true)
                             blocked.add(current.fsId)
-                            if(receipt.state=="MOVED"){moved++;changed=true}else{review++;failures.add(receipt.state)}
-                        }catch(e:Exception){review++;failures.add(e.javaClass.simpleName)}
+                            if(receipt.state=="MOVED"){
+                                registry.resolveOrganizationReview(account,path,fsId);moved++;changed=true
+                            }else{
+                                needsReview("Move outcome requires reconciliation",route.destination);failures.add(receipt.state)
+                            }
+                        }catch(e:Exception){
+                            if(stop()){completed=false;break}
+                            needsReview("Organization incomplete: "+e.javaClass.simpleName,route.destination)
+                            failures.add(e.javaClass.simpleName)
+                        }
                     }
                     // A move changes listing offsets. Restart the first page
                     // after successful moves; otherwise advance bounded pages.
-                    page=when{changed->1;!completed->page;rows.length()<FgTeraboxClient.pageSize()->1;else->if(page==100000)1 else page+1}
-                    settings.edit().putInt(base+":page",page).commit()
-                }catch(e:Exception){failures.add(e.javaClass.simpleName);deferred++}
+                    if(!recursive){
+                        val next=when{changed->1;!completed->page;rows.length()<FgTeraboxClient.pageSize()->1;else->if(page==100000)1 else page+1}
+                        settings.edit().putInt(base+":page",next).commit()
+                    }else{
+                        when{
+                            changed->{frame.page=1;frame.afterChild="";frame.filesDone=false}
+                            !completed->Unit
+                            else->{
+                                frame.filesDone=true
+                                val child=(0 until rows.length()).asSequence().mapNotNull{rows.optJSONObject(it)}
+                                    .filter{it.optInt("isdir",0)==1}
+                                    .map{it.optString("path")}
+                                    .filter{it.substringBeforeLast('/')==folder&&within(it,root)&&it>frame.afterChild}
+                                    .minOrNull()
+                                if(child!=null){
+                                    frame.afterChild=child
+                                    stack.add(Frame(child))
+                                }else if(rows.length()>=FgTeraboxClient.pageSize()&&frame.page<100000){
+                                    frame.page++;frame.afterChild="";frame.filesDone=false
+                                }else{
+                                    stack.removeAt(stack.lastIndex)
+                                    if(stack.isEmpty())stack.add(Frame(root))
+                                }
+                            }
+                        }
+                        saveTraversal(settings,base+":cursor",stack)
+                    }
+                }catch(e:Exception){
+                    failures.add(e.javaClass.simpleName);deferred++
+                    // Retain root failures for retry, but a removed/temporarily
+                    // unavailable nested folder must not starve its siblings.
+                    if(recursive&&stack.size>1&&!stop()){
+                        stack.removeAt(stack.lastIndex)
+                        saveTraversal(settings,base+":cursor",stack)
+                    }
+                }
             }
         }
         val message="Scanned $scanned · moved $moved · review $review · deferred $deferred"+

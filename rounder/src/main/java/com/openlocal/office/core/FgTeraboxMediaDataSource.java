@@ -23,7 +23,6 @@ public final class FgTeraboxMediaDataSource implements DataSource {
     private final Context app;
     private String openedScope;
     private String cloudPath;
-    private long position;
     private long remaining=C.LENGTH_UNSET;
     private InputStream stream;
     private boolean closed;
@@ -41,28 +40,33 @@ public final class FgTeraboxMediaDataSource implements DataSource {
             cloudPath=FgTeraboxDocumentsProvider.cloudPath(contentUri);
             if(cloud==null){cloud=FgTeraboxDocumentsProvider.clientForUri(app,contentUri);openedScope=cloud.metadataScope();}
             cloud.requireScope(openedScope);
-            position=spec.position;
+            long position=spec.position;
             remaining=spec.length;
             if(position<0)throw new IOException("Invalid media position");
-            if(remaining==C.LENGTH_UNSET){
-                long length=FgTeraboxDocumentsProvider.sizeHint(contentUri);
-                if(length>=0)remaining=Math.max(0,length-position);
+            long length=FgTeraboxDocumentsProvider.sizeHint(contentUri);
+            if(length>=0){
+                long available=Math.max(0,length-position);
+                remaining=remaining==C.LENGTH_UNSET?available:Math.min(remaining,available);
             }
+            if(remaining==0)return 0;
             stream=cloud.openRangeStream(cloudPath,position);
             cloud.requireScope(openedScope);
             return remaining;
         }catch(Exception e){throw new IOException("Cannot open TeraBox media",e);}
     }
     @Override public int read(byte[] destination,int offset,int length)throws IOException {
-        if(closed||stream==null)throw new IOException("Player stream not open");
+        if(closed)throw new IOException("Player stream not open");
         if(length==0)return 0;
         if(remaining==0)return C.RESULT_END_OF_INPUT;
+        if(stream==null)throw new IOException("Player stream not open");
         int requested=remaining<0?length:(int)Math.min((long)length,remaining);
         cloud.requireScope(openedScope);
         int count=stream.read(destination,offset,requested);
         cloud.requireScope(openedScope);
-        if(count<0)return C.RESULT_END_OF_INPUT;
-        position+=count;
+        if(count<0){
+            if(remaining>0)throw new java.io.EOFException("Incomplete original media stream");
+            return C.RESULT_END_OF_INPUT;
+        }
         if(remaining>=0)remaining-=count;
         return count;
     }

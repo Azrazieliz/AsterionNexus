@@ -229,7 +229,13 @@ class NduTeraboxClient(private val ndus: String,
     }
     fun upload(context: Context, uri: Uri, fileName: String, categoryPath: String,
                cancelled: () -> Boolean = { false },
-               progress: (Long,Long) -> Unit = { _,_ -> }):NduRemoteReceipt {
+               progress: (Long,Long) -> Unit = { _,_ -> }):NduRemoteReceipt =
+        uploadInternal(context,uri,fileName,categoryPath,true,cancelled,progress)
+    internal fun uploadToExisting(context:Context,uri:Uri,fileName:String,categoryPath:String,
+               cancelled:()->Boolean={false},progress:(Long,Long)->Unit={_,_->}):NduRemoteReceipt =
+        uploadInternal(context,uri,fileName,categoryPath,false,cancelled,progress)
+    private fun uploadInternal(context:Context,uri:Uri,fileName:String,categoryPath:String,
+               createMissing:Boolean,cancelled:()->Boolean,progress:(Long,Long)->Unit):NduRemoteReceipt{
         val name=safeFileName(fileName)
         val folder=NduSettings.validateDirectory(categoryPath)
         val path="$folder/$name"
@@ -237,7 +243,7 @@ class NduTeraboxClient(private val ndus: String,
         val size=resolver.openFileDescriptor(uri,"r")?.use { it.statSize } ?: -1
         require(size>0) { "Empty or inaccessible local file" }
         require(size<=128L*1024*1024*1024) { "File larger than 128 GB" }
-        createDirectory(folder)
+        if(createMissing)createDirectory(folder)
 
         val blocks=if (size>CHUNK_SIZE) JSONArray(listOf(DUMMY_MD5_A,DUMMY_MD5_B))
             else JSONArray(listOf(DUMMY_MD5_A))
@@ -324,12 +330,12 @@ class NduTeraboxClient(private val ndus: String,
      * private origin headers to the URL host from the Android device.
      */
     internal data class RemoteImportTicket(val taskId:String?)
-    internal fun submitRemoteOriginal(source:String,directory:String):RemoteImportTicket {
+    internal fun submitRemoteOriginal(source:String,directory:String,createMissing:Boolean=true):RemoteImportTicket {
         require(TeraBoxRemoteOriginals.verifiedPublicFileLink(source)){
             "Remote import requires a publicly fetchable original-file HTTPS link"
         }
         val destination=NduSettings.validateDirectory(directory)
-        createDirectory(destination)
+        if(createMissing)createDirectory(destination)
         val response=request("/api/webmaster/remoteupload/submit","POST",
             fields=mapOf("urls" to source,"upload_to" to destination))
         ok(response,"TeraBox remote original submission")

@@ -141,6 +141,9 @@ internal class AiWorkflowCoordinator(
                 profile.put("native_tagger_model_id", tags["model_id"]?.toString().orEmpty())
                 profile.put("native_tagger_unmapped_labels",
                     JSONArray((tags["unmapped_labels"] as? List<*>).orEmpty().take(30)))
+                if (FusionNsfwRatingPolicy.hasEvaluatedArtworkHead(tags)) {
+                    profile.put("native_content_rating_head", JSONObject(tags["artwork_rating_head"] as Map<*, *>))
+                }
             }
             // Persist real body boxes independently of identity. A bounding
             // rectangle is review evidence, not proof of the character name.
@@ -450,8 +453,9 @@ internal class AiWorkflowCoordinator(
         }
 
         val canonicalTags = mutableListOf<CanonicalTagObservation>()
-        // RT is determined only by an independently scored NSFW classifier,
-        // never by a free-form model or generic image tagger.
+        // RT is determined only by an independently scored content classifier:
+        // the five-class specialist or the isolated native WD rating head.
+        // Neither free-form text nor general visual labels establish a rating.
         canonicalTags += illustrationTags.filterNot { it.tagId.startsWith("RT", ignoreCase = true) }
         val nsfwEvidence = FusionNsfwRatingPolicy.evaluate(
             FusionNsfwRatingPolicy.parseRanked(
@@ -460,7 +464,7 @@ internal class AiWorkflowCoordinator(
         )
         val nativeResult = stages["tag_prediction"]?.resultMap().orEmpty()
         val nativeRating = (nativeResult["artwork_rating"] as? Map<*, *>)
-            ?.takeIf { nativeResult["model_id"] == "asterion-wd-vit-tagger-v3" }
+            ?.takeIf { FusionNsfwRatingPolicy.hasEvaluatedArtworkHead(nativeResult) }
             ?.let { evidence ->
                 val label = evidence["canonical_name"]?.toString().orEmpty()
                 val confidence = (evidence["confidence"] as? Number)?.toDouble() ?: 0.0
@@ -500,7 +504,7 @@ internal class AiWorkflowCoordinator(
         if (familyAudit != null) {
             val ratingSaved = canonicalTags.any { it.tagId.startsWith("RT") }
             val ratingWasScored = stages["nsfw_classification"]?.resultMap()
-                ?.isNotEmpty() == true || nativeResult["artwork_rating"] != null
+                ?.isNotEmpty() == true || FusionNsfwRatingPolicy.hasEvaluatedArtworkHead(nativeResult)
             for (index in 0 until familyAudit.length()) {
                 val receipt = familyAudit.optJSONObject(index) ?: continue
                 if (receipt.optString("family") != "RT") continue

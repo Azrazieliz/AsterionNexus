@@ -12,6 +12,7 @@ on:
       - 'settings.gradle.kts'
       - 'gradle.properties'
       - 'scripts/restore_downloader_wheel.sh'
+      - '.github/workflows/nexus-android.yml'
 permissions:
   contents: read
 concurrency:
@@ -23,6 +24,10 @@ jobs:
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
+        with:
+          # The owner delivery gate consumes head_sha. Test that same source,
+          # including for PR runs, instead of GitHub's synthetic merge commit.
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
       - uses: actions/setup-java@v4
         with:
           distribution: temurin

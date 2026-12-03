@@ -31,12 +31,51 @@ if grep -Fq 'Process crashed' nexus-android-instrumentation.txt; then cat nexus-
 grep -F 'AST_SIM: NATIVE_OK' nexus-android-instrumentation.txt
 grep -F 'AST_SIM: NATIVE_206_OK' nexus-android-instrumentation.txt
 grep -F 'AST_SIM: NEXUS_ACQ_LIB_OK' nexus-android-instrumentation.txt
+grep -F 'AST_SIM: NEXUS_STORAGE_POLICY_OK' nexus-android-instrumentation.txt
 grep -F 'AST_SIM: PARALLEL_NATIVE_OK' nexus-android-instrumentation.txt
 grep -F 'AST_SIM: PYTHON_RUNTIME_OK' nexus-android-instrumentation.txt
 grep -F 'AST_SIM: EMBEDDED_OK' nexus-android-instrumentation.txt
 grep -F 'AST_SIM: DONOR_MIGRATION_OK' nexus-android-instrumentation.txt
 grep -F 'AST_SIM: CORE_LEGACY_RECOVERY_OK' nexus-android-instrumentation.txt
+grep -F 'AST_SIM: DISCOVERY_CATALOGUE_OK' nexus-android-instrumentation.txt
+grep -F 'AST_SIM: NATIVE_INFERENCE_CANCELLATION_OK' nexus-android-instrumentation.txt
+grep -F 'AST_SIM: ARTWORK_STAGING_RECOVERY_OK' nexus-android-instrumentation.txt
+grep -F 'AST_SIM: PIXIV_PUBLICATION_AUTHORIZATION_OK' nexus-android-instrumentation.txt
+grep -F 'AST_SIM: SEARCH_EVIDENCE_AND_ARTIST_PAGING_OK' nexus-android-instrumentation.txt
+grep -F 'AST_SIM: ACQUISITION_RECOVERY_POLICY_OK' nexus-android-instrumentation.txt
+grep -F 'AST_SIM: OPEN_PLATFORM_LEDGER_AUTHORIZATION_OK' nexus-android-instrumentation.txt
+grep -F 'AST_SIM: CONTINUATION_PAGING_OK' nexus-android-instrumentation.txt
+grep -F 'AST_SIM: CATALOGUE_CORE_INTAKE_OK' nexus-android-instrumentation.txt
 grep -F 'AST_SIM: MEDIA_EXPORT_OK' nexus-android-instrumentation.txt
+grep -F 'AST_SIM: NATIVE_READER_MODES_OK' nexus-android-instrumentation.txt
+grep -F 'AST_SIM: ORIGINAL_IMAGE_QUALITY_OK' nexus-android-instrumentation.txt
+grep -F 'AST_SIM: HIGH_QUALITY_PREVIEW_OK' nexus-android-instrumentation.txt
+grep -F 'AST_SIM: BOUNDED_LARGE_PREVIEW_OK' nexus-android-instrumentation.txt
+grep -F 'AST_SIM: PERSISTENT_DERIVED_PREVIEW_OK' nexus-android-instrumentation.txt
+grep -F 'AST_SIM: SCOPED_REGISTRY_PREVIEW_OK' nexus-android-instrumentation.txt
+grep -F 'AST_SIM: X_ACQUISITION_AUTHORIZATION_OK' nexus-android-instrumentation.txt
+grep -F 'AST_SIM: PUBLICATION_LEDGER_ISOLATION_OK' nexus-android-instrumentation.txt
+grep -F 'AST_SIM: NEXUS_IMAGE_GESTURES_OK' nexus-android-instrumentation.txt
+grep -F 'AST_SIM: INTEGRATED_VIEWER_OPACITY_OK' nexus-android-instrumentation.txt
+grep -F 'AST_SIM: PORTRAIT_VIDEO_GRID_OK' nexus-android-instrumentation.txt
+grep -F 'AST_SIM: HOME_CATALOGUE_SCOPE_OK' nexus-android-instrumentation.txt
+grep -F 'AST_SIM: MIXED_ARTWORK_LAYOUT_OK' nexus-android-instrumentation.txt
 grep -F 'AST_SIM: GLTF_RENDER_OK' nexus-android-instrumentation.txt
+grep -F 'AST_SIM: COMIC_LETTERING_OK' nexus-android-instrumentation.txt
+grep -F 'AST_SIM: SERIES_LORE_OK' nexus-android-instrumentation.txt
 grep -F 'AST_SIM: PASS' nexus-android-instrumentation.txt
+if grep -Fq 'FATAL EXCEPTION' nexus-android-crashes.txt; then cat nexus-android-crashes.txt; exit 1; fi
+
+# A second, distinct process must read the persisted derived pixels without their source.
+# This package is exclusively the isolated phonepilot instrumentation target.
+adb shell am force-stop com.asterion.nexus.testphone1111
+set +e
+timeout --signal=TERM --kill-after=10s 120s adb shell am instrument -w -r -e nexus_cache_restart true com.asterion.nexus.testphone1111.test/com.azrael.pixivdumpsync.DeviceTransferSimulation >> nexus-android-instrumentation.txt 2>&1
+restart_exit=$?
+adb logcat -b crash -d -v threadtime > nexus-android-crashes.txt
+adb logcat -d -v threadtime > nexus-android-logcat.txt
+set -e
+tail -n 25 nexus-android-instrumentation.txt
+test "$restart_exit" = 0
+grep -F 'AST_SIM: PERSISTENT_PREVIEW_PROCESS_RESTART_OK' nexus-android-instrumentation.txt
 if grep -Fq 'FATAL EXCEPTION' nexus-android-crashes.txt; then cat nexus-android-crashes.txt; exit 1; fi

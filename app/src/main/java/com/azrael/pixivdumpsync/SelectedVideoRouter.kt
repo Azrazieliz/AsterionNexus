@@ -7,6 +7,7 @@ import com.asterion.videoflow.VideoDb
 import com.asterion.videoflow.VideoEngine
 import android.app.Activity
 import android.app.AlertDialog
+import android.content.Context
 import android.widget.Toast
 import kotlin.concurrent.thread
 import java.net.URI
@@ -69,14 +70,27 @@ internal object SelectedVideoRouter {
         return true
     }
     private fun queueVideo(a:Activity,url:String,title:String){
-        val accepted=VideoDb(a).use{
-            it.addVideo(url,title,origin="user")
-        }
-        if(accepted)VideoEngine.launch(a.applicationContext,false)
-        Toast.makeText(a,if(accepted)
-            "Exact video selected · resolving original"
-            else "Already tracked in Downloads",
+        val result=runCatching{enqueueOriginal(a.applicationContext,url,title)}
+        Toast.makeText(a,result.fold({it},{it.message?:"Video could not be queued"}),
             Toast.LENGTH_SHORT).show()
+    }
+
+    fun enqueueOriginal(context:Context,url:String,title:String):String{
+        require(SourceIndexParser.safe(url)){"Invalid video source"}
+        val (accepted,state)=VideoDb(context).use{db->
+            db.addVideo(url,title,origin="user") to db.stateForUrl(url)
+        }
+        if(accepted){
+            val started=VideoEngine.launch(context,false)
+            return if(started)"Resolving the selected original" else "Selected video queued · waiting for the download worker"
+        }
+        return when(state){
+            "publication_pending"->"Original verified · awaiting TeraBox publication"
+            "cloud_pending"->"TeraBox acquisition awaiting verification"
+            "done"->"Already acquired"
+            null->error("Selected video is unavailable")
+            else->"Selected video is already in activity"
+        }
     }
 
     fun isSelectedVideo(area:String,url:String,kind:String?=null):Boolean {

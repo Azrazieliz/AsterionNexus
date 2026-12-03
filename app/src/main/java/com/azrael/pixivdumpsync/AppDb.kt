@@ -29,7 +29,7 @@ data class ArtistProgress(
         get() = (knownTotal - done - skipped).coerceAtLeast(0)
 }
 
-class AppDb(context: Context) : SQLiteOpenHelper(context.applicationContext, "pixivdump.db", null, 4) {
+class AppDb(context: Context) : SQLiteOpenHelper(context.applicationContext, "pixivdump.db", null, 5) {
     private val signalContext=context.applicationContext
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL("""CREATE TABLE artists(
@@ -63,6 +63,7 @@ class AppDb(context: Context) : SQLiteOpenHelper(context.applicationContext, "pi
                 saved INTEGER NOT NULL DEFAULT 0,
                 PRIMARY KEY(illust_id, page_index)
             )""".trimIndent())
+        createPublicationAuthorization(db)
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
@@ -86,6 +87,68 @@ class AppDb(context: Context) : SQLiteOpenHelper(context.applicationContext, "pi
             db.execSQL("ALTER TABLE artists ADD COLUMN avatar_url TEXT")
             db.execSQL("ALTER TABLE artists ADD COLUMN preview_json TEXT")
         }
+        if(oldVersion<5)createPublicationAuthorization(db)
+    }
+    private fun createPublicationAuthorization(db:SQLiteDatabase){
+        db.execSQL("CREATE TABLE IF NOT EXISTS publication_settings(name TEXT PRIMARY KEY,value TEXT NOT NULL)")
+        db.execSQL("CREATE TABLE IF NOT EXISTS removed_sources(creator TEXT NOT NULL,pixiv_account TEXT NOT NULL,PRIMARY KEY(creator,pixiv_account))")
+        db.execSQL("""CREATE TABLE IF NOT EXISTS publication_grants(
+            content_uri TEXT NOT NULL,upload_scope TEXT NOT NULL,filename TEXT NOT NULL,
+            creator TEXT NOT NULL,origin TEXT NOT NULL,pixiv_account TEXT NOT NULL,
+            automatic INTEGER NOT NULL,created_at INTEGER NOT NULL,
+            PRIMARY KEY(content_uri,upload_scope,filename,creator,origin,pixiv_account,automatic))""")
+        // Deliberately empty on upgrade: old work/page states are evidence of
+        // bytes or bookmarks, not evidence of its acquisition authorization.
+    }
+    internal fun setPublicationSetting(name:String,value:String){
+        writableDatabase.insertWithOnConflict("publication_settings",null,ContentValues().apply{
+            put("name",name);put("value",value)
+        },SQLiteDatabase.CONFLICT_REPLACE)
+    }
+    internal fun changePublicationSession(change:()->Unit){
+        val db=writableDatabase;db.beginTransactionNonExclusive()
+        try{change();db.setTransactionSuccessful()}finally{db.endTransaction()}
+    }
+    private fun setting(name:String,fallback:String):String=readableDatabase.rawQuery(
+        "SELECT value FROM publication_settings WHERE name=?",arrayOf(name)
+    ).use{if(it.moveToFirst())it.getString(0) else fallback}
+    internal fun currentPixivAccount():String=setting("account",SessionStore.pixivUserIdFromCookie(signalContext).orEmpty())
+    internal fun sourceAllowed(grant:PixivSourceGrant):Boolean{
+        if(!AppPower.enabled(signalContext))return false
+        val account=currentPixivAccount()
+        val authorized=grant.pixivAccount.isNotBlank()&&account==grant.pixivAccount&&
+            setting("authorized",if(SessionStore.isLoggedIn(signalContext))"1" else "0")=="1"
+        val artist=readableDatabase.rawQuery("SELECT selected,live_enabled FROM artists WHERE user_id=? AND enabled=1",arrayOf(grant.creator)).use{
+            if(it.moveToFirst())(it.getInt(0)==1) to (it.getInt(1)==1) else null
+        }
+        val removed=readableDatabase.rawQuery("SELECT 1 FROM removed_sources WHERE creator=? AND pixiv_account=?",arrayOf(grant.creator,grant.pixivAccount)).use{it.moveToFirst()}
+        return PixivSourcePolicy.allows(grant.origin,authorized,grant.automatic,
+            setting("automatic",if(SessionStore.autoSync(signalContext))"1" else "0")=="1",
+            artist!=null,artist?.first==true,artist?.second==true,removed,
+            setting("feed",if(SessionStore.followingFeedEnabled(signalContext))"1" else "0")=="1")
+    }
+    internal fun commitPublicationGrant(uri:String,scope:String,name:String,grant:PixivSourceGrant,submit:()->Unit){
+        require(scope.isNotBlank()&&name.isNotBlank())
+        val db=writableDatabase;db.beginTransactionNonExclusive()
+        try{
+            if(SyncControl.isStopping()||!sourceAllowed(grant))
+                throw com.asterion.nexus.ArtworkIngressDeferred("Pixiv artwork waiting for its source authorization")
+            db.insertWithOnConflict("publication_grants",null,ContentValues().apply{
+                put("content_uri",uri);put("upload_scope",scope);put("filename",name)
+                put("creator",grant.creator);put("origin",grant.origin.name);put("pixiv_account",grant.pixivAccount)
+                put("automatic",if(grant.automatic)1 else 0);put("created_at",System.currentTimeMillis())
+            },SQLiteDatabase.CONFLICT_IGNORE)
+            submit();db.setTransactionSuccessful()
+        }finally{db.endTransaction()}
+    }
+    internal fun publicationAllowed(uri:String,scope:String,name:String):Boolean{
+        val grants=mutableListOf<PixivSourceGrant>()
+        readableDatabase.rawQuery("SELECT creator,origin,pixiv_account,automatic FROM publication_grants WHERE content_uri=? AND upload_scope=? AND filename=?",arrayOf(uri,scope,name)).use{c->
+            while(c.moveToNext())runCatching{PixivSourceOrigin.valueOf(c.getString(1))}.getOrNull()?.let{
+                grants+=PixivSourceGrant(c.getString(0),it,c.getString(2),c.getInt(3)==1)
+            }
+        }
+        return grants.any(::sourceAllowed)
     }
 
     fun addArtist(
@@ -113,6 +176,7 @@ class AppDb(context: Context) : SQLiteOpenHelper(context.applicationContext, "pi
             values,
             SQLiteDatabase.CONFLICT_IGNORE
         )
+        writableDatabase.delete("removed_sources","creator=? AND pixiv_account=?",arrayOf(userId,currentPixivAccount()))
         updateArtistIdentity(
             userId = userId,
             label = label,
@@ -153,7 +217,13 @@ class AppDb(context: Context) : SQLiteOpenHelper(context.applicationContext, "pi
     }
 
     fun removeArtist(userId: String) {
-        writableDatabase.delete("artists", "user_id=?", arrayOf(userId))
+        val db=writableDatabase;db.beginTransactionNonExclusive()
+        try{
+            db.insertWithOnConflict("removed_sources",null,ContentValues().apply{
+                put("creator",userId);put("pixiv_account",currentPixivAccount())
+            },SQLiteDatabase.CONFLICT_IGNORE)
+            db.delete("artists", "user_id=?", arrayOf(userId));db.setTransactionSuccessful()
+        }finally{db.endTransaction()}
     }
 
     fun setArtistSelected(userId: String, selected: Boolean) {
@@ -267,7 +337,25 @@ class AppDb(context: Context) : SQLiteOpenHelper(context.applicationContext, "pi
         )
     }
 
-    private fun listArtistsWhere(selection: String): List<ArtistRecord> {
+    data class ArtistPage(val rows:List<ArtistRecord>,val total:Int,val selected:Int,val page:Int,val size:Int)
+    /** A bounded real artist page. Counts and order come from the same
+     * database snapshot, not from an ever-growing Android view hierarchy. */
+    fun readArtistPage(requestedPage:Int,pageSize:Int=20):ArtistPage{
+        val size=pageSize.coerceIn(1,100)
+        val db=readableDatabase
+        db.beginTransactionNonExclusive()
+        try{
+            val counts=db.rawQuery("SELECT COUNT(*),COALESCE(SUM(CASE WHEN selected=1 THEN 1 ELSE 0 END),0) FROM artists WHERE enabled=1",null).use{c->
+                check(c.moveToFirst());c.getInt(0) to c.getInt(1)
+            }
+            val page=requestedPage.coerceIn(0,((counts.first-1).coerceAtLeast(0))/size)
+            val rows=listArtistsWhere("enabled=1","${page*size},$size")
+            db.setTransactionSuccessful()
+            return ArtistPage(rows,counts.first,counts.second,page,size)
+        }finally{db.endTransaction()}
+    }
+
+    private fun listArtistsWhere(selection: String,limit:String?=null): List<ArtistRecord> {
         val out = mutableListOf<ArtistRecord>()
         readableDatabase.query(
             "artists",
@@ -280,7 +368,8 @@ class AppDb(context: Context) : SQLiteOpenHelper(context.applicationContext, "pi
             null,
             null,
             null,
-            "COALESCE(label, user_id) COLLATE NOCASE ASC"
+            "COALESCE(label, user_id) COLLATE NOCASE ASC, user_id ASC",
+            limit
         ).use { c ->
             while (c.moveToNext()) {
                 out += ArtistRecord(
@@ -351,6 +440,25 @@ class AppDb(context: Context) : SQLiteOpenHelper(context.applicationContext, "pi
                 c.getString(0) == "DONE" &&
                 c.getInt(1) == 1
         }
+    }
+    internal fun isWorkBookmarked(illustId:String):Boolean=readableDatabase.rawQuery(
+        "SELECT bookmark_marked FROM works WHERE illust_id=?",arrayOf(illustId)
+    ).use{it.moveToFirst()&&it.getInt(0)==1}
+
+    /** Page identity belongs to the work. The old saved/state flags describe
+     * the last sync and may refer to a different publication account. */
+    internal fun requiredPageFilenames(illustId:String):List<String>?{
+        val expected=workPageCount(illustId)?:return null
+        if(expected<=0)return null
+        val names=mutableListOf<String>()
+        readableDatabase.rawQuery("SELECT page_index,filename FROM pages WHERE illust_id=? AND page_index>=0 AND page_index<? ORDER BY page_index ASC",
+            arrayOf(illustId,expected.toString())).use{c->
+            while(c.moveToNext()){
+                if(c.getInt(0)!=names.size)return null
+                names+=c.getString(1)
+            }
+        }
+        return names.takeIf{it.size==expected}
     }
 
     fun workPageCount(illustId: String): Int? {
@@ -445,12 +553,18 @@ class AppDb(context: Context) : SQLiteOpenHelper(context.applicationContext, "pi
         }
     }
 
-    fun markPageSaved(illustId: String, pageIndex: Int, filename: String) {
+    fun markPageSaved(illustId: String, pageIndex: Int, filename: String) =
+        recordPage(illustId,pageIndex,filename,true)
+
+    fun markPagePending(illustId:String,pageIndex:Int,filename:String) =
+        recordPage(illustId,pageIndex,filename,false)
+
+    private fun recordPage(illustId:String,pageIndex:Int,filename:String,verified:Boolean) {
         val values = ContentValues().apply {
             put("illust_id", illustId)
             put("page_index", pageIndex)
             put("filename", filename)
-            put("saved", 1)
+            put("saved", if(verified)1 else 0)
         }
         writableDatabase.insertWithOnConflict(
             "pages",

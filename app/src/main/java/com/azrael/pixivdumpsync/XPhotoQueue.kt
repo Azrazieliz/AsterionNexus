@@ -15,7 +15,7 @@ data class XSourceRecord(
 data class XPhotoTask(val id:Long,val source:String,val photo:String,val state:String,
     val saved:String?,val attempts:Int,val error:String?,val updated:Long=0L)
 
-class XPhotoQueue(context:Context):SQLiteOpenHelper(context,"asterion_x_photos.sqlite",null,3) {
+class XPhotoQueue(private val context:Context):SQLiteOpenHelper(context,"asterion_x_photos.sqlite",null,6) {
     override fun onCreate(db:SQLiteDatabase){
         db.execSQL("""CREATE TABLE sources(
             url TEXT PRIMARY KEY, handle TEXT, cursor TEXT,
@@ -29,7 +29,7 @@ class XPhotoQueue(context:Context):SQLiteOpenHelper(context,"asterion_x_photos.s
             source TEXT NOT NULL, post_id TEXT NOT NULL,
             photo_url TEXT NOT NULL UNIQUE,
             status TEXT NOT NULL DEFAULT 'queued',
-            saved_uri TEXT, attempts INTEGER NOT NULL DEFAULT 0,
+            saved_uri TEXT, publication_scope TEXT, acquisition_modes INTEGER NOT NULL DEFAULT 0, automatic INTEGER NOT NULL DEFAULT 1, attempts INTEGER NOT NULL DEFAULT 0,
             error TEXT, updated INTEGER NOT NULL DEFAULT 0)""")
         db.execSQL("CREATE INDEX photo_queue_idx ON photos(status,id)")
     }
@@ -39,6 +39,9 @@ class XPhotoQueue(context:Context):SQLiteOpenHelper(context,"asterion_x_photos.s
             db.execSQL("ALTER TABLE sources ADD COLUMN backfill_enabled INTEGER NOT NULL DEFAULT 1")
             db.execSQL("ALTER TABLE sources ADD COLUMN history_complete INTEGER NOT NULL DEFAULT 0")
         }
+        if(oldVersion<4)db.execSQL("ALTER TABLE photos ADD COLUMN publication_scope TEXT")
+        if(oldVersion<5)db.execSQL("ALTER TABLE photos ADD COLUMN acquisition_modes INTEGER NOT NULL DEFAULT 0")
+        if(oldVersion<6)db.execSQL("ALTER TABLE photos ADD COLUMN automatic INTEGER NOT NULL DEFAULT 1")
         if(oldVersion<3){
             // Owner-confirmed false-positive X import from the previous
             // recommendations-blind importer. Preserve completed originals,
@@ -141,7 +144,7 @@ class XPhotoQueue(context:Context):SQLiteOpenHelper(context,"asterion_x_photos.s
         try {
             db.execSQL("""UPDATE photos SET status='paused',
                 error='X following source removed'
-                WHERE source=? AND status NOT IN ('done','paused')""",
+                WHERE source=? AND status NOT IN ('done','paused','publication_pending')""",
                 arrayOf(url))
             db.delete("sources","url=?",arrayOf(url))
             db.setTransactionSuccessful()
@@ -165,42 +168,155 @@ class XPhotoQueue(context:Context):SQLiteOpenHelper(context,"asterion_x_photos.s
         }
         writableDatabase.update("sources",cv,"url=?",arrayOf(source))
     }
-    fun addPhoto(source:String,post:String,url:String):Boolean{
+    fun addPhoto(source:String,post:String,url:String,modes:Int=0):Boolean{
+        require(modes in 0..3)
         val cv=ContentValues().apply{
-            put("source",source);put("post_id",post);put("photo_url",url)
+            put("source",source);put("post_id",post);put("photo_url",url);put("acquisition_modes",modes)
             put("updated",System.currentTimeMillis())
         }
-        return writableDatabase.insertWithOnConflict(
-            "photos",null,cv,SQLiteDatabase.CONFLICT_IGNORE)>0
+        val db=writableDatabase
+        val inserted=db.insertWithOnConflict("photos",null,cv,SQLiteDatabase.CONFLICT_IGNORE)>0
+        // A rediscovered image may be eligible under both independent modes.
+        if(!inserted && modes!=0)db.execSQL("UPDATE photos SET acquisition_modes=acquisition_modes | ? WHERE photo_url=? AND source=?",arrayOf(modes,url,source))
+        return inserted
     }
-    fun next():XPhotoTask? {
-        readableDatabase.rawQuery("""SELECT id,source,photo_url,status,saved_uri,attempts,error,updated
-            FROM photos WHERE status='queued'
-              AND EXISTS(SELECT 1 FROM sources
-                  WHERE sources.url=photos.source
-                  AND sources.state!='disabled'
-                  AND (sources.live_enabled=1 OR sources.backfill_enabled=1))
-            ORDER BY id LIMIT 1""",null).use{c->
-            if(!c.moveToFirst())return null
-            return XPhotoTask(c.getLong(0),c.getString(1),c.getString(2),
-                c.getString(3),c.getString(4),c.getInt(5),c.getString(6))
+    private fun allowsModes(modes:Int,live:Boolean,backfill:Boolean):Boolean=
+        if(modes==0)live && backfill
+        else (modes and 1 != 0 && live) || (modes and 2 != 0 && backfill)
+
+    fun sourceAllowsTransfer(source:String,automatic:Boolean,photoId:Long?=null):Boolean {
+        val modes=if(photoId==null)3 else readableDatabase.rawQuery(
+            "SELECT acquisition_modes FROM photos WHERE id=? AND source=?",arrayOf(photoId.toString(),source)
+        ).use{if(it.moveToFirst())it.getInt(0) else return false}
+        return readableDatabase.rawQuery("SELECT state,live_enabled,backfill_enabled FROM sources WHERE url=?",arrayOf(source)).use{c->
+            if(!c.moveToFirst() || c.getString(0)=="disabled")return@use false
+            val live=c.getInt(1)==1 && (!automatic || context.getSharedPreferences("asterion_x_live",0).getBoolean(source,true))
+            val backfill=c.getInt(2)==1
+            // Legacy rows have unknown provenance. Preserve them, but only
+            // drain automatically if both possible authorizations are present.
+            // A subsequent authorized scan records their actual provenance.
+            allowsModes(modes,live,backfill)
         }
     }
-    fun recover(){writableDatabase.execSQL("UPDATE photos SET status='queued' WHERE status='running'")}
-    fun change(id:Long,state:String,saved:String?=null,error:String?=null){
+    fun next(targetSource:String?=null,automatic:Boolean=false):XPhotoTask? {
+        readableDatabase.rawQuery("""SELECT photos.id,photos.source,photos.photo_url,photos.status,photos.saved_uri,photos.attempts,photos.error,photos.updated,
+            photos.acquisition_modes,sources.live_enabled,sources.backfill_enabled
+            FROM photos JOIN sources ON sources.url=photos.source
+            WHERE photos.status='queued' AND sources.state!='disabled'
+                  AND (sources.live_enabled=1 OR sources.backfill_enabled=1)
+            """+(if(targetSource!=null)" AND photos.source=?" else "")+" ORDER BY id",
+            targetSource?.let{arrayOf(it)}).use{c->
+            val prefs=context.getSharedPreferences("asterion_x_live",0)
+            val livePreferences=mutableMapOf<String,Boolean>()
+            while(c.moveToNext()){
+                val source=c.getString(1)
+                val live=c.getInt(9)==1 && (!automatic || livePreferences.getOrPut(source){prefs.getBoolean(source,true)})
+                if(!allowsModes(c.getInt(8),live,c.getInt(10)==1))continue
+                return XPhotoTask(c.getLong(0),source,c.getString(2),
+                    c.getString(3),c.getString(4),c.getInt(5),c.getString(6))
+            }
+            return null
+        }
+    }
+    // A mode change is reversible; retain the queue record, not a permanent
+    // individual pause. If the owner removed/paused it concurrently, leave that state alone.
+    fun deferAuthorization(id:Long,attempt:Int?=null){
+        if(attempt!=null){
+            finishAttempt(id,attempt,"queued","Waiting for source authorization")
+            return
+        }
+        writableDatabase.update("photos",ContentValues().apply{
+            put("status","queued");put("updated",System.currentTimeMillis())
+            put("error","Waiting for source authorization")
+        },"id=? AND status='running'",arrayOf(id.toString()))
+    }
+    fun markPublicationPending(id:Long,uri:String,scope:String){
+        require(scope.isNotBlank())
+        writableDatabase.update("photos",ContentValues().apply{
+            put("status","publication_pending");put("saved_uri",uri);put("publication_scope",scope)
+            put("updated",System.currentTimeMillis());putNull("error")
+        },"id=? AND status='running'",arrayOf(id.toString()))
+    }
+    /** Source changes and the final handoff contend on the SAME SQLite write
+     * transaction. Network transfer runs before this short transaction. A
+     * late disable or individual pause cannot register a new publication. */
+    internal fun commitPublication(id:Long,uri:String,scope:String,automatic:Boolean,attempt:Int?=null,submit:()->Unit){
+        val db=writableDatabase
+        db.beginTransactionNonExclusive()
+        try{
+            val source=db.rawQuery("SELECT source FROM photos WHERE id=? AND status='running'"+
+                (if(attempt==null)"" else " AND attempts=?"),
+                if(attempt==null)arrayOf(id.toString()) else arrayOf(id.toString(),attempt.toString())).use{
+                if(it.moveToFirst())it.getString(0) else null
+            }?:throw java.util.concurrent.CancellationException("X image is no longer active")
+            if(!AppPower.enabled(context)||!sourceAllowsTransfer(source,automatic,id))
+                throw java.util.concurrent.CancellationException("X source authorization changed before publication")
+            // Write the binding before enqueue so authorization/recovery can
+            // inspect it in this transaction. Rollback retains a retryable task.
+            markPublicationPending(id,uri,scope)
+            db.execSQL("UPDATE photos SET automatic=? WHERE id=?",arrayOf(if(automatic)1 else 0,id))
+            submit()
+            db.setTransactionSuccessful()
+        }finally{db.endTransaction()}
+    }
+    internal fun publicationAllowed(uri:String,scope:String):Boolean{
+        val rows=mutableListOf<Triple<Long,String,Boolean>>()
+        readableDatabase.rawQuery("SELECT id,source,automatic FROM photos WHERE saved_uri=? AND publication_scope=? AND status IN ('publication_pending','done')",
+            arrayOf(uri,scope)).use{c->while(c.moveToNext())rows.add(Triple(c.getLong(0),c.getString(1),c.getInt(2)!=0))}
+        return AppPower.enabled(context)&&rows.any{(id,source,automatic)->sourceAllowsTransfer(source,automatic,id)}
+    }
+    fun markPublished(uri:String,scope:String){
+        if(NduCloudQueue(context).use{it.receiptForPublication(uri,scope,"x")}==null)return
+        writableDatabase.update("photos",ContentValues().apply{
+            put("status","done");put("updated",System.currentTimeMillis());putNull("error")
+        },"saved_uri=? AND publication_scope=? AND status='publication_pending'",arrayOf(uri,scope))
+    }
+    fun reconcilePublications(){
+        val pending=mutableListOf<Pair<String,String>>()
+        readableDatabase.rawQuery("SELECT DISTINCT saved_uri,publication_scope FROM photos WHERE status='publication_pending' AND saved_uri IS NOT NULL AND publication_scope IS NOT NULL",null).use{c->
+            while(c.moveToNext())pending.add(c.getString(0) to c.getString(1))
+        }
+        NduCloudQueue(context).use{queue->for((uri,scope) in pending){
+            if(queue.receiptForScoped(uri,scope)!=null)markPublished(uri,scope)
+        }}
+    }
+    fun recover(){writableDatabase.execSQL("UPDATE photos SET status='queued' WHERE status='running'");reconcilePublications()}
+    /** Claim the observed queued attempt atomically. A pause/dismiss or
+     * another worker between next() and claim() must win over this snapshot. */
+    internal fun claim(id:Long,expectedAttempts:Int?=null):Boolean =
+        writableDatabase.compileStatement("UPDATE photos SET status='running',attempts=attempts+1,updated=?,error=NULL WHERE id=? AND status='queued'"+
+            (if(expectedAttempts==null)"" else " AND attempts=?")).use{statement->
+            statement.bindLong(1,System.currentTimeMillis())
+            statement.bindLong(2,id)
+            if(expectedAttempts!=null)statement.bindLong(3,expectedAttempts.toLong())
+            statement.executeUpdateDelete()>0
+        }
+    internal fun isRunning(id:Long,attempt:Int):Boolean=readableDatabase.rawQuery(
+        "SELECT 1 FROM photos WHERE id=? AND status='running' AND attempts=?",
+        arrayOf(id.toString(),attempt.toString())).use{it.moveToFirst()}
+    /** Late results belong only to their own running attempt. In particular
+     * they cannot undo pause/dismiss, a resumed attempt, or publication. */
+    internal fun finishAttempt(id:Long,attempt:Int,state:String,error:String?=null):Boolean{
+        require(state in setOf("queued","paused","error"))
+        return writableDatabase.update("photos",ContentValues().apply{
+            put("status",state);put("updated",System.currentTimeMillis())
+            if(error==null)putNull("error") else put("error",error.take(500))
+        },"id=? AND status='running' AND attempts=?",arrayOf(id.toString(),attempt.toString()))>0
+    }
+    fun change(id:Long,state:String,saved:String?=null,error:String?=null):Boolean{
+        if(state=="running")return claim(id)
+        require(state in setOf("queued","paused","error"))
         val cv=ContentValues().apply{
             put("status",state);put("updated",System.currentTimeMillis())
             if(saved!=null)put("saved_uri",saved)
             if(error==null)putNull("error")else put("error",error.take(500))
-            if(state=="running")put("attempts",attemptCount(id)+1)
         }
-        writableDatabase.update("photos",cv,"id=?",arrayOf(id.toString()))
+        val previous=if(state=="paused")"status IN ('queued','running','error','publication_pending')" else "status='running'"
+        return writableDatabase.update("photos",cv,"id=? AND "+previous,arrayOf(id.toString()))>0
     }
-    private fun attemptCount(id:Long):Int=readableDatabase.rawQuery(
-        "SELECT attempts FROM photos WHERE id=?",arrayOf(id.toString())).use{
-        if(it.moveToFirst())it.getInt(0)else 0
-    }
-    fun retry(id:Long){change(id,"queued")}
+    fun retry(id:Long):Boolean=writableDatabase.update("photos",ContentValues().apply{
+        put("status","queued");put("updated",System.currentTimeMillis());putNull("error")
+    },"id=? AND status IN ('paused','error')",arrayOf(id.toString()))>0
     /** Stop/hide queued, paused or completed photo work without touching
      * source follows, saved originals or the file system.
      */
@@ -219,14 +335,19 @@ class XPhotoQueue(context:Context):SQLiteOpenHelper(context,"asterion_x_photos.s
             while(c.moveToNext()){
                 val id=c.getLong(0)
                 val attempts=c.getInt(1)
-                val age=now-(runCatching{c.getString(2)?.toLongOrNull() ?: 0L}
-                    .getOrDefault(0L))
+                val updated=runCatching{c.getString(2)?.toLongOrNull() ?: 0L}.getOrDefault(0L)
+                val age=now-updated
                 val error=c.getString(3).orEmpty()
                 if(Regex("(?i)\\b(?:401|402|403|404|410)\\b|unauthorized|not found")
                     .containsMatchIn(error))continue
                 if(age>=((30_000L shl attempts.coerceIn(0,6))
                         .coerceAtMost(6L*60*60_000L))){
-                    retry(id);queued++
+                    // This is an automatic retry, never the owner's explicit
+                    // Resume action. Do not revive a pause/dismiss that won
+                    // while this query was being read, or a newer failure.
+                    queued+=writableDatabase.update("photos",ContentValues().apply{
+                        put("status","queued");put("updated",now);putNull("error")
+                    },"id=? AND status='error' AND updated=?",arrayOf(id.toString(),updated.toString()))
                 }
             }
         }

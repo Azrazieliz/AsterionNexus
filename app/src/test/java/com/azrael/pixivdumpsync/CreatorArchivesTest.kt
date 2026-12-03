@@ -4,7 +4,36 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class CreatorArchivesTest {
+    @Test fun batchedCreatorScanRetainsLateExactMatchesAndSeparateProviderIdentities(){
+        val matches=CreatorArchives.CreatorCandidates(listOf("雪花","Example Artist"))
+        repeat(200){n->matches.add(ArchiveCreator(CreatorArchiveHost.KEMONO,"patreon",n.toString(),"Example Artist reference $n"))}
+        val first=ArchiveCreator(CreatorArchiveHost.KEMONO,"fanbox","snow","雪花")
+        val second=ArchiveCreator(CreatorArchiveHost.COOMER,"fansly","snow","雪花")
+        val exact=ArchiveCreator(CreatorArchiveHost.KEMONO,"patreon","exact","Example Artist")
+        listOf(first,second,exact,first).forEach(matches::add)
+        val results=matches.results()
+        assertEquals(setOf(first,second,exact),results.take(3).toSet())
+        assertEquals(43,results.size)
+        assertEquals(1,results.count{it.url==first.url})
+    }
+
     private val creator=ArchiveCreator(CreatorArchiveHost.PAWCHIVE,"patreon","1234","Test Artist")
+
+    @Test fun exactCreatorNamesAndHandlesSurviveUnicodeAndSeparators(){
+        assertTrue(CreatorArchives.exactCreator("@Sample_Artist","Sample Artist","1234"))
+        assertTrue(CreatorArchives.exactCreator("@Ｓａｍｐｌｅ","One Profile","sample"))
+        assertFalse(CreatorArchives.exactCreator("Sample Artist","Sample Artist Studio","1234"))
+        assertFalse(CreatorArchives.exactCreator("@","Sample Artist","1234"))
+    }
+
+    @Test fun directoryKeepsAllOriginalsInTheSelectedPost(){
+        val post=ArchivePost(creator,"post","Mixed media","",listOf(
+            ArchiveFile("art.png","https://file.pawchive.pw/data/aa/art.png"),
+            ArchiveFile("book.epub","https://file.pawchive.pw/data/bb/book.epub")
+        ))
+        assertEquals(post,ArchiveContent.filtered(ArchiveSection.ALL,post))
+        assertEquals(listOf(post.files.first()),ArchiveContent.filtered(ArchiveSection.ARTWORK,post).files)
+    }
 
     @Test fun creatorUrlsRequireExactTrustedHostsAndPaths(){
         assertEquals("1234",CreatorArchives.parseCreatorUrl(

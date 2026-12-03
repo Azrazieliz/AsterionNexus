@@ -250,7 +250,8 @@ object UnifiedDownloadsUi {
                         reason.contains("file hoster",ignoreCase=true)
                     }
                 val info=when(state){
-                    State.DONE->"Video · Saved on device"
+                    State.DONE->if(Uri.parse(item.savedUri.orEmpty()).authority==a.packageName+".library")
+                        "Video · TeraBox verified" else "Video · Saved on device"
                     State.FAILED->"Video · "+(item.error?:"Saved file is missing")
                     State.HELD->{
                         val reason=if(item.status=="retry_wait")
@@ -265,7 +266,8 @@ object UnifiedDownloadsUi {
                         else "Video · Paused by user; "+
                             if(bytes>0L)"$received original retained"
                             else "progress retained"
-                    State.QUEUED->"Video · Waiting for transfer worker"
+                    State.QUEUED->if(item.status=="publication_pending")"Video · Awaiting TeraBox verification"
+                        else "Video · Waiting for transfer worker"
                     State.ACTIVE->"Video · "+when {
                         bytes>0L && hlsFragments!=null->
                             "Receiving original · "+received+" · "+hlsFragments
@@ -493,6 +495,7 @@ object UnifiedDownloadsUi {
             }
         }
         XPhotoQueue(a).use{db->
+            db.reconcilePublications()
             for(item in db.recent(180)){
                 val present=readable(a,item.saved)
                 val state=when{
@@ -505,23 +508,23 @@ object UnifiedDownloadsUi {
                 val name=fileName(a,if(present)item.saved else null,
                     item.photo.substringBefore('?').substringAfterLast('/').ifBlank{"X image"})
                 rows+=Row("X",name,"X image · "+when(state){
-                    State.DONE->"Saved on device"
+                    State.DONE->"Original available"
                     State.FAILED->item.error?:"Saved image is missing"
                     State.PAUSED->"Photo paused by user"
                     State.ACTIVE->"Transferring X image"
-                    else->"Waiting for photo worker"
+                    else->if(item.state=="publication_pending")"Awaiting verified TeraBox publication" else item.error?:"Waiting for photo worker"
                 },state,null,item.updated,{
                     when(state){
                         State.DONE->item.saved?.let{open(a,it,"image/*")}
                         State.FAILED->{XPhotoQueue(a).use{it.retry(item.id)};XPhotoEngine.start(a)}
-                        State.ACTIVE,State.QUEUED->XPhotoEngine.pause(a,item.id)
+                        State.ACTIVE,State.QUEUED->if(item.state!="publication_pending")XPhotoEngine.pause(a,item.id)
                         State.PAUSED->XPhotoEngine.resume(a,item.id)
                         else->{}
                     }
                 },if(present)item.saved else null,image=item.photo,mime="image/*",
                     actionText=when(state){
                         State.ACTIVE->"PAUSE"
-                        State.QUEUED->"HOLD"
+                        State.QUEUED->if(item.state=="publication_pending")null else "HOLD"
                         State.PAUSED->"RESUME"
                         State.FAILED->"RETRY"
                         else->null
@@ -632,7 +635,12 @@ object UnifiedDownloadsUi {
         }
         val dm=a.getSystemService(DownloadManager::class.java)
         for(item in DirectDownloadTracker.states(a,180)){
-            val original=if(item.status==DownloadManager.STATUS_SUCCESSFUL)
+            val cachedReceipt=OriginalReceiptState.get(a,item.job.id)
+            if(cachedReceipt in setOf("STAGED","DISMISSED"))continue
+            val awaitingPublication=item.job.requiresPublication &&
+                item.status==DownloadManager.STATUS_SUCCESSFUL && cachedReceipt!="INVALID"
+            val original=if(item.status==DownloadManager.STATUS_SUCCESSFUL &&
+                    !item.job.requiresPublication)
                 runCatching{dm.getUriForDownloadedFile(item.job.id)?.toString()}.getOrNull()
                 else null
             val present=readable(a,original)
@@ -642,7 +650,6 @@ object UnifiedDownloadsUi {
             // Successful files are checked once at receipt time, not
             // re-read in full on EVERY 3-second screen refresh. An invalid
             // receipt stays invalid until a new real transfer is completed.
-            val cachedReceipt=OriginalReceiptState.get(a,item.job.id)
             val receipt=if(item.status==DownloadManager.STATUS_SUCCESSFUL &&
                 present && cachedReceipt !in setOf("VERIFIED","INVALID"))
                 OriginalFileReceipt.verify(a,dm,item.job.id,
@@ -657,6 +664,7 @@ object UnifiedDownloadsUi {
             }
             val state=when {
                 item.status==DownloadManager.STATUS_FAILED -> State.FAILED
+                awaitingPublication -> State.QUEUED
                 item.status==DownloadManager.STATUS_SUCCESSFUL &&
                     validReceipt -> State.DONE
                 item.status==DownloadManager.STATUS_SUCCESSFUL -> State.FAILED
@@ -687,7 +695,9 @@ object UnifiedDownloadsUi {
                         " bytes received"+if(item.total>0) " / "+item.total else ""
                     State.HELD->"Waiting for Android network / retry · "+
                         item.bytes+" bytes received"
-                    else->"Queued with Android DownloadManager"
+                    else->if(awaitingPublication)
+                        "Original received · awaiting TeraBox publication"
+                        else "Queued with Android DownloadManager"
                 },state,percent,item.job.created,{
                     when(state){
                         State.DONE->original?.let{open(a,it,a.contentResolver.getType(Uri.parse(it))?:"*/*")}
@@ -703,7 +713,7 @@ object UnifiedDownloadsUi {
                 },if(state==State.DONE)original else null,
                     actionText=if(state in setOf(State.FAILED,State.HELD))
                         "RETRY" else null,
-                    onRemove=when(state){
+                    onRemove=if(awaitingPublication)null else when(state){
                         State.ACTIVE,State.QUEUED,State.HELD->({
                             // OS DownloadManager owns this job; use its
                             // existing tracked cancel path so only this
@@ -940,8 +950,8 @@ object UnifiedDownloadsUi {
         VideoDb(a).use{db->
             val found=query(db.readableDatabase,"videos","state")
             val listed=aggregate(found,
-                setOf("done"),setOf("error","full_only_hold"),
-                setOf("queued","retry_wait"),setOf("running"),setOf("paused"))
+                setOf("done"),setOf("error"),
+                setOf("queued","publication_pending"),setOf("running"),setOf("paused"))
             // Full persisted count, not the 50 newest video rows. A former
             // DONE without readable positive bytes is a missing original,
             // never both Saved and Failed or a silently successful job.
@@ -952,7 +962,7 @@ object UnifiedDownloadsUi {
         }
         XPhotoQueue(a).use{db->
             counts["X"]=aggregate(db.counts(),setOf("done"),
-                setOf("error"),setOf("queued","retry_wait"),
+                setOf("error"),setOf("queued","retry_wait","publication_pending"),
                 setOf("running"),setOf("paused"))
         }
         ChapterQueue(a).use{db->
@@ -964,18 +974,21 @@ object UnifiedDownloadsUi {
         NovelEpubQueue(a).use{db->
             val byType=LinkedHashMap<String,MutableMap<String,Int>>()
             db.readableDatabase.rawQuery(
-                "SELECT url,state FROM novels",null).use{c->
+                "SELECT url,state,last_error FROM novels",null).use{c->
                 while(c.moveToNext()){
                     val kind=if(NovelEpubParser.readableZipSeries(
                         c.getString(0)))"Novel ZIP" else "EPUB"
-                    val state=c.getString(1).orEmpty()
+                    val rawState=c.getString(1).orEmpty()
+                    val error=c.getString(2)
+                    val state=if(rawState=="RETRY"&&!error.isNullOrBlank()&&
+                        !error.startsWith("Chapter extraction continuing:"))"HELD" else rawState
                     val values=byType.getOrPut(kind){LinkedHashMap()}
                     values[state]=(values[state]?:0)+1
                 }
             }
             for((kind,values) in byType){
                 counts[kind]=aggregate(values,setOf("DONE"),
-                    setOf("ERROR","WAIT_LOGIN"),setOf("PENDING","RETRY"),
+                    setOf("ERROR"),setOf("PENDING","RETRY"),
                     setOf("WORKING"),setOf("PAUSED"))
             }
         }
@@ -1051,6 +1064,43 @@ object UnifiedDownloadsUi {
                 }
             }
         }
+        // These engines have separate durable ledgers. Count their retained
+        // records, not the UI's recent subset; an unverified OS success is
+        // not a verified acquisition. Publication remains a separate phase.
+        val manager=a.getSystemService(DownloadManager::class.java)
+        val direct=DirectDownloadTracker.states(a,500)
+        val directStates=direct.mapNotNull{item->
+            val receipt=OriginalReceiptState.get(a,item.job.id)
+            when{
+                receipt in setOf("STAGED","DISMISSED")->null
+                item.status==DownloadManager.STATUS_FAILED->"FAILED"
+                item.status==DownloadManager.STATUS_RUNNING->"ACTIVE"
+                item.status==DownloadManager.STATUS_PAUSED->"HELD"
+                item.status==DownloadManager.STATUS_SUCCESSFUL&&receipt=="INVALID"->"FAILED"
+                item.status==DownloadManager.STATUS_SUCCESSFUL&&item.job.requiresPublication->"QUEUED"
+                item.status==DownloadManager.STATUS_SUCCESSFUL&&receipt=="VERIFIED"->{
+                    val uri=runCatching{manager.getUriForDownloadedFile(item.job.id)?.toString()}.getOrNull()
+                    if(readable(a,uri))"DONE" else "FAILED"
+                }
+                item.status==DownloadManager.STATUS_SUCCESSFUL->"HELD"
+                else->"QUEUED"
+            }
+        }.groupingBy{it}.eachCount()
+        counts["Direct downloads (retained)"]=aggregate(directStates,setOf("DONE"),
+            setOf("FAILED"),setOf("QUEUED"),setOf("ACTIVE"),setOf("PAUSED"))
+        val torrentStates=TorrentTransfers.allSnapshots(a).mapNotNull{item->
+            when(item.stage){
+                "CANCELLED"->null
+                "TRANSFERRING","EXPORTING"->"ACTIVE"
+                "EXPORTED"->"DONE"
+                "FAILED"->"FAILED"
+                "PAUSED"->"PAUSED"
+                "QUARANTINED"->"HELD"
+                else->"QUEUED"
+            }
+        }.groupingBy{it}.eachCount()
+        counts["Torrents"]=aggregate(torrentStates,setOf("DONE"),
+            setOf("FAILED"),setOf("QUEUED"),setOf("ACTIVE"),setOf("PAUSED"))
         return counts
     }
 
@@ -1142,27 +1192,83 @@ object UnifiedDownloadsUi {
         val state:String,val progress:Int?,val transferred:Long,val expected:Long,
         val actionLabel:String?,val perform:(()->Unit)?,val remove:(()->Unit)?,
         val savedUri:String?,val mime:String
-    )
+    ) {
+        val isPublication:Boolean get()=NexusQueueRowLimiter.isPublication(key)
+    }
     @JvmStatic
     fun snapshotForNexus(activity:Activity):List<NexusQueueEntry> {
         val accounts=NduSettings.uploadAccounts(activity).associateBy{it.scope}
         val labels=com.openlocal.office.core.FgTeraboxClient.accounts(activity).associate{it.scope to it.label}
-        val publications=NduCloudQueue(activity).use{it.nexusPublications()}
+        val cleanup=com.asterion.nexus.NexusRegistry(activity).cleanupFailures().associateBy{it.sha256}
+        val (publications,unassigned)=NduCloudQueue(activity).use{queue->
+            queue.nexusPublications() to
+                com.asterion.nexus.NexusRegistry(activity).publicationStaging(64).mapNotNull{item->
+                    val uri=com.asterion.nexus.NexusLibraryProvider.uriFor(activity,item.sha256).toString()
+                    if(queue.hasAnyPublication(uri))null else item
+                }
+        }
         val staged=publications.map{row->
-            val complete=row.state=="VERIFIED"&&row.size>0&&!row.path.isNullOrBlank()
+            val complete=row.state=="VERIFIED"&&row.receiptValid
             val account=accounts[row.scope]
-            val state=if(complete)"DONE" else if(account==null)"HELD" else if(row.error!=null)"FAILED" else "QUEUED"
-            NexusQueueEntry("nexus-publication:"+row.scope+":"+row.uri,"TeraBox · "+(account?.let{labels[it.browserScope]}?:"Account unavailable"),row.name,
-                if(complete)"Remote receipt verified" else if(account==null)"Original account authorization unavailable" else row.error?:"Verified local bytes; remote publication pending",
+            val pendingCleanup=cleanup[android.net.Uri.parse(row.uri).lastPathSegment]
+            val held=row.state in setOf("PAUSED","CANCELLED")
+            val state=if(complete)"DONE" else if(account==null||held||row.error=="Waiting for source authorization")"HELD" else if(row.error!=null)"FAILED" else "QUEUED"
+            val action=when{
+                account!=null&&pendingCleanup!=null->"Retry temporary cleanup"
+                complete||account==null||row.state=="CANCELLED"->null
+                row.state=="PAUSED"->"Resume publication"
+                row.error!=null||row.state=="VERIFIED"->"Retry publication"
+                else->"Pause publication"
+            }
+            NexusQueueEntry("nexus-publication:"+row.scope+":"+row.uri+":"+row.obligationKey,"TeraBox · "+(account?.let{labels[it.browserScope]}?:"Account unavailable"),row.name,
+                if(complete&&pendingCleanup!=null)"Saved to TeraBox · temporary copy retained: "+pendingCleanup.error else if(complete)"Remote receipt verified" else if(account==null)"Original account authorization unavailable" else if(row.error=="Waiting for source authorization"&&row.obligationKey.startsWith("kuroha:"))"Waiting for Pixiv source authorization · restore its source settings or retry this work from Pixiv" else row.error?:"Original retained; TeraBox publication pending",
                 state,if(complete)100 else null,if(complete)row.size else 0L,row.size,
-                if(complete||account==null)null else "Retry publication",if(complete||account==null)null else ({
-                    NduCloudQueue(activity).use{it.retryNexusScoped(row.uri,row.scope)}
+                action,if(account!=null&&pendingCleanup!=null)({
+                    com.asterion.nexus.NexusRegistry(activity).retryCleanup(pendingCleanup.sha256)
                     NduCloudScheduler.requestImmediate(activity);Unit
-                }),null,if(complete&&account!=null)com.openlocal.office.core.FgTeraboxDocumentsProvider.uriForAccount(account.browserScope,row.path,row.size).toString() else null,
+                }) else if(action==null)null else ({
+                    NduCloudQueue(activity).use{queue->when(action){
+                        "Pause publication"->queue.pausePublication(row.uri,row.scope,row.obligationKey)
+                        "Resume publication"->queue.resumePublication(row.uri,row.scope,row.obligationKey)
+                        else->queue.retryNexusScoped(row.uri,row.scope)
+                    }}
+                    if(action!="Pause publication")NduCloudScheduler.requestImmediate(activity);Unit
+                }),if(complete||row.state=="CANCELLED")null else ({
+                    NduCloudQueue(activity).use{it.cancelPublication(row.uri,row.scope,row.obligationKey)};Unit
+                }),if(complete&&account!=null)com.openlocal.office.core.FgTeraboxDocumentsProvider.uriForAccount(account.browserScope,row.path,row.size).toString() else null,
                 com.openlocal.office.core.FgTeraboxClient.mime(row.name))
         }
-        val stagedUris=publications.map{row->row.uri}.toSet()
-        return (staged+collect(activity).filterNot{row->row.saved?.let{it in stagedUris}==true}.map{row->
+        val waiting=unassigned.map{item->
+            NexusQueueEntry("nexus-staging:"+item.sha256,"TeraBox",item.displayName,
+                "Original verified · waiting for a TeraBox upload account",
+                "HELD",null,item.length,item.length,null,null,null,null,item.mime)
+        }
+        val openPlatform=CloudUploadQueue(activity).use{queue->
+            val session=TeraboxSettings.session(activity)
+            queue.visibleRows().map{row->
+                val complete=row.state=="VERIFIED"&&row.receiptValid
+                val authorized=session!=null&&row.accountScope==session.scope&&row.destination==session.directory&&queue.authorized(row.accountScope,row.destination)
+                val cancelled=row.state=="CANCELLED"
+                val action=if(complete||cancelled||session==null)null else if(authorized)"Retry upload" else "Authorize target"
+                NexusQueueEntry("open-platform:"+row.accountScope+":"+row.destination+":"+row.filename,
+                    "TeraBox Open Platform",row.filename,
+                    if(complete)"Original hash verified · "+row.remotePath else if(cancelled)"Upload cancelled; owner file preserved" else if(!authorized)
+                        if(session==null)"Held · connect and enable the original Open Platform account and folder" else "Held · authorize the retained file for the connected account in "+session.directory
+                    else row.error?:"Queued for "+row.destination,
+                    if(complete)"DONE" else if(!authorized||cancelled)"HELD" else if(row.error!=null)"FAILED" else "QUEUED",
+                    if(complete)100 else null,0L,0L,action,if(action==null)null else ({
+                        CloudUploadQueue(activity).use{current->
+                            if(authorized)current.retry(row)
+                            else current.enqueueAuthorized(row.filename,requireNotNull(session).scope,session.directory)
+                        }
+                        activity.startForegroundService(android.content.Intent(activity,SyncForegroundService::class.java)
+                            .setAction(SyncForegroundService.ACTION_START).putExtra(SyncForegroundService.EXTRA_MODE,SyncMode.CLOUD.name))
+                        Unit
+                    }),if(complete||cancelled)null else ({CloudUploadQueue(activity).use{it.cancel(row)};Unit}),null,
+                    com.openlocal.office.core.FgTeraboxClient.mime(row.filename))
+            }
+        }
+        return (staged+waiting+openPlatform+collect(activity).map{row->
             NexusQueueEntry(
                 rowId(row),row.source,row.filename,
                 row.info,row.state.name,
@@ -1178,7 +1284,7 @@ object UnifiedDownloadsUi {
     /** Preserve each state's recent records independently. A large saved
      * history or cloud publication queue must not hide failed/active jobs. */
     internal fun boundedNexusRows(rows:List<NexusQueueEntry>):List<NexusQueueEntry> =
-        NexusQueueRowLimiter.bounded(rows) { it.state }
+        NexusQueueRowLimiter.boundedByPhase(rows, { it.key }, { it.state })
 
     data class NexusQueueTotals(val saved:Int,val failed:Int,val queued:Int,val active:Int,val paused:Int)
 

@@ -2,11 +2,15 @@ package com.asterion.nexus
 
 import android.app.Activity
 import android.app.AlertDialog
+import android.graphics.BitmapFactory
 import android.net.Uri
+import android.provider.OpenableColumns
+import android.text.format.Formatter
 import android.widget.LinearLayout
 import android.widget.SeekBar
 import android.widget.TextView
 import com.ailm.android.runtime.StandaloneRuntime
+import com.openlocal.office.core.FgTeraboxDocumentsProvider
 import java.security.MessageDigest
 import java.util.concurrent.Executors
 
@@ -16,17 +20,91 @@ import java.util.concurrent.Executors
  */
 object NexusFileDetails {
     private val worker=Executors.newSingleThreadExecutor()
-    private data class Target(val sha:String?,val coreId:Int?)
+    private val metadataWorker=Executors.newFixedThreadPool(2)
+    private val design=com.azrael.pixivdumpsync.NocturneDesign
+    private fun section(body:LinearLayout,label:String){
+        val activity=body.context
+        val heading=design.text(activity,label,15f,design.white,true).apply{
+            includeFontPadding=false
+            setPadding(0,design.px(activity,18),0,design.px(activity,8))
+        }
+        body.addView(heading,design.lp(activity))
+    }
+    private fun styleActions(body:LinearLayout){
+        val context=body.context
+        for(i in 0 until body.childCount){
+            val button=body.getChildAt(i) as? android.widget.Button?:continue
+            button.isAllCaps=false;button.textSize=14f;button.gravity=android.view.Gravity.CENTER_VERTICAL or android.view.Gravity.START
+            button.setTypeface(android.graphics.Typeface.DEFAULT,android.graphics.Typeface.NORMAL)
+            button.minHeight=design.px(context,48)
+            button.setPadding(design.px(context,14),design.px(context,10),design.px(context,14),design.px(context,10))
+            button.background=design.touch(context,design.raised,14,design.border)
+            button.setTextColor(android.content.res.ColorStateList(arrayOf(intArrayOf(-android.R.attr.state_enabled),intArrayOf()),intArrayOf(design.subdued,design.white)))
+            button.layoutParams=design.lp(context,4,4)
+        }
+    }
+    /** Preserve every existing action/listener. Put operations most relevant
+     * to this selected media first; other commands expand in the same sheet. */
+    private fun groupActions(body:LinearLayout,type:String){
+        val activity=body.context
+        val actions=(0 until body.childCount).mapNotNull{body.getChildAt(it) as? android.widget.Button}
+        if(actions.isEmpty())return
+        actions.forEach{body.removeView(it)}
+        val primary=when{
+            type.startsWith("image/")->setOf("Artwork metadata","Analyse artwork","Find similar artwork")
+            type.startsWith("video/")->setOf("Edit cloud video / transcode","Edit video / transcode")
+            NexusBookIndex.supported(type)->setOf("Offline translation","Offline translation & book tools")
+            else->setOf("Extract archive")
+        }
+        val remaining=actions.toMutableList()
+        actions.filter{it.text.toString() in primary}.forEach{button->body.addView(button);remaining.remove(button)}
+        fun group(label:String,labels:Set<String>){
+            val children=remaining.filter{it.text.toString() in labels}
+            if(children.isEmpty())return
+            remaining.removeAll(children)
+            val panel=LinearLayout(activity).apply{
+                orientation=LinearLayout.VERTICAL
+                visibility=android.view.View.GONE
+            }
+            val header=android.widget.Button(activity).apply{
+                text=label+"  +"
+                isAllCaps=false
+                gravity=android.view.Gravity.CENTER_VERTICAL or android.view.Gravity.START
+                textSize=14f
+                minHeight=design.px(activity,48)
+                setPadding(design.px(activity,14),0,design.px(activity,14),0)
+                background=design.touch(activity,design.surface,12,design.border)
+                setTextColor(design.primary)
+                setOnClickListener{
+                    val expanded=panel.visibility==android.view.View.VISIBLE
+                    panel.visibility=if(expanded)android.view.View.GONE else android.view.View.VISIBLE
+                    text=label+if(expanded)"  +" else "  −"
+                }
+            }
+            children.forEach{panel.addView(it)}
+            body.addView(header,design.lp(activity,4,4))
+            body.addView(panel,design.lp(activity))
+        }
+        group("Organise",setOf("Add to collection","Move or rename","Confirm cosplay identity","Confirm model identity"))
+        group("Media tools",setOf("Extract archive","Media inspection","Extract audio track","Extract video frame","Resize or convert","Edit cloud video / transcode","Edit video / transcode"))
+        group("Book tools",setOf("Offline translation","Offline translation & book tools","Series lore & terminology","Book index"))
+        group("Related files and integrations",setOf("Send to specialist","Related editions and outputs","Find similar artwork"))
+        group("Storage and integrity",setOf("Verify cloud identity","Pin offline","Local storage and cloud copy","Verify or recover original"))
+        if(remaining.isNotEmpty())group("Other file actions",remaining.map{it.text.toString()}.toSet())
+    }
+
+    private data class Target(val sha:String?,val coreId:Int?,val remote:NexusCloudOperations.Remote?=null)
     private data class Scores(val manual:Int,val pending:Int?)
     private fun identify(activity:Activity,uri:Uri,mime:String):Target {
         val registry=NexusRegistry(activity)
+        val remote=if(uri.authority==com.openlocal.office.core.FgTeraboxDocumentsProvider.AUTHORITY) NexusCloudIdentity.selected(activity,uri) else null
         val sha=if(uri.authority==activity.packageName+".library"&&
             uri.pathSegments.size==2&&uri.pathSegments[0]=="original"){
             val item=registry.find(uri.lastPathSegment)
                 ?:throw IllegalStateException("Verified original unavailable")
             item.sha256
         }else if(uri.authority==com.openlocal.office.core.FgTeraboxDocumentsProvider.AUTHORITY){
-            NexusCloudIdentity.known(activity,uri)
+            NexusCloudIdentity.known(activity,uri).also { check(NexusCloudIdentity.selected(activity,uri)==remote){"Selected cloud file changed"} }
         }else if(uri.authority in setOf("com.android.externalstorage.documents",
                 "com.android.providers.media.documents","media")){
             // Local authorized content only: no whole-cloud-file downloads for ratings.
@@ -39,18 +117,18 @@ object NexusFileDetails {
                     if(n<0)break
                     if(n==0)continue
                     total+=n
-                    check(total<=256L*1024L*1024L){"Use a verified offline copy for this large file"}
                     digest.update(buf,0,n)
                 }
                 check(total>0){"Empty original"}
             }?:throw IllegalStateException("File cannot be read")
             digest.digest().joinToString(""){ "%02x".format(it.toInt() and 255) }
         }else null
-        val core=if(mime.startsWith("image/")&&(uri.authority!=com.openlocal.office.core.FgTeraboxDocumentsProvider.AUTHORITY||sha!=null)){
+        val core=if(mime.startsWith("image/")&&(uri.authority!=com.openlocal.office.core.FgTeraboxDocumentsProvider.AUTHORITY||sha!=null||
+                com.ailm.android.startup.AppBootstrap.isRuntimeInitialized())){
             StandaloneRuntime.initialize(activity.applicationContext)
-            StandaloneRuntime.nexusArtworkId(if(uri.authority==com.openlocal.office.core.FgTeraboxDocumentsProvider.AUTHORITY)"" else uri.toString(),sha)
+            StandaloneRuntime.nexusArtworkId(uri.toString(),sha)
         }else null
-        return Target(sha,core)
+        return Target(sha,core,remote)
     }
     private fun read(activity:Activity,target:Target):Scores{
         val local=target.sha?.let{NexusRegistry(activity).fileRating(it)}?:-1
@@ -76,18 +154,73 @@ object NexusFileDetails {
     @JvmStatic fun showWithOpen(activity:Activity,uri:Uri,mime:String?,title:String?,open:Runnable){
         showInternal(activity,uri,mime,title,open)
     }
-    private fun showInternal(activity:Activity,uri:Uri,mime:String?,title:String?,open:Runnable?){
+    @JvmStatic fun showRating(activity:Activity,uri:Uri,mime:String?,title:String?){
+        showInternal(activity,uri,mime,title,null,ratingOnly=true)
+    }
+    /** Read actual original bounds; shared by both file and artwork metadata. */
+    internal fun readImageGeometry(activity:Activity,uri:Uri):Pair<Int,Int>? = runCatching{
+        val bounds=BitmapFactory.Options().apply{inJustDecodeBounds=true}
+        activity.contentResolver.openFileDescriptor(uri,"r")?.use{handle->
+            BitmapFactory.decodeFileDescriptor(handle.fileDescriptor,null,bounds)
+        }
+        if(bounds.outWidth<=0||bounds.outHeight<=0)null else bounds.outWidth to bounds.outHeight
+    }.getOrNull()
+
+    private fun describe(activity:Activity,uri:Uri,type:String):String {
+        val resolver=activity.contentResolver
+        val size=runCatching {
+            if(uri.authority==FgTeraboxDocumentsProvider.AUTHORITY){
+                FgTeraboxDocumentsProvider.sizeHint(uri)
+            }else{
+                resolver.query(uri,arrayOf(OpenableColumns.SIZE),null,null,null)?.use { cursor ->
+                    if(cursor.moveToFirst()&&!cursor.isNull(0))cursor.getLong(0) else -1L
+                }?:-1L
+            }
+        }.getOrDefault(-1L)
+        val geometry=if(type.startsWith("image/")) readImageGeometry(activity,uri)
+            ?.let{"${it.first} × ${it.second} px"} else null
+        return listOfNotNull(geometry,size.takeIf { it>=0L }?.let { Formatter.formatFileSize(activity,it) },type)
+            .joinToString(" · ")
+    }
+    private fun showInternal(activity:Activity,uri:Uri,mime:String?,title:String?,open:Runnable?,
+                             ratingOnly:Boolean=false){
         val type=mime?:activity.contentResolver.getType(uri)?:"application/octet-stream"
         lateinit var dialog:AlertDialog
+        var target:Target?=null
         val body=LinearLayout(activity).apply{
             orientation=LinearLayout.VERTICAL
             val pad=(20*resources.displayMetrics.density).toInt()
             setPadding(pad,pad,pad,pad)
         }
-        val info=TextView(activity).apply{text=type}
-        val status=TextView(activity).apply{text="Reading file metadata…"}
-        val slider=SeekBar(activity).apply{max=100;progress=50;isEnabled=false}
-        body.addView(info);body.addView(status);body.addView(slider)
+        val info=design.text(activity,type,12f,design.secondary)
+        val status=design.text(activity,"Reading file metadata…",15f,design.white,true)
+        val slider=SeekBar(activity).apply{
+            max=100;progress=50;isEnabled=false;minHeight=design.px(activity,48)
+            contentDescription="Personal rating from zero to one hundred"
+            progressTintList=android.content.res.ColorStateList.valueOf(design.primary)
+            thumbTintList=android.content.res.ColorStateList.valueOf(design.primary)
+            progressBackgroundTintList=android.content.res.ColorStateList.valueOf(design.border)
+        }
+        if(!ratingOnly)body.addView(info)
+        section(body,"Personal rating");body.addView(status);body.addView(slider)
+        if(!ratingOnly){
+        section(body,"File actions")
+        if(type in setOf("application/zip","application/vnd.comicbook+zip","application/x-cbz")&&
+            NexusArchiveOperation.extractable(activity,uri))body.addView(android.widget.Button(activity).apply{
+            text="Extract archive"
+            setOnClickListener{dialog.dismiss();NexusArchiveOperation.show(activity,uri,title?:"Archive",type)}
+        })
+        if(type.startsWith("image/"))body.addView(android.widget.Button(activity).apply{
+            text="Artwork metadata"
+            setOnClickListener{dialog.dismiss();NexusArtworkMetadataActivity.open(activity,uri,type,title?:"Artwork")}
+        })
+        if (type.startsWith("image/")) body.addView(android.widget.Button(activity).apply {
+            text = "Analyse artwork"
+            setOnClickListener {
+                dialog.dismiss()
+                NexusArtworkAnalysis.show(activity, uri, type, title ?: "Artwork")
+            }
+        })
         if(NexusArchiveOperation.available(activity,uri)||type.startsWith("image/")||uri.authority==com.openlocal.office.core.FgTeraboxDocumentsProvider.AUTHORITY){
             body.addView(android.widget.Button(activity).apply{
                 text="Add to collection"
@@ -116,14 +249,17 @@ object NexusFileDetails {
                 setOnClickListener{NexusCloudActions.move(activity,uri)}
             })
         }
+        if(NexusArchiveOperation.available(activity,uri)||
+            uri.authority==com.openlocal.office.core.FgTeraboxDocumentsProvider.AUTHORITY){
+            body.addView(android.widget.Button(activity).apply{
+                text="Send to specialist"
+                setOnClickListener{NexusPartnerActions.show(activity,uri,title?:"File",type)}
+            })
+        }
         if(NexusArchiveOperation.available(activity,uri)){
             body.addView(android.widget.Button(activity).apply{
                 text="Local storage and cloud copy"
                 setOnClickListener{NexusRetentionActions.show(activity,uri)}
-            })
-            body.addView(android.widget.Button(activity).apply{
-                text="Send to specialist"
-                setOnClickListener{NexusPartnerActions.show(activity,uri)}
             })
             body.addView(android.widget.Button(activity).apply{
                 text="Related editions and outputs"
@@ -154,6 +290,18 @@ object NexusFileDetails {
                 }
             })
         }
+        if(uri.authority==FgTeraboxDocumentsProvider.AUTHORITY&&NexusBookIndex.supported(type)){
+            body.addView(android.widget.Button(activity).apply{
+                text="Offline translation & book tools"
+                setOnClickListener{
+                    dialog.dismiss()
+                    NexusCloudActions.withVerifiedOriginal(activity,uri,title?:"Book",type){item->
+                        showInternal(activity,NexusLibraryProvider.uriFor(activity,item.sha256),
+                            item.mime,item.displayName,open)
+                    }
+                }
+            })
+        }
         if(NexusArchiveOperation.available(activity,uri)&&NexusBookIndex.supported(type)){
             body.addView(android.widget.Button(activity).apply{
                 text="Offline translation"
@@ -168,6 +316,49 @@ object NexusFileDetails {
                                 .setPositiveButton("Close",null)
                                 .setNeutralButton("Retry / resume"){_,_->worker.execute{queue.retry(sha)}}
                                 .setNegativeButton("Pause"){_,_->worker.execute{queue.pause(sha)}}.show()
+                        }
+                    }
+                }
+            })
+            body.addView(android.widget.Button(activity).apply{
+                text="Series lore & terminology"
+                setOnClickListener{
+                    val sha=uri.lastPathSegment.orEmpty()
+                    worker.execute{
+                        val store=NexusLoreStore(activity)
+                        val snapshot=runCatching{store.snapshot(sha)}.getOrNull()
+                        activity.runOnUiThread{
+                            if(snapshot!=null&&!activity.isFinishing&&!activity.isDestroyed){
+                                val form=android.widget.LinearLayout(activity).apply{orientation=android.widget.LinearLayout.VERTICAL;setPadding(24,12,24,12)}
+                                val series=android.widget.EditText(activity).apply{hint="Series name (same across volumes)";setSingleLine(true);setText(snapshot.label)}
+                                val terms=android.widget.EditText(activity).apply{
+                                    hint="Original name or phrase => Approved English"
+                                    minLines=5
+                                    setText(snapshot.terms.entries.joinToString("\n"){it.key+" => "+it.value})
+                                }
+                                form.addView(series);form.addView(terms)
+                                val loreDialog=AlertDialog.Builder(activity).setTitle("Series lore")
+                                    .setView(android.widget.ScrollView(activity).apply{addView(form)})
+                                    .setNegativeButton("Cancel",null).setPositiveButton("Save",null).create()
+                                loreDialog.setOnShowListener{
+                                    loreDialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener{
+                                        val label=series.text.toString()
+                                        val entries=terms.text.toString()
+                                        if(label.trim()!=snapshot.label&&snapshot.terms.isNotEmpty()){
+                                            terms.error="Choose the series first, then enter its terms. Clear this field to avoid copying terms from another series."
+                                            if(entries.isNotBlank())return@setOnClickListener
+                                        }
+                                        worker.execute{
+                                            val result=runCatching{store.save(sha,label,entries);NexusTranslationQueue(activity).regenerate(sha)}
+                                            activity.runOnUiThread{
+                                                if(result.isSuccess)loreDialog.dismiss()
+                                                else terms.error=result.exceptionOrNull()?.message?:"Glossary could not be saved"
+                                            }
+                                        }
+                                    }
+                                }
+                                loreDialog.show()
+                            }
                         }
                     }
                 }
@@ -216,7 +407,6 @@ object NexusFileDetails {
                 })
             }
         }
-        var target:Target?=null
         if(type.startsWith("image/")){
             val similar=android.widget.Button(activity).apply{
                 text="Find similar artwork";isEnabled=false
@@ -274,14 +464,29 @@ object NexusFileDetails {
                 override fun afterTextChanged(s:android.text.Editable?){}
             })
         }
+        styleActions(body)
+        groupActions(body,type)
+        }
         var selected:Int?=null
         var saving=false
+        val cancelled=java.util.concurrent.atomic.AtomicBoolean(false)
         val builder=AlertDialog.Builder(activity).setTitle(title?:"File details")
             .setView(android.widget.ScrollView(activity).apply{addView(body)}).setPositiveButton("Save rating",null)
             .setNegativeButton("Close",null)
             .setNeutralButton(if(open==null)"Clear rating" else "Open file",null)
         dialog=builder.create()
+        dialog.setOnDismissListener{cancelled.set(true)}
         dialog.setOnShowListener{
+            if(!ratingOnly)metadataWorker.execute {
+                val description=describe(activity,uri,type)
+                activity.runOnUiThread {
+                    if(dialog.isShowing&&!activity.isFinishing&&!activity.isDestroyed)info.text=description
+                }
+            }
+            dialog.window?.setBackgroundDrawable(design.shape(activity,design.surface,24,design.border))
+            listOf(AlertDialog.BUTTON_POSITIVE,AlertDialog.BUTTON_NEGATIVE,AlertDialog.BUTTON_NEUTRAL).forEach{which->
+                dialog.getButton(which)?.apply{isAllCaps=false;textSize=14f;minHeight=design.px(activity,48);setTextColor(design.primary)}
+            }
             val save=dialog.getButton(AlertDialog.BUTTON_POSITIVE)
             val neutral=dialog.getButton(AlertDialog.BUTTON_NEUTRAL)
             save.isEnabled=false;neutral.isEnabled=open!=null
@@ -292,13 +497,41 @@ object NexusFileDetails {
                 status.text="Saving rating…"
                 worker.execute{
                     val result=runCatching{
-                        check(identify(activity,uri,type)==identity){"File identity changed; reopen details before saving"}
-                        write(activity,identity,value)
+                        var current=identify(activity,uri,type)
+                        check(current.remote==identity.remote &&
+                            (identity.sha==null||current.sha==identity.sha) &&
+                            (identity.coreId==null||current.coreId==identity.coreId)){
+                            "File identity changed; reopen details before saving"
+                        }
+                        // A selected remote object may be browsed before any SHA is
+                        // cached. Resolve it inside Save, using the existing streaming
+                        // verifier without a permanent copy or separate manual action.
+                        if(current.remote!=null&&current.sha==null){
+                            val expected=current.remote
+                            val verified=NexusCloudIdentity.verifySelected(activity.applicationContext,uri,
+                                title?:"File",type,expected,
+                                {cancelled.get()||activity.isFinishing||activity.isDestroyed}){received,total->
+                                activity.runOnUiThread{
+                                    if(dialog.isShowing&&!cancelled.get())status.text="Saving rating · "+
+                                        android.text.format.Formatter.formatFileSize(activity,received)+" / "+
+                                        android.text.format.Formatter.formatFileSize(activity,total)
+                                }
+                            }
+                            current=identify(activity,uri,type)
+                            check(current.remote==expected&&current.sha==verified.sha256){
+                                "Selected cloud file changed during rating"
+                            }
+                        }
+                        check(!cancelled.get()&&!activity.isFinishing&&!activity.isDestroyed){"Rating cancelled"}
+                        check(current.sha!=null||current.coreId!=null){"Stable file identity unavailable"}
+                        write(activity,current,value)
+                        current
                     }
                     activity.runOnUiThread{
                         if(!dialog.isShowing||activity.isFinishing)return@runOnUiThread
                         saving=false;slider.isEnabled=true;neutral.isEnabled=true
-                        result.onSuccess{
+                        result.onSuccess{resolved->
+                            target=resolved
                             selected=null;status.text=if(value<0)"Unrated" else "Rating: "+value+"/100"
                         }.onFailure{
                             status.text="Rating not saved: "+it.message.orEmpty().take(100)
@@ -321,11 +554,11 @@ object NexusFileDetails {
             worker.execute{
                 val result=runCatching{
                     val identity=identify(activity,uri,type)
-                    check(identity.sha!=null||identity.coreId!=null){"Verified stable identity unavailable; verify the selected cloud file or open a verified original"}
+                    check(identity.sha!=null||identity.coreId!=null||identity.remote!=null){"Stable file identity unavailable"}
                     identity to read(activity,identity)
                 }
                 activity.runOnUiThread{
-                    if(!dialog.isShowing||activity.isFinishing)return@runOnUiThread
+                    if(!dialog.isShowing||activity.isFinishing||activity.isDestroyed)return@runOnUiThread
                     result.onSuccess{(identity,scores)->
                         target=identity
                         slider.progress=if(scores.manual>=0)scores.manual else scores.pending?:50

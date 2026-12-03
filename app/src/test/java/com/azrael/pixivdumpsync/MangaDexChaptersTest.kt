@@ -9,6 +9,25 @@ class MangaDexChaptersTest {
     private val first="abcdef12-3456-789a-bcde-abcdef123456"
     private val second="abcdef12-3456-789a-bcde-abcdef123457"
 
+    @Test fun titleSearchUsesTheExactSeriesAndItsOwnCoverAndCursor(){
+        val page=JSONObject("""{
+          "result":"ok","total":26,"offset":24,"data":[
+            {"id":"$manga","type":"manga","attributes":{"title":{"en":"Selected title"}},"relationships":[
+              {"type":"cover_art","attributes":{"fileName":"cover.png"}},
+              {"type":"author","attributes":{"name":"Sample creator"}}
+            ]}
+          ]
+        }""")
+        val result=MangaDexChapters.parseTitles(page,24)
+        val selected=result.titles.single()
+        assertEquals("https://mangadex.org/title/$manga",selected.url)
+        assertEquals("https://uploads.mangadex.org/covers/$manga/cover.png.256.jpg",selected.cover)
+        assertEquals(listOf("Sample creator"),selected.creators)
+        assertTrue(result.hasMore)
+        assertFalse(MangaDexChapters.parseTitles(page.put("total",25),24).hasMore)
+        assertThrows(IllegalArgumentException::class.java){MangaDexChapters.parseTitles(page,0)}
+    }
+
     @Test fun selectsOnlyExactPublisherTitlesAndChapters() {
         assertTrue(MangaDexChapters.isSeries("https://mangadex.org/title/$manga/sample-title"))
         assertTrue(MangaDexChapters.isReader("https://mangadex.org/chapter/$first"))

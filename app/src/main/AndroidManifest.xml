@@ -133,6 +133,8 @@
         <!-- Pictures remain inside the one Nexus application, not external ACTION_VIEW. -->
         <activity android:name="com.asterion.nexus.NexusImageViewerActivity"
             android:exported="false"/>
+        <activity android:name="com.asterion.nexus.NexusArtworkMetadataActivity"
+            android:exported="false" android:windowSoftInputMode="adjustResize"/>
         <activity android:name="com.asterion.nexus.NexusRecoveryActivity" android:exported="false"/>
         <activity android:name="com.asterion.nexus.NexusVideoEditActivity" android:exported="false" />
         <activity android:name="com.asterion.nexus.NexusGltfActivity" android:exported="false" />
@@ -228,6 +230,11 @@
         <service android:name=".NduCloudJobService"
             android:exported="true"
             android:permission="android.permission.BIND_JOB_SERVICE" />
+        <!-- WorkManager's foreground promotion uses DATA_SYNC. The merged
+             service must declare the same type; otherwise the Android service
+             callback throws asynchronously, outside CoroutineWorker's catch. -->
+        <service android:name="androidx.work.impl.foreground.SystemForegroundService"
+            android:exported="false" android:foregroundServiceType="dataSync" />
         <service android:name=".NduUploadService"
             android:exported="false" android:foregroundServiceType="dataSync" />
         <service android:name="com.azrael.galleryflow.SyncForegroundService"

@@ -3,7 +3,6 @@ package com.asterion.nexus
 import android.app.Activity
 import android.app.AlertDialog as NativeAlertDialog
 import android.graphics.Bitmap
-import android.graphics.BitmapFactory
 import android.net.Uri
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -11,6 +10,12 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.grid.items
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.runInterruptible
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.material3.*
@@ -32,7 +37,14 @@ import kotlinx.coroutines.withContext
 import java.util.concurrent.Executors
 
 private data class CollectionMedia(val key:String,val uri:Uri,val title:String,val mime:String,
-                                   val sha:String?=null,val imageId:Int?=null)
+                                   val sha:String?=null,val imageId:Int?=null,
+                                   val continuation:NexusRegistry.Continuation?=null)
+private data class CollectionPageResult(val entries:List<CollectionMedia>,val core:Int?,val local:Long?,val continuationKey:String)
+private fun continuationMedia(row:NexusRegistry.Continuation):CollectionMedia{
+    val uri=row.uri()
+    val sha=uri.lastPathSegment?.takeIf{uri.pathSegments.firstOrNull()=="original"&&it.matches(Regex("[0-9a-f]{64}"))}
+    return CollectionMedia("continuation:"+uri,uri,row.name(),row.mime(),sha=sha,continuation=row)
+}
 private fun registryKind(rule:FusionSmartCollections.Rule?):Pair<String,String>?=when(rule?.kind){
     "media_type"->"media_type" to rule.value
     "local_rating"->"local_rating" to rule.minRating.toString()
@@ -47,19 +59,23 @@ private val builtins=listOf(
     FusionSmartCollections.Collection("virtual-rated","Highly rated artwork","smart",FusionSmartCollections.Rule("manual_rating","",80),true)
 )
 private fun localMedia(ctx:android.content.Context,item:NexusRegistry.Item)=CollectionMedia("sha:"+item.sha256,NexusLibraryProvider.uriFor(ctx,item.sha256),item.displayName,item.mime,item.sha256)
-private fun coreMedia(item:FusionSmartCollections.Entry)=CollectionMedia("core:"+item.imageId,Uri.parse(item.uri),item.filename,item.mime,imageId=item.imageId)
+private fun coreMedia(item:FusionSmartCollections.Entry)=CollectionMedia("core:"+item.imageId,NexusMediaPreviews.source(item.uri)?:Uri.parse(item.uri),item.filename,item.mime,imageId=item.imageId)
 private fun collectionCover(ctx:android.content.Context,item:CollectionMedia):Bitmap?{
     return runCatching{
     if(item.sha!=null){
         val original=NexusRegistry(ctx).find(item.sha)?:return null
         return NexusContentThumbnail.load(ctx,original)
     }
-    val bounds=BitmapFactory.Options().apply{inJustDecodeBounds=true}
-    ctx.contentResolver.openInputStream(item.uri)?.use{BitmapFactory.decodeStream(it,null,bounds)}
-    if(bounds.outWidth<=0||bounds.outHeight<=0)return null
-    var sample=1
-    while(maxOf(bounds.outWidth,bounds.outHeight)/sample>1024)sample*=2
-    ctx.contentResolver.openInputStream(item.uri)?.use{BitmapFactory.decodeStream(it,null,BitmapFactory.Options().apply{inSampleSize=sample})}
+    if(item.mime.startsWith("video/")&&item.uri.authority!=com.openlocal.office.core.FgTeraboxDocumentsProvider.AUTHORITY){
+        val file=if(item.uri.scheme=="file")item.uri.path?.let{java.io.File(it)} else null
+        return com.openlocal.office.core.FgRounderVideoPreviews.local(ctx,item.uri,file?.length()?:-1L,file?.lastModified()?:0L)
+            .use{com.openlocal.office.core.FgRounderOriginalPreviews.decodePreview(it)}
+    }
+    if(item.mime.startsWith("image/")||item.mime.startsWith("video/"))
+        return NexusMediaPreviews.load(ctx,item.uri)
+    com.openlocal.office.core.ReaderCovers.open(ctx,item.uri,item.title,
+        com.openlocal.office.core.FgTeraboxDocumentsProvider.sizeHint(item.uri),0L)
+        .use{com.openlocal.office.core.FgRounderOriginalPreviews.decodePreview(it)}
     }.getOrNull()
 }
 
@@ -77,6 +93,7 @@ internal fun NexusCollectionsPane(onOpen:(Uri,String,String,Int)->Unit,onCoreRou
     var entries by remember{mutableStateOf<List<CollectionMedia>>(emptyList())}
     var coreAfter by remember{mutableStateOf<Int?>(0)}
     var localAfter by remember{mutableStateOf<Long?>(0L)}
+    var continuationAfter by remember{mutableStateOf("")}
     fun refresh(reset:Boolean=true){
         if(busy)return
         busy=true
@@ -94,13 +111,15 @@ internal fun NexusCollectionsPane(onOpen:(Uri,String,String,Int)->Unit,onCoreRou
         val c=selected?:return
         if(busy)return
         val ca=if(reset)0 else coreAfter
-        val la=if(reset)0L else localAfter
+        val continued=c.rule?.kind in setOf("continue_reading","continue_watching")
+        val la=if(reset){if(continued)Long.MAX_VALUE else 0L}else localAfter
+        val cursor=if(reset)"" else continuationAfter
         busy=true
         scope.launch{
             try{
                 val result=withContext(Dispatchers.IO){
                     val all=mutableListOf<CollectionMedia>()
-                    var nextCore:Int?=null;var nextLocal:Long?=null
+                    var nextCore:Int?=null;var nextLocal:Long?=null;var nextContinuation=""
                     if(ca!=null&&(c.kind=="manual"||c.rule?.coreRule==true)){
                         LocalDatabase(ctx).use{db->
                             val store=FusionSmartCollections(db)
@@ -110,17 +129,25 @@ internal fun NexusCollectionsPane(onOpen:(Uri,String,String,Int)->Unit,onCoreRou
                     }
                     val registryRule=if(c.kind=="manual")"manual" to c.id else registryKind(c.rule)
                     if(la!=null&&registryRule!=null){
-                        val rows=NexusRegistry(ctx).collectionPage(registryRule.first,registryRule.second,la,60)
-                        all.addAll(rows.map{localMedia(ctx,it)})
-                        nextLocal=if(rows.size==60)rows.last().locationId else null
+                        if(continued){
+                            val page=NexusRegistry(ctx).continuationPage(c.rule?.kind=="continue_watching",la,cursor,60)
+                            all.addAll(page.items().map(::continuationMedia))
+                            nextLocal=if(page.hasMore())page.nextUpdatedAt() else null
+                            nextContinuation=page.nextKey()
+                        }else{
+                            val rows=NexusRegistry(ctx).collectionPage(registryRule.first,registryRule.second,la,60)
+                            all.addAll(rows.map{localMedia(ctx,it)})
+                            nextLocal=if(rows.size==60)rows.last().locationId else null
+                        }
                     }
-                    Triple(all,nextCore,nextLocal)
+                    CollectionPageResult(all,nextCore,nextLocal,nextContinuation)
                 }
                 if(selected?.id==c.id){
-                    entries=(if(reset)result.first else entries+result.first).distinctBy{it.uri.toString()}
-                    coreAfter=result.second;localAfter=result.third;status=""
+                    entries=(if(reset)result.entries else entries+result.entries).distinctBy{it.uri.toString()}
+                    coreAfter=result.core;localAfter=result.local;continuationAfter=result.continuationKey;status=""
                 }
-            }catch(e:Exception){status="Collection unavailable: "+e.javaClass.simpleName}
+            }catch(cancelled:CancellationException){throw cancelled}
+            catch(e:Exception){if(selected?.id==c.id)status="Collection unavailable: "+e.javaClass.simpleName}
             finally{busy=false}
         }
     }
@@ -129,41 +156,36 @@ internal fun NexusCollectionsPane(onOpen:(Uri,String,String,Int)->Unit,onCoreRou
         if(selected!=null){selected=null;entries=emptyList();status=""}else folders=false
     }
     if(folders){
-        Column(Modifier.fillMaxSize()){
-            TextButton(onClick={folders=false}){Text("Collections")}
-            Box(Modifier.weight(1f)){com.ailm.android.ui.screens.NexusCorePane("Collections",onCoreRoute)}
+        Box(Modifier.fillMaxSize()){
+            com.ailm.android.ui.screens.NexusCorePane("Collections",onCoreRoute)
+            NexusFloatingPill(Modifier.align(Alignment.TopStart).statusBarsPadding().padding(6.dp)){
+                NexusFloatingAction("Back","Back to collections"){folders=false}
+            }
         }
         return
     }
     val chosen=selected
-    Column(Modifier.fillMaxSize().padding(horizontal=8.dp)){
-        Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
-            if(chosen!=null){
-                TextButton(onClick={selected=null;entries=emptyList();status=""},enabled=!busy){Text("Back")}
-                Text(chosen.name,modifier=Modifier.weight(1f),maxLines=1,overflow=TextOverflow.Ellipsis)
-                TextButton(onClick={load(true)},enabled=!busy){Text("Refresh")}
-            }else{
-                TextButton(onClick={folders=true},enabled=!busy){Text("Folders")}
-                Spacer(Modifier.weight(1f))
-                TextButton(onClick={create=true},enabled=!busy){Text("New collection")}
-                TextButton(onClick={refresh()},enabled=!busy){Text("Refresh")}
-            }
-        }
+    var collectionOptions by remember{mutableStateOf(false)}
+    Box(Modifier.fillMaxSize()){
+    Column(Modifier.fillMaxSize()){
         if(busy)LinearProgressIndicator(Modifier.fillMaxWidth())
         if(status.isNotEmpty())Text(status,color=MaterialTheme.colorScheme.error,modifier=Modifier.padding(8.dp))
         if(chosen==null){
-            LazyColumn(verticalArrangement=Arrangement.spacedBy(4.dp)){
+            LazyVerticalGrid(columns=GridCells.Fixed(2),contentPadding=PaddingValues(6.dp),
+                horizontalArrangement=Arrangement.spacedBy(8.dp),verticalArrangement=Arrangement.spacedBy(8.dp)){
                 items(builtins+saved,key={it.id}){c->
-                    CollectionRow(c,enabled=!busy){selected=c;entries=emptyList();coreAfter=0;localAfter=0;status=""}
+                    CollectionRow(c,enabled=!busy){selected=c;entries=emptyList();coreAfter=0;localAfter=0;continuationAfter="";status=""}
                 }
-                if(moreDefs)item{TextButton(onClick={refresh(false)},enabled=!busy){Text("More collections")}}
+                if(moreDefs)item(span={GridItemSpan(2)}){TextButton(onClick={refresh(false)},enabled=!busy){Text("More collections")}}
             }
         }else if(!chosen.supported){
             Text("This imported collection has an unsupported rule format. Existing records are preserved.",modifier=Modifier.padding(12.dp))
         }else{
             LaunchedEffect(chosen.id){load(true)}
             val collectionRule=if(chosen.kind=="manual")"manual" to chosen.id else registryKind(chosen.rule)
-            if(collectionRule!=null)TextButton(enabled=!busy,onClick={
+            val canAssemble=collectionRule!=null&&entries.count{it.sha!=null&&it.mime.startsWith("video/")}>=2
+            val assemble:()->Unit={
+                if(!busy&&collectionRule!=null){
                 busy=true
                 scope.launch{
                     try{
@@ -187,15 +209,16 @@ internal fun NexusCollectionsPane(onOpen:(Uri,String,String,Int)->Unit,onCoreRou
                                 .setNegativeButton("Cancel",null)
                                 .setPositiveButton("Prepare assembly"){_,_->
                                     val ids=videos.filterIndexed{i,_->checked[i]}.map{it.sha256}
-                                    if(ids.isNotEmpty())NexusVideoEditActivity.open(ctx,ids,chosen.name,automatic=true)
-                                    else status="Select at least one video"
+                                    if(ids.size>=2)NexusVideoEditActivity.open(ctx,ids,chosen.name,automatic=true)
+                                    else status="Select at least two videos"
                                 }.create()
                             dialog.show()
                         }
                     }catch(e:Exception){status=e.message?:"Collection scan failed"}
                     finally{busy=false}
                 }
-            }){Text("Assemble selected videos · review order in editor")}
+                }
+            }
 
             if(entries.isEmpty()&&!busy&&status.isEmpty())Text("No matching indexed items",modifier=Modifier.padding(16.dp))
             if(entries.isNotEmpty()){
@@ -203,35 +226,79 @@ internal fun NexusCollectionsPane(onOpen:(Uri,String,String,Int)->Unit,onCoreRou
                 LaunchedEffect(pager.settledPage,entries.size,busy){
                     if(!busy&&pager.settledPage>=entries.lastIndex-3&&(coreAfter!=null||localAfter!=null))load()
                 }
-                HorizontalPager(state=pager,contentPadding=PaddingValues(horizontal=18.dp),pageSpacing=8.dp,modifier=Modifier.weight(1f).fillMaxWidth(),key={entries[it].key}){index->
+                Box(Modifier.weight(1f).fillMaxWidth()){
+                HorizontalPager(state=pager,contentPadding=PaddingValues(0.dp),pageSpacing=2.dp,modifier=Modifier.fillMaxSize(),key={entries[it].key}){index->
                     val media=entries[index]
-                    val preview by produceState<Bitmap?>(null,media.key){value=withContext(Dispatchers.IO){collectionCover(ctx,media)}}
-                    Box(Modifier.fillMaxSize().background(NexusVisual.imageBackdrop).clickable{onOpen(media.uri,media.mime,media.title,-1)},contentAlignment=Alignment.Center){
+                    val preview by key(media.key){produceState<Bitmap?>(null,media.key){value=runInterruptible(Dispatchers.IO){collectionCover(ctx,media)}}}
+                    Box(Modifier.fillMaxSize().background(NexusVisual.imageBackdrop).clickable(enabled=!busy){
+                        val continuation=media.continuation
+                        if(continuation!=null&&media.mime.startsWith("video/")){
+                            busy=true;status=""
+                            scope.launch{
+                                try{
+                                    runInterruptible(Dispatchers.IO){checkPlaybackSource(ctx,continuation)}
+                                    if(selected?.id==chosen.id)NexusFileOpen.openPlaybackQueue(ctx as Activity,
+                                        listOf(NexusFileOpen.PlaybackItem(media.uri,media.mime,media.title,continuation.identity())),0,continuation.position())
+                                }catch(cancelled:CancellationException){throw cancelled}
+                                catch(failure:Exception){if(selected?.id==chosen.id)status=failure.message?:"Could not resume this video"}
+                                finally{busy=false}
+                            }
+                        }else onOpen(media.uri,media.mime,media.title,continuation?.position()?.coerceAtMost(Int.MAX_VALUE.toLong())?.toInt()?:-1)
+                    },contentAlignment=Alignment.Center){
                         if(preview!=null)Image(preview!!.asImageBitmap(),media.title,Modifier.fillMaxSize(),contentScale=ContentScale.Fit)
                         else Text(media.title,modifier=Modifier.padding(12.dp))
                     }
                 }
                 val current=entries.getOrNull(pager.currentPage)
-                Text(current?.title.orEmpty(),maxLines=1,overflow=TextOverflow.Ellipsis,modifier=Modifier.padding(6.dp))
-                Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
-                    Text((pager.currentPage+1).toString()+" / "+entries.size,modifier=Modifier.weight(1f))
-                    if(chosen.kind=="manual"&&current!=null)TextButton(onClick={
-                        busy=true
-                        scope.launch{
-                            try{
-                                withContext(Dispatchers.IO){
-                                    if(current.sha!=null)NexusRegistry(ctx).removeCollectionMember(chosen.id,current.sha)
-                                    else LocalDatabase(ctx).use{FusionSmartCollections(it).remove(chosen.id,current.imageId!!)}
-                                }
-                                entries=entries.filterNot{it.key==current.key}
-                            }catch(e:Exception){status="Membership not removed"}
-                            finally{busy=false}
+                if(LocalNexusChromeVisible.current&&current!=null){
+                    var mediaOptions by remember{mutableStateOf(false)}
+                    NexusFloatingPill(Modifier.align(Alignment.BottomStart).navigationBarsPadding().padding(6.dp)){
+                        Box{
+                            NexusFloatingAction("More","Collection item actions"){mediaOptions=true}
+                            DropdownMenu(expanded=mediaOptions,onDismissRequest={mediaOptions=false}){
+                                DropdownMenuItem(text={Text(current.title,maxLines=2,overflow=TextOverflow.Ellipsis)},enabled=false,onClick={})
+                                DropdownMenuItem(text={Text((pager.currentPage+1).toString()+" / "+entries.size)},enabled=false,onClick={})
+                                DropdownMenuItem(text={Text("File actions")},onClick={mediaOptions=false;NexusFileDetails.show(ctx as android.app.Activity,current.uri,current.mime,current.title)})
+                                if(canAssemble)DropdownMenuItem(text={Text("Assemble videos")},enabled=!busy,onClick={mediaOptions=false;assemble()})
+                                if(chosen.kind=="manual")DropdownMenuItem(text={Text("Remove from collection")},enabled=!busy,onClick={
+                                    mediaOptions=false;busy=true
+                                    scope.launch{
+                                        try{
+                                            withContext(Dispatchers.IO){
+                                                if(current.sha!=null)NexusRegistry(ctx).removeCollectionMember(chosen.id,current.sha)
+                                                else LocalDatabase(ctx).use{FusionSmartCollections(it).remove(chosen.id,current.imageId!!)}
+                                            }
+                                            entries=entries.filterNot{it.key==current.key}
+                                        }catch(e:Exception){status="Membership not removed"}
+                                        finally{busy=false}
+                                    }
+                                })
+                            }
                         }
-                    },enabled=!busy){Text("Remove from collection")}
+                    }
+                }
                 }
             }
         }
     }
+    if(LocalNexusChromeVisible.current)NexusFloatingPill(Modifier.align(Alignment.TopStart).statusBarsPadding().padding(6.dp)){
+        Box{
+            NexusFloatingAction("Folder","Collection navigation and options"){collectionOptions=true}
+            DropdownMenu(expanded=collectionOptions,onDismissRequest={collectionOptions=false}){
+                if(chosen!=null){
+                    DropdownMenuItem(text={Text(chosen.name)},enabled=false,onClick={})
+                    DropdownMenuItem(text={Text("All collections")},onClick={collectionOptions=false;selected=null;entries=emptyList();status=""})
+                    DropdownMenuItem(text={Text("Refresh")},enabled=!busy,onClick={collectionOptions=false;load(true)})
+                }else{
+                    DropdownMenuItem(text={Text("Artwork collections")},onClick={collectionOptions=false;folders=true})
+                    DropdownMenuItem(text={Text("New collection")},enabled=!busy,onClick={collectionOptions=false;create=true})
+                    DropdownMenuItem(text={Text("Refresh")},enabled=!busy,onClick={collectionOptions=false;refresh()})
+                }
+            }
+        }
+    }
+    }
+
     if(create)CreateCollectionDialog(onClose={create=false},onCreated={create=false;refresh()})
 }
 @Composable
@@ -241,8 +308,11 @@ private fun CollectionRow(c:FusionSmartCollections.Collection,enabled:Boolean,on
         value=withContext(Dispatchers.IO){
             runCatching{
                 val r=if(c.kind=="manual")"manual" to c.id else registryKind(c.rule)
-                val local=r?.let{NexusRegistry(ctx).collectionPage(it.first,it.second,0,1).firstOrNull()}
-                val media=if(local!=null)localMedia(ctx,local)else LocalDatabase(ctx).use{db->
+                val registry=NexusRegistry(ctx)
+                val continuation=if(c.rule?.kind in setOf("continue_reading","continue_watching"))
+                    registry.recentContinuation(c.rule?.kind=="continue_watching",1).firstOrNull() else null
+                val local=if(continuation!=null)null else r?.let{registry.collectionPage(it.first,it.second,0,1).firstOrNull()}
+                val media=if(continuation!=null)continuationMedia(continuation)else if(local!=null)localMedia(ctx,local)else LocalDatabase(ctx).use{db->
                     val store=FusionSmartCollections(db)
                     val page=if(c.id=="virtual-rated")store.previewRule(c.rule!!,0,1) else store.page(c.id,0,1)
                     page.entries.firstOrNull()?.let(::coreMedia)
@@ -251,13 +321,17 @@ private fun CollectionRow(c:FusionSmartCollections.Collection,enabled:Boolean,on
             }.getOrNull()
         }
     }
-    Row(Modifier.fillMaxWidth().clickable(enabled=enabled,onClick=onOpen).padding(6.dp),verticalAlignment=Alignment.CenterVertically){
-        Box(Modifier.size(62.dp).background(NexusVisual.imageBackdrop),contentAlignment=Alignment.Center){
-            preview?.let{Image(it.asImageBitmap(),null,Modifier.fillMaxSize(),contentScale=ContentScale.Fit)}
-        }
-        Column(Modifier.weight(1f).padding(start=12.dp)){
-            Text(c.name,maxLines=2)
-            Text(if(!c.supported)"Imported rule" else if(c.kind=="manual")"Manual" else "Smart",style=MaterialTheme.typography.bodySmall)
+    Surface(shape=androidx.compose.foundation.shape.RoundedCornerShape(14.dp),color=MaterialTheme.colorScheme.surfaceVariant){
+        Column(Modifier.fillMaxWidth().clickable(enabled=enabled,onClick=onOpen)){
+            Box(Modifier.fillMaxWidth().aspectRatio(1.25f).background(NexusVisual.imageBackdrop),contentAlignment=Alignment.Center){
+                preview?.let{Image(it.asImageBitmap(),null,Modifier.fillMaxSize(),contentScale=ContentScale.Fit)}
+                    ?:Text(c.name,Modifier.padding(12.dp),style=MaterialTheme.typography.titleMedium,maxLines=3,overflow=TextOverflow.Ellipsis)
+            }
+            Column(Modifier.fillMaxWidth().padding(12.dp)){
+                Text(c.name,maxLines=2,overflow=TextOverflow.Ellipsis,style=MaterialTheme.typography.titleSmall)
+                Text(if(!c.supported)"Imported rule" else if(c.kind=="manual")"Manual collection" else "Smart collection",
+                    style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
+            }
         }
     }
 }

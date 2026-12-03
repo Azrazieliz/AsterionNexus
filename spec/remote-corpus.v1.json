@@ -1,0 +1,256 @@
+{
+  "version": "1.0",
+  "status": "partial_implementation_not_live_accepted",
+  "identity": {
+    "asset_id": "terabox:<existing Nexus account scope UUID>:<provider fs_id>",
+    "sha256": "existing verified registry SHA-256 if exact proof matches; otherwise null",
+    "revision": "digest of scope/object ID/size/server modification time/provider MD5; metadata-only when checksum unknown"
+  },
+  "operations": {
+    "/v1/scopes": "approved folder bindings and explicitly owner-authorized account-wide read scopes; separate knowledge permissions and mutation policy",
+    "/v1/list": "live page-checked recursive enumeration or existing indexed snapshot keyset",
+    "/v1/asset": "fresh asset metadata and existing knowledge",
+    "/v1/manifest": "bounded selected asset metadata batch",
+    "/v1/original": "revision-pinned bounded original bytes, 206",
+    "/v1/taxonomy": "existing versioned Nexus taxonomy, explicit separate grant",
+    "/v1/knowledge/changes": "up to 100 selected stable asset IDs/revisions; current authorized existing catalogue snapshot only; compare per-asset knowledge_etag; no provider requests",
+    "/v1/taxonomy/changes": "separately granted, signed cursor over canonical IDs; compare current and retained previous immutable knowledge snapshots; upserts including aliases and explicit removals",
+    "/v1/population": "scoped, revision-pinned existing-catalogue filter query, bounded path-keyset scans",
+    "/v1/population/changes": "scoped snapshot-to-snapshot location and knowledge delta; bounded path-keyset scans, not live deletion proof",
+    "/v1/taxonomy/mappings": "read-only review events from a trusted-host semantic mapping ledger, monotonic high-water revision, separately granted",
+    "/v1/resolve": "bounded live scoped stable-ID lookup independent of index, page-validated continuation",
+    "/v1/taxonomy/concepts": "canonical tag/character/series/franchise/creator/outfit/weapon populations from existing Fusion tables",
+    "/v1/taxonomy/concepts/changes": "bounded concept-level deltas between retained immutable knowledge publications",
+    "/v1/features": "source-fingerprint and encoder-bound stored WD visual vectors, separately paginated",
+    "/v1/relations": "verified same-account scoped exact duplicate/source/derivative location evidence, not live availability"
+  },
+  "taxonomy_mapping": {
+    "nexus_namespace": "nexus.fusion",
+    "astra_namespace": "astra.art",
+    "relation": [
+      "exact",
+      "broader",
+      "narrower",
+      "related",
+      "unmapped"
+    ],
+    "review_states": [
+      "proposed",
+      "approved",
+      "rejected",
+      "superseded"
+    ],
+    "record_fields": [
+      "mapping_id",
+      "mapping_revision",
+      "nexus_id",
+      "astra_id",
+      "nexus_taxonomy_revision",
+      "astra_taxonomy_revision",
+      "relation",
+      "review_state",
+      "review_provenance",
+      "supersedes",
+      "nexus_kind",
+      "astra_kind",
+      "previous_revision"
+    ],
+    "write_support": "trusted host local operator only; gateway is read-only",
+    "approval": "requires matching existing Nexus taxonomy revision and privately supplied actual Astra canonical concept manifest; exact conflicts require explicit supersession; history retained"
+  },
+  "future_character_sheet": {
+    "version": 1,
+    "owner": "Astra Art",
+    "consumer": "Nexus",
+    "publication_enabled": false,
+    "fields": [
+      "sheet_id",
+      "sheet_revision",
+      "canonical_character_id",
+      "form_id",
+      "form_relationships",
+      "source_provenance",
+      "reference_assets",
+      "reference_hashes",
+      "identity_embeddings",
+      "encoder_version",
+      "local_identity_feature_banks",
+      "regions",
+      "views",
+      "confirmed_visual_attributes",
+      "distinguishing_characteristics"
+    ],
+    "form_types": [
+      "Base",
+      "Alter",
+      "Awakened",
+      "Berserker",
+      "Grand Convergence",
+      "other"
+    ]
+  },
+  "limitations": [
+    "No live provider credential or approved host provisioned",
+    "Trusted-host snapshot publication implemented for already available authorized SQLite stores; initial/ongoing transfer from phone-local stores and actual host provisioning not implemented",
+    "Live provider does not expose a proven immutable global listing snapshot",
+    "Indexed snapshot excludes unindexed files; live access includes them",
+    "Selected and population snapshot knowledge deltas and taxonomy deltas implemented; no live provider change/deletion journal; unavailable prior snapshot requires reconciliation",
+    "Semantic mapping proposal/review ledger implemented; actual Astra concept manifest and approved mappings not provisioned; future Character Sheet remains a compatibility contract",
+    "Existing metadata population filters, verified stored playback duration, scoped duplicate/derivative/source relations, collections and source-bound visual descriptors implemented; frame timing, source-album and usage-rights metadata remain unknown unless stored; no fabricated model version"
+  ],
+  "transport": {
+    "original_access": "live original bytes, independent of catalogue or knowledge store",
+    "max_range_bytes": 8388608,
+    "rate_limit": "shared provider gate, honor Retry-After, no account/host rotation",
+    "list_resume": "partial live page and exact cursor on 429; optional private client JSONL manifest and atomic page checkpoint, retry deadline, crash suffix recovery",
+    "original_resume": "same asset ID and revision, verified byte offset",
+    "android_catalogue_rate_limit": "durable provider admission cooldown and exact saved page continuation; Android acceptance separately tracked"
+  },
+  "knowledge_changes": {
+    "batch_limit": 100,
+    "request_fields": [
+      "account",
+      "assets[].asset_id",
+      "assets[].revision",
+      "assets[].knowledge_etag",
+      "knowledge_revision (optional pin)"
+    ],
+    "states": [
+      "changed",
+      "unchanged",
+      "source_revision_changed",
+      "not_available_in_authorized_snapshot",
+      "store_unavailable",
+      "binding_conflict",
+      "stale_or_unverified_binding"
+    ],
+    "consistency": "historical existing catalogue snapshot, no inference of deletion or proof of current original availability"
+  },
+  "taxonomy_changes": {
+    "request_fields": [
+      "from_knowledge_revision",
+      "cursor",
+      "limit"
+    ],
+    "operations": [
+      "upsert",
+      "remove"
+    ],
+    "consistency": "retained immutable existing snapshots; separate taxonomy grant"
+  },
+  "population": {
+    "page_limit": 50,
+    "scan_limit": 128,
+    "media": [
+      "all",
+      "image",
+      "video"
+    ],
+    "filters": [
+      "tag_ids_all",
+      "tag_ids_any",
+      "character_ids",
+      "creator_ids",
+      "series_codes",
+      "owner_rating_min",
+      "owner_rating_max",
+      "rating_status",
+      "width_min",
+      "width_max",
+      "height_min",
+      "height_max",
+      "size_bytes_min",
+      "size_bytes_max",
+      "video_duration_ms_min",
+      "video_duration_ms_max",
+      "fusion_indexed_only"
+    ],
+    "unknown": "positive metadata filters exclude unknowns; excluded_unknown counts missing information encountered while evaluating candidates; an empty page may have next_cursor",
+    "changes": [
+      "upsert",
+      "location_removed_from_snapshot"
+    ],
+    "consistency": "existing approved immutable catalogue/knowledge publications; not a provider deletion journal or a global immutable live snapshot"
+  },
+  "knowledge_publication": {
+    "mode": "trusted host local SQLite backups; no network or new index",
+    "inputs": [
+      "source_knowledge",
+      "snapshot_directory",
+      "knowledge_publication_file",
+      "retain_publications"
+    ],
+    "consistency": "requires already consistent source set; rejects observed source changes during copy; SQLite quick_check and content receipts; atomic publication pointer; prior generations retained",
+    "automatic_phone_replication": false
+  },
+  "machine_grants": {
+    "local_admin_only": true,
+    "root_verification": "exact canonical provider directory filemetas on previously authorized account",
+    "rotation": "stable scope identity, bounded expiry and optional short old-token grace, atomic private token file delivery, no token plaintext in config or output",
+    "revocation": "whole grant including previous credentials; checked every request and original range",
+    "cursor": "signed up to 7 days default, max 30 days; credential rotation does not invalidate unchanged stable grant; scope changes do",
+    "provider_session": "existing ndus file reloaded per request; no undocumented session renewal"
+  },
+  "canonical_domains": {
+    "kinds": [
+      "tag",
+      "character",
+      "series",
+      "franchise",
+      "creator",
+      "outfit",
+      "weapon"
+    ],
+    "revision": "native tag counter for tag; immutable existing knowledge publication revision for other domains"
+  },
+  "encoder_features": {
+    "dimensions": 768,
+    "formats": [
+      "signed_int8_maxabs_v1",
+      "float32_le"
+    ],
+    "encoding": "base64",
+    "proof": "existing fingerprint matches exact bound source size and hash; vectors match source_hash; actual encoder SHA-256 required",
+    "limit": 16
+  },
+  "relations": {
+    "kinds": [
+      "duplicate",
+      "source",
+      "derivative"
+    ],
+    "scope": "same account and read/knowledge grant intersection, verified content proof and exact SHA-256",
+    "limit": 50
+  },
+  "host_runtime": {
+    "platforms": [
+      "POSIX",
+      "native Windows"
+    ],
+    "private_storage": "owner mode 0600/0700 on POSIX; same-handle native owner and restrictive DACL validation on Windows; reject reparse points/hardlinks; Windows write-through publication",
+    "bootstrap": "local owner-only new directory, empty accounts and grants, no network listener or credentials",
+    "status": "platform implementation; actual deployment requires authorized live provider session, TLS and owner-approved host"
+  },
+  "host_enrollment": {
+    "mode": "trusted host local enrollment; independently authorized provider credential file; existing Nexus account UUID and exact owner-confirmed provider directory IDs",
+    "session_replacement": "verify all active pinned root identities before atomically replacing credential file reference; no scope expansion",
+    "rc08_runner": "two explicitly selected original image streams; actual encoded header dimensions and independent checksum; pagination, stable ID, rating, taxonomy, scope denial; separate real revocation receipt and operator phone-unavailable attestation"
+  },
+  "account_access_policy": {
+    "owner_revision": "2026-12-03",
+    "account_wide_read": "Explicit local owner authorization may extend a verified existing account's machine grant to all folders and original retrieval; never implicit or cross-account.",
+    "credential_binding": "Use the existing independently authorized provider session. Verify enrolled account anchor and live root listing before upgrade. Session replacement retains verification of existing canonical account bindings.",
+    "knowledge": "Unchanged separately granted roots and taxonomy permissions.",
+    "provider_mutations": {
+      "delete": "denied",
+      "move": "denied",
+      "rename": "denied",
+      "overwrite": "denied",
+      "share": "denied",
+      "add": "only after separately reviewed explicit owner authorization; execution not implemented",
+      "copy": "only after separately reviewed explicit owner authorization; execution not implemented"
+    },
+    "client_supplied_approval": "Never authorizes a mutation. No provider write operation is exposed.",
+    "revocation": "Existing machine revocation and expiry apply to the entire read grant; scope changes invalidate cursors."
+  }
+}

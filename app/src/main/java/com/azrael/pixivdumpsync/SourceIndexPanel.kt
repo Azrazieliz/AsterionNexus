@@ -24,7 +24,16 @@ object SourceIndexPanel {
     fun render(a:Activity,parent:LinearLayout,areas:List<String>,label:String){
         val surface=LinearLayout(a).apply{orientation=LinearLayout.VERTICAL}
         parent.addView(surface)
-        renderSnapshot(a,surface,areas,label)
+        fun redraw(){
+            if(a.isFinishing||a.isDestroyed||surface.parent!==parent)return
+            val scroll=generateSequence(surface.parent as? android.view.View){it.parent as? android.view.View}
+                .filterIsInstance<ScrollView>().firstOrNull()
+            val scrollY=scroll?.scrollY
+            surface.removeAllViews()
+            renderSnapshot(a,surface,areas,label,::redraw)
+            if(scroll!=null&&scrollY!=null)surface.post{if(surface.isAttachedToWindow)scroll.scrollTo(scroll.scrollX,scrollY)}
+        }
+        redraw()
         val pending=java.util.concurrent.atomic.AtomicBoolean(false)
         val armed=java.util.concurrent.atomic.AtomicBoolean(false)
         var lastRefresh=android.os.SystemClock.elapsedRealtime()
@@ -43,8 +52,7 @@ object SourceIndexPanel {
                 }
                 pending.set(false)
                 lastRefresh=now
-                surface.removeAllViews()
-                renderSnapshot(a,surface,areas,label)
+                redraw()
             }
         }
         val observer=object:android.database.ContentObserver(
@@ -82,7 +90,7 @@ object SourceIndexPanel {
     }
 
     private fun renderSnapshot(
-        a:Activity,parent:LinearLayout,areas:List<String>,label:String
+        a:Activity,parent:LinearLayout,areas:List<String>,label:String,refresh:()->Unit
     ){
         val sources=areas.flatMap{SourceIndex.status(a,it)}.distinctBy{it.url}
         val items=areas.flatMap{SourceIndex.items(a,it,500)}
@@ -133,7 +141,7 @@ object SourceIndexPanel {
                 }
             val prefs=a.getSharedPreferences("asterion_grouped_media",0)
             val key="limit_"+areas.sorted().joinToString("_")
-            val limit=prefs.getInt(key,10).coerceIn(5,80)
+            val limit=prefs.getInt(key,10).coerceIn(5,500)
             for((host,owned) in groups.take(limit)){
                 val group=ui.card(a,8)
                 val display=AlohaSources.all.firstOrNull{
@@ -180,15 +188,16 @@ object SourceIndexPanel {
                     val hidden=LinearLayout(a).apply{
                         orientation=LinearLayout.VERTICAL
                     }
+                    fun showUnpreviewed(count:Int){
+                        hidden.removeAllViews()
+                        for(item in without.take(count))hidden.addView(ui.action(a,
+                            item.title.take(80),false){details(a,item)},ui.lp(a,5))
+                        if(count<without.size)hidden.addView(ui.action(a,
+                            "More files · "+(without.size-count),false){showUnpreviewed(count+12)},ui.lp(a,7))
+                    }
                     val button=ui.action(a,
                         "ITEMS WITHOUT PREVIEWS · "+without.size,false){
-                        if(hidden.childCount>0)hidden.removeAllViews()
-                        else for(item in without.take(12)){
-                            hidden.addView(ui.action(a,
-                                "DOWNLOAD · "+item.title.take(44),false){
-                                details(a,item)
-                            },ui.lp(a,5))
-                        }
+                        if(hidden.childCount>0)hidden.removeAllViews() else showUnpreviewed(12)
                     }
                     group.addView(button,ui.lp(a,7))
                     group.addView(hidden)
@@ -198,10 +207,10 @@ object SourceIndexPanel {
             if(groups.size>limit){
                 card.addView(ui.action(a,
                     "SHOW MORE WEBSITES · "+(groups.size-limit),false){
-                    prefs.edit().putInt(key,(limit+10).coerceAtMost(80)).apply()
+                    prefs.edit().putInt(key,(limit+10).coerceAtMost(500)).apply()
                     // Update just the provider section without asking the user
                     // to navigate through another browser or destination.
-                    a.recreate()
+                    refresh()
                 },ui.lp(a,8))
             }
         }else{

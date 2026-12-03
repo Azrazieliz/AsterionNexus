@@ -14,7 +14,6 @@ import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
 import android.net.Uri
 import android.os.Build
-import android.os.Environment
 import com.azrael.galleryflow.SiteSession
 import com.asterion.videoflow.VideoDb
 import com.asterion.videoflow.VideoEngine
@@ -151,7 +150,7 @@ class InterAppDownloadDb(context:Context):
                 putNull("cloud_original_id")
             }
             db.update("requests",retry,
-                "id=? AND state IN ('NEEDS_AUTH','ERROR','WAITING_APPROVAL')",
+                "id=? AND state IN ('NEEDS_AUTH','ERROR','WAITING_APPROVAL','CANCELLED')",
                 arrayOf(id))
         }
         return id
@@ -192,6 +191,17 @@ class InterAppDownloadDb(context:Context):
         }
         writableDatabase.update("requests",cv,"id=?",arrayOf(id))
     }
+    data class Receipt(val state:String,val downloadId:Long,val attempts:Int)
+    fun receipt(id:String,sender:String):Receipt? =
+        readableDatabase.rawQuery("SELECT state,download_id,attempts FROM requests WHERE id=? AND sender=?",
+            arrayOf(id,sender)).use { row ->
+            if(row.moveToFirst())Receipt(row.getString(0),row.getLong(1),row.getInt(2)) else null
+        }
+    fun cancelQueued(id:String,sender:String):Boolean =
+        writableDatabase.update("requests",ContentValues().apply{
+            put("state","CANCELLED");put("last_update",System.currentTimeMillis())
+        },"id=? AND sender=? AND state IN ('PENDING','RETRY','WAITING_APPROVAL')",
+            arrayOf(id,sender))==1
     fun summary():Pair<Int,Int>{
         val counts=HashMap<String,Int>()
         readableDatabase.rawQuery("SELECT state,COUNT(*) FROM requests GROUP BY state",null)
@@ -276,6 +286,8 @@ object AsterionDownloadWorker {
                                 DownloadManager.STATUS_SUCCESSFUL,
                                 DownloadManager.STATUS_FAILED))continue
                         val oldReceipt=OriginalReceiptState.get(context,transferId)
+                        if(knownFiles[transferId]?.job?.requiresPublication==true ||
+                            oldReceipt=="STAGED")continue
                         val selectedName=knownFiles[transferId]?.job?.filename
                             ?.takeIf{it.isNotBlank()}
                             ?:if(nameColumn>=0)cursor.getString(nameColumn)
@@ -345,8 +357,7 @@ object AsterionDownloadWorker {
                                 remote.hasVerifiedReceipt(cloudId)->"COMPLETED"
                             cloudId!=null && remote.stateForId(cloudId)
                                 in setOf("ERROR","CANCELLED")->"ERROR"
-                            videoState=="done" &&
-                                !NduSettings.cloudOnly(context)->"COMPLETED"
+                            videoState=="done" && videoDb.hasPublishedNexusOriginal(context,job.url)->"COMPLETED"
                             videoState=="error"->"ERROR"
                             else->null
                         }?:continue
@@ -375,7 +386,17 @@ object AsterionDownloadWorker {
                 .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY)
                 .setMinimumLatency(1000).setOverrideDeadline(60_000L).build())
     }
+    private val transferLock=java.util.concurrent.locks.ReentrantLock()
+    fun cancelQueued(context:Context,id:String,sender:String):Boolean{
+        if(!transferLock.tryLock())return false
+        try{return InterAppDownloadDb(context).use{it.cancelQueued(id,sender)}}
+        finally{transferLock.unlock()}
+    }
     fun run(context:Context){
+        if(!transferLock.tryLock())return
+        try{runPending(context)}finally{transferLock.unlock()}
+    }
+    private fun runPending(context:Context){
         if(!AppPower.enabled(context))return
         InterAppDownloadDb(context).use{db->
             for(item in db.pending()){
@@ -410,80 +431,8 @@ object AsterionDownloadWorker {
                         require(accepted){"VideoFlow did not accept the download request"}
                         db.attachVideo(item.id,original.url)
                     }else{
-                        if(NduSettings.cloudOnly(context)){
-                            // A validated cross-app request may never write to
-                            // Android Downloads. The cloud reservation is
-                            // canonical across sender applications.
-                            CloudOriginalRouting.enqueue(context,original.url,
-                                item.category,original.filename)
-                            db.attachCloud(item.id,
-                                TeraBoxRemoteOriginals.identity(original.url))
-                            db.status(item.id,"QUEUED",
-                                "Waiting for TeraBox verified original")
-                            report(context,item,"QUEUED")
-                            continue
-                        }
-                        if(!CrossSourceDedup(context).use{it.reserve(original.url)}){
-                            val claim=CrossSourceDedup(context).use{
-                                it.claim(original.url)
-                            }
-                            when{
-                                claim?.managerId!=null && claim.managerId>0L->{
-                                    db.attachTransfer(item.id,claim.managerId)
-                                    db.status(item.id,"QUEUED",
-                                        "Already tracked by an existing native transfer")
-                                    report(context,item,"QUEUED")
-                                }
-                                claim?.state=="complete"->{
-                                    db.status(item.id,"COMPLETED",
-                                        "Original was previously marked complete")
-                                    report(context,item,"COMPLETED")
-                                }
-                                else->{
-                                    db.status(item.id,"RETRY",
-                                        "Another transfer reservation is still pending",
-                                        item.attempts+1)
-                                }
-                            }
-                            continue
-                        }
-                        val filename=original.filename.take(95)
-                        val folder=when(item.category){
-                            "KOIKATSU"->"Koikatsu/Cards"
-                            "ASSETS"->"Assets";"ARTWORK"->"Images"
-                            "BOOKS"->"Books";"COMICS"->"Comics"
-                            else->"Games"
-                        }
-                        try{
-                            val dm=context.getSystemService(DownloadManager::class.java)
-                            val request=DownloadManager.Request(Uri.parse(original.url)).apply{
-                                setTitle(filename)
-                                setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS,
-                                    "AsterionDownloader/"+folder+"/"+filename)
-                                setNotificationVisibility(
-                                    DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
-                                SiteSession.cookie(original.url)?.let{
-                                    addRequestHeader("Cookie",it)
-                                }
-                                ResourceDownloads.privacyReferer(original.url,original.referer)
-                                    ?.let{addRequestHeader("Referer",it)}
-                            }
-                            val id=dm.enqueue(request)
-                            CrossSourceDedup(context).use{it.attach(original.url,id)}
-                            DirectDownloadTracker.record(context,id,filename,folder,original.url)
-                            DirectDownloadRetry.remember(context,id,original.url,folder,filename,
-                                original.referer)
-                            db.attachTransfer(item.id,id)
-                        }catch(t:Exception){
-                            // A failed enqueue must not leave an unattached claim
-                            // blocking all later requests for two hours.
-                            val claim=CrossSourceDedup(context).use{
-                                it.claim(original.url)
-                            }
-                            if(claim?.managerId==null)
-                                CrossSourceDedup(context).use{it.release(original.url)}
-                            throw t
-                        }
+                        CloudOriginalRouting.enqueue(context,original.url,item.category,original.filename)
+                        db.attachCloud(item.id,TeraBoxRemoteOriginals.identity(original.url))
                     }
                     db.status(item.id,"QUEUED","Accepted by native download engine")
                     report(context,item,"QUEUED")

@@ -11,6 +11,7 @@ import com.asterion.videoflow.VideoExtractorVersion
 import com.asterion.nexus.NexusRegistry
 import com.asterion.nexus.NexusOriginalStore
 import com.asterion.nexus.NexusLibraryProvider
+import com.asterion.nexus.NexusCloudRetention
 import java.security.MessageDigest
 import com.chaquo.python.Python
 import java.io.File
@@ -32,9 +33,21 @@ class DeviceTransferSimulation:Instrumentation() {
     // Instrumentation.onCreate is a no-op: explicitly start the runner thread.
     // Otherwise onStart is never invoked, `am instrument -w` hangs until
     // the CI timeout, and no native/Python transfer is actually tested.
+    private var cacheRestart=false
     override fun onCreate(arguments:Bundle?) {
         super.onCreate(arguments)
+        cacheRestart=arguments?.getString("nexus_cache_restart")=="true"
         start()
+    }
+    private fun reportFailure(t:Throwable){
+        val chain=generateSequence(t){it.cause}.take(8).joinToString(" | "){
+            it.javaClass.simpleName+": "+it.message.orEmpty().take(240)
+        }
+        val location=generateSequence(t){it.cause}.flatMap{it.stackTrace.asSequence()}
+            .filter{it.className.startsWith("com.")}.take(5).joinToString(" <- ")
+        Log.e("ASTERION_SIM","SIMULATION FAILED",t)
+        status("FAIL "+chain+" at "+location)
+        finish(-1,Bundle().apply{putString("error",chain);putString("location",location)})
     }
     private fun status(message:String){
         Log.i("ASTERION_SIM","AST_SIM: "+message)
@@ -46,6 +59,13 @@ class DeviceTransferSimulation:Instrumentation() {
     override fun onStart(){
         Log.i("ASTERION_SIM","AST_SIM: INSTRUMENTATION_ON_START")
         super.onStart()
+        if(cacheRestart){
+            try{
+                NexusPreviewSimulation.verifyAfterProcessRestart(this,::status)
+                finish(0,Bundle().apply{putString("result","CACHE_RESTART_PASS")})
+            }catch(t:Throwable){reportFailure(t)}
+            return
+        }
         thread(name="android-real-downloader-simulation") {
             Log.i("ASTERION_SIM","AST_SIM: WORKER_STARTED")
             val context=targetContext
@@ -165,7 +185,7 @@ class DeviceTransferSimulation:Instrumentation() {
                     .digest(payload).joinToString(""){ "%02x".format(it.toInt() and 255) }
                 val registry=NexusRegistry(context)
                 val entry=completed.inputStream().use{input->
-                    registry.ingest(input,"Nexus emulator original.mp4",
+                    registry.ingestForPublication(input,"Nexus emulator original.mp4",
                         "video/mp4","android-fixture","emulator",url,
                         payload.size.toLong(),originalSha)
                 }
@@ -175,6 +195,22 @@ class DeviceTransferSimulation:Instrumentation() {
                 val persisted=NexusRegistry(context).search("Nexus emulator original",10)
                     .singleOrNull{it.sha256==originalSha}
                     ?:error("Nexus original not discoverable after registry reopening")
+                check(NexusRegistry(context).isPublicationStaging(originalSha))
+                check(NexusRegistry(context).publicationStaging(64).any{it.sha256==originalSha}){
+                    "Unassigned temporary original was omitted from the publication queue projection"
+                }
+                check(NexusRegistry(context).searchDevicePage("Nexus emulator original",0,10,"All").isEmpty()){
+                    "Unpublished temporary bytes appeared as an On device library file"
+                }
+                val processing=NexusCloudRetention.processingFile(context,persisted){false}
+                val processed=processing.file
+                processing.use{
+                    check(processed!=NexusRegistry(context).original(persisted))
+                    check(NexusOriginalStore.matches(processed,persisted.length,originalSha))
+                }
+                check(!processed.exists()&&NexusRegistry(context).localPresent(persisted)){
+                    "Processing input cleanup removed the publication stage or retained a temporary copy"
+                }
                 check(NexusOriginalStore.matches(
                     NexusRegistry(context).original(persisted),
                     payload.size.toLong(),originalSha
@@ -196,6 +232,12 @@ class DeviceTransferSimulation:Instrumentation() {
                 check(repeated.sha256==entry.sha256){
                     "Repeated acquisition produced a different content identity"
                 }
+                check(NexusRegistry(context).searchDevicePage("Nexus emulator original",0,10,"All")
+                    .singleOrNull()?.sha256==originalSha){
+                    "An explicitly imported device file was hidden as publication staging"
+                }
+                check(NexusRegistry(context).publicationStaging(64).none{it.sha256==originalSha})
+                status("NEXUS_STORAGE_POLICY_OK private staging omitted from On device / explicit import retained")
                 status("NEXUS_ACQ_LIB_OK "+entry.length+" exact source bytes / SHA256="+
                     entry.sha256+" / indexed / uri readback / persisted / deduplicated")
 
@@ -259,21 +301,22 @@ class DeviceTransferSimulation:Instrumentation() {
                     "Embedded extractor output did not match HTTP fixture"
                 }
                 status("EMBEDDED_OK "+media.length()+" bytes / exact SHA-equivalent")
+                NexusNativeCancellationSimulation.run(this,::status)
                 NexusMigrationSimulation.run(this,::status)
+                NexusDiscoverySimulation.run(this,::status)
+                PixivPublicationSimulation.run(this,::status)
+                SearchEvidenceSimulation.run(this,::status)
+                AcquisitionRecoverySimulation.run(this,::status)
+                com.asterion.nexus.NexusArtworkStorageSimulation.run(this,::status)
                 NexusMediaSimulation.run(this,::status)
+                NexusTranslationSimulation.run(this,::status)
                 check(serverProblems.isEmpty()) {
                     "Unexpected fixture HTTP service failure: "+serverProblems.joinToString()
                 }
                 status("PASS")
                 finish(0,Bundle().apply{putString("result","PASS")})
             }catch(t:Throwable){
-                val chain=generateSequence(t){it.cause}
-                    .take(8).joinToString(" | "){
-                        it.javaClass.simpleName+": "+it.message.orEmpty().take(240)
-                    }
-                Log.e("ASTERION_SIM","SIMULATION FAILED",t)
-                status("FAIL "+chain)
-                finish(-1,Bundle().apply{putString("error",chain)})
+                reportFailure(t)
             }finally{
                 ended.set(true)
                 server.close()

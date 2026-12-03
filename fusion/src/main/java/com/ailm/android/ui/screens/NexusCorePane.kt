@@ -1,7 +1,19 @@
 package com.ailm.android.ui.screens
 
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.background
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.clickable
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.delay
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -10,6 +22,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.ailm.android.startup.AppBootstrap
+import com.ailm.android.runtime.StandaloneRuntime
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.CancellationException
 import com.ailm.android.ui.navigation.AppDestination
 import com.ailm.android.ui.viewmodel.AppViewModel
 
@@ -18,43 +34,255 @@ import com.ailm.android.ui.viewmodel.AppViewModel
  */
 @Composable
 fun NexusCorePane(section:String,onRoute:(String)->Unit){
+    NexusCorePane(section,onRoute,{})
+}
+
+@Composable
+fun NexusCorePane(section:String,onRoute:(String)->Unit,activityExtras:@Composable ()->Unit){
     val context=LocalContext.current
-    val vm:AppViewModel=viewModel()
     val root=when(section){
         "CoreGallery"->AppDestination.LibraryBrowser
-        "Collections"->AppDestination.Collections
+        "Collections","Preference suggestions"->AppDestination.Collections
         "Taxonomy"->AppDestination.Tags
         "Review"->AppDestination.ReviewQueue
         "Intelligence"->AppDestination.PluginManager
-        else->AppDestination.Automation
+        else->if(section.startsWith("Core:"))AppDestination.entries.firstOrNull{it.name==section.substringAfter(":")} else AppDestination.Automation
     }
-    var active by rememberSaveable(section){mutableStateOf(root.name)}
+    if(root==null){
+        Box(Modifier.fillMaxSize(),contentAlignment=Alignment.Center){TextButton(onClick={onRoute("Activity")}){Text("Destination unavailable · Return to activity")}}
+        return
+    }
+    var trail by rememberSaveable(section){mutableStateOf(arrayListOf(root.name))}
+    var attempt by remember { mutableIntStateOf(0) }
     var bootReady by remember{mutableStateOf(AppBootstrap.isInitializationCompleted())}
-    LaunchedEffect(Unit){
+    LaunchedEffect(attempt){
         AppBootstrap.initializeApplication(context.applicationContext)
         AppBootstrap.awaitInitialization()
         bootReady=true
     }
     if(!bootReady||!AppBootstrap.isRuntimeInitialized()){
         Box(Modifier.fillMaxSize(),contentAlignment=Alignment.Center){
-            if(!bootReady)CircularProgressIndicator()
-            else Text(AppBootstrap.initializationFailure()?:"Core runtime unavailable; saved data retained")
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                if(!bootReady) {
+                    CircularProgressIndicator()
+                    Text("Opening the artwork catalog", style = MaterialTheme.typography.bodyMedium)
+                } else {
+                    Text("The artwork catalog could not be opened", style = MaterialTheme.typography.bodyMedium)
+                    TextButton(onClick = {
+                        bootReady = false
+                        AppBootstrap.retryInitialization(context.applicationContext)
+                        attempt++
+                    }) { Text("Retry") }
+                }
+            }
         }
         return
     }
-    val screen=AppDestination.valueOf(active)
-    BackHandler(enabled=screen!=root){active=root.name}
+    val vm:AppViewModel=viewModel()
+    if(section=="Activity"){
+        NexusAutomationActivity(vm,onRoute,activityExtras)
+        return
+    }
+    val screen=AppDestination.valueOf(trail.last())
+    BackHandler(enabled=trail.size>1){trail=ArrayList(trail.dropLast(1))}
+    fun push(next:AppDestination){if(next!=screen)trail=ArrayList(trail+next.name)}
     fun navigate(next:AppDestination){
         when(next){
-            AppDestination.Dashboard,AppDestination.LibraryBrowser->onRoute("CoreGallery")
+            AppDestination.Dashboard,AppDestination.LibraryBrowser->onRoute("Core:LibraryBrowser")
             AppDestination.Collections->onRoute("Collections")
             AppDestination.Automation->onRoute("Activity")
             AppDestination.ReviewQueue->onRoute("Review")
-            AppDestination.Tags,AppDestination.KnowledgePacks->onRoute("Taxonomy")
-            AppDestination.Downloads->onRoute("Cloud")
+            AppDestination.Tags->onRoute("Taxonomy")
+            AppDestination.KnowledgePacks->push(AppDestination.FusionDatabase)
+            AppDestination.Downloads->onRoute("Transfers")
             // Existing Core specialist views are contextual, not new global tabs.
-            else->active=next.name
+            else->push(next)
         }
     }
-    ScreenScaffold(destination=screen,onNavigate=::navigate,appViewModel=vm)
+    CompositionLocalProvider(LocalEmbeddedCore provides true){
+        ScreenScaffold(destination=screen,onNavigate=::navigate,appViewModel=vm,
+            artworkSuggestionsOnly=section=="Preference suggestions"&&screen==root)
+    }
+}
+internal val LocalEmbeddedCore=staticCompositionLocalOf{false}
+
+/** Host-supplied original image renderer. Fusion remains independently
+ * buildable; Nexus uses its single original-resolution image surface. */
+fun interface NexusArtworkOpener {
+    fun open(uri:String,title:String):Boolean
+}
+val LocalNexusArtworkOpener=staticCompositionLocalOf<NexusArtworkOpener?>{null}
+typealias NexusArtworkRenderer = @Composable (String,String,Modifier,()->Unit,(Boolean)->Unit)->Unit
+val LocalNexusArtworkRenderer=staticCompositionLocalOf<NexusArtworkRenderer?>{null}
+typealias NexusArtworkPreviewRenderer = @Composable (String,String,Modifier,androidx.compose.ui.layout.ContentScale,Boolean,((Float)->Unit)?)->Boolean
+val LocalNexusArtworkPreviewRenderer=staticCompositionLocalOf<NexusArtworkPreviewRenderer?>{null}
+
+/** Media processing activity uses the existing Core job and checkpoint APIs.
+ * Specialist settings remain contextual; no separate scheduler or review state. */
+@Composable
+private fun NexusAutomationActivity(vm:AppViewModel,onRoute:(String)->Unit,activityExtras:@Composable ()->Unit){
+    val context=LocalContext.current
+    val state by vm.uiState.collectAsState()
+    val info=state.aiOverview
+    val status=info["automation_status"]?.toString()
+    val running=status in setOf("queued","running","pausing")
+    val paused=status in setOf("paused","stopped","interrupted")
+    val ready=info["automation_readiness_ready"]==true
+    val waitingForKnowledge=info["automation_readiness_deferred_knowledge_reconciliation"]==true
+    val waitingForModel=info["automation_readiness_deferred_model_installation"]==true
+    val waitingForSetup=waitingForKnowledge||waitingForModel
+    fun count(key:String)=(info["automation_"+key] as? Number)?.toInt()?.coerceAtLeast(0)?:0
+    val total=count("total")
+    val processed=count("processed")
+    val current=count("current_image_id")
+    val reviews=count("pending_review_count")
+    var menu by remember{mutableStateOf(false)}
+    var stopConfirm by remember{mutableStateOf(false)}
+    var pendingRetry by rememberSaveable{mutableStateOf(false)}
+    val notifications=rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()){
+        vm.startLibraryAutomation(context,failedOnly=pendingRetry)
+    }
+    fun start(failedOnly:Boolean=false){
+        pendingRetry=failedOnly
+        if(android.os.Build.VERSION.SDK_INT>=33&&
+            androidx.core.content.ContextCompat.checkSelfPermission(context,android.Manifest.permission.POST_NOTIFICATIONS)!=android.content.pm.PackageManager.PERMISSION_GRANTED)
+            notifications.launch(android.Manifest.permission.POST_NOTIFICATIONS)
+        else vm.startLibraryAutomation(context,failedOnly=failedOnly)
+    }
+    LaunchedEffect(vm){
+        while(true){
+            vm.refreshAutomationHeartbeat()
+            delay(3500L)
+        }
+    }
+    LazyColumn(Modifier.fillMaxSize(),contentPadding=PaddingValues(horizontal=16.dp,vertical=8.dp),
+        verticalArrangement=Arrangement.spacedBy(14.dp)){
+        item{
+            Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
+                Column(Modifier.weight(1f)){
+                    Text(when(status){
+                        null->"Opening processing activity"
+                        "running"->"Organising artwork"
+                        "queued"->"Processing queued"
+                        "pausing"->"Finishing current file"
+                        "paused"->"Processing paused"
+                        "completed"->if(total==0)"No eligible artwork in last run" else "Processing complete"
+                        "no_work"->"No eligible artwork"
+                        "completed_with_errors"->"Finished with unresolved files"
+                        "failed","blocked"->"Needs attention"
+                        "stopped"->"Processing stopped"
+                        "interrupted"->"Processing interrupted"
+                        else->"Automatic organisation"
+                    },style=MaterialTheme.typography.titleLarge,fontWeight=FontWeight.Medium)
+                    if(total>0)Text("$processed of $total attempted",style=MaterialTheme.typography.bodySmall,
+                        color=MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                Box{
+                    TextButton(onClick={menu=true}){Text("Options")}
+                    DropdownMenu(expanded=menu,onDismissRequest={menu=false}){
+                        if(running)DropdownMenuItem(text={Text("Stop processing")},onClick={menu=false;stopConfirm=true})
+                        if(!running&&ready&&count("failed")>0)
+                            DropdownMenuItem(text={Text("Retry failed files")},onClick={menu=false;start(true)})
+                        DropdownMenuItem(text={Text("Automation settings")},onClick={menu=false;onRoute("Core:Automation")})
+                        DropdownMenuItem(text={Text("Processing history")},onClick={menu=false;onRoute("Core:Logs")})
+                    }
+                }
+            }
+            if(total>0){
+                LinearProgressIndicator(progress={(processed.toFloat()/total).coerceIn(0f,1f)},
+                    modifier=Modifier.fillMaxWidth().padding(top=10.dp).height(3.dp))
+            }else if(running||status==null)LinearProgressIndicator(Modifier.fillMaxWidth().padding(top=10.dp).height(2.dp))
+        }
+        if(current>0&&running)item{
+            val row by produceState<Map<String,Any>?>(null,current){
+                value=withContext(Dispatchers.IO){runCatching{StandaloneRuntime.searchByImageId(current)}.getOrNull()}
+            }
+            Surface(shape=RoundedCornerShape(12.dp),color=MaterialTheme.colorScheme.surfaceVariant,
+                modifier=Modifier.fillMaxWidth().clickable{
+                    vm.openImageById(current){onRoute("Core:ImageViewer")}
+                }){
+                Row(Modifier.padding(14.dp),verticalAlignment=Alignment.CenterVertically){
+                    Column(Modifier.weight(1f)){
+                        Text("Current file",style=MaterialTheme.typography.labelMedium,
+                            color=MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(row?.get("filename")?.toString()?.takeIf{it.isNotBlank()}?:"Artwork #$current",
+                            maxLines=2,overflow=TextOverflow.Ellipsis,style=MaterialTheme.typography.bodyLarge)
+                    }
+                    Text("Open",style=MaterialTheme.typography.labelLarge)
+                }
+            }
+        }
+        item{
+            Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)){
+                if(running){
+                    OutlinedButton(onClick={vm.pauseLibraryAutomation(context)},enabled=status!="pausing"){Text("Pause")}
+                }else{
+                    // Readiness is checked again by the real job admission path.
+                    // A stale overview must not swallow Start, and safe knowledge
+                    // reconciliation may legitimately queue work for later.
+                    Button(onClick={
+                        if(paused)vm.resumeLibraryAutomation(context)
+                        else start()
+                    }){Text(if(paused)"Resume" else if(waitingForSetup)"Queue organisation" else "Organise")}
+                    if(!ready&&!waitingForSetup)TextButton(onClick={onRoute("Core:Automation")}){Text("Setup")}
+                }
+                if(reviews>0)TextButton(onClick={onRoute("Review")}){Text("$reviews to review")}
+            }
+        }
+        if(!state.lastActionMessage.isNullOrBlank())item{
+            Text("Last request: "+state.lastActionMessage.orEmpty(),style=MaterialTheme.typography.bodyMedium,color=MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        val message=info["automation_message"]?.toString().orEmpty()
+        if(message.isNotBlank())item{
+            Text(message,style=MaterialTheme.typography.bodyMedium,color=MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        if(!ready&&!running&&status!=null)item{
+            val reason=info["automation_readiness_message"]?.toString().orEmpty()
+            if(reason.isNotBlank())Text(reason,style=MaterialTheme.typography.bodyMedium)
+        }
+        if(!state.errorMessage.isNullOrBlank())item{
+            Text(state.errorMessage.orEmpty(),color=MaterialTheme.colorScheme.error,style=MaterialTheme.typography.bodyMedium)
+        }
+        if(count("failed")>0||count("skipped")>0)item{
+            Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(12.dp)){
+                if(count("failed")>0)Text("${count("failed")} incomplete",color=MaterialTheme.colorScheme.error)
+                if(count("skipped")>0)Text("${count("skipped")} deferred",color=MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
+        item{activityExtras()}
+    }
+    if(stopConfirm)AlertDialog(onDismissRequest={stopConfirm=false},title={Text("Stop organisation?")},
+        text={Text("Completed work and saved checkpoints are retained.")},
+        confirmButton={TextButton(onClick={stopConfirm=false;vm.stopLibraryAutomation(context)}){Text("Stop")}},
+        dismissButton={TextButton(onClick={stopConfirm=false}){Text("Continue")}})
+}
+
+/** Native Core metadata, corrections and learned ratings for the exact opened
+ * original. No new taxonomy, recognizer, rating store or donor Activity. */
+@Composable
+fun NexusCoreArtworkMetadata(imageId:Int,revision:Int,onClose:()->Unit){
+    val vm:AppViewModel=viewModel()
+    var ready by remember(imageId,revision){mutableStateOf(false)}
+    var error by remember(imageId,revision){mutableStateOf<String?>(null)}
+    var retry by remember{mutableIntStateOf(0)}
+    LaunchedEffect(imageId,revision,retry){
+        ready=false;error=null
+        try{
+            val row=withContext(Dispatchers.IO){StandaloneRuntime.searchByImageId(imageId)}
+                ?:throw IllegalStateException("The selected artwork is not indexed")
+            vm.setActiveViewerContext(listOf(row))
+            vm.selectImage(row)
+            ready=true
+        }catch(cancelled:CancellationException){throw cancelled}
+        catch(failure:Exception){error=failure.message?:"Artwork metadata unavailable"}
+    }
+    if(ready){
+        ScreenScaffold(AppDestination.ImageViewer,{onClose()},vm,artworkMetadataOnly=true)
+    }else Box(Modifier.fillMaxSize(),contentAlignment=Alignment.Center){
+        if(error==null)CircularProgressIndicator()
+        else Column(horizontalAlignment=Alignment.CenterHorizontally){
+            Text(error.orEmpty())
+            TextButton(onClick={retry++}){Text("Retry")}
+        }
+    }
 }

@@ -7,7 +7,11 @@ import com.azrael.pixivdumpsync.NduCloudScheduler
 import com.azrael.pixivdumpsync.NduSettings
 import com.azrael.pixivdumpsync.NduTeraboxClient
 import com.azrael.pixivdumpsync.NduRemoteReceipt
+import com.azrael.pixivdumpsync.NduUploadEngine
 import com.openlocal.office.core.FgTeraboxClient
+import java.io.InputStream
+
+internal class ArtworkIngressDeferred(message:String):java.io.IOException(message)
 
 /** Reuse the donor's durable upload ledger and verified remote receipts.
  * Local originals are retained until a separate, owner-approved cleanup policy.
@@ -23,6 +27,8 @@ object NexusCloudPublication {
             runCatching{FgTeraboxClient.forScope(context,browser).requireScope(browser)}.isSuccess
     }
     fun publicationScope(context:Context):String=if(canPublish(context))context.getSharedPreferences(PREF,0).getString("browser","").orEmpty() else ""
+    internal fun uploadScope(context:Context):String?=
+        NduSettings.currentAccountScope(context).takeIf{canPublish(context)}
     fun hasUploadAccount(context:Context,scope:String):Boolean=NduSettings.hasAccount(context,scope)
     @Synchronized fun addAccount(context:Context,label:String,input:String):FgTeraboxClient.Account{
         val token=NduSettings.parseNdus(input)
@@ -46,10 +52,18 @@ object NexusCloudPublication {
         // Validate the new destination before touching the previous binding or queue.
         NduTeraboxClient(account.token,account.host).connect()
         val binding=context.getSharedPreferences(PREF,0)
-        binding.edit().clear().commit()
+        // Keep the previous binding intact until the validated new account
+        // is installed. While slots differ, canPublish fails closed.
+        val oldBrowser=binding.getString("browser",null)
+        val oldUpload=binding.getString("upload",null)
+        if(!oldBrowser.isNullOrBlank()&&!oldUpload.isNullOrBlank())
+            NexusPublicationFolders.migrateLegacy(context,oldBrowser,oldUpload)
         val uploadScope=NduSettings.activateAccount(context,browserScope)
-        check(binding.edit().putString("upload",uploadScope).putString("browser",browserScope).commit()){"Account binding failed"}
-        NduSettings.setCloudOnly(context,true);NduSettings.setEnabled(context,true)
+        if(!binding.edit().putString("upload",uploadScope).putString("browser",browserScope).commit()){
+            if(!oldBrowser.isNullOrBlank())NduSettings.activateAccount(context,oldBrowser)
+            error("Account binding failed")
+        }
+        NduSettings.setEnabled(context,true)
         recoverUnassigned(context)
         NduCloudScheduler.requestImmediate(context)
     }
@@ -66,12 +80,11 @@ object NexusCloudPublication {
         NduSettings.saveAccount(context,cloud.metadataScope(),token,NduSettings.accountScope(context))
         check(binding.edit().putString("upload",NduSettings.accountScope(context))
             .putString("browser",cloud.metadataScope()).commit()){"Account binding not saved"}
-        NduSettings.setCloudOnly(context,true)
         NduSettings.setEnabled(context,true)
         recoverUnassigned(context)
         NduCloudScheduler.requestImmediate(context)
     }
-    private fun recoverUnassigned(context:Context){
+    internal fun recoverUnassigned(context:Context){
         val uploadScope=NduSettings.currentAccountScope(context)
         if(!canPublish(context)||uploadScope.isBlank())return
         // Recover only Nexus-selected originals never previously assigned to
@@ -82,8 +95,23 @@ object NexusCloudPublication {
             while(true){
                 val page=registry.acquiredPage(offset,200)
                 for(item in page){
+                    // A cloud location or unrelated owner import sharing these
+                    // bytes is not evidence of another acquisition request.
+                    if(!item.sourceKind.startsWith("downloader/")&&item.sourceKind !in setOf(
+                            "downloader-direct","nexus-comic","nexus-novel","nexus-assembly",
+                            "nexus-video-edit","nexus-derivative","nexus-translation"))continue
                     val uri=NexusLibraryProvider.uriFor(context,item.sha256)
-                    if(registry.localPresent(item)&&!queue.hasAnyPublication(uri.toString()))queue.enqueueScoped(category(item),item.displayName,uri,uploadScope)
+                    if(!registry.localPresent(item))continue
+                    val scope=targetUploadScope(context,item) ?: continue
+                    if(category(item)=="x"&&!com.azrael.pixivdumpsync.XPhotoQueue(context).use{it.publicationAllowed(uri.toString(),scope)})continue
+                    if(category(item)=="kuroha"&&!com.azrael.pixivdumpsync.AppDb(context).use{it.publicationAllowed(uri.toString(),scope,item.displayName)})continue
+                    // Scoped intake can share a content hash with an original
+                    // previously published to another account. That receipt
+                    // is not proof of publication to this account.
+                    val assigned=if(recordedUploadScope(item)!=null)
+                        queue.hasPublicationObligation(uri.toString(),scope,category(item),item.displayName)
+                    else queue.hasAnyPublication(uri.toString())
+                    if(!assigned)withArtworkIntakeLock(context){queue.enqueueScoped(category(item),item.displayName,uri,scope)}
                 }
                 if(page.size<200)break
                 offset+=page.size
@@ -91,33 +119,146 @@ object NexusCloudPublication {
         }
     }
     private fun category(item:NexusRegistry.Item):String=when{
+        item.sourceKind.startsWith("downloader/")->item.sourceKind.substringAfter('/')
         item.mime.startsWith("image/")->"images"
         item.mime.startsWith("video/")->"videos"
         item.mime.contains("comic")->"comics"
-        item.mime.contains("epub")||item.mime.contains("pdf")->"books"
+        item.mime.contains("epub")||item.mime.contains("pdf")||
+            (item.sourceKind=="nexus-translation"&&NexusBookIndex.supported(item.mime))->"books"
         else->"originals"
     }
-    @Synchronized fun enqueueIfConnected(context:Context,item:NexusRegistry.Item):Boolean{
-        if(!canPublish(context))return false
+
+    // Automatic artwork synchronisation may not fill the phone while
+    // publication is blocked. These are transient backpressure thresholds,
+    // not limits on the cloud catalogue or the number of followed creators.
+    private val verifiedArtworkFolders=java.util.concurrent.ConcurrentHashMap<String,Long>()
+    internal fun <T> withArtworkIntakeLock(context:Context,action:()->T):T {
+        return NexusPublicationLock.withLock(context.filesDir){action()}
+    }
+    internal fun artworkIngressScope(context:Context,category:String,source:String?=null):String{
+        require(category=="x"||category=="kuroha")
+        val scope=uploadScope(context)?:throw ArtworkIngressDeferred("Artwork sync waiting for a connected TeraBox publication account")
+        val registry=NexusRegistry(context)
+        val usage=registry.artworkStagingUsage()
+        val recovering=source!=null&&registry.hasArtworkIntake(category,scope,source)
+        if((usage[0]>=32||usage[1]>=128L*1024*1024)&&!recovering){
+            NduCloudScheduler.requestImmediate(context)
+            throw ArtworkIngressDeferred("Artwork sync waiting for pending TeraBox publications; no new originals fetched")
+        }
+        val browser=publicationScope(context)
+        val account=NduSettings.uploadAccount(context,browser)
+            ?:throw ArtworkIngressDeferred("Artwork sync waiting for an authorized TeraBox account")
+        val key=scope+":"+category
+        val now=android.os.SystemClock.elapsedRealtime()
+        if(now-(verifiedArtworkFolders[key]?:-120000L)>=60000L){
+            try{
+                check(account.scope==scope)
+                NexusPublicationFolders.resolveForAccount(context,account,category)
+                verifiedArtworkFolders[key]=now
+            }catch(failure:Exception){
+                verifiedArtworkFolders.remove(key)
+                throw ArtworkIngressDeferred("Artwork sync waiting for a verified existing TeraBox destination")
+            }
+        }
+        if(uploadScope(context)!=scope||!NduSettings.stillAuthorized(context,account))
+            throw ArtworkIngressDeferred("Artwork publication account changed; retry after reconnecting")
+        return scope
+    }
+
+    internal fun stage(context:Context,input:InputStream,name:String,mime:String,category:String,
+                       source:String,length:Long,sha:String?=null,requestedUploadScope:String?=null,
+                       stop:()->Boolean={false},
+                       publicationGate:(NexusRegistry.Item,()->Unit)->Unit={_,submit->submit()}):NexusRegistry.Item {
+        fun ingest(stream:InputStream):NexusRegistry.Item {
+            if(stop())throw java.util.concurrent.CancellationException("Acquisition authorization changed")
+            val item=NexusRegistry(context).ingestForPublication(
+                stream,name,mime,"downloader/"+category,requestedUploadScope ?: "device",source,length,sha)
+            if(stop())throw java.util.concurrent.CancellationException("Acquisition authorization changed before publication")
+            publicationGate(item){enqueueIfConnected(context,item)}
+            return item
+        }
+        if(category !in setOf("x","kuroha") || !mime.startsWith("image/"))return ingest(input)
+        // Serialize intake across Android processes. The lock is automatically
+        // released on process death; no persistent reservation can strand capacity.
+        return withArtworkIntakeLock(context){
+                val scope=artworkIngressScope(context,category,source)
+                if(requestedUploadScope!=scope)throw ArtworkIngressDeferred("Artwork account changed during acquisition")
+                val checked=object:java.io.FilterInputStream(input){
+                    private fun checkAuthorization(){
+                        if(stop())throw java.util.concurrent.CancellationException("Acquisition authorization changed")
+                        if(uploadScope(context)!=scope)throw ArtworkIngressDeferred("Artwork account changed during acquisition")
+                    }
+                    override fun read():Int {checkAuthorization();return super.read()}
+                    override fun read(buffer:ByteArray,offset:Int,length:Int):Int{checkAuthorization();return super.read(buffer,offset,length)}
+                }
+                try{ingest(checked)}catch(problem:java.io.IOException){
+                    if(problem.message?.contains("temporary storage capacity")==true)
+                        throw ArtworkIngressDeferred("Artwork sync waiting for temporary storage capacity; partial bytes retained")
+                    throw problem
+                }
+        }
+    }
+    internal fun resumeStaged(context:Context,category:String,source:String,scope:String,name:String,mime:String,
+                              stop:()->Boolean,
+                              publicationGate:(NexusRegistry.Item,()->Unit)->Unit={_,submit->submit()}):NexusRegistry.Item? =
+        withArtworkIntakeLock(context){
+            val registry=NexusRegistry(context)
+            val item=registry.findSourceIdentity("downloader/"+category,scope,source)
+            if(item==null||!registry.localPresent(item)){
+                if(!registry.hasReadyArtworkIntake(category,scope,source))return@withArtworkIntakeLock null
+                // READY bytes were already verified before the interrupted
+                // registry commit. Recover them before any provider request.
+                return@withArtworkIntakeLock stage(context,java.io.ByteArrayInputStream(byteArrayOf()),name,mime,
+                    category,source,-1L,requestedUploadScope=scope,stop=stop,publicationGate=publicationGate)
+            }
+            check(registry.verifyOriginal(item)){"Retained artwork failed verification"}
+            if(stop())throw java.util.concurrent.CancellationException("Acquisition authorization changed")
+            publicationGate(item){enqueueIfConnected(context,item)}
+            item
+        }
+    private fun recordedUploadScope(item:NexusRegistry.Item):String?=
+        item.accountKey.takeIf{item.sourceKind.startsWith("downloader/")&&it.matches(Regex("[0-9a-f-]{36}"))}
+
+    private fun targetUploadScope(context:Context,item:NexusRegistry.Item):String?{
+        if(item.sourceKind!="nexus-translation"){
+            recordedUploadScope(item)?.let{return it}
+            // Legacy automatic artwork has no reliable account provenance.
+            // Reconnection alone must not invent a new cloud obligation.
+            if(item.sourceKind in setOf("downloader/x","downloader/kuroha"))return null
+            return uploadScope(context)
+        }
+        val registry=NexusRegistry(context)
+        if(!registry.hasTranslationSource(item.sha256))return null
+        val sourceAccounts=registry.translationSourceAccounts(item.sha256)
+        if(sourceAccounts.size>1)return null // Do not guess which source account owns the edition.
+        if(sourceAccounts.size==1){
+            val account=NduSettings.uploadAccount(context,sourceAccounts.single())?:return null
+            return account.scope.takeIf{NduSettings.stillAuthorized(context,account)}
+        }
+        // Device-only sources follow the owner's already selected publication account.
+        return uploadScope(context)
+    }
+
+    fun enqueueIfConnected(context:Context,item:NexusRegistry.Item):Boolean=withArtworkIntakeLock(context){
+        val scope=targetUploadScope(context,item) ?: return@withArtworkIntakeLock false
         val uri=NexusLibraryProvider.uriFor(context,item.sha256)
-        return runCatching{
-            val scope=NduSettings.currentAccountScope(context)
-            check(scope.isNotBlank())
+        runCatching{
             NduCloudQueue(context).use{it.enqueueScoped(category(item),item.displayName,uri,scope)}
             NduCloudScheduler.requestImmediate(context)
             true
-        }.getOrDefault(false)
+        }.onFailure{NduUploadEngine.reconsiderUnassigned()}.getOrDefault(false)
     }
     fun status(context:Context,item:NexusRegistry.Item):String{
         val uri=NexusLibraryProvider.uriFor(context,item.sha256).toString()
+        val scope=targetUploadScope(context,item)?:return "Waiting for TeraBox publication · "+item.displayName
         return runCatching{
             NduCloudQueue(context).use{
-                val proof=it.receiptFor(uri)
-                if(proof!=null&&canPublish(context))"TeraBox verified: "+item.displayName
-                else if(it.stateFor(category(item),uri)!=null)"Local bytes verified; TeraBox publication pending: "+item.displayName
-                else "Local bytes verified; TeraBox publication not queued: "+item.displayName
+                val proof=it.receiptForPublication(uri,scope,category(item),item.displayName)
+                if(proof!=null)"TeraBox verified · "+item.displayName
+                else if(it.stateFor(category(item),uri)!=null)"TeraBox publication pending · "+item.displayName
+                else "Waiting for TeraBox publication · "+item.displayName
             }
-        }.getOrDefault("Local bytes verified; TeraBox receipt unavailable")
+        }.getOrDefault("TeraBox publication status unavailable")
     }
     /** Stage in a content-identified remote folder and use the accepted
      * Rounder fail-on-conflict move. A collision never overwrites an original.
@@ -143,17 +284,23 @@ object NexusCloudPublication {
         // remote whole-file hash matches the original.
         val existing=runCatching{client.verifyExisting(context,uri,safeName,folder,::stop)}.getOrNull()
         if(existing?.hashVerified==true){
+            requireReadable(context,item,cloud,existing)
             recordLocation(context,item,account.browserScope,existing)
             return existing
         }
         check(!stop()){"Publication cancelled"}
         val browserScope=account.browserScope
         check(!stop()){"Cloud account authorization changed"}
-        val stageFolder=NduSettings.validateDirectory(folder+"/Nexus publishing")
-        val stageName=sha+"-"+safeName.takeLast(120)
-        val staged=runCatching{client.verifyExisting(context,uri,stageName,stageFolder,::stop)}
+        NexusPublicationFolders.requireExisting(cloud,browserScope,folder)
+        // Recover a previously staged upload if one exists, but do not
+        // create a new publishing subdirectory in the owner's hierarchy.
+        val legacyName=sha+"-"+safeName.takeLast(120)
+        val legacy=runCatching{client.verifyExisting(context,uri,legacyName,folder+"/Nexus publishing",::stop)}
             .getOrNull()?.takeIf{it.hashVerified}
-            ?:client.upload(context,uri,stageName,stageFolder,cancelled=::stop,progress=progress)
+        val stageName="nexus-"+sha+"-"+safeName.takeLast(100)
+        val staged=legacy?:runCatching{client.verifyExisting(context,uri,stageName,folder,::stop)}
+            .getOrNull()?.takeIf{it.hashVerified}
+            ?:client.uploadToExisting(context,uri,stageName,folder,cancelled=::stop,progress=progress)
         check(staged.size==item.length&&staged.fsId>0){"Remote staging identity/length mismatch"}
         check(!stop()){"Publication cancelled"}
         cloud.requireScope(browserScope)
@@ -162,8 +309,80 @@ object NexusCloudPublication {
         check(!stop()){"Publication account changed before receipt"}
         val final=client.verifyExisting(context,uri,safeName,folder,::stop)
             ?:throw IllegalStateException("Remote final file not verified")
-        check(final.hashVerified||final.fsId==staged.fsId){"Remote final identity cannot be linked to staged bytes"}
+        check(final.hashVerified){"Remote final checksum is unavailable"}
+        requireReadable(context,item,cloud,final)
         recordLocation(context,item,account.browserScope,final)
+        return final
+    }
+
+    private fun requireReadable(context:Context,item:NexusRegistry.Item,cloud:FgTeraboxClient,receipt:NduRemoteReceipt){
+        val length=minOf(4096L,item.length).toInt()
+        val expected=ByteArray(length)
+        NexusRegistry(context).original(item).inputStream().use{
+            java.io.DataInputStream(it).readFully(expected)
+        }
+        check(cloud.readRange(receipt.path,0,length).contentEquals(expected)){"TeraBox original cannot be read back"}
+    }
+    /** Donor-owned content URIs retain the same fail-on-conflict publication
+     * guarantee as registered Nexus originals. No replacement of user files. */
+    internal fun publishDonorScoped(context:Context,client:NduTeraboxClient,uri:Uri,name:String,folder:String,
+                account:NduSettings.UploadAccount,cancelled:()->Boolean,progress:(Long,Long)->Unit):NduRemoteReceipt{
+        fun stop()=cancelled()||!NduSettings.enabled(context)||!NduSettings.cloudOnly(context)||
+            !NduSettings.stillAuthorized(context,account)
+        check(!stop()&&uri.scheme=="content"){"Original or account unavailable"}
+        val cloud=FgTeraboxClient.forScope(context,account.browserScope)
+        NexusPublicationFolders.requireExisting(cloud,account.browserScope,folder)
+        val safeName=NduTeraboxClient.safeFileName(name)
+        val size=context.contentResolver.openFileDescriptor(uri,"r")?.use{it.statSize}?:-1L
+        require(size>0){"Original size unavailable"}
+        val digest=java.security.MessageDigest.getInstance("SHA-256")
+        val prefix=ByteArray(minOf(4096L,size).toInt())
+        context.contentResolver.openInputStream(uri)?.use{stream->
+            val buffer=ByteArray(128*1024)
+            var received=0L
+            while(true){
+                if(stop())throw InterruptedException("Publication cancelled")
+                val count=stream.read(buffer)
+                if(count<0)break
+                if(count>size-received)throw java.io.IOException("Original length changed")
+                if(received<prefix.size){
+                    val start=received.toInt()
+                    buffer.copyInto(prefix,start,0,minOf(count,prefix.size-start))
+                }
+                digest.update(buffer,0,count)
+                received+=count
+            }
+            check(received==size){"Original length changed"}
+        }?:error("Original unavailable")
+        val sha=digest.digest().joinToString(""){"%02x".format(it.toInt() and 255)}
+        fun requireReadable(receipt:NduRemoteReceipt){
+            check(!stop()&&receipt.size==size){"Publication cancelled or original changed"}
+            cloud.requireScope(account.browserScope)
+            check(cloud.readRange(receipt.path,0,prefix.size).contentEquals(prefix)){
+                "TeraBox original cannot be read back"
+            }
+            check(!stop()){"Publication cancelled"}
+        }
+        val existing=runCatching{client.verifyExisting(context,uri,safeName,folder,::stop)}
+            .getOrNull()?.takeIf{it.hashVerified}
+        if(existing!=null){
+            requireReadable(existing)
+            return existing
+        }
+        check(!stop()){"Publication cancelled"}
+        val stageName="nexus-"+sha+"-"+safeName.takeLast(100)
+        val previous=runCatching{client.verifyExisting(context,uri,stageName,folder,::stop)}
+            .getOrNull()?.takeIf{it.hashVerified}
+        val staged=previous?:client.uploadToExisting(context,uri,stageName,folder,::stop,progress)
+        check(staged.size==size&&staged.fsId>0&&staged.hashVerified){"Remote donor bytes require matching hash evidence"}
+        check(!stop()){"Publication cancelled"}
+        cloud.requireScope(account.browserScope)
+        cloud.moveFileChecked(staged.path,folder,safeName,size)
+        check(!stop()){"Publication account changed before receipt"}
+        val final=client.verifyExisting(context,uri,safeName,folder,::stop)
+            ?:error("Remote final donor original not verified")
+        check(final.size==size&&final.hashVerified){"Remote donor original hash unverified"}
+        requireReadable(final)
         return final
     }
     private fun recordLocation(context:Context,item:NexusRegistry.Item,scope:String,receipt:NduRemoteReceipt){

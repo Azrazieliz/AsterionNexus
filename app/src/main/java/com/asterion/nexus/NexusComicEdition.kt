@@ -1,0 +1,310 @@
+package com.asterion.nexus
+
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.Rect
+import android.graphics.Typeface
+import android.text.Layout
+import android.text.StaticLayout
+import android.text.TextPaint
+import android.util.AtomicFile
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.*
+import java.util.zip.ZipEntry
+import java.util.zip.ZipFile
+import java.util.zip.ZipOutputStream
+import kotlin.math.*
+
+/** Native-resolution lettering for confidently enclosed speech regions.
+ * Restore ink from the surrounding fill and retain ambiguous areas for review. */
+internal object NexusComicEdition {
+    fun supports(mime:String)=mime in setOf("application/vnd.comicbook+zip","application/x-cbz")||NexusRarBook.supported(mime)
+    private const val MAX_PIXELS=12_000_000L
+    private const val MAX_COMPONENT=240_000
+    private const val MAX_TOTAL=900L*1024*1024
+    private data class Line(val id:Int,val text:String,val confidence:Double,val box:Rect)
+    private data class Bubble(val box:Rect,val color:Int)
+    private fun near(pixel:Int,color:Int,tolerance:Int=15):Boolean=
+        Color.alpha(pixel)==255&&abs(Color.red(pixel)-Color.red(color))<=tolerance&&
+            abs(Color.green(pixel)-Color.green(color))<=tolerance&&abs(Color.blue(pixel)-Color.blue(color))<=tolerance
+    private fun flat(pixel:Int):Boolean{
+        val r=Color.red(pixel);val g=Color.green(pixel);val b=Color.blue(pixel)
+        return Color.alpha(pixel)==255&&minOf(r,g,b)>=178&&maxOf(r,g,b)-minOf(r,g,b)<=68
+    }
+    private fun inkOn(pixel: Int, fill: Int): Boolean {
+        if (Color.alpha(pixel) != 255) return false
+        val opacity = (Color.red(pixel) + Color.green(pixel) + Color.blue(pixel)).toFloat() /
+            (Color.red(fill) + Color.green(fill) + Color.blue(fill))
+        return opacity in 0f..0.98f &&
+            abs(Color.red(pixel) - opacity * Color.red(fill)) <= 16f &&
+            abs(Color.green(pixel) - opacity * Color.green(fill)) <= 16f &&
+            abs(Color.blue(pixel) - opacity * Color.blue(fill)) <= 16f
+    }
+    private fun pad(box:Rect,n:Int,w:Int,h:Int)=Rect(maxOf(0,box.left-n),maxOf(0,box.top-n),minOf(w,box.right+n),minOf(h,box.bottom+n))
+    private fun perimeter(box:Rect,pixel:(Int,Int)->Int,color:Int):Boolean{
+        if(box.width()<3||box.height()<3)return false
+        for(x in box.left until box.right)if(!near(pixel(x,box.top),color)||!near(pixel(x,box.bottom-1),color))return false
+        for(y in box.top until box.bottom)if(!near(pixel(box.left,y),color)||!near(pixel(box.right-1,y),color))return false
+        return true
+    }
+
+    private fun restoredFill(box: Rect, x: Int, y: Int, pixel: (Int, Int) -> Int): Int {
+        val across = (x - box.left).toFloat() / (box.width() - 1)
+        val down = (y - box.top).toFloat() / (box.height() - 1)
+        val left = pixel(box.left, y)
+        val right = pixel(box.right - 1, y)
+        val top = pixel(x, box.top)
+        val bottom = pixel(x, box.bottom - 1)
+        fun channel(read: (Int) -> Int) = ((read(left) * (1 - across) + read(right) * across +
+            read(top) * (1 - down) + read(bottom) * down) / 2f).roundToInt().coerceIn(0, 255)
+        return Color.rgb(channel(Color::red), channel(Color::green), channel(Color::blue))
+    }
+    private fun bubble(line:Line,w:Int,h:Int,pixel:(Int,Int)->Int,stop:()->Boolean):Bubble?{
+        val text=line.box
+        val region=pad(text,maxOf(80,minOf(500,maxOf(text.width(),text.height())*2)),w,h)
+        val rw=region.width();val rh=region.height()
+        if(rw.toLong()*rh>1_500_000L)return null
+        val seeds=listOf(text.left-3 to text.centerY(),text.right+2 to text.centerY(),
+            text.centerX() to text.top-3,text.centerX() to text.bottom+2)
+        for((sx,sy) in seeds){
+            if(!region.contains(sx,sy))continue
+            val color=pixel(sx,sy)
+            if(!flat(color))continue
+            val ink=pad(text,2,w,h)
+            if(!perimeter(ink,pixel,color))continue
+            val seen=BooleanArray(rw*rh);val queue=IntArray(minOf(MAX_COMPONENT,rw*rh))
+            var read=0;var count=1;val start=(sy-region.top)*rw+sx-region.left
+            queue[0]=start;seen[start]=true
+            var l=sx;var t=sy;var r=sx+1;var b=sy+1
+            var rejected=false
+            while(read<count){
+                if(read%4096==0&&stop())throw InterruptedIOException("Comic edition paused")
+                val at=queue[read++];val x=at%rw;val y=at/rw
+                if(x==0||y==0||x==rw-1||y==rh-1){rejected=true;break}
+                val ax=x+region.left;val ay=y+region.top
+                l=minOf(l,ax);r=maxOf(r,ax+1);t=minOf(t,ay);b=maxOf(b,ay+1)
+                for(direction in 0..3){
+                    val next=when(direction){0->at-1;1->at+1;2->at-rw;else->at+rw}
+                    if(seen[next])continue
+                    seen[next]=true
+                    if(near(pixel(next%rw+region.left,next/rw+region.top),color)){
+                        if(count==queue.size){rejected=true;break}
+                        queue[count++]=next
+                    }
+                }
+                if(rejected)break
+            }
+            val bounds=Rect(l,t,r,b)
+            if(!rejected&&bounds.contains(ink)&&count>=ink.width()*ink.height()/3&&
+                bounds.width()>ink.width()+4&&bounds.height()>ink.height()+4)return Bubble(bounds,color)
+        }
+        return null
+    }
+    internal fun render(original:Bitmap,result:NexusBookOcr.Result,language:String,translate:(String)->String,stop:()->Boolean):Pair<Bitmap,JSONObject>{
+        val w=original.width;val h=original.height
+        require(w.toLong()*h<=MAX_PIXELS)
+        // Keep native resolution without a third page-sized allocation.
+        // Bubble discovery revisits neighbouring pixels, so retain small
+        // source tiles rather than an entire ARGB array on the JVM heap.
+        val tileSide=64
+        val tiles=object:LinkedHashMap<Long,IntArray>(24,0.75f,true){
+            override fun removeEldestEntry(eldest:MutableMap.MutableEntry<Long,IntArray>?):Boolean=size>24
+        }
+        val pixel={x:Int,y:Int->
+            val tx=x/tileSide;val ty=y/tileSide
+            val key=(ty.toLong() shl 32) or tx.toLong()
+            val tile=tiles.getOrPut(key){
+                val left=tx*tileSide;val top=ty*tileSide
+                val width=minOf(tileSide,w-left);val height=minOf(tileSide,h-top)
+                IntArray(tileSide*tileSide).also{original.getPixels(it,0,tileSide,left,top,width,height)}
+            }
+            tile[(y%tileSide)*tileSide+x%tileSide]
+        }
+        val out=original.copy(Bitmap.Config.ARGB_8888,true)?:error("Native page allocation failed")
+        try{
+            val canvas=Canvas(out)
+            val unresolved=JSONArray()
+            val replaced=JSONArray()
+            val groups=linkedMapOf<Rect,Pair<Bubble,MutableList<Line>>>()
+            for((id,region) in result.regions.withIndex()){
+                if(stop())throw InterruptedIOException("Comic edition paused")
+                if(!NexusTranslationQueue.hasCjk(region.text))continue
+                val box=Rect(floor(region.x*w).toInt().coerceIn(0,w-1),floor(region.y*h).toInt().coerceIn(0,h-1),
+                    ceil((region.x+region.width)*w).toInt().coerceIn(1,w),ceil((region.y+region.height)*h).toInt().coerceIn(1,h))
+                val line=Line(id,region.text,region.confidence,box)
+                val safe=if(box.width()>2&&box.height()>2&&region.confidence>=0.85)bubble(line,w,h,pixel,stop)else null
+                if(safe==null){unresolved.put(JSONObject().put("region",id).put("reason","Uncertain OCR or non-flat/enclosed background"));continue}
+                val existing=groups.getOrPut(safe.box){safe to mutableListOf()}
+                existing.second.add(line)
+            }
+            if(result.boxesDetected>result.regions.size)unresolved.put(JSONObject().put("reason","Unrecognized text regions").put("count",result.boxesDetected-result.regions.size))
+            val rowHeight = maxOf(1, h / 80)
+            val readingOrder = groups.values.sortedWith(compareBy({ it.first.box.centerY() / rowHeight },
+                { if (language == "ja") -it.first.box.centerX() else it.first.box.centerX() }))
+            for((safe,lines) in readingOrder){
+                if(stop())throw InterruptedIOException("Comic edition paused")
+                fun reject(reason:String){for(line in lines)unresolved.put(JSONObject().put("region",line.id).put("reason",reason))}
+                if(groups.keys.any{it!=safe.box&&Rect.intersects(it,safe.box)}){reject("Overlapping bubble geometry");continue}
+                val region=Rect(lines.first().box)
+                lines.drop(1).forEach{region.union(it.box)}
+                val box=pad(region,2,w,h)
+                if(!safe.box.contains(box)||!perimeter(box,pixel,safe.color)){reject("Unsafe lettering boundary");continue}
+                val masks=lines.map{pad(it.box,1,w,h)}
+                var unsafe=false
+                for(y in box.top until box.bottom){
+                    for(x in box.left until box.right){
+                        val p=pixel(x,y)
+                        if(!near(p,safe.color)&&(!inkOn(p,restoredFill(box,x,y,pixel))||masks.none{it.contains(x,y)})){unsafe=true;break}
+                    }
+                    if(unsafe)break
+                }
+                if(unsafe){reject("Artwork or unknown ink overlaps lettering");continue}
+                val vertical=language=="ja"&&lines.count{it.box.height()>it.box.width()*1.5}*2>=lines.size
+                val ordered=if(vertical)lines.sortedWith(compareByDescending<Line>{it.box.centerX()}.thenBy{it.box.top})
+                    else lines.sortedWith(compareBy<Line>{it.box.top}.thenBy{it.box.left})
+                val source=ordered.joinToString(if(language=="ja")"" else " "){it.text}
+                val text=try{translate(source)}catch(e:InterruptedException){throw e}catch(e:InterruptedIOException){throw e}catch(e:Exception){reject("Translation or approved lore needs review");continue}
+                if(text.isBlank()||NexusTranslationQueue.hasCjk(text)){reject("Incomplete English text");continue}
+                val center = Rect(safe.box).apply { inset(width() / 5, height() / 6) }
+                val lettering = if (center.width() * center.height() > box.width() * box.height() &&
+                    (center.top until center.bottom).all { y ->
+                        (center.left until center.right).all { x ->
+                            near(pixel(x, y), safe.color) || (box.contains(x, y) && masks.any { it.contains(x, y) })
+                        }
+                    }) center else box
+                val padding=maxOf(2,minOf(lettering.width(),lettering.height())/16)
+                val availableWidth=lettering.width()-padding*2
+                val availableHeight=lettering.height()-padding*2
+                if(availableWidth<=0||availableHeight<=0){reject("Insufficient lettering area");continue}
+                val paint=TextPaint(Paint.ANTI_ALIAS_FLAG).apply{color=Color.BLACK;typeface=Typeface.create("sans-serif",Typeface.NORMAL)}
+                var layout:StaticLayout?=null
+                val largest=minOf(96,maxOf(10,lines.map{minOf(it.box.width(),it.box.height())}.average().roundToInt()))
+                for(size in largest downTo 10){
+                    paint.textSize=size.toFloat()
+                    val candidate=StaticLayout.Builder.obtain(text,0,text.length,paint,availableWidth)
+                        .setAlignment(Layout.Alignment.ALIGN_CENTER).setIncludePad(false).setLineSpacing(0f,1.05f).build()
+                    if(candidate.height<=availableHeight&&(0 until candidate.lineCount).all{candidate.getLineWidth(it)<=availableWidth+0.5f}){
+                        layout=candidate;break
+                    }
+                }
+                if(layout==null){reject("English text does not fit");continue}
+                for (y in box.top + 1 until box.bottom - 1) {
+                    for (x in box.left + 1 until box.right - 1) {
+                        if (masks.none { it.contains(x, y) }) continue
+                        val fill = restoredFill(box, x, y, pixel)
+                        if (inkOn(pixel(x, y), fill)) out.setPixel(x, y, fill)
+                    }
+                }
+                val saved=canvas.save()
+                canvas.clipRect(lettering)
+                canvas.translate((lettering.left+padding).toFloat(),(lettering.top+(lettering.height()-layout.height)/2).toFloat())
+                layout.draw(canvas)
+                canvas.restoreToCount(saved)
+                val changed = Rect(box).apply { union(lettering) }
+                replaced.put(JSONObject().put("regions",JSONArray(lines.map{it.id})).put("source",source).put("english",text)
+                    .put("rect",JSONArray(listOf(changed.left,changed.top,changed.right,changed.bottom))))
+            }
+            return out to JSONObject().put("width",w).put("height",h).put("replaced",replaced).put("unresolved",unresolved)
+        }catch(e:Throwable){out.recycle();throw e}
+    }
+    private fun atomic(file:File,bytes:ByteArray){
+        val f=AtomicFile(file);val stream=f.startWrite()
+        try{stream.write(bytes);f.finishWrite(stream)}catch(e:Exception){f.failWrite(stream);throw e}
+    }
+    /** Compress directly to disk, enforcing the actual byte budget as the
+     * encoder writes. No page-sized compressed byte arrays are retained. */
+    private fun png(bitmap:Bitmap,file:File,maxBytes:Long,stop:()->Boolean){
+        require(maxBytes>0){"Comic output storage budget exceeded"}
+        val target=AtomicFile(file)
+        val raw=target.startWrite()
+        try{
+            var written=0L
+            val bounded=object:OutputStream(){
+                private fun room(n:Int){
+                    if(stop()||Thread.currentThread().isInterrupted)throw InterruptedIOException("Comic edition paused")
+                    if(n.toLong()>maxBytes-written)throw IOException("Comic page exceeds storage budget")
+                    written+=n
+                }
+                override fun write(b:Int){room(1);raw.write(b)}
+                override fun write(b:ByteArray,off:Int,len:Int){room(len);raw.write(b,off,len)}
+                override fun flush(){raw.flush()}
+            }
+            check(bitmap.compress(Bitmap.CompressFormat.PNG,100,bounded)&&written>0){"PNG compression failed"}
+            bounded.flush()
+            target.finishWrite(raw)
+        }catch(e:Throwable){target.failWrite(raw);throw e}
+    }
+    private fun sha(file:File):String=file.inputStream().use{stream->
+        val digest=java.security.MessageDigest.getInstance("SHA-256");val buffer=ByteArray(65536)
+        while(true){val n=stream.read(buffer);if(n<0)break;if(n>0)digest.update(buffer,0,n)}
+        digest.digest().joinToString(""){"%02x".format(it.toInt() and 255)}
+    }
+    fun step(context:Context,item:NexusRegistry.Item,work:File,next:Int,language:String,revision:String,
+             stop:()->Boolean,translate:(String)->String,checkpoint:(Int,Int)->Unit):File?{
+        require(supports(item.mime))
+        NexusRasterEdition.open(context,item,true).use{pages->
+            val count=pages.count
+            require(count in 1..3000&&next in 0..count)
+            if(next<count){
+                if(stop())throw InterruptedException()
+                val original=pages.page(next)
+                try{
+                    val input=File.createTempFile("comic-ocr-",".png",context.cacheDir)
+                    val ocr=try{
+                        png(original,input,minOf(128L*1024*1024,context.cacheDir.usableSpace-64L*1024*1024),stop)
+                        input.inputStream().use{NexusBookOcr.recognize(context,it,language)}
+                    }finally{AtomicFile(input).delete()}
+                    require(ocr.sourceWidth>0&&ocr.sourceHeight>0){"OCR geometry unavailable"}
+                    val (rendered,receipt)=render(original,ocr,language,translate,stop)
+                    try{
+                        val page=File(work,"comic-"+next+".png")
+                        val existing=work.listFiles()?.filter{it.name.startsWith("comic-")&&it.name.endsWith(".png")&&it!=page}?.sumOf{it.length()}?:0L
+                        png(rendered,page,minOf(MAX_TOTAL-existing,work.usableSpace-64L*1024*1024),stop)
+                        receipt.put("source",item.sha256).put("revision",revision).put("page",next).put("sha256",sha(page))
+                        atomic(File(work,"comic-"+next+".json"),receipt.toString().toByteArray(Charsets.UTF_8))
+                        checkpoint(next+1,count)
+                    }finally{rendered.recycle()}
+                }finally{original.recycle()}
+                if(next+1<count)return null
+            }
+            val reports=JSONArray();var replacements=0;var unresolved=0;var total=0L
+            for(i in 0 until count){
+                if(stop())throw InterruptedException()
+                val page=File(work,"comic-"+i+".png")
+                val proof=JSONObject(File(work,"comic-"+i+".json").readText())
+                require(proof.getString("source")==item.sha256&&proof.getString("revision")==revision&&proof.getInt("page")==i&&proof.getString("sha256")==sha(page)){"Comic checkpoint changed"}
+                reports.put(proof);replacements+=proof.getJSONArray("replaced").length();unresolved+=proof.getJSONArray("unresolved").length()
+                total+=page.length()
+            }
+            require(replacements>0){"No speech regions safely reconstructed; original retained"}
+            require(total<=MAX_TOTAL&&work.usableSpace>total+64L*1024*1024){"Insufficient output storage"}
+            val output=File(work,"edition.cbz")
+            ZipOutputStream(BufferedOutputStream(FileOutputStream(output))).use{zip->
+                for(i in 0 until count){
+                    if(stop())throw InterruptedException()
+                    val name=String.format(java.util.Locale.ROOT,"%05d.png",i+1)
+                    zip.putNextEntry(ZipEntry(name));File(work,"comic-"+i+".png").inputStream().use{it.copyTo(zip)};zip.closeEntry()
+                }
+                zip.putNextEntry(ZipEntry("nexus-review.json"))
+                zip.write(JSONObject().put("status","visual_review_required").put("source",item.sha256)
+                    .put("revision",revision).put("replaced_bubbles",replacements).put("unresolved",unresolved).put("pages",reports).toString().toByteArray(Charsets.UTF_8))
+                zip.closeEntry()
+            }
+            val plan=NexusZipExtraction.inspect(output)
+            require(plan.files.size==count+1){"Comic archive incomplete"}
+            ZipFile(output).use{zip->
+                for(i in 0 until count){
+                    if(stop())throw InterruptedException()
+                    val entry=zip.getEntry(String.format(java.util.Locale.ROOT,"%05d.png",i+1))?:error("Comic page missing")
+                    val page=File(work,"comic-"+i+".png")
+                    require(entry.size==page.length()&&entry.crc==java.util.zip.CRC32().apply{page.inputStream().use{input->val buf=ByteArray(65536);while(true){val n=input.read(buf);if(n<0)break;if(n>0)update(buf,0,n)}}}.value){"Comic page readback mismatch"}
+                }
+            }
+            return output
+        }
+    }
+}

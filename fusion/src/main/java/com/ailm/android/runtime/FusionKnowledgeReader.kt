@@ -135,6 +135,9 @@ internal class FusionKnowledgeReader(private val database: LocalDatabase) {
                 entryType = metadata.optString("entry_type", "identity"),
                 parentCharacterId = metadata.optString("parent_character_id", ""),
                 identityGroupId = metadata.optString("identity_group_id", ""),
+                metadata = metadata.keys().asSequence().associateWith { key ->
+                    metadata.opt(key)?.toString().orEmpty()
+                },
             )
         }
 

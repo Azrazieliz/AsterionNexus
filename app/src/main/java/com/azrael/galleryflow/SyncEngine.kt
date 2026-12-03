@@ -20,8 +20,8 @@ internal object GalleryBackfillBudget {
  * prove EVERY requested original, not every unrelated legacy scrape row.
  */
 internal object GalleryOriginalSetPolicy {
-    fun complete(requested:Set<String>,valid:Set<String>):Boolean =
-        requested.isNotEmpty() && requested.all{it in valid}
+    fun complete(requested:Set<String>,valid:Set<String>,verifiedIndependentMember:Boolean=false):Boolean =
+        (requested.isNotEmpty()||verifiedIndependentMember)&&requested.all{it in valid}
 
     fun archiveMemberIds(archive:MediaRef,records:List<MediaRecord>):Set<String> {
         val prefix="archive:"+archive.normalizedUrl+"#"
@@ -54,8 +54,14 @@ internal object GalleryOriginalSetPolicy {
             it.filename.orEmpty().matches(
                 Regex("""(?i)^.*\.(?:jpg|jpeg|png|gif|webp|avif)$"""))
         }
+        val videos=verified.count{
+            it.filename.orEmpty().matches(Regex("""(?i)^.*\.(?:mp4|m4v|mkv|webm|mov|avi|ts)$"""))
+        }
+        // A saved container does not establish that its required members
+        // were extracted. An empty extracted-member set needs recovery.
         return (archive.expectedArchivePhotos?.let{photos!=it}
             ?: (archive.provider=="4KHD" && photos==0)) ||
+            (archive.archiveVideosOnly&&videos==0) ||
             members.any{it !in valid}
     }
 }
@@ -69,7 +75,8 @@ class SyncEngine(private val context: Context) {
         var mediaDeduped: Int = 0,
         var galleriesSkippedTags: Int = 0,
         var errors: Int = 0,
-        var incompleteGalleries: Int = 0
+        var incompleteGalleries: Int = 0,
+        var interrupted: Boolean = false
     )
 
     private val http = HttpClient(context)
@@ -114,12 +121,18 @@ class SyncEngine(private val context: Context) {
                     targetEntityId,targetSiteHost,targetSiteSource)
                 }
             }
+            // A selected request is complete only on its own receipts.
+            // Keep any subsequent scheduled live work out of that result.
+            val targeted=targetEntityId!=null||targetSiteHost!=null||
+                targetSiteSource!=null||targetGalleryUrl!=null
+            val queuedLiveStats=if(targeted)Stats() else stats
             while (!SyncControl.isStopping() && SyncControl.takePendingLive()) {
                 SyncControl.setMode(SyncMode.LIVE)
                 progress("Running queued Live Sync…")
-                runLive(db, files, flow, stats, progress)
+                runLive(db, files, flow, queuedLiveStats, progress)
             }
-            if (!SyncControl.isStopping() && stats.mediaDownloaded > 0 &&
+            val downloaded=stats.mediaDownloaded>0||queuedLiveStats.mediaDownloaded>0
+            if (!SyncControl.isStopping() && downloaded &&
                 com.azrael.pixivdumpsync.NduSettings.configured(context)) {
                 runCatching {
                     com.azrael.pixivdumpsync.NduUploadService.launch(context)
@@ -131,10 +144,13 @@ class SyncEngine(private val context: Context) {
             else mode.name.lowercase().replaceFirstChar { it.uppercase() } +
                 " complete: ${stats.galleriesCompleted} galleries, " +
                 "${stats.galleriesSkippedTags} tag-skipped"
-            SyncControl.finish(if (SyncControl.isStopping()) "Stopped" else label)
+            stats.interrupted=stats.interrupted||SyncControl.isStopping()||Thread.currentThread().isInterrupted
+            SyncControl.finish(if (stats.interrupted) "Stopped" else label)
         } catch (t: Throwable) {
-            if (!SyncControl.isStopping() && t !is SyncCancelledException) stats.errors++
-            SyncControl.finish(if (SyncControl.isStopping()) "Stopped" else
+            stats.interrupted=SyncControl.isStopping()||Thread.currentThread().isInterrupted||
+                t is SyncCancelledException||t is InterruptedException
+            if (!stats.interrupted) stats.errors++
+            SyncControl.finish(if (stats.interrupted) "Stopped" else
                 "Sync interrupted: " + (t.message ?: t.javaClass.simpleName))
         } finally {
             db.close()
@@ -240,7 +256,10 @@ class SyncEngine(private val context: Context) {
                     "to reconcile history without an unbounded CHECK NEW scan.")
                 val newest = galleries.firstOrNull()?.stableId
                 if (entity.liveCursor.isNullOrBlank()) {
-                    if(targeted && galleries.isNotEmpty()){
+                    if(galleries.isNotEmpty()){
+                        // Initial sync of an already authorized source must
+                        // process its newest album, not silently skip it.
+                        // Existing tag, source and original validation stays intact.
                         val latest=galleries.first()
                         if(processGallery(entity,latest,adapter,db,files,flow,stats,progress,
                                 exactSelection=exactAlbumRequest,
@@ -250,14 +269,15 @@ class SyncEngine(private val context: Context) {
                         }else{
                             db.queueRetry(latest,"Initial new-album check incomplete")
                             stats.incompleteGalleries++
+                            db.setEntityError(entity.source,entity.entityId,"Initial album incomplete; retry retained")
                         }
                     }else{
-                        db.setLiveCursor(entity.source, entity.entityId, newest)
-                        progress(entity.displayName + ": Live baseline established")
+                        db.setEntityError(entity.source,entity.entityId,"No albums returned")
                     }
                     continue
                 }
                 val newOnes = galleries.takeWhile { it.stableId != entity.liveCursor }
+                var incomplete=false
                 for (gallery in newOnes.asReversed()) {
                     if (!SyncControl.checkpoint()) return
                     if(!targeted &&
@@ -269,10 +289,16 @@ class SyncEngine(private val context: Context) {
                                 entity.source==SourceId.COSPLAYTELE)) {
                         db.setLiveCursor(entity.source, entity.entityId, gallery.stableId)
                     } else {
+                        if(!SyncControl.isStopping()){
+                            db.queueRetry(gallery,"Live album incomplete")
+                            db.setEntityError(entity.source,entity.entityId,"Album incomplete; retry retained")
+                            stats.incompleteGalleries++
+                        }
+                        incomplete=true
                         break
                     }
                 }
-                db.setEntityError(entity.source, entity.entityId, null)
+                if(!incomplete&&!SyncControl.isStopping())db.setEntityError(entity.source, entity.entityId, null)
             } catch (t: Throwable) {
                 if (SyncControl.isStopping()) return
                 stats.errors++
@@ -455,6 +481,7 @@ class SyncEngine(private val context: Context) {
         }
         db.upsertGallery(ref, TransferState.PENDING)
         return try {
+            SyncControl.updateMessage("Reading album manifest · "+ref.title.take(90))
             val (meta, mediaItems) = adapter.fetchGallery(ref)
             // The original 37-photo Cosplay selection had 54 media rows
             // because recommendation thumbnails were assigned to the album.
@@ -487,7 +514,11 @@ class SyncEngine(private val context: Context) {
                 progress("Skipped tag '$excluded' • " + meta.title)
                 return true // Advance Live cursor without downloading any files.
             }
+            require(mediaItems.isNotEmpty()||meta.expectedVideoCount?.let{it>0}==true){
+                "No original media returned by the album"
+            }
             var allComplete = true
+            var transferError:String?=null
             // Network transfers are independent; persistence and dedup commits
             // are not. Transfer three originals concurrently in bounded
             // batches, then write receipts on this one owner thread.
@@ -496,8 +527,6 @@ class SyncEngine(private val context: Context) {
             fun commitSaved(item: MediaRef, fresh: DownloadResult) {
                 val duplicate = db.findCompleteByHash(fresh.sha256)
                 if (duplicate != null && files.exists(duplicate.contentUri)) {
-                    if(duplicate.contentUri!=fresh.contentUri)
-                        files.delete(fresh.contentUri)
                     db.markMediaComplete(
                         item,
                         fresh.copy(
@@ -510,14 +539,6 @@ class SyncEngine(private val context: Context) {
                 } else {
                     db.markMediaComplete(item, fresh)
                     stats.mediaDownloaded++
-                    if (com.azrael.pixivdumpsync.NduSettings.configured(context)) {
-                        runCatching {
-                            com.azrael.pixivdumpsync.NduCloudQueue(context).use {
-                                it.enqueue("kyora", fresh.filename,
-                                    android.net.Uri.parse(fresh.contentUri))
-                            }
-                        }
-                    }
                     flow.mediaDownloaded(entity, meta, item, fresh)
                 }
             }
@@ -568,8 +589,7 @@ class SyncEngine(private val context: Context) {
                                 }else if(GalleryOriginalSetPolicy.archiveNeedsRecovery(
                                         media,records,valid)){
                                     try{
-                                        val recovered=files.recoverArchiveMembers(
-                                            entity,meta,media,existing)
+                                        val recovered=files.recoverArchiveMembers(media,existing)
                                         for(member in recovered){
                                             db.upsertMedia(entity.entityId,member.media)
                                             commitSaved(member.media,member.result)
@@ -594,7 +614,7 @@ class SyncEngine(private val context: Context) {
                             (position + 1) + "/" + mediaItems.size)
                         db.markMediaDownloading(media)
                         scheduled += media to workers.submit<DownloadOutcome> {
-                            downloadWithRetry(files, entity, meta, media)
+                            downloadWithRetry(files, meta, media)
                         }
                     }
                     var rateLimited = false
@@ -617,6 +637,13 @@ class SyncEngine(private val context: Context) {
                                 cause is SyncCancelledException ||
                                 cause is InterruptedException) return false
                             allComplete = false
+                            val detail=when(cause){
+                                is HttpStatusException->"Publisher returned HTTP "+cause.code
+                                is InteractiveProviderRequiredException->"Normal provider access required"
+                                else->(cause.message?:cause.javaClass.simpleName).substringBefore("https://").take(150)
+                            }
+                            transferError=detail
+                            progress("Original transfer failed · "+detail)
                             if (cause is HttpStatusException) {
                                 val state = when (cause.code) {
                                     401, 403, 404, 410 -> TransferState.INACCESSIBLE
@@ -695,7 +722,7 @@ class SyncEngine(private val context: Context) {
                     mediaItems.none{it.kind==MediaKind.VIDEO}){
                     val verified=runCatching{
                         com.asterion.videoflow.VideoDb(context).use{
-                            it.verifiedLocalVideoForUrl(meta.canonicalUrl)
+                            it.hasPublishedNexusOriginal(context,meta.canonicalUrl)
                         }
                     }.getOrDefault(false)
                     CosplayTeleVideoCompleteness.audit(meta.expectedVideoCount,
@@ -737,9 +764,15 @@ class SyncEngine(private val context: Context) {
                 }
             }
             val diskComplete=officialArchiveComplete &&
-                GalleryOriginalSetPolicy.complete(requiredIds,validIds) &&
+                GalleryOriginalSetPolicy.complete(requiredIds,validIds,
+                    verifiedIndependentMember=missingVideos?.let{it.expectedVideos>0&&it.complete}==true) &&
                 (missingVideos?.complete!=false)
 
+            if (!SyncControl.checkpoint()) {
+                stats.interrupted=true
+                db.setGalleryState(meta.source,meta.stableId,TransferState.PARTIAL,"Transfer interrupted; receipts retained")
+                return false
+            }
             if (allComplete && diskComplete) {
                 db.setGalleryState(meta.source, meta.stableId, TransferState.COMPLETE)
                 stats.galleriesCompleted++
@@ -747,7 +780,8 @@ class SyncEngine(private val context: Context) {
                 progress("Complete • " + meta.title)
                 true
             } else {
-                db.setGalleryState(meta.source, meta.stableId, TransferState.PARTIAL)
+                db.setGalleryState(meta.source, meta.stableId, TransferState.PARTIAL,
+                    transferError?:"Original files or verified archive members remain incomplete")
                 false
             }
         } catch (e: HttpStatusException) {
@@ -763,13 +797,17 @@ class SyncEngine(private val context: Context) {
         }
     }
 
-    private fun downloadWithRetry(files: MediaStoreFiles, entity: EntityRecord,
+    private fun downloadWithRetry(files: MediaStoreFiles,
                                   meta: GalleryMeta, media: MediaRef): DownloadOutcome {
         var last: Throwable? = null
         for (attempt in 0..3) {
             if (!SyncControl.checkpoint()) throw SyncCancelledException()
             try {
-                return files.download(entity, meta, media)
+                return files.download(meta, media)
+            } catch(e:GalleryMetadataTimeoutException){
+                // The full bounded metadata attempt is already exhausted.
+                // Repeating it four times only hides the failed stage.
+                throw e
             } catch (e: HttpStatusException) {
                 if (e.code !in listOf(408, 429, 500, 502, 503, 504)) throw e
                 last = e

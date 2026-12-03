@@ -83,6 +83,11 @@ object NexusPartnerBridge {
     }
     fun capabilities(c:Context,p:Partner):List<Action>{
         val pack=call(c,p.pkg,p.signer,"asterion.v1.capabilities",Bundle().apply{putInt("protocol_version",1)},4)
+        if(pack.has("ok")&&!pack.optBoolean("ok")){
+            if(pack.optString("reason") in setOf("access_denied","caller_denied","authorization_required"))
+                throw SecurityException("The partner app has not authorized this request")
+            error("The partner app could not provide capabilities")
+        }
         require(pack.optInt("pack_version",0) in 1..1000){"Unsupported capability pack"}
         val actions=pack.optJSONArray("actions")?:error("Missing partner actions")
         require(actions.length()<=80)
@@ -187,19 +192,20 @@ object NexusPartnerBridge {
         if(length<=0||length>128L*1024*1024*1024)return finish(c,op,"REPORTED","Partner output length unavailable")
         val mime=c.contentResolver.getType(output)?:return finish(c,op,"REPORTED","Partner output MIME unavailable")
         val saved=c.contentResolver.openInputStream(output)?.use{input->
-            registry.ingest(input,"Partner output "+op.id,mime,"nexus-partner",op.pkg,op.id,length,sha)
+            registry.ingestForPublication(input,"Partner output "+op.id,mime,"nexus-partner",op.pkg,op.id,length,sha)
         }?:return finish(c,op,"REPORTED","Partner output read grant unavailable")
         check(registry.verifyOriginal(saved)){"Partner output readback failed"}
         registry.linkDerivative(saved.sha256,op.sha,"derived_from",op.id)
+        NexusCloudPublication.enqueueIfConnected(c,saved)
         return finish(c,op,"VERIFIED","Independent output SHA-256 verified")
     }
-    /** Only an explicitly advertised asset contract and a selected verified
-     * local original can be handed to the target. No generic action runner. */
+    /** Hand over one selected verified original through an explicitly
+     * advertised asset contract and a signer-bound read lease. */
     @Synchronized fun send(c:Context,partner:Partner,selected:Action,item:NexusRegistry.Item):Operation{
         approved(c,partner.pkg,partner.signer)
         val action=capabilities(c,partner).singleOrNull{it.name==selected.name&&supports(it,item)}
             ?:error("Compatible asset capability no longer advertised")
-        check(NexusRegistry(c).verifyOriginal(item)){"Selected original failed verification"}
+        NexusCloudRetention.requireProcessingSource(c,item)
         val id=UUID.randomUUID().toString()
         val expires=System.currentTimeMillis()+MAX_LEASE_MS
         val op=persist(c,Operation(id,partner.pkg,partner.signer,action.name,item.sha256,item.mime,expires,"SUBMITTED",""))

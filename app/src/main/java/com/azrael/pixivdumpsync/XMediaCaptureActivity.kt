@@ -130,7 +130,7 @@ class XMediaCaptureActivity:Activity() {
     private fun update(){
         status.text=observed.size.toString()+" photos found · "+queued+
             " queued · "+(if(auto)"auto-collect "+passes+"/3000" else "idle")+
-            ". Results are saved to Downloads/AsterionDownloader/X."
+            " · TeraBox publication follows original verification"
     }
     inner class Bridge{
         @JavascriptInterface fun found(json:String){

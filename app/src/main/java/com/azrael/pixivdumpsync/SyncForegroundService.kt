@@ -209,7 +209,8 @@ class SyncForegroundService : Service() {
                     selectedOnly = selectedOnly,
                     targetArtistId = targetArtistId,
                     targetArtworkId = targetArtworkId,
-                    feedOnly = feedOnly
+                    feedOnly = feedOnly,
+                    automatic=autoTriggered
                 ) {
                     updateNotification()
                 }

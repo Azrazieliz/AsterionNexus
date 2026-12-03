@@ -5,6 +5,9 @@ import android.content.Context;
 import android.database.Cursor;
 import android.database.sqlite.SQLiteDatabase;
 import android.database.sqlite.SQLiteOpenHelper;
+import android.net.Uri;
+import com.openlocal.office.core.FgTeraboxClient;
+import com.openlocal.office.core.FgTeraboxDocumentsProvider;
 import java.io.*;
 import java.util.*;
 
@@ -15,7 +18,7 @@ public final class NexusRegistry {
     private static final String DB_NAME="nexus_registry_v1.sqlite";
 
     private static final class Database extends SQLiteOpenHelper {
-        Database(Context app){super(app,DB_NAME,null,8);setWriteAheadLoggingEnabled(true);}
+        Database(Context app){super(app,DB_NAME,null,12);setWriteAheadLoggingEnabled(true);}
         @Override public void onConfigure(SQLiteDatabase db){
             super.onConfigure(db);db.setForeignKeyConstraintsEnabled(true);
         }
@@ -25,7 +28,11 @@ public final class NexusRegistry {
             db.execSQL("CREATE INDEX idx_nexus_library_names ON locations(display_name COLLATE NOCASE)");
             db.execSQL("CREATE INDEX idx_nexus_library_sources ON locations(source_kind,account_key)");
             db.execSQL("CREATE TABLE jobs(job_key TEXT PRIMARY KEY,stage TEXT NOT NULL,received INTEGER NOT NULL DEFAULT 0,created_at INTEGER NOT NULL,updated_at INTEGER NOT NULL,error_code TEXT)");
-            createFileRatings(db);createRemoteLocations(db);createCollections(db);createEvictions(db);createPlayback(db);createBookmarks(db);createCloudProofs(db);
+            createFileRatings(db);createRemoteLocations(db);createCollections(db);createEvictions(db);createPlayback(db);createBookmarks(db);createCloudProofs(db);createPublicationStaging(db);createCloudProgress(db);createOrganizationReview(db);createCleanupAttempts(db);
+        }
+        private void createOrganizationReview(SQLiteDatabase db){
+            db.execSQL("CREATE TABLE IF NOT EXISTS organization_review(account TEXT NOT NULL,path TEXT NOT NULL,fs_id INTEGER NOT NULL,bytes INTEGER NOT NULL,reason TEXT NOT NULL,proposed_folder TEXT NOT NULL,state TEXT NOT NULL DEFAULT 'pending',updated_at INTEGER NOT NULL,PRIMARY KEY(account,path))");
+            db.execSQL("CREATE INDEX IF NOT EXISTS idx_organization_review_pending ON organization_review(state,updated_at,account)");
         }
         private void createFileRatings(SQLiteDatabase db){
             db.execSQL("CREATE TABLE IF NOT EXISTS file_ratings(sha256 TEXT PRIMARY KEY CHECK(length(sha256)=64),score INTEGER NOT NULL CHECK(score BETWEEN 0 AND 100),updated_at INTEGER NOT NULL)");
@@ -50,11 +57,22 @@ public final class NexusRegistry {
             db.execSQL("CREATE TABLE IF NOT EXISTS local_evictions(sha256 TEXT PRIMARY KEY REFERENCES originals(sha256),account TEXT NOT NULL,fs_id INTEGER NOT NULL,remote_md5 TEXT NOT NULL,bytes INTEGER NOT NULL,verified_at INTEGER NOT NULL,state TEXT NOT NULL CHECK(state IN ('PREPARED','EVICTED')))");
         }
         @Override public void onUpgrade(SQLiteDatabase db,int old,int current){
-            if(old<1||current!=8||old>=current)throw new IllegalStateException("Unsupported Nexus registry migration");
+            if(old<1||current!=12||old>=current)throw new IllegalStateException("Unsupported Nexus registry migration");
             if(old==1)createFileRatings(db);
             if(old<3)createRemoteLocations(db);
             if(old<4)createCollections(db);
-            createEvictions(db);createPlayback(db);createBookmarks(db);createCloudProofs(db);
+            createEvictions(db);createPlayback(db);createBookmarks(db);createCloudProofs(db);createPublicationStaging(db);createCloudProgress(db);createOrganizationReview(db);createCleanupAttempts(db);
+        }
+        private void createCleanupAttempts(SQLiteDatabase db){
+            db.execSQL("CREATE TABLE IF NOT EXISTS staging_cleanup(sha256 TEXT PRIMARY KEY REFERENCES originals(sha256),account TEXT NOT NULL,fs_id INTEGER NOT NULL,attempts INTEGER NOT NULL DEFAULT 0,last_error TEXT NOT NULL,updated_at INTEGER NOT NULL,retry_after INTEGER NOT NULL DEFAULT 0)");
+        }
+        private void createCloudProgress(SQLiteDatabase db){
+            db.execSQL("CREATE TABLE IF NOT EXISTS cloud_progress(scope TEXT NOT NULL,kind TEXT NOT NULL,identity TEXT NOT NULL,uri TEXT NOT NULL,mime TEXT NOT NULL,name TEXT NOT NULL,position INTEGER NOT NULL,total INTEGER NOT NULL,updated_at INTEGER NOT NULL,PRIMARY KEY(scope,kind,identity),UNIQUE(scope,kind,uri),CHECK(position>=0 AND position<total))");
+            db.execSQL("CREATE INDEX IF NOT EXISTS idx_cloud_progress_recent ON cloud_progress(kind,scope,updated_at DESC)");
+            db.execSQL("CREATE INDEX IF NOT EXISTS idx_playback_progress_recent ON playback_progress(updated_at DESC)");
+        }
+        private void createPublicationStaging(SQLiteDatabase db){
+            db.execSQL("CREATE TABLE IF NOT EXISTS publication_staging(sha256 TEXT PRIMARY KEY REFERENCES originals(sha256))");
         }
         private void createCloudProofs(SQLiteDatabase db){
             db.execSQL("CREATE TABLE IF NOT EXISTS remote_content_proofs(account TEXT NOT NULL,fs_id INTEGER NOT NULL,sha256 TEXT NOT NULL REFERENCES originals(sha256),bytes INTEGER NOT NULL,md5 TEXT NOT NULL,verified_at INTEGER NOT NULL,PRIMARY KEY(account,fs_id))");
@@ -88,6 +106,27 @@ public final class NexusRegistry {
     public Item ingest(InputStream input,String displayName,String mime,String sourceKind,
                        String accountKey,String sourceIdentifier,long expectedLength,String expectedSha)
                        throws IOException {
+        // The signed donor archive engine has an existing ingest entry point.
+        // Apply Nexus storage policy without altering its verified page retrieval.
+        return ingest(input,displayName,mime,sourceKind,accountKey,sourceIdentifier,expectedLength,expectedSha,
+            "nexus-comic".equals(sourceKind));
+    }
+
+    public Item ingestForPublication(InputStream input,String displayName,String mime,String sourceKind,
+                       String accountKey,String sourceIdentifier,long expectedLength,String expectedSha)
+                       throws IOException {
+        return ingest(input,displayName,mime,sourceKind,accountKey,sourceIdentifier,expectedLength,expectedSha,true);
+    }
+
+    private Item ingest(InputStream input,String displayName,String mime,String sourceKind,
+                       String accountKey,String sourceIdentifier,long expectedLength,String expectedSha,
+                       boolean staging) throws IOException {
+        return NexusPublicationLock.withLock(app.getFilesDir(),()->ingestLocked(input,displayName,mime,
+                sourceKind,accountKey,sourceIdentifier,expectedLength,expectedSha,staging));
+    }
+    private Item ingestLocked(InputStream input,String displayName,String mime,String sourceKind,
+                       String accountKey,String sourceIdentifier,long expectedLength,String expectedSha,
+                       boolean staging) throws IOException {
         if(sourceIdentifier==null||sourceIdentifier.isBlank())
             throw new IllegalArgumentException("Selected source identity required");
         String kind=label(sourceKind,"local").toLowerCase(Locale.ROOT);
@@ -113,8 +152,18 @@ public final class NexusRegistry {
             else if(filename.endsWith(".cbr"))type="application/vnd.comicbook-rar";
         }
         type=canonicalComicMime(displayName,type);
-        NexusOriginalStore.VerifiedFile bytes=NexusOriginalStore.ingest(
-                input,privateRoot,expectedLength,expectedSha);
+        boolean artwork=staging&&type.startsWith("image/")&&
+                (kind.equals("downloader/x")||kind.equals("downloader/kuroha"));
+        String intake=artwork?NexusOriginalStore.sourceKey(kind+"\n"+account+"\n"+origin):null;
+        NexusOriginalStore.VerifiedFile bytes;
+        if(artwork){
+            long[] usage=artworkStagingUsage();
+            boolean recovering=NexusOriginalStore.hasRecoverable(privateRoot,intake);
+            if((usage[0]>=32&&!recovering)||usage[1]>128L*1024*1024)
+                throw new IOException("Artwork waiting for temporary storage capacity");
+            bytes=NexusOriginalStore.ingestRecoverable(input,privateRoot,expectedLength,expectedSha,
+                    intake,128L*1024*1024-usage[1]);
+        }else bytes=NexusOriginalStore.ingest(input,privateRoot,expectedLength,expectedSha);
         long now=System.currentTimeMillis();
         Database helper=new Database(app);
         try {
@@ -124,7 +173,13 @@ public final class NexusRegistry {
                 ContentValues original=new ContentValues();
                 original.put("sha256",bytes.sha256);original.put("byte_length",bytes.length);
                 original.put("mime",type);original.put("verified_at",now);
-                db.insertWithOnConflict("originals",null,original,SQLiteDatabase.CONFLICT_IGNORE);
+                long inserted=db.insertWithOnConflict("originals",null,original,SQLiteDatabase.CONFLICT_IGNORE);
+                if(!bytes.file.isFile())throw new IOException("Original staging was released during intake");
+                if(staging && bytes.created && (inserted!=-1 || !hasDeviceLocation(db,bytes.sha256))){
+                    db.execSQL("INSERT OR IGNORE INTO publication_staging(sha256) VALUES(?)",new Object[]{bytes.sha256});
+                }else if(!staging){
+                    db.delete("publication_staging","sha256=?",new String[]{bytes.sha256});
+                }
                 ContentValues location=new ContentValues();
                 location.put("sha256",bytes.sha256);
                 location.put("source_kind",kind);location.put("account_key",account);
@@ -139,6 +194,7 @@ public final class NexusRegistry {
             try(Cursor c=db.rawQuery("SELECT l.id,l.sha256,l.display_name,o.mime,l.source_kind,l.account_key,o.byte_length FROM locations l JOIN originals o ON l.sha256=o.sha256 WHERE l.sha256=? AND l.source_kind=? AND l.account_key=? AND l.origin_key=? LIMIT 1",new String[]{bytes.sha256,kind,account,origin})){
                 if(!c.moveToFirst())throw new IOException("Verified original not indexed");
                 Item verified=item(c);
+                if(intake!=null)NexusOriginalStore.completeRecoverable(privateRoot,intake);
                 // Index only supported original book text after byte verification.
                 // Search-index scheduling is best effort; never invalidate the saved original.
                 try{new NexusBookIndex(app).enqueue(verified);}
@@ -161,6 +217,14 @@ public final class NexusRegistry {
      * The owner-facing category maps to fixed SQL predicates only.
      */
     public List<Item> searchPage(String query,int offset,int limit,String category){
+        return searchPage(query,offset,limit,category,false);
+    }
+
+    public List<Item> searchDevicePage(String query,int offset,int limit,String category){
+        return searchPage(query,offset,limit,category,true);
+    }
+
+    private List<Item> searchPage(String query,int offset,int limit,String category,boolean deviceOnly){
         if(limit<1||limit>200||offset<0||offset>1000000)
             throw new IllegalArgumentException("Invalid library page");
         String needle=query==null?"":query.toLowerCase(Locale.ROOT);
@@ -186,6 +250,8 @@ public final class NexusRegistry {
             "SELECT l.id,l.sha256,l.display_name,o.mime,l.source_kind,l.account_key,o.byte_length "+
             "FROM locations l JOIN originals o ON l.sha256=o.sha256 "+
             "WHERE LOWER(l.display_name) LIKE ? ESCAPE '\\' "+restriction+
+            (deviceOnly?" AND l.source_kind<>'cloud-verified' AND NOT EXISTS (SELECT 1 FROM publication_staging s WHERE s.sha256=o.sha256)"+
+            " AND NOT EXISTS (SELECT 1 FROM local_evictions e WHERE e.sha256=o.sha256)":"")+
             " ORDER BY l.created_at DESC,l.id DESC LIMIT ? OFFSET ?",
             new String[]{"%"+needle+"%",Integer.toString(limit),Integer.toString(offset)})){
             while(c.moveToNext())found.add(item(c));
@@ -196,8 +262,114 @@ public final class NexusRegistry {
         if(offset<0||limit<1||limit>200)throw new IllegalArgumentException("Invalid staged page");
         ArrayList<Item> rows=new ArrayList<>();Database helper=new Database(app);
         try(Cursor c=helper.getReadableDatabase().rawQuery(
-            "SELECT l.id,l.sha256,l.display_name,o.mime,l.source_kind,l.account_key,o.byte_length FROM locations l JOIN originals o ON l.sha256=o.sha256 WHERE l.source_kind IN ('downloader-direct','nexus-comic','nexus-novel','nexus-assembly','nexus-video-edit','nexus-derivative','nexus-translation') ORDER BY l.id LIMIT ? OFFSET ?",
+            "SELECT l.id,l.sha256,l.display_name,o.mime,l.source_kind,l.account_key,o.byte_length FROM locations l JOIN originals o ON l.sha256=o.sha256 WHERE l.source_kind IN ('downloader-direct','nexus-comic','nexus-novel','nexus-assembly','nexus-video-edit','nexus-derivative','nexus-translation') OR EXISTS (SELECT 1 FROM publication_staging s WHERE s.sha256=o.sha256) ORDER BY l.id LIMIT ? OFFSET ?",
             new String[]{Integer.toString(limit),Integer.toString(offset)})){
+            while(c.moveToNext())rows.add(item(c));
+        }finally{helper.close();}
+        return rows;
+    }
+
+    public long[] artworkStagingUsage(){
+        Database helper=new Database(app);
+        try(Cursor c=helper.getReadableDatabase().rawQuery(
+            "SELECT COUNT(*),COALESCE(SUM(o.byte_length),0) FROM publication_staging s JOIN originals o ON o.sha256=s.sha256 WHERE o.mime LIKE 'image/%' AND NOT EXISTS (SELECT 1 FROM local_evictions e WHERE e.sha256=s.sha256 AND e.state='EVICTED')",null)){
+            long[] usage=c.moveToFirst()?new long[]{c.getLong(0),c.getLong(1)}:new long[]{0,0};
+            Set<String> registered=new HashSet<>();
+            // Only inspect physical files. A large cloud catalogue must not
+            // allocate every recorded hash or repeatedly scan its metadata.
+            String[] physical=new File(privateRoot,"originals").list();
+            if(physical!=null)for(int start=0;start<physical.length;start+=200){
+                String[] page=Arrays.copyOfRange(physical,start,Math.min(start+200,physical.length));
+                String placeholders=String.join(",",Collections.nCopies(page.length,"?"));
+                try(Cursor all=helper.getReadableDatabase().rawQuery("SELECT sha256 FROM originals WHERE sha256 IN ("+placeholders+")",page)){
+                    while(all.moveToNext())registered.add(all.getString(0));
+                }
+            }
+            try{
+                long[] retained=NexusOriginalStore.additionalStagingUsage(privateRoot,registered);
+                usage[0]=Math.addExact(usage[0],retained[0]);usage[1]=Math.addExact(usage[1],retained[1]);
+            }catch(IOException|ArithmeticException unknown){
+                // A failed accounting scan must never grant fresh capacity.
+                return new long[]{Long.MAX_VALUE,Long.MAX_VALUE};
+            }
+            return usage;
+        }finally{helper.close();}
+    }
+
+    public boolean hasArtworkIntake(String category,String scope,String source){
+        if(source==null||scope==null)return false;
+        Item existing=findSourceIdentity("downloader/"+category,scope,source);
+        return (existing!=null&&localPresent(existing))||NexusOriginalStore.hasRecoverable(privateRoot,NexusOriginalStore.sourceKey(
+                "downloader/"+category+"\n"+scope+"\n"+NexusOriginalStore.sourceKey(source)));
+    }
+    public boolean hasReadyArtworkIntake(String category,String scope,String source){
+        if(source==null||scope==null)return false;
+        return NexusOriginalStore.hasReadyRecoverable(privateRoot,NexusOriginalStore.sourceKey(
+                "downloader/"+category+"\n"+scope+"\n"+NexusOriginalStore.sourceKey(source)));
+    }
+    public Item findSourceIdentity(String kind,String account,String source){
+        Database helper=new Database(app);
+        try(Cursor c=helper.getReadableDatabase().rawQuery("SELECT l.id,l.sha256,l.display_name,o.mime,l.source_kind,l.account_key,o.byte_length FROM locations l JOIN originals o ON o.sha256=l.sha256 WHERE l.source_kind=? AND l.account_key=? AND l.origin_key=? ORDER BY l.id DESC LIMIT 1",
+                new String[]{kind,account,NexusOriginalStore.sourceKey(source)})){
+            return c.moveToFirst()?item(c):null;
+        }finally{helper.close();}
+    }
+
+    public static final class CleanupFailure {
+        public final String sha256,account,error;
+        public final long fsId,retryAfter;
+        CleanupFailure(String sha,String account,long fsId,String error,long retryAfter){
+            sha256=sha;this.account=account;this.fsId=fsId;this.error=error;this.retryAfter=retryAfter;
+        }
+    }
+    public List<CleanupFailure> cleanupFailures(){
+        ArrayList<CleanupFailure> rows=new ArrayList<>();Database helper=new Database(app);
+        try(Cursor c=helper.getReadableDatabase().rawQuery("SELECT sha256,account,fs_id,last_error,retry_after FROM staging_cleanup ORDER BY updated_at DESC LIMIT 100",null)){
+            while(c.moveToNext())rows.add(new CleanupFailure(c.getString(0),c.getString(1),c.getLong(2),c.getString(3),c.getLong(4)));
+        }finally{helper.close();}
+        return rows;
+    }
+    public long cleanupRetryAt(String sha){
+        Database helper=new Database(app);
+        try(Cursor c=helper.getReadableDatabase().rawQuery("SELECT retry_after FROM staging_cleanup WHERE sha256=?",new String[]{sha})){
+            return c.moveToFirst()?c.getLong(0):0L;
+        }finally{helper.close();}
+    }
+    public void retryCleanup(String sha){
+        requireRatingIdentity(sha);Database helper=new Database(app);
+        try{helper.getWritableDatabase().execSQL("UPDATE staging_cleanup SET retry_after=0 WHERE sha256=?",new Object[]{sha});}
+        finally{helper.close();}
+    }
+    public void cleanupFailed(RemoteLocation remote,String error){
+        Database helper=new Database(app);
+        try{
+            SQLiteDatabase db=helper.getWritableDatabase();db.beginTransaction();
+            try{
+                int attempts=0;
+                try(Cursor c=db.rawQuery("SELECT attempts FROM staging_cleanup WHERE sha256=?",new String[]{remote.sha256})){
+                    if(c.moveToFirst())attempts=c.getInt(0);
+                }
+                long now=System.currentTimeMillis();ContentValues row=new ContentValues();
+                row.put("sha256",remote.sha256);row.put("account",remote.account);row.put("fs_id",remote.fsId);
+                row.put("attempts",Math.min(attempts+1,1000));row.put("last_error",label(error,"Temporary cleanup failed"));
+                row.put("updated_at",now);row.put("retry_after",now+Math.min(3600000L,30000L<<Math.min(attempts,7)));
+                db.insertWithOnConflict("staging_cleanup",null,row,SQLiteDatabase.CONFLICT_REPLACE);
+                db.setTransactionSuccessful();
+            }finally{db.endTransaction();}
+        }finally{helper.close();}
+    }
+
+    public List<Item> publicationStaging(int limit){
+        if(limit<1||limit>200)throw new IllegalArgumentException("Invalid staged page limit");
+        ArrayList<Item> rows=new ArrayList<>();
+        Database helper=new Database(app);
+        try(Cursor c=helper.getReadableDatabase().rawQuery(
+            "SELECT l.id,l.sha256,l.display_name,o.mime,l.source_kind,l.account_key,o.byte_length "+
+            "FROM publication_staging s JOIN originals o ON o.sha256=s.sha256 "+
+            "JOIN locations l ON l.id=(SELECT MIN(p.id) FROM locations p WHERE p.sha256=s.sha256 "+
+            "AND p.source_kind<>'cloud-verified' AND (p.source_kind<>'nexus-translation' OR EXISTS (SELECT 1 FROM content_relations c WHERE c.output_sha=p.sha256 AND c.kind='translated_from'))) "+
+            "WHERE NOT EXISTS (SELECT 1 FROM local_evictions e WHERE e.sha256=s.sha256) "+
+            "ORDER BY l.id DESC LIMIT ?",new String[]{Integer.toString(limit)})){
             while(c.moveToNext())rows.add(item(c));
         }finally{helper.close();}
         return rows;
@@ -265,8 +437,16 @@ public final class NexusRegistry {
             if(db.insertWithOnConflict("remote_content_proofs",null,proof,SQLiteDatabase.CONFLICT_REPLACE)<0)throw new IOException("Cloud proof not stored");
             db.setTransactionSuccessful();
         }finally{db.endTransaction();helper.close();}
-        Item item=find(sha);
-        if(item==null)throw new IOException("Cloud original not indexed");
+        Item item=findSourceIdentity("cloud-verified",account,"terabox:"+account+":"+fsId);
+        if(item==null||!sha.equals(item.sha256))throw new IOException("Cloud original not indexed at its selected location");
+        // A verified cloud book has the same indexing/translation eligibility as
+        // a staged original. Registration itself never creates a local copy.
+        if(NexusBookIndex.supported(item.mime)){
+            try{new NexusBookIndex(app).enqueue(item);}
+            catch(RuntimeException failure){
+                android.util.Log.w("NexusRegistry","Verified cloud book indexing could not be scheduled",failure);
+            }
+        }
         return item;
     }
     public List<RemoteLocation> verifiedCloudLocations(String sha){
@@ -340,6 +520,29 @@ public final class NexusRegistry {
                 new Object[]{output,source,kind,NexusOriginalStore.sourceKey(operation),System.currentTimeMillis()});
         }finally{helper.close();}
     }
+    /** A derived draft may be published only after it has a recorded source.
+     * Account scope follows that source rather than whichever account was
+     * selected in the UI when background translation happened to finish. */
+    public boolean hasTranslationSource(String sha){
+        requireRatingIdentity(sha);
+        Database helper=new Database(app);
+        try(Cursor c=helper.getReadableDatabase().rawQuery(
+            "SELECT 1 FROM content_relations WHERE output_sha=? AND kind='translated_from' LIMIT 1",
+            new String[]{sha})){
+            return c.moveToFirst();
+        }finally{helper.close();}
+    }
+    public Set<String> translationSourceAccounts(String sha){
+        requireRatingIdentity(sha);
+        java.util.HashSet<String> accounts=new java.util.HashSet<>();
+        Database helper=new Database(app);
+        try(Cursor c=helper.getReadableDatabase().rawQuery(
+            "SELECT DISTINCT r.account FROM content_relations c JOIN remote_locations r ON r.sha256=c.source_sha WHERE c.output_sha=? AND c.kind='translated_from'",
+            new String[]{sha})){
+            while(c.moveToNext())accounts.add(c.getString(0));
+        }finally{helper.close();}
+        return accounts;
+    }
     public List<Item> related(String sha,int limit){
         requireRatingIdentity(sha);
         if(limit<1||limit>100)throw new IllegalArgumentException("Invalid related page");
@@ -354,9 +557,54 @@ public final class NexusRegistry {
         if(item==null||!item.sha256.matches("[0-9a-f]{64}"))return false;
         return java.nio.file.Files.exists(new File(new File(privateRoot,"originals"),item.sha256).toPath(),java.nio.file.LinkOption.NOFOLLOW_LINKS);
     }
+    private boolean hasDeviceLocation(SQLiteDatabase db,String sha){
+        try(Cursor c=db.rawQuery("SELECT 1 FROM locations WHERE sha256=? AND source_kind<>'cloud-verified' LIMIT 1",new String[]{sha})){
+            return c.moveToFirst();
+        }
+    }
+    /** Publication account bindings are independent of byte deduplication. */
+    public Set<String> recordedPublicationAccounts(String sha){
+        Set<String> out=new java.util.HashSet<>();
+        Database helper=new Database(app);
+        try(Cursor c=helper.getReadableDatabase().rawQuery(
+            "SELECT DISTINCT account_key FROM locations WHERE sha256=? AND source_kind LIKE 'downloader/%'",
+            new String[]{sha})){
+            while(c.moveToNext()){
+                String account=c.getString(0);
+                if(account!=null&&account.matches("[0-9a-f-]{36}"))out.add(account);
+            }
+        }finally{helper.close();}
+        return out;
+    }
+    public boolean isPublicationStaging(String sha){
+        Database helper=new Database(app);
+        try{return isPublicationStaging(helper.getReadableDatabase(),sha);}
+        finally{helper.close();}
+    }
+    private boolean isPublicationStaging(SQLiteDatabase db,String sha){
+        try(Cursor c=db.rawQuery("SELECT 1 FROM publication_staging WHERE sha256=?",new String[]{sha})){
+            return c.moveToFirst();
+        }
+    }
+    public List<RemoteLocation> stagedLocations(String account,int limit){
+        if(limit<1||limit>200)throw new IllegalArgumentException("Invalid staged location limit");
+        ArrayList<RemoteLocation> rows=new ArrayList<>();
+        Database helper=new Database(app);
+        try(Cursor c=helper.getReadableDatabase().rawQuery(
+            "SELECT r.account,r.fs_id,r.path,r.bytes,r.remote_md5,r.sha256,r.pinned,r.verified_at "+
+            "FROM remote_locations r JOIN publication_staging s ON r.sha256=s.sha256 JOIN originals o ON o.sha256=r.sha256 "+
+            "WHERE r.account=? AND r.pinned=0 AND length(r.remote_md5)=32 "+
+            "AND NOT EXISTS (SELECT 1 FROM local_evictions e WHERE e.sha256=r.sha256 AND e.state='EVICTED') "+
+            "ORDER BY r.verified_at ASC LIMIT ?",new String[]{account,Integer.toString(limit)})){
+            while(c.moveToNext())rows.add(new RemoteLocation(c));
+        }finally{helper.close();}
+        return rows;
+    }
     private boolean eligibleForEviction(SQLiteDatabase db,String sha){
-        try(Cursor c=db.rawQuery("SELECT 1 FROM locations WHERE sha256=? AND source_kind NOT IN ('downloader-direct','nexus-comic','nexus-novel','nexus-assembly','nexus-video-edit','nexus-derivative','nexus-translation') LIMIT 1",new String[]{sha})){
-            if(c.moveToFirst())return false;
+        if(!isPublicationStaging(db,sha)){
+            try(Cursor c=db.rawQuery("SELECT 1 FROM locations WHERE sha256=? AND source_kind NOT IN ('downloader-direct','nexus-comic','nexus-novel','nexus-assembly','nexus-video-edit','nexus-derivative','nexus-translation') LIMIT 1",new String[]{sha})){
+                if(c.moveToFirst())return false;
+            }
         }
         try(Cursor c=db.rawQuery("SELECT 1 FROM remote_locations WHERE sha256=? AND pinned=1 LIMIT 1",new String[]{sha})){
             return !c.moveToFirst();
@@ -394,6 +642,10 @@ public final class NexusRegistry {
      * Prepare is committed before unlink so crash recovery can reopen the
      * known surviving remote identity. No physical donor file is touched. */
     void evictAfterReadback(Item item,RemoteLocation remote,long verifiedAt)throws IOException{
+        evictAfterReadback(item,remote,verifiedAt,false);
+    }
+
+    void evictAfterReadback(Item item,RemoteLocation remote,long verifiedAt,boolean stagingOnly)throws IOException{
         if(item==null||remote==null||!item.sha256.equals(remote.sha256)||remote.length!=item.length||
             !remote.md5.matches("[0-9a-f]{32}")||verifiedAt<=0||Math.abs(System.currentTimeMillis()-verifiedAt)>300000L)
             throw new IOException("Fresh complete cloud readback required");
@@ -402,6 +654,7 @@ public final class NexusRegistry {
             SQLiteDatabase db=helper.getWritableDatabase();
             db.beginTransaction();
             try{
+                if(stagingOnly&&!isPublicationStaging(db,item.sha256))throw new IOException("Device copy must be retained");
                 checkEviction(db,item,remote);
                 if(!verifyOriginal(item))throw new IOException("Local bytes failed verification");
                 ContentValues row=new ContentValues();
@@ -412,9 +665,32 @@ public final class NexusRegistry {
             }finally{db.endTransaction();}
             db.beginTransaction();
             try{
+                if(stagingOnly&&!isPublicationStaging(db,item.sha256))throw new IOException("Device copy must be retained");
                 checkEviction(db,item,remote);
                 if(!NexusOriginalStore.evictVerified(privateRoot,item.length,item.sha256))throw new IOException("Local original disappeared");
                 db.execSQL("UPDATE local_evictions SET state='EVICTED' WHERE sha256=? AND account=? AND fs_id=?",new Object[]{item.sha256,remote.account,remote.fsId});
+                db.delete("staging_cleanup","sha256=?",new String[]{item.sha256});
+                db.setTransactionSuccessful();
+            }finally{db.endTransaction();}
+        }finally{helper.close();}
+    }
+    /** Complete a PREPARED journal after a process died between unlink and
+     * the final SQLite commit. The caller has freshly read back the remote
+     * bytes and rechecked every applicable publication obligation. */
+    void completeInterruptedEviction(Item item,RemoteLocation remote,long verifiedAt)throws IOException{
+        if(item==null||remote==null||verifiedAt<=0||Math.abs(System.currentTimeMillis()-verifiedAt)>300000L)
+            throw new IOException("Fresh complete cloud readback required");
+        Database helper=new Database(app);
+        try{
+            SQLiteDatabase db=helper.getWritableDatabase();db.beginTransaction();
+            try{
+                if(localPresent(item)||!isPublicationStaging(db,item.sha256))throw new IOException("Cleanup recovery eligibility changed");
+                checkEviction(db,item,remote);
+                ContentValues row=new ContentValues();row.put("state","EVICTED");row.put("verified_at",verifiedAt);
+                int changed=db.update("local_evictions",row,"sha256=? AND account=? AND fs_id=? AND state='PREPARED' AND bytes=? AND remote_md5=?",
+                        new String[]{item.sha256,remote.account,Long.toString(remote.fsId),Long.toString(item.length),remote.md5});
+                if(changed!=1)throw new IOException("No matching interrupted cleanup journal");
+                db.delete("staging_cleanup","sha256=?",new String[]{item.sha256});
                 db.setTransactionSuccessful();
             }finally{db.endTransaction();}
         }finally{helper.close();}
@@ -450,6 +726,94 @@ public final class NexusRegistry {
         try(Cursor c=helper.getReadableDatabase().rawQuery("SELECT position_ms FROM playback_progress WHERE sha256=?",new String[]{sha})){
             return c.moveToFirst()?c.getLong(0):-1L;
         }finally{helper.close();}
+    }
+    public record Continuation(Uri uri,String mime,String name,String identity,long position,long updatedAt,long total) {
+        public Continuation(Uri uri,String mime,String name,String identity,long position,long updatedAt){this(uri,mime,name,identity,position,updatedAt,0);}
+    }
+
+    /** Direct TeraBox browsing has scoped original IDs even before a SHA is registered. */
+    public void noteCloudProgress(Uri uri,String mime,String name,String identity,boolean video,long position,long total){
+        String scope=cloudScope(uri);
+        if(scope==null||position<0||position>=total||identity==null||identity.isEmpty())return;
+        Database helper=new Database(app);
+        try{
+            ContentValues row=new ContentValues();
+            row.put("scope",scope);row.put("kind",video?"watch":"read");row.put("identity",identity);
+            row.put("uri",uri.toString());row.put("mime",mime!=null?mime:"application/octet-stream");row.put("name",label(name,"File"));
+            row.put("position",position);row.put("total",total);row.put("updated_at",System.currentTimeMillis());
+            helper.getWritableDatabase().insertWithOnConflict("cloud_progress",null,row,SQLiteDatabase.CONFLICT_REPLACE);
+        }finally{helper.close();}
+    }
+    public long cloudPlaybackPosition(Uri uri,String identity){
+        String scope=cloudScope(uri);
+        if(scope==null)return -1L;
+        Database helper=new Database(app);
+        try(Cursor c=helper.getReadableDatabase().rawQuery(
+            "SELECT position FROM cloud_progress WHERE scope=? AND kind='watch' AND identity=?",new String[]{scope,identity})){
+            return c.moveToFirst()?c.getLong(0):-1L;
+        }finally{helper.close();}
+    }
+    private static String cloudScope(Uri uri){
+        try{return FgTeraboxDocumentsProvider.scopedFile(uri).scope;}
+        catch(IOException|IllegalArgumentException invalid){return null;}
+    }
+
+    public record ContinuationPage(List<Continuation> items,long nextUpdatedAt,String nextKey,boolean hasMore) {}
+    private static String continuationKey(Continuation item){
+        return cloudScope(item.uri())==null?"local:"+item.uri().getLastPathSegment():"cloud:"+item.uri();
+    }
+
+    /** Bounded keyset paging across registered originals and every connected cloud account.
+     * A direct-cloud original need not have been downloaded or hashed to appear here. */
+    public ContinuationPage continuationPage(boolean watching,long afterUpdatedAt,String afterKey,int limit){
+        if(limit<1||limit>100||afterUpdatedAt<0||afterKey==null||afterKey.length()>8192)
+            throw new IllegalArgumentException("Invalid continuation cursor");
+        ArrayList<Continuation> result=new ArrayList<>();
+        String table=watching?"playback_progress":"reading_progress";
+        String position=watching?"position_ms":"position";
+        String total=watching?"duration_ms":"total";
+        String filter=watching?"o.mime LIKE 'video/%' AND p.position_ms>0":"p.position<p.total-1";
+        String time=Long.toString(afterUpdatedAt),size=Integer.toString(limit+1);
+        Database helper=new Database(app);
+        try{
+            SQLiteDatabase db=helper.getReadableDatabase();
+            try(Cursor c=db.rawQuery("SELECT p.sha256,o.mime,l.display_name,p."+position+",p.updated_at,p."+total+" FROM "+table+
+                " p JOIN originals o ON o.sha256=p.sha256 JOIN locations l ON l.id=(SELECT MIN(id) FROM locations WHERE sha256=p.sha256)"+
+                " WHERE "+filter+" AND (p.updated_at<? OR (p.updated_at=? AND ('local:'||p.sha256)>?))"+
+                " ORDER BY p.updated_at DESC,p.sha256 ASC LIMIT ?",new String[]{time,time,afterKey,size})){
+                while(c.moveToNext()){
+                    Uri uri=NexusLibraryProvider.uriFor(app,c.getString(0));
+                    result.add(new Continuation(uri,c.getString(1),c.getString(2),uri.toString(),c.getLong(3),c.getLong(4),c.getLong(5)));
+                }
+            }
+            for(FgTeraboxClient.Account account:FgTeraboxClient.accounts(app)){
+                String cloudFilter=watching?"p.mime LIKE 'video/%' AND p.position>0":"p.position<p.total-1";
+                try(Cursor c=db.rawQuery("SELECT p.uri,p.mime,p.name,p.identity,p.position,p.updated_at,p.total FROM cloud_progress p"+
+                    " WHERE p.kind=? AND p.scope=? AND "+cloudFilter+
+                    " AND (p.updated_at<? OR (p.updated_at=? AND ('cloud:'||p.uri)>?))"+
+                    " AND NOT EXISTS (SELECT 1 FROM cloud_progress newer WHERE newer.scope=p.scope AND newer.kind=p.kind AND newer.uri=p.uri"+
+                    " AND (newer.updated_at>p.updated_at OR (newer.updated_at=p.updated_at AND newer.rowid>p.rowid)))"+
+                    " ORDER BY p.updated_at DESC,p.uri ASC LIMIT ?",
+                    new String[]{watching?"watch":"read",account.scope,time,time,afterKey,size})){
+                    while(c.moveToNext())result.add(new Continuation(Uri.parse(c.getString(0)),c.getString(1),c.getString(2),c.getString(3),c.getLong(4),c.getLong(5),c.getLong(6)));
+                }
+            }
+        }finally{helper.close();}
+        result.sort(Comparator.comparingLong(Continuation::updatedAt).reversed().thenComparing(NexusRegistry::continuationKey));
+        HashSet<Uri> seen=new HashSet<>();
+        ArrayList<Continuation> page=new ArrayList<>(limit);
+        boolean more=false;
+        for(Continuation entry:result){
+            if(!seen.add(entry.uri()))continue;
+            if(page.size()==limit){more=true;break;}
+            page.add(entry);
+        }
+        Continuation last=page.isEmpty()?null:page.get(page.size()-1);
+        return new ContinuationPage(page,last==null?0:last.updatedAt(),last==null?"":continuationKey(last),more);
+    }
+    /** Display recent originals without scanning or fetching media. */
+    public List<Continuation> recentContinuation(boolean watching,int limit){
+        return continuationPage(watching,Long.MAX_VALUE,"",limit).items();
     }
     public static final class Bookmark{
         public final int chapter;public final double fraction;
@@ -588,7 +952,7 @@ public final class NexusRegistry {
                 if(c.moveToFirst())ceiling=Math.max(after,c.getLong(0));
             }
             long cursor=after;
-            try(Cursor c=db.rawQuery("SELECT l.id,l.sha256,l.display_name,o.mime,l.source_kind,l.account_key,o.byte_length FROM locations l JOIN originals o ON l.sha256=o.sha256 WHERE l.id>? AND l.id<=? AND l.source_kind<>'cloud-verified' AND (o.mime IN ('application/pdf','text/plain','application/epub+zip','application/vnd.openxmlformats-officedocument.wordprocessingml.document','application/vnd.comicbook+zip','application/x-cbz','application/vnd.comicbook-rar','application/x-cbr') OR LOWER(l.display_name) LIKE '%.cbr') ORDER BY l.id LIMIT ?",
+            try(Cursor c=db.rawQuery("SELECT l.id,l.sha256,l.display_name,o.mime,l.source_kind,l.account_key,o.byte_length FROM locations l JOIN originals o ON l.sha256=o.sha256 WHERE l.id>? AND l.id<=? AND (o.mime IN ('application/pdf','text/plain','application/epub+zip','application/vnd.openxmlformats-officedocument.wordprocessingml.document','application/vnd.comicbook+zip','application/x-cbz','application/vnd.comicbook-rar','application/x-cbr') OR LOWER(l.display_name) LIKE '%.cbr') ORDER BY l.id LIMIT ?",
                 new String[]{Long.toString(after),Long.toString(ceiling),Integer.toString(limit)})){
                 while(c.moveToNext()){Item row=item(c);items.add(row);cursor=row.locationId;}
             }
@@ -602,6 +966,56 @@ public final class NexusRegistry {
         try(Cursor c=helper.getReadableDatabase().rawQuery(
             "SELECT l.id,l.sha256,l.display_name,o.mime,l.source_kind,l.account_key,o.byte_length FROM locations l JOIN originals o ON l.sha256=o.sha256 WHERE l.sha256=? LIMIT 1",
             new String[]{sha})){
+            return c.moveToFirst()?item(c):null;
+        }finally{helper.close();}
+    }
+
+    /** A catalogue row is a location, not merely a content hash. */
+    public Item findLocation(long id,String sha){
+        if(id<=0||sha==null||!sha.matches("[0-9a-f]{64}"))return null;
+        Database helper=new Database(app);
+        try(Cursor c=helper.getReadableDatabase().rawQuery(
+            "SELECT l.id,l.sha256,l.display_name,o.mime,l.source_kind,l.account_key,o.byte_length FROM locations l JOIN originals o ON o.sha256=l.sha256 WHERE l.id=? AND l.sha256=?",
+            new String[]{Long.toString(id),sha})){
+            return c.moveToFirst()?item(c):null;
+        }finally{helper.close();}
+    }
+
+    /** Resolve the exact registered TeraBox object, including its original
+     * account and origin key. Never substitute another equal-hash location. */
+    public RemoteLocation exactVerifiedCloudLocation(Item item){
+        if(item==null||!"cloud-verified".equals(item.sourceKind))return null;
+        Database helper=new Database(app);
+        try(Cursor c=helper.getReadableDatabase().rawQuery(
+            "SELECT r.account,r.fs_id,r.path,r.bytes,r.remote_md5,r.sha256,r.pinned,r.verified_at,l.origin_key "+
+            "FROM locations l JOIN remote_locations r ON r.account=l.account_key AND r.sha256=l.sha256 "+
+            "JOIN remote_content_proofs p ON p.account=r.account AND p.fs_id=r.fs_id AND p.sha256=r.sha256 AND p.bytes=r.bytes AND p.md5=r.remote_md5 "+
+            "WHERE l.id=? AND l.sha256=? AND l.account_key=? AND l.source_kind='cloud-verified' AND r.bytes=?",
+            new String[]{Long.toString(item.locationId),item.sha256,item.accountKey,Long.toString(item.length)})){
+            while(c.moveToNext()){
+                RemoteLocation remote=new RemoteLocation(c);
+                if(NexusOriginalStore.sourceKey("terabox:"+remote.account+":"+remote.fsId).equals(c.getString(8)))
+                    return remote;
+            }
+            return null;
+        }finally{helper.close();}
+    }
+
+    public Item findSourceFileScoped(String sourceKind,String displayName,String account){
+        Database helper=new Database(app);
+        try(Cursor c=helper.getReadableDatabase().rawQuery(
+            "SELECT l.id,l.sha256,l.display_name,o.mime,l.source_kind,l.account_key,o.byte_length FROM locations l JOIN originals o ON o.sha256=l.sha256 WHERE l.source_kind=? AND l.display_name=? AND l.account_key=? ORDER BY l.id DESC LIMIT 1",
+            new String[]{sourceKind,displayName,account})){
+            return c.moveToFirst()?item(c):null;
+        }finally{helper.close();}
+    }
+    public Item findSourceFile(String sourceKind,String displayName){
+        Database helper=new Database(app);
+        try(Cursor c=helper.getReadableDatabase().rawQuery(
+            "SELECT l.id,l.sha256,l.display_name,o.mime,l.source_kind,l.account_key,o.byte_length "+
+            "FROM locations l JOIN originals o ON o.sha256=l.sha256 "+
+            "WHERE l.source_kind=? AND l.display_name=? ORDER BY l.id DESC LIMIT 1",
+            new String[]{sourceKind,displayName})){
             return c.moveToFirst()?item(c):null;
         }finally{helper.close();}
     }
@@ -662,6 +1076,55 @@ public final class NexusRegistry {
         try{if(localPresent(recorded))helper.getWritableDatabase().delete("local_evictions","sha256=?",new String[]{recorded.sha256});}finally{helper.close();}
         return result;
     }
+    public record OrganizationReview(String account,String path,long fsId,long bytes,String reason,String proposedFolder,long updatedAt) {}
+    /** Exact account/path exceptions; repeated scans never inflate the queue.
+     * A dismissal applies only to the same identity and reason. */
+    public void noteOrganizationReview(String account,String path,long fsId,long bytes,String reason,String proposedFolder){
+        if(account==null||account.isBlank()||path==null||!path.startsWith("/")||
+            fsId<=0||bytes<0||reason==null||reason.isBlank())return;
+        Database helper=new Database(app);
+        try{
+            SQLiteDatabase db=helper.getWritableDatabase();
+            db.beginTransaction();
+            try{
+                ContentValues row=new ContentValues();
+                row.put("account",account);row.put("path",path);row.put("fs_id",fsId);row.put("bytes",bytes);
+                row.put("reason",reason);row.put("proposed_folder",proposedFolder==null?"":proposedFolder);
+                row.put("updated_at",System.currentTimeMillis());row.put("state","pending");
+                boolean same=false;
+                try(Cursor c=db.rawQuery("SELECT fs_id,bytes,reason,proposed_folder FROM organization_review WHERE account=? AND path=?",new String[]{account,path})){
+                    same=c.moveToFirst()&&c.getLong(0)==fsId&&c.getLong(1)==bytes&&reason.equals(c.getString(2))&&row.getAsString("proposed_folder").equals(c.getString(3));
+                }
+                if(!same)db.insertWithOnConflict("organization_review",null,row,SQLiteDatabase.CONFLICT_REPLACE);
+                db.setTransactionSuccessful();
+            }finally{db.endTransaction();}
+        }finally{helper.close();}
+    }
+    public List<OrganizationReview> organizationReviews(int limit,int offset){
+        if(limit<1||limit>200||offset<0)throw new IllegalArgumentException("Invalid review page");
+        ArrayList<OrganizationReview> rows=new ArrayList<>();
+        Database helper=new Database(app);
+        try(Cursor c=helper.getReadableDatabase().rawQuery(
+            "SELECT account,path,fs_id,bytes,reason,proposed_folder,updated_at FROM organization_review WHERE state='pending' ORDER BY updated_at DESC,account,path LIMIT ? OFFSET ?",new String[]{Integer.toString(limit),Integer.toString(offset)})){
+            while(c.moveToNext())rows.add(new OrganizationReview(c.getString(0),c.getString(1),c.getLong(2),c.getLong(3),c.getString(4),c.getString(5),c.getLong(6)));
+        }finally{helper.close();}
+        return rows;
+    }
+    public void dismissOrganizationReview(OrganizationReview row){
+        Database helper=new Database(app);
+        try{
+            ContentValues values=new ContentValues();values.put("state","dismissed");
+            helper.getWritableDatabase().update("organization_review",values,
+                "account=? AND path=? AND fs_id=? AND bytes=? AND reason=? AND proposed_folder=?",
+                new String[]{row.account(),row.path(),Long.toString(row.fsId()),Long.toString(row.bytes()),row.reason(),row.proposedFolder()});
+        }finally{helper.close();}
+    }
+    public void resolveOrganizationReview(String account,String path,long fsId){
+        Database helper=new Database(app);
+        try{helper.getWritableDatabase().delete("organization_review","account=? AND path=? AND fs_id=?",
+            new String[]{account,path,Long.toString(fsId)});}finally{helper.close();}
+    }
+
     public void job(String sourceIdentifier,String stage,long received,String errorCode){
         if(!Set.of("QUEUED","RECEIVING","BYTES_COMPLETE","VERIFIED","INDEXED","FAILED")
             .contains(stage))throw new IllegalArgumentException("Unknown job stage");

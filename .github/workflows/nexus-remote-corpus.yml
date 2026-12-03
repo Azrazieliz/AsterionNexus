@@ -1,0 +1,31 @@
+name: Nexus portable remote corpus contract
+on:
+  push:
+    paths:
+      - 'remote_corpus/**'
+      - 'spec/remote-corpus.v1.json'
+      - '.github/workflows/nexus-remote-corpus.yml'
+  pull_request:
+    paths:
+      - 'remote_corpus/**'
+      - 'spec/remote-corpus.v1.json'
+      - '.github/workflows/nexus-remote-corpus.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  synthetic-no-secrets:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 -m compileall -q remote_corpus
+      - run: python3 -m unittest discover -s remote_corpus/tests -v
+      - run: python3 -m json.tool spec/remote-corpus.v1.json > /dev/null
+
+  windows-private-storage:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: python -m compileall -q remote_corpus
+      - run: python -m unittest remote_corpus.tests.test_securefs remote_corpus.tests.test_native_host remote_corpus.tests.test_enrollment_acceptance remote_corpus.tests.test_first_read remote_corpus.tests.test_local_setup remote_corpus.tests.test_provider_compatibility remote_corpus.tests.test_account_access -v
+      - run: python -c "from remote_corpus.service import Gateway, Server; from remote_corpus.publication import publish; from remote_corpus.grants import create,rotate,revoke; print('native Windows imports verified')"

@@ -206,6 +206,48 @@ class PublisherOriginalExtractorsTest {
         assertTrue(PublisherOriginalExtractors.fromHtml(selected,
             "<main><img src='https://cdn.cosplaytele.com/photo.jpg'/></main>").isEmpty())
     }
+    @Test fun xchinaSelectedHtml5PromotionKeepsExactOriginalIdentity(){
+        val selected="https://en.xchina.co/video/6b0186908cd75"
+        val html="<main><div id='video-player'><video "+
+            "src='/hls/6b0186908cd75/master.m3u8?sign=fresh'></video></div></main>"
+        assertEquals("https://en.xchina.co/hls/6b0186908cd75/master.m3u8?sign=fresh",
+            PublisherOriginalExtractors.fromHtml(selected,html).single().url)
+        val unrelated=html.replace("/hls/6b0186908cd75/","/hls/deadbeefdeadbeef/")
+        assertTrue(PublisherOriginalExtractors.fromHtml(selected,unrelated).isEmpty())
+    }
+
+    @Test fun xchinaMissingSelectedHlsNeverPromotesAnArticlePreview(){
+        val selected="https://en.xchina.co/video/6b0186908cd75"
+        val unrelated="<main><article><video src='https://en.xchina.co/"+
+            "preview/unrelated.mp4' data-duration='1800'></video></article></main>"
+        assertTrue(PublisherOriginalExtractors.fromHtml(selected,unrelated).isEmpty())
+        val valid="<main><div id='video-player' data-src='"+
+            "/hls/6b0186908cd75/master.m3u8?sig=issued-token'></div></main>"
+        assertEquals(
+            "https://en.xchina.co/hls/6b0186908cd75/master.m3u8?sig=issued-token",
+            PublisherOriginalExtractors.fromHtml(selected,valid).single().url)
+    }
+
+    @Test fun javideoSelectedStapeWwwAliasesRetainTheRecordedExactId(){
+        val selected="https://www.javideo.net/en/fc2ppv-5007485"
+        val frame="https://www.streamtape.com/e/abcDEF12345"
+        val direct="https://www.streamtape.com/get_video?id=abcDEF12345&token=token1234"
+        assertEquals("abcDEF12345",StreamtapeSelectedOriginal.selectedFrame(selected,frame))
+        assertTrue(StreamtapeSelectedOriginal.isSelectedDirect(frame,direct))
+        assertTrue(StreamtapeSelectedOriginal.isSelectedArticleMedia(selected,direct))
+        assertFalse(StreamtapeSelectedOriginal.isSelectedDirect(frame,
+            direct.replace("abcDEF12345","related12345")))
+    }
+
+    @Test fun uncensoredPluralVideoPageRetainsOnlyTheSelectedNhPlayer(){
+        val selected="https://uncensoredhentai.xxx/videos/episode-123/"
+        val frame="https://nhplayer.com/v/ABCDEFG123"
+        assertTrue(VideoSiteProfiles.isVideoPage(selected))
+        assertTrue(SiteSpecificOriginalSources.selectedExtractorFrame(selected,frame))
+        assertFalse(SiteSpecificOriginalSources.selectedExtractorFrame(
+            selected,"https://ads.example/v/ABCDEFG123"))
+    }
+
     @Test fun xchinaTakesOnlyMatchingSelectedFirstPartyHls(){
         val selected="https://en.xchina.co/video/6b0186908cd75"
         val html="""<main><article><div

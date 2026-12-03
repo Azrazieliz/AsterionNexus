@@ -115,3 +115,18 @@ object SiteControls {
         }
     }
 }
+
+/** Search scope is independent of whether automatic synchronization is on.
+ * All registered module hosts, including disabled ones, belong to their
+ * modules. Search may still discover other sites through public indexes. */
+internal object NexusSourceScope {
+    fun registeredHosts(context:Context):Set<String> =
+        (AlohaSources.all.map{it.url}+
+            SourceIndexDb(context).use{db->db.sources().map{it.url}})
+            .map(SiteControls::key).filter{it.isNotBlank()}.toSet()
+    fun covered(hosts:Set<String>,vararg addresses:String?):Boolean =
+        addresses.any{address->
+            val host=address?.let(SiteControls::key).orEmpty()
+            host.isNotBlank()&&hosts.any{host==it||host.endsWith("."+it)}
+        }
+}

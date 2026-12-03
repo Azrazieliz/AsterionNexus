@@ -8,24 +8,27 @@ import java.util.concurrent.atomic.AtomicBoolean
 /** Shared direct upload worker for foreground app use and scheduled retries. */
 object NduUploadEngine {
     private val inProgress=AtomicBoolean(false)
+    private val recoveredStaging=AtomicBoolean(false)
+    internal fun reconsiderUnassigned(){recoveredStaging.set(false)}
     data class Result(val uploaded:Int,val attempted:Int,val pending:Int,
                       val connectionError:String?=null)
 
     fun drain(context:Context, maximum:Int, durationMs:Long,
               stop:()->Boolean={false}, report:(String)->Unit={},
-              manual:Boolean=false,nexusOnly:Boolean=false):Result {
+              manual:Boolean=false,nexusOnly:Boolean=false,scopedAll:Boolean=false):Result {
         if(!manual && !AppPower.enabled(context)) return Result(0,0,0,"Downloader paused")
-        if(if(nexusOnly)!NduSettings.enabled(context)||!NduSettings.cloudOnly(context) else !NduSettings.configured(context)) return Result(0,0,0,"TeraBox publication disabled")
+        if(if(nexusOnly||scopedAll)!NduSettings.enabled(context)||!NduSettings.cloudOnly(context) else !NduSettings.configured(context)) return Result(0,0,0,"TeraBox publication disabled")
         if(!inProgress.compareAndSet(false,true))
             return Result(0,0,0,"Another direct upload is active")
         try {
-            if(nexusOnly)return drainScopedNexus(context,maximum,durationMs,stop,report)
+            if(nexusOnly||scopedAll||context.packageName.startsWith("com.asterion.nexus"))
+                return drainScopedNexus(context,maximum,durationMs,stop,report,nexusOnly&&!scopedAll)
             val begin=SystemClock.elapsedRealtime()
             val session=NduSettings.session(context)
                 ?: return Result(0,0,0,"NDUS unavailable")
             val cookie=session.token
             val accountScope=session.scope
-            fun cancelled()=stop()||!NduSettings.enabled(context)||NduSettings.currentAccountScope(context)!=accountScope
+            fun cancelled()=stop()||!AppPower.enabled(context)||!NduSettings.enabled(context)||NduSettings.currentAccountScope(context)!=accountScope
             NduCloudQueue(context).use { queue ->
                 var uploaded=0
                 var reverified=0
@@ -48,7 +51,13 @@ object NduUploadEngine {
                         try {
                             report("Uploading "+job.category+" / "+job.name)
                             val uri=Uri.parse(job.uri)
-                            val path=NduSettings.destination(context,job.category)
+                            val boundAccount=if(context.packageName.startsWith("com.asterion.nexus"))
+                                NduSettings.uploadAccounts(context).firstOrNull{it.scope==job.accountScope} else null
+                            if(context.packageName.startsWith("com.asterion.nexus"))
+                                check(boundAccount!=null){"Connect the selected TeraBox upload account"}
+                            val path=if(boundAccount!=null){
+                                com.asterion.nexus.NexusPublicationFolders.forJob(context,queue,job,boundAccount)
+                            }else NduSettings.destination(context,job.category)
                             val nexus=uri.authority==context.packageName+".library"
                             val proof=if(nexus){
                                 com.asterion.nexus.NexusCloudPublication.publish(context,client,uri,job.name,path,::cancelled){done,total->
@@ -58,7 +67,11 @@ object NduUploadEngine {
                                 report("Checking existing TeraBox copy / "+job.name)
                                 client.verifyExisting(context,uri,job.name,path,::cancelled)
                             }else{
-                                client.upload(context,uri,job.name,path,cancelled=::cancelled){
+                                if(boundAccount!=null)client.uploadToExisting(context,uri,job.name,path,cancelled=::cancelled){
+                                    done,total->
+                                    val percent=if(total>0)done*100/total else 0
+                                    report("TeraBox "+percent+"% / "+job.name)
+                                }else client.upload(context,uri,job.name,path,cancelled=::cancelled){
                                     done,total ->
                                     val percent=if(total>0)done*100/total else 0
                                     report("TeraBox "+percent+"% / "+job.name)
@@ -70,7 +83,7 @@ object NduUploadEngine {
                                 continue
                             }
                             // Persist the exact remote identity BEFORE Rounder reconciliation.
-                            queue.completed(job,proof)
+                            if(!queue.completed(job,proof))continue
                             if(!nexus)RounderOutbox(context).use{it.ack(uri,proof)}
                             if(job.state=="VERIFY_PENDING")reverified++ else uploaded++
                         } catch(t:Throwable) {
@@ -90,15 +103,21 @@ object NduUploadEngine {
      * Browsing or selecting a new destination cannot strand previous jobs.
      * Revoked or ambiguous accounts keep their existing receipts and pending rows. */
     private fun drainScopedNexus(context:Context,maximum:Int,durationMs:Long,
-                                 stop:()->Boolean,report:(String)->Unit):Result{
+                                 stop:()->Boolean,report:(String)->Unit,nexusOnly:Boolean):Result{
         val begin=SystemClock.elapsedRealtime()
+        if(com.asterion.nexus.NexusCloudPublication.canPublish(context)&&
+            recoveredStaging.compareAndSet(false,true)){
+            runCatching{com.asterion.nexus.NexusCloudPublication.recoverUnassigned(context)}
+                .onFailure{recoveredStaging.set(false)}
+        }
         val accounts=NduSettings.uploadAccounts(context)
         var uploaded=0
         var attempted=0
         var error:String?=null
-        fun cancelled()=stop()||!NduSettings.enabled(context)||!NduSettings.cloudOnly(context)||
+        fun cancelled()=stop()||!AppPower.enabled(context)||!NduSettings.enabled(context)||!NduSettings.cloudOnly(context)||
             SystemClock.elapsedRealtime()-begin>=durationMs
         NduCloudQueue(context).use{queue->
+            queue.reconcileReceiptEvidence()
             val clients=mutableMapOf<String,NduTeraboxClient>()
             val failedAccounts=mutableSetOf<String>()
             while(attempted<maximum&&!cancelled()){
@@ -106,33 +125,86 @@ object NduUploadEngine {
                 for(account in accounts){
                     if(attempted>=maximum||cancelled())break
                     if(account.scope in failedAccounts||!NduSettings.stillAuthorized(context,account))continue
-                    val job=queue.nextBatchScoped(account.scope,1,true).firstOrNull()?:continue
+                    val job=queue.nextBatchScoped(account.scope,1,nexusOnly).firstOrNull()?:continue
                     advanced=true;attempted++
-                    fun stopped()=cancelled()||!NduSettings.stillAuthorized(context,account)
+                    fun sourceAllowed():Boolean{
+                        if(!job.uri.startsWith("content://"+context.packageName+".library/"))return true
+                        return when(job.category){
+                            "x"->XPhotoQueue(context).use{it.publicationAllowed(job.uri,account.scope)}
+                            "kuroha"->AppDb(context).use{it.publicationAllowed(job.uri,account.scope,job.name)}
+                            else->true
+                        }
+                    }
+                    fun stopped()=cancelled()||!NduSettings.stillAuthorized(context,account)||!queue.isRunnable(job)||!sourceAllowed()
                     try{
+                        if(!sourceAllowed()){
+                            queue.deferSource(job)
+                            continue
+                        }
                         val client=clients[account.scope]?:NduTeraboxClient(account.token,account.host).also{
                             com.openlocal.office.core.FgTeraboxClient.forScope(context,account.browserScope)
                                 .requireScope(account.browserScope)
                             it.connect();clients[account.scope]=it
                         }
-                        if(stopped())break
-                        val path=NduSettings.destination(context,job.category)
-                        val proof=com.asterion.nexus.NexusCloudPublication.publishScoped(
-                            context,client,Uri.parse(job.uri),job.name,path,account,::stopped){done,total->
+                        if(stopped())continue
+                        val path=com.asterion.nexus.NexusPublicationFolders.forJob(context,queue,job,account)
+                        val uri=Uri.parse(job.uri)
+                        val nexus=uri.authority==context.packageName+".library"
+                        val progress:(Long,Long)->Unit={done,total->
                             report("TeraBox "+(if(total>0)done*100/total else 0)+"% / "+job.name)
                         }
-                        if(stopped())break
-                        queue.completed(job,proof);uploaded++
+                        val proof=if(nexus)com.asterion.nexus.NexusCloudPublication.publishScoped(
+                            context,client,uri,job.name,path,account,::stopped,progress)
+                        else com.asterion.nexus.NexusCloudPublication.publishDonorScoped(
+                            context,client,uri,job.name,path,account,::stopped,progress)
+                        if(stopped()){
+                            if(!queue.isRunnable(job))queue.completed(job,proof)
+                            else queue.deferSource(job)
+                            continue
+                        }
+                        if(!queue.completed(job,proof))continue
+                        if(!nexus)RounderOutbox(context).use{it.ack(uri,proof)}
+                        if(nexus&&job.category=="x")runCatching{XPhotoQueue(context).use{it.markPublished(job.uri,account.scope)}}
+                        if(nexus&&job.category=="videos")
+                            runCatching{com.asterion.videoflow.VideoDb(context).use{it.markPublished(job.uri)}}
+                        uploaded++
                     }catch(t:Exception){
-                        if(stopped()||t is InterruptedException)continue
-                        error=t.javaClass.simpleName
+                        if(stopped()||t is InterruptedException){
+                            if(!sourceAllowed())queue.deferSource(job)
+                            continue
+                        }
+                        error=t.message?.take(180)?:t.javaClass.simpleName
                         queue.failed(job,error?:"Publication failed")
                         if(!clients.containsKey(account.scope))failedAccounts.add(account.scope)
                     }
                 }
                 if(!advanced)break
             }
-            val pending=accounts.sumOf{queue.pendingNexus(it.scope)}
+            val registry=com.asterion.nexus.NexusRegistry(context)
+            for(account in accounts){
+                if(cancelled())break
+                fun stopped()=cancelled()||!NduSettings.stillAuthorized(context,account)
+                for(location in registry.stagedLocations(account.browserScope,32)){
+                    if(stopped())break
+                    if(registry.cleanupRetryAt(location.sha256)>System.currentTimeMillis())continue
+                    val uri=com.asterion.nexus.NexusLibraryProvider.uriFor(context,location.sha256).toString()
+                    fun allReceiptsVerified():Boolean =
+                        !queue.hasPendingPublication(uri) && queue.hasAnyPublication(uri) &&
+                            registry.recordedPublicationAccounts(location.sha256).all{scope->
+                                queue.receiptForScoped(uri,scope)?.size==location.length
+                            }
+                    if(!allReceiptsVerified())continue
+                    runCatching{
+                        com.asterion.videoflow.VideoDb(context).use{it.markPublished(uri)}
+                        com.asterion.nexus.NexusCloudRetention.releaseStaging(context,location,::stopped,::allReceiptsVerified)
+                    }.onFailure{failure->
+                        error="TeraBox verified; temporary cleanup pending: "+(failure.message?:failure.javaClass.simpleName).take(140)
+                        registry.cleanupFailed(location,failure.message?:failure.javaClass.simpleName)
+                        report(error.orEmpty())
+                    }
+                }
+            }
+            val pending=accounts.sumOf{queue.pendingScoped(it.scope,nexusOnly)}+registry.cleanupFailures().size
             return Result(uploaded,attempted,pending,error)
         }
     }

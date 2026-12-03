@@ -50,9 +50,7 @@ class RequestedVideoProviderRoutesTest {
     @Test fun newSelectedPublisherParsersRequireOneExactPlayerMedia(){
         val selected=listOf(
             "https://pimpbunny.com/videos/selected-scene-123",
-            "https://en.xchina.co/video/6b00b2b6032b1",
-            "https://www.bubblecum.lol/video/selected-scene-example/",
-            "https://avple.tv/watch/selected-scene-123"
+            "https://www.bubblecum.lol/video/selected-scene-example/"
         )
         val player="""<main>
             <div class="video-player">
@@ -71,10 +69,8 @@ class RequestedVideoProviderRoutesTest {
     @Test fun newPublishersRejectUnattributedJsonLdAndGlobalMediaMetadata(){
         val selected=listOf(
             "https://pimpbunny.com/videos/selected-scene-123",
-            "https://en.xchina.co/video/6b00b2b6032b1",
-            "https://www.bubblecum.lol/video/selected-scene-example/",
-
-            "https://avple.tv/watch/selected-scene-123")
+            "https://www.bubblecum.lol/video/selected-scene-example/"
+        )
         val unrelatedMeta="""<head>
           <script type="application/ld+json">{
             "@type":"VideoObject",
@@ -96,6 +92,22 @@ class RequestedVideoProviderRoutesTest {
                     "<video src='https://media.example.net/selected-full.mp4'>"+
                     "</video></div></main>").map{it.url})
         }
+    }
+
+    @Test fun strictIdentityDoesNotPromoteGenericPlayerMedia(){
+        val html="""<main><div class="video-player">
+            <video src="https://media.example.net/unattributed.mp4"></video>
+            </div></main>"""
+        assertTrue(PublisherOriginalExtractors.fromHtml(
+            "https://en.xchina.co/video/6b00b2b6032b1",html).isEmpty())
+    }
+
+    @Test fun retiredProviderStaysOutOfActiveCatalogue(){
+        // Pure legacy parsers remain independently regression-tested.
+        // Retirement is enforced by routing and catalogue admission, not
+        // by requiring historical parser fixtures to stop parsing.
+        assertTrue(ProviderRetirement.isRetired("https://avple.tv/watch/selected-scene-123"))
+        assertFalse(AlohaSources.all.any{it.host=="avple.tv"})
     }
 
     @Test fun providerHtmlParsingCannotTreatAProfileOrThumbnailAsOriginal(){

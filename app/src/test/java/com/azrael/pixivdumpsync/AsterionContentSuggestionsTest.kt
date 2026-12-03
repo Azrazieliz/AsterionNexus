@@ -4,6 +4,41 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class AsterionContentSuggestionsTest {
+    @Test fun shortCjkNamesRemainEligibleThroughDiscoveryAndCatalogueRanking(){
+        for(name in listOf("雪花","ゆき","윤아")){
+            assertTrue(AsterionContentSuggestions.relevance(listOf(name),"$name illustration").first>0)
+            assertTrue(AsterionContentSuggestions.catalogueTerms(emptyList(),listOf(name),emptyList(),emptyList())
+                .any{it.first==name})
+        }
+        assertEquals(0,AsterionContentSuggestions.relevance(listOf("the","and"),"The landscape and sky").first)
+    }
+
+    @Test fun discoveryRanksCoreEvidenceWithoutHidingUnmatchedEntries(){
+        fun candidate(title:String,id:String,queued:Boolean=false)=IndexedItem(
+            "https://example.com/"+id,title,null,"https://example.com",
+            "ARTWORK","image",1L,queued)
+        val results=AsterionContentSuggestions.rankDiscovery(listOf(
+            candidate("Other landscape","1"),
+            candidate("Autumn mountain study","2"),
+            candidate("Autumn mountain duplicate","3",true),
+            candidate("Autumn mountain study","2")),emptyList(),listOf("autumn mountain"))
+        assertEquals(2,results.size)
+        assertEquals("Autumn mountain study",results.first().title)
+        assertTrue(results.first().reason.contains("Core preferences"))
+        assertEquals("Other landscape",results.last().title)
+    }
+    @Test fun externalDiscoveryRetainsOriginalRouteAndLearnsPublicSearch(){
+        val candidate=IndexedItem("https://example.com/book.epub","Collected Essays",null,
+            "https://example.com","BOOKS","epub",1L,false,"Collected Essays.epub",
+            "https://example.com/catalogue","Example publisher","Example Author",listOf("Example Author"))
+        val pick=AsterionContentSuggestions.rankDiscovery(listOf(candidate),emptyList(),emptyList()).single()
+        assertTrue(pick.relevance>0)
+        assertTrue(pick.reason.contains("Related to your search"))
+        assertEquals(candidate.filename,pick.filename)
+        assertEquals(candidate.referer,pick.origin)
+        assertEquals(candidate.providerName,pick.source)
+        assertEquals(candidate.creators,pick.creators)
+    }
     @Test fun recommendationModulesPreserveOriginalContentClassification(){
         val cases=mapOf(
             "COSPLAY" to "COSPLAY",
@@ -21,5 +56,16 @@ class AsterionContentSuggestionsTest {
         for((source,expected) in cases)
             assertEquals("Misrouted "+source,expected,
                 AsterionContentSuggestions.suggestionArea(source))
+    }
+
+    @Test fun catalogueEvidenceUsesAllPreferenceFamiliesAndIsBounded(){
+        val result=AsterionContentSuggestions.catalogueTerms(
+            (1..50).map{"Character "+it},listOf("Followed creator"),
+            listOf("Rated library"),listOf("Accepted work"))
+        assertTrue(result.size<=12)
+        assertTrue(result.any{it.first=="followed creator"})
+        assertTrue(result.any{it.first=="rated library"})
+        assertTrue(result.any{it.first=="accepted work"})
+        assertTrue(result.any{it.first=="character 1"})
     }
 }

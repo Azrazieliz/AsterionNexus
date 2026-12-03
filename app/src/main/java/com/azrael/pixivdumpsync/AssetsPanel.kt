@@ -3,7 +3,6 @@ package com.azrael.pixivdumpsync
 import android.app.*
 import android.content.*
 import android.net.Uri
-import android.os.Environment
 import android.widget.*
 import org.json.JSONObject
 import org.jsoup.Jsoup
@@ -22,12 +21,14 @@ object AssetsPanel {
             u.host.orEmpty().lowercase(java.util.Locale.ROOT) in
                 setOf("dl.polyhaven.org","ambientcg.com")
     }.getOrDefault(false)
-    private fun download(a:Activity,id:String,files:List<Pair<String,String>>){
+    private data class Original(val path:String,val url:String,val dependencies:List<Original> = emptyList())
+    private fun download(a:Activity,files:List<Pair<String,String>>){
         val dm=a.getSystemService(DownloadManager::class.java)
         val seen=a.getSharedPreferences("asterion_assets",0)
-        var queued=0
+        if(files.isEmpty())return
+        var queued=0;var tracked=0;var failed=0;var lastError=""
         files.forEach{(path,url)->
-            if(!safe(url))return@forEach
+            if(!safe(url)){failed++;lastError="Unsupported original source";return@forEach}
             val existing=seen.getLong(url,-1L)
             if(existing>0){
                 val current=runCatching{
@@ -41,73 +42,85 @@ object AssetsPanel {
                         }
                     }
                 }.getOrDefault(false)
-                if(current==true)return@forEach
+                if(current==true){tracked++;return@forEach}
             }
             val original=URI(url).path.substringAfterLast('/')
             val filename=if(original.contains("."))original else path.substringAfterLast('/')
-            val directory=path.replace(Regex("[^A-Za-z0-9_./+-]"),"_").take(160)
-            runCatching{
-                val req=DownloadManager.Request(Uri.parse(url)).apply{
-                    setTitle(filename)
-                    setDescription("Poly Haven original · "+id)
-                    setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
-                    setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS,
-                        "AsterionDownloader/Assets/"+id+"/"+directory+"/"+filename)
-                }
-                val jobId=dm.enqueue(req)
-                try {
-                    // Assets previously bypassed the ONLY unified queue
-                    // and therefore had no usable Cancel, Retry or provider
-                    // row even when hundreds of MB were transferring.
-                    DirectDownloadTracker.record(a,jobId,filename,"Assets",url)
-                    DirectDownloadRetry.remember(a,jobId,url,"Assets",filename,null)
-                    seen.edit().putLong(url,jobId).apply()
-                    queued++
-                }catch(failure:Exception){
-                    dm.remove(jobId)
-                    runCatching{DirectDownloadTracker.forget(a,jobId)}
-                    runCatching{DirectRetryVault.remove(a,jobId)}
-                    runCatching{seen.edit().remove(url).apply()}
-                    throw failure
-                }
-            }
+            runCatching{NexusDownloadStaging.enqueue(a,url,"Assets",filename,null)}
+                .onSuccess{jobId->
+                    if(jobId!=null){
+                        seen.edit().putLong(url,jobId).apply()
+                        queued++
+                    }else{failed++;lastError="Original was not admitted to the transfer queue"}
+                }.onFailure{failed++;lastError=it.message?:"Transfer could not be queued"}
         }
-        Toast.makeText(a,queued.toString()+" original asset files queued",Toast.LENGTH_LONG).show()
+        Toast.makeText(a,buildList{
+            if(queued>0)add("$queued originals queued")
+            if(tracked>0)add("$tracked already tracked")
+            if(failed>0)add("$failed not queued · "+lastError.take(120))
+        }.joinToString(" · "),Toast.LENGTH_LONG).show()
+    }
+    private fun <T> chooseOriginals(a:Activity,title:String,files:List<T>,labels:List<String>,all:String,acquire:(List<T>)->Unit){
+        if(files.isEmpty())return
+        val selected=BooleanArray(files.size)
+        lateinit var dialog:AlertDialog
+        dialog=AlertDialog.Builder(a).setTitle(title)
+            .setMultiChoiceItems(labels.toTypedArray(),selected){_,index,checked->
+                selected[index]=checked
+                dialog.getButton(AlertDialog.BUTTON_POSITIVE)?.isEnabled=selected.any{it}
+            }
+            .setNeutralButton(all){_,_->acquire(files)}
+            .setPositiveButton("Queue selected"){_,_->
+                val chosen=files.filterIndexed{index,_->selected[index]}
+                if(chosen.isNotEmpty())acquire(chosen)
+            }.setNegativeButton("Cancel",null).create()
+        dialog.setOnShowListener{dialog.getButton(AlertDialog.BUTTON_POSITIVE).isEnabled=false}
+        dialog.show()
     }
     private fun select(a:Activity,id:String,status:TextView){
         thread(name="asset-files"){
             val output=runCatching{
                 require(id.matches(Regex("[A-Za-z0-9_-]{2,120}"))){"Invalid asset ID"}
                 val root=JSONObject(fetch("https://api.polyhaven.com/files/"+id))
-                val files=ArrayList<Pair<String,String>>()
+                val files=ArrayList<Original>()
                 fun walk(obj:JSONObject,path:String,depth:Int){
                     if(depth>9||files.size>=160)return
                     if(obj.has("url")){
                         val url=obj.optString("url")
-                        if(safe(url))files+=path to url
-                        // A model file can carry an "include" object listing
-                        // required textures and buffers. Do not stop traversal
-                        // just because the parent has its own downloadable URL.
+                        if(safe(url)){
+                            val include=obj.optJSONObject("include")
+                            val dependencies=include?.keys()?.asSequence()?.mapNotNull{relative->
+                                val segments=relative.split('/')
+                                if(segments.size>8||segments.any{it=="."||it==".."||
+                                            !it.matches(Regex("[A-Za-z0-9_.+ -]{1,120}"))})return@mapNotNull null
+                                val metadata=include?.optJSONObject(relative)?:return@mapNotNull null
+                                val source=metadata.optString("url")
+                                if(!safe(source))return@mapNotNull null
+                                Original(relative,source)
+                            }?.toList().orEmpty()
+                            require(include==null||dependencies.size==include.length()){"Invalid or unavailable original dependencies"}
+                            files+=Original(path,url,dependencies)
+                        }
                     }
                     for(key in obj.keys()){
-                        if(key.matches(Regex("[A-Za-z0-9_.+-]{1,80}")))
+                        if(key!="include"&&key.matches(Regex("[A-Za-z0-9_.+-]{1,80}")))
                             obj.optJSONObject(key)?.let{walk(it,path+"/"+key,depth+1)}
                     }
                 }
-                walk(root,"",0);files.distinctBy{it.second}
+                walk(root,"",0);files.distinctBy{it.url}
             }
             a.runOnUiThread{
                 if(a.isFinishing || a.isDestroyed || !status.isAttachedToWindow)
                     return@runOnUiThread
                 output.onSuccess{files->
                     if(files.isEmpty()){status.text="No publicly downloadable files";return@onSuccess}
-                    val picked=BooleanArray(files.size)
-                    AlertDialog.Builder(a).setTitle("Select original asset files")
-                        .setMultiChoiceItems(files.map{it.first}.toTypedArray(),picked){_,i,v->picked[i]=v}
-                        .setNeutralButton("ALL DEPENDENCIES"){_,_->download(a,id,files)}
-                        .setPositiveButton("SELECTED"){_,_->
-                            download(a,id,files.filterIndexed{i,_->picked[i]})
-                        }.setNegativeButton("CANCEL",null).show()
+                    fun acquire(selection:List<Original>){
+                        val originals=selection.flatMap{listOf(it)+it.dependencies}.distinctBy{it.url}
+                        download(a,originals.map{it.path to it.url})
+                    }
+                    chooseOriginals(a,"Select original asset files",files,files.map{file->
+                        if(file.dependencies.isEmpty())file.path else "${file.path} (${file.dependencies.size} dependencies)"
+                    },"All originals",::acquire)
                     status.text=files.size.toString()+" original files found"
                 }.onFailure{status.text="File list error: "+it.message}
             }
@@ -164,30 +177,17 @@ object AssetsPanel {
             verifyStatus.tag=token
             thread(name="asterion-model-original-probe"){
                 val verified=runCatching{
-                    com.azrael.galleryflow.HttpClient(a.applicationContext)
-                        .open(file.url).use{stream->
-                            val header=ByteArray(16)
-                            var read=0
-                            while(read<header.size){
-                                val n=stream.input.read(header,read,header.size-read)
-                                if(n<0)break
-                                read+=n
-                            }
-                            ModelOriginalPayloadFormat.detect(header.copyOf(read))
-                                ?:error("Publisher did not return a GLB or ZIP original")
-                        }
+                    ModelOriginalPayloadFormat.filename(a.applicationContext,file.url,file.title,
+                        CatalogDiscovery.safeFilename(file.title,requested))
                 }
                 a.runOnUiThread{
                     if(a.isDestroyed || a.isFinishing ||
                         !verifyStatus.isAttachedToWindow ||
                     verifyStatus.tag!==token)return@runOnUiThread
-                    verified.onSuccess{actual->
-                        val filename=file.title.replace(
-                            Regex("[^A-Za-z0-9._-]"),"_").take(95)+
-                            "."+actual.lowercase()
+                    verified.onSuccess{filename->
                         ResourceDownloads.downloadFile(
                             a,file.url,"Assets",filename,file.referer)
-                        verifyStatus.text="Publisher "+actual+" header confirmed · check Downloads for complete-file verification"
+                        verifyStatus.text="Original format confirmed · see activity for publication"
                     }.onFailure{failure->
                         verifyStatus.text="Original not queued: "+
                             (failure.message?:"Publisher file inaccessible").take(120)
@@ -196,17 +196,17 @@ object AssetsPanel {
             }
         },ui.lp(a,8))
         tile.addView(verifyStatus,ui.lp(a,4))
-        results.addView(tile,ui.lp(a,9))
+        ui.appendTwoColumn(results,tile)
     }
     fun render(a:Activity,body:LinearLayout,refresh:()->Unit={}){
         // A focused workspace, not three independent galleries and provider
         // administration panels stacked on the same phone screen.
         val pref=a.getSharedPreferences("asterion_asset_workspace_v2",0)
         val section=pref.getString("section","CARDS").orEmpty()
-            .takeIf{it in setOf("CARDS","MODELS")} ?:"CARDS"
+            .takeIf{it in setOf("CARDS","MODELS","SOURCES")} ?:"CARDS"
         val tabs=ui.row(a)
         for((name,key) in listOf("Koikatsu" to "CARDS",
-            "3D models" to "MODELS")){
+            "3D models" to "MODELS","Sources" to "SOURCES")){
             tabs.addView(ui.chip(a,name,section==key){
                 pref.edit().putString("section",key).apply()
                 refresh()
@@ -216,6 +216,7 @@ object AssetsPanel {
         }
         body.addView(tabs,ui.lp(a,9))
         when(section){
+            "SOURCES"->{renderFilesAndSources(a,body,refresh);return}
             "CARDS"->{
                 // Character-card LOOKUP, not an unrequested follow.
                 KoikatsuInlineSearch.render(a,body)
@@ -240,12 +241,14 @@ object AssetsPanel {
                 modelWorker=null
             }
         })
-        val stopSearch=ui.action(a,"STOP MODEL SEARCH",false){
+        lateinit var stopSearch:TextView
+        stopSearch=ui.action(a,"Stop search",false){
             // Invalidating the view token also prevents a late provider
             // response from repainting a search the owner cancelled.
             results.tag=Any()
             modelWorker?.interrupt()
-            status.text="Model search stopped · previously saved files retained"
+            stopSearch.visibility=android.view.View.GONE
+            status.text="Model search stopped"
         }.apply{visibility=android.view.View.GONE}
         body.addView(ui.action(a,"SEARCH MODELS",true){
             val q=input.text.toString().trim().lowercase()
@@ -335,8 +338,8 @@ object AssetsPanel {
                             RemoteImageLoader.load(a,image,"https://cdn.polyhaven.com/asset_img/primary/"+id+".png?height=256",
                                 "https://polyhaven.com/a/"+id)
                             tile.addView(ui.text(a,name,16f,ui.white,true),ui.lp(a,6))
-                            tile.addView(ui.action(a,"CHOOSE ORIGINAL MODELS / DEPENDENCIES",true){select(a,id,status)},ui.lp(a,8))
-                            results.addView(tile,ui.lp(a,9))
+                            tile.addView(ui.action(a,"Choose originals",true){select(a,id,status)},ui.lp(a,8))
+                            ui.appendTwoColumn(results,tile)
                             if(++found>=18)break
                         }
                         polyCount=found
@@ -366,17 +369,10 @@ object AssetsPanel {
                             CreatorPreviews.sourceThumbnail(a,image,"https://ambientcg.com/a/"+id)
                             tile.addView(ui.text(a,item.optString("title",id),16f,ui.white,true),ui.lp(a,6))
                             tile.addView(ui.text(a,"ambientCG · complete PBR texture ZIPs",12f,ui.secondary),ui.lp(a,3))
-                            tile.addView(ui.action(a,"CHOOSE ORIGINAL PACK RESOLUTION",true){
-                                val selected=BooleanArray(originals.size)
-                                AlertDialog.Builder(a).setTitle(id+" material packs")
-                                    .setMultiChoiceItems(originals.map{it.first}.toTypedArray(),
-                                        selected){_,j,v->selected[j]=v}
-                                    .setNeutralButton("ALL PACKS"){_,_->download(a,id,originals)}
-                                    .setPositiveButton("SELECTED"){_,_->
-                                        download(a,id,originals.filterIndexed{j,_->selected[j]})
-                                    }.setNegativeButton("CANCEL",null).show()
+                            tile.addView(ui.action(a,"Choose resolution",true){
+                                chooseOriginals(a,id+" material packs",originals,originals.map{it.first},"All packs"){download(a,it)}
                             },ui.lp(a,8))
-                            results.addView(tile,ui.lp(a,9))
+                            ui.appendTwoColumn(results,tile)
                             ambientCount++
                         }
                     }.onFailure{errors+="ambientCG unavailable: "+

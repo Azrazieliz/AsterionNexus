@@ -105,4 +105,37 @@ class WebDiscoveryTest {
         assertTrue(WebDiscovery.isVideoPage("https://videos.example.com/video.mp4"))
         assertFalse(WebDiscovery.isVideoPage("https://www.example.com/"))
     }
+
+    @Test fun standardSelectedVideoFindsTypedSuffixlessOriginalAndPreservesQuery(){
+        val page="https://example.com/recordings/selected"
+        val doc=org.jsoup.Jsoup.parse("""<main><video><source type="video/mp4"
+            src="https://media.example.com/file/123?signature=a%2Bb&amp;expires=456"></video>
+            <aside><video src="/unrelated.mp4"></video></aside></main>""",page)
+        assertEquals("https://media.example.com/file/123?signature=a%2Bb&expires=456",
+            WebDiscovery.standardOriginal(doc,page))
+    }
+    @Test fun standardSelectedVideoDoesNotGuessAmongIndependentPlayers(){
+        val page="https://example.com/recordings/selected"
+        val doc=org.jsoup.Jsoup.parse("""<main><video src="/one.mp4"></video>
+            <video src="/two.mp4"></video></main>""",page)
+        assertNull(WebDiscovery.standardOriginal(doc,page))
+    }
+    @Test fun standardSelectedVideoUsesOnlyMatchingStructuredPageMetadata(){
+        val page="https://example.com/recordings/selected"
+        val doc=org.jsoup.Jsoup.parse("""<script type="application/ld+json">
+            {"@type":"VideoObject","mainEntityOfPage":"$page",
+            "contentUrl":"https://media.example.com/recordings/selected.mp4"}
+            </script><script type="application/ld+json">
+            {"@type":"VideoObject","url":"https://example.com/recordings/other",
+            "contentUrl":"https://media.example.com/other.mp4"}</script>""",page)
+        assertEquals("https://media.example.com/recordings/selected.mp4",
+            WebDiscovery.standardOriginal(doc,page))
+    }
+    @Test fun standardSelectedVideoRejectsPrivateAndPreviewMedia(){
+        val page="https://example.com/recordings/selected"
+        val doc=org.jsoup.Jsoup.parse("""<main><video><source type="video/mp4"
+            src="https://127.0.0.1/private"></video><video class="preview"
+            src="https://media.example.com/trailer.mp4"></video></main>""",page)
+        assertNull(WebDiscovery.standardOriginal(doc,page))
+    }
 }

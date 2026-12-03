@@ -46,21 +46,7 @@ internal class FusionResolutionStore(
     private val database: LocalDatabase,
 ) {
     fun listAutomationImageIds(forceAll: Boolean = false): List<Int> {
-        val predicate = if (forceAll) {
-            "i.active = 1"
-        } else {
-            """
-            i.active = 1 AND (
-                fp.image_id IS NULL OR
-                s.image_id IS NULL OR
-                s.state IN ('pending', 'retry_required', 'failed') OR
-                (
-                    s.state IN ('complete', 'review_pending', 'waiting_for_knowledge') AND
-                    COALESCE(i.modified_at_ms, i.last_modified_ms, 0) > COALESCE(s.source_modified_at_ms, 0)
-                )
-            )
-            """.trimIndent()
-        }
+        val predicate = eligibleAutomationRows(forceAll, false)
         val sql = """
             SELECT i.image_id
             FROM images i
@@ -81,7 +67,7 @@ internal class FusionResolutionStore(
      * Exact pending count via SQLite, not an allocated Int array.
      * The working set for automation remains bounded regardless of catalog size.
      */
-    private fun eligibleAutomationRows(forceAll: Boolean, failedOnly: Boolean): String = when {
+    private fun eligibleAutomationRows(forceAll: Boolean, failedOnly: Boolean): String = "(" + when {
         failedOnly -> "i.active = 1 AND s.state IN ('failed','retry_required')"
         forceAll -> "i.active = 1"
         else -> """
@@ -92,17 +78,23 @@ internal class FusionResolutionStore(
                  COALESCE(i.modified_at_ms, i.last_modified_ms, 0) > COALESCE(s.source_modified_at_ms, 0))
             )
         """.trimIndent()
-    }
+    } + ") AND (" + NexusArtworkCatalogStore.ELIGIBLE_SCOPE + ")"
 
-    fun countAutomationImages(forceAll: Boolean = false, failedOnly: Boolean = false): Int {
+    fun countAutomationImages(forceAll: Boolean = false, failedOnly: Boolean = false,
+        afterImportedOrder: Long? = null, afterImageId: Int? = null): Int {
         val predicate = eligibleAutomationRows(forceAll, failedOnly)
         val joins = if (forceAll && !failedOnly) "" else """
             LEFT JOIN fusion_automation_state s ON s.image_id = i.image_id
             LEFT JOIN ${FusionDatabaseSchema.TABLE_IMAGE_FINGERPRINTS} fp ON fp.image_id = i.image_id
         """.trimIndent()
+        require((afterImportedOrder == null) == (afterImageId == null))
+        val cursor = if (afterImportedOrder == null) "" else
+            " AND i.imported_order>=? AND (i.imported_order>? OR (i.imported_order=? AND i.image_id>?))"
+        val args = if (afterImportedOrder == null) emptyArray() else arrayOf(
+            afterImportedOrder.toString(), afterImportedOrder.toString(), afterImportedOrder.toString(), afterImageId.toString())
         return database.readableDatabase.rawQuery(
-            "SELECT COUNT(*) FROM images i $joins WHERE $predicate",
-            emptyArray(),
+            "SELECT COUNT(*) FROM images i $joins WHERE ($predicate)$cursor",
+            args,
         ).use { cursor -> if (cursor.moveToFirst()) cursor.getInt(0) else 0 }
     }
 

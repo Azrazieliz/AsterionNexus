@@ -28,28 +28,59 @@ def check():
                 launchers.append(attr(node,"name"))
     assert launchers==["com.asterion.nexus.NexusPremiumHomeActivity"], launchers
     assert len(application.findall("activity"))>1, "Native readers/workers must stay registered"
+    work_service=[s for s in application.findall("service") if attr(s,"name")=="androidx.work.impl.foreground.SystemForegroundService"]
+    assert len(work_service)==1 and "dataSync" in attr(work_service[0],"foregroundServiceType"), "WorkManager dataSync type must match the native worker promotion"
+
     shell=(APP/"java/com/asterion/nexus/NexusPremiumHomeActivity.kt").read_text(encoding="utf-8")
     workspace=(APP/"java/com/asterion/nexus/NexusUnifiedWorkspace.kt").read_text(encoding="utf-8")
-    assert 'val destinations=listOf("Library","Organising","Downloading")' in shell, "Exactly three permanent destinations required"
-    assert 'activeSection by mutableStateOf("CoreGallery")' in shell and 'mutableStateOf(true)' in shell.split('var cloudMedia by',1)[1].split('val destination=',1)[0], "Launch into the TeraBox-backed Gallery, not account setup"
-    assert '"Library" to listOf("Gallery","Books","Videos","Collections","Assets/Files")' in shell, "Storage providers are not media categories"
+    nav=shell.split('NexusFloatingAction("Menu","Switch workspace")',1)[1].split('NexusFloatingAction("More","Current view options")',1)[0]
+    assert re.findall(r'DropdownMenuItem\(text=\{Text\("([^"]+)"\)\}',nav)==["Library","Organising","Downloading"], "Exactly three primary destinations in the contextual navigation menu required"
+    assert 'NavigationBar(' not in shell and 'NexusSectionRail(' not in shell, "No permanently reserved navigation bar or tab rail"
+    assert 'activeSection by mutableStateOf("Home")' in shell
+    assert '"Library" to listOf("Home","Folders")' in shell, "Media filters belong to the folder view"
+    assert '"Downloading" to listOf("Modules","Suggestions","Search","Creators","Transfers")' in shell
+    assert 'onSaveInstanceState(outState:Bundle)' in shell
+    assert 'GridCells.Fixed(2)' in workspace and 'StaggeredGridCells.Fixed(2)' in workspace
+    assert 'routeHistory.removeAt(routeHistory.lastIndex)' in shell and 'onReturn=::returnToPrevious' in shell
     cloud_body=workspace.split("private fun NexusUnifiedCloud(",1)[1].split("private fun NexusCloudContentTile",1)[0]
     assert 'mediaFilter' not in cloud_body, "No nested duplicate media filter"
     assert 'addingAccount)AlertDialog(' in cloud_body, "Connection credentials must be contextual"
     assert 'TeraBox session (ndus)' not in cloud_body
-    assert 'NexusNavigationMark(name' in shell and 'navGlyph' not in shell
-    assert "NexusSectionRail(choices,context)" in shell and "FilterChip(selected=context==choice" not in shell
+    assert 'NexusFloatingAction("Menu","Switch workspace")' in shell and 'navGlyph' not in shell
+    assert 'DropdownMenu(expanded=showMore' in shell and "FilterChip(selected=context==choice" not in shell
     assert "librarySearch&&showSearch" in shell and "splashScreen.setOnExitAnimationListener" in shell
     cloud_media=(APP/"java/com/asterion/nexus/NexusCloudMediaPane.kt").read_text(encoding="utf-8")
-    assert "override fun onProgress(raw:String){main.post" in cloud_media and "rememberLazyStaggeredGridState()" in cloud_media
+    assert "client.cachedDirectoryPage(path, page, true)" in cloud_media
+    assert "client.listPageCached(path, page)" in cloud_media and "NexusAdaptiveGallery(rows,density,{density=it}" in cloud_media, "Directory pagination and adaptive rendering required"
+    assert "NexusFolderPolicy.directChild(path, child)" in cloud_media
+    assert 'val folderKey = "folder:$accountScope"' in cloud_media
+    assert 'listOf("All","Images","Books","Videos","Audio","Assets")' in cloud_media
+    assert 'else onOpen(item.uri,item.mime,item.name,-1)' in cloud_media
+    assert "index.search(" not in cloud_media, "Directory browsing must not require global indexing"
+    search=workspace.split("    fun execute(){",1)[1].split("    Column(",1)[0]
+    assert "providerPage(query,requestedMode,0,token)" in search and "cloudIndexes.forEach" not in search and "localResults(" not in search
+    assert "NexusDonorModules(onCoreRoute)" in workspace and "nexus_module_context" not in workspace
+    modules=(APP/"java/com/asterion/nexus/NexusAcquisitionModule.kt").read_text(encoding="utf-8")
+    for panel in ["AsterionAccountPanels.pixiv", "AsterionCosplayGallery.render", "AsterionUnifiedFollowing.x",
+                  "AsterionAdultHub.render", "panels.books()", "panels.torrents()", "AssetsPanel.render"]:
+        assert panel in modules, "Original acquisition workflow missing: " + panel
     assert 'effectiveCloudScope' in shell and 'onRoute("CloudConnect")' in shell
     publication=(APP/"java/com/asterion/nexus/NexusCloudPublication.kt").read_text(encoding="utf-8")
     add=publication.split('fun addAccount(',1)[1].split('fun selectAccount(',1)[0]
     assert 'FgTeraboxClient.addAccount(context,label,"ndus="+token)' in add and 'NduTeraboxClient' not in add
     select=publication.split('fun selectAccount(',1)[1].split('fun connect(',1)[0]
-    assert select.index('NduTeraboxClient(account.token,account.host).connect()') < select.index('binding.edit().clear()')
-    assert 'detectHorizontalDragGestures' in shell, "Missing contextual swipe navigation"
-    assert all(x in shell for x in ['"Gallery"','"Books"','"Videos"','"Assets/Files"','"Activity"','"Taxonomy"','"Review"','"Search"','"Transfers"'])
+    assert select.index('NduTeraboxClient(account.token,account.host).connect()') < select.index('NduSettings.activateAccount(context,browserScope)')
+    assert select.index('NexusPublicationFolders.migrateLegacy') < select.index('NduSettings.activateAccount(context,browserScope)')
+    assert 'binding.edit().clear()' not in select, "Preserve previous binding until activation succeeds"
+    assert 'NduSettings.activateAccount(context,oldBrowser)' in select, "Restore previous account after failed binding write"
+    folders=(APP/"java/com/asterion/nexus/NexusPublicationFolders.kt").read_text(encoding="utf-8")
+    assert 'job.destination?.let{return validate(it)}' in folders
+    assert 'queue.pinDestination(job,selected)' in folders
+    assert 'details.optString("path")==folder&&details.optInt("isdir",0)==1' in folders
+    assert 'client.uploadToExisting' in publication
+    assert 'awaitFirstDown(requireUnconsumed=false' in shell and 'delta.x>=64.dp.toPx()' in shell and 'openNavigation();break' in shell, "Missing contextual corner-swipe navigation"
+    assert 'CustomAccessibilityAction("Open navigation")' in shell and 'else->if(!onReturn())' in shell, "Navigation must also be reachable without the corner gesture"
+    assert all(x in shell for x in ['"Home"','"Folders"','"Activity"','"Taxonomy"','"Review"','"Search"','"Transfers"'])
     assert 'NexusWorkspace(section=section' in shell, "Section routing must stay in the same Activity"
     assert "startActivity(Intent(this,NexusSearchActivity::class.java))" not in shell
     assert "startActivity(Intent(this,NexusCloudActivity::class.java))" not in shell
@@ -63,25 +94,40 @@ def check():
     assert 'onQueryChanged(value)' in shell
     assert "FgTeraboxDocumentsProvider.PAGE_OFFSET" in workspace
     visual=(APP/"java/com/asterion/nexus/NexusVisual.kt").read_text(encoding="utf-8")
-    icon=(APP/"res/drawable/ic_asterion_nexus.xml").read_text(encoding="utf-8")
+    icon=(APP/"res/drawable-nodpi/ic_asterion_nexus.png").read_bytes()
     assert "0xFFD4D9E1" in visual, "Owner silver color is not installed"
     assert "0xFF0E1013" in visual, "Charcoal canvas is not installed"
-    assert '#D4D9E1' in icon and '#D4B47D' not in icon, "Launcher icon conflicts with approved silver palette"
+    assert icon.startswith(b"\x89PNG\r\n\x1a\n") and len(icon) > 50_000, "Approved raster launcher artwork missing"
+    assert (APP/"res/drawable/ic_nexus_splash.xml").is_file()
     assert 'aspectRatio(ratio)' in shell and 'contentScale=ContentScale.Fit' in shell, "Library must use native-ratio preview images"
-    assert 'maxWidth>=680.dp->3' in shell and 'else->2' in shell, "Image-first mobile gallery width not preserved"
+    adaptive=(APP/"java/com/asterion/nexus/NexusAdaptiveGallery.kt").read_text(encoding="utf-8")
+    assert 'else->3' in shell and 'NexusAdaptiveGallery(visible,columns' in shell and 'calculateZoom()' in adaptive and 'coerceIn(2,5)' in adaptive, "Image-first adaptive gallery and pinch density required"
     assert "GoldColor" not in shell and "C_GOLD" not in workspace
     assert "NexusVisual.silver" in workspace and "NexusVisual.silver" in shell
     assert 'NexusUnifiedTransfers(' in workspace, "Native transfer queue must remain in the single workspace"
-    assert 'span={item->' in shell and 'GridItemSpan(maxLineSpan)' in shell, "Featured original gallery tile missing"
-    assert 'destinations.forEach' in shell, "Permanent navigation must be generated from one registry"
-    assert 'select(name,when(name)' in shell and 'onRoute("Cloud")' in shell, "Source workflows must remain reachable"
+    assert 'if(initial>=wide)' in adaptive and 'Row(first,first+1,initial)' in adaptive and 'width((height*proportions[i])' in adaptive, "Wide media must receive an adaptive full-width row"
+    # The owner rejected a centralized command board; each primary group
+    # now opens its own context and dispatches through the same route.
+    for destination in ("Library","Organising","Downloading"):
+        assert f'navigationGroup="{destination}"' in nav, "Primary menu must expose every destination"
+    assert 'if(navigationGroup.isEmpty())' in nav and 'contexts[navigationGroup].orEmpty().forEach' in nav
+    assert 'select(group,choice)' in nav and 'contexts.forEach' not in nav
+    assert 'if(choice=="Transfers")"Downloads" else choice' in nav
+    downloads=workspace.split("private fun NexusUnifiedTransfers(",1)[1].split("private val cloudPreviewSlots",1)[0]
+    assert 'mutableStateOf("Board")' in downloads and '"Board","Active"->row.state=="ACTIVE"' in downloads
+    assert all(x in downloads for x in ('"Downloaded"','"Failed"','"Queued"','"Back to board"'))
+    assert 'if(filter=="Publication")row.isPublication else !row.isPublication' in downloads, "Separate acquisition from publication records"
+    assert 'val sourceCounts=totals?.values' in downloads, "Include direct cloud acquisition totals"
+    assert 'fun select(target:String,choice:String)' in shell and 'onRoute("Cloud")' in shell and 'openSpecialist("CloudConnect")' in shell, "Source workflows must remain reachable"
+    assert 'AnimatedVisibility(visible=(!librarySearch||!showSearch)&&(chromeVisible||showMore||showTools||showStorage)' in shell and 'nestedScroll(scrollObserver)' in shell and 'chromeVisible=false;scrollEpoch++' in shell, "Contextual controls must yield to scrolling"
     assert 'val ratio=thumbnail?.let{' in shell, "Media tiles must preserve original aspect ratio"
     registry=(APP/"java/com/asterion/nexus/NexusRegistry.java").read_text(encoding="utf-8")
     assert 'searchPage(String query,int offset,int limit,String category)' in registry
     assert 'val chosenCategory=category' in shell and 'loadPage(reset=true)' in shell
     assert '"Audio"->m.startsWith("audio/")' in shell
-    assert 'case "Assets":' in registry and '"Assets/Files"->"Assets"' in shell
-    assert 'HorizontalPager(state=pager' in shell and 'PdfRenderer(fd)' in shell and 'ZipFile(file)' in shell
+    assert 'case "Assets":' in registry
+    assert 'HorizontalPager(state=pager' in shell and 'PdfRenderer(fd)' in shell
+    assert 'BookArchive(context,uri,false)' in shell and 'NexusCloudRetention.openRar(context,item)' in shell
     pane=(ROOT/"fusion/src/main/java/com/ailm/android/ui/screens/NexusCorePane.kt").read_text(encoding="utf-8")
     assert '"Review"->AppDestination.ReviewQueue' in pane
     assert '"Taxonomy"->AppDestination.Tags' in pane
@@ -91,6 +137,9 @@ def check():
     assert 'NexusCorePane(section,onCoreRoute)' in workspace
     core=(ROOT/"fusion/src/main/java/com/ailm/android/ui/screens/Screens.kt").read_text(encoding="utf-8")
     assert '(!queueLoaded || queueLoading || queueError!=null)' in core
+    review=core.split("private fun ReviewQueueScreen(",1)[1].split("\n@Composable",1)[0]
+    assert "lowRatingSuggestions" not in review
+    assert "ArtworkPreferenceSuggestions(" in core
     source=ROOT/"fusion/src/main/assets/nexus_reference_knowledge/series_1623_entries.json"
     records=json.loads(source.read_text(encoding="utf-8"))
     assert len(records)==1623
@@ -100,19 +149,41 @@ def check():
     assert "seedBundledReferenceKnowledge()" in runtime
     assert "owner_taxonomy_20261128" in runtime and "parsed.tags.size == 1278" in runtime
     owner_taxonomy_regression()
+    automation_execution_regression()
+    preview_cursor_regression()
+    review_uri_regression()
+    catalogue_scope_regression()
     viewer=(APP/"java/com/asterion/nexus/NexusImageViewerActivity.kt").read_text(encoding="utf-8")
     router=(APP/"java/com/asterion/nexus/NexusFileOpen.java").read_text(encoding="utf-8")
     assert 'NexusImageViewerActivity.class' in router, "Pictures must open inside Nexus"
     assert 'NexusImageViewerActivity' in [attr(x,"name").split(".")[-1] for x in application.findall("activity")], "Integrated viewer not registered"
-    assert 'boundedImage(source)' in viewer and 'rememberTransformableState' in viewer, "Safe integrated image viewer missing"
+    shared=(APP/"java/com/asterion/nexus/NexusGalleryViewer.kt").read_text(encoding="utf-8")
+    assert 'NexusImageSurface(item' in viewer and 'event.calculateZoom()' in shared and 'PointerEventPass.Initial' in shared, "One shared original viewer required"
+    assert 'NexusOriginalImage.decode(context,item.uri,viewport)' in shared
+    assert 'ImageDecoder.createSource(context.contentResolver,uri)' in shared
+    progressive=(ROOT/"app/src/main/java/com/asterion/nexus/NexusMediaPreviews.kt").read_text(encoding="utf-8")
+    assert "current=attempt(false)" in progressive and "current?.let(onPreview)" in progressive
+    assert "originalDispatcher=Dispatchers.IO.limitedParallelism(1)" in progressive
+    assert "NexusMediaPreviews.progressive" in (ROOT/"app/src/main/java/com/asterion/nexus/NexusCloudMediaPane.kt").read_text(encoding="utf-8")
+    original_previews=(ROOT/"rounder/src/main/java/com/openlocal/office/core/FgRounderOriginalPreviews.java").read_text(encoding="utf-8")
+    assert 'client.open(path)' in shared and 'stageOriginal(context,it,size)' in shared, "Cloud fallback must use the selected original and the common bounded source lease"
+    assert 'received!=expectedSize' in original_previews and 'MAX_ORIGINAL_PREVIEW_BYTES' in original_previews
+    assert 'tryLock()' in original_previews and 'slot<2' in original_previews and 'OriginalSourceLease' in original_previews
+    assert 'nexus-image-' not in shared, "Unbounded random original staging is forbidden"
+    assert 'HorizontalPager(state=pager' in shared and 'pager.settledPage' in shared
+    assert 'NexusGalleryDialog(images,chosen' in cloud_media
+    assert 'decoded.withSource{NexusImageRegion.decode(it,request)}' in shared
+    assert 'active?.close()' in shared and 'lease?.close()' in shared, "Source lease must outlive tiles and close when its viewer is disposed"
+    assert 'NexusArtworkMetadataActivity.open(activity,item.uri' in shared
     assert 'case "Books":' in registry and 'case "Other":' in registry
     assert "VerticalPager(state=pager" in shell and "setVolume(0f,0f)" in shell
     assert "!pager.isScrollInProgress" in shell and "previewEnabled=false" in shell
     assert "nexus_position_ms" in router and "openAt(" in router
     assert "NexusCloudContentTile(" in workspace and "cloud.openThumbnail(entry.path,folder,page)" in workspace
     assert "accountScope==cloud.metadataScope()" in workspace
-    assert "NexusFileDetails.show(" in viewer and "file_ratings" in registry
+    assert "NexusFileDetails.show(" in shared and "file_ratings" in registry
     registry_migration_regression(registry)
+    artwork_ingress_regression(registry)
     assert "score BETWEEN 0 AND 100" in registry and "if(score==-1)" in registry
     taxonomy_revision_regression()
     cloud_account_regression()
@@ -120,6 +191,11 @@ def check():
     assert 'NexusEpisodeAssemblyPane(onLibraryRefresh)' in workspace
     assert 'MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4' in assembly and 'evidence.verify(actual)' in assembly
     assert 'NexusOriginalStore.matches(original,item.length,item.sha256)' in assembly
+    artwork_routing=(APP/"java/com/asterion/nexus/NexusArtworkOrganization.kt").read_text(encoding="utf-8")
+    assert 'existingFolder(cloud,target,segment,::stop)' in artwork_routing
+    assert '"destination_missing"' in artwork_routing and "cloud.createDirectory" not in artwork_routing
+    assert 'organizationStatus == "destination_missing"' in runtime
+    assert '?: if (nexusCloudArtworkMover == null)' in runtime
     print("PASS: one Nexus launcher; approved navigation; native transfer routes; real cover flow; taxonomy revision SQL fixture")
 
 def registry_migration_regression(registry):
@@ -139,7 +215,7 @@ def registry_migration_regression(registry):
             db.execute(sql)
         db.execute("INSERT INTO originals VALUES(?,?,?,?)", (sha, 12, "video/mp4", 1))
         db.execute("INSERT INTO locations(sha256,source_kind,account_key,origin_key,display_name,created_at) VALUES(?,?,?,?,?,?)", (sha,"local","device","origin","Original",1))
-        methods = ["createFileRatings","createRemoteLocations","createCollections","createEvictions","createPlayback","createBookmarks","createCloudProofs"]
+        methods = ["createFileRatings","createRemoteLocations","createCollections","createEvictions","createPlayback","createBookmarks","createCloudProofs","createPublicationStaging"]
         for method in methods:
             for sql in ddl("void "+method+"("):
                 db.execute(sql)
@@ -151,8 +227,75 @@ def registry_migration_regression(registry):
         assert db.execute("SELECT display_name FROM locations").fetchall()==[("Original",)]
         assert db.execute("PRAGMA foreign_key_check").fetchall()==[]
         actual={row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-        assert {"file_ratings","remote_locations","collection_members","local_evictions","playback_progress","reader_bookmarks","remote_content_proofs"} <= actual
-    print("PASS: additive registry v1-to-v8 schema, preserved original and rating")
+        assert {"file_ratings","remote_locations","collection_members","local_evictions","playback_progress","reader_bookmarks","remote_content_proofs","publication_staging"} <= actual
+
+        staged = "b" * 64
+        cloud = "c" * 64
+        db.execute("INSERT INTO originals VALUES(?,?,?,?)", (staged, 12, "video/mp4", 2))
+        db.execute("INSERT INTO originals VALUES(?,?,?,?)", (cloud, 20, "video/mp4", 3))
+        db.execute("INSERT INTO locations(sha256,source_kind,account_key,origin_key,display_name,created_at) VALUES(?,?,?,?,?,?)",
+                   (staged,"downloader/videos","device","new-origin","Pending video",2))
+        db.execute("INSERT INTO locations(sha256,source_kind,account_key,origin_key,display_name,created_at) VALUES(?,?,?,?,?,?)",
+                   (cloud,"cloud-verified","account","cloud-origin","Cloud stream",3))
+        db.execute("INSERT INTO publication_staging VALUES(?)", (staged,))
+        device_filter = re.search(
+            r'\(deviceOnly\?"([^"\n]+)"\+\s*"([^"\n]+)":""', registry
+        )
+        assert device_filter is not None
+        device_sql = ("SELECT l.display_name FROM locations l JOIN originals o ON o.sha256=l.sha256 WHERE 1"
+                      + "".join(device_filter.groups()))
+        assert db.execute(device_sql).fetchall()==[("Original",)]
+        db.execute("DELETE FROM publication_staging WHERE sha256=?", (staged,))
+        assert sorted(db.execute(device_sql).fetchall())==[("Original",),("Pending video",)]
+    print("PASS: additive registry v1-to-v9 schema, preserved legacy original and rating, transient staging hidden on device")
+
+def artwork_ingress_regression(registry):
+    # Exercise exact production SQL for the target-source selector and for
+    # accounting of private image staging; cloud-only and explicit local
+    # originals are not a reason to block new artwork acquisitions.
+    queue=(APP/"java/com/azrael/pixivdumpsync/XPhotoQueue.kt").read_text(encoding="utf-8")
+    selector=queue.split("fun next(targetSource:",1)[1].split("fun recover()",1)[0]
+    sql=re.search(r'rawQuery\("""(SELECT.*?)"""',selector,re.S).group(1)
+    assert '" AND photos.source=?"' in selector and '" ORDER BY id"' in selector
+    assert "allowsModes(c.getInt(8),live,c.getInt(10)==1)" in selector
+    assert "acquisition_modes" in queue and "if(oldVersion<5)" in queue
+    assert "if(modes==0)live && backfill" in queue
+    assert "modes and 1 != 0 && live" in queue and "modes and 2 != 0 && backfill" in queue
+    assert "id=? AND status='running'" in queue
+    with sqlite3.connect(":memory:") as db:
+        db.execute("CREATE TABLE sources(url TEXT PRIMARY KEY,state TEXT,live_enabled INTEGER,backfill_enabled INTEGER)")
+        db.execute("CREATE TABLE photos(id INTEGER PRIMARY KEY,source TEXT,photo_url TEXT,status TEXT,saved_uri TEXT,attempts INTEGER,error TEXT,updated INTEGER,acquisition_modes INTEGER)")
+        db.executemany("INSERT INTO sources VALUES(?,?,?,?)",[("a","queued",1,0),("b","queued",0,1),("c","disabled",1,1),("d","queued",0,0)])
+        for i,source in enumerate(("a","b","c","d"),1):
+            db.execute("INSERT INTO photos VALUES(?,?,?,'queued',NULL,0,NULL,0,?)",(i,source,"https://example.test/"+source,i%3+1))
+        assert db.execute(sql+" ORDER BY id LIMIT 1").fetchone()[0]==1
+        assert db.execute(sql+" AND photos.source=? ORDER BY id LIMIT 1",("b",)).fetchone()[0]==2
+        assert db.execute(sql+" AND photos.source=? ORDER BY id LIMIT 1",("c",)).fetchone() is None
+        assert db.execute(sql+" AND photos.source=? ORDER BY id LIMIT 1",("d",)).fetchone() is None
+    usage=registry.split("long[] artworkStagingUsage()",1)[1].split("public List<Item> publicationStaging",1)[0]
+    sql=re.search(r'"(SELECT COUNT\(\*\).*?)",null',usage).group(1)
+    with sqlite3.connect(":memory:") as db:
+        db.execute("CREATE TABLE originals(sha256 TEXT PRIMARY KEY,byte_length INTEGER,mime TEXT)")
+        db.execute("CREATE TABLE publication_staging(sha256 TEXT PRIMARY KEY)")
+        db.execute("CREATE TABLE local_evictions(sha256 TEXT PRIMARY KEY,state TEXT)")
+        db.executemany("INSERT INTO originals VALUES(?,?,?)",[("staged",700,"image/png"),("local",900,"image/jpeg"),("video",8000,"video/mp4"),("evicted",400,"image/png"),("prepared",300,"image/png")])
+        db.executemany("INSERT INTO publication_staging VALUES(?)",[(x,) for x in ("staged","video","evicted","prepared")])
+        db.executemany("INSERT INTO local_evictions VALUES(?,?)",[("evicted","EVICTED"),("prepared","PREPARED")])
+        assert db.execute(sql).fetchone()==(2,1000)
+    publication=(APP/"java/com/asterion/nexus/NexusCloudPublication.kt").read_text(encoding="utf-8")
+    admission=publication.split("fun artworkIngressScope(",1)[1].split("internal fun stage(",1)[0]
+    assert "artworkStagingUsage()" in admission and "NexusPublicationFolders.resolveForAccount" in admission
+    assert "NduSettings.stillAuthorized" in admission and "ArtworkIngressDeferred" in admission
+    x=(APP/"java/com/azrael/pixivdumpsync/XPhotoEngine.kt").read_text(encoding="utf-8")
+    assert 'db.next(targetSource,automatic)' in x and 'requestImmediate(context,true,targetSource)' in x
+    assert x.index('artworkIngressScope(context,"x",photo.photo)') < x.index('fetchPhoto(context,photo.photo,uploadScope,gate)')
+    assert 'requestedUploadScope=uploadScope' in x
+    assert 'sourceAllowsTransfer(photo.source,automatic,photo.id)' in x
+    assert 'enqueuePhotos(db,source,post,newestModes())' in x and 'enqueuePhotos(db,source,post,2)' in x
+    pixiv=(APP/"java/com/azrael/pixivdumpsync/FileStore.kt").read_text(encoding="utf-8")
+    assert pixiv.index('artworkIngressScope(context,"kuroha",imageUrl)') < pixiv.index("URL(imageUrl).openConnection()")
+    assert 'requestedUploadScope=uploadScope' in pixiv
+    print("PASS: artwork acquisition scope isolation and staging accounting SQL fixtures")
 
 def taxonomy_revision_regression():
     # Execute exact SQL from the Kotlin schema using SQLite. This is a
@@ -196,7 +339,7 @@ def cloud_account_regression():
         ("TeraBoxRemoteOriginals.kt","remote_originals","account_scope,id","id",
          {"id":"same","url_cipher":"encrypted","category":"book","filename":"book.epub",
           "destination":"/Books","created_at":1,"updated_at":1,"state":"VERIFIED","remote_path":"/Books/book.epub"}),
-        ("NduCloudQueue.kt","jobs","category,content_uri,account_scope","category,content_uri",
+        ("NduCloudQueue.kt","jobs","category,content_uri,account_scope,obligation_key","category,content_uri,obligation_key",
          {"category":"book","name":"book.epub","content_uri":"content://local/book","state":"VERIFIED",
           "remote_path":"/Books/book.epub","remote_size":12}),
     ):
@@ -227,7 +370,174 @@ def cloud_account_regression():
     assert 'FgTeraboxClient.forScope(context,scope)' in index
     assert 'DELETE FROM objects WHERE scope<>?' not in index
     assert 'return FgTeraboxClient.forScope(context,pinned)' in provider
-    print("PASS: account-scoped ledger migration and isolation SQL fixtures")
+    # Exercise preserved historical destination binding on a populated ledger.
+    queue=(donor/"NduCloudQueue.kt").read_text(encoding="utf-8")
+    ddl=re.search(r'db\.execSQL\("""(CREATE TABLE jobs\(.*?)"""\)',queue,re.S).group(1)
+    # Version 6 rebuilds additively to separate destination/name obligations.
+    # Exercise the historical v4 destination addition and the current schema.
+    migration="ALTER TABLE jobs ADD COLUMN destination_folder TEXT"
+    with sqlite3.connect(":memory:") as db:
+        db.execute(ddl.replace("destination_folder TEXT,",""))
+        for account,state in (("account-a","VERIFIED"),("account-b","PENDING")):
+            db.execute("INSERT INTO jobs(category,name,content_uri,account_scope,state,remote_path) VALUES(?,?,?,?,?,?)",
+                ("images","art.png","content://local/art",account,state,"/Art/art.png" if state=="VERIFIED" else None))
+        db.execute(migration)
+        db.execute("UPDATE jobs SET destination_folder=? WHERE category=? AND content_uri=? AND account_scope=? AND destination_folder IS NULL",
+            ("/Art/Artworks","images","content://local/art","account-b"))
+        db.execute("UPDATE jobs SET destination_folder=? WHERE category=? AND content_uri=? AND account_scope=? AND destination_folder IS NULL",
+            ("/Other","images","content://local/art","account-b"))
+        assert db.execute("SELECT account_scope,state,remote_path,destination_folder FROM jobs ORDER BY account_scope").fetchall()==[
+            ("account-a","VERIFIED","/Art/art.png",None),("account-b","PENDING",None,"/Art/Artworks")]
+    print("PASS: account-scoped ledger migration, durable destinations and isolation SQL fixtures")
+
+def catalogue_scope_regression():
+    store=(ROOT/"fusion/src/main/java/com/ailm/android/runtime/NexusArtworkCatalogStore.kt").read_text(encoding="utf-8")
+    source=(ROOT/"fusion/src/main/java/com/ailm/android/runtime/FusionResolutionStore.kt").read_text(encoding="utf-8")
+    scope=re.search(r'ELIGIBLE_SCOPE = """(.*?)"""',store,re.S).group(1)
+    selection=source.split("private fun eligibleAutomationRows",1)[1].split("fun countAutomationImages",1)[0]
+    pending=re.search(r'else -> """(.*?)"""',selection,re.S).group(1)
+    count_method=source.split("fun countAutomationImages",1)[1].split("fun automationImageBatch",1)[0]
+    cursor=re.search(r'else\s*\n\s*"( AND i\.imported_order[^"\n]+)"',count_method).group(1)
+    with sqlite3.connect(":memory:") as db:
+        db.executescript("""
+        CREATE TABLE images(image_id INTEGER PRIMARY KEY,active INTEGER,folder_uri TEXT,imported_order INTEGER,modified_at_ms INTEGER,last_modified_ms INTEGER);
+        CREATE TABLE library_folders(folder_uri TEXT PRIMARY KEY,enabled INTEGER);
+        CREATE TABLE nexus_artwork_catalog_accounts(account TEXT PRIMARY KEY,authorized INTEGER);
+        CREATE TABLE nexus_artwork_catalog_bindings(image_id INTEGER PRIMARY KEY,account TEXT,path TEXT,authorized INTEGER,conflicted INTEGER);
+        CREATE TABLE nexus_artwork_catalog_exclusions(image_id INTEGER PRIMARY KEY);
+        CREATE TABLE nexus_artwork_catalog_roots(folder_uri TEXT PRIMARY KEY,account TEXT,path TEXT);
+        CREATE TABLE fusion_automation_state(image_id INTEGER PRIMARY KEY,state TEXT,source_modified_at_ms INTEGER);
+        CREATE TABLE fusion_image_fingerprints(image_id INTEGER PRIMARY KEY);
+        INSERT INTO library_folders VALUES('a-root',1),('a-art',1),('local-disabled',0);
+        INSERT INTO nexus_artwork_catalog_accounts VALUES('a',1),('b',0);
+        INSERT INTO nexus_artwork_catalog_roots VALUES('a-root','a','/'),('a-art','a','/Art');
+        """)
+        db.executemany("INSERT INTO images VALUES(?,?,?,?,100,100)",[(i,0 if i==6 else 1,"local-disabled" if i==7 else "a-root",100 if i<8 else 200) for i in range(1,10)])
+        db.executemany("INSERT INTO nexus_artwork_catalog_bindings VALUES(?,?,?,?,?)",[(i,"b" if i==4 else "a","/Other/8" if i==8 else f"/Art/{i}",1,int(i==5)) for i in [1,2,3,4,5,6,8]])
+        db.execute("INSERT INTO nexus_artwork_catalog_exclusions VALUES(9)")
+        db.executemany("INSERT INTO fusion_automation_state VALUES(?,?,100)",[(2,"failed"),(3,"complete"),(8,"retry_required")])
+        db.executemany("INSERT INTO fusion_image_fingerprints VALUES(?)",[(2,),(3,),(8,)])
+        joins=" LEFT JOIN fusion_automation_state s ON s.image_id=i.image_id LEFT JOIN fusion_image_fingerprints fp ON fp.image_id=i.image_id "
+        for base,expected,remaining in [(pending,3,1),("i.active=1",4,2),("i.active=1 AND s.state IN ('failed','retry_required')",2,1)]:
+            sql="SELECT COUNT(*) FROM images i"+joins+"WHERE ("+base+") AND ("+scope+")"
+            assert db.execute(sql).fetchone()[0]==expected
+            assert db.execute(sql+cursor,(100,100,100,2)).fetchone()[0]==remaining
+        db.execute("UPDATE library_folders SET enabled=0 WHERE folder_uri='a-art'")
+        sql="SELECT COUNT(*) FROM images i"+joins+"WHERE ("+pending+") AND ("+scope+")"
+        assert db.execute(sql).fetchone()[0]==1, "A disabled child must exclude already indexed descendants immediately"
+        db.execute("UPDATE nexus_artwork_catalog_accounts SET authorized=0")
+        assert db.execute(sql).fetchone()[0]==0
+    runtime=(ROOT/"fusion/src/main/java/com/ailm/android/runtime/StandaloneRuntime.kt").read_text(encoding="utf-8")
+    workflow=runtime.split("private fun runAutonomousImageWorkflowLocked",1)[1]
+    assert workflow.index("hasSourceConflict(imageId)") < workflow.index("stageAiImageSource(")
+    assert "hasSourceConflict(direct)" in runtime.split("fun nexusArtworkId",1)[1].split("fun nexusArtworkCatalogStore",1)[0]
+    print("PASS: catalogue account/folder/conflict eligibility and exact post-cursor count SQL")
+
+def review_uri_regression():
+    source=(ROOT/"fusion/src/main/java/com/ailm/android/runtime/LocalRepository.kt").read_text(encoding="utf-8")
+    method=source.split("fun reviewQueue(",1)[1]
+    expression=re.search(r"SELECT r\.review_id, (CASE .*?), COALESCE\(r\.image_id, 0\)",method).group(1)
+    with sqlite3.connect(":memory:") as db:
+        db.execute("CREATE TABLE images(image_id INTEGER PRIMARY KEY,active INTEGER,uri TEXT)")
+        db.execute("CREATE TABLE review_items(review_id INTEGER PRIMARY KEY,image_id INTEGER,image_uri TEXT)")
+        db.execute("CREATE TABLE nexus_artwork_catalog_bindings(image_id INTEGER PRIMARY KEY,conflicted INTEGER)")
+        db.execute("CREATE TABLE nexus_artwork_catalog_exclusions(image_id INTEGER PRIMARY KEY)")
+        db.executemany("INSERT INTO images VALUES(?,?,?)",[(1,1,"content://current"),(2,0,"content://inactive")])
+        db.executemany("INSERT INTO review_items VALUES(?,?,?)",[(10,1,"content://old"),(11,2,"content://stale"),(12,9,"content://missing"),(13,None,"content://legacy")])
+        rows=db.execute("SELECT r.review_id, "+expression+" FROM review_items r LEFT JOIN images i ON i.image_id=r.image_id ORDER BY r.review_id").fetchall()
+        assert rows==[(10,"content://current"),(11,""),(12,""),(13,"content://legacy")],rows
+        db.execute("INSERT INTO nexus_artwork_catalog_bindings VALUES(1,1)")
+        conflict=db.execute("SELECT "+expression+" FROM review_items r LEFT JOIN images i ON i.image_id=r.image_id WHERE r.review_id=10").fetchone()[0]
+        assert conflict=="", "Replaced provider original must not inherit the previous Review image identity"
+    print("PASS: Review resolves live image identity without reopening stale or deleted originals")
+
+def preview_cursor_regression():
+    # Execute the production SQL against a representative concurrent backfill
+    # state, proving a catalog preview cannot rewrite cursor/completion.
+    source=(APP/"java/com/azrael/pixivdumpsync/SourceIndex.kt").read_text(encoding="utf-8")
+    method=source.split("fun recordPreview(",1)[1].split("fun clearStaleNativePreviewError",1)[0]
+    sql=re.search(r'execSQL\("([^"\n]+)"',method).group(1)
+    db=sqlite3.connect(":memory:")
+    db.execute("CREATE TABLE sources(url TEXT PRIMARY KEY, discovered INTEGER, last_check INTEGER, cursor TEXT, history_complete INTEGER, error TEXT)")
+    db.execute("INSERT INTO sources VALUES(?,?,?,?,?,?)",("https://example.test/",22,1,"newer-backfill",1,"history issue"))
+    db.execute(sql,(3,100,"https://example.test/"))
+    assert db.execute("SELECT discovered,last_check,cursor,history_complete,error FROM sources").fetchone()==(25,100,"newer-backfill",1,"history issue")
+    discovery=source.split("fun refreshNexusDiscovery(",1)[1].split("fun scanSourceNow(",1)[0]
+    assert "AppPower.enabled(context)" in discovery and "AsterionSearchHub.refreshPublicDiscovery(context,area,force=true" in discovery
+    hub=(APP/"java/com/azrael/pixivdumpsync/AsterionSearchHub.kt").read_text(encoding="utf-8")
+    refresh=hub.split("fun refreshPublicDiscovery(",1)[1].split("fun searchForNexus(",1)[0]
+    assert "dueDiscoverySeeds(modes" in refresh and "saveManualHistory=false,externalOnly=true" in refresh
+    assert "externalResults(context,search(" in refresh and "saveDiscovery(context,seed.term,seed.mode,answer)" in refresh
+    assert "NexusSourceScope.registeredHosts(context)" in hub and "NexusSourceScope.covered(hosts,it.url,it.referer)" in hub
+    save=hub.split("fun saveDiscovery(",1)[1].split("fun refreshPublicDiscovery(",1)[0]
+    assert "ProviderRetirement.isRetired(url)" in save and "it.upsertDiscovery(items)" in save
+    upsert=source.split("fun upsertDiscovery(",1)[1].split("\n    }",1)[0]
+    assert 'put("discovery_only",1)' in upsert and '"url=? AND discovery_only=1"' in upsert
+    for part in (discovery,refresh,save,upsert):
+        assert not any(token in part for token in ("submitOriginal(","scanSourceNow(","addVideo(","VideoEngine.launch(","ResourceDownloads.")), "Public discovery must not submit acquisition"
+    print("PASS: online discovery preserves backfill state and cannot submit originals")
+
+def automation_execution_regression():
+    runtime=(ROOT/"fusion/src/main/java/com/ailm/android/runtime/StandaloneRuntime.kt").read_text(encoding="utf-8")
+    inspection=runtime.split("private fun applyAutomationImageInspection(",1)[1].split("private data class NativeTaggerModel",1)[0]
+    duplicate=inspection.split("if (duplicate != null)",1)[1].split("\n        resolutionStore.upsertImageFingerprint(",1)[0]
+    assert 'reviewType = "duplicate_candidate"' in duplicate
+    assert '"owner_approval_required" to true' in duplicate
+    assert 'state = "review_pending"' in duplicate
+    assert 'pipelineComplete = false, organizationComplete = false' in duplicate
+    assert not any(token in inspection for token in (
+        "organizeContentCategory(", "storageProvider.delete(", "storageProvider.move(", "hostArtworkMove(",
+    )), "Duplicate discovery cannot move or delete an original before owner approval"
+    workflow=runtime.split("private fun runAutonomousImageWorkflowLocked(",1)[1].split("private fun automationImagePreflight(",1)[0]
+    assert 'payload["automation_generation"]' in workflow and 'automationRunIsCurrent(generation)' in workflow
+    assert 'commitAutomationResult(generation)' in workflow
+    assert 'AutomationEnrichmentRunner.run(' in workflow
+    assert 'AutomationContentRatingPolicy.stages(availableEarlyStages, fusionClassifier)' in workflow
+    rating_policy=(ROOT/"fusion/src/main/java/com/ailm/android/runtime/AutomationContentRatingPolicy.kt").read_text(encoding="utf-8")
+    assert 'FusionNsfwRatingPolicy.hasEvaluatedArtworkHead(nativeResult)' in rating_policy
+    assert 'availableEnrichment + "nsfw_classification"' in rating_policy, "Missing actual rating-head output cannot erase the safety obligation"
+    assert 'AutomationContentRatingPolicy.missingModel(stages, nativeContentHeadAvailable)' in runtime
+    worker=(ROOT/"fusion/src/main/java/com/ailm/android/workers/SetupWorkers.kt").read_text(encoding="utf-8")
+    assert '"automation_generation" to generation' in worker
+    assert 'expectedGeneration = generation' in worker
+    assert 'registerAutomationWork(generation)' in worker
+    assert 'finishAutomationControl(generation)' in worker
+    recovery=worker.split("class AutomationRecoveryWorker(",1)[1].split("class LibraryAutomationWorker(",1)[0]
+    assert 'withAutomationAdmission' in recovery and 'fresh["automation_generation"] != requestedGeneration' in recovery
+    assert 'fresh["automation_status"] != priorStatus || activeWork()' in recovery
+    viewmodel=(ROOT/"fusion/src/main/java/com/ailm/android/ui/viewmodel/AppViewModel.kt").read_text(encoding="utf-8")
+    start=viewmodel.split("fun startLibraryAutomation(",1)[1].split("fun pauseLibraryAutomation(",1)[0]
+    assert 'withAutomationAdmission' in start
+    assert start.index('ensureRecoveryScheduled(')<start.index('prepareAutomationRun(')
+    assert 'prepareNexusArtworkCatalog(' not in start, "Remote catalogue intake must run after durable Start/WorkManager registration"
+    library_worker=worker.split("class LibraryAutomationWorker(",1)[1]
+    assert library_worker.index('prepareNexusArtworkCatalog(')<library_worker.index('val firstBatch =')
+    assert library_worker.index('safeForeground(')<library_worker.index('prepareNexusArtworkCatalog(')
+    assert 'if (total <= 0 && cursorId == 0)' not in library_worker, "A verified zero-match catalogue count must retain its exact saved scope"
+    assert 'runInterruptible(Dispatchers.IO) { StandaloneRuntime.prepareNexusArtworkCatalog(generation) }' in library_worker
+    assert 'if (beforeCatalog["catalog_prepared"] != true)' in library_worker
+    assert 'failedOnly = beforeCatalog["failed_only"] == true' in library_worker
+    assert 'afterImportedOrder = (beforeCatalog["cursor_order"] as? Number)' in library_worker
+    assert 'markAutomationCatalogPrepared(generation,' in library_worker
+    preparation=runtime.split("fun prepareAutomationRun(",1)[1].split("fun requestAutomationPause(",1)[0]
+    assert preparation.count('.commit()')==1
+    for token in ('automationRuns.begin(expectedGeneration)', 'automationControlEditor(state, message)',
+                  'putInt(AUTOMATION_CURSOR_IMAGE_KEY, 0)', 'putBoolean(AUTOMATION_FORCE_ALL_KEY, forceAll)',
+                  'putBoolean(AUTOMATION_CATALOG_PREPARED_KEY, false)',
+                  'putBoolean("failed_only", failedOnly)', 'putInt(AUTOMATION_TOTAL_KEY, total.coerceAtLeast(0))'):
+        assert token in preparation, "Queued run generation, scope, cursor and counters must commit together"
+    detector=(ROOT/"fusion/src/main/java/com/ailm/android/runtime/AnimePersonDetector.kt").read_text(encoding="utf-8")
+    korean=(ROOT/"fusion/src/main/java/com/ailm/android/runtime/ai/NexusKoreanBookOcr.kt").read_text(encoding="utf-8")
+    for source in (detector,korean):
+        assert 'runBlocking(Dispatchers.IO)' in source
+        assert 'NativeInferenceCancellation.withRequest(request)' in source
+        assert not re.search(r'\b(?:session|det|rec)\.run\(',source), "Specialist JNI must use the shared cancellable RunOptions"
+    assert 'NativeInferenceCancellation.run(session,' in detector
+    assert 'timeoutMs.coerceIn(1L, 6_000L)' in detector
+    assert 'automationGeneration = if (stopOnAutomationCancel) generation else null' in runtime
+    assert 'NativeInferenceCancellation.run(det,' in korean and 'NativeInferenceCancellation.run(rec,' in korean
+    assert '"independent_request" to true' in korean and 'System.currentTimeMillis()+180_000L' in korean
+    print("PASS: automation generation barriers, required safety dispatch, and owner-approved duplicate resolution contract")
 
 def owner_taxonomy_regression():
     import hashlib

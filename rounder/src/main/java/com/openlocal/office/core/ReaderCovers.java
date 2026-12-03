@@ -26,67 +26,70 @@ public final class ReaderCovers {
         return FgTeraboxDocumentsProvider.AUTHORITY.equals(uri.getAuthority()) &&
             (isArchive(name)||"folder-cover.jpg".equals(name));
     }
+    private static final class CoverIdentity {
+        final String key,scope;
+        final FgTeraboxClient cloud;
+        final boolean durable;
+        CoverIdentity(Context ctx,Uri uri,long size,long modified,String objectId)throws IOException{
+            if(uri!=null&&FgTeraboxDocumentsProvider.AUTHORITY.equals(uri.getAuthority()))
+                modified=FgCloudRevision.canonicalMillis(modified);
+            if(uri==null)throw new IOException("Missing cover identity");
+            cloud=FgTeraboxDocumentsProvider.AUTHORITY.equals(uri.getAuthority())?
+                FgTeraboxDocumentsProvider.clientForUri(ctx,uri):null;
+            scope=cloud==null?"":cloud.metadataScope();
+            if(cloud!=null){
+                cloud.requireScope(scope);
+                String path=FgTeraboxDocumentsProvider.cloudPath(uri);
+                if("0".equals(objectId))objectId="";
+                FgTeraboxSearchIndex.PreviewMetadata indexed=(modified<=0||objectId.isEmpty())?
+                    FgTeraboxSearchIndex.cachedPreviewMetadata(ctx,cloud,path,size):null;
+                if(indexed!=null&&(modified<=0||modified==indexed.modified)){
+                    if(modified<=0)modified=indexed.modified;
+                    if(objectId.isEmpty())objectId=indexed.objectId;
+                    if(size<0)size=indexed.size;
+                }
+                key=FgDerivedPreviewCache.cloudIdentity(scope,path,objectId,size,modified,"book-cover");
+            }else key=FgDerivedPreviewCache.identity("book-cover",uri.toString(),Long.toString(size),Long.toString(modified));
+            durable=modified>0&&size>=0;
+        }
+        void verify()throws IOException{if(cloud!=null)cloud.requireScope(scope);}
+    }
     public static boolean hasCached(Context ctx,Uri uri,long size,long modified){
-        if(uri==null)return false;
-        File file=new File(new File(ctx.getFilesDir(),"covers-v3"),
-            hash(uri.toString()+"|"+size+"|"+modified)+".jpg");
-        return file.isFile()&&file.length()>0;
+        try{
+            CoverIdentity identity=new CoverIdentity(ctx,uri,size,modified,"");
+            return FgDerivedPreviewCache.hasCached(ctx,identity.key);
+        }catch(IOException unavailable){return false;}
     }
-    public static InputStream open(Context ctx,Uri source,String name,
-                                   long size,long lastModified) throws IOException {
-        File dir=new File(ctx.getFilesDir(),"covers-v3");
-        if(!dir.exists()&&!dir.mkdirs())throw new IOException("Cover cache unavailable");
-        String key=hash(source.toString()+"|"+size+"|"+lastModified);
-        File cached=new File(dir,key+".jpg");
-        if(cached.exists()&&cached.length()>0){
-            cached.setLastModified(System.currentTimeMillis());
-            return new FileInputStream(cached);
-        }
-        boolean acquired=false;
-        try {
-            WORKERS.acquire();
-            acquired=true;
-            if(cached.exists()&&cached.length()>0){
-            cached.setLastModified(System.currentTimeMillis());
-            return new FileInputStream(cached);
-        }
-            // For pipe-only TeraBox streams, extracting a thumbnail from a
-            // 2GiB remote ZIP would copy the *entire* file. Skip it instead.
-            if(isArchive(name)&&size>64L*1024*1024&&
-               !isExpensiveCloudCover(source,name)&&!seekable(ctx,source))
-                throw new IOException("Cloud archive needs a local/seekable copy before cover preview");
-            Bitmap bitmap=isExpensiveCloudCover(source,name)&&isArchive(name)?
-                decodeCloudArchiveCover(ctx,source,size):decode(ctx,source,name);
-            if(bitmap==null)throw new IOException("No supported illustration/cover");
-            File temp=new File(dir,key+".tmp");
-            try(FileOutputStream out=new FileOutputStream(temp)){
-                if(!bitmap.compress(Bitmap.CompressFormat.JPEG,84,out))
-                    throw new IOException("Cannot encode thumbnail");
-            }finally{bitmap.recycle();}
-            if(!temp.renameTo(cached)){
-                if(!cached.exists())throw new IOException("Unable to write cover cache");
-                temp.delete();
-            }
-            if((coverWrites.incrementAndGet()&127)==0)prunePersistentCovers(dir);
-            return new FileInputStream(cached);
-        }catch(InterruptedException error){
-            Thread.currentThread().interrupt();
-            throw new IOException("Cover loading interrupted",error);
-        }finally {
-            if(acquired)WORKERS.release();
-        }
+    public static InputStream open(Context ctx,Uri source,String name,long size,long lastModified)throws IOException{
+        CoverIdentity identity=new CoverIdentity(ctx,source,size,lastModified,"");
+        try{
+            InputStream result=FgDerivedPreviewCache.open(ctx,identity.key,
+                ()->new FgDerivedPreviewCache.Produced(generateBitmap(ctx,source,name,size),identity.durable));
+            try{identity.verify();return result;}catch(IOException changed){result.close();throw changed;}
+        }catch(InterruptedException interrupted){
+            Thread.currentThread().interrupt();throw new InterruptedIOException("Cover loading interrupted");
+        }catch(IOException error){throw error;}
+        catch(Exception unavailable){throw new IOException("Cover not available",unavailable);}
     }
-    private static final java.util.concurrent.atomic.AtomicInteger coverWrites=
-        new java.util.concurrent.atomic.AtomicInteger();
-    private static void prunePersistentCovers(File folder){
-        File[] entries=folder.listFiles((dir,name)->name.endsWith(".jpg"));
-        if(entries==null||entries.length<32)return;
-        Arrays.sort(entries,Comparator.comparingLong(File::lastModified).reversed());
-        long total=0;
-        for(int i=0;i<entries.length;i++){
-            total+=entries[i].length();
-            if(i>=1000||total>180L*1024*1024)entries[i].delete();
-        }
+    /** Same versioned cache key for native Nexus and the Rounder cover API. */
+    public static Bitmap load(Context ctx,Uri source,String name,long size,long modified,String objectId)throws Exception{
+        CoverIdentity identity=new CoverIdentity(ctx,source,size,modified,objectId==null?"":objectId);
+        Bitmap result=FgDerivedPreviewCache.load(ctx,identity.key,
+            ()->new FgDerivedPreviewCache.Produced(generateBitmap(ctx,source,name,size),identity.durable));
+        identity.verify();return result;
+    }
+    /** Extraction only. A caller already holding a derived-cache generator
+     * must use this rather than recursively entering the cache lock. */
+    public static Bitmap generateBitmap(Context ctx,Uri source,String name,long size)throws IOException{
+        if(isArchive(name)&&size>64L*1024*1024&&
+            !isExpensiveCloudCover(source,name)&&!seekable(ctx,source))
+            throw new IOException("Archive needs a local/seekable copy before cover preview");
+        Bitmap bitmap=isExpensiveCloudCover(source,name)&&isArchive(name)?
+            decodeCloudArchiveCover(ctx,source,size):decode(ctx,source,name);
+        if(bitmap==null)throw new IOException("No supported illustration/cover");
+        // Consumers of the existing cover stream expect opaque color pixels.
+        bitmap.setHasAlpha(false);
+        return bitmap;
     }
     private static boolean isArchive(String filename){
         String s=filename.toLowerCase(Locale.ROOT);
@@ -99,10 +102,81 @@ public final class ReaderCovers {
             return true;
         }catch(Exception e){return false;}
     }
-    /** Bound cloud thumbnail reads to an early ZIP prefix: never copy an
-     * entire book just to display a cover. The provider stream is closed
-     * immediately after finding an image or reaching the read budget.
-     */
+    /** Read a cloud ZIP through the existing random-access provider.
+     * A cover can be anywhere in a ZIP or ZIP64, including a nested image
+     * directory. No whole-book spool is created for browsing. */
+    private static Bitmap decodeSeekableCover(Context ctx,Uri uri,long size)throws IOException{
+        final long memberBudget=24L*1024*1024;
+        try(ParcelFileDescriptor descriptor=ctx.getContentResolver().openFileDescriptor(uri,"r")){
+            if(descriptor==null)return null;
+            try(SeekableZip zip=new SeekableZip(descriptor,30000,12L*1024*1024)){
+                if(size>=0&&zip.size()!=size)throw new IOException("Cloud archive length changed");
+                java.util.ArrayList<java.util.zip.ZipEntry> images=new java.util.ArrayList<>();
+                java.util.Enumeration<? extends java.util.zip.ZipEntry> all=zip.entries();
+                while(all.hasMoreElements()){
+                    java.util.zip.ZipEntry entry=all.nextElement();
+                    if(!entry.isDirectory()&&rasterEntry(entry.getName()))images.add(entry);
+                }
+                images.sort((left,right)->preferredImageName(left.getName(),right.getName()));
+                // Only try the first few genuine pages/explicit covers.
+                // Do not scan or decode an entire archive for its thumbnail.
+                for(int i=0;i<Math.min(3,images.size());i++){
+                    if(Thread.currentThread().isInterrupted())
+                        throw new InterruptedIOException("Cover loading cancelled");
+                    java.util.zip.ZipEntry entry=images.get(i);
+                    if(entry.getSize()<0||entry.getSize()>memberBudget||
+                       entry.getCompressedSize()<0||entry.getCompressedSize()>memberBudget)continue;
+                    try{
+                        BitmapFactory.Options bounds=new BitmapFactory.Options();
+                        bounds.inJustDecodeBounds=true;
+                        try(InputStream image=boundedMember(zip.getInputStream(entry),memberBudget)){
+                            BitmapFactory.decodeStream(image,null,bounds);
+                        }
+                        if(bounds.outWidth<=0||bounds.outHeight<=0)continue;
+                        int sample=1;
+                        while(bounds.outWidth/sample>1440||bounds.outHeight/sample>1440)sample*=2;
+                        BitmapFactory.Options options=new BitmapFactory.Options();
+                        options.inSampleSize=sample;
+                        options.inPreferredConfig=Bitmap.Config.ARGB_8888;
+                        try(InputStream image=boundedMember(zip.getInputStream(entry),memberBudget)){
+                            Bitmap bitmap=BitmapFactory.decodeStream(image,null,options);
+                            if(bitmap!=null)return bitmap;
+                        }
+                    }catch(InterruptedIOException interrupted){throw interrupted;}
+                    catch(IOException unavailable){
+                        android.util.Log.i("FG_COVER","Archive image unavailable: "+unavailable.getClass().getSimpleName());
+                    }
+                }
+                return null;
+            }
+        }
+    }
+    private static InputStream boundedMember(InputStream source,long budget){
+        return new FilterInputStream(source){
+            private long remaining=budget;
+            private void check()throws IOException{
+                if(Thread.currentThread().isInterrupted())throw new InterruptedIOException("Cover cancelled");
+                if(remaining<=0)throw new IOException("Cover member budget reached");
+            }
+            @Override public int read()throws IOException{
+                check();int value=in.read();if(value>=0)remaining--;return value;
+            }
+            @Override public int read(byte[] b,int offset,int count)throws IOException{
+                if(count==0)return 0;
+                check();int n=in.read(b,offset,(int)Math.min(count,remaining));
+                if(n>0)remaining-=n;return n;
+            }
+            @Override public long skip(long count)throws IOException{
+                if(count<=0)return 0;
+                check();long n=in.skip(Math.min(count,remaining));remaining-=n;return n;
+            }
+            @Override public int available()throws IOException{
+                return (int)Math.min(remaining,in.available());
+            }
+        };
+    }
+    /** Prefer the actual archive index; keep the bounded sequential prefix
+     * as a fallback for providers that cannot expose random access. */
     private static Bitmap decodeCloudArchiveCover(Context ctx,Uri uri,long size)
         throws IOException {
         File local=RemoteBookSpool.completedFile(ctx,uri,size);
@@ -118,13 +192,21 @@ public final class ReaderCovers {
                 }
                 if(selected!=null&&selected.getSize()<=7L*1024*1024){
                     try(InputStream image=zip.getInputStream(selected)){
-                        return BitmapFactory.decodeStream(image);
+                        return decodeBoundedCover(image,selected.getSize());
                     }
                 }
             }catch(Exception error){
                 throw new IOException("Cached cloud cover could not be decoded",error);
             }
         }
+        try{
+            Bitmap indexed=decodeSeekableCover(ctx,uri,size);
+            if(indexed!=null)return indexed;
+        }catch(InterruptedIOException cancelled){throw cancelled;}
+        catch(IOException unavailable){
+            android.util.Log.i("FG_COVER","Indexed cover unavailable: "+unavailable.getClass().getSimpleName());
+        }
+        if(Thread.currentThread().isInterrupted())throw new InterruptedIOException("Cover cancelled");
         final long limit=4L*1024*1024;
         try(InputStream network=ctx.getContentResolver().openInputStream(uri)){
             if(network==null)return null;
@@ -154,7 +236,7 @@ public final class ReaderCovers {
                         image.write(bytes,0,count);
                     }
                     byte[] content=image.toByteArray();
-                    Bitmap bitmap=BitmapFactory.decodeByteArray(content,0,content.length);
+                    Bitmap bitmap=decodeBoundedCover(content);
                     if(bitmap!=null)return bitmap;
                 }else{
                     // Skip data, but never exceed the bounded provider reads.
@@ -167,6 +249,21 @@ public final class ReaderCovers {
         }
         return null;
     }
+    private static Bitmap decodeBoundedCover(InputStream image,long expected)throws IOException{
+        if(expected<0||expected>7L*1024*1024)return null;
+        ByteArrayOutputStream data=new ByteArrayOutputStream((int)Math.min(expected,128*1024));
+        byte[] buffer=new byte[32768];int n;
+        while((n=image.read(buffer))!=-1){
+            if(data.size()+n>7*1024*1024)return null;
+            data.write(buffer,0,n);
+        }
+        return decodeBoundedCover(data.toByteArray());
+    }
+    private static Bitmap decodeBoundedCover(byte[] content){
+        try{return FgRounderOriginalPreviews.decodePreviewSource(
+            android.graphics.ImageDecoder.createSource(java.nio.ByteBuffer.wrap(content)));}
+        catch(IOException|RuntimeException invalid){return null;}
+    }
     private static boolean rasterEntry(String name){
         String n=name.toLowerCase(Locale.ROOT);
         return !n.startsWith(".")&&!n.contains("__macosx")&&!n.contains("/._")&&
@@ -176,8 +273,8 @@ public final class ReaderCovers {
         String x=a.toLowerCase(Locale.ROOT),y=b.toLowerCase(Locale.ROOT);
         boolean ca=x.contains("cover"),cb=y.contains("cover");
         if(ca!=cb)return ca?-1:1;
-        // Numeric ordering without loading image bytes.
-        return x.compareTo(y);
+        // Use the reader's actual numeric ordering (1, 2, 10).
+        return BookArchive.compareNatural(x,y);
     }
     private static Bitmap decode(Context ctx,Uri uri,String name) throws IOException{
         String lower=name.toLowerCase(Locale.ROOT);
@@ -187,7 +284,10 @@ public final class ReaderCovers {
                 try(PdfRenderer renderer=new PdfRenderer(fd)){
                     if(renderer.getPageCount()==0)return null;
                     try(PdfRenderer.Page page=renderer.openPage(0)){
-                        int w=360,h=Math.min(660,Math.max(1,360*page.getHeight()/Math.max(1,page.getWidth())));
+                        double scale=Math.min(1440.0/Math.max(page.getWidth(),page.getHeight()),
+                            Math.sqrt(1800000.0/((double)page.getWidth()*page.getHeight())));
+                        int w=Math.max(1,(int)Math.floor(page.getWidth()*scale)),
+                            h=Math.max(1,(int)Math.floor(page.getHeight()*scale));
                         Bitmap bitmap=Bitmap.createBitmap(w,h,Bitmap.Config.ARGB_8888);
                         bitmap.eraseColor(android.graphics.Color.WHITE);
                         page.render(bitmap,null,null,PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY);
@@ -208,9 +308,9 @@ public final class ReaderCovers {
                     meta.inJustDecodeBounds=true;BitmapFactory.decodeStream(bounds,null,meta);
                     if(meta.outWidth<=0||meta.outHeight<=0)return null;
                     int ratio=1;
-                    while(meta.outWidth/ratio>380*2||meta.outHeight/ratio>620*2)ratio*=2;
+                    while(meta.outWidth/ratio>1440||meta.outHeight/ratio>1440)ratio*=2;
                     BitmapFactory.Options opts=new BitmapFactory.Options();
-                    opts.inSampleSize=ratio;opts.inPreferredConfig=Bitmap.Config.RGB_565;
+                    opts.inSampleSize=ratio;opts.inPreferredConfig=Bitmap.Config.ARGB_8888;
                     try(InputStream image=book.coverStream(candidate)){
                         return BitmapFactory.decodeStream(image,null,opts);
                     }
@@ -223,9 +323,9 @@ public final class ReaderCovers {
             meta.inJustDecodeBounds=true;BitmapFactory.decodeStream(bounds,null,meta);
             if(meta.outWidth<=0||meta.outHeight<=0)return null;
             int ratio=1;
-            while(meta.outWidth/ratio>380*2||meta.outHeight/ratio>620*2)ratio*=2;
+            while(meta.outWidth/ratio>1440||meta.outHeight/ratio>1440)ratio*=2;
             BitmapFactory.Options opts=new BitmapFactory.Options();
-            opts.inSampleSize=ratio;opts.inPreferredConfig=Bitmap.Config.RGB_565;
+            opts.inSampleSize=ratio;opts.inPreferredConfig=Bitmap.Config.ARGB_8888;
             try(InputStream input=ctx.getContentResolver().openInputStream(uri)){
                 return input==null?null:BitmapFactory.decodeStream(input,null,opts);
             }

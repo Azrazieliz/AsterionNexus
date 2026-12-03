@@ -12,9 +12,11 @@ import java.util.concurrent.atomic.AtomicBoolean
 /** Native timeline editor. Millisecond boundaries, reordered clips, export profile and cancellation. */
 class NexusVideoEditActivity:Activity(){
     companion object{
-        fun open(context:Context,ids:List<String>,title:String,automatic:Boolean=false){
+        fun open(context:Context,ids:List<String>,title:String,automatic:Boolean=false)=
+            open(context,ids,title,automatic,false)
+        fun open(context:Context,ids:List<String>,title:String,automatic:Boolean,autoExport:Boolean){
             context.startActivity(Intent(context,NexusVideoEditActivity::class.java)
-                .putStringArrayListExtra("sources",ArrayList(ids)).putExtra("title",title).putExtra("automatic",automatic))
+                .putStringArrayListExtra("sources",ArrayList(ids)).putExtra("title",title).putExtra("automatic",automatic).putExtra("auto_export",autoExport))
         }
     }
     private val worker=Executors.newSingleThreadExecutor()
@@ -32,6 +34,8 @@ class NexusVideoEditActivity:Activity(){
     private data class Row(val source:NexusVideoExport.Source,var start:String="0",var end:String=source.duration.toString(),var audioTrack:Int=source.audioTracks.firstOrNull()?.index?:-1)
     private var lease=false
     private var running=false
+    private var initialTask:java.util.concurrent.Future<*>?=null
+    private var automaticStarted=false
     private var ready=false
     private var draftKey=""
     private var initialRows=emptyList<Row>()
@@ -57,7 +61,10 @@ class NexusVideoEditActivity:Activity(){
             val restored=(0 until a.length()).map{i->
                 val j=a.getJSONObject(i)
                 val src=sources.getValue(j.getString("sha")).source
-                Row(src,j.getString("start"),j.getString("end"),src.audioTracks.firstOrNull()?.index?:-1)
+                val savedAudio=j.optInt("audio_track",src.audioTracks.firstOrNull()?.index?:-1)
+                val audio=if(savedAudio==-1||src.audioTracks.any{it.index==savedAudio})savedAudio
+                    else src.audioTracks.firstOrNull()?.index?:-1
+                Row(src,j.getString("start"),j.getString("end"),audio)
             }
             titleField.setText(d.optString("title",titleField.text.toString()))
             resolution.setSelection(d.optInt("resolution").coerceIn(0,4))
@@ -98,10 +105,35 @@ class NexusVideoEditActivity:Activity(){
         layout.addView(highlightButton)
         repeatsButton=Button(this).apply{text="Review similar episode-edge scenes";isEnabled=false;setOnClickListener{reviewRepeats()}}
         if(intent.getBooleanExtra("automatic",false))layout.addView(repeatsButton)
-        cancelButton=Button(this).apply{text="Cancel export";isEnabled=false;setOnClickListener{cancel.set(true);isEnabled=false}}
+        cancelButton=Button(this).apply{text="Cancel processing";isEnabled=false;setOnClickListener{
+            cancel.set(true);isEnabled=false
+            if(!ready){initialTask?.cancel(true);status.text="Preparation cancelled; originals unchanged"}
+        }}
         layout.addView(cancelButton)
         setContentView(ScrollView(this).apply{isFillViewport=true;addView(layout)})
-        worker.execute{
+        val autoExport=intent.getBooleanExtra("auto_export",false)&&state==null&&
+            !getSharedPreferences("nexus-video-drafts",MODE_PRIVATE).contains(draftKey)
+        if(autoExport){status.text="Preparing automatic assembly…";cancelButton.isEnabled=true}
+        val initialTitle=titleField.text.toString()
+        initialTask=worker.submit{
+            // Prefer a byte-preserving remux. Only a format/track mismatch
+            // may fall through to the existing verified transcoding pipeline.
+            if(autoExport&&!cancel.get()){
+                val assembled=runCatching{NexusEpisodeAssembly.assemble(applicationContext,initialTitle,ids)}
+                if(assembled.isSuccess&&!cancel.get()){
+                    val item=assembled.getOrThrow()
+                    NexusCloudPublication.enqueueIfConnected(applicationContext,item)
+                    runOnUiThread{
+                        if(!isDestroyed&&!isFinishing){
+                            cancelButton.isEnabled=false
+                            status.text=NexusCloudPublication.status(applicationContext,item)
+                            showOutput(item)
+                        }
+                    }
+                    return@submit
+                }
+                if(cancel.get()||Thread.currentThread().isInterrupted)return@submit
+            }
             val result=runCatching{
                 val sources=ids.map{NexusVideoExport.source(applicationContext,it)}
                 if(intent.getBooleanExtra("automatic",false)&&sources.size>=2){
@@ -111,8 +143,21 @@ class NexusVideoEditActivity:Activity(){
             }
             runOnUiThread{
                 if(isDestroyed||isFinishing)return@runOnUiThread
-                result.onSuccess{items->initialRows=items.map{it.copy()};rows.addAll(restoreDraft(items));renderRows();status.text=if(intent.getBooleanExtra("automatic",false))"Review conservative repeated-edge suggestions; uncertain footage retained" else "Trim and reorder clips";exportButton.isEnabled=true;ready=true;highlightButton.isEnabled=true;repeatsButton.isEnabled=items.size in 2..20}
-                    .onFailure{status.text="Cannot edit: "+it.message}
+                cancelButton.isEnabled=false
+                if(cancel.get())return@runOnUiThread
+                result.onSuccess{items->
+                    initialRows=items.map{it.copy()}
+                    rows.addAll(restoreDraft(items));renderRows()
+                    status.text=if(intent.getBooleanExtra("automatic",false))"Verified repeated edges only; uncertain footage retained" else "Trim and reorder clips"
+                    exportButton.isEnabled=true;ready=true;highlightButton.isEnabled=true;repeatsButton.isEnabled=items.size in 2..20
+                    // If lossless assembly was impossible, keep the full
+                    // editable timeline available and avoid silently choosing
+                    // a lower output resolution or dropping extra tracks.
+                    if(autoExport&&!automaticStarted){
+                        automaticStarted=true
+                        status.text="Lossless assembly unavailable. Select export quality and main audio to complete using transcoding."
+                    }
+                }.onFailure{status.text="Cannot edit: "+it.message}
             }
         }
     }
@@ -313,12 +358,15 @@ class NexusVideoEditActivity:Activity(){
                 running=false;renderRows();exportButton.isEnabled=true;highlightButton.isEnabled=rows.isNotEmpty();cancelButton.isEnabled=false
                 result.onSuccess{item->
                     status.text=NexusCloudPublication.status(applicationContext,item)
-                    android.app.AlertDialog.Builder(this).setTitle("Video output").setMessage(item.displayName+"\nOriginals retained.")
-                        .setPositiveButton("Open"){_,_->NexusFileOpen.open(this,NexusLibraryProvider.uriFor(this,item.sha256),item.mime,item.displayName)}
-                        .setNegativeButton("Close",null).show()
+                    showOutput(item)
                 }.onFailure{status.text="Export incomplete: "+it.message}
             }
         }
     }
-    override fun onDestroy(){cancel.set(true);worker.shutdown();if(lease){val app=applicationContext;Thread{try{worker.awaitTermination(Long.MAX_VALUE,java.util.concurrent.TimeUnit.MILLISECONDS)}finally{NexusVideoInputs.end(app)}}.start()};super.onDestroy()}
+    private fun showOutput(item:NexusRegistry.Item){
+        android.app.AlertDialog.Builder(this).setTitle("Video output").setMessage(item.displayName+"\nOriginals retained.")
+            .setPositiveButton("Open"){_,_->NexusFileOpen.open(this,NexusLibraryProvider.uriFor(this,item.sha256),item.mime,item.displayName)}
+            .setNegativeButton("Close",null).show()
+    }
+    override fun onDestroy(){cancel.set(true);initialTask?.cancel(true);worker.shutdown();if(lease){val app=applicationContext;Thread{try{worker.awaitTermination(Long.MAX_VALUE,java.util.concurrent.TimeUnit.MILLISECONDS)}finally{NexusVideoInputs.end(app)}}.start()};super.onDestroy()}
 }

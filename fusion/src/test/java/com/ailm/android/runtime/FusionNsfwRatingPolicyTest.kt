@@ -50,15 +50,17 @@ class FusionNsfwRatingPolicyTest {
             "__wd_rating_questionable", "__wd_rating_explicit", "1girl")
         val result = FusionNsfwRatingPolicy.evaluateArtworkHead(
             listOf("__wd_rating_questionable" to .96, "__wd_rating_general" to .02,
-                "__wd_rating_explicit" to .01), vocabulary,
+                "__wd_rating_explicit" to .01, "__wd_rating_sensitive" to .01), vocabulary,
         )
         assertEquals("Ecchi", result?.canonicalName)
         assertEquals("wd:questionable", result?.originatingClass)
         assertEquals("NSFW", FusionNsfwRatingPolicy.evaluateArtworkHead(
-            listOf("__wd_rating_explicit" to .96, "__wd_rating_general" to .01), vocabulary,
+            listOf("__wd_rating_explicit" to .96, "__wd_rating_general" to .01,
+                "__wd_rating_sensitive" to .01, "__wd_rating_questionable" to .02), vocabulary,
         )?.canonicalName)
         assertEquals("SFW", FusionNsfwRatingPolicy.evaluateArtworkHead(
-            listOf("__wd_rating_general" to .96, "__wd_rating_explicit" to .01), vocabulary,
+            listOf("__wd_rating_general" to .96, "__wd_rating_explicit" to .01,
+                "__wd_rating_sensitive" to .01, "__wd_rating_questionable" to .02), vocabulary,
         )?.canonicalName)
     }
     @Test fun artworkRatingHeadMustBeVerifiedAndWellSeparated() {
@@ -67,15 +69,28 @@ class FusionNsfwRatingPolicyTest {
             listOf("__wd_rating_explicit", "__wd_rating_general"),
         ))
         assertNull(FusionNsfwRatingPolicy.evaluateArtworkHead(
-            listOf("__wd_rating_explicit" to .88, "__wd_rating_general" to .86),
+            listOf("__wd_rating_explicit" to .88, "__wd_rating_general" to .86,
+                "__wd_rating_sensitive" to .01, "__wd_rating_questionable" to .02),
             listOf("__wd_rating_general", "__wd_rating_sensitive",
                 "__wd_rating_questionable", "__wd_rating_explicit"),
         ))
         assertNull(FusionNsfwRatingPolicy.evaluateArtworkHead(
-            listOf("__wd_rating_general" to .70),
+            listOf("__wd_rating_general" to .70, "__wd_rating_explicit" to .01,
+                "__wd_rating_sensitive" to .01, "__wd_rating_questionable" to .02),
             listOf("__wd_rating_general", "__wd_rating_sensitive",
                 "__wd_rating_questionable", "__wd_rating_explicit"),
         ))
+    }
+    @Test fun missingInvalidOrDuplicateHeadValuesCannotBecomeSafeEvidence() {
+        val vocabulary = listOf("__wd_rating_general", "__wd_rating_sensitive",
+            "__wd_rating_questionable", "__wd_rating_explicit")
+        val complete = vocabulary.map { it to if (it.endsWith("general")) .99 else .01 }
+        assertNull(FusionNsfwRatingPolicy.evaluateArtworkHead(complete.dropLast(1), vocabulary))
+        assertNull(FusionNsfwRatingPolicy.evaluateArtworkHead(complete + complete.first(), vocabulary))
+        assertNull(FusionNsfwRatingPolicy.evaluateArtworkHead(
+            complete.dropLast(1) + ("__wd_rating_explicit" to Double.NaN), vocabulary))
+        assertNull(FusionNsfwRatingPolicy.evaluateArtworkHead(
+            complete.dropLast(1) + ("__wd_rating_explicit" to 1.1), vocabulary))
     }
     @Test fun legacyFusionLabelsRemainResolvable() {
         assertTrue("Explicit" in FusionNsfwRatingPolicy.existingFusionNames("NSFW"))

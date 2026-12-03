@@ -230,7 +230,7 @@ public final class NexusMediaOperations {
             registry.job(identity,"VERIFIED",output.length(),null);
             NexusRegistry.Item result;
             try(InputStream in=new FileInputStream(output)){
-                result=registry.ingest(in,NexusDerivativePolicy.name(item.displayName,operation,format),
+                result=registry.ingestForPublication(in,NexusDerivativePolicy.name(item.displayName,operation,format),
                     outputMime,"nexus-derivative","device",identity,output.length(),sha);
             }
             require(registry.verifyOriginal(result),"Registered derivative integrity mismatch");

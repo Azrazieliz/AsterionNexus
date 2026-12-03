@@ -178,7 +178,7 @@ internal object UnifiedKyoraFeatures {
             {GalleryDb(a).use{it.setAllSelected(false);it.setAllLiveEnabled(false)};refresh()})
         row(a,container,"ADD WEBSITE","BLOCKED TAGS",
             {addSource(a,refresh)},{exclusion(a)})
-        row(a,container,"IMPORT OLD KYORA JSON","EXPORT JSON",
+        row(a,container,"IMPORT OLD KYORA JSON","SAVE JSON ON DEVICE",
             {
                 @Suppress("DEPRECATION")
                 a.startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply{
@@ -186,7 +186,7 @@ internal object UnifiedKyoraFeatures {
                 },708)
             },
             {exports(a,true)})
-        row(a,container,"EXPORT CSV","TERABOX / NDUS",
+        row(a,container,"SAVE CSV ON DEVICE","TERABOX / NDUS",
             {exports(a,false)},{NduSettingsDialog.show(a)})
         row(a,container,"UPLOAD PENDING","INCLUDE SAVED IMAGES",
             {NduSettingsDialog.start(a)},{NduSettingsDialog.start(a,true)})

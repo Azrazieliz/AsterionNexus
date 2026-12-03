@@ -1,5 +1,9 @@
 package com.azrael.galleryflow
 
+/** A complete metadata attempt exhausted its budget, not an idle byte stream. */
+internal class GalleryMetadataTimeoutException:java.net.SocketTimeoutException(
+    "Archive metadata acquisition exceeded its deadline")
+
 /** Bounds metadata discovery only. Full original transfers are never limited
  * by this clock; their existing stream integrity and idle limits still apply. */
 internal class GalleryAcquisitionBudget(
@@ -12,7 +16,7 @@ internal class GalleryAcquisitionBudget(
         if(cancelled())throw SyncCancelledException()
         val elapsed=(clock()-started).coerceAtLeast(0L)/1_000_000L
         val remaining=durationMs-elapsed
-        if(remaining<=0L)throw java.net.SocketTimeoutException("Archive metadata acquisition exceeded its deadline")
+        if(remaining<=0L)throw GalleryMetadataTimeoutException()
         return minOf(30_000L,remaining).toInt()
     }
 }

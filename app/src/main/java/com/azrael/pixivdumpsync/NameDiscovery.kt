@@ -24,9 +24,22 @@ class NameWatchDb(context:Context):SQLiteOpenHelper(context,"asterion_name_watch
     override fun onUpgrade(db:SQLiteDatabase,a:Int,b:Int){}
     fun add(name:String,source:String=""):Boolean {
         if(name.trim().length<2)return false
-        val v=ContentValues().apply{put("name",name.trim());put("source",source.trim())}
-        return writableDatabase.insertWithOnConflict(
-            "name_watches",null,v,SQLiteDatabase.CONFLICT_IGNORE)>0L
+        val db=writableDatabase
+        db.beginTransaction()
+        try{
+            val normalized=searchQueryKey(name)
+            val existing=db.rawQuery("SELECT name FROM name_watches WHERE source=?",
+                arrayOf(source.trim())).use{c->
+                var matched=false
+                while(c.moveToNext()&&!matched)matched=searchQueryKey(c.getString(0))==normalized
+                matched
+            }
+            if(existing){db.setTransactionSuccessful();return false}
+            val v=ContentValues().apply{put("name",name.trim());put("source",source.trim())}
+            val inserted=db.insertWithOnConflict("name_watches",null,v,SQLiteDatabase.CONFLICT_IGNORE)>0L
+            db.setTransactionSuccessful()
+            return inserted
+        }finally{db.endTransaction()}
     }
     /** Retain the existing watch identity when it was previously saved
      * without evidence. Verified follow never creates a fake person record.
@@ -39,9 +52,16 @@ class NameWatchDb(context:Context):SQLiteOpenHelper(context,"asterion_name_watch
         val db=writableDatabase
         db.beginTransaction()
         try{
+            val normalized=searchQueryKey(name)
             val prior=db.rawQuery(
-                "SELECT id FROM name_watches WHERE lower(name)=lower(?) ORDER BY id LIMIT 1",
-                arrayOf(name.trim())).use{q->if(q.moveToFirst())q.getLong(0)else null}
+                "SELECT id,name FROM name_watches WHERE source=? OR source='' "+
+                    "ORDER BY CASE WHEN source=? THEN 0 ELSE 1 END,id",
+                arrayOf(profileUrl,profileUrl)).use{q->
+                var matched:Long?=null
+                while(q.moveToNext()&&matched==null)
+                    if(searchQueryKey(q.getString(1))==normalized)matched=q.getLong(0)
+                matched
+            }
             val id=if(prior!=null){
                 val values=ContentValues().apply{
                     put("source",profileUrl);put("enabled",1)

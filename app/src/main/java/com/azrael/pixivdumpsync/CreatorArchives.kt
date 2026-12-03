@@ -3,7 +3,6 @@ package com.azrael.pixivdumpsync
 import android.app.DownloadManager
 import android.content.Context
 import android.net.Uri
-import android.os.Environment
 import android.util.JsonReader
 import android.util.JsonToken
 import org.json.JSONArray
@@ -11,6 +10,7 @@ import org.json.JSONObject
 import java.io.InputStreamReader
 import java.net.HttpURLConnection
 import java.net.URI
+import java.text.Normalizer
 import java.net.URL
 import java.security.MessageDigest
 import java.util.Locale
@@ -41,6 +41,12 @@ data class ArchiveCreatorSearch(val creators:List<ArchiveCreator>,
 object CreatorArchives {
     private val segment=Regex("[A-Za-z0-9_-]{1,150}")
     private fun validSegment(s:String)=segment.matches(s)
+    private fun creatorKey(value:String):String=Normalizer.normalize(value,Normalizer.Form.NFKC)
+        .lowercase(Locale.ROOT).filter(Char::isLetterOrDigit)
+    internal fun exactCreator(query:String,name:String,id:String):Boolean{
+        val requested=creatorKey(query)
+        return requested.isNotBlank()&&(requested==creatorKey(name)||requested==creatorKey(id))
+    }
     private fun connect(url:String):HttpURLConnection {
         val uri=URI(url)
         require(uri.scheme=="https" && CreatorArchiveHost.values().any {
@@ -82,19 +88,46 @@ object CreatorArchives {
     private fun readField(r:JsonReader):String =
         if(r.peek()==JsonToken.STRING || r.peek()==JsonToken.NUMBER) r.nextString()
         else {r.skipValue();""}
-    // Streaming JSON makes large creator indices usable on a memory-limited Android phone.
-    private fun findCreators(host:CreatorArchiveHost, query:String):List<ArchiveCreator>{
+    // A replacement lookup must not open another complete set of index streams
+    // while an interrupted provider is still inside a bounded socket read.
+    private val indexPermits=java.util.concurrent.Semaphore(3,true)
+
+    internal class CreatorCandidates(private val queries:List<String>) {
+        private val exact=queries.map{LinkedHashMap<String,ArchiveCreator>()}
+        private val partial=queries.map{LinkedHashMap<String,ArchiveCreator>()}
+        fun add(creator:ArchiveCreator){
+            for((index,query) in queries.withIndex()){
+                val search=query.trimStart('@')
+                if(exactCreator(query,creator.name,creator.id)){
+                    if(exact[index].size<40)exact[index].putIfAbsent(creator.url,creator)
+                }else if(partial[index].size<40&&search.isNotBlank()&&
+                    (creator.name.contains(search,true)||creator.id.contains(search,true)||
+                        SearchExactness.matchesPhrase(search,creator.name))){
+                    partial[index].putIfAbsent(creator.url,creator)
+                }
+            }
+        }
+        fun results():List<ArchiveCreator> =
+            (exact.flatMap{it.values}+partial.flatMap{it.values}).distinctBy{it.url}
+    }
+
+    // Stream each provider's directory once for the complete batch of interests.
+    private fun findCreators(host:CreatorArchiveHost, queries:List<String>):List<ArchiveCreator>{
+        indexPermits.acquire()
+        try{return findCreatorsWithPermit(host,queries)}finally{indexPermits.release()}
+    }
+    private fun findCreatorsWithPermit(host:CreatorArchiveHost, queries:List<String>):List<ArchiveCreator>{
+        if(Thread.currentThread().isInterrupted)throw InterruptedException()
         val c=connect("${host.origin}/api/v1/creators")
         try{
             check(c.responseCode in 200..299){"HTTP ${c.responseCode}"}
-            val hits=ArrayList<ArchiveCreator>()
+            val matches=CreatorCandidates(queries)
             InputStreamReader(c.inputStream,Charsets.UTF_8).use{stream->
                 JsonReader(stream).use{r->
                     check(r.peek()==JsonToken.BEGIN_ARRAY){"Unexpected creator index format"}
                     r.beginArray()
-                    var visited=0
-                    while(r.hasNext() && visited<600_000) {
-                        visited++
+                    while(r.hasNext()) {
+                        if(Thread.currentThread().isInterrupted)throw InterruptedException()
                         if(r.peek()!=JsonToken.BEGIN_OBJECT){r.skipValue();continue}
                         r.beginObject()
                         var id="";var name="";var service=""
@@ -107,50 +140,56 @@ object CreatorArchives {
                             }
                         }
                         r.endObject()
-                        if(validSegment(id)&&validSegment(service)&&name.isNotBlank()&&
-                            (name.contains(query,true)||id.contains(query,true))) {
-                            hits+=ArchiveCreator(host,service.lowercase(Locale.ROOT),
-                                id,name.take(180))
-                            if(hits.size>=40)break
+                        if(validSegment(id)&&validSegment(service)&&name.isNotBlank()){
+                            val creator=ArchiveCreator(host,service.lowercase(Locale.ROOT),id,name.take(180))
+                            matches.add(creator)
                         }
                     }
+                    r.endArray()
                 }
             }
-            return hits
+            return matches.results()
         }finally{c.disconnect()}
     }
-    fun search(input:String):ArchiveCreatorSearch {
-        val query=input.trim()
-        require(query.length in 2..150){"Enter a creator name or archive URL"}
-        parseCreatorUrl(query)?.let{return ArchiveCreatorSearch(listOf(it),emptyList(),1)}
-        if(query.startsWith("https://")||query.startsWith("http://"))
-            return ArchiveCreatorSearch(emptyList(),
-                listOf("Paste an archive creator URL or search by creator name"),0)
+    fun search(input:String):ArchiveCreatorSearch = searchMany(listOf(input))
+
+    fun searchMany(inputs:List<String>):ArchiveCreatorSearch {
+        require(inputs.size in 1..6){"Choose up to six creator queries"}
+        val requested=inputs.map{it.trim()}.distinct()
+        require(requested.all{it.length in 2..150}){"Enter a creator name or archive URL"}
+        val direct=requested.mapNotNull(::parseCreatorUrl)
+        val queries=requested.filter{parseCreatorUrl(it)==null&&!it.startsWith("https://")&&!it.startsWith("http://")}
+        val inputErrors=if(requested.size>direct.size+queries.size)
+            listOf("Paste an archive creator URL or search by creator name") else emptyList()
+        if(queries.isEmpty())return ArchiveCreatorSearch(direct,inputErrors,if(direct.isEmpty())0 else 1)
         val hosts=CreatorArchiveHost.values().toList()
         val pool=Executors.newFixedThreadPool(hosts.size)
         val work=ExecutorCompletionService<Pair<List<ArchiveCreator>,String?>>(pool)
         try{
             hosts.forEach{host->work.submit(Callable{
-                try{findCreators(host,query) to null}
+                try{findCreators(host,queries) to null}
                 catch(e:Exception){emptyList<ArchiveCreator>() to
                     "${host.title}: ${e.message?:e.javaClass.simpleName}"}
             })}
-            val results=ArrayList<ArchiveCreator>();val errors=ArrayList<String>()
+            val results=ArrayList<ArchiveCreator>().apply{addAll(direct)}
+            val errors=ArrayList<String>().apply{addAll(inputErrors)}
             var finished=0
+            var successful=0
             val deadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(55)
             while(finished<hosts.size){
                 val remaining=deadline-System.nanoTime()
                 if(remaining<=0)break
                 val future=work.poll(remaining,TimeUnit.NANOSECONDS)?:break
                 val (found,error)=future.get()
-                results+=found;if(error!=null)errors+=error
+                results+=found
+                if(error!=null)errors+=error else successful++
                 finished++
             }
             if(finished<hosts.size)errors+="${hosts.size-finished} archive(s) timed out"
             return ArchiveCreatorSearch(results.distinctBy{it.url}
                 .sortedWith(compareByDescending<ArchiveCreator>{
-                    it.name.equals(query,true)
-                }.thenBy{it.name.lowercase(Locale.ROOT)}).take(60),errors,hosts.size)
+                    queries.any{query->exactCreator(query,it.name,it.id)}
+                }.thenBy{it.name.lowercase(Locale.ROOT)}).take(60),errors,successful)
         }finally{pool.shutdownNow()}
     }
     // No third-party arbitrary URL or path traversal is accepted from archive metadata.
@@ -280,19 +319,12 @@ object CreatorArchiveDownloads {
                 }?:false
                 if(active){skipped++;continue}
             }
-            val folder="AsterionDownloader/"+kind.folder+"/"+post.creator.host.name.lowercase(Locale.ROOT)+"/"+post.creator.service+"/"+post.creator.id
             val name="${post.id}_${index+1}_${filename(file.title)}"
             try{
-                val request=DownloadManager.Request(Uri.parse(file.url)).apply{
-                    setTitle(name)
-                    setDescription("${post.creator.host.title} · ${post.creator.name}")
-                    setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
-                    setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS,"$folder/$name")
-                }
-                val id=manager.enqueue(request)
-                pref.edit().putLong(token,id).apply()
-                queued++
-            }catch(e:Exception){failed++}
+                val id=NexusDownloadStaging.enqueue(context,file.url,kind.folder,name,null)
+                if(id!=null){pref.edit().putLong(token,id).apply();queued++}
+                else skipped++
+            }catch(_:Exception){failed++}
         }
         return Result(queued,skipped,failed,deferred)
     }

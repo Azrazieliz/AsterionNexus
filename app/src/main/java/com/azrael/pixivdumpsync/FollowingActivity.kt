@@ -27,6 +27,7 @@ class FollowingActivity : Activity() {
     private var loading = false
     private var lastItems: List<PixivApi.ArtworkPreview> = emptyList()
     private var lastRunning = false
+    private val savedCopies=LatestSuggestionWork()
 
     private val syncPoll = object : Runnable {
         override fun run() {
@@ -63,12 +64,16 @@ class FollowingActivity : Activity() {
         super.onResume()
         handler.removeCallbacks(syncPoll)
         handler.post(syncPoll)
-        if (lastItems.isEmpty()) loadFeed()
+        if (lastItems.isEmpty()) loadFeed() else render(lastItems)
     }
 
     override fun onPause() {
         handler.removeCallbacks(syncPoll)
         super.onPause()
+    }
+    override fun onDestroy(){
+        savedCopies.close()
+        super.onDestroy()
     }
 
     private fun buildUi() {
@@ -263,12 +268,11 @@ class FollowingActivity : Activity() {
     }
 
     private fun render(items: List<PixivApi.ArtworkPreview>) {
-        list.removeAllViews()
-        AppDb(this).use { db ->
+        fun draw(verified:Map<String,Boolean>){
+            list.removeAllViews()
             for ((index, preview) in items.withIndex()) {
-                val downloaded = db.isWorkDoneAndBookmarked(preview.id)
                 list.addView(
-                    artworkCard(preview, downloaded),
+                    artworkCard(preview, verified[preview.id]==true),
                     LinearLayout.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT,
                         ViewGroup.LayoutParams.WRAP_CONTENT
@@ -278,6 +282,14 @@ class FollowingActivity : Activity() {
                 )
             }
         }
+        draw(emptyMap())
+        val scope=NduSettings.currentAccountScope(this)
+        savedCopies.submit(work={AppDb(applicationContext).use{db->
+            items.associate{it.id to FileStore.workPublicationVerified(applicationContext,db,it.id,scope)}
+        }},deliver={token,result->runOnUiThread{
+            if(savedCopies.isCurrent(token)&&!isFinishing&&!isDestroyed&&NduSettings.currentAccountScope(this)==scope)
+                result.onSuccess(::draw)
+        }})
     }
 
     private fun artworkCard(
@@ -320,7 +332,7 @@ class FollowingActivity : Activity() {
             setPadding(0, dp(3), 0, 0)
         })
         info.addView(TextView(this).apply {
-            text = if (downloaded) "Downloaded" else "Not downloaded"
+            text = if (downloaded) "Saved to TeraBox" else "Awaiting verified save"
             setTextColor(if (downloaded) UiKit.success else UiKit.muted)
             textSize = 11.5f
             setPadding(0, dp(4), 0, 0)
@@ -342,7 +354,7 @@ class FollowingActivity : Activity() {
         }, LinearLayout.LayoutParams(0, dp(44), 1f))
 
         actions.addView(Button(this).apply {
-            text = if (downloaded) "Downloaded" else "Download"
+            text = if (downloaded) "Saved to TeraBox" else "Download"
             if (downloaded) {
                 UiKit.styleSecondaryButton(this@FollowingActivity, this)
                 isEnabled = false

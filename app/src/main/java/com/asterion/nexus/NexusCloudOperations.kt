@@ -109,12 +109,14 @@ object NexusCloudOperations {
         for(file in root(context).listFiles()?:throw IOException("Move history unavailable")){
             if(!file.name.matches(Regex("[0-9a-f-]{36}\\.json")))continue
             val entry=load(context,file.nameWithoutExtension)
-            if(entry.original.account==account)ids.add(entry.original.fsId)
+            // CANCELLED is written only before a remote request is admitted.
+            // Preserve its journal, but allow a later authorised Resume.
+            if(entry.original.account==account&&entry.state!="CANCELLED")ids.add(entry.original.fsId)
         }
         return ids
     }
     /** The source identity shown in the confirmation is re-read before mutation. */
-    @Synchronized fun move(context:Context,expected:Remote,directory:String,name:String,automatic:Boolean=false,artwork:ArtworkBinding?=null):Move{
+    @Synchronized fun move(context:Context,expected:Remote,directory:String,name:String,automatic:Boolean=false,artwork:ArtworkBinding?=null,canProceed:()->Boolean={true}):Move{
         val destination=target(directory,name)
         require(destination!=expected.path){"Source and destination are identical"}
         // Root is a valid same-account destination; the server must fail on conflicts.
@@ -130,11 +132,16 @@ object NexusCloudOperations {
             val selected=com.openlocal.office.core.FgTeraboxDocumentsProvider.scopedFile(Uri.parse(it.sourceUri))
             check(selected.scope==current.account&&selected.path==current.path&&selected.size==current.bytes)
         }
+        check(canProceed()){"Artwork organization paused or superseded before move admission"}
         var entry=persist(context,Move(UUID.randomUUID().toString(),current,destination,"PREPARED",System.currentTimeMillis(),"",artwork))
         val job="nexus-cloud-move:"+entry.id
         val registry=NexusRegistry(context)
         registry.job(job,"QUEUED",0,null)
         try{
+            if(!canProceed()){
+                registry.job(job,"CANCELLED",0,"Automation interrupted before the remote request")
+                return state(context,entry,"CANCELLED","Automation interrupted before the remote request")
+            }
             entry=state(context,entry,"REQUESTED")
             registry.job(job,"RECEIVING",0,null)
             client.moveFileChecked(current.path,destination.substringBeforeLast('/').ifEmpty{"/"},destination.substringAfterLast('/'),current.bytes)
@@ -175,6 +182,9 @@ object NexusCloudOperations {
         try{note(context,client,move,former,wanted)}
         catch(e:Exception){return state(context,move,if(undo)"UNDO_UNKNOWN" else "UNKNOWN","Verified remote move; catalog reconciliation required")}
         NexusRegistry(context).job("nexus-cloud-move:"+move.id,"INDEXED",move.original.bytes,null)
+        // Clear only the exact old-file review after verified relocation.
+        // Rollback restores the source; a subsequent scan can raise a new decision.
+        if(!undo)NexusRegistry(context).resolveOrganizationReview(move.original.account,move.original.path,move.original.fsId)
         return state(context,move,if(undo)"ROLLED_BACK" else "MOVED")
     }
     @Synchronized fun reconcile(context:Context,id:String):Move{

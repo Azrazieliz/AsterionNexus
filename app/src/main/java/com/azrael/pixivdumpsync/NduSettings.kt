@@ -34,18 +34,9 @@ object NduSettings {
     }
 
     fun enabled(ctx: Context) = ctx.getSharedPreferences(PREF,0).getBoolean(ENABLE,false)
-    private const val CLOUD_ONLY = "cloud_only"
-    /** TEMPORARY ACCEPTANCE MODE: downloads go to phone internal/shared
-     * Downloads until the owner re-enables direct-to-cloud.
-     * Existing cloud reservations and encrypted NDUS are preserved.
-     */
-    fun cloudOnly(ctx:Context):Boolean =
-        ctx.getSharedPreferences(PREF,0).getBoolean(CLOUD_ONLY,false)
-    fun setCloudOnly(ctx:Context,cloud:Boolean){
-        ctx.getSharedPreferences(PREF,0).edit().putBoolean(CLOUD_ONLY,cloud).apply()
-        // Paused cloud receipts are retained in SQLite, never discarded.
-        NduCloudScheduler.configure(ctx,enabled(ctx))
-    }
+    /** A legacy testing preference must never choose the storage destination. */
+    @Suppress("UNUSED_PARAMETER")
+    fun cloudOnly(ctx:Context):Boolean = true
     fun setEnabled(ctx: Context, yes: Boolean) {
         ctx.getSharedPreferences(PREF,0).edit().putBoolean(ENABLE,yes).apply()
         NduCloudScheduler.configure(ctx,yes)
@@ -76,6 +67,10 @@ object NduSettings {
         }
         val fallback="/Nocturne/$folder"
         return ctx.getSharedPreferences(PREF,0).getString(key,fallback) ?: fallback
+    }
+    internal fun configuredDestination(ctx:Context,category:String):String?{
+        val key=when(category){"kuroha"->KUROHA_DIR;"kyora"->KYORA_DIR;else->category+"_dir"}
+        return ctx.getSharedPreferences(PREF,0).getString(key,null)
     }
     fun setDestination(ctx: Context, category: String, directory: String) {
         require(category in setOf("kuroha","kyora"))

@@ -93,7 +93,7 @@ object NexusVideoExport {
         if(prior!=null){
             if(prior?.optString("state")=="INDEXED"){
                 val item=registry.find(prior.optString("output_sha256"))
-                if(item!=null&&registry.verifyOriginal(item))return item
+                if(item!=null&&runCatching{NexusCloudRetention.requireProcessingSource(context,item)}.isSuccess)return item
             }
         }
         var preserveComplete=false
@@ -106,7 +106,7 @@ object NexusVideoExport {
             sources.distinctBy{it.item.sha256}.forEach{stopped(cancel);check(NexusOriginalStore.matches(it.file,it.item.length,it.item.sha256)){"Original changed during export"}}
             save(receipt,spec.put("state","VERIFIED"))
             registry.job(identity,"VERIFIED",output.length(),null)
-            val item=output.inputStream().use{registry.ingest(it,title.trim().removeSuffix(".mp4")+".mp4","video/mp4","nexus-video-edit","device",identity,output.length(),null)}
+            val item=output.inputStream().use{registry.ingestForPublication(it,title.trim().removeSuffix(".mp4")+".mp4","video/mp4","nexus-video-edit","device",identity,output.length(),null)}
             clips.map{it.sha}.distinct().forEach{registry.linkDerivative(item.sha256,it,if(inputs.size>1)"assembled_from" else "derived_from","timeline-export")}
             save(receipt,spec.put("state","INDEXED").put("output_sha256",item.sha256).put("validation","track, duration and representative decode"))
             preserveComplete=false

@@ -42,27 +42,40 @@ object SessionStore {
     }
 
     fun saveCookie(context: Context, value: String, verified: Boolean = false) {
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        AppDb(context).use{db->db.changePublicationSession{
+        db.setPublicationSetting("authorized","0")
+        check(context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             .edit()
             .putString(COOKIE_KEY, normalizeCookieInput(value))
             .putBoolean(VERIFIED_KEY, verified)
-            .apply()
+            .commit()){"Pixiv session could not be saved"}
+        db.setPublicationSetting("account",pixivUserIdFromCookie(context).orEmpty())
+        db.setPublicationSetting("authorized",if(verified)"1" else "0")
+        }}
     }
 
     fun markVerified(context: Context) {
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        AppDb(context).use{db->db.changePublicationSession{
+        check(context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             .edit()
             .putBoolean(VERIFIED_KEY, true)
-            .apply()
+            .commit()){"Pixiv verification could not be saved"}
+        db.setPublicationSetting("account",pixivUserIdFromCookie(context).orEmpty())
+        db.setPublicationSetting("authorized","1")
+        }}
     }
 
     fun clearCookie(context: Context) {
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        AppDb(context).use{db->db.changePublicationSession{
+        db.setPublicationSetting("authorized","0")
+        check(context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             .edit()
             .remove(COOKIE_KEY)
             .remove(VERIFIED_KEY)
             .remove(FOLLOWING_FEED_CURSOR_KEY)
-            .apply()
+            .commit()){"Pixiv logout could not be saved"}
+        db.setPublicationSetting("account","")
+        }}
     }
 
     fun cookie(context: Context): String? =
@@ -98,6 +111,7 @@ object SessionStore {
             .getString(LAST_SYNC_KEY, "Never synced") ?: "Never synced"
 
     fun setAutoSync(context: Context, enabled: Boolean) {
+        AppDb(context).use{it.setPublicationSetting("automatic",if(enabled)"1" else "0")}
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             .edit().putBoolean(AUTO_SYNC_KEY, enabled).apply()
     }
@@ -107,6 +121,7 @@ object SessionStore {
             .getBoolean(AUTO_SYNC_KEY, true)
 
     fun setFollowingFeedEnabled(context: Context, enabled: Boolean) {
+        AppDb(context).use{it.setPublicationSetting("feed",if(enabled)"1" else "0")}
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             .edit().putBoolean(FOLLOWING_FEED_ENABLED_KEY, enabled).apply()
     }

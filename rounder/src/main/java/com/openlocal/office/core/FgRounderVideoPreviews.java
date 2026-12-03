@@ -22,99 +22,58 @@ import org.json.JSONObject;
 
 /** Lazy, private preview frames for real local and TeraBox videos. Never downloads whole movies. */
 public final class FgRounderVideoPreviews {
-    private static final int FRAME_WIDTH=512, FRAME_HEIGHT=320;
+    private static final int FRAME_WIDTH=1440, FRAME_HEIGHT=1440;
     private static final AtomicInteger writes=new AtomicInteger();
     private FgRounderVideoPreviews(){}
 
     public static boolean isVideo(String name){
-        if(name==null)return false;
-        String lower=name.toLowerCase(Locale.ROOT);
-        return lower.endsWith(".mp4")||lower.endsWith(".webm")||
-            lower.endsWith(".mkv")||lower.endsWith(".mov")||lower.endsWith(".avi");
+        return name!=null&&FgTeraboxClient.mime(name).startsWith("video/");
     }
-    private interface FrameSource { Bitmap frame() throws Exception; }
-    private static String fingerprint(String value)throws Exception{
-        byte[] bytes=MessageDigest.getInstance("SHA-256").digest(
-            value.getBytes(StandardCharsets.UTF_8));
-        StringBuilder out=new StringBuilder(64);
-        for(byte b:bytes)out.append(String.format(Locale.ROOT,"%02x",b&255));
-        return out.toString();
-    }
-    private static InputStream cached(Context context,String source,FrameSource generator)
-            throws Exception{
-        File dir=new File(context.getCacheDir(),"rounder-video-frames-v1");
-        if(!dir.isDirectory()&&!dir.mkdirs())throw new IOException("Video preview cache unavailable");
-        String key=fingerprint(source);
-        File target=new File(dir,key+".jpg");
-        if(target.isFile()&&target.length()>128){
-            target.setLastModified(System.currentTimeMillis());
-            return new FileInputStream(target);
-        }
-        Bitmap image=generator.frame();
-        if(image==null)throw new IOException("No decodable frame in original video");
-        byte[] bytes;
+    public static Bitmap frame(MediaMetadataRetriever retriever){
+        int width=0,height=0,rotation=0;
         try{
-            ByteArrayOutputStream out=new ByteArrayOutputStream(64*1024);
-            if(!image.compress(Bitmap.CompressFormat.JPEG,78,out))
-                throw new IOException("Video frame encoding failed");
-            bytes=out.toByteArray();
-        }finally{image.recycle();}
-        if(bytes.length<128||bytes.length>1024*1024)
-            throw new IOException("Video preview out of bounds");
-        File partial=new File(dir,key+"."+Thread.currentThread().getId()+".part");
-        try(FileOutputStream out=new FileOutputStream(partial)){out.write(bytes);}
-        if(!partial.renameTo(target)){
-            partial.delete();
-            if(target.isFile()&&target.length()>128)return new FileInputStream(target);
-            return new ByteArrayInputStream(bytes);
+            width=Integer.parseInt(retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH));
+            height=Integer.parseInt(retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT));
+            String value=retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION);
+            if(value!=null)rotation=Integer.parseInt(value);
+        }catch(RuntimeException ignored){}
+        if(rotation==90||rotation==270){int swap=width;width=height;height=swap;}
+        int targetWidth=FRAME_WIDTH,targetHeight=FRAME_HEIGHT;
+        if(width>0&&height>0){
+            double ratio=Math.min(1.0,Math.min(1440.0/Math.max(width,height),Math.sqrt(1800000.0/((double)width*height))));
+            targetWidth=Math.max(1,(int)Math.floor(width*ratio));targetHeight=Math.max(1,(int)Math.floor(height*ratio));
         }
-        if((writes.incrementAndGet()&31)==0)prune(dir);
-        return new FileInputStream(target);
-    }
-    private static void prune(File dir){
-        File[] files=dir.listFiles((parent,name)->name.endsWith(".jpg"));
-        if(files==null||files.length<64)return;
-        Arrays.sort(files,Comparator.comparingLong(File::lastModified).reversed());
-        long total=0;
-        for(int i=0;i<files.length;i++){
-            total+=files[i].length();
-            if(i>=2000||total>256L*1024*1024)files[i].delete();
-        }
-    }
-    private static Bitmap frame(MediaMetadataRetriever retriever){
-        Bitmap result=retriever.getScaledFrameAtTime(500000L,
-            MediaMetadataRetriever.OPTION_CLOSEST_SYNC,FRAME_WIDTH,FRAME_HEIGHT);
-        if(result==null)result=retriever.getScaledFrameAtTime(-1L,
-            MediaMetadataRetriever.OPTION_CLOSEST_SYNC,FRAME_WIDTH,FRAME_HEIGHT);
+        Bitmap result=retriever.getScaledFrameAtTime(500000L,MediaMetadataRetriever.OPTION_CLOSEST_SYNC,targetWidth,targetHeight);
+        if(result==null)result=retriever.getScaledFrameAtTime(-1L,MediaMetadataRetriever.OPTION_CLOSEST_SYNC,targetWidth,targetHeight);
         return result;
     }
-    public static InputStream local(Context context,Uri uri,long size,long modified)
-            throws Exception{
+    public static InputStream local(Context context,Uri uri,long size,long modified)throws Exception{
         if(uri==null)throw new IOException("No original video URI");
-        return cached(context,"local:"+uri+":"+size+":"+modified,()->{
+        return FgDerivedPreviewCache.open(context,FgDerivedPreviewCache.identity("local-video",uri.toString(),Long.toString(size),Long.toString(modified)),()->{
             MediaMetadataRetriever retriever=new MediaMetadataRetriever();
             try{
                 retriever.setDataSource(context,uri);
-                return frame(retriever);
+                return new FgDerivedPreviewCache.Produced(frame(retriever),modified>0);
             }finally{retriever.release();}
         });
     }
-    public static InputStream cloud(Context context,FgTeraboxClient provider,String path)
-            throws Exception{
-        if(!isVideo(path)||path==null||!path.startsWith("/"))
-            throw new IOException("Invalid remote video preview path");
-        JSONObject details=provider.fileDetails(path);
-        long size=details.optLong("size",-1L);
+    static Bitmap cloudFrame(FgTeraboxClient provider,String path,long size)throws Exception{
         if(size<=0)throw new IOException("Video size unavailable");
-        long modified=details.optLong("server_mtime",0L);
-        String key="cloud:"+provider.metadataScope()+":"+path+":"+size+":"+modified;
-        return cached(context,key,()->{
-            MediaMetadataRetriever retriever=new MediaMetadataRetriever();
-            try(RangedVideo source=new RangedVideo(provider,path,size)){
-                retriever.setDataSource(source);
-                return frame(retriever);
-            }finally{retriever.release();}
-        });
+        String scope=provider.metadataScope();provider.requireScope(scope);
+        MediaMetadataRetriever retriever=new MediaMetadataRetriever();
+        try(RangedVideo source=new RangedVideo(provider,path,size)){
+            retriever.setDataSource(source);
+            Bitmap result=frame(retriever);
+            try{provider.requireScope(scope);}catch(Exception changed){if(result!=null)result.recycle();throw changed;}
+            return result;
+        }finally{retriever.release();}
+    }
+    public static InputStream cloud(Context context,FgTeraboxClient provider,String path)throws Exception{
+        if(!isVideo(path)||path==null||!path.startsWith("/"))throw new IOException("Invalid remote video preview path");
+        String scope=provider.metadataScope();provider.requireScope(scope);
+        JSONObject details=provider.fileDetails(path);
+        return new FgRounderOriginalPreviews(context,provider).openPreview(path,details.optLong("size",-1L),
+            details.optLong("server_mtime",0L),details.optString("fs_id"),null,-1,true);
     }
     /** Bounded random access lets Android retrieve MP4 headers and keyframes only. */
     private static final class RangedVideo extends MediaDataSource{

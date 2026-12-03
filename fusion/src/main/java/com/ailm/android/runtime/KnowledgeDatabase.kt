@@ -493,9 +493,7 @@ internal class KnowledgeDatabase(
         var conflicts = 0
         db.beginTransaction()
         try {
-            val ordered = entries.sortedWith(compareBy<KnowledgeCharacterEntry> {
-                it.parentCharacterId.isNotBlank()
-            }.thenBy(KnowledgeCharacterEntry::characterId))
+            val ordered = orderCharacterParents(entries)
             for (entry in ordered) {
                 val prior = getCharacter(entry.characterId)
                 if (prior == null) {
@@ -516,11 +514,27 @@ internal class KnowledgeDatabase(
                     added++
                 } else {
                     preserved++
-                    if (prior.canonicalName != entry.canonicalName ||
+                    var conflict = prior.canonicalName != entry.canonicalName ||
                         prior.primarySeriesCode != entry.primarySeriesCode ||
                         prior.entryType != entry.entryType ||
                         prior.parentCharacterId != entry.parentCharacterId ||
-                        prior.identityGroupId != entry.identityGroupId) conflicts++
+                        prior.identityGroupId != entry.identityGroupId
+                    val metadata = JSONObject(prior.metadata)
+                    var changed = false
+                    for ((key, value) in entry.metadata) {
+                        if (value.toString().isBlank()) continue
+                        if (!metadata.has(key) || metadata.isNull(key) ||
+                            metadata.optString(key).isBlank()) {
+                            metadata.put(key, value)
+                            changed = true
+                        } else if (metadata.opt(key)?.toString() != value.toString()) {
+                            conflict = true
+                        }
+                    }
+                    if (changed) db.update("knowledge_characters", ContentValues().apply {
+                        put("metadata_json", metadata.toString())
+                    }, "character_id=?", arrayOf(entry.characterId))
+                    if (conflict) conflicts++
                 }
                 // Aliases may be ambiguous globally, but are unique per ID.
                 (entry.aliases + entry.canonicalName + entry.characterId).distinct()
@@ -585,12 +599,11 @@ internal class KnowledgeDatabase(
             db.delete("knowledge_character_sheets", null, null)
             db.delete("knowledge_character_features", null, null)
             db.delete("knowledge_character_aliases", null, null)
+            // The self-reference uses ON DELETE RESTRICT.
+            db.execSQL("UPDATE knowledge_characters SET parent_character_id=NULL")
             db.delete("knowledge_characters", null, null)
 
-            val ordered = entries.sortedWith(
-                compareBy<KnowledgeCharacterEntry> { it.parentCharacterId.isNotBlank() }
-                    .thenBy { it.characterId },
-            )
+            val ordered = orderCharacterParents(entries)
             ordered.forEach { entry ->
                 db.insertOrThrow(
                     "knowledge_characters",
@@ -1021,11 +1034,36 @@ internal class KnowledgeDatabase(
             }
         }
 
+        runCatching { orderCharacterParents(entries) }.onFailure {
+            issues += it.message ?: "Invalid character parent graph."
+        }
+        issues += CharacterKnowledgeRelationships.validate(entries) { id ->
+            if (allowExistingParents) getCharacter(id) else null
+        }
+
         // Character aliases are intentionally allowed to be ambiguous across
         // identities. They are lookup/index terms, not canonical identities.
         // Automatic alias resolution succeeds only when the alias (optionally
         // constrained by series) identifies exactly one character.
         return issues.distinct()
+    }
+
+    /** Parent-first order for an arbitrary-depth incoming graph. */
+    internal fun orderCharacterParents(entries: List<KnowledgeCharacterEntry>): List<KnowledgeCharacterEntry> {
+        val byId = entries.associateBy { it.characterId }
+        require(byId.size == entries.size) { "Duplicate character IDs in parent graph." }
+        val children = entries.filter { it.parentCharacterId in byId }
+            .groupBy { it.parentCharacterId }
+        val ready = java.util.PriorityQueue<String>()
+        entries.filter { it.parentCharacterId !in byId }.forEach { ready.add(it.characterId) }
+        val ordered = ArrayList<KnowledgeCharacterEntry>(entries.size)
+        while (ready.isNotEmpty()) {
+            val id = ready.remove()
+            ordered.add(byId.getValue(id))
+            children[id].orEmpty().forEach { ready.add(it.characterId) }
+        }
+        require(ordered.size == entries.size) { "Cyclic character transformation parent graph." }
+        return ordered
     }
 
     private fun insertCharacterAlias(

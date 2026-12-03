@@ -2,6 +2,7 @@ package com.asterion.nexus
 
 import android.app.Activity
 import android.content.Intent
+import android.content.Context
 import android.database.Cursor
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
@@ -15,8 +16,17 @@ import android.os.Looper
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.compose.foundation.*
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculateZoom
+import androidx.compose.foundation.lazy.staggeredgrid.LazyVerticalStaggeredGrid
+import androidx.compose.foundation.lazy.staggeredgrid.StaggeredGridCells
+import androidx.compose.foundation.lazy.staggeredgrid.items as staggeredItems
+import androidx.compose.foundation.lazy.staggeredgrid.StaggeredGridItemSpan
+import androidx.compose.foundation.lazy.staggeredgrid.rememberLazyStaggeredGridState
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -31,6 +41,10 @@ import androidx.compose.foundation.pager.VerticalPager
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.grid.*
@@ -43,10 +57,21 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.core.tween
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -76,10 +101,60 @@ class NexusPremiumHomeActivity : ComponentActivity() {
     private var loading by mutableStateOf(false)
     private var hasMore by mutableStateOf(false)
     private var directDialog by mutableStateOf(false)
-    private var category by mutableStateOf("Images")
-    private var activeSection by mutableStateOf("CoreGallery")
+    private var category by mutableStateOf("All")
+    private var activeSection by mutableStateOf("Home")
+    private var cloudMedia by mutableStateOf(true)
+    private var cloudAccountScope by mutableStateOf("")
+    private var showSearch by mutableStateOf(false)
+    private val routeHistory=mutableStateListOf<NexusNavigationFrame>()
+    private fun frame()=NexusNavigationFrame(activeSection,category,query,cloudMedia,cloudAccountScope,showSearch)
+    private fun recordFrame(){
+        val current=frame()
+        if(routeHistory.lastOrNull()!=current)routeHistory.add(current)
+        if(routeHistory.size>40)routeHistory.removeAt(0)
+    }
+    private fun restore(target:NexusNavigationFrame){
+        val refresh=category!=target.category || query!=target.query
+        activeSection=target.section
+        category=target.category
+        query=target.query
+        cloudMedia=target.cloud
+        cloudAccountScope=target.account
+        showSearch=target.search
+        if(refresh){queryTask?.let(queryHandler::removeCallbacks);loadPage(reset=true)}
+        persistNavigation()
+    }
+    private fun navigate(route:String){
+        if(route==activeSection)return
+        recordFrame()
+        restore(frame().copy(section=route,query="",search=false))
+    }
+    private fun changeStorage(cloud:Boolean,account:String){
+        val target=frame().copy(section="Library",cloud=cloud,account=account,query="",search=false)
+        if(target==frame())return
+        recordFrame();restore(target)
+    }
+    private fun changeCategory(value:String){
+        if(value==category)return
+        recordFrame();restore(frame().copy(category=value))
+    }
+    private fun returnToPrevious():Boolean{
+        if(routeHistory.isEmpty()){
+            if(activeSection=="Home")return false
+            restore(frame().copy(section="Home",query="",search=false))
+            return true
+        }
+        restore(routeHistory.removeAt(routeHistory.lastIndex))
+        return true
+    }
+    private fun nexusOriginalUri(raw:String):Uri?{
+        if(raw.isBlank())return null
+        if(raw.startsWith("/"))return Uri.fromFile(File(raw))
+        return Uri.parse(raw).takeIf{it.scheme in setOf("content","file")}
+    }
     private var previewEnabled by mutableStateOf(false)
     private val batch=80
+    private val navigation by lazy { getSharedPreferences("nexus_library_navigation",MODE_PRIVATE) }
 
     private val openDocument=registerForActivityResult(
         ActivityResultContracts.OpenDocument()
@@ -89,10 +164,24 @@ class NexusPremiumHomeActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState:Bundle?){
         super.onCreate(savedInstanceState)
+        activeSection=savedInstanceState?.getString("nexus_section") ?:
+            navigation.getString("section","Home").orEmpty().ifBlank{"Home"}
+        routeHistory.addAll(savedInstanceState?.getStringArrayList("nexus_route_history")?.mapNotNull(NexusNavigationFrame.Companion::decode)
+            ?: NexusNavigationFrame.decodeTrail(navigation.getString("route_history","[]").orEmpty()))
+        cloudMedia=savedInstanceState?.getBoolean("nexus_cloud",true) ?: navigation.getBoolean("cloud_media",true)
+        cloudAccountScope=savedInstanceState?.getString("nexus_account") ?: navigation.getString("cloud_account_scope","").orEmpty()
+        category=savedInstanceState?.getString("nexus_category") ?:
+            navigation.getString("category","All").orEmpty().ifBlank{"All"}
+        query=savedInstanceState?.getString("nexus_query") ?: navigation.getString("query","").orEmpty()
+        showSearch=savedInstanceState?.getBoolean("nexus_search") ?: navigation.getBoolean("search",query.isNotBlank())
         if(intent?.action==com.ailm.android.MainActivity.ACTION_OPEN_AUTOMATION)activeSection="Activity"
-        window.statusBarColor=0xff0e1013.toInt()
-        window.navigationBarColor=0xff0e1013.toInt()
+        window.statusBarColor=android.graphics.Color.TRANSPARENT
+        window.navigationBarColor=android.graphics.Color.TRANSPARENT
         WindowCompat.setDecorFitsSystemWindows(window,false)
+        WindowCompat.getInsetsController(window,window.decorView).apply{
+            isAppearanceLightStatusBars=false
+            isAppearanceLightNavigationBars=false
+        }
         if(android.os.Build.VERSION.SDK_INT>=31){
             splashScreen.setOnExitAnimationListener{view->
                 if(!android.animation.ValueAnimator.areAnimatorsEnabled())view.remove()
@@ -104,13 +193,33 @@ class NexusPremiumHomeActivity : ComponentActivity() {
         }
         setContent{
             NexusSkin {
+                val owner=this@NexusPremiumHomeActivity
+                val opener=com.ailm.android.ui.screens.NexusArtworkOpener{raw,title->
+                    val uri=nexusOriginalUri(raw)
+                    if(uri==null)false else runCatching{NexusFileOpen.open(owner,uri,"image/*",title);true}.getOrElse{
+                        android.widget.Toast.makeText(owner,"Original unavailable: "+it.javaClass.simpleName,android.widget.Toast.LENGTH_LONG).show();false
+                    }
+                }
+                val renderer:com.ailm.android.ui.screens.NexusArtworkRenderer={raw,title,modifier,tap,zoom->
+                    val uri=nexusOriginalUri(raw)
+                    if(uri!=null)NexusImageSurface(NexusGalleryItem(raw,uri,"image/*",title),modifier,onTap=tap,onZoom=zoom)
+                    else Box(modifier,contentAlignment=Alignment.Center){Text("Original location is unavailable")}
+                }
+                val previewRenderer:com.ailm.android.ui.screens.NexusArtworkPreviewRenderer={raw,title,modifier,scale,retry,aspect->
+                    NexusSharedArtworkPreview(raw,title,modifier,scale,retry,aspect)
+                }
+                CompositionLocalProvider(com.ailm.android.ui.screens.LocalNexusArtworkOpener provides opener,
+                    com.ailm.android.ui.screens.LocalNexusArtworkRenderer provides renderer,
+                    com.ailm.android.ui.screens.LocalNexusArtworkPreviewRenderer provides previewRenderer){
                 NexusHome(
                     records=records,
                     section=activeSection,
                     query=query,
                     onQuery={ value-> onQueryChanged(value) },
                     category=category,
-                    onCategory={ selected -> category=selected;loadPage(reset=true) },
+                    onCategory=::changeCategory,
+                    cloudMedia=cloudMedia,cloudAccountScope=cloudAccountScope,
+                    onStorage=::changeStorage,showSearch=showSearch,onShowSearch={showSearch=it},
                     loading=loading,
                     hasMore=hasMore,
                     status=error,
@@ -119,14 +228,15 @@ class NexusPremiumHomeActivity : ComponentActivity() {
                     onAcquire={directDialog=true},
                     onOpen={item->
                         runCatching{
-                            val uri=NexusLibraryProvider.uriFor(this,item.sha256)
+                            val uri=NexusLibraryProvider.uriForItem(this,item)
                             NexusFileOpen.open(this,uri,item.mime,item.displayName)
                         }.onFailure{error="Cannot open file: "+it.javaClass.simpleName}
                     },
-                    onRoute={activeSection=it},
+                    onRoute=::navigate,
+                    onReturn=::returnToPrevious,
                     previewEnabled=previewEnabled,
                     onOpenAt={item,position->
-                        runCatching{NexusFileOpen.openAt(this,NexusLibraryProvider.uriFor(this,item.sha256),
+                        runCatching{NexusFileOpen.openAt(this,NexusLibraryProvider.uriForItem(this,item),
                             item.mime,item.displayName,position)}.onFailure{error="Cannot open video: "+it.javaClass.simpleName}
                     },
                     onLibraryRefresh={loadPage(reset=true)},
@@ -140,6 +250,7 @@ class NexusPremiumHomeActivity : ComponentActivity() {
                         }.onFailure{error="Cannot open selection: "+it.javaClass.simpleName}
                     }
                 )
+                }
                 if(directDialog)NexusAcquireDialog(
                     onCancel={directDialog=false},
                     onConfirm={url->
@@ -154,6 +265,8 @@ class NexusPremiumHomeActivity : ComponentActivity() {
         // Do not block the first Library frame or automatically start media automation.
         com.ailm.android.startup.AppBootstrap.initializeApplication(applicationContext)
         lifecycleScope.launch {
+            kotlinx.coroutines.delay(1100)
+            com.azrael.pixivdumpsync.AcquisitionBootstrap.start(applicationContext)
             com.ailm.android.startup.AppBootstrap.awaitInitialization()
             if(com.ailm.android.startup.AppBootstrap.isRuntimeInitialized()){
                 kotlinx.coroutines.delay(8000)
@@ -176,7 +289,29 @@ class NexusPremiumHomeActivity : ComponentActivity() {
         if(records.isNotEmpty())loadPage(reset=true)
     }
 
+    private fun persistNavigation(){
+        navigation.edit().putString("section",activeSection).putString("category",category)
+            .putString("query",query).putBoolean("cloud_media",cloudMedia)
+            .putString("cloud_account_scope",cloudAccountScope).putBoolean("search",showSearch)
+            .putString("route_history",NexusNavigationFrame.encodeTrail(routeHistory)).apply()
+    }
+    override fun onStop(){
+        persistNavigation()
+        super.onStop()
+    }
+
     override fun onPause(){previewEnabled=false;super.onPause()}
+
+    override fun onSaveInstanceState(outState:Bundle){
+        outState.putString("nexus_section",activeSection)
+        outState.putStringArrayList("nexus_route_history",ArrayList(routeHistory.map{it.encode()}))
+        outState.putBoolean("nexus_cloud",cloudMedia)
+        outState.putString("nexus_account",cloudAccountScope)
+        outState.putBoolean("nexus_search",showSearch)
+        outState.putString("nexus_category",category)
+        outState.putString("nexus_query",query)
+        super.onSaveInstanceState(outState)
+    }
 
     /** Debounce library index queries: one SQLite lookup after typing, not every keypress. */
     private fun onQueryChanged(value:String){
@@ -197,7 +332,7 @@ class NexusPremiumHomeActivity : ComponentActivity() {
         loading=true
         worker.execute{
             try{
-                val found=NexusRegistry(applicationContext).searchPage(needle,offset,batch,chosenCategory)
+                val found=NexusRegistry(applicationContext).searchDevicePage(needle,offset,batch,chosenCategory)
                 runOnUiThread{
                     if(version!=generation.get()||isFinishing||isDestroyed)return@runOnUiThread
                     if(reset)records.clear()
@@ -277,14 +412,27 @@ private val IvoryColor=NexusVisual.text
 private val MutedColor=NexusVisual.muted
 
 @Composable
-private fun NexusSkin(content:@Composable ()->Unit){
+internal fun NexusSkin(content:@Composable ()->Unit){
     val palette=darkColorScheme(
         primary=SilverColor,onPrimary=CanvasColor,
-        secondary=Color(0xFFC1C8D2),surface=CanvasColor,onSurface=IvoryColor,
-        surfaceVariant=PaneColor,onSurfaceVariant=MutedColor,
+        primaryContainer=PaneColor,onPrimaryContainer=IvoryColor,
+        secondary=SilverColor,onSecondary=CanvasColor,secondaryContainer=PaneColor,onSecondaryContainer=IvoryColor,
+        tertiary=SilverColor,onTertiary=CanvasColor,tertiaryContainer=PaneColor,onTertiaryContainer=IvoryColor,
+        surface=CanvasColor,onSurface=IvoryColor,surfaceVariant=PaneColor,onSurfaceVariant=MutedColor,
+        surfaceContainer=PaneColor,surfaceContainerHigh=PaneColor,surfaceContainerHighest=PaneColor,
         outline=BorderColor,background=CanvasColor,onBackground=IvoryColor
     )
-    MaterialTheme(colorScheme=palette,typography=Typography(),content=content)
+    MaterialTheme(colorScheme=palette,typography=Typography(
+        headlineLarge=TextStyle(fontSize=32.sp,lineHeight=38.sp,fontWeight=FontWeight.SemiBold,letterSpacing=(-1.1).sp),
+        titleLarge=TextStyle(fontSize=23.sp,lineHeight=29.sp,fontWeight=FontWeight.SemiBold,letterSpacing=(-0.5).sp),
+        titleMedium=TextStyle(fontSize=16.sp,lineHeight=22.sp,fontWeight=FontWeight.Medium),
+        titleSmall=TextStyle(fontSize=14.sp,lineHeight=20.sp,fontWeight=FontWeight.Medium),
+        bodyLarge=TextStyle(fontSize=16.sp,lineHeight=24.sp),bodyMedium=TextStyle(fontSize=14.sp,lineHeight=21.sp),
+        bodySmall=TextStyle(fontSize=12.sp,lineHeight=18.sp),labelLarge=TextStyle(fontSize=13.sp,lineHeight=19.sp,fontWeight=FontWeight.Medium),
+        labelSmall=TextStyle(fontSize=11.sp,lineHeight=16.sp,fontWeight=FontWeight.Medium)
+    )){
+        Surface(Modifier.fillMaxSize(),color=CanvasColor,contentColor=IvoryColor){content()}
+    }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -292,273 +440,477 @@ private fun NexusSkin(content:@Composable ()->Unit){
 private fun NexusHome(
     records:List<NexusRegistry.Item>,section:String,query:String,onQuery:(String)->Unit,
     category:String,onCategory:(String)->Unit,loading:Boolean,hasMore:Boolean,status:String,
+    cloudMedia:Boolean,cloudAccountScope:String,onStorage:(Boolean,String)->Unit,
+    showSearch:Boolean,onShowSearch:(Boolean)->Unit,
     onMore:()->Unit,onImport:()->Unit,onAcquire:()->Unit,
-    onOpen:(NexusRegistry.Item)->Unit,onRoute:(String)->Unit,
+    onOpen:(NexusRegistry.Item)->Unit,onRoute:(String)->Unit,onReturn:()->Boolean,
     previewEnabled:Boolean,onOpenAt:(NexusRegistry.Item,Long)->Unit,
     onLibraryRefresh:()->Unit,
     onWorkspaceOpen:(Uri,String,String,Int)->Unit
 ){
     val activity=LocalContext.current as Activity
-    val destinations=listOf("Library","Organising","Downloading")
     val contexts=mapOf(
-        "Library" to listOf("Gallery","Books","Videos","Collections","Assets/Files"),
-        "Organising" to listOf("Activity","Taxonomy","Review","Asterion Bridges"),
-        "Downloading" to listOf("Modules","Search","Suggestions","Transfers")
+        "Library" to listOf("Home","Folders"),
+        "Organising" to listOf("Activity","Review"),
+        "Downloading" to listOf("Modules","Suggestions","Search","Creators","Transfers")
     )
-    var libraryContext by rememberSaveable { mutableStateOf("Gallery") }
-    var organisingContext by rememberSaveable { mutableStateOf("Activity") }
-    var downloadingContext by rememberSaveable { mutableStateOf("Search") }
-    var showMore by remember { mutableStateOf(false) }
+    val navigationPrefs=remember(activity){activity.getSharedPreferences("nexus_library_navigation",Context.MODE_PRIVATE)}
+    var libraryContext by rememberSaveable { mutableStateOf(
+        if(section=="Library"||section=="CoreGallery") "Folders" else if(section=="Home") "Home"
+        else navigationPrefs.getString("library_context","Home").orEmpty().takeIf{it in contexts.getValue("Library")} ?: "Home") }
+    var organisingContext by rememberSaveable { mutableStateOf(
+        if(section in contexts.getValue("Organising")) section else
+            navigationPrefs.getString("organising_context","Activity").orEmpty().takeIf{it in contexts.getValue("Organising")} ?: "Activity") }
+    var downloadingContext by rememberSaveable { mutableStateOf(
+        if(section in contexts.getValue("Downloading")) section else
+            navigationPrefs.getString("downloading_context","Modules").orEmpty().takeIf{it in contexts.getValue("Downloading")} ?: "Modules") }
+    LaunchedEffect(section){
+        when(section){
+            "Home" -> libraryContext="Home"
+            "Library","CoreGallery" -> libraryContext="Folders"
+            "Activity","Review" -> organisingContext=section
+            "Modules","Suggestions","Search","Creators","Transfers" -> downloadingContext=section
+        }
+    }
+    LaunchedEffect(libraryContext,organisingContext,downloadingContext){
+        navigationPrefs.edit().putString("library_context",libraryContext)
+            .putString("organising_context",organisingContext)
+            .putString("downloading_context",downloadingContext).apply()
+    }
+    val workspaceStates=rememberSaveableStateHolder()
+    var showMore by rememberSaveable { mutableStateOf(false) }
+    var navigationGroup by rememberSaveable { mutableStateOf("") }
+    var showStorage by remember{mutableStateOf(false)}
+    var showTools by remember{mutableStateOf(false)}
+    var toolGroup by remember{mutableStateOf("")}
+    var chromeVisible by remember{mutableStateOf(true)}
+    var scrollEpoch by remember{mutableIntStateOf(0)}
+    var customizeHome by rememberSaveable { mutableStateOf(false) }
     var showMigration by remember { mutableStateOf(false) }
+    var knowledgeImport by remember { mutableStateOf<String?>(null) }
+    var importingKnowledge by remember { mutableStateOf(false) }
+    val knowledgeScope=rememberCoroutineScope()
+    val characterWorkbook=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()){uri->
+        if(uri!=null&&!importingKnowledge){
+            importingKnowledge=true
+            knowledgeScope.launch{
+                try{
+                    knowledgeImport=kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO){
+                        val resolver=activity.contentResolver
+                        val name=resolver.query(uri,arrayOf(android.provider.OpenableColumns.DISPLAY_NAME),null,null,null)?.use{
+                            if(it.moveToFirst())it.getString(0) else null
+                        }?:"Character Knowledge"
+                        val rows=resolver.openInputStream(uri)?.use { NexusSpreadsheet.characterRows(it) }
+                            ?:error("The selected workbook could not be opened")
+                        val results=com.ailm.android.runtime.StandaloneRuntime.importCharacterWorkbook(name,rows)
+                        val failure=results.firstOrNull{it["ok"]!=true}
+                        if(failure!=null)failure["message"]?.toString()?.take(320)?:"Character import unavailable"
+                        else {
+                            val receipt=results.first()
+                            "Added ${receipt["characters_imported"]} characters. Preserved ${receipt["characters_preserved"]} existing records."+
+                                (receipt["character_conflicts_review"] as? Number)?.toInt()?.takeIf{it>0}
+                                    ?.let{" Kept existing fields in $it conflicting records."}.orEmpty()
+                        }
+                    }
+                }catch(cancelled:kotlinx.coroutines.CancellationException){throw cancelled}
+                catch(failure:Exception){knowledgeImport=failure.message?.take(320)?:"Character import unavailable"}
+                finally{importingKnowledge=false}
+            }
+        }
+    }
+    knowledgeImport?.let{ result ->
+        AlertDialog(onDismissRequest={knowledgeImport=null},title={Text("Character Knowledge")},text={Text(result)},
+            confirmButton={TextButton(onClick={knowledgeImport=null}){Text("Close")}})
+    }
     if(showMigration)NexusMigrationDialog{showMigration=false}
-    var cloudMedia by rememberSaveable { mutableStateOf(true) }
-    var showLocation by remember { mutableStateOf(false) }
-    var showSearch by rememberSaveable { mutableStateOf(false) }
+    var localVideoFeed by rememberSaveable{mutableStateOf(false)}
+    var localBookDeck by rememberSaveable{mutableStateOf(false)}
     val focus=LocalFocusManager.current
     val searchFocus=remember{FocusRequester()}
-    var cloudAccountScope by rememberSaveable { mutableStateOf("") }
-    val sourceAccounts=remember(section){com.openlocal.office.core.FgTeraboxClient.accounts(activity)}
-    val effectiveCloudScope=cloudAccountScope.takeIf{candidate->sourceAccounts.any{it.scope==candidate}}.orEmpty()
+    val sourceAccounts=remember(section,previewEnabled,showStorage){com.openlocal.office.core.FgTeraboxClient.accounts(activity)}
+    // A disconnected explicit account never silently expands into all accounts.
+    val effectiveCloudScope=cloudAccountScope
+    val coreContext=section.startsWith("Core:")
     val cloudContext=section=="Cloud"||section=="CloudConnect"
-    val cloudGallery=section=="CoreGallery"&&cloudMedia
-    val cloudContent=cloudMedia&&(section=="CoreGallery"||(section=="Library"&&category in listOf("Books","Videos","Assets")))
+    val acquisitionModule = AcquisitionModule.forRoute(section)
+    val coreInLibrary=section in setOf("Core:LibraryBrowser","Core:FolderBrowser","Core:Search","Core:AdvancedSearch","Core:SemanticSearch","Core:CharacterPage","Core:SeriesPage","Core:ImageViewer","Core:Collections")
+    val cloudContent=cloudMedia&&(section=="CoreGallery"||section=="Library")
     val librarySearch=cloudContent||section=="Library"
-    val destination=when(section){
+    val episodeContext=section=="EpisodeAssembly"
+    val destination=when{
+        acquisitionModule != null || section.startsWith("Indexed sources:") -> "Downloading"
+        coreContext->if(coreInLibrary)"Library" else "Organising"
+        else->when(section){
         "Organize","Intelligence","Activity","Taxonomy","Review","Asterion Bridges"->"Organising"
-        "Modules","Search","Suggestions","Transfers"->"Downloading"
+        "Modules","Search","Suggestions","Transfers","Creators","Indexed sources"->"Downloading"
         else->"Library"
+        }
     }
     val context=when(destination){
         "Organising"->organisingContext
         "Downloading"->downloadingContext
         else->libraryContext
     }
+    var specialistOrigin by rememberSaveable{mutableStateOf("")}
+    fun openSpecialist(route:String){
+        if(route.startsWith("Core:")&&com.ailm.android.ui.navigation.AppDestination.entries.none{it.name==route.substringAfter(":")}){
+            android.widget.Toast.makeText(activity,"Unavailable destination",android.widget.Toast.LENGTH_SHORT).show();return
+        }
+        if(route!=section){
+            if(!coreContext&&acquisitionModule==null)specialistOrigin=section
+            onRoute(route)
+        }
+    }
     fun select(target:String,choice:String){
-        if(choice!=context){focus.clearFocus();showSearch=false;if(query.isNotEmpty())onQuery("")}
+        specialistOrigin=""
+        focus.clearFocus() // Activity snapshots old query/filter/account before switching.
         when(target){
             "Library"->{
                 libraryContext=choice
-                if(choice=="Gallery"){onCategory("Images");onRoute("CoreGallery")}
-                else if(choice=="Collections")onRoute("Collections")
-                else{
-                    onCategory(when(choice){
-                        "Gallery"->"Images"
-                        "Assets/Files"->"Assets"
-                        else->choice
-                    })
-                    onRoute("Library")
-                }
+                onRoute(if(choice=="Home")"Home" else "Library")
             }
-            "Organising"->{organisingContext=choice;onRoute(choice)}
+            "Organising"->{
+                if(choice in contexts.getValue("Organising"))organisingContext=choice
+                onRoute(choice)
+            }
             "Downloading"->{downloadingContext=choice;onRoute(choice)}
         }
     }
-    androidx.activity.compose.BackHandler(enabled=cloudContext||showSearch){
-        if(cloudContext)select("Library",libraryContext)
-        else{focus.clearFocus();showSearch=false;onQuery("")}
+    // Navigation is an on-demand overlay. No section header, tab strip or
+    // bottom bar consumes the content viewport. A deliberate corner swipe
+    // reveals navigation; Android Back returns to the preceding workspace.
+    androidx.activity.compose.BackHandler{
+        when{
+            showMore->{if(navigationGroup.isNotEmpty())navigationGroup="" else showMore=false}
+            showStorage->showStorage=false
+            showTools->{showTools=false;toolGroup=""}
+            showSearch->{focus.clearFocus();onShowSearch(false);onQuery("")}
+            else->if(!onReturn()){chromeVisible=true;navigationGroup="";showMore=true}
+        }
     }
-    Column(Modifier.fillMaxSize().background(CanvasColor).systemBarsPadding()){
-            Column(Modifier.padding(horizontal=14.dp).padding(top=5.dp)){
-                Row(Modifier.fillMaxWidth().heightIn(min=56.dp),verticalAlignment=Alignment.CenterVertically){
-                    val swipeChoices=contexts.getValue(destination)
-                    Text(destination,color=IvoryColor,fontSize=25.sp,
-                        fontWeight=FontWeight.SemiBold,letterSpacing=(-0.7).sp,
-                        maxLines=1,overflow=TextOverflow.Ellipsis,
-                        modifier=Modifier.weight(1f).pointerInput(destination,context){
-                            var dx=0f
-                            detectHorizontalDragGestures(onDragStart={dx=0f},onDragEnd={
-                                val next=swipeChoices.indexOf(context)+if(dx<0)1 else -1
-                                if(kotlin.math.abs(dx)>64.dp.toPx()&&next in swipeChoices.indices)select(destination,swipeChoices[next])
-                            }){change,amount->change.consume();dx+=amount}
-                        })
-                    if(destination=="Library"&&!cloudContext){
-                        Box{
-                            TextButton(onClick={showLocation=true},modifier=Modifier.widthIn(max=124.dp),contentPadding=PaddingValues(horizontal=8.dp)){
-                                Text(if(cloudMedia)sourceAccounts.firstOrNull{it.scope==effectiveCloudScope}?.label?:"TeraBox" else "On device",fontSize=13.sp,maxLines=1,overflow=TextOverflow.Ellipsis)
-                                Spacer(Modifier.width(5.dp));NexusActionMark("Chevron",MutedColor,12)
-                            }
-                            DropdownMenu(expanded=showLocation,onDismissRequest={showLocation=false}){
-                                DropdownMenuItem(text={Text("All TeraBox accounts")},onClick={showLocation=false;cloudMedia=true;cloudAccountScope=""})
-                                sourceAccounts.forEach{account->DropdownMenuItem(text={Text(account.label)},onClick={showLocation=false;cloudMedia=true;cloudAccountScope=account.scope})}
-                                DropdownMenuItem(text={Text("On device")},onClick={showLocation=false;cloudMedia=false})
-                                DropdownMenuItem(text={Text("Folders and accounts")},onClick={showLocation=false;onRoute("Cloud")})
-                            }
-                        }
-                    }
-                    if(cloudContext)IconButton(onClick={select("Library",libraryContext)}){
-                        NexusActionMark("Back",SilverColor,22,"Back to Library")
-                    }
-                    if(librarySearch)IconButton(onClick={
-                        showSearch=!showSearch
-                        if(!showSearch){focus.clearFocus();onQuery("")}
-                    }){NexusActionMark(if(showSearch)"Close" else "Search",SilverColor,22,if(showSearch)"Close search" else "Search Library")}
-                    if(destination=="Library"&&context=="Videos")TextButton(onClick={onRoute("EpisodeAssembly")}){Text("Assemble")}
-                    if(destination=="Downloading"&&context=="Search")
-                        TextButton(onClick=onAcquire){Text("Direct URL")}
-                    Box{
-                        IconButton(onClick={showMore=true}){NexusActionMark("More",SilverColor,22,"More actions")}
-                        DropdownMenu(expanded=showMore,onDismissRequest={showMore=false}){
-                            if(destination=="Organising")DropdownMenuItem(text={Text("Automatic cloud organization")},onClick={showMore=false;NexusOrganizationActions.show(activity)})
-                            if(destination=="Organising")DropdownMenuItem(text={Text("Cloud move history")},onClick={showMore=false;NexusCloudActions.history(activity)})
-                            if(destination=="Library")DropdownMenuItem(text={Text("Import file")},onClick={showMore=false;onImport()})
-                            if(destination=="Organising")DropdownMenuItem(text={Text("Migrate donor data")},onClick={showMore=false;showMigration=true})
-                            DropdownMenuItem(text={Text("Runtime diagnostics")},onClick={
-                                showMore=false;onRoute("Intelligence")
-                            })
-                        }
-                    }
+    val openNavigation by rememberUpdatedState(newValue={chromeVisible=true;navigationGroup="";showMore=true})
+    val scrollObserver=remember{
+        object:NestedScrollConnection{
+            override fun onPreScroll(available:Offset,source:NestedScrollSource):Offset{
+                if(kotlin.math.abs(available.y)>1f||kotlin.math.abs(available.x)>1f){
+                    chromeVisible=false;scrollEpoch++
                 }
-                val choices=contexts.getValue(destination)
-                if(!cloudContext)NexusSectionRail(choices,context){select(destination,it)}
-                if(librarySearch&&showSearch){
-                    LaunchedEffect(Unit){searchFocus.requestFocus()}
-                    OutlinedTextField(value=query,onValueChange=onQuery,singleLine=true,
-                        placeholder={Text("Search "+context.lowercase(),fontSize=14.sp)},
-                        leadingIcon={NexusActionMark("Search",MutedColor,18)},
-                        trailingIcon={if(query.isNotEmpty())IconButton(onClick={onQuery("")}){NexusActionMark("Close",MutedColor,18,"Clear search")}},
-                        modifier=Modifier.fillMaxWidth().padding(vertical=5.dp).focusRequester(searchFocus),
-                        shape=RoundedCornerShape(15.dp))
-                }
-                if(section=="Library"&&!cloudMedia&&(status.contains("failed",true)||status.contains("unavailable",true)))
-                    Text("The selected media could not be loaded. Retry from the Library.",color=MutedColor,fontSize=12.sp)
+                return Offset.Zero
             }
-            if(cloudContent){
+        }
+    }
+    LaunchedEffect(scrollEpoch){if(scrollEpoch>0){kotlinx.coroutines.delay(750L);chromeVisible=true}}
+    LaunchedEffect(section){chromeVisible=true;showMore=false;showStorage=false;showTools=false;toolGroup=""}
+    val mediaWorkspace=section in setOf("Home","Library","CoreGallery","Collections")
+    CompositionLocalProvider(LocalNexusChromeVisible provides (!showSearch&&(chromeVisible||showMore||showTools||showStorage))){
+    Box(Modifier.fillMaxSize().background(CanvasColor).imePadding().nestedScroll(scrollObserver)
+        .semantics{customActions=listOf(CustomAccessibilityAction("Open navigation"){navigationGroup="";showMore=true;true})}
+        .pointerInput(Unit){
+            awaitEachGesture{
+                val down=awaitFirstDown(requireUnconsumed=false,pass=androidx.compose.ui.input.pointer.PointerEventPass.Initial)
+                // Observe a narrow corner, not the general scroll/swipe surface.
+                if(down.position.x<=52.dp.toPx()&&down.position.y<=40.dp.toPx()){
+                    val origin=down.position
+                    do{
+                        val event=awaitPointerEvent(androidx.compose.ui.input.pointer.PointerEventPass.Initial)
+                        val change=event.changes.firstOrNull{it.id==down.id}?:break
+                        val delta=change.position-origin
+                        if(change.pressed&&delta.x>=64.dp.toPx()&&kotlin.math.abs(delta.y)<=40.dp.toPx()){
+                            change.consume();openNavigation();break
+                        }
+                    }while(event.changes.any{it.pressed})
+                }
+            }
+        }){
+        Column(Modifier.fillMaxSize().then(if(!mediaWorkspace||showSearch)Modifier.systemBarsPadding() else Modifier)
+            .then(if(!mediaWorkspace)Modifier.padding(bottom=52.dp) else Modifier)){
+            if(librarySearch&&showSearch){
+                LaunchedEffect(Unit){searchFocus.requestFocus()}
+                OutlinedTextField(value=query,onValueChange=onQuery,singleLine=true,
+                    placeholder={Text("Search Library",fontSize=14.sp)},
+                    leadingIcon={NexusActionMark("Search",MutedColor,18)},
+                    trailingIcon={IconButton(onClick={focus.clearFocus();onShowSearch(false);onQuery("")}){
+                        NexusActionMark("Close",MutedColor,18,"Close search")
+                    }},modifier=Modifier.fillMaxWidth().padding(horizontal=8.dp,vertical=2.dp).focusRequester(searchFocus),
+                    shape=RoundedCornerShape(15.dp))
+            }
+            workspaceStates.SaveableStateProvider(section+":"+cloudMedia+":"+effectiveCloudScope){
+            if(section=="Home"){
+                NexusLibraryHome(Modifier.weight(1f).fillMaxWidth().statusBarsPadding().navigationBarsPadding().padding(bottom=60.dp),previewEnabled,
+                    onRoute={route->
+                        when(route){
+                            "Folders"->select("Library","Folders")
+                            "Images","Videos","Books"->{select("Library","Folders");onCategory(route)}
+                            "Suggestions"->select("Downloading","Suggestions")
+                            "Review"->select("Organising","Review")
+                            else->onRoute(route)
+                        }
+                    },onRead=onWorkspaceOpen,customization=customizeHome,onCloseCustomization={customizeHome=false})
+            }else if(cloudContent){
                 Box(Modifier.weight(1f).fillMaxWidth()){
-                    NexusCloudMediaPane(if(cloudGallery)"Gallery" else category,query,previewEnabled,effectiveCloudScope,onWorkspaceOpen){onRoute("CloudConnect")}
+                    NexusCloudMediaPane(category,query,previewEnabled,effectiveCloudScope,onWorkspaceOpen,
+                        onCategory=onCategory,
+                        onClearQuery={focus.clearFocus();onShowSearch(false);onQuery("")}){onRoute("CloudConnect")}
                 }
             }else if(section=="Library"){
-            BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()){
-                val columns=when{
+            NexusDeviceFolders(category,query,Modifier.weight(1f).fillMaxWidth(),onWorkspaceOpen){
+            BoxWithConstraints(Modifier.fillMaxSize()){
+                val defaultColumns=when{
                     maxWidth>=1180.dp->5
                     maxWidth>=920.dp->4
-                    maxWidth>=680.dp->3
-                    else->2
+                    else->3
+                }
+                var columns by rememberSaveable{mutableIntStateOf(defaultColumns)}
+                var selected by rememberSaveable{mutableStateOf(emptyList<Long>())}
+                var lastVisible by remember{mutableIntStateOf(-1)}
+                val visibleRecords=records.filter{categoryMatch(it.mime,category)}
+                LaunchedEffect(visibleRecords.map{it.locationId}){
+                    selected=selected.filter{id->visibleRecords.any{it.locationId==id}}
+                }
+                val choose:(NexusRegistry.Item)->Unit={item->
+                    selected=if(item.locationId in selected)selected-item.locationId else selected+item.locationId
+                }
+                val details:(NexusRegistry.Item)->Unit={item->
+                    NexusFileDetails.show(activity,NexusLibraryProvider.uriForItem(activity,item),item.mime,item.displayName)
                 }
                 val visible=records.filter{categoryMatch(it.mime,category)}
-                // First visual original becomes the wide gallery feature; no
-                // fake artwork, file duplication or alternate data source.
-                val hero=visible.firstOrNull{
-                    it.mime.startsWith("image/")||it.mime.startsWith("video/")
+                LaunchedEffect(lastVisible,visible.size,hasMore,loading,category){
+                    if(lastVisible>=0&&lastVisible>=visible.lastIndex-5&&hasMore&&!loading&&(!(category=="Videos"&&localVideoFeed)&&!(category=="Books"&&localBookDeck)))onMore()
                 }
-                if(category=="Videos"&&visible.isNotEmpty()){
+                if(category=="Videos"&&localVideoFeed&&visible.isNotEmpty()){
                     NexusVideoFeed(visible,previewEnabled,onOpenAt,hasMore,loading,onMore)
-                }else if(category=="Books"&&visible.isNotEmpty()){
+                }else if(category=="Books"&&localBookDeck&&visible.isNotEmpty()){
                     NexusBookCoverFlow(visible,onOpen,hasMore,loading,onMore)
-                }else LazyVerticalGrid(
-                    columns=GridCells.Fixed(columns),
-                    modifier=Modifier.fillMaxSize(),
-                    contentPadding=PaddingValues(start=3.dp,end=3.dp,top=3.dp,bottom=18.dp),
-                    horizontalArrangement=Arrangement.spacedBy(4.dp),
-                    verticalArrangement=Arrangement.spacedBy(4.dp)
-                ){
-                    items(visible,key={it.locationId},
-                        span={item->
-                            if(item.locationId==hero?.locationId&&columns<=3)
-                                GridItemSpan(maxLineSpan)
-                            else GridItemSpan(1)
-                        }){item->
-                        NexusContentCard(item,
-                            featured=item.locationId==hero?.locationId&&columns<=3){
-                            onOpen(item)
-                        }
+                }else if(category=="Videos"){
+                    NexusTwoColumnVideoGrid(visible,Modifier.fillMaxSize(),
+                        keyOf={it.locationId.toString()+":"+it.sha256},onVisible={lastVisible=it},
+                        autoplayEnabled=previewEnabled&&selected.isEmpty(),
+                        footer={if(loading)LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp))
+                            if(hasMore&&!loading)TextButton(onClick=onMore){Text("More files")}
+                            Spacer(Modifier.navigationBarsPadding().height(64.dp))}){item,active->
+                        val ctx=LocalContext.current
+                        val preview by key(item.sha256,item.locationId){produceState<Bitmap?>(null,item.sha256,item.locationId){
+                            value=kotlinx.coroutines.runInterruptible(Dispatchers.IO){NexusContentThumbnail.load(ctx,item)}
+                        }}
+                        NexusVideoTile(item.displayName,preview,item.locationId in selected,
+                            {if(selected.isNotEmpty())choose(item)else onOpen(item)},{choose(item)},
+                            uri=NexusLibraryProvider.uriForItem(ctx,item),autoplay=active,
+                            onOpenAt={position->if(selected.isNotEmpty())choose(item)else onOpenAt(item,position)})
                     }
-                    if(visible.isEmpty()){
-                        item(span={GridItemSpan(maxLineSpan)}){
-                            Column(Modifier.fillMaxWidth().padding(vertical=65.dp),
-                                horizontalAlignment=Alignment.CenterHorizontally){
-                                Text("No matching indexed files",fontSize=17.sp,color=IvoryColor)
-                                Text("Import a file or select an original source",
-                                    fontSize=13.sp,color=MutedColor,
-                                    modifier=Modifier.padding(top=6.dp))
+                }else Box(Modifier.fillMaxSize()){
+                    NexusAdaptiveGallery(visible,columns,{columns=it},Modifier.fillMaxSize(),
+                        keyOf={it.locationId.toString()+":"+it.sha256},
+                        initialRatio={item->if(item.mime.startsWith("video/"))16f/9f else if(item.mime.startsWith("image/"))1f else 3.8f},
+                        onVisible={lastVisible=it},footer={
+                            if(visible.isEmpty())Text("No matching indexed files",fontSize=13.sp,color=MutedColor,modifier=Modifier.padding(12.dp))
+                            if(loading)LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp))
+                            if(hasMore&&!loading)TextButton(onClick=onMore,modifier=Modifier.fillMaxWidth()){Text("More files")}
+                        }){item,cellSize,onRatio->
+                            NexusContentCard(item,selected=item.locationId in selected,cellSize=cellSize,onRatio=onRatio,onLongClick={choose(item)}){
+                                if(selected.isNotEmpty())choose(item) else onOpen(item)
                             }
-                        }
                     }
-                    if(hasMore){
-                        item(span={GridItemSpan(maxLineSpan)}){
-                            OutlinedButton(onClick=onMore,
-                                modifier=Modifier.fillMaxWidth().heightIn(min=50.dp),
-                                enabled=!loading,
-                                shape=RoundedCornerShape(14.dp)){
-                                Text(if(loading)"Loading" else "Load more indexed items")
-                            }
+                    if(selected.isNotEmpty())NexusFloatingPill(Modifier.align(Alignment.BottomStart).navigationBarsPadding().padding(8.dp)){
+                        val chosen=visible.filter{it.locationId in selected}
+                        NexusFloatingAction("Close","Clear selection"){selected=emptyList()}
+                        NexusFloatingAction("Review","Select all loaded files"){selected=visible.map{it.locationId}}
+                        if(chosen.size==1)NexusFloatingAction("More","File actions"){details(chosen.single())}
+                        if(chosen.size>1&&chosen.all{it.mime.startsWith("video/")}){
+                            TextButton(onClick={
+                                val ordered=selected.mapNotNull{id->chosen.firstOrNull{it.locationId==id}}
+                                NexusVideoEditActivity.open(activity,ordered.map{it.sha256},"Compilation",true,true)
+                            }){Text("Assemble")}
                         }
                     }
                 }
+            }
             }
             } else {
                 Box(Modifier.weight(1f).fillMaxWidth()){
                     NexusWorkspace(section=section,onOpen=onWorkspaceOpen,
                         onLibraryRefresh=onLibraryRefresh,onCoreRoute={target->
                             when(target){
-                                "CoreGallery"->select("Library","Gallery")
-                                "Collections"->select("Library","Collections")
+                                "CoreGallery"->select("Library","Folders")
+                                "Collections"->onRoute("Collections")
                                 "Cloud"->onRoute("Cloud")
                                 "ReturnLibrary"->select("Library",libraryContext)
+                                "Back"->{focus.clearFocus();if(!onReturn())select("Library","Home")}
                                 "Activity","Taxonomy","Review"->select("Organising",target)
+                                "Creators"->onRoute("Creators")
+                                "Suggestions","Search","Modules","Transfers"->select("Downloading",target)
                                 "Intelligence"->onRoute("Intelligence")
+                                else->if(target.startsWith("Core:")||AcquisitionModule.forRoute(target)!=null)openSpecialist(target)
+                                else android.widget.Toast.makeText(activity,"Unavailable destination: "+target,android.widget.Toast.LENGTH_LONG).show()
                             }
                         })
                 }
             }
-            Surface(modifier=Modifier.fillMaxWidth().padding(horizontal=16.dp,vertical=8.dp),
-                shape=RoundedCornerShape(24.dp),color=PaneColor,
-                border=BorderStroke(0.65.dp,BorderColor),shadowElevation=8.dp){
-                Row(Modifier.fillMaxWidth().heightIn(min=66.dp).selectableGroup().padding(horizontal=5.dp,vertical=3.dp),
-                    verticalAlignment=Alignment.CenterVertically){
-                    destinations.forEach{name->
-                        val selected=destination==name
-                        Column(Modifier.weight(1f).clip(RoundedCornerShape(19.dp))
-                            .selectable(selected=selected,role=Role.Tab,onClick={
-                                select(name,when(name){
-                                    "Library"->libraryContext
-                                    "Organising"->organisingContext
-                                    else->downloadingContext
+            }
+        }
+        if(mediaWorkspace&&!showSearch){
+            // Contrast only at the system-bar insets; the gallery itself
+            // continues underneath. These boxes are not touch targets.
+            Box(Modifier.align(Alignment.TopCenter).fillMaxWidth().windowInsetsTopHeight(WindowInsets.statusBars)
+                .background(Brush.verticalGradient(listOf(Color.Black.copy(alpha=.68f),Color.Transparent))))
+            Box(Modifier.align(Alignment.BottomCenter).fillMaxWidth().windowInsetsBottomHeight(WindowInsets.navigationBars)
+                .background(Brush.verticalGradient(listOf(Color.Transparent,Color.Black.copy(alpha=.72f)))))
+        }
+        // Only small, independently anchored menus; no permanent reserved
+        // toolbar or modal command board. Controls are restored after scrolling.
+        val controlsModifier=Modifier.align(Alignment.BottomEnd).navigationBarsPadding().padding(end=12.dp,bottom=10.dp)
+        AnimatedVisibility(visible=(!librarySearch||!showSearch)&&(chromeVisible||showMore||showTools||showStorage),
+            modifier=controlsModifier,enter=fadeIn(tween(100)),exit=fadeOut(tween(120))){
+            NexusFloatingPill{
+                if(destination=="Library")Box{
+                    NexusFloatingAction("Cloud","Storage"){showMore=false;showTools=false;showStorage=true}
+                    DropdownMenu(expanded=showStorage,onDismissRequest={showStorage=false}){
+                        DropdownMenuItem(text={Text("All TeraBox accounts")},onClick={
+                            showStorage=false;libraryContext="Folders";onStorage(true,"")
+                        })
+                        sourceAccounts.forEach{account->DropdownMenuItem(text={Text(account.label)},onClick={
+                            showStorage=false;libraryContext="Folders";onStorage(true,account.scope)
+                        })}
+                        DropdownMenuItem(text={Text("On device")},onClick={showStorage=false;libraryContext="Folders";onStorage(false,cloudAccountScope)})
+                        DropdownMenuItem(text={Text("Manage accounts")},onClick={showStorage=false;openSpecialist("CloudConnect")})
+                    }
+                }
+                if(destination=="Library"||destination=="Downloading"){
+                    NexusFloatingAction("Search",if(destination=="Library")"Search Library" else "External search"){
+                        if(destination=="Library"){
+                            if(!librarySearch)select("Library","Folders")
+                            onShowSearch(true)
+                        }else select("Downloading","Search")
+                    }
+                }else NexusFloatingAction("Review","Review"){select("Organising","Review")}
+                Box{
+                    NexusFloatingAction("Menu","Switch workspace"){showStorage=false;showTools=false;navigationGroup=destination;showMore=true}
+                    DropdownMenu(expanded=showMore,onDismissRequest={showMore=false;navigationGroup=""},
+                        modifier=Modifier.widthIn(min=176.dp,max=240.dp)){
+                        if(navigationGroup.isEmpty()){
+                            DropdownMenuItem(text={Text("Library")},onClick={navigationGroup="Library"})
+                            DropdownMenuItem(text={Text("Organising")},onClick={navigationGroup="Organising"})
+                            DropdownMenuItem(text={Text("Downloading")},onClick={navigationGroup="Downloading"})
+                        }else{
+                            DropdownMenuItem(text={Row(verticalAlignment=Alignment.CenterVertically){
+                                NexusActionMark("Back",NexusVisual.muted,18)
+                                Spacer(Modifier.width(10.dp))
+                                Text(navigationGroup,color=NexusVisual.muted,fontWeight=FontWeight.Medium)
+                            }},onClick={navigationGroup=""})
+                            contexts[navigationGroup].orEmpty().forEach{choice->
+                                val current=navigationGroup==destination&&choice==context
+                                DropdownMenuItem(text={
+                                    Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
+                                        Text(if(choice=="Transfers")"Downloads" else choice,Modifier.weight(1f),
+                                            fontWeight=if(current)FontWeight.SemiBold else FontWeight.Normal)
+                                        if(current)NexusActionMark("Review",NexusVisual.silver,18)
+                                    }
+                                },onClick={
+                                    val group=navigationGroup
+                                    showMore=false;navigationGroup=""
+                                    select(group,choice)
                                 })
-                            }).heightIn(min=60.dp).padding(vertical=7.dp),
-                            horizontalAlignment=Alignment.CenterHorizontally,
-                            verticalArrangement=Arrangement.Center){
-                            NexusNavigationMark(name,if(selected)SilverColor else MutedColor)
-                            Spacer(Modifier.height(4.dp))
-                            Text(name,fontSize=11.sp,fontWeight=if(selected)FontWeight.SemiBold else FontWeight.Normal,
-                                color=if(selected)IvoryColor else MutedColor,maxLines=1)
-                            Spacer(Modifier.height(4.dp))
-                            Box(Modifier.width(18.dp).height(2.dp).clip(RoundedCornerShape(2.dp))
-                                .background(if(selected)SilverColor else Color.Transparent))
+                            }
+                        }
+                    }
+                }
+                Box{
+                    NexusFloatingAction("More","Current view options"){showStorage=false;showMore=false;toolGroup="";showTools=true}
+                    DropdownMenu(expanded=showTools,onDismissRequest={showTools=false;toolGroup=""}){
+                        fun done(action:()->Unit){showTools=false;toolGroup="";action()}
+                        if(toolGroup.isNotEmpty()){
+                            DropdownMenuItem(text={Text("Back")},onClick={toolGroup=""})
+                        }
+                        when(toolGroup){
+                            "filters"->{
+                                listOf("All","Images","Books","Videos","Audio","Assets","Other").forEach{kind->
+                                    DropdownMenuItem(text={Text(if(kind=="All")"All files" else kind)},onClick={done{onCategory(kind)}})
+                                }
+                                if(category=="Books"||category=="Videos")DropdownMenuItem(
+                                    text={Text(if(category=="Books") {if(localBookDeck)"Files" else "Covers"} else {if(localVideoFeed)"Grid" else "Playback feed"})},
+                                    onClick={done{if(category=="Books")localBookDeck=!localBookDeck else localVideoFeed=!localVideoFeed}})
+                            }
+                            "library"->{
+                                DropdownMenuItem(text={Text("Import file")},onClick={done(onImport)})
+                                DropdownMenuItem(text={Text("Collections")},onClick={done{onRoute("Collections")}})
+                                DropdownMenuItem(text={Text("Assemble episodes")},onClick={done{onRoute("EpisodeAssembly")}})
+                                DropdownMenuItem(text={Text("Artwork preference suggestions")},onClick={done{onRoute("Preference suggestions")}})
+                                DropdownMenuItem(text={Text("Artwork tools")},onClick={toolGroup="artwork"})
+                            }
+                            "artwork"->{
+                                listOf("Indexed artwork" to "LibraryBrowser","Manage artwork folders" to "FolderBrowser",
+                                    "Advanced artwork search" to "AdvancedSearch","Visual similarity search" to "SemanticSearch",
+                                    "Character recognition history" to "CharacterPage","Series recognition history" to "SeriesPage").forEach{(label,route)->
+                                    DropdownMenuItem(text={Text(label)},onClick={done{openSpecialist("Core:"+route)}})
+                                }
+                            }
+                            "knowledge"->{
+                                DropdownMenuItem(text={Text("Taxonomy")},onClick={done{onRoute("Taxonomy")}})
+                                DropdownMenuItem(text={Text(if(importingKnowledge)"Importing Character Knowledge…" else "Import Character Knowledge")},
+                                    enabled=!importingKnowledge,onClick={done{
+                                        characterWorkbook.launch(arrayOf(NexusSpreadsheet.XLSX,"application/zip","application/x-zip-compressed"))
+                                    }})
+                                listOf("Recognition results" to "RecognitionResults","Fusion knowledge" to "FusionDatabase",
+                                    "Models and learning" to "PluginManager","Statistics" to "Statistics").forEach{(label,route)->
+                                    DropdownMenuItem(text={Text(label)},onClick={done{openSpecialist("Core:"+route)}})
+                                }
+                            }
+                            "processing"->{
+                                DropdownMenuItem(text={Text("Automatic cloud organization")},onClick={done{NexusOrganizationActions.show(activity)}})
+                                DropdownMenuItem(text={Text("Cloud move history")},onClick={done{NexusCloudActions.history(activity)}})
+                                DropdownMenuItem(text={Text("Migrate donor data")},onClick={done{showMigration=true}})
+                                DropdownMenuItem(text={Text("Asterion integrations")},onClick={done{onRoute("Asterion Bridges")}})
+                                listOf("Bulk operations" to "BulkOperations","Processing history" to "Logs","Settings" to "Settings").forEach{(label,route)->
+                                    DropdownMenuItem(text={Text(label)},onClick={done{openSpecialist("Core:"+route)}})
+                                }
+                            }
+                            else->when(destination){
+                                "Library"->{
+                                    if(section=="Home")DropdownMenuItem(text={Text("Customize Home")},onClick={done{customizeHome=true}})
+                                    if(section=="Library"&&!cloudMedia)DropdownMenuItem(text={Text("Filter / layout")},onClick={toolGroup="filters"})
+                                    DropdownMenuItem(text={Text("Library tools")},onClick={toolGroup="library"})
+                                }
+                                "Downloading"->{
+                                    DropdownMenuItem(text={Text("Acquire direct URL")},onClick={done(onAcquire)})
+                                    if(section!="Indexed sources"&&!section.startsWith("Indexed sources:"))
+                                        DropdownMenuItem(text={Text("Indexed providers")},onClick={done{
+                                            specialistOrigin=section
+                                            onRoute(acquisitionModule?.indexedArea?.let{"Indexed sources:"+it}?:"Indexed sources")
+                                        }})
+                                }
+                                else->{
+                                    DropdownMenuItem(text={Text("Knowledge")},onClick={toolGroup="knowledge"})
+                                    DropdownMenuItem(text={Text("Processing tools")},onClick={toolGroup="processing"})
+                                }
+                            }
                         }
                     }
                 }
             }
-    }
-}
-
-@Composable
-private fun NexusSectionRail(choices:List<String>,selected:String,onSelect:(String)->Unit){
-    val state=rememberLazyListState()
-    LaunchedEffect(selected,choices){val i=choices.indexOf(selected);if(i>=0)state.animateScrollToItem((i-1).coerceAtLeast(0))}
-    Column(Modifier.fillMaxWidth()){
-        LazyRow(state=state,modifier=Modifier.fillMaxWidth().selectableGroup(),
-            contentPadding=PaddingValues(horizontal=0.dp),horizontalArrangement=Arrangement.spacedBy(4.dp)){
-            itemsIndexed(choices,key={_,value->value}){_,choice->
-                val active=choice==selected
-                Column(Modifier.heightIn(min=48.dp).clip(RoundedCornerShape(6.dp))
-                    .selectable(selected=active,role=Role.Tab,onClick={onSelect(choice)})
-                    .padding(horizontal=13.dp),horizontalAlignment=Alignment.CenterHorizontally,
-                    verticalArrangement=Arrangement.Center){
-                    Spacer(Modifier.height(3.dp))
-                    Text(choice,fontSize=13.sp,fontWeight=if(active)FontWeight.SemiBold else FontWeight.Normal,
-                        color=if(active)IvoryColor else MutedColor,maxLines=1)
-                    Spacer(Modifier.height(9.dp))
-                    Box(Modifier.width(24.dp).height(2.dp).clip(RoundedCornerShape(3.dp))
-                        .background(if(active)SilverColor else Color.Transparent))
-                }
-            }
         }
-        HorizontalDivider(color=BorderColor.copy(alpha=0.48f),thickness=0.5.dp)
+    }
+    }
+}
+
+internal val LocalNexusChromeVisible=staticCompositionLocalOf{true}
+
+@Composable
+internal fun NexusFloatingPill(modifier:Modifier=Modifier,content:@Composable RowScope.()->Unit){
+    Surface(modifier=modifier,shape=RoundedCornerShape(28.dp),
+        color=NexusVisual.panel.copy(alpha=.98f),shadowElevation=2.dp,
+        border=BorderStroke(.6.dp,NexusVisual.border)){
+        Row(verticalAlignment=Alignment.CenterVertically,content=content)
     }
 }
 
 @Composable
-private fun NexusActionMark(name:String,tint:Color,diameter:Int,description:String?=null){
+internal fun NexusFloatingAction(name:String,description:String,onClick:()->Unit){
+    IconButton(onClick=onClick,modifier=Modifier.size(44.dp)){
+        NexusActionMark(name,NexusVisual.text,21,description)
+    }
+}
+
+@Composable
+internal fun NexusActionMark(name:String,tint:Color,diameter:Int,description:String?=null){
     val label=if(description==null)Modifier else Modifier.semantics{contentDescription=description}
     Canvas(Modifier.size(diameter.dp).then(label)){
         val u=size.width/24f
@@ -566,35 +918,18 @@ private fun NexusActionMark(name:String,tint:Color,diameter:Int,description:Stri
             androidx.compose.ui.geometry.Offset(x1*u,y1*u),androidx.compose.ui.geometry.Offset(x2*u,y2*u),
             1.8f*u,cap=androidx.compose.ui.graphics.StrokeCap.Round)
         when(name){
+            "Menu"->{for(y in listOf(6f,12f,18f))line(4f,y,20f,y)}
+            "Filter"->{line(4f,5f,20f,5f);line(7f,12f,17f,12f);line(10f,19f,14f,19f)}
+            "Review"->{line(4f,12f,9f,17f);line(9f,17f,20f,6f)}
+            "Info"->{drawCircle(tint,9f*u,androidx.compose.ui.geometry.Offset(12f*u,12f*u),style=androidx.compose.ui.graphics.drawscope.Stroke(1.7f*u));line(12f,11f,12f,17f);drawCircle(tint,1.1f*u,androidx.compose.ui.geometry.Offset(12f*u,7f*u))}
+            "Cloud"->{val p=androidx.compose.ui.graphics.Path().apply{moveTo(6f*u,19f*u);cubicTo(0f*u,19f*u,1f*u,9f*u,7f*u,10f*u);cubicTo(7f*u,2f*u,18f*u,2f*u,18f*u,11f*u);cubicTo(24f*u,11f*u,24f*u,19f*u,18f*u,19f*u);close()};drawPath(p,tint,style=androidx.compose.ui.graphics.drawscope.Stroke(1.7f*u))}
             "Search"->{drawCircle(tint,6.7f*u,androidx.compose.ui.geometry.Offset(10.3f*u,10.3f*u),style=androidx.compose.ui.graphics.drawscope.Stroke(1.8f*u));line(15.3f,15.3f,21f,21f)}
             "Close"->{line(5f,5f,19f,19f);line(19f,5f,5f,19f)}
+            "Add"->{line(12f,4f,12f,20f);line(4f,12f,20f,12f)}
+            "Folder"->{line(3f,6f,10f,6f);line(10f,6f,13f,9f);line(13f,9f,21f,9f);line(21f,9f,21f,20f);line(21f,20f,3f,20f);line(3f,20f,3f,6f)}
             "Back"->{line(20f,12f,4f,12f);line(4f,12f,11f,5f);line(4f,12f,11f,19f)}
             "Chevron"->{line(4f,8f,12f,16f);line(12f,16f,20f,8f)}
             else->{for(y in listOf(5f,12f,19f))drawCircle(tint,1.8f*u,androidx.compose.ui.geometry.Offset(12f*u,y*u))}
-        }
-    }
-}
-
-/** Functional, coherent navigation pictograms; launcher identity is owner-selected separately. */
-@Composable
-private fun NexusNavigationMark(name:String,tint:Color){
-    Canvas(Modifier.size(24.dp)){
-        val u=size.width/24f
-        fun line(x1:Float,y1:Float,x2:Float,y2:Float){
-            drawLine(tint,androidx.compose.ui.geometry.Offset(x1*u,y1*u),
-                androidx.compose.ui.geometry.Offset(x2*u,y2*u),1.6f*u,
-                cap=androidx.compose.ui.graphics.StrokeCap.Round)
-        }
-        fun rect(x:Float,y:Float,w:Float,h:Float){
-            drawRoundRect(tint,androidx.compose.ui.geometry.Offset(x*u,y*u),
-                androidx.compose.ui.geometry.Size(w*u,h*u),
-                androidx.compose.ui.geometry.CornerRadius(1.3f*u),
-                style=androidx.compose.ui.graphics.drawscope.Stroke(1.6f*u))
-        }
-        when(name){
-            "Library"->{rect(3f,3f,7f,17f);rect(12f,3f,7f,17f);line(6.5f,7f,6.5f,15f);line(15.5f,7f,15.5f,15f)}
-            "Organising"->{rect(8f,3f,8f,5f);rect(2f,16f,8f,5f);rect(14f,16f,8f,5f);line(12f,8f,12f,12f);line(6f,12f,18f,12f);line(6f,12f,6f,16f);line(18f,12f,18f,16f)}
-            else->{line(12f,3f,12f,15f);line(7f,10f,12f,15f);line(17f,10f,12f,15f);line(4f,17f,4f,21f);line(4f,21f,20f,21f);line(20f,21f,20f,17f)}
         }
     }
 }
@@ -628,18 +963,14 @@ private fun NexusVideoFeed(
         key={items[it].locationId}){index->
         val item=items[index]
         val context=LocalContext.current
-        val accessibility=context.getSystemService(android.content.Context.ACCESSIBILITY_SERVICE)
-            as? android.view.accessibility.AccessibilityManager
-        val active=enabled&&!pager.isScrollInProgress&&index==pager.settledPage&&
-            android.animation.ValueAnimator.areAnimatorsEnabled()&&
-            accessibility?.isTouchExplorationEnabled!=true
-        val poster by produceState<Bitmap?>(null,item.sha256){
+        val active=NexusInlinePreviewAllowed(enabled)&&!pager.isScrollInProgress&&index==pager.settledPage
+        val poster by produceState<Bitmap?>(null,item.locationId,item.accountKey,item.sha256){
             value=withContext(Dispatchers.IO){NexusContentThumbnail.load(context,item)}
         }
         var preview by remember(item.locationId){mutableStateOf<android.widget.VideoView?>(null)}
         var ready by remember(item.locationId,active){mutableStateOf(false)}
         var failed by remember(item.locationId,active){mutableStateOf(false)}
-        val uri=remember(item.sha256){NexusLibraryProvider.uriFor(context,item.sha256)}
+        val uri=remember(item.locationId,item.accountKey,item.sha256){NexusLibraryProvider.uriForItem(context,item)}
         Box(Modifier.fillMaxSize().background(NexusVisual.imageBackdrop)){
             if(poster!=null)Image(poster!!.asImageBitmap(),contentDescription=null,
                 modifier=Modifier.fillMaxSize(),contentScale=ContentScale.Fit)
@@ -666,7 +997,8 @@ private fun NexusVideoFeed(
                 onOpen(item,position)
             }.semantics{contentDescription="Play "+item.displayName})
             Row(Modifier.align(Alignment.BottomCenter).fillMaxWidth()
-                .background(Color.Black.copy(alpha=0.74f)).padding(16.dp),
+                .background(Brush.verticalGradient(listOf(Color.Transparent,Color.Black.copy(alpha=.94f))))
+                .padding(start=18.dp,end=18.dp,top=44.dp,bottom=18.dp),
                 verticalAlignment=Alignment.CenterVertically){
                 Column(Modifier.weight(1f)){
                     Text(item.displayName,color=Color.White,fontSize=15.sp,maxLines=2,
@@ -674,7 +1006,7 @@ private fun NexusVideoFeed(
                     Text(if(ready&&!failed)"Muted preview" else "Open video",
                         color=SilverColor,fontSize=11.sp)
                 }
-                Text("▶",color=Color.White,fontSize=24.sp)
+                Text("▶",color=Color.White,fontSize=24.sp,modifier=Modifier.padding(8.dp))
             }
         }
     }
@@ -695,11 +1027,14 @@ private fun NexusBookCoverFlow(
             key={items[it].locationId}){index->
             val item=items[index]
             val ctx=LocalContext.current
-            val preview by produceState<Bitmap?>(null,item.sha256){
+            val preview by produceState<Bitmap?>(null,item.locationId,item.accountKey,item.sha256){
                 value=withContext(Dispatchers.IO){NexusContentThumbnail.load(ctx,item)}
             }
-            Box(Modifier.fillMaxSize().padding(vertical=6.dp)
-                .clip(RoundedCornerShape(8.dp)).background(NexusVisual.imageBackdrop)
+            Box(Modifier.fillMaxSize().graphicsLayer{
+                    val offset=kotlin.math.abs((pager.currentPage-index)+pager.currentPageOffsetFraction).coerceIn(0f,1f)
+                    scaleX=1f-.08f*offset;scaleY=1f-.08f*offset
+                }.padding(vertical=8.dp)
+                .clip(RoundedCornerShape(14.dp)).background(NexusVisual.imageBackdrop)
                 .clickable{onOpen(item)}.semantics{contentDescription="Open "+item.displayName},
                 contentAlignment=Alignment.Center){
                 if(preview!=null)Image(preview!!.asImageBitmap(),
@@ -719,12 +1054,14 @@ private fun NexusBookCoverFlow(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun NexusContentCard(
-    item:NexusRegistry.Item,featured:Boolean=false,onClick:()->Unit
+    item:NexusRegistry.Item,featured:Boolean=false,selected:Boolean=false,
+    cellSize:Modifier?=null,onRatio:(Float)->Unit={},onLongClick:(()->Unit)?=null,onClick:()->Unit
 ){
     val context=LocalContext.current
-    val thumbnail by produceState<Bitmap?>(null,item.sha256){
+    val thumbnail by produceState<Bitmap?>(null,item.locationId,item.accountKey,item.sha256){
         value=withContext(Dispatchers.IO){
             NexusContentThumbnail.load(context,item)
         }
@@ -734,19 +1071,18 @@ private fun NexusContentCard(
     val visual=image||video
     val ratio=thumbnail?.let{
         val native=it.width.toFloat()/it.height.coerceAtLeast(1)
-        native.coerceIn(if(featured)0.85f else 0.70f,
-                        if(featured)2.2f else 1.25f)
-    } ?: if(featured)1.62f else 0.82f
+        native.coerceIn(.35f,3.8f)
+    } ?: if(video)16f/9f else if(item.mime.contains("epub")||item.mime.contains("comic")||item.mime.contains("pdf")) .70f else .88f
+    thumbnail?.let{bitmap->SideEffect{onRatio(bitmap.width.toFloat()/bitmap.height.coerceAtLeast(1))}}
     Card(
-        modifier=Modifier.fillMaxWidth().clickable(onClick=onClick)
+        modifier=(cellSize?:Modifier.fillMaxWidth()).combinedClickable(onClick=onClick,onLongClick=onLongClick)
             .semantics{contentDescription="Open "+item.displayName},
-        shape=RoundedCornerShape(7.dp),
-        colors=CardDefaults.cardColors(containerColor=PaneColor),
-        border=BorderStroke(0.5.dp,BorderColor)
+        shape=RoundedCornerShape(2.dp),
+        colors=CardDefaults.cardColors(containerColor=PaneColor)
     ){
         Column{
             Box(
-                Modifier.fillMaxWidth().aspectRatio(ratio)
+                (if(cellSize!=null)Modifier.fillMaxSize() else Modifier.fillMaxWidth().aspectRatio(ratio))
                     .background(NexusVisual.imageBackdrop),
                 contentAlignment=Alignment.Center
             ){
@@ -756,17 +1092,12 @@ private fun NexusContentCard(
                         modifier=Modifier.fillMaxSize(),
                         contentScale=ContentScale.Fit)
                 }else{
-                    Text(
-                        when {
-                            video->"VIDEO"
-                            image->"IMAGE"
-                            item.mime.contains("pdf")->"PDF"
-                            item.mime.contains("epub")->"EPUB"
-                            item.mime.startsWith("audio/")->"AUDIO"
-                            else->item.mime.substringBefore('/').uppercase()
-                        },
-                        color=SilverColor,fontSize=if(featured)16.sp else 12.sp,
-                        fontWeight=FontWeight.Medium,letterSpacing=1.5.sp)
+                    Text(item.displayName,color=SilverColor,fontSize=12.sp,maxLines=3,
+                        overflow=TextOverflow.Ellipsis,modifier=Modifier.padding(6.dp))
+                }
+                if(selected)Surface(Modifier.align(Alignment.TopEnd).padding(5.dp),
+                    shape=RoundedCornerShape(14.dp),color=NexusVisual.raisedPanel){
+                    Text("✓",Modifier.padding(horizontal=7.dp,vertical=2.dp),color=NexusVisual.silver)
                 }
                 if(video){
                     Box(Modifier.align(Alignment.Center)
@@ -783,12 +1114,12 @@ private fun NexusContentCard(
                 }
             }
             // File labels stay readable but never overwhelm the visual gallery.
-            Column(Modifier.padding(horizontal=8.dp,vertical=7.dp)){
+            if(cellSize==null&&(!image||thumbnail==null))Column(Modifier.padding(horizontal=8.dp,vertical=7.dp)){
                 Text(item.displayName,color=IvoryColor,fontSize=12.sp,
                     fontWeight=FontWeight.Medium,maxLines=1,
                     overflow=TextOverflow.Ellipsis)
                 if(!visual){
-                    Text(item.sourceKind+" · "+formatSize(item.length),
+                    Text(formatSize(item.length),
                         color=MutedColor,fontSize=11.sp,
                         modifier=Modifier.padding(top=3.dp),
                         maxLines=1,overflow=TextOverflow.Ellipsis)
@@ -833,47 +1164,57 @@ private fun NexusAcquireDialog(onCancel:()->Unit,onConfirm:(String)->Unit){
 }
 
 internal object NexusContentThumbnail {
-    private val cache=object:LruCache<String,Bitmap>(20*1024*1024){
-        override fun sizeOf(key:String,value:Bitmap)=value.byteCount
+    private fun sampledImage(context:android.content.Context,open:()->java.io.InputStream?):Bitmap?{
+        val source=open()?:return null
+        try{
+            return source.use{com.openlocal.office.core.FgRounderOriginalPreviews.decodePreview(it)}
+        }catch(interrupted:java.io.InterruptedIOException){throw interrupted}
+        catch(unavailable:java.io.IOException){
+            // Real archive/embedded cover bytes can exceed the encoded
+            // preview limit. Use the existing bounded temporary decoder,
+            // not power-of-two undersampling or an upscaled thumbnail.
+            return open()?.use{com.openlocal.office.core.FgRounderOriginalPreviews.decodeOriginalPreview(context,it,-1L)}
+        }
     }
-    @Synchronized fun load(context:android.content.Context,item:NexusRegistry.Item):Bitmap?{
+    internal fun identity(item:NexusRegistry.Item)=com.openlocal.office.core.FgDerivedPreviewCache.identity(
+        "registry-location-v1",item.accountKey,item.locationId.toString(),item.sha256,item.mime)
+
+    fun load(context:android.content.Context,item:NexusRegistry.Item):Bitmap?{
         if(!item.mime.startsWith("image/")&&!item.mime.startsWith("video/")&&!item.mime.startsWith("audio/")&&
             !item.mime.contains("pdf")&&!item.mime.contains("comic")&&!item.mime.contains("epub"))return null
-        cache.get(item.sha256)?.let{return it}
         return runCatching{
-            val file=NexusRegistry(context).original(item)
+            val selected=NexusRegistry(context).findLocation(item.locationId,item.sha256)
+                ?:throw java.io.IOException("Selected catalogue location no longer exists")
+            check(selected.accountKey==item.accountKey&&selected.sourceKind==item.sourceKind)
+            // Authorization must precede even a decoded memory hit.
+            val remote=if(item.sourceKind=="cloud-verified")NexusRegistry(context).exactVerifiedCloudLocation(item)
+                ?:throw java.io.IOException("Selected verified cloud location unavailable") else null
+            val client=remote?.let{com.openlocal.office.core.FgTeraboxClient.forScope(context,it.account)}
+            remote?.let{client!!.requireScope(it.account)}
+            val preview=com.openlocal.office.core.FgDerivedPreviewCache.load(context,identity(item)){
+            val uri=NexusLibraryProvider.uriForItem(context,item)
             val image=if(item.mime.startsWith("image/")){
-                val opts=BitmapFactory.Options().apply{inJustDecodeBounds=true}
-                BitmapFactory.decodeFile(file.path,opts)
-                val down=max(1,max(opts.outWidth/640,opts.outHeight/840))
-                BitmapFactory.decodeFile(file.path,
-                    BitmapFactory.Options().apply{inSampleSize=down})
+                com.openlocal.office.core.FgRounderOriginalPreviews.decodePreviewSource(android.graphics.ImageDecoder.createSource(context.contentResolver,uri))
             }else if(item.mime.startsWith("video/")){
                 MediaMetadataRetriever().use{retriever->
-                    retriever.setDataSource(file.path)
-                    retriever.getScaledFrameAtTime(900000L,MediaMetadataRetriever.OPTION_CLOSEST_SYNC,640,840)
+                    retriever.setDataSource(context,uri)
+                    com.openlocal.office.core.FgRounderVideoPreviews.frame(retriever)
                 }
             }else if(item.mime.startsWith("audio/")){
                 MediaMetadataRetriever().use{retriever->
-                    retriever.setDataSource(file.path)
+                    retriever.setDataSource(context,uri)
                     retriever.embeddedPicture?.takeIf{it.size<=16*1024*1024}?.let{data->
-                        val bounds=BitmapFactory.Options().apply{inJustDecodeBounds=true}
-                        BitmapFactory.decodeByteArray(data,0,data.size,bounds)
-                        var sample=1
-                        while(bounds.outWidth/sample>640||bounds.outHeight/sample>840)sample*=2
-                        BitmapFactory.decodeByteArray(data,0,data.size,BitmapFactory.Options().apply{inSampleSize=sample})
+                        sampledImage(context){data.inputStream()}
                     }
                 }
             }else if(item.mime.contains("epub")){
-                com.openlocal.office.core.ReaderCovers.open(context,
-                    NexusLibraryProvider.uriFor(context,item.sha256),item.displayName,item.length,0L).use{
-                    BitmapFactory.decodeStream(it)
-                }
+                com.openlocal.office.core.ReaderCovers.generateBitmap(context,uri,item.displayName,item.length)
             }else if(item.mime.contains("pdf")){
-                val fd=android.os.ParcelFileDescriptor.open(file,android.os.ParcelFileDescriptor.MODE_READ_ONLY)
-                android.graphics.pdf.PdfRenderer(fd).use{renderer->
+                val fd=context.contentResolver.openFileDescriptor(uri,"r")?:throw java.io.IOException("No PDF source")
+                val pdf=try{android.graphics.pdf.PdfRenderer(fd)}catch(error:Exception){fd.close();throw error}
+                pdf.use{renderer->
                     if(renderer.pageCount==0)null else renderer.openPage(0).use{page->
-                        val scale=minOf(640f/page.width,840f/page.height)
+                        val scale=minOf(1080f/page.width,1440f/page.height)
                         Bitmap.createBitmap(max(1,(page.width*scale).toInt()),
                             max(1,(page.height*scale).toInt()),Bitmap.Config.ARGB_8888).also{bitmap->
                             bitmap.eraseColor(android.graphics.Color.WHITE)
@@ -881,30 +1222,26 @@ internal object NexusContentThumbnail {
                         }
                     }
                 }
+            }else if(NexusRarBook.supported(item.mime)){
+                NexusCloudRetention.openRar(context,item).use{archive->
+                    if(archive.count()==0)null else{
+                        val first=archive.page(0)
+                        sampledImage(context){first.inputStream()}
+                    }
+                }
             }else if(item.mime.contains("comic")){
-                java.util.zip.ZipFile(file).use{zip->
-                    val entry=zip.entries().asSequence().filter{!it.isDirectory&&it.size in 1..16777216L&&
-                        it.name.substringAfterLast('.').lowercase() in setOf("jpg","jpeg","png","webp")}
-                        .minWithOrNull(compareBy<java.util.zip.ZipEntry>{it.name.replace(Regex("\\d+")){m->m.value.padStart(16,'0')}})
-                    entry?.let{chosen->
-                        val opts=BitmapFactory.Options().apply{inJustDecodeBounds=true}
-                        zip.getInputStream(chosen).use{BitmapFactory.decodeStream(it,null,opts)}
-                        val sample=max(1,max(opts.outWidth/640,opts.outHeight/840))
-                        zip.getInputStream(chosen).use{BitmapFactory.decodeStream(it,null,BitmapFactory.Options().apply{inSampleSize=sample})}
+                com.openlocal.office.core.BookArchive(context,uri,false).use{archive->
+                    if(archive.imageCount()==0)null else{
+                        val first=Uri.parse(archive.archiveEntry(0)).encodedPath
+                        sampledImage(context){archive.response(first)?.data}
                     }
                 }
             }else null
-            if(image!=null){
-                val result=if(image.width>640||image.height>840){
-                    val ratio=minOf(640f/image.width,840f/image.height)
-                    Bitmap.createScaledBitmap(image,
-                        max(1,(image.width*ratio).toInt()),
-                        max(1,(image.height*ratio).toInt()),true).also{
-                            if(it!==image)image.recycle()
-                        }
-                }else image
-                cache.put(item.sha256,result);result
-            }else null
+            remote?.let{client!!.requireScope(it.account)}
+            com.openlocal.office.core.FgDerivedPreviewCache.Produced(image,true)
+            }
+            remote?.let{client!!.requireScope(it.account)}
+            preview
         }.getOrNull()
     }
 }
