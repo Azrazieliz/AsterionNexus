@@ -1109,9 +1109,11 @@ class AppViewModel : ViewModel() {
                 LibraryAutomationWorker.UNIQUE_WORK_NAME
             ).get().any { !it.state.isFinished }
             val controlStatus = StandaloneRuntime.automationStatus()["automation_status"]
-            if (alreadyActive && resumeRequested && controlStatus in setOf("paused", "pausing", "stopped")) {
-                // A just-paused worker may still be completing cancellation.
-                // Await its durable cancellation before KEEP can accept Resume.
+            val terminalControl=controlStatus in setOf("completed","failed","blocked","stopped","interrupted")
+            if (alreadyActive && (terminalControl || (resumeRequested && controlStatus in setOf("paused", "pausing")))) {
+                // Retire only stale/finishing terminal work or explicitly
+                // resumed paused work under the current generation guard.
+                // A healthy queued/running generation must remain untouched.
                 if (!StandaloneRuntime.finishAutomationControl(requestedGeneration) {
                     manager.cancelUniqueWork(LibraryAutomationWorker.UNIQUE_WORK_NAME).result.get()
                 }) return@withAutomationAdmission

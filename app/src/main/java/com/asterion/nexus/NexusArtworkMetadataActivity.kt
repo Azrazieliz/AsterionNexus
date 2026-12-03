@@ -48,7 +48,15 @@ class NexusArtworkMetadataActivity:ComponentActivity(){
                 LaunchedEffect(retry){
                     id=0;error=null
                     try{
-                        id=withContext(Dispatchers.IO){NexusArtworkAnalysis.register(this@NexusArtworkMetadataActivity,uri,mime,title)}
+                        id=withContext(Dispatchers.IO){
+                            val host=this@NexusArtworkMetadataActivity
+                            val registered=NexusArtworkAnalysis.register(host,uri,mime,title)
+                            NexusFileDetails.readImageGeometry(host,uri)?.let{(width,height)->
+                                com.ailm.android.runtime.StandaloneRuntime.nexusRecordImageGeometry(
+                                    registered,uri.toString(),width,height)
+                            }
+                            registered
+                        }
                     }catch(cancelled:CancellationException){throw cancelled}
                     catch(failure:Exception){error=failure.message?:"Artwork metadata unavailable"}
                 }

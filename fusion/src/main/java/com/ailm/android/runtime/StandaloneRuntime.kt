@@ -1802,7 +1802,7 @@ object StandaloneRuntime {
         // local file to OCR, ONNX and Qwen. A successful model probe alone did
         // not prove that the catalog's original content:// URI was usable.
         val sourceStage = source?.takeIf { requiresAiStaging(it.uri) }?.let { record ->
-            stageAiImageSource(imageId, record.uri, record.filename)
+            stageAiImageSource(imageId, record.uri, record.filename, record.sizeBytes ?: 0L)
         }
         val stagedRemote = sourceStage?.file
         if (!runCurrent()) {
@@ -1834,6 +1834,9 @@ object StandaloneRuntime {
 
         try {
         automationImagePreflight(imageId, stagedRemote, sourceStage?.sha256, generation)?.let { terminalResult ->
+            if(stagedRemote!=null&&runCurrent()&&terminalResult["automation_state"]=="review_pending"){
+                retainStagedReviewPreview(source?.uri.orEmpty(),stagedRemote)
+            }
             cleanupPreparedRemoteImage(stagedPayload)
             return terminalResult
         }
@@ -2481,6 +2484,7 @@ object StandaloneRuntime {
             )
         }
 
+        nexusRecordImageGeometry(imageId,record.uri,fingerprint.width,fingerprint.height)
         val exact = resolutionStore.findExactDuplicate(imageId, fingerprint.sha256)
         val visual = if (exact == null) {
             resolutionStore
@@ -3448,7 +3452,7 @@ object StandaloneRuntime {
             // library. The full integrity fingerprint still runs per image in
             // the real workflow.
             val staging = if (requiresAiStaging(record.uri)) {
-                stageAiImageSource(imageId, record.uri, record.filename)
+                stageAiImageSource(imageId, record.uri, record.filename, record.sizeBytes ?: 0L)
             } else null
             val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
             val readable = runCatching {
@@ -4776,6 +4780,21 @@ object StandaloneRuntime {
     }
 
     fun nexusArtworkCatalogStats(): Map<String, Any> = nexusArtworkCatalogStore().statistics()
+
+    /** Update only technical bounds proven from the exact selected original.
+     * Never create a recognition result, change a rating, or relink an identity. */
+    fun nexusRecordImageGeometry(imageId:Int,expectedUri:String,width:Int,height:Int):Boolean{
+        ensureInitialized()
+        if(width<=0||height<=0||nexusArtworkCatalogStore().hasSourceConflict(imageId))return false
+        val values=ContentValues().apply{
+            put("width",width);put("height",height)
+            put("resolution_text","${width}×${height}")
+            put("aspect_ratio",width.toDouble()/height)
+            put("orientation",when{width>height->"landscape";height>width->"portrait";else->"square"})
+        }
+        return database.writableDatabase.update("images",values,
+            "image_id=? AND uri=? AND active=1",arrayOf(imageId.toString(),expectedUri))==1
+    }
 
     /** Add the selected original to the native catalogue without copying or moving it. */
     fun nexusRegisterSelectedArtwork(uri: String, folder: String, name: String, mime: String, bytes: Long): Int {
@@ -7052,6 +7071,7 @@ object StandaloneRuntime {
         imageId: Int,
         sourceUri: String,
         filename: String,
+        expectedBytes:Long=0L,
     ): AiSourceStage {
         val extension = filename.substringAfterLast('.', "").lowercase().take(10)
             .takeIf { it.matches(Regex("[a-z0-9]{1,10}")) }.orEmpty()
@@ -7095,6 +7115,7 @@ object StandaloneRuntime {
                 }
             }
             if (!target.isFile || target.length() == 0L) failed("empty_source_stream")
+            else if(expectedBytes>0L&&target.length()!=expectedBytes)failed("source_size_mismatch")
             else AiSourceStage(
                 file = target,
                 sha256 = digest.digest().joinToString("") { byte -> "%02x".format(byte) },

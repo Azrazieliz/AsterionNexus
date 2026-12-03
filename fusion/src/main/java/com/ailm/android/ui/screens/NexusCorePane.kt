@@ -166,7 +166,7 @@ private fun NexusAutomationActivity(vm:AppViewModel,onRoute:(String)->Unit,activ
                         "queued"->"Processing queued"
                         "pausing"->"Finishing current file"
                         "paused"->"Processing paused"
-                        "completed"->"Processing complete"
+                        "completed"->if(total==0)"No eligible artwork in last run" else "Processing complete"
                         "failed","blocked"->"Needs attention"
                         "stopped"->"Processing stopped"
                         "interrupted"->"Processing interrupted"
@@ -228,7 +228,7 @@ private fun NexusAutomationActivity(vm:AppViewModel,onRoute:(String)->Unit,activ
             }
         }
         if(!state.lastActionMessage.isNullOrBlank())item{
-            Text(state.lastActionMessage.orEmpty(),style=MaterialTheme.typography.bodyMedium,color=MaterialTheme.colorScheme.onSurfaceVariant)
+            Text("Last request: "+state.lastActionMessage.orEmpty(),style=MaterialTheme.typography.bodyMedium,color=MaterialTheme.colorScheme.onSurfaceVariant)
         }
         val message=info["automation_message"]?.toString().orEmpty()
         if(message.isNotBlank())item{

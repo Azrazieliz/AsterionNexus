@@ -157,6 +157,15 @@ object NexusFileDetails {
     @JvmStatic fun showRating(activity:Activity,uri:Uri,mime:String?,title:String?){
         showInternal(activity,uri,mime,title,null,ratingOnly=true)
     }
+    /** Read actual original bounds; shared by both file and artwork metadata. */
+    internal fun readImageGeometry(activity:Activity,uri:Uri):Pair<Int,Int>? = runCatching{
+        val bounds=BitmapFactory.Options().apply{inJustDecodeBounds=true}
+        activity.contentResolver.openFileDescriptor(uri,"r")?.use{handle->
+            BitmapFactory.decodeFileDescriptor(handle.fileDescriptor,null,bounds)
+        }
+        if(bounds.outWidth<=0||bounds.outHeight<=0)null else bounds.outWidth to bounds.outHeight
+    }.getOrNull()
+
     private fun describe(activity:Activity,uri:Uri,type:String):String {
         val resolver=activity.contentResolver
         val size=runCatching {
@@ -168,13 +177,8 @@ object NexusFileDetails {
                 }?:-1L
             }
         }.getOrDefault(-1L)
-        val geometry=if(type.startsWith("image/")) runCatching {
-            val bounds=BitmapFactory.Options().apply { inJustDecodeBounds=true }
-            resolver.openFileDescriptor(uri,"r")?.use { handle ->
-                BitmapFactory.decodeFileDescriptor(handle.fileDescriptor,null,bounds)
-            }
-            if(bounds.outWidth<=0||bounds.outHeight<=0)null else "${bounds.outWidth} × ${bounds.outHeight} px"
-        }.getOrNull() else null
+        val geometry=if(type.startsWith("image/")) readImageGeometry(activity,uri)
+            ?.let{"${it.first} × ${it.second} px"} else null
         return listOfNotNull(geometry,size.takeIf { it>=0L }?.let { Formatter.formatFileSize(activity,it) },type)
             .joinToString(" · ")
     }
