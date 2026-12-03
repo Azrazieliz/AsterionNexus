@@ -111,7 +111,10 @@ internal fun NexusGalleryDialog(
     Dialog(onDismissRequest=onClose,properties=DialogProperties(usePlatformDefaultWidth=false,decorFitsSystemWindows=false)){
         val view=LocalView.current
         val viewerWindow=(view.parent as? DialogWindowProvider)?.window
-        LaunchedEffect(viewerWindow){viewerWindow?.let(::configureNexusViewerWindow)}
+        DisposableEffect(viewerWindow){
+            viewerWindow?.let(::configureNexusViewerWindow)
+            onDispose{}
+        }
         Box(Modifier.fillMaxSize().background(Color.Black)){
             if(mode=="Pages"){
                 val pager=rememberPagerState(initialPage=at.coerceIn(items.indices),pageCount={items.size})

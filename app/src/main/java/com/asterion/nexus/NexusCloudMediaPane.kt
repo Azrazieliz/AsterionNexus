@@ -166,7 +166,7 @@ internal fun NexusCloudMediaPane(
     val accountIds = accounts.map { it.scope }
     val activeAccount = folderScope.takeIf { it in accountIds && (accountScope.isEmpty() || it == accountScope) }.orEmpty()
     val path = folder.takeIf { activeAccount.isNotEmpty() } ?: "/"
-    var coverView by rememberSaveable(accountScope,activeAccount,path) { mutableStateOf(false) }
+    var coverView by rememberSaveable(accountScope,activeAccount,path) { mutableStateOf<Boolean?>(null) }
     val selected = accounts.filter {
         (accountScope.isEmpty() || it.scope == accountScope) &&
             (activeAccount.isEmpty() || it.scope == activeAccount)
@@ -265,7 +265,7 @@ internal fun NexusCloudMediaPane(
         if (query.isBlank()) available else available.filter { it.name.contains(query, true) }
     } }
     val bookCount=rows.count{NexusFolderPolicy.visible("Books",it.path,it.mime,false)}
-    val bookLayout=coverView&&NexusFolderPolicy.useBookDeck(category,path,rows.size,bookCount,folders.size)
+    val bookLayout=(coverView?:true)&&NexusFolderPolicy.useBookDeck(category,path,rows.size,bookCount,folders.size)
     val bookShelf=if(bookLayout&&NexusFolderPolicy.bookLocation(path))folders+rows else rows
     val folderHasContent = directory.folders.isNotEmpty() || directory.files.isNotEmpty()
     val hasMore = directory.next.any { (id, page) -> page > 0 && id !in directory.errors }
@@ -325,7 +325,7 @@ internal fun NexusCloudMediaPane(
 
     key(path, selectedIds.joinToString(","), category) {
         Box(Modifier.fillMaxSize()){
-        val folderOnly=folders.isNotEmpty()&&rows.isEmpty()
+        val folderOnly=folders.isNotEmpty()&&rows.isEmpty()&&!bookLayout
         Column(Modifier.fillMaxSize().then(if(folderOnly)Modifier.statusBarsPadding().padding(top=54.dp)
             .navigationBarsPadding().padding(bottom=64.dp) else Modifier)){
             if (folders.isNotEmpty() && rows.isNotEmpty() && !(bookLayout&&NexusFolderPolicy.bookLocation(path))) {
@@ -334,11 +334,13 @@ internal fun NexusCloudMediaPane(
                 LaunchedEffect(last, folders.size, hasMore, busy) {
                     prefetch(last, folders.size, 3)
                 }
-                LazyRow(state = rail, contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                LazyRow(state = rail, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
                     horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     rowItems(folders, key = { it.key }) { item ->
+                        // A mixed directory keeps its media viewport. Do not
+                        // launch a nested cover scan for every folder in the rail.
                         FolderTile(item, labels[item.scope].takeIf { selected.size > 1 }, Modifier.width(154.dp),
-                            folderPreview(item,clients,listingDispatcher,previewDispatcher)) {
+                            null) {
                             navigate(item.path, item.scope)
                         }
                     }
@@ -674,8 +676,14 @@ private fun cloudPreview(
 ): Bitmap? {
     val context = LocalContext.current
     val classifyPng = onCard != null && item.mime == "image/png"
-    val bitmap by key(item.version,book,classifyPng){produceState<Bitmap?>(null, item.version, book, classifyPng) {
-        value = null
+    val warm=remember(item.version,book,classifyPng){
+        if(classifyPng&&cloudCardTypes.get(item.version)!=false)null
+        else NexusMediaPreviews.cachedCloud(context,item.scope,item.path,item.size,item.modified,item.objectId,book)
+    }
+    val bitmap by key(item.version,book,classifyPng){produceState<Bitmap?>(warm, item.version, book, classifyPng) {
+        // Warm pixels are present on the first frame after regrouping/recycling.
+        // An unknown PNG still passes the character-card classifier before use.
+        if(warm!=null)return@produceState
         value = try {
             val (preview, card) = runInterruptible(dispatcher) {
                 val client = clients.computeIfAbsent(item.scope) { FgTeraboxClient.forScope(context, item.scope) }

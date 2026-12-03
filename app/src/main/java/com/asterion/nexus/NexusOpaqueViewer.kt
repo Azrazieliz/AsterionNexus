@@ -12,7 +12,11 @@ import androidx.core.view.WindowInsetsControllerCompat
 internal fun configureNexusViewerWindow(window:Window){
     window.setBackgroundDrawable(ColorDrawable(android.graphics.Color.BLACK))
     window.addFlags(WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS)
-    window.clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
+    // A dialog can be visible a frame before its Compose surface is drawn.
+    // Black out the owner window as well as the dialog's own background.
+    window.addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
+    window.setDimAmount(1f)
+    window.decorView.setBackgroundColor(android.graphics.Color.BLACK)
     WindowCompat.setDecorFitsSystemWindows(window,false)
     window.statusBarColor=android.graphics.Color.BLACK
     window.navigationBarColor=android.graphics.Color.BLACK

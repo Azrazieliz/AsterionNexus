@@ -10,6 +10,13 @@ class NexusFolderPolicyTest{
         assertFalse(NexusFolderPolicy.directChild("/","/Art/Artworks"))
         assertFalse(NexusFolderPolicy.directChild("/Art","/Artwork/Other"))
     }
+    @Test fun coverDeckRequiresActualBookContentOrBookHierarchy(){
+        assertTrue(NexusFolderPolicy.useBookDeck("Books","/Books",0,0,3))
+        assertTrue(NexusFolderPolicy.useBookDeck("All","/Books/Title",5,5,0))
+        assertFalse(NexusFolderPolicy.useBookDeck("All","/Books/Title",5,3,2))
+        assertFalse(NexusFolderPolicy.useBookDeck("Images","/Books",0,0,3))
+        assertFalse(NexusFolderPolicy.useBookDeck("All","/",0,0,3))
+    }
     @Test fun imagesAreNotExcludedByNamesAndFolders(){
         assertTrue(NexusFolderPolicy.visible("Gallery","/Art/Artworks/Rin.png","image/png",false))
         assertTrue(NexusFolderPolicy.visible("Gallery","/Koikatsu/UserData/chara/card.png","image/png",false))

@@ -333,7 +333,12 @@ internal fun NexusFolderSearch(
 private fun searchPreview(match:FolderMatch):Bitmap?{
     if(match.directory||(!match.book&&!match.mime.startsWith("image/")&&!match.mime.startsWith("video/")))return null
     val context=LocalContext.current.applicationContext
-    val preview by produceState<Bitmap?>(null,match.version){
+    val warm=remember(match.version){
+        NexusMediaPreviews.cachedCloud(context,match.account.scope,match.path,match.size,
+            match.modified,match.objectId,match.book)
+    }
+    val preview by key(match.version){produceState<Bitmap?>(warm,match.version){
+        if(warm!=null)return@produceState
         value=try{
             runInterruptible(Dispatchers.IO){
                 if(match.book)ReaderCovers.load(context,match.uri,match.name,match.size,match.modified,match.objectId)
@@ -343,6 +348,6 @@ private fun searchPreview(match:FolderMatch):Bitmap?{
         }catch(cancelled:CancellationException){throw cancelled}
         catch(_:Exception){null}
         catch(_:OutOfMemoryError){null}
-    }
+    }}
     return preview
 }

@@ -53,6 +53,22 @@ internal object NexusMediaPreviews {
         finally { decoders.release() }
     }
 
+    /** No disk or network decode in composition. Only an already authorized,
+     * fully identified revision may reuse warm pixels synchronously. */
+    fun cachedCloud(context:Context,scope:String,path:String,size:Long,modified:Long,
+                    objectId:String,book:Boolean):Bitmap?{
+        if(size<0||modified<=0||objectId.isBlank()||objectId=="0")return null
+        return try{
+            val cloud=FgTeraboxClient.forScope(context,scope)
+            cloud.requireScope(scope)
+            val identity=com.openlocal.office.core.FgDerivedPreviewCache.cloudIdentity(
+                scope,path,objectId,size,modified,if(book)"book-cover" else "visible")
+            val image=com.openlocal.office.core.FgDerivedPreviewCache.peekMemory(context,identity)
+            cloud.requireScope(scope)
+            image
+        }catch(_:Exception){null}
+    }
+
     fun load(context: Context, uri: Uri, version: String = uri.toString(), size: Long = -1,
              modified: Long = 0, parent: String? = null, page: Int = -1,
              objectId: String = "", onPreview: ((Bitmap) -> Unit)? = null): Bitmap {

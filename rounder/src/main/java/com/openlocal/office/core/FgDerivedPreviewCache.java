@@ -179,6 +179,17 @@ public final class FgDerivedPreviewCache {
             }
         }finally{locks[shard].unlock();}
     }
+    /** Memory-only lookup for a view which has already checked source authorization.
+     * Never touches disk, generates pixels or returns an expired entry. */
+    public static Bitmap peekMemory(Context context,String identity){
+        try{
+            Memory hit=memory.get(root(context).getAbsolutePath()+":"+key(identity));
+            if(hit!=null&&current(hit.expires)&&!hit.image.isRecycled()){
+                memoryHits.incrementAndGet();return hit.image;
+            }
+        }catch(Exception unavailable){}
+        return null;
+    }
     public static Bitmap load(Context context,String identity,Generator generator)throws Exception{
         String key=key(identity),memoryKey=root(context).getAbsolutePath()+":"+key;
         Memory hit=memory.get(memoryKey);
