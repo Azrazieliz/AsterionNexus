@@ -93,7 +93,7 @@ internal object SiteBackfillProfiles {
     fun recognizesGalleryPage(source:String,target:String):Boolean {
         val origin=runCatching{URI(source)}.getOrNull()?:return false
         val url=runCatching{URI(target)}.getOrNull()?:return false
-        val host=origin.host.orEmpty().lowercase(Locale.ROOT).removePrefix("www.")
+        val host=SiteControls.key(source)
         val profile=profiles[host]?.takeIf{it.area in setOf("COSPLAY","ADULT")}?:return false
         val matched=SiteControls.key(source)==SiteControls.key(target) &&
             profile.path.matches(url.path.orEmpty().lowercase(Locale.ROOT))
@@ -117,8 +117,7 @@ internal object SiteBackfillProfiles {
     fun entries(doc:Document,base:String,area:String,now:Long):
             List<IndexedItem>? {
         val uri=runCatching{URI(base)}.getOrNull()?:return null
-        val host=uri.host?.lowercase(Locale.ROOT)?.removePrefix("www.")
-            ?:return null
+        val host=SiteControls.key(base).takeIf{it.isNotBlank()}?:return null
         val profile=profiles[host]?.takeIf{it.area==area}?:return null
         val found=LinkedHashMap<String,IndexedItem>()
         for(link in doc.select(profile.selector).take(6000)){
@@ -175,8 +174,7 @@ false)continue
     }
 
     fun next(doc:Document,source:String,current:String):String?{
-        val host=runCatching{URI(source).host?.lowercase(Locale.ROOT)
-            ?.removePrefix("www.")}.getOrNull()?:return null
+        val host=SiteControls.key(source).takeIf{it.isNotBlank()}?:return null
         val profile=profiles[host]?:return null
         val sourceBase=runCatching{URI(source)}.getOrNull()?:return null
         for(link in doc.select(profile.pager)){
