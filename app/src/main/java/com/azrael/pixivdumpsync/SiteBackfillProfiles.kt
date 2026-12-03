@@ -62,7 +62,7 @@ internal object SiteBackfillProfiles {
             cosplay+",main a[href],.gallery-grid a[href]",
             Regex("^/[0-9]{1,9}/?$"),"cosplay"),
         Profile("cosplaytele.com","COSPLAY",cosplay,
-            Regex("^/[a-z0-9][a-z0-9_-]{2,180}/?$"),"cosplay")
+            Regex("^/[a-z0-9][a-z0-9_-]{2,180}/?$"),"cosplay"),
         // Photosets, never video-player pages or navigation menus.
         Profile("pornpics.com","ADULT",
             "a[href*='/galleries/'],main a[href*='/galleries/']",
