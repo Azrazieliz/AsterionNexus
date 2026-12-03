@@ -2,15 +2,14 @@ package com.azrael.pixivdumpsync
 
 import android.content.Context
 import android.graphics.Bitmap
-import android.graphics.BitmapFactory
+import android.graphics.ImageDecoder
 import android.util.LruCache
 import android.widget.ImageView
 import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
 import java.security.MessageDigest
-import java.util.concurrent.Executors
-import kotlin.math.max
+import java.util.concurrent.RejectedExecutionException
 
 /**
  * The cache contains re-fetchable *previews only*, never original downloaded
@@ -22,6 +21,10 @@ import kotlin.math.max
  * Downloads are separate and are never subject to this thumbnail limit.
  */
 internal object ThumbnailPayloadLimit {
+    fun requireComplete(status:Int,expected:Long,received:Long){
+        if(status!=200||received<=0L||(expected>=0L&&received!=expected))
+            throw java.io.IOException("Incomplete preview response")
+    }
     fun copy(input:java.io.InputStream,output:java.io.OutputStream,
              maxBytes:Long):Long {
         require(maxBytes>0)
@@ -77,6 +80,26 @@ internal object ThumbnailCacheRetention {
     }
 }
 
+/** Match decoded pixels to the actual card, not a universal tiny raster.
+ * Bucketed memory entries reuse the same bounded disk response. */
+internal object RemotePreviewSize {
+    fun bucket(requested:Int,preserveOriginal:Boolean=false):Int{
+        val target=maxOf(if(preserveOriginal)1024 else 256,
+            if(requested>0)requested else if(preserveOriginal)1024 else 512)
+        val maximum=if(preserveOriginal)1536 else 1024
+        return listOf(256,384,512,768,1024,1536)
+            .firstOrNull{it>=target.coerceAtMost(maximum)}?:maximum
+    }
+    fun fit(width:Int,height:Int,target:Int):Pair<Int,Int>{
+        require(width in 1..100_000&&height in 1..100_000&&target in 1..1536)
+        val longest=maxOf(width,height)
+        if(longest<=target)return width to height
+        return maxOf(1,(width.toLong()*target/longest).toInt()) to
+            maxOf(1,(height.toLong()*target/longest).toInt())
+    }
+}
+enum class RemotePreviewState{LOADING,READY,UNAVAILABLE}
+
 object RemoteImageLoader {
     private val trimLock=Any()
     @Volatile private var lastTrimAt:Long=0L
@@ -90,7 +113,9 @@ object RemoteImageLoader {
     }
     // Creator/gallery screens also present more than 96 cards. Never evict
     // the earliest visible thumbnails merely because later rows are queued.
-    private val executor = PreviewLoadExecutor.create(4)
+    private val executor = PreviewLoadExecutor.create(4).apply{
+        rejectedExecutionHandler=java.util.concurrent.ThreadPoolExecutor.AbortPolicy()
+    }
 
     private val memory = object : LruCache<String, Bitmap>(
         minOf(
@@ -107,7 +132,9 @@ object RemoteImageLoader {
         imageView: ImageView,
         url: String?,
         referer: String = "https://www.pixiv.net/",
-        preserveOriginal: Boolean = false
+        preserveOriginal: Boolean = false,
+        requestedPx:Int=0,
+        onState:((RemotePreviewState)->Unit)?=null
     ) {
         if (url.isNullOrBlank()) {
             // Reused artist cards must never retain a previous artist's image.
@@ -115,9 +142,13 @@ object RemoteImageLoader {
                 imageView.tag = null
                 imageView.setImageDrawable(null)
             }
+            onState?.invoke(RemotePreviewState.UNAVAILABLE)
             return
         }
-        val imageKey=if(preserveOriginal)"original-card:"+url else url
+        val measured=maxOf(imageView.width,imageView.height,
+            imageView.layoutParams?.width?:0,imageView.layoutParams?.height?:0)
+        val targetPx=RemotePreviewSize.bucket(maxOf(requestedPx,measured),preserveOriginal)
+        val imageKey=(if(preserveOriginal)"original-card:" else "preview:")+targetPx+":"+url
         if (imageView.tag != null && imageView.tag != imageKey)
             imageView.setImageDrawable(null)
         imageView.tag = imageKey
@@ -126,13 +157,17 @@ object RemoteImageLoader {
 
         memory.get(imageKey)?.let {
             imageView.setImageBitmap(it)
+            onState?.invoke(RemotePreviewState.READY)
             return
         }
+        onState?.invoke(RemotePreviewState.LOADING)
 
-        executor.execute {
+        fun schedule(){
+            if(target.get()?.tag!=imageKey)return
+            try{executor.execute {
             // A list refresh can rebind this view to another artist while a
             // request waits in the executor. Never fetch or paint stale work.
-            if (target.get()?.tag != imageKey) return@execute
+            if (target.get()?.let{it.tag==imageKey&&it.isAttachedToWindow}!=true) return@execute
             // The same thumbnail may occur on multiple cards in a refresh.
             // Coalesce cache writes by URL without serializing all thumbnails.
             // Both full-proportion and compact cards share the same disk file.
@@ -178,8 +213,9 @@ object RemoteImageLoader {
                             "image/avif,image/webp,image/apng,image/*,*/*;q=0.8"
                         )
 
+                        conn.setRequestProperty("Accept-Encoding","identity")
                         val code = conn.responseCode
-                        if (code !in 200..299 ||
+                        if (code != 200 ||
                             !conn.contentType.orEmpty().startsWith("image/",true)) {
                             return@runCatching null
                         }
@@ -193,11 +229,12 @@ object RemoteImageLoader {
                             return@runCatching null
                         val temporary=File(dir,file.name+".part")
                         try{
-                            temporary.outputStream().buffered().use { output ->
+                            val received=temporary.outputStream().buffered().use { output ->
                                 conn.inputStream.use { input ->
                                     ThumbnailPayloadLimit.copy(input,output,maxPreviewBytes)
                                 }
                             }
+                            ThumbnailPayloadLimit.requireComplete(code,conn.contentLengthLong,received)
                             if(!temporary.renameTo(file)){
                                 throw java.io.IOException("Cannot commit preview cache")
                             }
@@ -209,10 +246,13 @@ object RemoteImageLoader {
                     }
                 }
 
-                decodeSampled(file, if(preserveOriginal) 1024 else 256)
+                decodeSampled(file,targetPx)
                     .also { decoded ->
                         if(decoded==null)file.delete()
-                        else trimPreviewCache(dir,file)
+                        else{
+                            file.setLastModified(System.currentTimeMillis())
+                            trimPreviewCache(dir,file)
+                        }
                     }
                 }.getOrNull().also { ready ->
                     // Publish the successful bitmap before releasing the
@@ -221,40 +261,39 @@ object RemoteImageLoader {
                 }
             }
 
-            if (bitmap != null) {
-                target.get()?.post {
-                    val current=target.get()
-                    // A request can finish during a layout refresh before
-                    // attachment. Painting the correct tagged view is safe
-                    // and prevents a permanently blank card until next visit.
-                    if(current!=null && current.tag==imageKey)
+            target.get()?.post{
+                val current=target.get()
+                if(current!=null&&current.tag==imageKey&&current.isAttachedToWindow){
+                    if(bitmap!=null){
                         current.setImageBitmap(bitmap)
+                        onState?.invoke(RemotePreviewState.READY)
+                    }else onState?.invoke(RemotePreviewState.UNAVAILABLE)
                 }
             }
-        }
-    }
-
-    private fun decodeSampled(file: File, targetPx: Int): Bitmap? {
-        val bounds = BitmapFactory.Options().apply {
-            inJustDecodeBounds = true
-        }
-        BitmapFactory.decodeFile(file.absolutePath, bounds)
-        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
-
-        var sample = 1
-        val largest = max(bounds.outWidth, bounds.outHeight)
-        while (largest / (sample * 2) >= targetPx) {
-            sample *= 2
-        }
-
-        return BitmapFactory.decodeFile(
-            file.absolutePath,
-            BitmapFactory.Options().apply {
-                inSampleSize = sample
-                inPreferredConfig = Bitmap.Config.RGB_565
+            }}catch(_:RejectedExecutionException){
+                if(target.get()?.tag==imageKey)onState?.invoke(RemotePreviewState.UNAVAILABLE)
             }
-        )
+        }
+        // Detached temporary cards and discarded Compose factories should
+        // not fill the network queue. Rebinding invalidates their tag.
+        if(imageView.isAttachedToWindow)schedule()
+        else imageView.addOnAttachStateChangeListener(object:android.view.View.OnAttachStateChangeListener{
+            override fun onViewAttachedToWindow(v:android.view.View){
+                v.removeOnAttachStateChangeListener(this)
+                schedule()
+            }
+            override fun onViewDetachedFromWindow(v:android.view.View)=Unit
+        })
     }
+
+    private fun decodeSampled(file:File,targetPx:Int):Bitmap?=try{
+        ImageDecoder.decodeBitmap(ImageDecoder.createSource(file)){decoder,info,_->
+            val (width,height)=RemotePreviewSize.fit(info.size.width,info.size.height,targetPx)
+            decoder.setTargetSize(width,height)
+            decoder.allocator=ImageDecoder.ALLOCATOR_SOFTWARE
+            decoder.setOnPartialImageListener{false}
+        }
+    }catch(_:Exception){null}
 
     private fun sha256(value: String): String =
         MessageDigest.getInstance("SHA-256")

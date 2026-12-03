@@ -230,54 +230,42 @@ internal object PixivUnifiedFeatures {
     }
 
     fun artistExtras(a:Activity,p:LinearLayout,artist:ArtistRecord,refresh:()->Unit){
-        val record=AppDb(a).use{it.artistProgress(artist.userId,artist.knownTotal)}
         val status=artist.archiveStatus.uppercase(java.util.Locale.ROOT)
-        val hasPartial=record.partial>0 || status in setOf("PARTIAL","ERROR","FAILED")
-        val neverStarted=status in setOf("NOT_STARTED","NEW","PENDING")
-        // An unknown archive total must never render as "1 saved / 0
-        // expected" and a first-time backfill is not a failed Retry.
         val expected=if(artist.knownTotal<=0)"total not discovered"
             else artist.knownTotal.toString()+" expected"
-        val actionLabel=when{
-            hasPartial->"RETRY FAILED"
-            neverStarted->"BACKFILL"
-            status=="RUNNING"->"SYNC RUNNING"
-            else->"CHECK NEW"
+        val summary=ui.text(a,"Reading archive status",12f,ui.secondary)
+        p.addView(summary,ui.lp(a,5))
+        // Exactly two sync choices, both using the native foreground
+        // admission path. No second, contradictory set of commands.
+        val controls=ui.row(a)
+        controls.addView(ui.action(a,"Check new",false){
+            AsterionAccountPanels.pixivSync(a,SyncMode.LIVE,artist.userId)
+        },LinearLayout.LayoutParams(0,-2,1f))
+        val backfill=ui.action(a,if(status=="RUNNING"&&SyncControl.snapshot().running)"Queue backfill"
+            else if(status in setOf("PARTIAL","ERROR","FAILED"))"Retry failed" else "Backfill",false){
+            AsterionAccountPanels.pixivSync(a,SyncMode.BACKFILL,artist.userId)
         }
-        p.addView(ui.text(a,
-            "Archive: "+artist.archiveStatus+" · "+
-            record.done+" saved · "+expected+" · "+
-            record.pending+" pending · "+record.partial+" partial"+
-            (if(artist.liveCursor.isNullOrBlank())" · Live baseline pending" else " · Live ready"),
-            12f,ui.secondary),ui.lp(a,5))
+        controls.addView(backfill,LinearLayout.LayoutParams(0,-2,1f).apply{leftMargin=ui.px(a,6)})
+        p.addView(controls,ui.lp(a,6))
+        AsterionAccountPanels.readWhileAttached(summary,{
+            AppDb(a.applicationContext).use{it.artistProgress(artist.userId,artist.knownTotal)}
+        }){result->
+            if(!a.isFinishing&&!a.isDestroyed){
+                result.onSuccess{record->
+                    summary.text="Archive: "+artist.archiveStatus+" · "+
+                        record.done+" saved · "+expected+" · "+
+                        record.pending+" pending · "+record.partial+" partial"+
+                        (if(artist.liveCursor.isNullOrBlank())" · Live baseline pending" else " · Live ready")
+                    if(record.partial>0&&status!="RUNNING")backfill.text="Retry failed"
+                }.onFailure{summary.text="Archive counts unavailable · "+artist.archiveStatus}
+            }
+        }
         val row=ui.row(a)
-        row.addView(ui.action(a,"OPEN ARTIST",false){
+        row.addView(ui.action(a,"Open artist",false){
             a.startActivity(Intent(Intent.ACTION_VIEW,
                 Uri.parse("https://www.pixiv.net/users/"+artist.userId)))
         },LinearLayout.LayoutParams(0,-2,1f))
-        if(status=="RUNNING" && SyncControl.snapshot().running){
-            row.addView(ui.action(a,"QUEUE BACKFILL",false){
-                service(a,SyncMode.BACKFILL,artist=artist.userId)
-            },LinearLayout.LayoutParams(0,-2,1f).apply{
-                leftMargin=ui.px(a,6)
-            })
-        }else{
-            row.addView(ui.action(a,actionLabel,false){
-                // Preserve the earlier error until the service has
-                // actually started; it clears it when it enters RUNNING.
-                // An active Live pass is NOT a reason to reject this owner's
-                // BACKFILL: the existing service persists the request and
-                // makes Live yield at its next safe checkpoint.
-                val mode=if(hasPartial || neverStarted)SyncMode.BACKFILL
-                    else SyncMode.LIVE
-                if(!PixivUnifiedArtistAdmission.permit(SyncControl.snapshot().running,mode))
-                    notice(a,"Pixiv sync is already active")
-                else service(a,mode,artist=artist.userId)
-            },LinearLayout.LayoutParams(0,-2,1f).apply{
-                leftMargin=ui.px(a,6)
-            })
-        }
-        row.addView(ui.action(a,"REMOVE",false){
+        row.addView(ui.action(a,"Remove",false){
             AlertDialog.Builder(a).setTitle("Remove followed Pixiv artist?")
                 .setMessage("Only the artist subscription is removed. Existing images, bookmarks and download history are retained.")
                 .setNegativeButton("Cancel",null)

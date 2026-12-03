@@ -63,7 +63,7 @@ object AsterionAccountPanels {
             LinearLayout.LayoutParams(0,-2,1f).apply{leftMargin=ui.px(a,8)})
         add(a,p,row)
     }
-    private fun pixivSync(a:Activity,mode:SyncMode,id:String?=null){
+    internal fun pixivSync(a:Activity,mode:SyncMode,id:String?=null){
         if(!AppPower.enabled(a)){
             say(a,"Asterion is globally paused. Tap RESUME before Pixiv sync or backfill.")
             return
@@ -99,10 +99,58 @@ object AsterionAccountPanels {
         return PixivSnapshot(AppDb(c).use{it.readArtistPage(page)},SessionStore.isLoggedIn(c),SessionStore.lastSyncSummary(c))
     }
 
+    /** A view owns its snapshot read, including legacy callers. Closing the
+     * request on detach prevents a former panel from repainting a new route. */
+    internal fun <T> readWhileAttached(view:View,work:()->T,deliver:(Result<T>)->Unit){
+        var request:LatestSuggestionWork?=null
+        var completed=false
+        fun start(){
+            if(completed||request!=null||!view.isAttachedToWindow)return
+            val active=LatestSuggestionWork()
+            request=active
+            active.submit(work){token,result->
+                view.post{
+                    if(request!==active||!active.isCurrent(token)||!view.isAttachedToWindow)return@post
+                    completed=true;request=null;active.close()
+                    deliver(result)
+                }
+            }
+        }
+        view.addOnAttachStateChangeListener(object:View.OnAttachStateChangeListener{
+            override fun onViewAttachedToWindow(v:View){start()}
+            override fun onViewDetachedFromWindow(v:View){request?.close();request=null}
+        })
+        if(view.isAttachedToWindow)start()
+    }
+
+    /** Source-compatible trailing-lambda entry point used by the retained
+     * specialist Activity. Do not execute SQLite during its render. */
+    fun pixiv(a:Activity,p:LinearLayout,refresh:()->Unit){
+        val host=LinearLayout(a).apply{orientation=LinearLayout.VERTICAL}
+        add(a,p,host,0)
+        add(a,host,ui.text(a,"Opening Pixiv artists",14f,ui.secondary),4)
+        readWhileAttached(host,{readPixivSnapshot(a.applicationContext)}){result->
+            if(!a.isFinishing&&!a.isDestroyed){
+                host.removeAllViews()
+                val failure=result.fold(
+                    onSuccess={snapshot->runCatching{pixiv(a,host,refresh,snapshot,PixivPanelState())}.exceptionOrNull()},
+                    onFailure={it})
+                if(failure!=null){
+                    android.util.Log.w("NexusPixiv","panel_read_failed type="+failure.javaClass.simpleName)
+                    host.removeAllViews()
+                    add(a,host,ui.text(a,"Unable to open Pixiv artists",14f,ui.secondary),4)
+                    action(a,host,"Retry"){refresh()}
+                }
+            }
+        }
+    }
+
     private val pixivMutation=java.util.concurrent.atomic.AtomicBoolean(false)
     internal fun pixivWrite(a:Activity,p:LinearLayout,refresh:()->Unit,work:(android.content.Context)->Unit){
         if(!pixivMutation.compareAndSet(false,true)){
             say(a,"An artist change is already in progress")
+            // Reconcile any optimistic switch with the stored value.
+            if(p.isAttachedToWindow)refresh()
             return
         }
         kotlin.concurrent.thread(name="nexus-pixiv-artist-change"){
@@ -120,7 +168,7 @@ object AsterionAccountPanels {
     }
 
     fun pixiv(a:Activity,p:LinearLayout,refresh:()->Unit,
-              snapshot:PixivSnapshot=readPixivSnapshot(a),panelState:PixivPanelState=PixivPanelState()){
+              snapshot:PixivSnapshot,panelState:PixivPanelState){
         val artists=snapshot.page.rows
         val connected=snapshot.connected
         title(a,p,"Pixiv · Artists & Sync",
@@ -195,6 +243,7 @@ object AsterionAccountPanels {
             },LinearLayout.LayoutParams(0,-2,1f))
             add(a,p,nav,5)
         }
+        var expandedActions:LinearLayout?=null
         for(artist in artists){
             val c=card(a,p)
             val head=ui.row(a)
@@ -252,9 +301,6 @@ object AsterionAccountPanels {
                         val enabled=it
                         pixivWrite(a,p,refresh){ctx->AppDb(ctx).use{db->db.setArtistLiveEnabled(artist.userId,enabled)}}
                     }
-                    pair(a,artistActions,"Check new","Backfill",
-                        {pixivSync(a,SyncMode.LIVE,artist.userId)},
-                        {pixivSync(a,SyncMode.BACKFILL,artist.userId)})
                     PixivUnifiedFeatures.artistExtras(a,artistActions,artist,refresh)
                     artistActionsPrepared=true
                 }
@@ -263,7 +309,10 @@ object AsterionAccountPanels {
                 if(artistActions.visibility==View.VISIBLE){
                     artistActions.visibility=View.GONE
                     if(panelState.artistExpanded==artist.userId)panelState.artistExpanded=null
+                    if(expandedActions===artistActions)expandedActions=null
                 }else{
+                    expandedActions?.visibility=View.GONE
+                    expandedActions=artistActions
                     panelState.artistExpanded=artist.userId
                     prepareArtistOptions()
                     artistActions.visibility=View.VISIBLE
@@ -271,6 +320,7 @@ object AsterionAccountPanels {
             }
             add(a,c,artistActions,0)
             if(panelState.artistExpanded==artist.userId){
+                expandedActions=artistActions
                 prepareArtistOptions();artistActions.visibility=View.VISIBLE
             }
         }

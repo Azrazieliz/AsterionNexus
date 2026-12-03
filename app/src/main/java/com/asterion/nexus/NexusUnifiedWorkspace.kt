@@ -52,6 +52,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -74,6 +75,7 @@ import com.azrael.pixivdumpsync.IndexedSource
 import com.azrael.pixivdumpsync.SiteControls
 import com.azrael.pixivdumpsync.AsterionContentSuggestions
 import com.azrael.pixivdumpsync.RemoteImageLoader
+import com.azrael.pixivdumpsync.RemotePreviewState
 import com.azrael.pixivdumpsync.CloudOriginalRouting
 import com.azrael.pixivdumpsync.TeraBoxRemoteOriginals
 import com.azrael.pixivdumpsync.ChapterQueue
@@ -638,14 +640,28 @@ internal fun NexusSearchTile(entry:NexusUnifiedEntry,onDismissRecommendation:(()
         color=C_CARD,shape=RoundedCornerShape(5.dp)){
         Column{
             if(!entry.preview.isNullOrBlank()){
-                key(entry.preview,entry.web){
-                    AndroidView(factory={context->android.widget.ImageView(context).apply{
-                        scaleType=android.widget.ImageView.ScaleType.FIT_CENTER
-                        contentDescription=entry.title
-                        if(video)com.azrael.pixivdumpsync.VideoSearchPreviews.display(activity,this,entry.preview,entry.web)
-                        else RemoteImageLoader.load(context,this,entry.preview,entry.web?:entry.origin)
-                    }},modifier=Modifier.fillMaxWidth().aspectRatio(if(video)16f/9f else if(cover) .72f else 1f)
-                        .background(NexusVisual.imageBackdrop))
+                val ratio=if(video)16f/9f else if(cover).72f else 1f
+                BoxWithConstraints(Modifier.fillMaxWidth().aspectRatio(ratio)
+                    .background(NexusVisual.imageBackdrop),contentAlignment=Alignment.Center){
+                    val density=LocalDensity.current
+                    val requested=with(density){maxOf(maxWidth,maxHeight).roundToPx()}
+                    var previewState by remember(entry.preview,entry.web,requested){mutableStateOf(RemotePreviewState.LOADING)}
+                    key(entry.preview,entry.web,requested){
+                        AndroidView(factory={context->android.widget.ImageView(context).apply{
+                            scaleType=android.widget.ImageView.ScaleType.FIT_CENTER
+                            contentDescription=entry.title
+                            if(video)com.azrael.pixivdumpsync.VideoSearchPreviews.display(activity,this,entry.preview,entry.web)
+                            else RemoteImageLoader.load(context,this,entry.preview,entry.web?:entry.origin,
+                                requestedPx=requested,onState={previewState=it})
+                        }},modifier=Modifier.fillMaxSize())
+                    }
+                    if(!video&&previewState!=RemotePreviewState.READY)Column(
+                        Modifier.padding(8.dp),horizontalAlignment=Alignment.CenterHorizontally){
+                        Text(if(previewState==RemotePreviewState.LOADING)"Loading preview" else "Preview unavailable",
+                            color=C_MUTED,fontSize=11.sp)
+                        if(previewState==RemotePreviewState.UNAVAILABLE)Text(entry.title,color=C_TEXT,fontSize=12.sp,
+                            maxLines=2,overflow=TextOverflow.Ellipsis)
+                    }
                 }
             }
             // Never reserve a caption panel beneath visual content. Identity,

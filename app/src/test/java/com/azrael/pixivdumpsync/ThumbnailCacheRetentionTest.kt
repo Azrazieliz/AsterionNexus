@@ -66,6 +66,24 @@ class ThumbnailCacheRetentionTest {
         assertArrayEquals(ByteArray(24){9},output.toByteArray())
     }
 
+    @Test fun rejectsPartialOrTruncatedResponsesEvenWhenAnImageHeaderExists(){
+        assertThrows(java.io.IOException::class.java){ThumbnailPayloadLimit.requireComplete(206,100,100)}
+        assertThrows(java.io.IOException::class.java){ThumbnailPayloadLimit.requireComplete(200,100,90)}
+        assertThrows(java.io.IOException::class.java){ThumbnailPayloadLimit.requireComplete(200,-1,0)}
+        ThumbnailPayloadLimit.requireComplete(200,100,100)
+        ThumbnailPayloadLimit.requireComplete(200,-1,100)
+    }
+
+    @Test fun previewBucketsMatchViewportAndNeverEnlargeSource(){
+        assertEquals(384,RemotePreviewSize.bucket(320))
+        assertEquals(768,RemotePreviewSize.bucket(650))
+        assertEquals(1024,RemotePreviewSize.bucket(3000))
+        assertEquals(1536,RemotePreviewSize.bucket(1400,true))
+        assertEquals(768 to 384,RemotePreviewSize.fit(2400,1200,768))
+        assertEquals(384 to 768,RemotePreviewSize.fit(1200,2400,768))
+        assertEquals(80 to 120,RemotePreviewSize.fit(80,120,768))
+    }
+
     @Test fun deletesOnlyAbandonedThumbnailPartFiles() {
         val root=Files.createTempDirectory("asterion-preview-orphans-").toFile()
         try {
