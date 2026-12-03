@@ -15,6 +15,9 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.TimeUnit;
 
 /** A persistent filename/metadata index for an authenticated TeraBox account.
  * The web-cookie is owned exclusively by FgTeraboxClient. Search never contacts
@@ -34,17 +37,18 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
     private final String boundScope;
     private volatile boolean closed=false;
     private final Listener listener;
-    private final ExecutorService scanner=Executors.newSingleThreadExecutor();
+    private final ScheduledExecutorService scanner=Executors.newSingleThreadScheduledExecutor();
     private final ExecutorService queries=Executors.newSingleThreadExecutor();
     private final Set<String> running=ConcurrentHashMap.newKeySet();
     private final ConcurrentHashMap<String,Long> retryAfter=new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<String,ScheduledFuture<?>> scheduledRetries=new ConcurrentHashMap<>();
     private volatile long lastProgressMs=0;
 
     public FgTeraboxSearchIndex(Context context,FgTeraboxClient cloud,Listener listener) {
         this(context,cloud,null,listener);
     }
     public FgTeraboxSearchIndex(Context context,FgTeraboxClient cloud,String scope,Listener listener) {
-        super(context.getApplicationContext(),"rounder-terabox-search-v1.db",null,6);
+        super(context.getApplicationContext(),"rounder-terabox-search-v1.db",null,7);
         this.cloud=cloud;
         this.context=context.getApplicationContext();
         this.boundScope=scope;
@@ -57,6 +61,7 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
         db.execSQL("CREATE INDEX objects_lookup ON objects(scope,generation,needle)");
         db.execSQL("CREATE INDEX objects_type ON objects(scope,generation,kind)");
         db.execSQL("CREATE INDEX objects_home_recency ON objects(scope,generation,kind,modified DESC,path)");
+        db.execSQL("CREATE INDEX objects_provider_identity ON objects(scope,generation,fs_id,path)");
         db.execSQL("CREATE INDEX objects_exact ON objects(scope,generation,checksum,size)");
         db.execSQL("CREATE INDEX objects_candidates ON objects(scope,generation,needle,size)");
         db.execSQL("CREATE TABLE pending (scope TEXT NOT NULL, generation INTEGER NOT NULL, path TEXT NOT NULL, page INTEGER NOT NULL, PRIMARY KEY(scope,generation,path))");
@@ -90,6 +95,8 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
         }
         // Additive index: preserve every existing catalogue row and generation.
         if(oldVersion<6)db.execSQL("CREATE INDEX IF NOT EXISTS objects_home_recency ON objects(scope,generation,kind,modified DESC,path)");
+        // Identity lookup is an additive query index, not a second catalogue.
+        if(oldVersion<7)db.execSQL("CREATE INDEX IF NOT EXISTS objects_provider_identity ON objects(scope,generation,fs_id,path)");
     }
     private static final class State {
         int active,building;
@@ -113,7 +120,7 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
         Task(String path,int page){this.path=path;this.page=page;}
     }
     private static Task next(SQLiteDatabase db,String scope,int generation){
-        try(Cursor c=db.rawQuery("SELECT path,page FROM pending WHERE scope=? AND generation=? LIMIT 1",
+        try(Cursor c=db.rawQuery("SELECT path,page FROM pending WHERE scope=? AND generation=? ORDER BY path LIMIT 1",
                 new String[]{scope,Integer.toString(generation)})){
             return c.moveToFirst()?new Task(c.getString(0),c.getInt(1)):null;
         }
@@ -123,17 +130,33 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
         String scope=cloud.metadataScope();
         return scope==null||(boundScope!=null&&!scope.equals(boundScope))?"":scope;
     }
+    private synchronized void scheduleRateRetry(String scope,long deadline){
+        if(closed||!scope.equals(connectedScope()))return;
+        ScheduledFuture<?> existing=scheduledRetries.get(scope);
+        if(existing!=null&&!existing.isDone()&&!existing.isCancelled())return;
+        long delay=Math.max(1_000L,deadline-System.currentTimeMillis());
+        try{
+            ScheduledFuture<?> task=scanner.schedule(()->{
+                scheduledRetries.remove(scope);
+                ensure(false);
+            },delay,TimeUnit.MILLISECONDS);
+            scheduledRetries.put(scope,task);
+        }catch(java.util.concurrent.RejectedExecutionException closedScanner){/* View closed. */}
+    }
     public synchronized void ensure(boolean force){
         if(closed)return;
         String scope=connectedScope();
         if(scope.isEmpty())return;
-        if(!force && System.currentTimeMillis()<retryAfter.getOrDefault(scope,0L))return;
+        // A refresh command cannot override a provider-imposed deadline.
+        long blockedUntil=retryAfter.getOrDefault(scope,0L);
+        if(System.currentTimeMillis()<blockedUntil)return;
         if(!running.add(scope))return;
+        ScheduledFuture<?> prior=scheduledRetries.remove(scope);
+        if(prior!=null)prior.cancel(false);
         scanner.execute(()->{
-            // A second view of the same account must not race the durable
-            // generation or delete its pending scan tasks.
             java.util.concurrent.locks.ReentrantLock lease=SCAN_LOCKS.computeIfAbsent(scope,k->new java.util.concurrent.locks.ReentrantLock());
             boolean acquired=false;
+            long rateRetry=0L;
             try{
                 lease.lockInterruptibly();acquired=true;
                 if(!closed)scan(scope,force);
@@ -141,13 +164,19 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
             catch(Exception e){
                 if(closed)return;
                 android.util.Log.w("FG_CLOUD_SEARCH","Index interrupted: "+e.getClass().getSimpleName());
-                retryAfter.put(scope,System.currentTimeMillis()+60000L);
+                if(e instanceof FgProviderRateGate.RateLimitedException)
+                    rateRetry=((FgProviderRateGate.RateLimitedException)e).retryAtMs;
+                retryAfter.put(scope,rateRetry>0?rateRetry:System.currentTimeMillis()+60000L);
                 try{
                     getWritableDatabase().execSQL("UPDATE accounts SET error=? WHERE scope=?",
                         new Object[]{String.valueOf(e.getMessage()),scope});
                     progress(scope,true);
                 }catch(Exception ignored){}
-            }finally{if(acquired)lease.unlock();running.remove(scope);}
+            }finally{
+                if(acquired)lease.unlock();
+                running.remove(scope);
+                if(rateRetry>0)scheduleRateRetry(scope,rateRetry);
+            }
         });
     }
     private void scan(String scope,boolean force)throws Exception {
@@ -794,6 +823,8 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
     }
     @Override public synchronized void close(){
         closed=true;
+        for(ScheduledFuture<?> task:scheduledRetries.values())task.cancel(false);
+        scheduledRetries.clear();
         scanner.shutdownNow();queries.shutdownNow();
         super.close();
     }

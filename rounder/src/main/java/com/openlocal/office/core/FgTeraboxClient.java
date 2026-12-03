@@ -251,6 +251,7 @@ public final class FgTeraboxClient {
     }
     public static String mime(String path){return typeFor(path);}
     private JSONObject api(String endpoint,Map<String,String> args) throws Exception{
+        FgProviderRateGate.admit(app);
         Uri.Builder url=Uri.parse(API+endpoint).buildUpon();
         url.appendQueryParameter("app_id","250528")
             .appendQueryParameter("channel","dubox")
@@ -267,6 +268,7 @@ public final class FgTeraboxClient {
         connection.setRequestProperty("User-Agent","Mozilla/5.0 (Linux; Android) AppleWebKit/537.36 Chrome/120.0 Mobile Safari/537.36");
         try{
             int status=connection.getResponseCode();
+            if(status==429)throw FgProviderRateGate.throttle(app,connection.getHeaderField("Retry-After"));
             if(status!=200)throw new IOException("TeraBox HTTP "+status);
             try(InputStream input=connection.getInputStream();
                 ByteArrayOutputStream output=new ByteArrayOutputStream()){
