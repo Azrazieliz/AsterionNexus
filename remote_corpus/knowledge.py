@@ -7,7 +7,7 @@ from contextlib import contextmanager
 import math
 import sqlite3
 import json
-from .provider import CorpusError,digest,within,MD5,SHA256
+from .provider import CorpusError,digest,within,MD5,SHA256,entry,integer,cloud_path
 
 @contextmanager
 def open_readonly(path):
@@ -80,7 +80,7 @@ class Knowledge:
                                  predicted_preference=None,technical_quality=None,
                                  content_classification=None,status="unknown"),
                     width=None,height=None,video_duration_ms=None,frame_timing=None,
-                    wd_vit=None,visual_features=None,usage_authorization=None,
+                    wd_vit=None,native_tagger=None,visual_features=None,usage_authorization=None,
                     source_provenance=None)
         if not self.config.get("snapshot_id"):
             return result
@@ -172,12 +172,15 @@ class Knowledge:
                         if isinstance(model,str) and model.strip():
                             # Actual stored model provenance/observations only.
                             # A model ID is not a model weight/version receipt.
-                            result["wd_vit"]=dict(model_id=model,model_version=None,
+                            result["native_tagger"]=dict(model_id=model,model_version=None,
                                 family_coverage=metadata.get("taxonomy_family_coverage"),
                                 deferred_scored_tags=metadata.get("taxonomy_deferred_tags"),
                                 content_rating_head=metadata.get("native_content_rating_head"),
                                 unmapped_labels=metadata.get("native_tagger_unmapped_labels"),
                                 subject_family_coverage=metadata.get("native_subject_family_coverage"))
+                            # Do not call another native tagger WD-ViT.
+                            if "wd" in model.lower() and "vit" in model.lower():
+                                result["wd_vit"]=result["native_tagger"]
                         result["visual_features"]=metadata.get("artwork_visual_features_v1")
                 else:
                     result["knowledge_status"]="not_indexed_in_snapshot"
@@ -199,6 +202,89 @@ class Knowledge:
         elif evidence:
             ratings["status"]="unrated"
         return result
+
+    def snapshot_asset(self,scope,object_id,read_roots,knowledge_roots):
+        """Locate a selected identity in the existing active catalogue.
+        No provider request; a missing row is not evidence of deletion.
+        Never return a path outside the intersection of current grants.
+        """
+        if not self.config.get("catalogue") or not self.revision():
+            raise CorpusError("catalogue_snapshot_unavailable",503)
+        object_id=integer(object_id,"object_id",1)
+        with open_readonly(self.config["catalogue"]) as db:
+            rows=db.execute("""SELECT o.path,o.name,o.kind,o.size,o.modified,o.checksum,o.fs_id
+                FROM objects o JOIN accounts a ON a.scope=o.scope AND a.active=o.generation
+                WHERE o.scope=? AND a.active>0 AND o.fs_id=? AND o.folder=0 LIMIT 3""",
+                (scope,object_id)).fetchall()
+        allowed=[r for r in rows if any(within(r["path"],root) for root in read_roots)
+                 and any(within(r["path"],root) for root in knowledge_roots)]
+        if len(rows)!=1 or len(allowed)!=1:
+            return None
+        row=allowed[0]
+        # FgCloudRevision: provider seconds, catalogue milliseconds,
+        # with historical modern Unix-second values still supported.
+        modified=integer(row["modified"],"modified")
+        if 1_000_000_000<=modified<100_000_000_000:
+            seconds=modified
+        elif modified%1000==0:
+            seconds=modified//1000
+        else:
+            raise CorpusError("catalogue_revision_unit_unknown",409)
+        return entry(scope,dict(path=cloud_path(row["path"]),server_filename=row["name"],
+            fs_id=row["fs_id"],size=row["size"],server_mtime=seconds,md5=row["checksum"],isdir=0))
+
+    def selected_changes(self,scope,requests,read_roots,knowledge_roots):
+        """Compare per-asset knowledge fingerprints, not global snapshot
+        timestamps. A rating edit/clear or changed tag is visible even if
+        the original media revision stays unchanged.
+        """
+        revision=self.revision()
+        if not revision or not self.config.get("catalogue"):
+            raise CorpusError("catalogue_snapshot_unavailable",503)
+        items=[]
+        prefix="terabox:"+scope+":"
+        for request in requests:
+            if not isinstance(request,dict):
+                raise CorpusError("invalid_asset_request")
+            asset_id=request.get("asset_id")
+            previous=request.get("knowledge_etag")
+            source_revision=request.get("revision")
+            if (not isinstance(asset_id,str) or not asset_id.startswith(prefix) or
+                not isinstance(source_revision,str) or not SHA256.fullmatch(source_revision) or
+                (previous is not None and (not isinstance(previous,str) or not SHA256.fullmatch(previous)))):
+                raise CorpusError("invalid_knowledge_request")
+            object_id=integer(asset_id[len(prefix):],"object_id",1)
+            if asset_id!=prefix+str(object_id):
+                raise CorpusError("invalid_asset_request")
+            value=self.snapshot_asset(scope,object_id,read_roots,knowledge_roots)
+            if value is None:
+                # Avoid distinguishing unauthorized locations from absent or
+                # conflicting bindings; never infer a deletion from an index.
+                items.append(dict(asset_id=asset_id,state="not_available_in_authorized_snapshot"))
+                continue
+            if value["revision"]!=source_revision:
+                items.append(dict(asset_id=asset_id,state="source_revision_changed",
+                                  current_revision=value["revision"]))
+                continue
+            data=self.asset(value)
+            if data["knowledge_status"] in ("store_unavailable","binding_conflict","stale_or_unverified_binding"):
+                items.append(dict(asset_id=asset_id,state=data["knowledge_status"]))
+                continue
+            # A global publication timestamp alone must not make all assets
+            # appear changed. Include exact asset/hash evidence and actual
+            # knowledge including owner rating provenance and clear state.
+            stable={k:v for k,v in data.items() if k!="knowledge_revision"}
+            etag=digest([value["asset_id"],value["revision"],value["sha256"],
+                         value["verification"],stable])
+            item=dict(asset_id=asset_id,revision=value["revision"],knowledge_etag=etag,
+                      state="unchanged" if etag==previous else "changed")
+            if etag!=previous:
+                item.update(asset=value,knowledge=data)
+            items.append(item)
+        if self.revision()!=revision:
+            raise CorpusError("knowledge_snapshot_changed",409)
+        return dict(version="1",knowledge_revision=revision,items=items,
+                    consistency="existing_catalogue_snapshot_selected_delta")
 
     def indexed_page(self,scope,root,after,limit,media):
         if not self.revision() or not self.config.get("catalogue"):
