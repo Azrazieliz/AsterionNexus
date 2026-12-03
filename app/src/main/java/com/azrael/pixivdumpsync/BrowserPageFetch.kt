@@ -31,7 +31,7 @@ object BrowserPageFetch {
         "voe.sx","kamehaus.net",
         "streamtape.com","streamtape.to","streamtape.net",
         "streamtape.site","sbtape.com",
-        "hqpornerxxx.com","helloporn.com","javideo.net","play.javideo.net",
+        "hqpornerxxx.com","helloporn.com","javideo.net","javideo.si","play.javideo.net",
         "porneec.com","taiav.com","livecamrips.to",
         "hentaihaven.xxx","uncensoredhentai.xxx","mp4hentai.com","roshy.tv",
         "mirrored.to","upfiles.com","upfilesgo.com",
@@ -102,6 +102,7 @@ object BrowserPageFetch {
             return html
         }
         val host=Uri.parse(url).host.orEmpty().lowercase().removePrefix("www.")
+            .let { if(it=="javideo.si") "javideo.net" else it }
         val result=AtomicReference<String?>()
         val error=AtomicReference<String?>()
         val latch=CountDownLatch(1)
@@ -438,7 +439,8 @@ object BrowserPageFetch {
                             // initializes fluidPlayer around #flvv. Request
                             // the selected element's normal HTML5 source,
                             // never intercept unrelated browser requests.
-                            const selectedPlayerHost=location.hostname.replace(/^www\./,'');
+                            const selectedPlayerHost=location.hostname.replace(/^www\./,'')
+                                .replace(/^javideo\.si$/,'javideo.net');
                             // The owner-selected UncensoredHentai NHPlayer
                             // /v/ page publishes exactly one /player.php
                             // server (keys i,s,vid). The ordinary first-party
@@ -823,7 +825,8 @@ object BrowserPageFetch {
                             // Keep only the exact selected publisher's
                             // documented player iframe. Never serialize ad,
                             // social/comment or recommendation iframe URLs.
-                            const publisher=location.hostname.replace(/^www\./,'');
+                            const publisher=location.hostname.replace(/^www\./,'')
+                                .replace(/^javideo\.si$/,'javideo.net');
                             // Only a first-party selected page's own poster
                             // metadata, not a card from a related-video list.
                             // The compact browser snapshot previously stripped

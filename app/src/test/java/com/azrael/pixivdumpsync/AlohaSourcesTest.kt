@@ -6,14 +6,14 @@ import org.junit.Test
 class AlohaSourcesTest {
     @Test fun userApprovedBookmarksOnly() {
         val sites=AlohaSources.all
-        assertEquals(41,sites.size)
-        assertEquals(41,sites.map{it.url}.toSet().size)
+        assertEquals(44,sites.size)
+        assertEquals(44,sites.map{it.url}.toSet().size)
         assertTrue(sites.all{it.url.startsWith("https://")})
         assertTrue(sites.none{it.url.contains("slot-id=")})
         assertTrue(sites.none{it.area==AlohaArea.REFERENCE ||
             it.area==AlohaArea.STUDY || it.area==AlohaArea.ARTWORK})
         assertEquals(5,AlohaSources.by(AlohaArea.COSPLAY).size)
-        assertEquals(20,AlohaSources.by(AlohaArea.ADULT).size)
+        assertEquals(23,AlohaSources.by(AlohaArea.ADULT).size)
         assertTrue(AlohaSources.by(AlohaArea.VIDEOS).isEmpty())
         assertEquals(3,AlohaSources.by(AlohaArea.TORRENTS).size)
         assertEquals(setOf("onejav.com","sukebei.nyaa.si","xxxclub.to"),
@@ -21,7 +21,10 @@ class AlohaSourcesTest {
         assertFalse(sites.any{it.host=="cums.net"})
         assertFalse(sites.any{it.host=="camstreams.tv"})
         assertFalse(sites.any{it.host=="avple.tv"})
-        assertFalse(sites.any{it.host in setOf("pornpics.com","celeb.st")})
+        assertTrue(sites.any{it.host=="pornpics.com"})
+        assertTrue(sites.any{it.host=="en.girlstop.info"})
+        assertTrue(sites.any{it.host=="erosberry.com"})
+        assertFalse(sites.any{it.host=="celeb.st"})
         assertFalse(AlohaSources.by(AlohaArea.COSPLAY).any{
             it.host=="pimpbunny.com" })
         assertFalse(sites.any{it.host=="4kgirl.com"})
@@ -47,8 +50,8 @@ class AlohaSourcesTest {
     }
     @Test fun onlyMissingSourcesAreShownInAlohaAdditions() {
         val newSites=AlohaSources.additions
-        assertEquals(31,newSites.size)
-        assertEquals(31,newSites.map{it.host}.toSet().size)
+        assertEquals(34,newSites.size)
+        assertEquals(34,newSites.map{it.host}.toSet().size)
         assertTrue(newSites.any{it.host=="fullporner.com"})
         assertTrue(newSites.any{it.host=="porneec.com"})
         assertTrue(newSites.any{it.host=="taiav.com"})

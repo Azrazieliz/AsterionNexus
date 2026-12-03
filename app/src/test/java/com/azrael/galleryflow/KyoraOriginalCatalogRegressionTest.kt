@@ -37,9 +37,12 @@ class KyoraOriginalCatalogRegressionTest {
             siteHost="4khd.com").retired)
     }
 
-    @Test fun retiredPornPicsRootNeverReseedsOldGalleryRows() {
-        rejectsRetiredRootWithoutFetching("pornpics.com",
-            "https://www.pornpics.com/")
+    @Test fun explicitlyReactivatedPornPicsUsesExistingGalleryAdapter() {
+        val root="https://www.pornpics.com/"
+        assertFalse(com.azrael.pixivdumpsync.ProviderRetirement.isRetired(root))
+        assertTrue(GenericSiteAdapter(HttpClient()).matches(root))
+        assertFalse(GalleryRequestLedger.Request(SyncMode.BACKFILL,
+            siteHost="pornpics.com").retired)
     }
 
     @Test fun retiredCelebStRootNeverReopensCreatorCollections() {

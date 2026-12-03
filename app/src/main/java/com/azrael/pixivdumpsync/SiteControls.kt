@@ -22,6 +22,8 @@ object SiteControls {
         return when(host){
             "buondua.com"->"buondua.net"
             "omg.xxx"->"omg.porn"
+            // JAVIDEO publishes javideo.si as its own regional backup.
+            "javideo.si"->"javideo.net"
             "novelbuddy.com"->"novelbuddy.me"
             else->host
         }

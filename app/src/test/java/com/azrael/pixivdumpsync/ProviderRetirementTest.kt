@@ -30,7 +30,7 @@ class ProviderRetirementTest {
         assertTrue(ProviderRetirement.isRetired("https://www.peekvids.com/video/a"))
         assertTrue(ProviderRetirement.isRetired("https://www.tnaflix.com/video/a"))
         assertTrue(ProviderRetirement.isRetired("https://camstreams.tv/"))
-        assertTrue(ProviderRetirement.isRetired("https://www.pornpics.com/galleries/example/"))
+        assertFalse(ProviderRetirement.isRetired("https://www.pornpics.com/galleries/example/"))
         assertTrue(ProviderRetirement.isRetired("https://celeb.st/feed/hot"))
         assertFalse(ProviderRetirement.isRetired("https://pimpbunny.com/models/"))
         assertFalse(ProviderRetirement.isRetired("https://pimpbunny.com/videos/"))

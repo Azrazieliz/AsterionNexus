@@ -20,6 +20,7 @@ internal object StreamtapeSelectedOriginal {
     private fun uri(raw:String):URI?=runCatching{URI(raw)}.getOrNull()
     private fun host(value:URI):String =
         value.host.orEmpty().lowercase(java.util.Locale.ROOT).removePrefix("www.")
+            .let{if(it=="javideo.si")"javideo.net" else it}
     private fun values(raw:String):Map<String,String>? {
         val pairs=raw.split('&').filter{it.isNotBlank()}
         if(pairs.isEmpty() || pairs.size>9)return null
