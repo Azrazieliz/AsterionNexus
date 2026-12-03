@@ -684,15 +684,18 @@ private fun NexusHome(
                 }else if(category=="Videos"){
                     NexusTwoColumnVideoGrid(visible,Modifier.fillMaxSize(),
                         keyOf={it.locationId.toString()+":"+it.sha256},onVisible={lastVisible=it},
+                        autoplayEnabled=previewEnabled&&selected.isEmpty(),
                         footer={if(loading)LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp))
                             if(hasMore&&!loading)TextButton(onClick=onMore){Text("More files")}
-                            Spacer(Modifier.navigationBarsPadding().height(64.dp))}){item->
+                            Spacer(Modifier.navigationBarsPadding().height(64.dp))}){item,active->
                         val ctx=LocalContext.current
                         val preview by key(item.sha256,item.locationId){produceState<Bitmap?>(null,item.sha256,item.locationId){
                             value=kotlinx.coroutines.runInterruptible(Dispatchers.IO){NexusContentThumbnail.load(ctx,item)}
                         }}
                         NexusVideoTile(item.displayName,preview,item.locationId in selected,
-                            {if(selected.isNotEmpty())choose(item)else onOpen(item)},{choose(item)})
+                            {if(selected.isNotEmpty())choose(item)else onOpen(item)},{choose(item)},
+                            uri=NexusLibraryProvider.uriForItem(ctx,item),autoplay=active,
+                            onOpenAt={position->if(selected.isNotEmpty())choose(item)else onOpenAt(item,position)})
                     }
                 }else Box(Modifier.fillMaxSize()){
                     NexusAdaptiveGallery(visible,columns,{columns=it},Modifier.fillMaxSize(),
@@ -957,11 +960,7 @@ private fun NexusVideoFeed(
         key={items[it].locationId}){index->
         val item=items[index]
         val context=LocalContext.current
-        val accessibility=context.getSystemService(android.content.Context.ACCESSIBILITY_SERVICE)
-            as? android.view.accessibility.AccessibilityManager
-        val active=enabled&&!pager.isScrollInProgress&&index==pager.settledPage&&
-            android.animation.ValueAnimator.areAnimatorsEnabled()&&
-            accessibility?.isTouchExplorationEnabled!=true
+        val active=NexusInlinePreviewAllowed(enabled)&&!pager.isScrollInProgress&&index==pager.settledPage
         val poster by produceState<Bitmap?>(null,item.locationId,item.accountKey,item.sha256){
             value=withContext(Dispatchers.IO){NexusContentThumbnail.load(context,item)}
         }

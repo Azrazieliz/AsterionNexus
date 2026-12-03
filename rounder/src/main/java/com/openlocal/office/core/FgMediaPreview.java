@@ -41,7 +41,10 @@ public final class FgMediaPreview implements AutoCloseable {
                     aspectRatio.accept(size.width * size.pixelWidthHeightRatio / size.height);
             }
         });
-        player.setMediaSource(FgMediaPlayer.cloudMediaSource(context, uri));
+        if(FgTeraboxDocumentsProvider.AUTHORITY.equals(uri.getAuthority()))
+            player.setMediaSource(FgMediaPlayer.cloudMediaSource(context, uri));
+        else
+            player.setMediaItem(androidx.media3.common.MediaItem.fromUri(uri));
         player.prepare();
         player.play();
     }

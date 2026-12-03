@@ -288,14 +288,14 @@ internal fun NexusCloudMediaPane(
     fun toggle(item:CloudMedia){
         selectedKeys=if(item.key in selectedKeys)selectedKeys-item.key else selectedKeys+item.key
     }
-    fun open(item: CloudMedia) {
+    fun open(item: CloudMedia,position:Long=0L) {
         if(selectedKeys.isNotEmpty()){
             toggle(item)
         }else if(item.mime.startsWith("image/")){
             gallerySelection=item.key
         }else if(item.mime.startsWith("video/")||item.mime.startsWith("audio/")){
             val queue=rows.filter{it.scope==item.scope&&it.mime.substringBefore('/')==item.mime.substringBefore('/')}
-            NexusFileOpen.openPlaybackQueue(activity,queue.map{it.playbackItem()},queue.indexOf(item),0L)
+            NexusFileOpen.openPlaybackQueue(activity,queue.map{it.playbackItem()},queue.indexOf(item),position.coerceAtLeast(0L))
         }else onOpen(item.uri,item.mime,item.name,-1)
     }
     fun details(item: CloudMedia) { NexusFileDetails.show(activity, item.uri, item.mime, item.name) }
@@ -426,10 +426,12 @@ internal fun NexusCloudMediaPane(
                 var last by remember{mutableIntStateOf(-1)}
                 LaunchedEffect(last,rows.size,hasMore,busy){prefetch(last,rows.size,6)}
                 NexusTwoColumnVideoGrid(rows,Modifier.weight(1f),keyOf={it.version},onVisible={last=it},
+                    autoplayEnabled=previewEnabled&&selectedKeys.isEmpty(),
                     footer={if(busy)LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp))
-                        Spacer(Modifier.navigationBarsPadding().height(64.dp))}){item->
+                        Spacer(Modifier.navigationBarsPadding().height(64.dp))}){item,active->
                     NexusVideoTile(item.name,cloudPreview(item,clients,previewDispatcher,false),
-                        item.key in selectedKeys,{open(item)},{toggle(item)})
+                        item.key in selectedKeys,{open(item)},{toggle(item)},uri=item.uri,
+                        autoplay=active,onOpenAt={position->open(item,position)})
                 }
             } else if (!(category=="Videos"&&videoFeed)) {
                 var last by remember{mutableIntStateOf(-1)}
@@ -477,9 +479,8 @@ internal fun NexusCloudMediaPane(
                 }
                 VerticalPager(state = pager, modifier = Modifier.weight(1f).fillMaxWidth(), key = { rows[it].key }) { index ->
                     val item = rows[index]
-                    val accessibility = context.getSystemService(android.view.accessibility.AccessibilityManager::class.java)
-                    val active = previewEnabled && !pager.isScrollInProgress && index == pager.settledPage &&
-                        android.animation.ValueAnimator.areAnimatorsEnabled() && accessibility?.isTouchExplorationEnabled != true
+                    val active = NexusInlinePreviewAllowed(previewEnabled) &&
+                        !pager.isScrollInProgress && index == pager.settledPage
                     CloudVideo(item, cloudPreview(item, clients, previewDispatcher, book = false), active, onDetails = { details(item) }) { position ->
                         val start = (index - 24).coerceAtLeast(0)
                         val end = (index + 25).coerceAtMost(rows.size)

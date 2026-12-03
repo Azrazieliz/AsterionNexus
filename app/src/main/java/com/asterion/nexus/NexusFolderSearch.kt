@@ -267,7 +267,7 @@ internal fun NexusFolderSearch(
             if(position>=0&&position>=results.size-6)searches.filter{it.hasMore&&!it.loading}.forEach(ScopedFolderSearch::more)
         }
         if(category=="Videos"&&results.none{it.directory}){
-            NexusTwoColumnVideoGrid(results,Modifier.weight(1f),keyOf={it.version},onVisible=onVisible,footer=more){match->
+            NexusTwoColumnVideoGrid(results,Modifier.weight(1f),keyOf={it.version},onVisible=onVisible,footer=more){match,_->
                 NexusVideoTile(match.name,searchPreview(match),false,{open(match)},{
                     (context as? android.app.Activity)?.let{NexusFileDetails.show(it,match.uri,match.mime,match.name)}?:open(match)
                 })
