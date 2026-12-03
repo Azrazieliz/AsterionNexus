@@ -181,9 +181,9 @@ fun NexusWorkspace(
     when(section){
         "EpisodeAssembly"->NexusEpisodeAssemblyPane(onLibraryRefresh)
         "Modules"->NexusDonorModules(onCoreRoute)
-        "Suggestions"->NexusAcquisitionCatalog(true,onLibraryRefresh){onCoreRoute("Modules")}
-        "Indexed sources"->NexusAcquisitionCatalog(false,onLibraryRefresh,"ARTWORK"){onCoreRoute("Modules")}
-        "Creators"->NexusFollowingPane("ALL",onManageSpecialist=onCoreRoute){onCoreRoute("Suggestions")}
+        "Suggestions"->NexusAcquisitionCatalog(true,onLibraryRefresh)
+        "Indexed sources"->NexusAcquisitionCatalog(false,onLibraryRefresh,"ALL")
+        "Creators"->NexusFollowingPane("ALL",onManageSpecialist=onCoreRoute){onCoreRoute("Back")}
         "Search"->NexusUnifiedSearch(onLibraryRefresh)
         "Transfers"->NexusUnifiedTransfers(onOpen)
         "Asterion Bridges"->NexusPartnerPane()
@@ -199,7 +199,7 @@ fun NexusWorkspace(
         else -> {
             val module = AcquisitionModule.forRoute(section)
             if(section.startsWith("Indexed sources:"))key(section){
-                NexusAcquisitionCatalog(false,onLibraryRefresh,section.substringAfter(':')){onCoreRoute("Modules")}
+                NexusAcquisitionCatalog(false,onLibraryRefresh,section.substringAfter(':'))
             }else if (module != null) key(module) { NexusAcquisitionModule(module) }
             else if (section.startsWith("Core:")&&com.ailm.android.ui.navigation.AppDestination.entries.any{it.name==section.substringAfter(":")}) com.ailm.android.ui.screens.NexusCorePane(section,onCoreRoute)
             else Box(Modifier.fillMaxSize(),contentAlignment=Alignment.Center){TextButton(onClick={onCoreRoute("Modules")}){Text("Destination unavailable · Return to modules")}}
@@ -761,7 +761,7 @@ private fun NexusDonorModules(onRoute: (String) -> Unit){
 }
 
 @Composable
-private fun NexusAcquisitionCatalog(suggestions:Boolean,onLibraryRefresh:()->Unit,initialArea:String="ARTWORK",onCreators:()->Unit){
+private fun NexusAcquisitionCatalog(suggestions:Boolean,onLibraryRefresh:()->Unit,initialArea:String="ALL"){
     val ctx=LocalContext.current as Activity
     val scope=rememberCoroutineScope()
     val modules=listOf("ADULT" to "Adult videos","HENTAI" to "Animation","ARTWORK" to "Artwork","VIDEOS" to "Videos","BOOKS" to "Books",
@@ -788,6 +788,7 @@ private fun NexusAcquisitionCatalog(suggestions:Boolean,onLibraryRefresh:()->Uni
     var following by rememberSaveable{mutableStateOf(false)}
     var controls by remember{mutableStateOf(false)}
     var filtersOpen by remember{mutableStateOf(false)}
+    var pendingAreaAction by remember{mutableStateOf("")}
     var loadedKey by remember{mutableStateOf("")}
     var emptyPageCount by remember{mutableIntStateOf(0)}
     val feedKey=listOf(area,refresh.toString(),catalogQuery,sourceFilter.orEmpty(),discovery.toString()).joinToString("|")
@@ -816,7 +817,8 @@ private fun NexusAcquisitionCatalog(suggestions:Boolean,onLibraryRefresh:()->Uni
                         filename=it.filename,creators=it.creators)
                 },emptyList<IndexedSource>(),page.hasMore)
             }else{
-                Triple(SourceIndex.nexusPage(ctx,catalogQuery,area,sourceFilter,catalogPage*100,100).map{it.nexusEntry()},SourceIndex.status(ctx,area),false)
+                val page=SourceIndex.nexusBrowsePage(ctx,catalogQuery,area,sourceFilter,catalogPage*100,100)
+                Triple(page.entries.map{it.nexusEntry()},SourceIndex.status(ctx,area),page.hasMore)
             }
         }
         if(suggestions&&discovery&&catalogPage>0){
@@ -853,9 +855,9 @@ private fun NexusAcquisitionCatalog(suggestions:Boolean,onLibraryRefresh:()->Uni
             finally{refreshingOnline=false}
         }
     }
-    if(following){
-        androidx.activity.compose.BackHandler{following=false;refresh++}
-        NexusFollowingPane(area,onBack={following=false;refresh++})
+    val followingArea=NexusCatalogScope.followingArea(area)
+    if(following&&followingArea!=null){
+        NexusFollowingPane(followingArea,onBack={following=false;refresh++})
         return
     }
 
@@ -871,6 +873,22 @@ private fun NexusAcquisitionCatalog(suggestions:Boolean,onLibraryRefresh:()->Uni
     }
     Box(Modifier.fillMaxSize()){
     Column(Modifier.fillMaxSize()){
+        if(!suggestions){
+            Row(Modifier.fillMaxWidth().padding(horizontal=12.dp,vertical=6.dp),
+                verticalAlignment=Alignment.CenterVertically){
+                Column(Modifier.weight(1f)){
+                    Text(modules.firstOrNull{it.first==area}?.second?:"All indexed sources",
+                        color=C_TEXT,fontSize=16.sp,fontWeight=FontWeight.Medium)
+                    Text(if(busy)"Reading catalogue" else "${providers.size} registered sources · ${rows.size} items on this page",
+                        color=C_MUTED,fontSize=12.sp)
+                }
+                TextButton(onClick={pendingAreaAction="";filtersOpen=true}){Text("Scope")}
+            }
+        }
+        if(message.isNotBlank()&&!busy&&!acquiring)Text(message,color=C_MUTED,fontSize=12.sp,
+            modifier=Modifier.padding(horizontal=12.dp,vertical=4.dp))
+        if(onlineMessage.isNotBlank()&&!refreshingOnline)Text(onlineMessage,color=C_MUTED,fontSize=12.sp,
+            modifier=Modifier.padding(horizontal=12.dp,vertical=4.dp))
         if(!suggestions&&localSearch)UnifiedField(catalogQuery,{catalogQuery=it;catalogPage=0},"Find indexed source media")
         val feed=key(feedKey){rememberLazyStaggeredGridState()}
         val lastFeed by remember(feed){derivedStateOf{feed.layoutInfo.visibleItemsInfo.lastOrNull()?.index?:-1}}
@@ -879,7 +897,7 @@ private fun NexusAcquisitionCatalog(suggestions:Boolean,onLibraryRefresh:()->Uni
                 emptyPageCount<3&&(rows.isEmpty()||lastFeed>=rows.lastIndex-4&&lastFeed>=0))catalogPage++
         }
         LazyVerticalStaggeredGrid(state=feed,columns=StaggeredGridCells.Fixed(2),
-            modifier=Modifier.weight(1f).fillMaxWidth(),contentPadding=PaddingValues(vertical=6.dp),
+            modifier=Modifier.weight(1f).fillMaxWidth(),contentPadding=PaddingValues(top=6.dp,bottom=58.dp),
             horizontalArrangement=Arrangement.spacedBy(4.dp),verticalItemSpacing=4.dp){
             staggeredItems(rows,key={it.web?:it.title},span={entry->
                 if(entry.area=="VIDEOS"||entry.kind=="video")StaggeredGridItemSpan.FullLine else StaggeredGridItemSpan.SingleLane
@@ -910,32 +928,51 @@ private fun NexusAcquisitionCatalog(suggestions:Boolean,onLibraryRefresh:()->Uni
                     }
                 }
             }
-            if(rows.isEmpty()&&!busy&&!discoveryHasMore)item(span=StaggeredGridItemSpan.FullLine){
-                Text(if(suggestions)"No additional relevant suggestions" else "No indexed files match",color=C_MUTED,modifier=Modifier.padding(12.dp))
+            if(rows.isEmpty()&&!busy)item(span=StaggeredGridItemSpan.FullLine){
+                Column(Modifier.fillMaxWidth().padding(16.dp),verticalArrangement=Arrangement.spacedBy(8.dp)){
+                    Text(when{
+                        suggestions->if(discoveryHasMore)"No new recommendations on this page" else "No additional relevant suggestions"
+                        providers.isEmpty()->"No registered sources in this scope"
+                        discoveryHasMore->"No visible records on this page; more indexed records remain"
+                        catalogQuery.isNotBlank()->"No indexed files match this query"
+                        else->"No indexed files in this scope"
+                    },color=C_TEXT,fontSize=16.sp)
+                    if(!suggestions){
+                        Text("This is the saved source catalogue, not a live external search.",color=C_MUTED,fontSize=12.sp)
+                        TextButton(onClick={com.azrael.pixivdumpsync.SourceIndexPanel.showStatus(ctx,
+                            if(area=="ALL")modules.map{it.first} else listOf(area),"Sources")}){Text("Check sources")}
+                        if(catalogQuery.isNotBlank()||sourceFilter!=null)TextButton(onClick={
+                            catalogQuery="";sourceFilter=null;catalogPage=0
+                        }){Text("Clear filters")}
+                    }
+                }
             }
             if(suggestions&&discovery&&discoveryHasMore)item(span=StaggeredGridItemSpan.FullLine){
                 TextButton(enabled=!busy,onClick={emptyPageCount=0;catalogPage++},modifier=Modifier.fillMaxWidth()){
                     Text(if(busy)"Loading more" else "More recommendations")
                 }
-            }else if(!suggestions)item(span=StaggeredGridItemSpan.FullLine){
-                Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){
+            }else if(!suggestions&&(catalogPage>0||discoveryHasMore))item(span=StaggeredGridItemSpan.FullLine){
+                Row(Modifier.fillMaxWidth().padding(horizontal=12.dp),horizontalArrangement=Arrangement.SpaceBetween){
                     UnifiedButton("Previous",!busy&&catalogPage>0){catalogPage--}
                     Text("Page "+(catalogPage+1),color=C_MUTED,modifier=Modifier.align(Alignment.CenterVertically))
-                    UnifiedButton("Next",!busy&&rows.isNotEmpty()){catalogPage++}
+                    UnifiedButton("Next",!busy&&discoveryHasMore){catalogPage++}
                 }
             }
         }
     }
-    if(LocalNexusChromeVisible.current)NexusFloatingPill(Modifier.align(Alignment.TopStart).statusBarsPadding().padding(start=6.dp,top=6.dp)){
+    if(LocalNexusChromeVisible.current)NexusFloatingPill(Modifier.align(Alignment.BottomStart).padding(6.dp)){
         Box{
-            NexusFloatingAction("Filter","Content filter"){filtersOpen=true}
-            DropdownMenu(expanded=filtersOpen,onDismissRequest={filtersOpen=false}){
-                if(suggestions){
-                    // Suggestions has one incremental discovery scope, not a second monitored feed.
-                }
-                (if(suggestions)listOf("ALL" to "All content")+modules else modules).forEach{(id,label)->
+            NexusFloatingAction("Filter","Content filter"){pendingAreaAction="";filtersOpen=true}
+            DropdownMenu(expanded=filtersOpen,onDismissRequest={filtersOpen=false;pendingAreaAction=""}){
+                val choices=if(pendingAreaAction.isNotEmpty())modules else listOf("ALL" to "All content")+modules
+                choices.forEach{(id,label)->
                     DropdownMenuItem(text={Text(label)},onClick={
                         filtersOpen=false;area=id;catalogPage=0;sourceFilter=null
+                        when(pendingAreaAction){
+                            "register"->enrollment=true
+                            "acquire"->directImport=true
+                        }
+                        pendingAreaAction=""
                     })
                 }
             }
@@ -953,11 +990,17 @@ private fun NexusAcquisitionCatalog(suggestions:Boolean,onLibraryRefresh:()->Uni
                     if(providers.isNotEmpty())DropdownMenuItem(text={Text("Provider options")},onClick={
                         controls=false;chosenProvider=null;providerOptions=true
                     })
-                    DropdownMenuItem(text={Text("Register source")},onClick={controls=false;enrollment=true})
-                    DropdownMenuItem(text={Text("Acquire link")},onClick={controls=false;directImport=true})
+                    DropdownMenuItem(text={Text("Register source")},onClick={
+                        controls=false
+                        if(area=="ALL"){pendingAreaAction="register";filtersOpen=true}else enrollment=true
+                    })
+                    DropdownMenuItem(text={Text("Acquire link")},onClick={
+                        controls=false
+                        if(area=="ALL"){pendingAreaAction="acquire";filtersOpen=true}else directImport=true
+                    })
                     if(area in setOf("GAMES","BOOKS","VIDEOS","ASSETS","KOIKATSU"))
                         DropdownMenuItem(text={Text("Import torrent")},onClick={controls=false;torrentPicker.launch(arrayOf("application/x-bittorrent","application/octet-stream"))})
-                    DropdownMenuItem(text={Text("Following")},onClick={controls=false;following=true})
+                    if(followingArea!=null)DropdownMenuItem(text={Text("Following")},onClick={controls=false;following=true})
                     DropdownMenuItem(text={Text("Refresh")},onClick={controls=false;refresh++})
                 }
                 DropdownMenuItem(text={Text("Manage sources")},onClick={
@@ -991,7 +1034,7 @@ private fun NexusAcquisitionCatalog(suggestions:Boolean,onLibraryRefresh:()->Uni
                         providerOptions=false
                         scope.launch{
                             runCatching{withContext(Dispatchers.IO){
-                                if(area=="COSPLAY")ApprovedCosplayActions.backfill(ctx,provider.url)
+                                if(provider.area=="COSPLAY")ApprovedCosplayActions.backfill(ctx,provider.url)
                                 else{SourceIndex.scanSourceNow(ctx,provider.url,true);"Backfill requested"}
                             }}.onSuccess{message=it}.onFailure{message="Backfill request failed"}
                         }

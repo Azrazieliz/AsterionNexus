@@ -94,7 +94,7 @@ fun NexusCorePane(section:String,onRoute:(String)->Unit,activityExtras:@Composab
             AppDestination.ReviewQueue->onRoute("Review")
             AppDestination.Tags->onRoute("Taxonomy")
             AppDestination.KnowledgePacks->push(AppDestination.FusionDatabase)
-            AppDestination.Downloads->onRoute("Cloud")
+            AppDestination.Downloads->onRoute("Transfers")
             // Existing Core specialist views are contextual, not new global tabs.
             else->push(next)
         }

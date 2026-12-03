@@ -734,6 +734,7 @@ private fun NexusHome(
                                 "Collections"->onRoute("Collections")
                                 "Cloud"->onRoute("Cloud")
                                 "ReturnLibrary"->select("Library",libraryContext)
+                                "Back"->{focus.clearFocus();if(!onReturn())select("Library","Home")}
                                 "Activity","Taxonomy","Review"->select("Organising",target)
                                 "Creators"->onRoute("Creators")
                                 "Suggestions","Search","Modules","Transfers"->select("Downloading",target)
@@ -831,7 +832,7 @@ private fun NexusHome(
                             "artwork"->{
                                 listOf("Indexed artwork" to "LibraryBrowser","Manage artwork folders" to "FolderBrowser",
                                     "Advanced artwork search" to "AdvancedSearch","Visual similarity search" to "SemanticSearch",
-                                    "Characters" to "CharacterPage","Series" to "SeriesPage").forEach{(label,route)->
+                                    "Character recognition history" to "CharacterPage","Series recognition history" to "SeriesPage").forEach{(label,route)->
                                     DropdownMenuItem(text={Text(label)},onClick={done{openSpecialist("Core:"+route)}})
                                 }
                             }
@@ -868,10 +869,11 @@ private fun NexusHome(
                                     if(section!="Modules")DropdownMenuItem(text={Text("Modules")},onClick={done{select("Downloading","Modules")}})
                                     if(section!="Suggestions")DropdownMenuItem(text={Text("Suggestions")},onClick={done{select("Downloading","Suggestions")}})
                                     DropdownMenuItem(text={Text("Acquire direct URL")},onClick={done(onAcquire)})
-                                    DropdownMenuItem(text={Text("Indexed providers")},onClick={done{
-                                        specialistOrigin=section
-                                        onRoute(acquisitionModule?.indexedArea?.let{"Indexed sources:"+it}?:"Indexed sources")
-                                    }})
+                                    if(section!="Indexed sources"&&!section.startsWith("Indexed sources:"))
+                                        DropdownMenuItem(text={Text("Indexed providers")},onClick={done{
+                                            specialistOrigin=section
+                                            onRoute(acquisitionModule?.indexedArea?.let{"Indexed sources:"+it}?:"Indexed sources")
+                                        }})
                                     if(section!="Transfers")DropdownMenuItem(text={Text("Downloads")},onClick={done{select("Downloading","Transfers")}})
                                 }
                                 else->{

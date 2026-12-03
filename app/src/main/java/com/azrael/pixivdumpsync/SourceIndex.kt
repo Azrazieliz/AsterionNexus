@@ -1894,8 +1894,19 @@ object SourceIndex {
     }.getOrDefault(false)
     fun status(context:Context,area:String):List<IndexedSource> =
         SourceIndexDb(context).use{db->
-            db.sources().filter{src->src.area==area &&
+            db.sources().filter{src->(area=="ALL"||src.area==area) &&
                 !ProviderRetirement.isRetired(src.url)}
+        }
+    data class NexusBrowsePage(val entries:List<IndexedItem>,val hasMore:Boolean)
+    /** A raw look-ahead row prevents "Next" from opening a known empty page.
+     * Retired records may leave a sparse page; they must never be shown. */
+    fun nexusBrowsePage(context:Context,term:String,area:String,source:String?,offset:Int,limit:Int):NexusBrowsePage =
+        SourceIndexDb(context).use{db->
+            val count=limit.coerceIn(1,249)
+            val raw=db.nexusPage(term.trim().take(180),area.takeUnless{it=="ALL"},source,offset,count+1,false)
+            NexusBrowsePage(raw.take(count).filter{entry->
+                !ProviderRetirement.isRetired(entry.url)&&!ProviderRetirement.isRetired(entry.source)
+            },raw.size>count)
         }
     fun nexusPage(context:Context,term:String,area:String?=null,source:String?=null,offset:Int=0,
                   limit:Int=100,unqueuedOnly:Boolean=false):List<IndexedItem> =

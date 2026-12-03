@@ -40,7 +40,7 @@ internal fun NexusFollowingPane(area:String,onManageSpecialist:((String)->Unit)?
     var message by remember{mutableStateOf("")}
     var search by rememberSaveable{mutableStateOf("")}
     var selectedProvider by rememberSaveable(area){mutableStateOf(if(area=="ALL")"ALL" else area)}
-    var specialist by rememberSaveable(area){mutableStateOf(area.takeIf{it in setOf("COSPLAY","CREATORS")}.orEmpty())}
+    var specialist by rememberSaveable(area){mutableStateOf("")}
     var busy by remember{mutableStateOf(false)}
     var loading by remember{mutableStateOf(true)}
     var options by remember{mutableStateOf(false)}
@@ -48,7 +48,7 @@ internal fun NexusFollowingPane(area:String,onManageSpecialist:((String)->Unit)?
     var addProvider by remember{mutableStateOf("ARTWORK")}
     var query by remember{mutableStateOf("")}
     data class Subscription(val key:String,val title:String,val detail:String,val provider:String,val live:Boolean?,
-        val toggle:((Boolean)->Unit)?=null,val backfill:(()->Unit)?=null)
+        val toggle:((Boolean)->Unit)?=null,val backfill:(()->Unit)?=null,val directoryVisible:Boolean=true)
     var rows by remember{mutableStateOf<List<Subscription>>(emptyList())}
     var selectedKey by rememberSaveable{mutableStateOf<String?>(null)}
     val selected=rows.firstOrNull{it.key==selectedKey}
@@ -106,7 +106,7 @@ internal fun NexusFollowingPane(area:String,onManageSpecialist:((String)->Unit)?
             .distinctBy{it.name.trim().lowercase(java.util.Locale.ROOT) to it.source}.map{watch->
                 Subscription("tracked:"+watch.id,watch.name,
                     if(watch.source.isBlank())"Name matches · unverified" else "Saved profile · verify attribution in its specialist",
-                    provider,null)
+                    provider,null,directoryVisible=watch.source.isNotBlank())
             }
         "KOIKATSU"->KoikatsuFollowDb(a).use{it.follows()}.map{follow->
             Subscription("asset:"+follow.name,follow.name,"Character asset creator",provider,follow.enabled)
@@ -132,7 +132,7 @@ internal fun NexusFollowingPane(area:String,onManageSpecialist:((String)->Unit)?
         finally{loading=false}
     }
     fun back(){
-        if(specialist.isNotEmpty()&&area=="ALL"){specialist="";refresh++}
+        if(specialist.isNotEmpty()){specialist="";refresh++}
         else onBack()
     }
     BackHandler{back()}
@@ -140,30 +140,38 @@ internal fun NexusFollowingPane(area:String,onManageSpecialist:((String)->Unit)?
         selectedKey=null
         when(provider){
             "COSPLAY","CREATORS"->specialist=provider
-            "KOIKATSU"->onManageSpecialist?.invoke(AcquisitionModule.Assets.route)
-            "PERFORMERS"->onManageSpecialist?.invoke(AcquisitionModule.Models.route)
+            "KOIKATSU"->if(onManageSpecialist!=null)onManageSpecialist(AcquisitionModule.Assets.route) else specialist=provider
+            "PERFORMERS"->if(onManageSpecialist!=null)onManageSpecialist(AcquisitionModule.Models.route) else specialist=provider
             "ARTWORK"->a.startActivity(Intent(a,LoginActivity::class.java))
             "X"->a.startActivity(Intent(a,com.azrael.galleryflow.SiteLoginActivity::class.java)
                 .putExtra(com.azrael.galleryflow.SiteLoginActivity.EXTRA_URL,"https://x.com/"))
         }
     }
     if(specialist.isNotEmpty()){
-        Box(Modifier.fillMaxSize()){
-            key(specialist,refresh){
-                AndroidView(factory={context->LinearLayout(context).apply{
-                    orientation=LinearLayout.VERTICAL
-                    if(specialist=="COSPLAY")AsterionUnifiedFollowing.kyora(a,this,{refresh++},true)
-                    else CreatorArchiveUi.render(a,this)
-                }},modifier=Modifier.fillMaxSize().verticalScroll(rememberScrollState()))
+        Column(Modifier.fillMaxSize()){
+            Row(Modifier.fillMaxWidth().padding(horizontal=8.dp),verticalAlignment=Alignment.CenterVertically){
+                IconButton(onClick={back()}){NexusActionMark("Back",NexusVisual.silver,20,"Back to follows")}
+                Text(providers[specialist]?:specialist,modifier=Modifier.weight(1f),color=NexusVisual.text)
+                if(specialist in setOf("COSPLAY","CREATORS"))
+                    IconButton(onClick={refresh++}){NexusActionMark("More",NexusVisual.silver,20,"Refresh provider")}
             }
-            NexusFloatingPill(Modifier.align(Alignment.TopStart).padding(6.dp)){
-                NexusFloatingAction("Back","Back to creators"){back()}
-                NexusFloatingAction("More","Refresh provider"){refresh++}
+            Box(Modifier.weight(1f).fillMaxWidth()){
+                key(specialist,refresh){
+                    when(specialist){
+                        "PERFORMERS"->NexusAcquisitionModule(AcquisitionModule.Models)
+                        "KOIKATSU"->NexusAcquisitionModule(AcquisitionModule.Assets)
+                        else->AndroidView(factory={context->LinearLayout(context).apply{
+                            orientation=LinearLayout.VERTICAL
+                            if(specialist=="COSPLAY")AsterionUnifiedFollowing.kyora(a,this,{refresh++},true)
+                            else CreatorArchiveUi.render(a,this)
+                        }},modifier=Modifier.fillMaxSize().verticalScroll(rememberScrollState()))
+                    }
+                }
             }
         }
         return
     }
-    val shown=rows.filter{selectedProvider=="ALL"||it.provider==selectedProvider}
+    val shown=rows.filter{if(selectedProvider=="ALL")it.directoryVisible else it.provider==selectedProvider}
         .filter{search.isBlank()||it.title.contains(search.trim(),true)}
     Column(Modifier.fillMaxSize().padding(horizontal=12.dp,vertical=4.dp)){
         Row(verticalAlignment=Alignment.CenterVertically){
@@ -173,7 +181,7 @@ internal fun NexusFollowingPane(area:String,onManageSpecialist:((String)->Unit)?
             IconButton(onClick={options=true}){NexusActionMark("More",NexusVisual.silver,20,"Creator directory options")}
             DropdownMenu(expanded=options,onDismissRequest={options=false}){
                 DropdownMenuItem(text={Text("Follow creator or series")},onClick={options=false;query="";addProvider=if(selectedProvider in setOf("ARTWORK","X","COMICS"))selectedProvider else "ARTWORK";add=true})
-                DropdownMenuItem(text={Text("All followed creators")},onClick={options=false;selectedProvider="ALL"})
+                if(area=="ALL")DropdownMenuItem(text={Text("All followed creators")},onClick={options=false;selectedProvider="ALL"})
                 if(area=="ALL")providers.forEach{(id,label)->
                     DropdownMenuItem(text={Text("Show "+label)},onClick={options=false;selectedProvider=id})
                 }
@@ -186,8 +194,8 @@ internal fun NexusFollowingPane(area:String,onManageSpecialist:((String)->Unit)?
                 DropdownMenuItem(text={Text("Sync new X photos")},enabled=!busy,onClick={options=false;runAction{check(AppPower.enabled(a));XPhotoScheduler.ensure(a);XPhotoEngine.start(a)}})
                 DropdownMenuItem(text={Text("Gallery creator settings")},onClick={options=false;manage("COSPLAY")})
                 DropdownMenuItem(text={Text("Search creator archives")},onClick={options=false;manage("CREATORS")})
-                if(onManageSpecialist!=null)DropdownMenuItem(text={Text("Search tracked profiles")},onClick={options=false;manage("PERFORMERS")})
-                if(onManageSpecialist!=null)DropdownMenuItem(text={Text("Character asset settings")},onClick={options=false;manage("KOIKATSU")})
+                DropdownMenuItem(text={Text("Search tracked profiles")},onClick={options=false;manage("PERFORMERS")})
+                DropdownMenuItem(text={Text("Character asset settings")},onClick={options=false;manage("KOIKATSU")})
                 DropdownMenuItem(text={Text("Refresh")},onClick={options=false;refresh++})
             }
         }
@@ -199,7 +207,8 @@ internal fun NexusFollowingPane(area:String,onManageSpecialist:((String)->Unit)?
                     verticalAlignment=Alignment.CenterVertically){
                     Column(Modifier.weight(1f)){
                         Text(row.title,color=NexusVisual.text,maxLines=2,overflow=TextOverflow.Ellipsis)
-                        Text(providers[row.provider]?:row.provider,color=NexusVisual.muted,style=MaterialTheme.typography.bodySmall)
+                        Text(if(row.provider=="PERFORMERS")row.detail else providers[row.provider]?:row.provider,
+                            color=NexusVisual.muted,style=MaterialTheme.typography.bodySmall)
                         if(row.live!=null)Text(if(row.live)"Following · automatic sync" else "Following · sync paused",
                             color=NexusVisual.muted,style=MaterialTheme.typography.bodySmall)
                     }
@@ -207,7 +216,17 @@ internal fun NexusFollowingPane(area:String,onManageSpecialist:((String)->Unit)?
                 }
                 HorizontalDivider(color=NexusVisual.border.copy(alpha=.45f))
             }
-            if(shown.isEmpty()&&!loading)item{Text("No matching followed creators",color=NexusVisual.muted,modifier=Modifier.padding(12.dp))}
+            if(shown.isEmpty()&&!loading)item{
+                Column(Modifier.fillMaxWidth().padding(12.dp)){
+                    Text(if(search.isNotBlank())"No matching followed creators"
+                        else if(selectedProvider=="PERFORMERS")"No saved names or profiles"
+                        else "No followed creators in this scope",color=NexusVisual.muted)
+                    if(search.isNotBlank())TextButton(onClick={search=""}){Text("Clear filter")}
+                    else TextButton(onClick={query="";addProvider=if(selectedProvider in providers)selectedProvider else "ARTWORK";add=true}){
+                        Text("Find or follow a creator")
+                    }
+                }
+            }
         }
     }
     selected?.let{row->
@@ -222,8 +241,8 @@ internal fun NexusFollowingPane(area:String,onManageSpecialist:((String)->Unit)?
                 if(row.backfill!=null)TextButton(enabled=!busy,onClick={
                     runAction{check(NexusCloudPublication.canPublish(a)){"Connect TeraBox first"};row.backfill.invoke()}
                 }){Text("Backfill existing works")}
-                if(row.provider in setOf("COSPLAY","CREATORS","KOIKATSU","PERFORMERS")&&
-                    (row.provider!="PERFORMERS"||onManageSpecialist!=null))TextButton(onClick={manage(row.provider)}){Text("Manage following")}
+                if(row.provider in setOf("COSPLAY","CREATORS","KOIKATSU","PERFORMERS"))
+                    TextButton(onClick={manage(row.provider)}){Text("Manage following")}
             }},confirmButton={TextButton(onClick={selectedKey=null}){Text("Close")}})
     }
     if(add){
