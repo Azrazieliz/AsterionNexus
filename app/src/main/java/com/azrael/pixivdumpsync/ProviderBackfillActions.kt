@@ -17,6 +17,8 @@ object ProviderBackfillActions {
     fun request(a:Activity,site:IndexedSource):String{
         if(!AppPower.enabled(a))return "App is paused in Settings"
         val host=SiteControls.key(site.url)
+        if(site.area=="ADULT" && AdultGalleryActions.owns(site.url))
+            return AdultGalleryActions.backfill(a,site.url)
         // Every approved Cosplay entry point (including Manage Websites)
         // must use the SAME actual Kyora original-file backfill. Old
         // generic SourceIndex/SiteRunControl calls only populated previews.
