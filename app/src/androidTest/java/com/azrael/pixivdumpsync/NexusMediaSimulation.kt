@@ -216,7 +216,7 @@ internal object NexusMediaSimulation{
             try{
                 instrumentation.runOnMainSync{
                     activity.setContent{
-                        NexusTwoColumnVideoGrid((0..3).toList(),Modifier.fillMaxSize(),keyOf={it.toString()}){index->
+                        NexusTwoColumnVideoGrid((0..3).toList(),Modifier.fillMaxSize(),keyOf={it.toString()}){index,_->
                             Box(Modifier.fillMaxWidth().onGloballyPositioned{coordinates->
                                 val position=coordinates.positionInRoot()
                                 positions[index]=Triple(position.x.toInt(),position.y.toInt(),coordinates.size.width)
