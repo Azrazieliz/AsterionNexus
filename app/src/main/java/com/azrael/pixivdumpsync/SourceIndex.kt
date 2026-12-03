@@ -633,20 +633,9 @@ internal object SourceIndexParser {
             !uri.host.endsWith(".internal",true) && uri.userInfo==null
     }.getOrDefault(false)
     /** Allow common www/mobile/locale redirects without sending cookies to a foreign site. */
-    private fun host(url:String):String=runCatching{
-        var name=URI(url).host.lowercase(Locale.ROOT)
-        while(listOf("www.","m.","fr.","en.").any{name.startsWith(it)}){
-            name=listOf("www.","m.","fr.","en.").firstOrNull{name.startsWith(it)}
-                ?.let{name.removePrefix(it)}?:name
-        }
-        when(name){
-            "omg.xxx"->"omg.porn"
-            "novelbuddy.com"->"novelbuddy.me"
-            // Same publisher's verified live redirect; do not allow suffix lookalikes.
-            "dsav.app"->"dsysav.com"
-            else->name
-        }
-    }.getOrDefault("")
+    // Keep source admission consistent with every approved provider alias.
+    // Includes verified javideo.si and dsav.app while preserving strict URI host checks.
+    private fun host(url:String):String=SiteControls.key(url)
     internal fun sameSite(a:String,b:String):Boolean{
         val x=host(a)
         val y=host(b)
