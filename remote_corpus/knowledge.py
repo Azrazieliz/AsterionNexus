@@ -7,12 +7,20 @@ from contextlib import contextmanager
 import math
 import sqlite3
 import json
+from . import securefs
 from .provider import CorpusError,digest,within,MD5,SHA256,entry,integer,cloud_path
 
 @contextmanager
 def open_readonly(path):
     if not path:
         raise CorpusError("knowledge_store_unavailable",503)
+    if securefs.WINDOWS:
+        # Windows ACLs, including the parent, must be verified before
+        # opening a provisioned knowledge database with SQLite.
+        try:
+            securefs.check_file(path)
+        except OSError:
+            raise CorpusError("knowledge_store_unavailable",503) from None
     uri=Path(path).resolve().as_uri()+"?mode=ro"
     try:
         db=sqlite3.connect(uri,uri=True,timeout=2)

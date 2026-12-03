@@ -6,13 +6,13 @@ Nexus. The output is append-only until a crash recovery discards bytes beyond
 the last committed checkpoint. No originals are downloaded by this operation.
 """
 import argparse
-import fcntl
 import hashlib
 import json
 import os
 import time
 from pathlib import Path
 from .client import Client, _safe_fd, _checkpoint, _sync_directory
+from . import securefs
 from .provider import (CorpusError, canonical_json, checked_scope, cloud_path,
                        integer, private_file)
 
@@ -40,7 +40,7 @@ def scan(client, account, root, target, media="all", max_pages=100, limit=50):
     lock = _safe_fd(lock_path, os.O_RDWR | os.O_CREAT)
     try:
         try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            securefs.lock_fd(lock)
         except BlockingIOError:
             raise CorpusError("manifest_enumeration_active", 409) from None
         if os.path.lexists(state_path):

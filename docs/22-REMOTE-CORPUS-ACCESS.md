@@ -362,3 +362,28 @@ The original asset response now includes existing character lineage, collection
 membership, fingerprint and encoder availability; source provenance is
 limited to the actual verified registry record. Unknown rights, frame timing,
 model versions and unavailable source provenance are not guessed.
+
+### Native Windows host support
+
+The same standard-library gateway, client, publisher and grant administration
+run on native Windows without WSL, Docker, pywin32 or a public forwarding
+service. Private files are checked against the real process user SID and
+a restrictive native DACL on the opened handle; LocalSystem is permitted,
+other allow principals, reparse points and hard links are rejected. POSIX
+permissions remain enforced on POSIX. Windows uses a nonblocking byte lock
+and same-directory write-through MoveFileEx publication, rather than pretending
+directory fsync or chmod has POSIX semantics on Windows.
+
+Initialize a new owner-only private directory (do not reuse or re-ACL an
+existing directory):
+
+    python -m remote_corpus.bootstrap --directory D:\PrivateNexusCorpus
+
+This command creates an empty private configuration, a random cursor key
+and a private snapshots directory. It does NOT provision provider sessions,
+authorize any folders, publish data, expose a network listener or acquire
+TLS certificates. The owner/trusted operator must separately provide an
+authorized independent provider credential and existing canonical account
+namespace, approved root selections, private TLS material and authorized
+knowledge stores. Do not extract Android Keystore secrets, browser cookies
+or print any credential. The default listener remains loopback.

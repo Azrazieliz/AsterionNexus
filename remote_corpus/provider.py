@@ -110,20 +110,21 @@ def digest(value):
     return hashlib.sha256(canonical_json(value)).hexdigest()
 
 def private_file(path, limit=256*1024):
-    # No symlink, world/group access, special files, or secret in a CLI arg.
-    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    # The same-handle owner/ACL validation is platform specific. Never
+    # substitute POSIX mode bits for Windows ACLs.
+    from .securefs import safe_fd, InsecureFile
     try:
-        with os.fdopen(os.open(path, flags), "rb") as f:
-            s = os.fstat(f.fileno())
-            if (not stat.S_ISREG(s.st_mode) or s.st_mode & 0o077
-                    or s.st_uid != os.getuid() or s.st_size > limit):
-                raise CorpusError("insecure_private_file", 503)
-            data = f.read(limit+1)
-            if len(data) > limit:
-                raise CorpusError("private_file_too_large", 503)
+        with os.fdopen(safe_fd(path,os.O_RDONLY),"rb") as f:
+            if os.fstat(f.fileno()).st_size>limit:
+                raise CorpusError("private_file_too_large",503)
+            data=f.read(limit+1)
+            if len(data)>limit:
+                raise CorpusError("private_file_too_large",503)
             return data
-    except OSError:
-        raise CorpusError("private_file_unavailable", 503) from None
+    except InsecureFile:
+        raise CorpusError("insecure_private_file",503) from None
+    except (OSError,TypeError):
+        raise CorpusError("private_file_unavailable",503) from None
 
 def cloud_path(value):
     # Provider paths are literal Unicode, never URL-decoded or normalized

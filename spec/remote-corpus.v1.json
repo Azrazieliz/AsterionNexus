@@ -221,5 +221,14 @@
     ],
     "scope": "same account and read/knowledge grant intersection, verified content proof and exact SHA-256",
     "limit": 50
+  },
+  "host_runtime": {
+    "platforms": [
+      "POSIX",
+      "native Windows"
+    ],
+    "private_storage": "owner mode 0600/0700 on POSIX; same-handle native owner and restrictive DACL validation on Windows; reject reparse points/hardlinks; Windows write-through publication",
+    "bootstrap": "local owner-only new directory, empty accounts and grants, no network listener or credentials",
+    "status": "platform implementation; actual deployment requires authorized live provider session, TLS and owner-approved host"
   }
 }

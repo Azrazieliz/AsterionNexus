@@ -5,7 +5,6 @@ uses verified, private, durable checkpoints; it never mirrors a corpus.
 """
 import argparse
 import contextlib
-import fcntl
 import hashlib
 import http.client
 import json
@@ -19,6 +18,8 @@ from pathlib import Path
 from urllib.parse import urlsplit
 from .provider import (CorpusError, MAX_RANGE, SHA256, MD5, integer,
                        checked_scope, private_file, canonical_json, retry_seconds)
+
+from . import securefs
 
 MAX_JSON=16*1024*1024
 
@@ -230,28 +231,20 @@ def asset_identity(asset):
     return result
 
 def _safe_fd(path, flags):
-    fd=os.open(path,flags|getattr(os,"O_NOFOLLOW",0)|getattr(os,"O_NONBLOCK",0),0o600)
-    info=os.fstat(fd)
-    if (not stat.S_ISREG(info.st_mode) or info.st_uid!=os.getuid() or
-            info.st_mode&0o077 or info.st_nlink!=1):
-        os.close(fd)
-        raise CorpusError("unsafe_resume_file")
-    return fd
-
-def _sync_directory(path):
-    fd=os.open(path,os.O_RDONLY|getattr(os,"O_DIRECTORY",0))
     try:
-        os.fsync(fd)
-    finally:
-        os.close(fd)
+        return securefs.safe_fd(path,flags)
+    except securefs.InsecureFile:
+        raise CorpusError("unsafe_resume_file") from None
+
+_sync_directory=securefs.sync_directory
 
 def _checkpoint(path, value):
-    fd,tmp=tempfile.mkstemp(prefix=".nexus-checkpoint-",dir=path.parent)
+    path=Path(path).absolute()
+    fd,tmp=securefs.temp_file(path.parent,".nexus-checkpoint-")
     try:
         with os.fdopen(fd,"wb") as file:
             file.write(canonical_json(value));file.flush();os.fsync(file.fileno())
-        os.replace(tmp,path)
-        _sync_directory(path.parent)
+        securefs.replace_file(tmp,path)
     finally:
         if os.path.exists(tmp):
             os.unlink(tmp)
@@ -272,7 +265,7 @@ def retrieve(client, asset, target, chunk_size=MAX_RANGE):
     lock=_safe_fd(lock_path,os.O_RDWR|os.O_CREAT)
     try:
         try:
-            fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+            securefs.lock_fd(lock)
         except BlockingIOError:
             raise CorpusError("selected_original_already_active",409) from None
         if os.path.lexists(target):
@@ -334,9 +327,8 @@ def retrieve(client, asset, target, chunk_size=MAX_RANGE):
             raise CorpusError("original_integrity_mismatch",502)
         # Atomic no-overwrite publication; leave a completed partial intact
         # on any failure rather than deleting an owner's existing file.
-        os.link(part,target,follow_symlinks=False)
-        _sync_directory(target.parent)
-        part.unlink();state_path.unlink()
+        securefs.publish_new_file(part,target)
+        state_path.unlink()
         _sync_directory(target.parent)
         return dict(asset_id=identity["asset_id"],revision=identity["revision"],
                     bytes=offset,sha256=sha.hexdigest(),md5=md5.hexdigest(),

@@ -7,7 +7,6 @@ grant configuration is never modified by knowledge publication.
 """
 import argparse
 import contextlib
-import fcntl
 import hashlib
 import json
 import os
@@ -18,6 +17,7 @@ import tempfile
 import time
 from pathlib import Path
 from .client import _safe_fd, _checkpoint, _sync_directory
+from . import securefs
 from .knowledge import Knowledge, open_readonly
 from .provider import CorpusError, canonical_json, digest, integer, private_file
 
@@ -27,11 +27,10 @@ MAX_POINTER=256*1024
 def _private_directory(path):
     if not path:
         raise CorpusError("publication_directory_required")
-    path=Path(path).absolute()
-    info=path.lstat()
-    if not stat.S_ISDIR(info.st_mode) or info.st_uid!=os.getuid() or info.st_mode&0o077:
-        raise CorpusError("insecure_publication_directory",503)
-    return path
+    try:
+        return securefs.private_directory(path)
+    except (securefs.InsecureFile,OSError):
+        raise CorpusError("insecure_publication_directory",503) from None
 
 def _pointer(path):
     try:
@@ -67,13 +66,11 @@ def _fingerprint(path):
     for suffix in ("","-wal"):
         candidate=Path(str(path)+suffix)
         try:
-            s=candidate.lstat()
+            s=securefs.check_file(candidate)
         except FileNotFoundError:
             if suffix:
                 continue
             raise CorpusError("knowledge_source_unavailable",503) from None
-        if not stat.S_ISREG(s.st_mode) or s.st_uid!=os.getuid() or s.st_mode&0o077:
-            raise CorpusError("insecure_knowledge_source",503)
         values.append((suffix,s.st_dev,s.st_ino,s.st_size,s.st_mtime_ns,s.st_ctime_ns))
     return values
 
@@ -117,7 +114,7 @@ def publish(config,timeout_seconds=600):
     staging=None
     try:
         try:
-            fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+            securefs.lock_fd(lock)
         except BlockingIOError:
             raise CorpusError("publication_already_active",409) from None
         old=_pointer(pointer) if os.path.lexists(pointer) else None
@@ -126,7 +123,7 @@ def publish(config,timeout_seconds=600):
             if path==directory or directory in path.parents:
                 raise CorpusError("publication_source_is_snapshot",409)
         before={kind:_fingerprint(path) for kind,path in paths.items()}
-        staging=Path(tempfile.mkdtemp(prefix=".nexus-staging-",dir=directory))
+        staging=securefs.temp_directory(directory,".nexus-staging-")
         receipts={}
         with contextlib.ExitStack() as stack:
             dbs={}
@@ -142,7 +139,7 @@ def publish(config,timeout_seconds=600):
                 if time.monotonic()>=deadline:
                     raise CorpusError("knowledge_publication_timeout",503)
                 destination=staging/(kind+".db")
-                fd=os.open(destination,os.O_CREAT|os.O_EXCL|os.O_WRONLY,0o600)
+                fd=_safe_fd(destination,os.O_CREAT|os.O_EXCL|os.O_WRONLY)
                 os.close(fd)
                 target=sqlite3.connect(destination)
                 def progress(status,remaining,total):
@@ -158,7 +155,7 @@ def publish(config,timeout_seconds=600):
                         raise CorpusError("knowledge_snapshot_integrity_failed",503)
                 finally:
                     target.close()
-                with destination.open("rb") as file:
+                with os.fdopen(_safe_fd(destination,os.O_RDWR),"r+b") as file:
                     os.fsync(file.fileno())
                 receipts[kind]=_file_receipt(destination)
             # Detect any changes, including WAL activity, while the
@@ -182,8 +179,7 @@ def publish(config,timeout_seconds=600):
                     raise CorpusError("existing_snapshot_integrity_conflict",409)
             shutil.rmtree(staging);staging=None
         else:
-            os.rename(staging,final);staging=None
-            _sync_directory(directory)
+            securefs.publish_directory(staging,final);staging=None
         current=dict(snapshot_id=snapshot_id,**{kind:str(final/(kind+".db")) for kind in paths})
         history=[]
         if old:

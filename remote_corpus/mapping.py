@@ -15,6 +15,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from .knowledge import Knowledge, open_readonly
 from .concepts import DOMAINS
+from . import securefs
 from .publication import publication_config
 from .provider import CorpusError, canonical_json, integer, private_file
 
@@ -81,16 +82,15 @@ def _secure_file(path):
     if not path:
         raise CorpusError("mapping_store_unavailable",503)
     try:
-        fd=os.open(path,os.O_RDONLY|getattr(os,"O_NOFOLLOW",0)|getattr(os,"O_NONBLOCK",0))
-        try:
-            s=os.fstat(fd)
-            if (not stat.S_ISREG(s.st_mode) or s.st_mode&0o077 or
-                    s.st_uid!=os.getuid() or s.st_nlink!=1):
-                raise CorpusError("insecure_mapping_store",503)
-        finally:
-            os.close(fd)
+        securefs.check_file(path)
     except OSError:
-        raise CorpusError("mapping_store_unavailable",503) from None
+        raise CorpusError("insecure_mapping_store",503) from None
+
+def _secure_parent(path):
+    try:
+        securefs.private_directory(path.parent)
+    except OSError:
+        raise CorpusError("insecure_mapping_directory",503) from None
 
 class MappingLedger:
     def __init__(self,path):
@@ -101,10 +101,8 @@ class MappingLedger:
     @staticmethod
     def initialize(path):
         path=Path(path).absolute()
-        parent=path.parent.stat()
-        if parent.st_uid!=os.getuid() or parent.st_mode&0o077:
-            raise CorpusError("insecure_mapping_directory",503)
-        fd=os.open(path,os.O_CREAT|os.O_EXCL|os.O_WRONLY,0o600)
+        _secure_parent(path)
+        fd=securefs.safe_fd(path,os.O_CREAT|os.O_EXCL|os.O_WRONLY)
         os.close(fd)
         db=sqlite3.connect(path)
         try:
@@ -123,9 +121,7 @@ class MappingLedger:
     @contextmanager
     def write(self):
         _secure_file(self.path)
-        parent=self.path.parent.stat()
-        if parent.st_uid!=os.getuid() or parent.st_mode&0o077:
-            raise CorpusError("insecure_mapping_directory",503)
+        _secure_parent(self.path)
         db=sqlite3.connect(self.path,timeout=5)
         db.row_factory=sqlite3.Row
         try:

@@ -6,7 +6,6 @@ authorization. The admin CLI never prints bearer plaintext or accepts it in
 arguments, never expands a root implicitly, and never creates public shares.
 """
 import argparse
-import fcntl
 import hashlib
 import hmac
 import json
@@ -19,14 +18,18 @@ import uuid
 from contextlib import contextmanager
 from pathlib import Path
 from .client import _checkpoint, _safe_fd, _sync_directory
+from . import securefs
 from .provider import (CorpusError, TeraBoxReader, checked_scope, cloud_path,
                        digest, integer, private_file)
 
 def _private_parent(path):
+    if not path:
+        raise CorpusError("grant_path_required")
     path=Path(path).absolute()
-    info=path.parent.lstat()
-    if not stat.S_ISDIR(info.st_mode) or info.st_uid!=os.getuid() or info.st_mode&0o077:
-        raise CorpusError("insecure_grant_directory",503)
+    try:
+        securefs.private_directory(path.parent)
+    except OSError:
+        raise CorpusError("insecure_grant_directory",503) from None
     return path
 
 def _token_hash(token):
@@ -34,16 +37,15 @@ def _token_hash(token):
 
 def _secret_file(path,token,replace):
     path=_private_parent(path)
-    fd,tmp=tempfile.mkstemp(prefix=".nexus-grant-",dir=path.parent)
+    fd,tmp=securefs.temp_file(path.parent,".nexus-grant-")
     try:
         with os.fdopen(fd,"wb") as file:
             file.write(token.encode("ascii")+b"\n")
             file.flush();os.fsync(file.fileno())
         if replace:
-            os.replace(tmp,path)
+            securefs.replace_file(tmp,path)
         else:
-            os.link(tmp,path,follow_symlinks=False)
-        _sync_directory(path.parent)
+            securefs.publish_new_file(tmp,path)
     finally:
         if os.path.lexists(tmp):
             os.unlink(tmp)
@@ -100,7 +102,7 @@ def _edit(path):
     lock=_safe_fd(path.with_name(path.name+".grant.lock"),os.O_RDWR|os.O_CREAT)
     try:
         try:
-            fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+            securefs.lock_fd(lock)
         except BlockingIOError:
             raise CorpusError("grant_update_active",409) from None
         before=private_file(path)
