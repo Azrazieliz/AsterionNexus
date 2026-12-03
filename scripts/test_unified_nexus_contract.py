@@ -103,8 +103,17 @@ def check():
     assert "NexusVisual.silver" in workspace and "NexusVisual.silver" in shell
     assert 'NexusUnifiedTransfers(' in workspace, "Native transfer queue must remain in the single workspace"
     assert 'if(initial>=wide)' in adaptive and 'Row(first,first+1,initial)' in adaptive and 'width((height*proportions[i])' in adaptive, "Wide media must receive an adaptive full-width row"
+    # The owner rejected a centralized command board; each primary group
+    # now opens its own context and dispatches through the same route.
     for destination in ("Library","Organising","Downloading"):
-        assert f'select("{destination}",' in nav, "Primary menu must dispatch every destination"
+        assert f'navigationGroup="{destination}"' in nav, "Primary menu must expose every destination"
+    assert 'if(navigationGroup.isEmpty())' in nav and 'contexts[navigationGroup].orEmpty().forEach' in nav
+    assert 'select(group,choice)' in nav and 'contexts.forEach' not in nav
+    assert 'if(choice=="Transfers")"Downloads" else choice' in nav
+    downloads=workspace.split("private fun NexusUnifiedTransfers(",1)[1].split("private val cloudPreviewSlots",1)[0]
+    assert 'mutableStateOf("Board")' in downloads and '"Board","Active"->row.state=="ACTIVE"' in downloads
+    assert all(x in downloads for x in ('"Downloaded"','"Failed"','"Queued"','"Back to board"'))
+    assert 'totals?.filterKeys{it!="TeraBox"}' in downloads, "Do not double count publication"
     assert 'fun select(target:String,choice:String)' in shell and 'onRoute("Cloud")' in shell and 'openSpecialist("CloudConnect")' in shell, "Source workflows must remain reachable"
     assert 'AnimatedVisibility(visible=(!librarySearch||!showSearch)&&(chromeVisible||showMore||showTools||showStorage)' in shell and 'nestedScroll(scrollObserver)' in shell and 'chromeVisible=false;scrollEpoch++' in shell, "Contextual controls must yield to scrolling"
     assert 'val ratio=thumbnail?.let{' in shell, "Media tiles must preserve original aspect ratio"

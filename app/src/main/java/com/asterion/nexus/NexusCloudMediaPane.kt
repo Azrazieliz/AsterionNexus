@@ -195,7 +195,16 @@ internal fun NexusCloudMediaPane(
     BackHandler(enabled = path != "/" && query.isBlank(), onBack = ::up)
     if (searchAllFolders && query.trim().length >= 2) {
         BackHandler { searchAllFolders = false }
-        NexusFolderSearch(accounts.filter { accountScope.isEmpty() || it.scope == accountScope }, category, query,
+        val searchableAccounts=accounts.filter { accountScope.isEmpty() || it.scope == accountScope }
+        // Already browsed account-scoped metadata must not disappear just
+        // because the recursive index has not reached that folder.
+        val knownMatches=(directory.folders+directory.files).mapNotNull{item->
+            val owner=searchableAccounts.firstOrNull{it.scope==item.scope}?:return@mapNotNull null
+            if(com.openlocal.office.core.FgFilenameSearch.rank(item.name,query)<0)return@mapNotNull null
+            FolderMatch(owner,item.path,item.name,item.mime,item.size,item.folder,item.modified,
+                item.objectId,item.parent,item.listingPage)
+        }
+        NexusFolderSearch(searchableAccounts, category, query, knownMatches=knownMatches,
             onBackToFolder = { searchAllFolders = false },
             onFolder = { target, owner ->
                 navigate(target, owner)

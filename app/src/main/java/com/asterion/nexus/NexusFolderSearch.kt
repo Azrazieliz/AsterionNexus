@@ -34,7 +34,7 @@ import kotlinx.coroutines.delay
 import org.json.JSONArray
 import org.json.JSONObject
 
-private data class FolderMatch(
+internal data class FolderMatch(
     val account: FgTeraboxClient.Account,
     val path: String,
     val name: String,
@@ -96,7 +96,13 @@ private class ScopedFolderSearch(
     private fun request(offset: Int) {
         loading = true
         if (offset == 0) lastRefreshMs = android.os.SystemClock.elapsedRealtime()
-        index.search(term, "all", offset, ++generation)
+        val indexedKind=when(category){
+            "Videos"->"nexus_video"
+            "Gallery","Images"->"nexus_image"
+            "Audio"->"nexus_audio"
+            else->"all"
+        }
+        index.search(term, indexedKind, offset, ++generation)
     }
 
     fun more() {
@@ -207,6 +213,7 @@ internal fun NexusFolderSearch(
     accounts: List<FgTeraboxClient.Account>,
     category: String,
     query: String,
+    knownMatches:List<FolderMatch> = emptyList(),
     onBackToFolder: () -> Unit,
     onFolder: (String, String) -> Unit,
     onOpen: (android.net.Uri, String, String, Int) -> Unit
@@ -223,17 +230,27 @@ internal fun NexusFolderSearch(
         delay(240)
         searches.forEach { it.search(query.trim()) }
     }
-    val results = searches.flatMap { it.rows }
+    val results = (knownMatches+searches.flatMap { it.rows }).distinctBy{it.key}
+        .filter{com.openlocal.office.core.FgFilenameSearch.rank(it.name,query)>=0}
+        .sortedWith(compareBy<FolderMatch>{com.openlocal.office.core.FgFilenameSearch.rank(it.name,query)}
+            .thenBy{it.name.lowercase(java.util.Locale.ROOT)}.thenBy{it.key})
     val building = searches.any { it.building }
     val searching = searches.any { it.loading }
     val failed = searches.size != accounts.size || searches.any { it.unavailable }
     var options by remember { mutableStateOf(false) }
     Box(Modifier.fillMaxSize()){
     Column(Modifier.fillMaxSize().padding(horizontal = 4.dp)) {
-        if (building || searching) LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp))
+        if (building || searching) {
+            LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp))
+            Text(if(building)"Indexing cloud catalogue · results update as folders are scanned"
+                else "Searching library",color=NexusVisual.muted,
+                style=MaterialTheme.typography.bodySmall,modifier=Modifier.padding(8.dp))
+        }
+        if(accounts.isEmpty())Text("No connected account in this search scope",
+            color=NexusVisual.muted,modifier=Modifier.padding(12.dp))
         if (failed) Text("Some accounts are unavailable", color = NexusVisual.muted,
             style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(8.dp))
-        if (results.isEmpty() && !searching && !building && !failed && searches.none { it.hasMore }) {
+        if (accounts.isNotEmpty() && results.isEmpty() && !searching && !building && !failed && searches.none { it.hasMore }) {
             Text("No matching files", color = NexusVisual.muted, modifier = Modifier.padding(12.dp))
         }
         val more:@Composable ()->Unit={

@@ -361,19 +361,41 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
                 if(!scope.isEmpty()&&gen>0&&text!=null&&
                    (!text.trim().isEmpty()||affected||"books".equals(category)||"video".equals(category)||"assets".equals(category)||"image".equals(category))){
                     ArrayList<String> params=new ArrayList<>();
-                    String sql="SELECT o.path,o.name,o.kind,o.folder,o.size,o.modified,o.parent,o.listing_page,o.preview_missing,COALESCE(mark.marked,0),o.fs_id FROM objects o LEFT JOIN preview_marks mark ON mark.scope=o.scope AND mark.path=o.path WHERE o.scope=? AND o.generation=? AND o.needle LIKE ? ESCAPE '\\'";
+                    String sql="SELECT o.path,o.name,o.kind,o.folder,o.size,o.modified,o.parent,o.listing_page,o.preview_missing,COALESCE(mark.marked,0),o.fs_id FROM objects o LEFT JOIN preview_marks mark ON mark.scope=o.scope AND mark.path=o.path WHERE o.scope=? AND o.generation=?";
                     params.add(scope);params.add(Integer.toString(gen));
-                    params.add("%"+escapeLike(text.trim().toLowerCase(Locale.ROOT))+"%");
+                    String needle=FgFilenameSearch.needle(text);
+                    java.util.List<String> tokens=FgFilenameSearch.tokens(text);
+                    sql+=" AND (o.needle LIKE ? ESCAPE '\\'";
+                    params.add("%"+escapeLike(needle)+"%");
+                    if(!tokens.isEmpty()){
+                        sql+=" OR (";
+                        for(int i=0;i<tokens.size();i++){
+                            if(i>0)sql+=" AND ";
+                            sql+="o.needle LIKE ? ESCAPE '\\'";
+                            params.add("%"+escapeLike(tokens.get(i))+"%");
+                        }
+                        sql+=")";
+                    }
+                    sql+=")";
                     if(affected){
                         sql+=" AND o.kind='image' AND (o.preview_missing=1 OR COALESCE(mark.marked,0)=1)";
                     }else if("books".equals(category)){
                         sql+=" AND o.folder=0 AND (o.kind IN ('book','pdf','comic') OR lower(o.name) LIKE '%.docx' OR lower(o.name) LIKE '%.txt')";
                     }else if("assets".equals(category)){
                         sql+=" AND o.folder=0 AND o.kind NOT IN ('image','video','book','pdf','comic') AND lower(o.name) NOT LIKE '%.docx' AND lower(o.name) NOT LIKE '%.txt'";
+                    }else if(category!=null&&category.startsWith("nexus_")){
+                        String kind=category.substring(6);
+                        if("image".equals(kind)||"video".equals(kind)||"audio".equals(kind)){
+                            sql+=" AND (o.kind=? OR o.folder=1)";
+                            params.add(kind);
+                        }
                     }else if(category!=null&&!category.isEmpty()&&!category.equals("all")){
                         sql+=" AND o.kind=?";params.add(category);
                     }
-                    sql+=" ORDER BY o.needle,o.path LIMIT ? OFFSET ?";
+                    sql+=" ORDER BY CASE WHEN o.needle=? THEN 0 WHEN o.needle LIKE ? ESCAPE '\\' THEN 1 WHEN o.needle LIKE ? ESCAPE '\\' THEN 2 ELSE 3 END,o.needle,o.path LIMIT ? OFFSET ?";
+                    params.add(needle);
+                    params.add(escapeLike(needle)+"%");
+                    params.add("%"+escapeLike(needle)+"%");
                     params.add(Integer.toString(LIMIT+1));
                     params.add(Integer.toString(Math.max(0,offset)));
                     try(Cursor cursor=getReadableDatabase().rawQuery(sql,params.toArray(new String[0]))){
