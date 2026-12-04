@@ -126,7 +126,8 @@ object AsterionSmartAdd {
             }
             Kind.X->{
                 if(!XPhotoQueue(a).use{it.addSource(address)}){
-                    report("Invalid or already followed X account";return)
+                    report("Invalid or already followed X account")
+                    return
                 }
                 XPhotoScheduler.ensure(a)
                 XPhotoEngine.start(a)
