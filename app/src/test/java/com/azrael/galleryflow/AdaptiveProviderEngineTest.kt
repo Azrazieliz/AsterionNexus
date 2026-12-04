@@ -96,6 +96,13 @@ class AdaptiveProviderEngineTest {
         assertFalse(AdaptiveProviderUrl.sameProvider(root, "https://gallery.example.other.example/"))
     }
 
+    @Test fun aFileDescriptionIsDiscoveredButAnExactMediaLinkUsesTheExistingRoute() {
+        val actions = com.azrael.pixivdumpsync.AdaptiveProviderActions
+        assertTrue(actions.supports("https://commons.wikimedia.org/wiki/File:NASA-Apollo8-Dec24-Earthrise.jpg"))
+        assertTrue(actions.supports("https://publisher.example/wiki/Image%3Apublic-photo.png"))
+        assertFalse(actions.supports("https://publisher.example/original/public-photo.png"))
+    }
+
     @Test fun selectedStructuredGalleryIgnoresUnrelatedImageObjectsAndThumbnails() {
         evidence.pages[first] = """
             <script type="application/ld+json">{"@graph":[
@@ -110,11 +117,35 @@ class AdaptiveProviderEngineTest {
         assertEquals(setOf(media.url), evidence.probed.toSet())
     }
 
+    @Test fun verifiesRenderedDetailsWhenStaticCandidatesFailOrOmitOriginals() {
+        evidence.layout("grid", "shots", "/expired")
+        evidence.invalid += setOf("${root}expired/first.jpg", "${root}expired/second.jpg")
+        evidence.renderedPages[first] = """
+            <main><h1>First | 2 photos</h1><section id=shots><img data-full="/original/first.jpg">
+            <img data-full="/original/first-2.jpg"></section></main>
+        """
+        evidence.renderedPages[second] = """
+            <main><section id=shots><img data-full="/original/second.jpg"></section></main>
+        """
+        val recipe = engine.catalog(root, emptyList()).recipe
+        assertEquals("section#shots img", recipe.originalSelector)
+        assertEquals(listOf(first, second), evidence.renderRequests)
+
+        evidence.pages[first] = """
+            <main><h1>First | 2 photos</h1><section id=shots><img data-full="/original/first.jpg"></section></main>
+        """
+        val album = engine.album(root, first, listOf(recipe))
+        assertEquals(listOf("${root}original/first.jpg", "${root}original/first-2.jpg"),
+            album.originals.map { it.candidate.url })
+    }
+
     private inner class Publisher : AdaptiveEvidence {
         val pages = mutableMapOf<String, String>()
         val invalid = mutableSetOf<String>()
         val requests = mutableListOf<String>()
         val probed = mutableListOf<String>()
+        val renderedPages = mutableMapOf<String, String>()
+        val renderRequests = mutableListOf<String>()
 
         fun layout(grid: String, images: String, media: String) {
             pages[root] = """
@@ -140,6 +171,11 @@ class AdaptiveProviderEngineTest {
             pages[address]?.also { requests += address } ?: throw HttpStatusException(404, "Missing sample"),
             address
         )
+
+        override fun rendered(address: String) = renderedPages[address]?.let {
+            renderRequests += address
+            Jsoup.parse(it, address)
+        }
 
         override fun verify(candidate: AdaptiveCandidate): AdaptiveOriginal? {
             probed += candidate.url

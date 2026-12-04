@@ -29,7 +29,13 @@ internal object AdaptiveProviderActions {
         return !ProviderRetirement.isRetired(address) &&
             AlohaSources.all.none { SiteControls.key(it.url) == site } &&
             !com.asterion.videoflow.VideoSiteProfiles.isVideoPage(address) &&
-            !DIRECT_FILE.containsMatchIn(url.encodedPath)
+            (!DIRECT_FILE.containsMatchIn(url.encodedPath) || isMediaDescription(address))
+    }
+
+    /** A file-namespaced document can describe an original while being HTML itself. */
+    fun isMediaDescription(address: String): Boolean {
+        val name = AdaptiveProviderUrl.parse(address)?.pathSegments?.lastOrNull() ?: return false
+        return name.startsWith("File:", true) || name.startsWith("Image:", true)
     }
 
     fun isItem(kind: String): Boolean = kind == ALBUM || kind == VIDEO

@@ -53,12 +53,17 @@ internal object NexusAsterionPackageSimulation {
         }
         status("ASTERION_WIRE_IMPORT_AND_LAZY_HASH_OK")
 
-        val indexed = directory.open("asterion-format/Cells.asterion").use { input ->
-            input.buffered().use { source ->
-                check(NexusAsterionPackage.wire(source) == NexusAsterionPackage.Wire.INDEXED)
-                registry.ingest(source, "Cells.asterion", NexusAsterionPackage.MIME, "asterion-package",
-                    "device", "fixture:Cells", -1, "83aea5f8485cef74f880d665fdd1f040ac769dd95e619c16bd08d22a35d726e4")
-            }
+        val indexedBytes = directory.open("asterion-format/Cells.asterion").use { it.readBytes() }
+        val badContainer = indexedBytes.copyOf().apply { this[68] = 0 }
+        check(runCatching {
+            registry.ingest(badContainer.inputStream(), "Rejected fixture.asterion", NexusAsterionPackage.MIME,
+                "asterion-package", "device", "fixture:invalid-application", badContainer.size.toLong(), null)
+        }.exceptionOrNull()?.message == "Invalid Asterion package header")
+        check(registry.search("Rejected fixture.asterion", 5).isEmpty())
+        val indexed = indexedBytes.inputStream().buffered().use { source ->
+            check(NexusAsterionPackage.wire(source) == NexusAsterionPackage.Wire.INDEXED)
+            registry.ingest(source, "Cells.asterion", NexusAsterionPackage.MIME, "asterion-package",
+                "device", "fixture:Cells", indexedBytes.size.toLong(), "83aea5f8485cef74f880d665fdd1f040ac769dd95e619c16bd08d22a35d726e4")
         }
         check(registry.verifyOriginal(indexed))
         val indexedUri = NexusLibraryProvider.uriFor(context, indexed.sha256)

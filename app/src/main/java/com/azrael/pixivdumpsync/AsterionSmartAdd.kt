@@ -326,7 +326,7 @@ object AsterionSmartAdd {
             }
             val mediaFile=Regex("(?i)\\.(?:mp4|webm|mkv|zip|epub|torrent|png|jpg|jpeg|webp|apk)(?:[?#]|$)")
                 .containsMatchIn(url)
-            if(mediaFile){
+            if(mediaFile && !AdaptiveProviderActions.isMediaDescription(url)){
                 ResourceDownloads.route(a,url,"Files")
                 report("File transfer requested · see Downloads for results")
                 return

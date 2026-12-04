@@ -75,8 +75,15 @@ internal class AdaptiveProviderEngine(
         saved: List<AdaptiveRecipe>
     ): AdaptiveAlbum {
         val page = evidence.page(address)
-        val attempted = findAlbum(root, page, saved)
-            ?: evidence.rendered(page.location())?.let { findAlbum(root, it, saved) }
+        var incomplete: CandidateCountMismatch? = null
+        fun verifyAlbum(document: Document): AdaptiveAlbum? = try {
+            findAlbum(root, document, saved)
+        } catch (failure: CandidateCountMismatch) {
+            incomplete = failure
+            null
+        }
+        val attempted = verifyAlbum(page) ?: evidence.rendered(page.location())?.let(::verifyAlbum)
+        if (attempted == null) incomplete?.let { throw AdapterException(it.message.orEmpty()) }
         return attempted ?: throw AdapterException(
             "No verified originals for this selection. The last working provider recipe was retained.")
     }
@@ -87,10 +94,16 @@ internal class AdaptiveProviderEngine(
         progress: (String) -> Unit
     ): AdaptiveCatalog? {
         val detailPages = mutableMapOf<String, Document?>()
-        fun detail(card: AdaptiveCard): Document? {
-            if (card.url in detailPages) return detailPages[card.url]
-            if (detailPages.size >= MAX_CATALOG_SAMPLES) return null
-            return detailPage(card.url).also { detailPages[card.url] = it }
+        val renderedDetails = mutableMapOf<String, Document?>()
+        fun detail(card: AdaptiveCard): Sequence<Document> = sequence {
+            if (card.url !in detailPages) {
+                if (detailPages.size >= MAX_CATALOG_SAMPLES) return@sequence
+                detailPages[card.url] = availablePage(card.url)
+            }
+            val initial = detailPages[card.url] ?: return@sequence
+            yield(initial)
+            if (card.url !in renderedDetails) renderedDetails[card.url] = evidence.rendered(initial.location())
+            renderedDetails[card.url]?.let { yield(it) }
         }
         val title = title(page)
         progress("Testing publisher media")
@@ -103,7 +116,7 @@ internal class AdaptiveProviderEngine(
                 val cards = cards(page, selector)
                 val samples = sample(cards)
                 if (samples.isNotEmpty() && samples.all { card ->
-                        detail(card)?.let { findVerified(it, recipe) } != null
+                        detail(card).any { findVerified(it, recipe) != null }
                     })
                     return AdaptiveCatalog(title, recipe, cards, next(page), samples.size)
             }
@@ -111,10 +124,9 @@ internal class AdaptiveProviderEngine(
         for (selector in listingSelectors(page)) {
             val cards = cards(page, selector)
             val samples = sample(cards)
-            val documents = samples.mapNotNull(::detail)
-            if (documents.isEmpty() || documents.size != samples.size) continue
-            val recipe = learnOriginal(documents.first()).firstOrNull { candidate ->
-                documents.drop(1).all { findVerified(it, candidate) != null }
+            if (samples.isEmpty()) continue
+            val recipe = detail(samples.first()).flatMap(::learnOriginal).firstOrNull { candidate ->
+                samples.drop(1).all { card -> detail(card).any { findVerified(it, candidate) != null } }
             } ?: continue
             if (saved.isNotEmpty() && saved.none { it.kind == recipe.kind }) continue
             return AdaptiveCatalog(title, recipe.copy(listingSelector = selector),
@@ -165,7 +177,7 @@ internal class AdaptiveProviderEngine(
             return if (listingSelector != null && corroborating == null && saved.isNotEmpty())
                 album.copy(recipe = saved.first()) else album
         }
-        mismatch?.let { throw AdapterException(it.message.orEmpty()) }
+        mismatch?.let { throw it }
         return null
     }
 
