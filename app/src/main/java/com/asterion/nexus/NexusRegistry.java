@@ -1020,6 +1020,7 @@ public final class NexusRegistry {
         }finally{helper.close();}
     }
     static String canonicalComicMime(String name,String mime){
+        if(NexusFileOpen.supportsAsterion(mime,name))return NexusFileOpen.ASTERION_MIME;
         String lower=name==null?"":name.toLowerCase(Locale.ROOT);
         if(lower.endsWith(".cbr")&&Set.of("application/octet-stream","application/x-rar-compressed","application/vnd.rar","application/x-cbr").contains(mime))
             return "application/vnd.comicbook-rar";

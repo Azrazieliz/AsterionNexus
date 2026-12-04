@@ -1,0 +1,3 @@
+[submodule "vendor/asterion-format"]
+	path = vendor/asterion-format
+	url = https://github.com/Azrazieliz/.asterion.git

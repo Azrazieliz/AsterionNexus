@@ -139,6 +139,15 @@
         <activity android:name="com.asterion.nexus.NexusVideoEditActivity" android:exported="false" />
         <activity android:name="com.asterion.nexus.NexusGltfActivity" android:exported="false" />
         <activity android:name="com.asterion.nexus.NexusMeshActivity" android:exported="false" />
+        <activity android:name="com.asterion.nexus.NexusAsterionActivity"
+            android:exported="true" android:windowSoftInputMode="adjustResize">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW"/>
+                <category android:name="android.intent.category.DEFAULT"/>
+                <category android:name="android.intent.category.BROWSABLE"/>
+                <data android:scheme="content" android:mimeType="application/vnd.asterion.package"/>
+            </intent-filter>
+        </activity>
         <activity android:name="com.asterion.nexus.NexusReaderActivity"
             android:exported="false" android:windowSoftInputMode="adjustResize"/>
         <activity android:name="com.asterion.nexus.NexusRounderPlaybackActivity"

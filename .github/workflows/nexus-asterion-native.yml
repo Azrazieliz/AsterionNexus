@@ -1,0 +1,49 @@
+name: Nexus shared Asterion native document acceptance
+on:
+  push:
+    branches: [work/asterion-native-documents]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  native-document:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.13'
+      - run: |
+          sudo chgrp "$(id -gn)" /dev/kvm
+          sudo chmod g+rw /dev/kvm
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-36" "ndk;26.3.11579264"
+          rustup target add aarch64-linux-android x86_64-linux-android
+          bash scripts/restore_downloader_wheel.sh
+      - name: Build actual Nexus with pinned shared native SDK
+        run: gradle --no-daemon --max-workers=2 :app:testDebugUnitTest --tests com.asterion.nexus.NexusAsterionRouteTest :app:assembleDebug --stacktrace
+      - name: Verify native runtime is inside the Nexus APK
+        run: |
+          unzip -l app/build/outputs/apk/debug/app-debug.apk | grep 'lib/arm64-v8a/libasterion_store.so'
+          unzip -l app/build/outputs/apk/debug/app-debug.apk | grep 'lib/x86_64/libasterion_store.so'
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 30
+          arch: x86_64
+          profile: pixel_2
+          disable-animations: true
+          emulator-boot-timeout: 900
+          emulator-options: -no-window -no-snapshot -noaudio -no-boot-anim -gpu swiftshader_indirect -memory 3072 -cores 2 -accel on
+          script: adb install app/build/outputs/apk/debug/app-debug.apk && python3 scripts/qa_native_asterion_nexus.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: Nexus-native-document-emulator-evidence
+          path: build/asterion-nexus-qa/
+          if-no-files-found: warn

@@ -830,6 +830,9 @@ private fun NexusHome(
                                     onClick={done{if(category=="Books")localBookDeck=!localBookDeck else localVideoFeed=!localVideoFeed}})
                             }
                             "library"->{
+                                DropdownMenuItem(text={Text("Asterion documents")},onClick={done{
+                                    activity.startActivity(Intent(activity,NexusAsterionActivity::class.java))
+                                }})
                                 DropdownMenuItem(text={Text("Import file")},onClick={done(onImport)})
                                 DropdownMenuItem(text={Text("Collections")},onClick={done{onRoute("Collections")}})
                                 DropdownMenuItem(text={Text("Assemble episodes")},onClick={done{onRoute("EpisodeAssembly")}})
@@ -844,6 +847,9 @@ private fun NexusHome(
                                 }
                             }
                             "knowledge"->{
+                                DropdownMenuItem(text={Text("Asterion documents")},onClick={done{
+                                    activity.startActivity(Intent(activity,NexusAsterionActivity::class.java))
+                                }})
                                 DropdownMenuItem(text={Text("Taxonomy")},onClick={done{onRoute("Taxonomy")}})
                                 DropdownMenuItem(text={Text(if(importingKnowledge)"Importing Character Knowledge…" else "Import Character Knowledge")},
                                     enabled=!importingKnowledge,onClick={done{
