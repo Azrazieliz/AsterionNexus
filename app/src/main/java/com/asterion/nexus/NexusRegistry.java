@@ -164,6 +164,8 @@ public final class NexusRegistry {
                 throw new IOException("Artwork waiting for temporary storage capacity");
             bytes=NexusOriginalStore.ingestRecoverable(input,privateRoot,expectedLength,expectedSha,
                     intake,128L*1024*1024-usage[1]);
+        }else if(kind.equals("asterion-package")){
+            bytes=NexusOriginalStore.ingest(input,privateRoot,expectedLength,expectedSha,NexusAsterionPackage::validateImport);
         }else bytes=NexusOriginalStore.ingest(input,privateRoot,expectedLength,expectedSha);
         long now=System.currentTimeMillis();
         Database helper=new Database(app);

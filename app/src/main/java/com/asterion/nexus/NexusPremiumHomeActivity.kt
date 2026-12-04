@@ -383,12 +383,11 @@ class NexusPremiumHomeActivity : ComponentActivity() {
                 }
                 val type=contentResolver.getType(uri)
                 val result=contentResolver.openInputStream(uri)?.buffered()?.use{stream->
-                    val asterion = NexusAsterionPackage.supports(name, type) || NexusAsterionPackage.hasMagic(stream)
-                    val packageIndex = if (asterion) NexusAsterionPackage.readForImport(stream, length) else null
+                    val asterion = NexusAsterionPackage.supports(name, type) || NexusAsterionPackage.wire(stream) != null
                     NexusRegistry(applicationContext).ingest(stream,name,
                         if(asterion)NexusAsterionPackage.MIME else type,
                         if(asterion)"asterion-package" else "document","device",
-                        uri.toString(),packageIndex?.byteLength ?: length,null)
+                        uri.toString(),length,null)
                 }?:throw java.io.IOException("Selected file cannot be opened")
                 runOnUiThread{
                     error="Indexed "+result.displayName
@@ -867,6 +866,9 @@ private fun NexusHome(
                                     if(section=="Home")DropdownMenuItem(text={Text("Customize Home")},onClick={done{customizeHome=true}})
                                     if(section=="Library"&&!cloudMedia)DropdownMenuItem(text={Text("Filter / layout")},onClick={toolGroup="filters"})
                                     DropdownMenuItem(text={Text("Import file")},onClick={done(onImport)})
+                                    if(android.os.Process.is64Bit())DropdownMenuItem(text={Text("Asterion documents")},onClick={done{
+                                        activity.startActivity(Intent(activity,NexusAsterionWorkspaceActivity::class.java))
+                                    }})
                                     DropdownMenuItem(text={Text("Collections")},onClick={done{onRoute("Collections")}})
                                     DropdownMenuItem(text={Text("Assemble episodes")},onClick={done{onRoute("EpisodeAssembly")}})
                                     DropdownMenuItem(text={Text("Artwork tools")},onClick={toolGroup="library"})

@@ -119,7 +119,16 @@ class NexusVideoEditActivity:Activity(){
             // Prefer a byte-preserving remux. Only a format/track mismatch
             // may fall through to the existing verified transcoding pipeline.
             if(autoExport&&!cancel.get()){
-                val assembled=runCatching{NexusEpisodeAssembly.assemble(applicationContext,initialTitle,ids)}
+                val assembled=runCatching{
+                    NexusEpisodeAssembly.assemble(applicationContext,initialTitle,ids) { stage,episode,total,time ->
+                        val label=assemblyStageLabel(stage,episode,total)
+                        runOnUiThread {
+                            if(!isDestroyed&&!isFinishing&&!cancel.get()) {
+                                status.text=if(stage=="assembling"&&time>0)"$label · ${time/1_000_000L}s" else label
+                            }
+                        }
+                    }
+                }
                 if(assembled.isSuccess&&!cancel.get()){
                     val item=assembled.getOrThrow()
                     NexusCloudPublication.enqueueIfConnected(applicationContext,item)

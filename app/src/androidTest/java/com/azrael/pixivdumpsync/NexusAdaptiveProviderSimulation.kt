@@ -27,11 +27,11 @@ import java.io.File
 internal object NexusAdaptiveProviderSimulation {
     fun live(context: Context, status: (String) -> Unit) {
         val source = "https://commons.wikimedia.org/wiki/File:NASA-Apollo8-Dec24-Earthrise.jpg"
-        val adapter = AdaptiveGalleryAdapter(context)
-        val found = adapter.catalog(source, progress = status)
+        val found = AdaptiveProviderActions.enroll(context, source, status)
         val card = found.entries.single { it.url == source }
-        GalleryDb(context).use { it.addEntity(found.entity, liveByDefault = false) }
-        val receipt = SyncEngine(context).run(SyncMode.BACKFILL, found.entity.stableId,
+        val providerId = AdaptiveGalleryAdapter.entityId(source)
+        check(SourceIndexDb(context).use { db -> db.sources().any { it.url == source && it.adapter == "adaptive" } })
+        val receipt = SyncEngine(context).run(SyncMode.BACKFILL, providerId,
             targetSiteSource = SourceId.ADAPTIVE.wireName, targetGalleryUrl = card.url,
             targetGalleryTitle = card.title, progress = status)
         check(receipt.errors == 0 && receipt.incompleteGalleries == 0 && receipt.galleriesCompleted == 1) {

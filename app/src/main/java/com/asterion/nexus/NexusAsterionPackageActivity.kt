@@ -1,6 +1,7 @@
 package com.asterion.nexus
 
 import android.net.Uri
+import android.content.Intent
 import android.os.Bundle
 import android.os.ParcelFileDescriptor
 import android.provider.OpenableColumns
@@ -29,11 +30,16 @@ class NexusAsterionPackageActivity : ComponentActivity() {
         setContent { NexusSkin { PackageViewer(uri, title) } }
     }
 
-    private fun readIndex(uri: Uri): NexusAsterionPackage.Index {
+    private fun readIndex(uri: Uri): NexusAsterionPackage.Index? {
         val length = contentResolver.query(uri, arrayOf(OpenableColumns.SIZE), null, null, null)
             ?.use { cursor -> if (cursor.moveToFirst() && !cursor.isNull(0)) cursor.getLong(0) else -1L } ?: -1L
-        return contentResolver.openInputStream(uri)?.use { NexusAsterionPackage.read(it, length) }
-            ?: error("Cannot read the selected package")
+        val source = contentResolver.openInputStream(uri) ?: error("Cannot read the selected package")
+        return source.buffered().use { input ->
+            if (NexusAsterionPackage.wire(input) == NexusAsterionPackage.Wire.INDEXED) {
+                NexusAsterionPackage.requireRuntime()
+                null
+            } else NexusAsterionPackage.read(input, length)
+        }
     }
 
     @Composable
@@ -45,7 +51,14 @@ class NexusAsterionPackageActivity : ComponentActivity() {
         var section by remember { mutableStateOf("Objects") }
         var limit by remember(section) { mutableIntStateOf(40) }
         LaunchedEffect(uri) {
-            try { index = runInterruptible(Dispatchers.IO) { readIndex(uri) } }
+            try {
+                val parsed = runInterruptible(Dispatchers.IO) { readIndex(uri) }
+                if (parsed == null) {
+                    startActivity(Intent(this@NexusAsterionPackageActivity, NexusAsterionWorkspaceActivity::class.java)
+                        .setData(uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
+                    finish()
+                } else index = parsed
+            }
             catch (e: CancellationException) { throw e }
             catch (e: Exception) { problem = e.message ?: "Package could not be read" }
         }

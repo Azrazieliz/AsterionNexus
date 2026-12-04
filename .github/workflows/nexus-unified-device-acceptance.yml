@@ -94,3 +94,4 @@ jobs:
             nexus-android-crashes.txt
             nexus-android-logcat.txt
             nexus-gltf-evidence/
+            nexus-workspace-evidence/

@@ -2,6 +2,7 @@ package com.azrael.galleryflow
 
 import android.content.Context
 import android.graphics.BitmapFactory
+import android.graphics.ImageDecoder
 import com.asterion.videoflow.NetworkRoute
 import okhttp3.Dns
 import okhttp3.HttpUrl
@@ -258,11 +259,16 @@ internal class AdaptiveProviderTransport(
                     BitmapFactory.decodeFile(file.path, bounds)
                     if (bounds.outWidth != media.expectedOriginalWidth || bounds.outHeight != media.expectedOriginalHeight)
                         throw AdapterException("Image dimensions changed after provider verification")
-                    val sampled = BitmapFactory.Options().apply {
-                        inSampleSize = Integer.highestOneBit((maxOf(bounds.outWidth, bounds.outHeight) / 512).coerceAtLeast(1))
+                    val sample = Integer.highestOneBit((maxOf(bounds.outWidth, bounds.outHeight) / 512).coerceAtLeast(1))
+                    try {
+                        ImageDecoder.decodeBitmap(ImageDecoder.createSource(file)) { decoder, _, _ ->
+                            decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+                            decoder.setTargetSampleSize(sample)
+                            decoder.setOnPartialImageListener { false }
+                        }.recycle()
+                    } catch (e: IOException) {
+                        throw AdapterException("Original image payload is incomplete or cannot be decoded", e)
                     }
-                    BitmapFactory.decodeFile(file.path, sampled)?.recycle()
-                        ?: throw AdapterException("Original image payload could not be decoded")
                 }
                 MediaKind.VIDEO -> {
                     val mediaInfo = android.media.MediaMetadataRetriever()

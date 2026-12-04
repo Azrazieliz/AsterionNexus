@@ -105,7 +105,10 @@ public final class NexusEpisodeAssembly {
     private static long transfer(MediaExtractor extractor,Layout l,MediaMuxer muxer,int[] output,long offset,
                                  Evidence evidence,long keepFrom,long keepUntil,LongConsumer progress)throws Exception{
         for(int k=0;k<2;k++)if(l.tracks[k]>=0)extractor.selectTrack(l.tracks[k]);
-        long start=extractor.getSampleTime();require(start>=0,"Empty media");
+        require(extractor.getSampleTrackIndex()>=0,"Empty media");
+        // MP4 edit lists may expose AAC priming with a negative presentation
+        // timestamp. The sample index determines presence; normalize the timeline.
+        long start=extractor.getSampleTime();
         long[] last={-1,-1},delta={0,0},first={-1,-1},keptFirst={-1,-1},keptLast={-1,-1},keptDelta={0,0};
         ByteBuffer data=ByteBuffer.allocateDirect(1024*1024);
         MediaCodec.BufferInfo info=new MediaCodec.BufferInfo();
@@ -180,10 +183,13 @@ public final class NexusEpisodeAssembly {
         long origin;
         {
             MediaExtractor both=open(file);
-            try{for(int track:l.tracks)if(track>=0)both.selectTrack(track);origin=both.getSampleTime();}
+            try{
+                for(int track:l.tracks)if(track>=0)both.selectTrack(track);
+                if(both.getSampleTrackIndex()<0)return new NexusRepeatedEdges.Episode(duration,Collections.emptyList());
+                origin=both.getSampleTime();
+            }
             finally{both.release();}
         }
-        if(origin<0)return new NexusRepeatedEdges.Episode(duration,Collections.emptyList());
         ArrayList<Long> boundaries=new ArrayList<>();
         MediaExtractor video=open(file);
         try{

@@ -328,6 +328,7 @@ class DeviceTransferSimulation:Instrumentation() {
                 com.asterion.nexus.NexusArtworkStorageSimulation.run(this,::status)
                 NexusAsterionPackageSimulation.run(this, ::status)
                 NexusMediaSimulation.run(this,::status)
+                NexusWorkspaceSimulation.run(this, ::status)
                 NexusTranslationSimulation.run(this,::status)
                 check(serverProblems.isEmpty()) {
                     "Unexpected fixture HTTP service failure: "+serverProblems.joinToString()

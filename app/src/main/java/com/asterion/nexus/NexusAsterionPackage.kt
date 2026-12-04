@@ -2,9 +2,13 @@ package com.asterion.nexus
 
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.BufferedInputStream
 import java.io.DataInputStream
+import java.io.File
 import java.io.IOException
 import java.io.InputStream
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import java.security.MessageDigest
 
 /** Read the v0.1 wire index before reading any payload block. */
@@ -12,6 +16,8 @@ internal object NexusAsterionPackage {
     const val MIME = "application/x-asterion"
     private val MAGIC = "ASTERION".toByteArray(Charsets.US_ASCII)
     private val VERSION = byteArrayOf(0, 1, 0, 0)
+    private val SQLITE = "SQLite format 3\u0000".toByteArray(Charsets.US_ASCII)
+    private const val APPLICATION_ID = 0x41535452
     private val IDS = Regex("[A-Za-z][A-Za-z0-9._-]{0,127}")
     private val TYPES = Regex("[a-z][a-z0-9._-]*:[a-z][a-z0-9._-]*")
     private val HASH = Regex("[0-9a-f]{64}")
@@ -21,6 +27,8 @@ internal object NexusAsterionPackage {
     private const val MAX_OBJECT = 4 * 1024 * 1024
     private const val MAX_INDEX = 100_000
     private const val SAFE_INTEGER = 9_007_199_254_740_991L
+
+    enum class Wire { LEGACY, INDEXED }
 
     data class Block(val offset: Long, val length: Long)
     data class Entry(val id: String, val hash: String, val type: String)
@@ -41,22 +49,42 @@ internal object NexusAsterionPackage {
     @JvmStatic fun supports(name: String?, mime: String?): Boolean =
         mime == MIME || name.orEmpty().substringAfterLast('.', "").lowercase(java.util.Locale.ROOT) in EXTENSIONS
 
-    fun hasMagic(input: java.io.BufferedInputStream): Boolean {
-        input.mark(MAGIC.size)
-        val buffer = ByteArray(MAGIC.size)
-        val matches = try {
-            DataInputStream(input).readFully(buffer)
-            MAGIC.contentEquals(buffer)
-        } catch (_: java.io.EOFException) { false }
-        input.reset()
-        return matches
+    fun wire(input: BufferedInputStream): Wire? {
+        input.mark(72)
+        val header = ByteArray(72)
+        var available = 0
+        try {
+            while (available < header.size) {
+                val count = input.read(header, available, header.size - available)
+                if (count <= 0) break
+                available += count
+            }
+        } finally { input.reset() }
+        if (available >= MAGIC.size && header.copyOf(MAGIC.size).contentEquals(MAGIC)) return Wire.LEGACY
+        if (available < 72 || !header.copyOf(SQLITE.size).contentEquals(SQLITE)) return null
+        val page = ByteBuffer.wrap(header).order(ByteOrder.BIG_ENDIAN)
+        return if (page.getInt(68) == APPLICATION_ID) Wire.INDEXED else null
     }
 
-    fun readForImport(input: java.io.BufferedInputStream, length: Long): Index {
-        input.mark(MAX_MANIFEST + 16)
-        val index = read(input, length)
-        input.reset()
-        return index
+    @JvmStatic fun validateImport(staged: File) {
+        staged.inputStream().buffered().use { input ->
+            when (wire(input)) {
+                Wire.LEGACY -> read(input, staged.length())
+                Wire.INDEXED -> {
+                    requireRuntime()
+                    org.asterion.runtime.NativePackage(staged).use { runtime ->
+                        runtime.request("{\"method\":\"inspect\"}")
+                    }
+                }
+                null -> throw IOException("Invalid Asterion package header")
+            }
+        }
+    }
+
+    fun requireRuntime() {
+        if (!android.os.Process.is64Bit()) throw IOException("Indexed Asterion packages require a 64-bit Android runtime")
+        try { Class.forName("org.asterion.runtime.NativePackage") }
+        catch (failure: LinkageError) { throw IOException("The indexed Asterion runtime could not load", failure) }
     }
 
     fun read(input: InputStream, knownLength: Long = -1): Index {

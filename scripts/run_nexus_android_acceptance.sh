@@ -24,6 +24,12 @@ for image in native-surface.png composited-window.png; do
     echo "Nexus diagnostic $image was unavailable through app-scoped run-as"
   fi
 done
+mkdir -p nexus-workspace-evidence
+for image in home.png automation.png review.png; do
+  if ! adb exec-out run-as com.asterion.nexus.testphone1111 cat "files/nexus-workspace-evidence/$image" > "nexus-workspace-evidence/$image"; then
+    rm -f "nexus-workspace-evidence/$image"
+  fi
+done
 set -e
 cat nexus-android-instrumentation.txt
 grep -Fx '0' nexus-android-exit.txt
@@ -40,8 +46,10 @@ grep -F 'AST_SIM: CORE_LEGACY_RECOVERY_OK' nexus-android-instrumentation.txt
 grep -F 'AST_SIM: DISCOVERY_CATALOGUE_OK' nexus-android-instrumentation.txt
 grep -F 'AST_SIM: ADAPTIVE_PROVIDER_RECIPE_AND_ORIGINAL_OK' nexus-android-instrumentation.txt
 grep -F 'AST_SIM: ASTERION_WIRE_IMPORT_AND_LAZY_HASH_OK' nexus-android-instrumentation.txt
+grep -F 'AST_SIM: ASTERION_INDEXED_PACKAGE_NATIVE_EXECUTION_OK' nexus-android-instrumentation.txt
 grep -F 'AST_SIM: DEVICE_FILENAME_SEARCH_OK' nexus-android-instrumentation.txt
 grep -F 'AST_SIM: EPISODE_ASSEMBLY_ORIGINAL_AND_PROGRESS_OK' nexus-android-instrumentation.txt
+grep -F 'AST_SIM: WORKSPACE_HOME_AUTOMATION_AND_REVIEW_OK' nexus-android-instrumentation.txt
 grep -F 'AST_SIM: NATIVE_INFERENCE_CANCELLATION_OK' nexus-android-instrumentation.txt
 grep -F 'AST_SIM: ARTWORK_STAGING_RECOVERY_OK' nexus-android-instrumentation.txt
 grep -F 'AST_SIM: PIXIV_PUBLICATION_AUTHORIZATION_OK' nexus-android-instrumentation.txt

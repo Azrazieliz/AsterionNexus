@@ -38,6 +38,7 @@ fun NexusEpisodeAssemblyPane(onRefresh: () -> Unit) {
     var page by rememberSaveable { mutableIntStateOf(0) }
     var chosen by rememberSaveable { mutableStateOf(arrayListOf<String>()) }
     var starting by remember { mutableStateOf(false) }
+    var editing by remember { mutableStateOf(false) }
     var libraryProblem by remember { mutableStateOf("") }
     var operationProblem by remember { mutableStateOf("") }
     var videos by remember { mutableStateOf<List<NexusRegistry.Item>>(emptyList()) }
@@ -119,9 +120,20 @@ fun NexusEpisodeAssemblyPane(onRefresh: () -> Unit) {
                             finally { starting = false }
                         }
                     }) { Text("Assemble MP4") }
-                TextButton(enabled = !busy && chosen.isNotEmpty() && selected.size == chosen.size, onClick = {
-                    NexusVideoEditActivity.open(activity, chosen, title, chosen.size >= 2)
-                }) { Text("Edit and transcode") }
+                Box {
+                    TextButton(enabled = !busy && chosen.isNotEmpty() && selected.size == chosen.size,
+                        onClick = { editing = true }) { Text("Edit timeline") }
+                    DropdownMenu(expanded = editing, onDismissRequest = { editing = false }) {
+                        DropdownMenuItem(text = { Text("Trim and reorder") }, onClick = {
+                            editing = false
+                            NexusVideoEditActivity.open(activity, chosen, title)
+                        })
+                        if (chosen.size >= 2) DropdownMenuItem(text = { Text("Review repeated segments") }, onClick = {
+                            editing = false
+                            NexusVideoEditActivity.open(activity, chosen, title, automatic = true)
+                        })
+                    }
+                }
             }
         }
         item {
@@ -156,14 +168,7 @@ private fun AssemblyStatus(job: WorkInfo, onStop: () -> Unit, onOpen: (String) -
         WorkInfo.State.SUCCEEDED -> "Assembly complete"
         WorkInfo.State.FAILED -> "Assembly needs attention"
         WorkInfo.State.CANCELLED -> "Assembly stopped"
-        WorkInfo.State.RUNNING -> when (stage) {
-            "checking" -> "Checking episode $episode of $total"
-            "boundaries" -> "Checking repeated opening and ending segments"
-            "assembling" -> "Assembling episode $episode of $total"
-            "verifying" -> "Verifying the completed output"
-            "saving" -> "Saving the verified MP4"
-            else -> "Preparing original episodes"
-        }
+        WorkInfo.State.RUNNING -> assemblyStageLabel(stage, episode, total)
         else -> "Assembly queued"
     }
     Surface(shape = MaterialTheme.shapes.medium, color = MaterialTheme.colorScheme.surfaceVariant) {
@@ -185,4 +190,13 @@ private fun AssemblyStatus(job: WorkInfo, onStop: () -> Unit, onOpen: (String) -
             }
         }
     }
+}
+
+internal fun assemblyStageLabel(stage: String?, episode: Int, total: Int): String = when (stage) {
+    "checking" -> "Checking episode $episode of $total"
+    "boundaries" -> "Checking repeated opening and ending segments"
+    "assembling" -> "Assembling episode $episode of $total"
+    "verifying" -> "Verifying the completed output"
+    "saving" -> "Saving the verified MP4"
+    else -> "Preparing original episodes"
 }

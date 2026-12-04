@@ -49,7 +49,8 @@ def source_assets(fusion=FUSION, app=APP):
 
 def verify_apk(path, sources):
     native = {"lib/arm64-v8a/libnexus_sentencepiece.so", "lib/arm64-v8a/libfilament-jni.so",
-              "lib/arm64-v8a/libonnxruntime.so", "lib/arm64-v8a/libonnxruntime4j_jni.so"}
+              "lib/arm64-v8a/libonnxruntime.so", "lib/arm64-v8a/libonnxruntime4j_jni.so",
+              "lib/arm64-v8a/libasterion_store.so", "lib/x86_64/libasterion_store.so"}
     with zipfile.ZipFile(path) as apk:
         names = apk.namelist()
         assert len(names) == len(set(names)), "Duplicate APK ZIP entries"

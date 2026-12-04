@@ -21,13 +21,14 @@ internal object NexusAsterionPackageSimulation {
         for ((name, hash) in expected) {
             val bytes = directory.open("asterion-format/$name").use { it.readBytes() }
             val index = bytes.inputStream().buffered().use { input ->
-                check(NexusAsterionPackage.hasMagic(input))
-                NexusAsterionPackage.readForImport(input, bytes.size.toLong()).also {
-                    val imported = registry.ingest(input, name, NexusAsterionPackage.MIME, "asterion-package",
-                        "device", "fixture:$name", it.byteLength, hash)
-                    check(imported.sha256 == hash && registry.verifyOriginal(imported))
-                }
+                check(NexusAsterionPackage.wire(input) == NexusAsterionPackage.Wire.LEGACY)
+                NexusAsterionPackage.read(input, bytes.size.toLong())
             }
+            val imported = bytes.inputStream().use { input ->
+                registry.ingest(input, name, NexusAsterionPackage.MIME, "asterion-package",
+                    "device", "fixture:$name", index.byteLength, hash)
+            }
+            check(imported.sha256 == hash && registry.verifyOriginal(imported))
             check(index.id == name.substringBefore('.') && index.objects.isNotEmpty())
             if (index.id == "Aperture") {
                 check(index.profile == "intelligence" && index.entrypoints == setOf("frame"))
@@ -51,5 +52,30 @@ internal object NexusAsterionPackageSimulation {
             check(runCatching { NexusAsterionPackage.read(bytes.inputStream(), bytes.size + 1L) }.isFailure)
         }
         status("ASTERION_WIRE_IMPORT_AND_LAZY_HASH_OK")
+
+        val indexed = directory.open("asterion-format/Cells.asterion").use { input ->
+            input.buffered().use { source ->
+                check(NexusAsterionPackage.wire(source) == NexusAsterionPackage.Wire.INDEXED)
+                registry.ingest(source, "Cells.asterion", NexusAsterionPackage.MIME, "asterion-package",
+                    "device", "fixture:Cells", -1, "83aea5f8485cef74f880d665fdd1f040ac769dd95e619c16bd08d22a35d726e4")
+            }
+        }
+        check(registry.verifyOriginal(indexed))
+        val indexedUri = NexusLibraryProvider.uriFor(context, indexed.sha256)
+        org.asterion.runtime.DocumentPackage.open(context, indexedUri).use { selected ->
+            val runtime = selected.runtime()
+            val inspect = org.json.JSONObject(runtime.request("{\"method\":\"inspect\"}"))
+            check(inspect.getJSONObject("manifest").getString("id") == "Cells")
+            val info = org.json.JSONObject(runtime.request("{\"method\":\"capabilities\"}"))
+            check(!info.getJSONObject("grants").getBoolean("compute.wasm"))
+            val state = org.json.JSONArray(List(32) { if (it == 0) 1 else 0 })
+            val request = org.json.JSONObject().put("method", "run").put("entry", "Cells/step")
+                .put("inputs", org.json.JSONObject().put("state", state).put("tick", 0))
+            val result = org.json.JSONObject(runtime.request(request.toString())).getJSONArray("result")
+            check(result.length() == 32 && (0 until 32).all { index ->
+                result.getInt(index) == if (index == 1 || index == 31) 1 else 0
+            })
+        }
+        status("ASTERION_INDEXED_PACKAGE_NATIVE_EXECUTION_OK")
     }
 }
