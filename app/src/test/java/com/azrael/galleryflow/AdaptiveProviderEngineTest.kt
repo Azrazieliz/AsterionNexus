@@ -1,0 +1,136 @@
+package com.azrael.galleryflow
+
+import org.jsoup.Jsoup
+import org.junit.Assert.*
+import org.junit.Test
+import java.net.InetAddress
+
+class AdaptiveProviderEngineTest {
+    private val root = "https://gallery.example/"
+    private val first = "${root}shoots/first"
+    private val second = "${root}shoots/second"
+    private val next = "${root}?page=2"
+    private val evidence = Publisher()
+    private val engine = AdaptiveProviderEngine(evidence) { AdaptiveProviderUrl.sameProvider(root, it) }
+
+    @Test fun learnsRepairsAndReusesPreviousVerifiedProcedure() {
+        evidence.layout("grid", "shots", "/originals")
+        val initial = engine.catalog(root, emptyList())
+        assertEquals(listOf(first, second), initial.entries.map { it.url })
+        assertEquals(next, initial.next)
+        assertEquals(2, initial.samples)
+        assertEquals("main#grid a[href]", initial.recipe.listingSelector)
+        assertEquals("section#shots img", initial.recipe.originalSelector)
+        assertEquals(listOf("${root}originals/first.jpg"),
+            engine.album(root, first, listOf(initial.recipe)).originals.map { it.candidate.url })
+
+        evidence.layout("tiles", "photos", "/published")
+        val repaired = engine.catalog(root, listOf(initial.recipe))
+        assertNotEquals(initial.recipe, repaired.recipe)
+        assertEquals("main#tiles a[href]", repaired.recipe.listingSelector)
+        assertEquals("section#photos img", repaired.recipe.originalSelector)
+        assertEquals("${root}published/first.jpg",
+            engine.album(root, first, listOf(repaired.recipe, initial.recipe)).originals.single().candidate.url)
+
+        evidence.layout("grid", "shots", "/originals")
+        val rolledBack = engine.catalog(root, listOf(repaired.recipe, initial.recipe))
+        assertEquals(initial.recipe, rolledBack.recipe)
+    }
+
+    @Test fun albumPaginationRetainsItsIdentityAndRequiresDeclaredCount() {
+        evidence.layout("grid", "shots", "/originals")
+        val recipe = engine.catalog(root, emptyList()).recipe
+        evidence.pages[first] = """
+            <main><h1>First | 2 photos</h1><section id=shots>
+            <img data-full="/originals/first.jpg">
+            </section><a rel=next href="?page=2">More photos</a></main>
+        """
+        evidence.pages["$first?page=2"] = """
+            <main><section id=shots><img data-full="/originals/first-2.jpg"></section>
+            <a rel=next href="/shoots/second?page=3">Other album</a></main>
+        """
+        val album = engine.album(root, first, listOf(recipe))
+        assertEquals(listOf(first, "$first?page=2"), album.pages)
+        assertEquals(2, album.originals.size)
+        assertTrue(evidence.requests.none { it == "$second?page=3" })
+        evidence.invalid += "${root}originals/first-2.jpg"
+        assertThrows(AdapterException::class.java) { engine.album(root, first, listOf(recipe)) }
+    }
+
+    @Test fun doesNotAcceptNavigationExternalCardsOrUnvalidatedFiles() {
+        evidence.layout("grid", "shots", "/originals")
+        evidence.invalid += "${root}originals/first.jpg"
+        evidence.invalid += "${root}originals/second.jpg"
+        assertThrows(AdapterException::class.java) { engine.catalog(root, emptyList()) }
+        assertFalse(evidence.requests.any { it.contains("other.example") })
+        assertFalse(evidence.probed.any { it.contains("thumbnail") || it.contains("advert") })
+    }
+
+    @Test fun choosesTheLargestAdvertisedImageAndRequiresThePublisherResponse() {
+        evidence.pages[first] = """
+            <main><figure><picture><source srcset="/media/600.jpg 600w, /media/1600.jpg 1600w">
+            <img src="/thumbnail.jpg" srcset="/media/1200.jpg 1200w, /media/600.jpg 600w">
+            </picture></figure></main>
+        """
+        val result = engine.catalog(first, emptyList())
+        assertEquals(1, result.samples)
+        assertEquals("${root}media/1600.jpg", evidence.probed.single())
+        evidence.invalid += "${root}media/1600.jpg"
+        assertThrows(AdapterException::class.java) { engine.catalog(first, listOf(result.recipe)) }
+        assertFalse(evidence.probed.contains("${root}media/1200.jpg"))
+    }
+
+    @Test fun preservesOpaqueFileIdentityAndRejectsInternalNetworkDestinations() {
+        assertNotEquals(AdaptiveProviderEngine.mediaIdentity("${root}media?id=1"),
+            AdaptiveProviderEngine.mediaIdentity("${root}media?id=2"))
+        assertNotEquals(AdaptiveProviderEngine.mediaIdentity("${root}media?token=1"),
+            AdaptiveProviderEngine.mediaIdentity("${root}media?token=2"))
+        for (literal in listOf("127.0.0.1", "10.1.2.3", "100.64.1.1", "169.254.169.254",
+            "192.168.3.8", "::1", "fe80::1", "fd00::1", "::ffff:127.0.0.1")) {
+            assertFalse(AdaptiveProviderUrl.isPublicAddress(InetAddress.getByName(literal)))
+        }
+        assertTrue(AdaptiveProviderUrl.isPublicAddress(InetAddress.getByName("1.1.1.1")))
+        assertNull(AdaptiveProviderUrl.parse("https://127.0.0.1/"))
+        assertNull(AdaptiveProviderUrl.parse("https://user:pass@gallery.example/"))
+        assertNull(AdaptiveProviderUrl.resolve(root, "http://gallery.example/file"))
+        assertFalse(AdaptiveProviderUrl.sameProvider(root, "https://gallery.example.other.example/"))
+    }
+
+    private inner class Publisher : AdaptiveEvidence {
+        val pages = mutableMapOf<String, String>()
+        val invalid = mutableSetOf<String>()
+        val requests = mutableListOf<String>()
+        val probed = mutableListOf<String>()
+
+        fun layout(grid: String, images: String, media: String) {
+            pages[root] = """
+                <main id="$grid"><h1>Publisher catalogue</h1>
+                <a href="$first"><img src="/thumbnail-a.jpg" alt="First"></a>
+                <a href="$second"><img src="/thumbnail-b.jpg" alt="Second"></a>
+                <a rel="next" href="?page=2">More</a>
+                <aside><a href="https://other.example/"><img src="/advert.jpg" alt="Ad"></a></aside>
+                </main>
+            """
+            pages[first] = gallery("first", images, media)
+            pages[second] = gallery("second", images, media)
+        }
+
+        private fun gallery(name: String, images: String, media: String) = """
+            <main><h1>$name</h1><section id="$images">
+            <img src="/thumbnail.jpg" data-full="$media/$name.jpg">
+            <aside><img data-full="/advert.jpg"></aside>
+            </section></main>
+        """
+
+        override fun page(address: String) = Jsoup.parse(
+            pages[address]?.also { requests += address } ?: throw HttpStatusException(404, "Missing sample"),
+            address
+        )
+
+        override fun verify(candidate: AdaptiveCandidate): AdaptiveOriginal? {
+            probed += candidate.url
+            if (candidate.url in invalid) return null
+            return AdaptiveOriginal(candidate, "image/jpeg", 1600, 1000, 10_000)
+        }
+    }
+}

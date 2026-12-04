@@ -1312,7 +1312,7 @@ object SourceIndex {
         if(ProviderRetirement.isRetired(address) || !AppPower.enabled(app))return
         val source=SourceIndexDb(app).use{db->db.sources().firstOrNull{it.url==address}}
             ?:return
-        if(!manual && (!source.enabled || source.adapter!="generic"))return
+        if(!manual && (!source.enabled || source.adapter !in setOf("generic", AdaptiveProviderActions.ADAPTER)))return
         if(!manual){
             // Preserve the targeted nature of a live check. A non-manual
             // request must never expand into a scan of all module sources.
@@ -1390,7 +1390,7 @@ object SourceIndex {
             }
             val all=SourceIndexDb(context).use{it.sources().filter{source->
                 source.enabled && SiteControls.any(context,source.url) &&
-                    source.adapter=="generic" &&
+                    source.adapter in setOf("generic", AdaptiveProviderActions.ADAPTER) &&
                     (area==null||area==source.area)
             }}
             // Pending post details and original enqueue retries must keep
@@ -1673,6 +1673,10 @@ object SourceIndex {
                         stop:()->Boolean={false},manual:Boolean=false,
                         previewOnly:Boolean=false){
         if(ProviderRetirement.isRetired(source.url))return
+        if (source.adapter == AdaptiveProviderActions.ADAPTER) {
+            AdaptiveProviderActions.scan(context, source, stop, manual, previewOnly)
+            return
+        }
         // For providers with a verified, first-party JSON listing, parse the
         // published catalog directly. An authentic cover is not an original
         // download, and a preview-only refresh must not move history cursors.

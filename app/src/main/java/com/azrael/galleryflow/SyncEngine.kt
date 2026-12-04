@@ -180,8 +180,7 @@ class SyncEngine(private val context: Context) {
         // instead of /photos/<real-id>/ and found no originals.
         val selected=KyoraSelectedGalleryIdentity.canonicalUrl(
             entity.source,rawUrl)
-        require(KyoraSelectedGalleryIdentity.sameApprovedSite(
-                entity.canonicalUrl,selected)){
+        require(KyoraSelectedGalleryIdentity.owns(entity, selected)){
             "The album URL must belong to its own registered provider"
         }
         val id=KyoraSelectedGalleryIdentity.galleryId(entity.source,selected)
@@ -191,7 +190,7 @@ class SyncEngine(private val context: Context) {
         // An exact owner selection is the only action allowed to override a
         // previously cancelled gallery and its unsaved media identities.
         db.rearmCancelledSelectedAlbum(entity.source,selected)
-        progress("Downloading only selected gallery: "+ref.title)
+        progress("Resolving selected media: "+ref.title)
         if(processGallery(entity,ref,adapter,db,files,flow,stats,progress,
                 exactSelection=true)){
             db.clearRetry(ref)

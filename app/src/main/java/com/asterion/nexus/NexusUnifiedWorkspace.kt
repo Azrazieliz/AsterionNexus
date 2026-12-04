@@ -61,6 +61,8 @@ import com.ailm.android.runtime.StandaloneRuntime
 import com.ailm.android.runtime.LocalDatabase
 import com.ailm.android.runtime.FusionDatabaseRepository
 import com.azrael.pixivdumpsync.AsterionSearchHub
+import com.azrael.pixivdumpsync.AdaptiveProviderActions
+import com.azrael.pixivdumpsync.AdultGalleryActions
 import com.azrael.pixivdumpsync.UnifiedDownloadsUi
 import com.azrael.pixivdumpsync.DownloadStateSignals
 import com.azrael.pixivdumpsync.SourceIndex
@@ -411,10 +413,31 @@ private fun NexusUnifiedSearch(
     var moreOnline by remember{mutableStateOf(false)}
     var nextPageFailed by remember{mutableStateOf(false)}
     var acquiring by remember{mutableStateOf(false)}
+    var providerCursor by remember{mutableStateOf<String?>(null)}
     var activeSearch by remember{mutableStateOf<Job?>(null)}
     val generation=remember{AtomicInteger()}
     DisposableEffect(Unit){onDispose{generation.incrementAndGet();activeSearch?.cancel()}}
     suspend fun providerPage(query:String,mode:Int,page:Int,token:Int){
+        if (AdaptiveProviderActions.supports(query)) {
+            val cursor = providerCursor
+            val provider = hits.firstOrNull()?.origin
+            val main = Handler(Looper.getMainLooper())
+            val discovery = runInterruptible(Dispatchers.IO) {
+                if (page == 0) AdaptiveProviderActions.enroll(ctx, query) { phase ->
+                    main.post { if (token == generation.get()) status = phase }
+                } else AdaptiveProviderActions.next(ctx, requireNotNull(provider), requireNotNull(cursor))
+            }
+            if (token != generation.get()) return
+            hits = (hits + discovery.entries.map { it.nexusEntry() }).distinctBy { it.web }
+            providerCursor = discovery.next
+            providerCount = 1
+            moreOnline = discovery.next != null
+            searchPage = page
+            completedQuery = query
+            completedMode = mode
+            status = "${hits.size} items · procedure v${discovery.revision} · ${discovery.verifiedSelections} tested"
+            return
+        }
         val response=runInterruptible(Dispatchers.IO){AsterionSearchHub.searchForNexus(ctx as Activity,query,mode,page)}
         if(token!=generation.get())return
         val responded=response.optInt("searched")
@@ -474,7 +497,7 @@ private fun NexusUnifiedSearch(
         activeSearch=scope.launch{
             try{
                 providerPage(completedQuery,completedMode,searchPage+1,token)
-                if(token==generation.get())status=resultStatus()
+                if(token==generation.get() && !AdaptiveProviderActions.supports(completedQuery))status=resultStatus()
             }
             catch(cancelled:CancellationException){throw cancelled}
             catch(_:Exception){
@@ -488,18 +511,22 @@ private fun NexusUnifiedSearch(
     }
     fun execute(){
         val query=term.trim()
-        if(query.length !in 2..180){status="Enter 2–180 characters";return}
+        val providerUrl = AdaptiveProviderActions.supports(query)
+        if(!providerUrl && query.length !in 2..180){status="Enter 2–180 characters";return}
         val token=generation.incrementAndGet()
         activeSearch?.cancel()
-        loading=true;hits=emptyList();providerErrors=emptyList();coverageByPage=emptyMap();providerCount=0;searchPage=-1;moreOnline=false;nextPageFailed=false;providerFilter="";creatorFilter="";completedQuery="";completedMode=-1;status="Searching external providers"
+        providerCursor = null
+        loading=true;hits=emptyList();providerErrors=emptyList();coverageByPage=emptyMap();providerCount=0;searchPage=-1;moreOnline=false;nextPageFailed=false;providerFilter="";creatorFilter="";completedQuery="";completedMode=-1;status=if(providerUrl)"Discovering provider" else "Searching external providers"
         val requestedMode=onlineMode
         activeSearch=scope.launch{
             try{
                 providerPage(query,requestedMode,0,token)
-                if(token==generation.get())status=resultStatus()
+                if(token==generation.get() && !providerUrl)status=resultStatus()
             }catch(e:Exception){
                 if(e is CancellationException)throw e
-                if(token==generation.get())status="External provider search failed. Retry."
+                if(token==generation.get())status=if(providerUrl)
+                    e.message.orEmpty().ifBlank { "Provider discovery failed" }
+                    else "External provider search failed. Retry."
             }finally{if(token==generation.get())loading=false}
         }
     }
@@ -531,6 +558,7 @@ private fun NexusUnifiedSearch(
     }
     fun invalidateSearch(){
         generation.incrementAndGet();activeSearch?.cancel();loading=false;hits=emptyList();providerErrors=emptyList();coverageByPage=emptyMap();providerCount=0
+        providerCursor = null
         moreOnline=false;nextPageFailed=false;providerFilter="";creatorFilter="";completedQuery="";completedMode=-1;status=""
     }
     val focus=LocalFocusManager.current
@@ -548,7 +576,7 @@ private fun NexusUnifiedSearch(
     Column(Modifier.fillMaxSize()){
         Row(Modifier.fillMaxWidth().padding(horizontal=5.dp,vertical=2.dp),verticalAlignment=Alignment.CenterVertically){
             OutlinedTextField(value=term,onValueChange={if(it!=term){term=it;invalidateSearch()}},singleLine=true,
-                placeholder={Text("Search",color=C_MUTED)},modifier=Modifier.weight(1f),
+                placeholder={Text("Search or enter a provider URL",color=C_MUTED)},modifier=Modifier.weight(1f),
                 shape=RoundedCornerShape(24.dp),keyboardOptions=KeyboardOptions(imeAction=ImeAction.Search),
                 keyboardActions=KeyboardActions(onSearch={if(!loading){focus.clearFocus();execute()}}),
                 trailingIcon={Row(verticalAlignment=Alignment.CenterVertically){
@@ -580,7 +608,7 @@ private fun NexusUnifiedSearch(
                 }})
         }
         if(loading)LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp))
-        if(shown.isEmpty()&&!loading&&status.isNotBlank())Text(status,color=C_MUTED,fontSize=12.sp,
+        if(status.isNotBlank() && (AdaptiveProviderActions.supports(term.trim()) || shown.isEmpty()&&!loading))Text(status,color=C_MUTED,fontSize=12.sp,
             modifier=Modifier.padding(8.dp))
         val resultGrid=rememberLazyStaggeredGridState()
         val lastResult by remember{derivedStateOf{resultGrid.layoutInfo.visibleItemsInfo.lastOrNull()?.index?:-1}}
@@ -700,6 +728,10 @@ internal suspend fun acquireNexusEntry(activity:Activity,item:NexusUnifiedEntry)
     check(com.azrael.pixivdumpsync.AppPower.enabled(activity)){"Resume downloads first"}
     val area=item.area.uppercase(java.util.Locale.ROOT)
     val source=item.origin.takeIf{SourceIndexParser.safe(it)}?:url
+    if (AdaptiveProviderActions.isItem(item.kind))
+        return AdaptiveProviderActions.acquire(activity, source, url, item.title)
+    if (AdultGalleryActions.isAlbum(source, url))
+        return AdultGalleryActions.selectedGallery(activity, source, url, item.title)
     val plan=NexusProviderDispatch.route(url,area,item.kind,item.filename,item.queued)
     when(plan){
         NexusProviderDispatch.Route.ALREADY_TRACKED->return "Already submitted. Check Acquisition activity for publication status."

@@ -254,7 +254,7 @@ class GalleryDb(context: Context) : SQLiteOpenHelper(context.applicationContext,
             arrayOf(source.wireName, entityId, Long.MAX_VALUE.toString())
         ).use { c -> if (c.moveToFirst()) c.getInt(0) else 0 }
 
-    fun addEntity(entity: SourceEntity) {
+    fun addEntity(entity: SourceEntity, liveByDefault: Boolean = true) {
         require(entity.source!=SourceId.FOUR_K_GIRL &&
             !com.azrael.pixivdumpsync.ProviderRetirement.isRetired(entity.canonicalUrl)){
             "Retired provider; saved history retained"
@@ -266,15 +266,15 @@ class GalleryDb(context: Context) : SQLiteOpenHelper(context.applicationContext,
             put("canonical_url", entity.canonicalUrl)
             put("kind", entity.kind)
             put("selected", 1)
-            put("live_enabled", 1)
+            put("live_enabled", if (liveByDefault) 1 else 0)
             put("archived", 0)
         }
         writableDatabase.insertWithOnConflict("entities", null, values, SQLiteDatabase.CONFLICT_IGNORE)
         // Re-adding an archived site restores it; normal existing settings stay unchanged.
         writableDatabase.execSQL(
-            "UPDATE entities SET archived=0, selected=1, live_enabled=1 " +
+            "UPDATE entities SET archived=0, selected=1, live_enabled=? " +
                 "WHERE source=? AND entity_id=? AND archived=1",
-            arrayOf(entity.source.wireName, entity.stableId)
+            arrayOf(if (liveByDefault) 1 else 0, entity.source.wireName, entity.stableId)
         )
         writableDatabase.update(
             "entities",

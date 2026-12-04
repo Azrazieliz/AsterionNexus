@@ -16,6 +16,8 @@ import java.net.URI
 object ProviderBackfillActions {
     fun request(a:Activity,site:IndexedSource):String{
         if(!AppPower.enabled(a))return "App is paused in Settings"
+        if (site.adapter == AdaptiveProviderActions.ADAPTER)
+            return AdaptiveProviderActions.backfill(a, site.url)
         val host=SiteControls.key(site.url)
         if(site.area=="ADULT" && AdultGalleryActions.owns(site.url))
             return AdultGalleryActions.backfill(a,site.url)

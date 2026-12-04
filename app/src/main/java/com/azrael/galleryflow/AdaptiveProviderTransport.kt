@@ -1,0 +1,238 @@
+package com.azrael.galleryflow
+
+import android.content.Context
+import android.graphics.BitmapFactory
+import com.asterion.videoflow.NetworkRoute
+import okhttp3.Dns
+import okhttp3.HttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.Response
+import org.jsoup.Jsoup
+import org.jsoup.nodes.Document
+import java.io.BufferedInputStream
+import java.io.File
+import java.io.IOException
+import java.net.InetAddress
+import java.net.Proxy
+import java.net.UnknownHostException
+import java.util.concurrent.TimeUnit
+
+internal object AdaptiveProviderUrl {
+    fun parse(address: String): HttpUrl? {
+        if (address.length !in 1..8192 || address.any { it <= ' ' || it == '\\' }) return null
+        val url = address.toHttpUrlOrNull() ?: return null
+        if (!url.isHttps || url.port != 443 || url.username.isNotEmpty() || url.password.isNotEmpty())
+            return null
+        val host = url.host
+        if (host.endsWith('.') || !host.contains('.') ||
+            host.all { it.isDigit() || it == '.' } || host.contains(':') ||
+            host.endsWith(".local") || host.endsWith(".localhost") || host.endsWith(".onion"))
+            return null
+        return url.newBuilder().fragment(null).build()
+    }
+
+    fun resolve(page: String, reference: String): String? {
+        if (reference.isBlank() || reference.startsWith('#') ||
+            reference.any { it <= ' ' || it == '\\' }) return null
+        val target = parse(page)?.resolve(reference) ?: return null
+        return parse(target.toString())?.toString()
+    }
+
+    fun sameProvider(root: String, target: String): Boolean {
+        val a = parse(root) ?: return false
+        val b = parse(target) ?: return false
+        val registered = a.topPrivateDomain()
+        return a.host.removePrefix("www.") == b.host.removePrefix("www.") ||
+            (registered != null && registered == b.topPrivateDomain())
+    }
+
+    fun isPublicAddress(address: InetAddress): Boolean {
+        if (address.isAnyLocalAddress || address.isLoopbackAddress || address.isLinkLocalAddress ||
+            address.isSiteLocalAddress || address.isMulticastAddress) return false
+        val bytes = address.address.map { it.toInt() and 255 }
+        if (bytes.size == 16)
+            return bytes[0] in 32..63 &&
+                bytes.take(4) != listOf(32, 1, 13, 184) &&
+                bytes.take(2) != listOf(32, 2) &&
+                bytes.take(4) != listOf(32, 1, 0, 0)
+        val (a, b, c) = bytes
+        return a in 1..223 &&
+            !(a == 100 && b in 64..127) &&
+            !(a == 192 && b == 0 && c in setOf(0, 2)) &&
+            !(a == 198 && (b in 18..19 || b == 51 && c == 100)) &&
+            !(a == 203 && b == 0 && c == 113)
+    }
+}
+
+internal class AdaptiveProviderTransport(
+    private val context: Context,
+    private val provider: String,
+    private val checkpoint: () -> Boolean
+) : AdaptiveEvidence {
+    private var requests = 0
+
+    override fun page(address: String): Document =
+        request(address, address, page = true).use { response ->
+            val type = response.header("Content-Type").orEmpty().lowercase()
+            val total = response.body?.contentLength() ?: -1
+            if (response.code != 200 || total > MAX_HTML ||
+                type.isNotEmpty() && !type.contains("html"))
+                throw AdapterException("Expected a complete HTML page at ${response.request.url.host}")
+            val body = response.body ?: throw AdapterException("Provider returned an empty page")
+            val source = body.source()
+            if (source.request(MAX_HTML.toLong() + 1))
+                throw AdapterException("Provider page exceeded the inspection size limit")
+            val html = source.readString(body.contentType()?.charset() ?: Charsets.UTF_8)
+            val doc = Jsoup.parse(html, response.request.url.toString())
+            if (com.asterion.videoflow.WebDiscovery.accessChallenge(doc))
+                throw AdapterException("The website requires verification in its own browser session")
+            doc
+        }
+
+    override fun rendered(address: String): Document? {
+        if (!AdaptiveProviderUrl.sameProvider(provider, address) || !SiteSession.bound(context, address))
+            return null
+        val content = com.azrael.pixivdumpsync.BrowserPageFetch.html(context, address)
+        if (content.length > MAX_HTML) throw AdapterException("Rendered page exceeded the inspection size limit")
+        val doc = Jsoup.parse(content, address)
+        if (com.asterion.videoflow.WebDiscovery.accessChallenge(doc))
+            throw AdapterException("The website is still waiting for session verification")
+        return doc
+    }
+
+    override fun verify(candidate: AdaptiveCandidate): AdaptiveOriginal? =
+        request(candidate.url, candidate.page, range = true).use { response ->
+            val body = response.body ?: return null
+            val type = response.header("Content-Type").orEmpty().substringBefore(';').lowercase()
+            if (type.startsWith("text/") || type.contains("json") || type.contains("xml")) return null
+            val source = body.source()
+            source.request(PROBE_BYTES.toLong())
+            val size = minOf(source.buffer.size, PROBE_BYTES.toLong())
+            val bytes = source.readByteArray(size)
+            val total = if (response.code == 206) {
+                val value = RANGE.matchEntire(response.header("Content-Range").orEmpty()) ?: return null
+                val end = value.groupValues[1].toLongOrNull() ?: return null
+                val length = value.groupValues[2].toLongOrNull() ?: return null
+                if (end != size - 1L || end >= length || body.contentLength() in 0L until size) return null
+                length
+            } else body.contentLength().takeIf { it > 0 }
+            if (!runCatching {
+                    OriginalPayloadVerifier.verify(candidate.kind, size, bytes, bytes.size)
+                }.isSuccess) return null
+            if (candidate.kind == MediaKind.IMAGE) {
+                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+                val width = bounds.outWidth
+                val height = bounds.outHeight
+                if (minOf(width, height) < 320 || maxOf(width, height) < 800 ||
+                    (candidate.advertisedWidth ?: 0) > width)
+                    return null
+                AdaptiveOriginal(candidate, bounds.outMimeType ?: type, width, height, total)
+            } else AdaptiveOriginal(candidate, type, expectedBytes = total)
+        }
+
+    fun open(media: MediaRef): GalleryMediaResponse {
+        val response = request(media.url, media.referer, transfer = true)
+        try {
+            val body = response.body ?: throw AdapterException("Original body is missing")
+            if (response.code != 200) throw AdapterException("Original response was not a complete file")
+            val size = body.contentLength()
+            if (media.expectedOriginalBytes != null && size >= 0L && size != media.expectedOriginalBytes)
+                throw AdapterException("Original length changed after provider verification")
+            return object : GalleryMediaResponse {
+                override val input = BufferedInputStream(body.byteStream())
+                override val contentType = response.header("Content-Type")?.substringBefore(';')
+                override val contentLength = media.expectedOriginalBytes ?: size
+                override val contentDisposition = response.header("Content-Disposition")
+                override val finalUrl = response.request.url.toString()
+                override fun close() { response.close() }
+            }
+        } catch (e: Exception) {
+            response.close()
+            throw e
+        }
+    }
+
+    private fun request(
+        address: String,
+        referer: String,
+        page: Boolean = false,
+        range: Boolean = false,
+        transfer: Boolean = false
+    ): Response {
+        val initial = AdaptiveProviderUrl.parse(address) ?: throw AdapterException("Invalid publisher HTTPS URL")
+        val selected = AdaptiveProviderUrl.parse(referer) ?: throw AdapterException("Invalid selection source")
+        if (!AdaptiveProviderUrl.sameProvider(provider, selected.toString()))
+            throw AdapterException("Selection is outside the registered provider")
+        NetworkRoute.requireVpn(context, provider)
+        var current = initial
+        repeat(5) {
+            if (!checkpoint()) throw SyncCancelledException()
+            if (++requests > MAX_REQUESTS) throw AdapterException("Provider exceeded the inspection request limit")
+            val inProvider = AdaptiveProviderUrl.sameProvider(provider, current.toString())
+            if (page && !inProvider || !page && current.host != initial.host && !(inProvider &&
+                    AdaptiveProviderUrl.sameProvider(provider, initial.toString())))
+                throw AdapterException("Provider redirected to an unverified origin")
+            val request = Request.Builder().url(current)
+                .header("User-Agent", HttpClient.USER_AGENT)
+                .header("Accept-Encoding", "identity")
+            if (range) request.header("Range", "bytes=0-${PROBE_BYTES - 1}")
+            if (!page) {
+                // A third-party CDN gets only the publisher's origin.
+                val origin = selected.newBuilder().encodedPath("/").query(null).build().toString()
+                request.header("Referer", if (selected.host == current.host) selected.toString() else origin)
+            }
+            if (inProvider && SiteSession.bound(context, current.toString()))
+                SiteSession.cookie(context, current.toString())?.let { request.header("Cookie", it) }
+            val response = try {
+                (if (transfer) transferClient else inspectionClient).newCall(request.build()).execute()
+            } catch (e: IOException) {
+                throw AdapterException("Connection to ${current.host} failed (${e.javaClass.simpleName})", e)
+            }
+            if (response.code in REDIRECTS) {
+                val next = response.use {
+                    AdaptiveProviderUrl.resolve(current.toString(), it.header("Location").orEmpty())
+                } ?: throw AdapterException("Provider returned an invalid redirect")
+                current = requireNotNull(AdaptiveProviderUrl.parse(next))
+            } else if (response.code == 200 || range && response.code == 206) return response
+            else {
+                val code = response.code
+                response.close()
+                val purpose = if (page) "provider page" else "media file"
+                throw HttpStatusException(code, "HTTP $code for $purpose at ${current.host}")
+            }
+        }
+        throw AdapterException("Provider redirect limit reached")
+    }
+
+    companion object {
+        private const val PROBE_BYTES = 192 * 1024
+        private const val MAX_HTML = 2 * 1024 * 1024
+        private const val MAX_REQUESTS = 220
+        private val REDIRECTS = setOf(301, 302, 303, 307, 308)
+        private val RANGE = Regex("""bytes 0-(\d+)/(\d+)""", RegexOption.IGNORE_CASE)
+        private val publicDns = object : Dns {
+            override fun lookup(hostname: String): List<InetAddress> {
+                val resolved = Dns.SYSTEM.lookup(hostname)
+                if (resolved.isEmpty() || resolved.any { !AdaptiveProviderUrl.isPublicAddress(it) })
+                    throw UnknownHostException("Provider DNS returned a non-public destination")
+                return resolved
+            }
+        }
+        private val inspectionClient = OkHttpClient.Builder().dns(publicDns)
+            .proxy(Proxy.NO_PROXY).followRedirects(false).followSslRedirects(false)
+            .retryOnConnectionFailure(false).callTimeout(15, TimeUnit.SECONDS).build()
+        private val transferClient = inspectionClient.newBuilder().callTimeout(0, TimeUnit.SECONDS)
+            .readTimeout(45, TimeUnit.SECONDS).build()
+
+        fun verifyFile(file: File, media: MediaRef) {
+            if (media.kind != MediaKind.IMAGE) return
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFile(file.path, bounds)
+            if (bounds.outWidth != media.expectedOriginalWidth || bounds.outHeight != media.expectedOriginalHeight)
+                throw AdapterException("Image dimensions changed after provider verification")
+        }
+    }
+}

@@ -176,6 +176,7 @@ dependencies {
     implementation("com.microsoft.onnxruntime:onnxruntime-android:1.28.0")
     implementation(project(":rounder"))
     implementation("org.jsoup:jsoup:1.18.1")
+    implementation("com.squareup.okhttp3:okhttp:4.12.0")
     implementation("org.libtorrent4j:libtorrent4j:2.1.0-39")
     runtimeOnly("org.libtorrent4j:libtorrent4j-android-arm64:2.1.0-39")
     runtimeOnly("org.libtorrent4j:libtorrent4j-android-arm:2.1.0-39")

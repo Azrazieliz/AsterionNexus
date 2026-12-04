@@ -77,16 +77,19 @@ class MediaStoreFiles(private val context: Context, private val http: HttpClient
     fun download(gallery: GalleryMeta, media: MediaRef): DownloadOutcome {
         if (!SyncControl.checkpoint()) throw SyncCancelledException()
         SyncControl.updateMessage("Resolving original file · "+gallery.title.take(90))
-        val resolved = if (media.provider.equals("SoraFolder", ignoreCase = true)) {
-            ResolvedGalleryOriginal(SoraFolderWebResolver(context).resolve(media.url))
+        val original = if (media.source == SourceId.ADAPTIVE) {
+            AdaptiveProviderTransport(context, gallery.canonicalUrl, SyncControl::checkpoint).open(media)
         } else {
-            http.resolveOriginalTarget(media.url, media.referer, media.provider)
+            val resolved = if (media.provider.equals("SoraFolder", ignoreCase = true)) {
+                ResolvedGalleryOriginal(SoraFolderWebResolver(context).resolve(media.url))
+            } else {
+                http.resolveOriginalTarget(media.url, media.referer, media.provider)
+            }
+            val referer = resolved.publisherReferer ?: GalleryArchiveRefererPolicy.preferred(media)
+            SyncControl.updateMessage("Opening original file · "+gallery.title.take(90))
+            openWithFallback(media, resolved.url, referer, resolved.publisherReferer != null)
         }
-        // Keep the actual published share reference through the HTTP open.
-        // Never substitute a guessed reference after a resolved share denial.
-        val resolvedReferer = resolved.publisherReferer?:GalleryArchiveRefererPolicy.preferred(media)
-        SyncControl.updateMessage("Opening original file · "+gallery.title.take(90))
-        openWithFallback(media, resolved.url, resolvedReferer,resolved.publisherReferer!=null).use { response ->
+        original.use { response ->
             val responseMime = response.contentType?.lowercase()
             if (media.kind == MediaKind.ARCHIVE && responseMime?.startsWith("text/html") == true) {
                 throw InteractiveProviderRequiredException(media.provider ?: "Archive provider", response.finalUrl)
@@ -141,6 +144,7 @@ class MediaStoreFiles(private val context: Context, private val http: HttpClient
                 if (bytes <= 0L || (response.contentLength > 0L && bytes != response.contentLength))
                     throw java.io.IOException("Incomplete download: " + bytes + " of " + response.contentLength)
                 OriginalPayloadVerifier.verify(media.kind,bytes,signature,signatureSize)
+                if (media.source == SourceId.ADAPTIVE) AdaptiveProviderTransport.verifyFile(file, media)
                 val primary=StagedFile(file,filename,mime,bytes,
                     digest.digest().joinToString(""){byte->"%02x".format(byte)},
                     if(mime.startsWith("image/"))averageHash64(file) else null)

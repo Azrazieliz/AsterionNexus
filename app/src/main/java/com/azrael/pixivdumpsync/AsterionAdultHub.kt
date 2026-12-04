@@ -86,6 +86,7 @@ object AsterionAdultHub {
      * as if they were individual media. Never invent missing thumbnails.
      */
     internal fun realMedia(item:IndexedItem):Boolean {
+        if (AdaptiveProviderActions.isItem(item.kind)) return SourceIndexParser.safe(item.url)
         if(item.area=="ADULT" && AdultGalleryActions.owns(item.source))
             return AdultGalleryActions.isAlbum(item.source,item.url)
         if(item.area in setOf("ADULT","HENTAI","VIDEOS") &&

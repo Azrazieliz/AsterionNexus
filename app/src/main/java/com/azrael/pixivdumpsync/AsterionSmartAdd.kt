@@ -306,6 +306,19 @@ object AsterionSmartAdd {
             }
             val proposed=guess(url)
             if(proposed!=null)register(a,url,proposed,status,done)
+            else if (AdaptiveProviderActions.supports(url)) {
+                status.text = "Discovering provider"
+                thread(name = "nexus-provider-discovery") {
+                    val result = runCatching { AdaptiveProviderActions.enroll(a.applicationContext, url) }
+                    a.runOnUiThread {
+                        if (a.isFinishing || a.isDestroyed) return@runOnUiThread
+                        result.onSuccess {
+                            status.text = "${it.entries.size} items · provider procedure v${it.revision}"
+                            done()
+                        }.onFailure { status.text = it.message ?: "Provider discovery failed" }
+                    }
+                }
+            }
             else if(SearchRanking.validUrl(url)){
                 AlertDialog.Builder(a).setTitle("Choose content type")
                     .setItems(Kind.values().map{it.label}.toTypedArray()){_,which->

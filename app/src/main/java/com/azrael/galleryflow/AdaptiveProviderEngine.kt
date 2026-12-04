@@ -1,0 +1,377 @@
+package com.azrael.galleryflow
+
+import org.jsoup.nodes.Document
+import org.jsoup.nodes.Element
+import java.net.URI
+
+internal data class AdaptiveCard(val url: String, val title: String)
+internal data class AdaptiveCandidate(
+    val url: String,
+    val page: String,
+    val kind: MediaKind,
+    val advertisedWidth: Int? = null,
+    val responsive: Boolean = false
+)
+internal data class AdaptiveOriginal(
+    val candidate: AdaptiveCandidate,
+    val mime: String,
+    val width: Int? = null,
+    val height: Int? = null,
+    val expectedBytes: Long? = null
+)
+internal data class AdaptiveRecipe(
+    val listingSelector: String?,
+    val originalSelector: String,
+    val kind: MediaKind
+)
+internal data class AdaptiveCatalog(
+    val title: String,
+    val recipe: AdaptiveRecipe,
+    val entries: List<AdaptiveCard>,
+    val next: String?,
+    val samples: Int
+)
+internal data class AdaptiveAlbum(
+    val title: String,
+    val recipe: AdaptiveRecipe,
+    val originals: List<AdaptiveOriginal>,
+    val pages: List<String>
+)
+
+internal interface AdaptiveEvidence {
+    fun page(address: String): Document
+    fun rendered(address: String): Document? = null
+    fun verify(candidate: AdaptiveCandidate): AdaptiveOriginal?
+}
+
+/**
+ * Learn selectors from the observed page structure, then corroborate them
+ * against selected detail pages and the actual published media response.
+ * The transport and persistent recipe history are owned by the caller.
+ */
+internal class AdaptiveProviderEngine(
+    private val evidence: AdaptiveEvidence,
+    private val sameProvider: (String) -> Boolean
+) {
+    fun catalog(
+        address: String,
+        saved: List<AdaptiveRecipe>,
+        progress: (String) -> Unit = {}
+    ): AdaptiveCatalog {
+        val page = evidence.page(address)
+        val attempted = findCatalog(page, saved, progress)
+            ?: evidence.rendered(page.location())?.let { findCatalog(it, saved, progress) }
+        return attempted ?: throw AdapterException(
+            "No catalog or selected media route could be verified. " +
+                "The provider may require a connected session or an explicitly marked original.")
+    }
+
+    fun album(
+        root: String,
+        address: String,
+        saved: List<AdaptiveRecipe>
+    ): AdaptiveAlbum {
+        val page = evidence.page(address)
+        val attempted = findAlbum(root, page, saved)
+            ?: evidence.rendered(page.location())?.let { findAlbum(root, it, saved) }
+        return attempted ?: throw AdapterException(
+            "No verified originals for this selection. The last working provider recipe was retained.")
+    }
+
+    private fun findCatalog(
+        page: Document,
+        saved: List<AdaptiveRecipe>,
+        progress: (String) -> Unit
+    ): AdaptiveCatalog? {
+        val detailPages = mutableMapOf<String, Document?>()
+        fun detail(card: AdaptiveCard): Document? {
+            if (card.url in detailPages) return detailPages[card.url]
+            if (detailPages.size >= MAX_CATALOG_SAMPLES) return null
+            return availablePage(card.url).also { detailPages[card.url] = it }
+        }
+        val title = title(page)
+        progress("Testing publisher media")
+        for (recipe in saved) {
+            val selector = recipe.listingSelector
+            if (selector == null) {
+                if (findVerified(page, recipe) != null)
+                    return AdaptiveCatalog(title, recipe, listOf(AdaptiveCard(page.location(), title)), null, 1)
+            } else {
+                val cards = cards(page, selector)
+                val samples = sample(cards)
+                if (samples.isNotEmpty() && samples.all { card ->
+                        detail(card)?.let { findVerified(it, recipe) } != null
+                    })
+                    return AdaptiveCatalog(title, recipe, cards, next(page), samples.size)
+            }
+        }
+        for (selector in listingSelectors(page)) {
+            val cards = cards(page, selector)
+            val samples = sample(cards)
+            val documents = samples.mapNotNull(::detail)
+            if (documents.isEmpty() || documents.size != samples.size) continue
+            val recipe = learnOriginal(documents.first()).firstOrNull { candidate ->
+                documents.drop(1).all { findVerified(it, candidate) != null }
+            } ?: continue
+            if (saved.isNotEmpty() && saved.none { it.kind == recipe.kind }) continue
+            return AdaptiveCatalog(title, recipe.copy(listingSelector = selector),
+                cards, next(page), samples.size)
+        }
+        // A catalog that has changed must still be a catalog. An unrelated
+        // cover or video on the new home page must never replace its recipe.
+        if (saved.isEmpty() || saved.any { it.listingSelector == null }) {
+            val original = learnOriginal(page).firstOrNull()
+            if (original != null)
+                return AdaptiveCatalog(title, original,
+                    listOf(AdaptiveCard(page.location(), title)), null, 1)
+        }
+        return null
+    }
+
+    private fun findAlbum(
+        root: String,
+        page: Document,
+        saved: List<AdaptiveRecipe>
+    ): AdaptiveAlbum? {
+        var mismatch: CandidateCountMismatch? = null
+        fun complete(recipe: AdaptiveRecipe): AdaptiveAlbum? = try {
+            completeAlbum(page, recipe)
+        } catch (e: CandidateCountMismatch) {
+            mismatch = e
+            null
+        }
+        for (recipe in saved) {
+            val complete = complete(recipe)
+            if (complete != null) return complete
+        }
+        val listingSelector = saved.firstOrNull()?.listingSelector
+        val corroborating = if (listingSelector == null) null else {
+            val listing = availablePage(root) ?: return null
+            cards(listing, listingSelector).firstOrNull { it.url != page.location() }
+                ?.let { availablePage(it.url) }
+        }
+        for (candidate in candidateRules(page)) {
+            if (saved.isNotEmpty() && saved.none { it.kind == candidate.kind }) continue
+            if (corroborating != null && findVerified(corroborating, candidate) == null) continue
+            // A replacement detail selector from only one unusual album
+            // may serve that album but must not overwrite the site recipe.
+            val recipe = candidate.copy(listingSelector = listingSelector)
+            val album = complete(recipe) ?: continue
+            return if (listingSelector != null && corroborating == null && saved.isNotEmpty())
+                album.copy(recipe = saved.first()) else album
+        }
+        mismatch?.let { throw AdapterException(it.message.orEmpty()) }
+        return null
+    }
+
+    private fun completeAlbum(first: Document, recipe: AdaptiveRecipe): AdaptiveAlbum? {
+        val pages = linkedSetOf<String>()
+        val originals = linkedMapOf<String, AdaptiveOriginal>()
+        var page = first
+        while (true) {
+            if (!pages.add(page.location()) || pages.size > MAX_ALBUM_PAGES)
+                throw AdapterException("Album pagination could not be completed")
+            val candidates = originals(page, recipe)
+            if (candidates.isEmpty()) return null
+            for (candidate in candidates) {
+                val identity = mediaIdentity(candidate.url)
+                if (identity in originals) continue
+                if (originals.size == MAX_ALBUM_ORIGINALS)
+                    throw AdapterException("Album exceeds the original verification limit")
+                val verified = verify(candidate) ?: return null
+                originals[identity] = verified
+            }
+            val next = if (recipe.kind == MediaKind.IMAGE) next(page) else null
+            if (next == null) break
+            page = availablePage(next) ?: return null
+        }
+        val advertised = SelectedAlbumScope.advertisedCount(title(first),
+            first.selectFirst("meta[property=og:description],meta[name=description]")
+                ?.attr("content").orEmpty())
+        if (recipe.kind == MediaKind.IMAGE && advertised != null && originals.size != advertised)
+            throw CandidateCountMismatch("Publisher lists $advertised photos. Verified ${originals.size}.")
+        return AdaptiveAlbum(title(first), recipe, originals.values.toList(), pages.toList())
+    }
+
+    private fun availablePage(url: String): Document? = try {
+        evidence.page(url)
+    } catch (e: HttpStatusException) {
+        if (e.code !in setOf(404, 410)) throw e
+        null
+    }
+
+    private fun verify(candidate: AdaptiveCandidate): AdaptiveOriginal? = try {
+        evidence.verify(candidate)
+    } catch (e: HttpStatusException) {
+        if (e.code !in setOf(404, 410)) throw e
+        null
+    }
+
+    private fun sample(cards: List<AdaptiveCard>): List<AdaptiveCard> =
+        if (cards.size < 2) cards else listOf(cards.first(), cards[cards.size / 2])
+
+    private fun findVerified(page: Document, rule: AdaptiveRecipe): AdaptiveOriginal? =
+        originals(page, rule).firstOrNull()?.let(::verify)
+
+    private fun learnOriginal(page: Document): Sequence<AdaptiveRecipe> =
+        candidateRules(page).filter { findVerified(page, it) != null }
+
+    private fun candidateRules(page: Document): Sequence<AdaptiveRecipe> = sequence {
+        val imageScopes = page.select("img").asSequence()
+            .filter { image(it, page.location()) != null }
+            .take(32)
+            .flatMap { scopes(it).asSequence() }
+            .groupingBy { it }.eachCount().entries.sortedByDescending { it.value }.take(8)
+        for ((scope, _) in imageScopes) yield(AdaptiveRecipe(null, "$scope img", MediaKind.IMAGE))
+        if (imageScopes.isNotEmpty()) yield(AdaptiveRecipe(null, "main img, article img", MediaKind.IMAGE))
+        for (kind in listOf(MediaKind.ARCHIVE, MediaKind.VIDEO)) {
+            val selector = if (kind == MediaKind.VIDEO) "video, a[download][href]" else "a[download][href], a[rel=original][href]"
+            yield(AdaptiveRecipe(null, selector, kind))
+        }
+    }
+
+    private fun listingSelectors(page: Document): List<String> =
+        page.select("a[href]").asSequence()
+            .filter { card(it, page.location()) != null }.take(MAX_CARDS)
+            .flatMap { scopes(it).asSequence() }
+            .groupingBy { it }.eachCount().entries.sortedByDescending { it.value }
+            .map { "${it.key} a[href]" }.take(8)
+
+    private fun scopes(element: Element): List<String> =
+        generateSequence(element.parent()) { it.parent() }.take(4).mapNotNull { parent ->
+            val tag = parent.normalName()
+            if (tag in setOf("body", "html", "#root")) return@mapNotNull null
+            val id = parent.id().takeIf { CSS_TOKEN.matches(it) }
+            val cssClass = parent.classNames().firstOrNull { CSS_TOKEN.matches(it) }
+            when {
+                id != null -> "$tag#$id"
+                cssClass != null -> "$tag.$cssClass"
+                tag in setOf("main", "article", "figure", "section") -> tag
+                else -> null
+            }
+        }.distinct().toList()
+
+    private fun cards(page: Document, selector: String): List<AdaptiveCard> =
+        page.select(selector).asSequence().mapNotNull { card(it, page.location()) }
+            .distinctBy { it.url }.take(MAX_CARDS).toList()
+
+    private fun card(anchor: Element, page: String): AdaptiveCard? {
+        if (ignored(anchor) || anchor.selectFirst("img, picture") == null ||
+            anchor.hasAttr("download") || anchor.hasAttr("rel") && anchor.attr("rel") in setOf("next", "prev", "original")) return null
+        val url = AdaptiveProviderUrl.resolve(page, anchor.attr("href")) ?: return null
+        if (url == page || !sameProvider(url) || mediaFile(url) || paginationSibling(page, url))
+            return null
+        val title = anchor.text().ifBlank { anchor.attr("title") }
+            .ifBlank { anchor.selectFirst("img[alt]")?.attr("alt").orEmpty() }
+            .trim().take(180)
+        return if (title.isBlank()) null else AdaptiveCard(url, title)
+    }
+
+    private fun originals(page: Document, rule: AdaptiveRecipe): List<AdaptiveCandidate> {
+        val url = page.location()
+        val found = page.select(rule.originalSelector).asSequence().filterNot(::ignored)
+            .mapNotNull { node ->
+                when (rule.kind) {
+                    MediaKind.IMAGE -> image(node, url)
+                    MediaKind.ARCHIVE -> media(node.attr("href"), url, rule.kind)
+                        ?.takeIf { ARCHIVE.containsMatchIn(URI(it.url).path.orEmpty()) }
+                    MediaKind.VIDEO -> {
+                        val variants = if (node.normalName() == "video")
+                            (listOf(node) + node.select("source[src]")).mapNotNull {
+                                media(it.attr("src"), url, rule.kind)
+                            } else listOfNotNull(media(node.attr("href"), url, rule.kind))
+                        variants.filter { VIDEO.containsMatchIn(URI(it.url).path.orEmpty()) }
+                            .distinctBy { it.url }.singleOrNull()
+                    }
+                }
+            }.distinctBy { mediaIdentity(it.url) }.take(MAX_ALBUM_ORIGINALS + 1).toList()
+        return if (rule.kind == MediaKind.IMAGE) found else found.singleOrNull()?.let(::listOf).orEmpty()
+    }
+
+    private fun image(node: Element, page: String): AdaptiveCandidate? {
+        if (ignored(node)) return null
+        val link = node.closest("a[href]")
+        val explicit = ORIGINAL_ATTRIBUTES.firstNotNullOfOrNull { attr ->
+            media(node.attr(attr), page, MediaKind.IMAGE)
+        } ?: link?.let {
+            media(it.attr("href"), page, MediaKind.IMAGE)?.takeIf { original ->
+                IMAGE.containsMatchIn(URI(original.url).path.orEmpty()) ||
+                    it.hasAttr("download") || it.attr("rel") == "original"
+            }
+        }
+        if (explicit != null) return explicit
+        // A responsive set is eligible only inside selected content, with
+        // multiple publisher sizes and a genuinely large advertised variant.
+        if (node.closest("main,article,figure,[itemscope]") == null) return null
+        val sources = node.parent()?.takeIf { it.normalName() == "picture" }
+            ?.select("source[srcset]")?.toList().orEmpty() + node
+        val variants = sources.flatMap { it.attr("srcset").split(',') }.mapNotNull {
+            val match = WIDTH_VARIANT.matchEntire(it.trim()) ?: return@mapNotNull null
+            val width = match.groupValues[2].toIntOrNull() ?: return@mapNotNull null
+            media(match.groupValues[1], page, MediaKind.IMAGE)?.copy(advertisedWidth = width, responsive = true)
+        }
+        if (variants.map { it.advertisedWidth }.distinct().size < 2) return null
+        return variants.maxByOrNull { it.advertisedWidth ?: 0 }
+            ?.takeIf { (it.advertisedWidth ?: 0) >= 1_200 }
+    }
+
+    private fun media(raw: String, page: String, kind: MediaKind): AdaptiveCandidate? {
+        val url = AdaptiveProviderUrl.resolve(page, raw) ?: return null
+        if (url == page || LOW_QUALITY.containsMatchIn(URI(url).path.orEmpty())) return null
+        return AdaptiveCandidate(url, page, kind)
+    }
+
+    private fun next(page: Document): String? =
+        page.select("a[rel~=next][href],link[rel~=next][href],a[aria-label=Next][href],a.next[href]")
+            .asSequence().mapNotNull { AdaptiveProviderUrl.resolve(page.location(), it.attr("href")) }
+            .firstOrNull { sameProvider(it) && paginationSibling(page.location(), it) }
+
+    private fun paginationSibling(current: String, candidate: String): Boolean {
+        if (current == candidate) return false
+        val a = URI(current)
+        val b = URI(candidate)
+        fun path(uri: URI) = uri.path.orEmpty().trimEnd('/').replace(PAGE_PATH, "")
+        fun identity(uri: URI) = uri.rawQuery.orEmpty().split('&').filter {
+            it.isNotBlank() && it.substringBefore('=').lowercase() !in PAGE_PARAMETERS
+        }.sorted()
+        return path(a) == path(b) && identity(a) == identity(b) &&
+            (PAGE_PATH.containsMatchIn(b.path.orEmpty().trimEnd('/')) ||
+                b.rawQuery.orEmpty().split('&').any { it.substringBefore('=').lowercase() in PAGE_PARAMETERS })
+    }
+
+    private fun ignored(element: Element): Boolean = element.closest(EXCLUDED) != null
+    private fun title(page: Document): String =
+        page.selectFirst("main h1, article h1, h1")?.text().orEmpty().ifBlank { page.title() }
+            .ifBlank { URI(page.location()).host.orEmpty() }.take(180)
+
+    private class CandidateCountMismatch(message: String) : Exception(message)
+
+    companion object {
+        private const val MAX_CARDS = 160
+        private const val MAX_CATALOG_SAMPLES = 8
+        private const val MAX_ALBUM_PAGES = 20
+        private const val MAX_ALBUM_ORIGINALS = 160
+        private const val EXCLUDED = "nav,header,footer,aside,.related,.recommendations,.preview,.trailer,.teaser,.ads,.advertisement,[data-ad]"
+        private val CSS_TOKEN = Regex("[A-Za-z_][A-Za-z0-9_-]{0,60}")
+        private val ORIGINAL_ATTRIBUTES = listOf("data-full-src", "data-full", "data-original", "data-orig-file", "data-zoom-image")
+        private val WIDTH_VARIANT = Regex("""(\S+)\s+(\d{2,5})w""")
+        private val IMAGE = Regex("""(?i)\.(?:png|jpe?g|gif|webp|avif)$""")
+        private val ARCHIVE = Regex("""(?i)\.(?:zip|rar|7z)$""")
+        private val VIDEO = Regex("""(?i)\.(?:mp4|webm|mov|m4v)$""")
+        private val LOW_QUALITY = Regex("""(?i)(?:^|[/_.-])(?:thumb(?:nails?)?|preview|poster|teaser|trailer|preroll|avatar|logo|banner|placeholder|ads?)(?=[/_.-]|$)""")
+        private val PAGE_PATH = Regex("""/(?:(?:page|p)/)\d+$""", RegexOption.IGNORE_CASE)
+        private val PAGE_PARAMETERS = setOf("page", "paged", "p", "offset", "cursor", "start")
+        private fun mediaFile(url: String): Boolean = URI(url).path.orEmpty().let {
+            IMAGE.containsMatchIn(it) || VIDEO.containsMatchIn(it) || ARCHIVE.containsMatchIn(it)
+        }
+        fun mediaIdentity(url: String): String {
+            val uri = URI(url)
+            val query = uri.rawQuery.orEmpty().split('&').filter {
+                val name = it.substringBefore('=').lowercase()
+                name.isNotEmpty() && !name.startsWith("x-amz-")
+            }
+            val path = url.substringBefore('?')
+            return if (query.isEmpty()) path else "$path?${query.joinToString("&")}"
+        }
+    }
+}

@@ -103,7 +103,7 @@ object SourceIndexPanel {
         // provider backfill. Display separately from actually checked sources.
         val native=sources.count{it.enabled && it.adapter=="native"}
         val checked=sources.count{it.enabled &&
-            it.adapter=="generic" && it.lastCheck>0 && it.error.isNullOrEmpty()}
+            it.adapter in setOf("generic", AdaptiveProviderActions.ADAPTER) && it.lastCheck>0 && it.error.isNullOrEmpty()}
         val problems=sources.count{!it.error.isNullOrEmpty()}
         val accounts=sources.count{it.enabled &&
             com.azrael.galleryflow.SiteSession.bound(a,it.url)}
@@ -321,6 +321,12 @@ object SourceIndexPanel {
      * a website or an intermediary source-page dialog.
      */
     internal fun details(a:Activity,item:IndexedItem){
+        if (AdaptiveProviderActions.isItem(item.kind)) {
+            val outcome = runCatching { AdaptiveProviderActions.acquire(a, item.source, item.url, item.title) }
+            Toast.makeText(a, outcome.getOrElse { it.message ?: "Original could not be queued" },
+                Toast.LENGTH_LONG).show()
+            return
+        }
         if(item.area=="ADULT" && AdultGalleryActions.isAlbum(item.source,item.url)){
             thread(name="asterion-adult-selected-album"){
                 val result=runCatching {
