@@ -198,7 +198,7 @@ fun NexusWorkspace(
         "Cloud"->NexusUnifiedCloud(onOpen,onLibraryRefresh)
         "CloudConnect"->NexusUnifiedCloud(onOpen,onLibraryRefresh,true){onCoreRoute("ReturnLibrary")}
         "Collections"->NexusCollectionsPane(onOpen,onCoreRoute)
-        "Review"->NexusCombinedReview(onCoreRoute,onOpen)
+        "Review","Review:files"->NexusCombinedReview(onCoreRoute,section=="Review:files")
         "Activity"->com.ailm.android.ui.screens.NexusCorePane(section,onCoreRoute){
             NexusProcessingActivity(onCoreRoute)
         }
@@ -248,7 +248,9 @@ private fun NexusProcessingActivity(onRoute:(String)->Unit){
         HorizontalDivider(color=C_BORDER)
         Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
             Text("Cloud organisation",style=MaterialTheme.typography.titleMedium,modifier=Modifier.weight(1f))
-            TextButton(onClick={NexusOrganizationActions.show(activity)}){Text("Options")}
+            if(ready&&cloud.isEmpty()&&!cloudError)
+                TextButton(onClick={onRoute("CloudConnect")}){Text("Connect TeraBox")}
+            else TextButton(onClick={NexusOrganizationActions.show(activity)}){Text("Cloud settings")}
         }
         if(cloudError)Text("Cloud organisation status unavailable",fontSize=12.sp,color=C_MUTED)
         else if(ready&&cloud.isEmpty())Text("No connected cloud account",fontSize=12.sp,color=C_MUTED)
@@ -265,15 +267,15 @@ private fun NexusProcessingActivity(onRoute:(String)->Unit){
         }
         Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){
             TextButton(onClick={NexusCloudActions.history(activity)}){Text("Move history")}
-            TextButton(onClick={onRoute("Review")}){Text("Review files")}
+            if(cloud.isNotEmpty())TextButton(onClick={onRoute("Review:files")}){Text("Review files")}
         }
+        if(translationError||translations.isNotEmpty()){
         HorizontalDivider(color=C_BORDER)
         Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
             Text("Offline translation",style=MaterialTheme.typography.titleMedium,modifier=Modifier.weight(1f))
             if(translations.size>=5||expanded)TextButton(onClick={expanded=!expanded}){Text(if(expanded)"Less" else "More")}
         }
         if(translationError)Text("Translation activity unavailable",fontSize=12.sp,color=C_MUTED)
-        else if(ready&&translations.isEmpty())Text("No queued translation work",fontSize=12.sp,color=C_MUTED)
         translations.forEach{entry->
             val label=when(entry.state){
                 "queued"->"Queued"
@@ -297,31 +299,38 @@ private fun NexusProcessingActivity(onRoute:(String)->Unit){
             }
             HorizontalDivider(color=C_BORDER.copy(alpha=.45f))
         }
+        }
     }
 }
 
 /** One Review destination, with existing Core recognition and file-level
  * organization exceptions. Neither view contains subjective ratings. */
 @Composable
-private fun NexusCombinedReview(onCoreRoute:(String)->Unit,onOpen:(Uri,String,String,Int)->Unit){
+private fun NexusCombinedReview(onCoreRoute:(String)->Unit,showFilesInitially:Boolean){
     val activity=LocalContext.current as Activity
     val registry=remember(activity){NexusRegistry(activity)}
     val scope=rememberCoroutineScope()
-    var files by rememberSaveable{mutableStateOf(false)}
+    var files by rememberSaveable(showFilesInitially){mutableStateOf(showFilesInitially)}
     var refresh by remember{mutableIntStateOf(0)}
     var offset by rememberSaveable{mutableIntStateOf(0)}
     var busy by remember{mutableStateOf(false)}
     var problem by remember{mutableStateOf("")}
+    var scopes by remember{mutableStateOf<Set<String>?>(null)}
     var rows by remember{mutableStateOf<List<NexusRegistry.OrganizationReview>>(emptyList())}
     LaunchedEffect(files,refresh,offset){
         if(!files)return@LaunchedEffect
         busy=true
         try{
-            rows=withContext(Dispatchers.IO){registry.organizationReviews(50,offset)}
+            val (connected,pending)=withContext(Dispatchers.IO){
+                val accounts=FgTeraboxClient.accounts(activity).mapTo(linkedSetOf()){it.scope}
+                accounts to registry.organizationReviews(accounts,50,offset)
+            }
+            scopes=connected
+            rows=pending
             if(rows.isEmpty()&&offset>0)offset=(offset-50).coerceAtLeast(0)
             problem=""
         }catch(e:CancellationException){throw e}
-        catch(e:Exception){problem=e.message.orEmpty().ifBlank{"Review unavailable"}}
+        catch(e:Exception){scopes=null;rows=emptyList();problem=e.message.orEmpty().ifBlank{"Review unavailable"}}
         finally{busy=false}
     }
     Column(Modifier.fillMaxSize()){
@@ -338,8 +347,13 @@ private fun NexusCombinedReview(onCoreRoute:(String)->Unit,onOpen:(Uri,String,St
             contentPadding=PaddingValues(start=14.dp,end=14.dp,top=8.dp,bottom=78.dp),
             verticalArrangement=Arrangement.spacedBy(8.dp)){
             if(problem.isNotBlank())item{Text(problem,color=C_MUTED)}
-            if(busy && rows.isEmpty())item { LinearProgressIndicator(Modifier.fillMaxWidth()) }
-            if(rows.isEmpty()&&!busy&&problem.isBlank())item{Text("Cloud file review is clear",color=C_MUTED)}
+            if(rows.isEmpty()&&(busy||scopes==null&&problem.isBlank()))item { LinearProgressIndicator(Modifier.fillMaxWidth()) }
+            if(scopes?.isEmpty()==true&&!busy&&problem.isBlank())item{
+                Text("Connect TeraBox to review cloud files",color=C_MUTED)
+                TextButton(onClick={onCoreRoute("CloudConnect")}){Text("Connect TeraBox")}
+            }else if(!scopes.isNullOrEmpty()&&rows.isEmpty()&&!busy&&problem.isBlank())item{
+                Text("Cloud file review is clear",color=C_MUTED)
+            }
             items(rows,key={it.account()+":"+it.path()}){row->
                 Card(colors=CardDefaults.cardColors(containerColor=C_CARD)){
                     Column(Modifier.fillMaxWidth().padding(12.dp)){

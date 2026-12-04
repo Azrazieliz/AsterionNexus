@@ -1124,12 +1124,18 @@ public final class NexusRegistry {
             }finally{db.endTransaction();}
         }finally{helper.close();}
     }
-    public List<OrganizationReview> organizationReviews(int limit,int offset){
+    public List<OrganizationReview> organizationReviews(Set<String> accounts,int limit,int offset){
         if(limit<1||limit>200||offset<0)throw new IllegalArgumentException("Invalid review page");
+        if(accounts.isEmpty())return Collections.emptyList();
+        ArrayList<String> parameters=new ArrayList<>(accounts);
+        parameters.add(Integer.toString(limit));
+        parameters.add(Integer.toString(offset));
         ArrayList<OrganizationReview> rows=new ArrayList<>();
         Database helper=new Database(app);
         try(Cursor c=helper.getReadableDatabase().rawQuery(
-            "SELECT account,path,fs_id,bytes,reason,proposed_folder,updated_at FROM organization_review WHERE state='pending' ORDER BY updated_at DESC,account,path LIMIT ? OFFSET ?",new String[]{Integer.toString(limit),Integer.toString(offset)})){
+            "SELECT account,path,fs_id,bytes,reason,proposed_folder,updated_at FROM organization_review WHERE state='pending'"+
+            " AND account IN ("+String.join(",",Collections.nCopies(accounts.size(),"?"))+")"+
+            " ORDER BY updated_at DESC,account,path LIMIT ? OFFSET ?",parameters.toArray(new String[0]))){
             while(c.moveToNext())rows.add(new OrganizationReview(c.getString(0),c.getString(1),c.getLong(2),c.getLong(3),c.getString(4),c.getString(5),c.getLong(6)));
         }finally{helper.close();}
         return rows;

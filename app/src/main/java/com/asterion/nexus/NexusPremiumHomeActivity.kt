@@ -486,6 +486,7 @@ private fun NexusHome(
             "Home" -> libraryContext="Home"
             "Library","CoreGallery" -> libraryContext="Folders"
             "Activity","Review" -> organisingContext=section
+            "Review:files" -> organisingContext="Review"
             "Modules","Suggestions","Search","Creators","Transfers" -> downloadingContext=section
         }
     }
@@ -557,7 +558,7 @@ private fun NexusHome(
         acquisitionModule != null || section.startsWith("Indexed sources:") -> "Downloading"
         coreContext->if(coreInLibrary)"Library" else "Organising"
         else->when(section){
-        "Organize","Intelligence","Activity","Taxonomy","Review","Asterion Bridges"->"Organising"
+        "Organize","Intelligence","Activity","Taxonomy","Review","Review:files","Asterion Bridges"->"Organising"
         "Modules","Search","Suggestions","Transfers","Creators","Indexed sources"->"Downloading"
         else->"Library"
         }
@@ -749,6 +750,7 @@ private fun NexusHome(
                                 "CoreGallery"->select("Library","Folders")
                                 "Collections"->onRoute("Collections")
                                 "Cloud"->onRoute("Cloud")
+                                "CloudConnect","Review:files"->onRoute(target)
                                 "ReturnLibrary"->select("Library",libraryContext)
                                 "Back"->{focus.clearFocus();if(!onReturn())select("Library","Home")}
                                 "Activity","Taxonomy","Review"->select("Organising",target)

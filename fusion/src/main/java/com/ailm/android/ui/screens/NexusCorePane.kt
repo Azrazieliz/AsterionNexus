@@ -166,7 +166,7 @@ private fun NexusAutomationActivity(vm:AppViewModel,onRoute:(String)->Unit,activ
             Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
                 Column(Modifier.weight(1f)){
                     Text(when(status){
-                        null->"Opening processing activity"
+                        null->"Artwork automation"
                         "running"->"Organising artwork"
                         "queued"->"Processing queued"
                         "pausing"->"Finishing current file"
@@ -183,7 +183,7 @@ private fun NexusAutomationActivity(vm:AppViewModel,onRoute:(String)->Unit,activ
                         color=MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 Box{
-                    TextButton(onClick={menu=true}){Text("Options")}
+                    TextButton(onClick={menu=true}){Text("Processing options")}
                     DropdownMenu(expanded=menu,onDismissRequest={menu=false}){
                         if(running)DropdownMenuItem(text={Text("Stop processing")},onClick={menu=false;stopConfirm=true})
                         if(!running&&ready&&count("failed")>0)
