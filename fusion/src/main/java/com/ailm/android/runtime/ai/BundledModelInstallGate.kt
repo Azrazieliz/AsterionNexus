@@ -6,8 +6,9 @@ internal class BundledModelInstallGate(private val retryDelayMs: Long = 60_000L)
         private set
     private var retryAtMs = 0L
 
-    @Synchronized fun begin(nowMs: Long): Boolean {
-        if (state in setOf("installing", "ready", "unavailable") || nowMs < retryAtMs) return false
+    @Synchronized fun begin(nowMs: Long, repair: Boolean = false): Boolean {
+        if (state == "installing" || state == "unavailable" ||
+            (state == "ready" && !repair) || nowMs < retryAtMs) return false
         state = "installing"
         return true
     }

@@ -150,8 +150,10 @@ class SyncEngine(private val context: Context) {
             stats.interrupted=SyncControl.isStopping()||Thread.currentThread().isInterrupted||
                 t is SyncCancelledException||t is InterruptedException
             if (!stats.interrupted) stats.errors++
-            SyncControl.finish(if (stats.interrupted) "Stopped" else
-                "Sync interrupted: " + (t.message ?: t.javaClass.simpleName))
+            val reason = if (stats.interrupted) "Stopped" else
+                "Sync interrupted: " + (t.message ?: t.javaClass.simpleName)
+            SyncControl.finish(reason)
+            progress(reason)
         } finally {
             db.close()
         }

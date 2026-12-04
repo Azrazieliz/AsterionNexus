@@ -326,6 +326,7 @@ class DeviceTransferSimulation:Instrumentation() {
                 SearchEvidenceSimulation.run(this,::status)
                 AcquisitionRecoverySimulation.run(this,::status)
                 com.asterion.nexus.NexusArtworkStorageSimulation.run(this,::status)
+                NexusAsterionPackageSimulation.run(this, ::status)
                 NexusMediaSimulation.run(this,::status)
                 NexusTranslationSimulation.run(this,::status)
                 check(serverProblems.isEmpty()) {

@@ -367,9 +367,6 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
         if(n.matches(".*\\.(docx?|xlsx?|csv|txt|md|rtf|odt|ods|sdocx|pptx?)$"))return "document";
         return "file";
     }
-    private static String escapeLike(String value){
-        return value.replace("\\","\\\\").replace("%","\\%").replace("_","\\_");
-    }
     public synchronized void search(String text,String category,int offset,int request) {
         if(closed)return;
         ensure(false);
@@ -395,13 +392,13 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
                     String needle=FgFilenameSearch.needle(text);
                     java.util.List<String> tokens=FgFilenameSearch.tokens(text);
                     sql+=" AND (o.needle LIKE ? ESCAPE '\\'";
-                    params.add("%"+escapeLike(needle)+"%");
+                    params.add("%"+FgFilenameSearch.escapeLike(needle)+"%");
                     if(!tokens.isEmpty()){
                         sql+=" OR (";
                         for(int i=0;i<tokens.size();i++){
                             if(i>0)sql+=" AND ";
                             sql+="o.needle LIKE ? ESCAPE '\\'";
-                            params.add("%"+escapeLike(tokens.get(i))+"%");
+                            params.add("%"+FgFilenameSearch.escapeLike(tokens.get(i))+"%");
                         }
                         sql+=")";
                     }
@@ -423,8 +420,8 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
                     }
                     sql+=" ORDER BY CASE WHEN o.needle=? THEN 0 WHEN o.needle LIKE ? ESCAPE '\\' THEN 1 WHEN o.needle LIKE ? ESCAPE '\\' THEN 2 ELSE 3 END,o.needle,o.path LIMIT ? OFFSET ?";
                     params.add(needle);
-                    params.add(escapeLike(needle)+"%");
-                    params.add("%"+escapeLike(needle)+"%");
+                    params.add(FgFilenameSearch.escapeLike(needle)+"%");
+                    params.add("%"+FgFilenameSearch.escapeLike(needle)+"%");
                     params.add(Integer.toString(LIMIT+1));
                     params.add(Integer.toString(Math.max(0,offset)));
                     try(Cursor cursor=getReadableDatabase().rawQuery(sql,params.toArray(new String[0]))){

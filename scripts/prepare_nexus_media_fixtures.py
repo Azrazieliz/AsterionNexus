@@ -13,6 +13,8 @@ for name,color,frequency in (("clip-a","red","440"),("clip-b","green","660")):
     subprocess.run(["ffmpeg","-v","error","-y","-f","lavfi","-i",f"color=c={color}:s=320x240:r=24:d=2",
         "-f","lavfi","-i",f"sine=frequency={frequency}:sample_rate=44100:duration=2",
         "-c:v","libx264","-pix_fmt","yuv420p","-g","24","-c:a","aac","-shortest","-movflags","+faststart",str(out/(name+".mp4"))],check=True)
+    subprocess.run(["ffmpeg","-v","error","-y","-i",str(out/(name+".mp4")),"-c:v","libx264",
+        "-profile:v","baseline","-bf","0","-g","24","-c:a","copy",str(out/(name+"-assembly.mp4"))],check=True)
 def chunk(tag,body):
     return struct.pack(">I",len(body))+tag+body+struct.pack(">I",zlib.crc32(tag+body)&0xffffffff)
 png=b"\x89PNG\r\n\x1a\n"+chunk(b"IHDR",struct.pack(">IIBBBBB",2,2,8,2,0,0,0))

@@ -323,20 +323,28 @@ private fun NexusCombinedReview(onCoreRoute:(String)->Unit,onOpen:(Uri,String,St
         catch(e:Exception){problem=e.message.orEmpty().ifBlank{"Review unavailable"}}
         finally{busy=false}
     }
-    var reviewMenu by remember{mutableStateOf(false)}
-    Box(Modifier.fillMaxSize()){
+    Column(Modifier.fillMaxSize()){
+        SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth().padding(horizontal=14.dp,vertical=6.dp)){
+            SegmentedButton(selected=!files,onClick={files=false},
+                shape=SegmentedButtonDefaults.itemShape(0,2)){ Text("Artwork") }
+            SegmentedButton(selected=files,onClick={files=true;refresh++},
+                shape=SegmentedButtonDefaults.itemShape(1,2)){ Text("Cloud files") }
+        }
+        Box(Modifier.weight(1f).fillMaxWidth()){
         if(!files)Box(Modifier.fillMaxSize()){
             com.ailm.android.ui.screens.NexusCorePane("Review",onCoreRoute)
         }else LazyColumn(Modifier.fillMaxSize(),
-            contentPadding=PaddingValues(horizontal=4.dp,vertical=4.dp),
+            contentPadding=PaddingValues(start=14.dp,end=14.dp,top=8.dp,bottom=78.dp),
             verticalArrangement=Arrangement.spacedBy(8.dp)){
             if(problem.isNotBlank())item{Text(problem,color=C_MUTED)}
-            if(rows.isEmpty()&&!busy)item{Text("No pending file organization decisions",color=C_MUTED)}
+            if(busy && rows.isEmpty())item { LinearProgressIndicator(Modifier.fillMaxWidth()) }
+            if(rows.isEmpty()&&!busy&&problem.isBlank())item{Text("Cloud file review is clear",color=C_MUTED)}
             items(rows,key={it.account()+":"+it.path()}){row->
                 Card(colors=CardDefaults.cardColors(containerColor=C_CARD)){
                     Column(Modifier.fillMaxWidth().padding(12.dp)){
                         Text(row.path().substringAfterLast('/'),fontWeight=FontWeight.Medium,color=C_TEXT)
-                        Text(row.path(),fontSize=12.sp,color=C_MUTED)
+                        Text(row.path().substringBeforeLast('/',"/"),fontSize=12.sp,color=C_MUTED,
+                            maxLines=1,overflow=TextOverflow.Ellipsis)
                         Text(row.reason(),color=C_TEXT)
                         if(row.proposedFolder().isNotBlank())
                             Text("Proposed folder: "+row.proposedFolder(),fontSize=12.sp,color=C_MUTED)
@@ -360,7 +368,7 @@ private fun NexusCombinedReview(onCoreRoute:(String)->Unit,onOpen:(Uri,String,St
                                     catch(e:Exception){problem=e.message.orEmpty().ifBlank{"Original unavailable"}}
                                     finally{busy=false}
                                 }
-                            }){Text("Review file")}
+                            }){Text("Open file")}
                             TextButton(enabled=!busy,onClick={
                                 scope.launch{
                                     busy=true
@@ -374,7 +382,7 @@ private fun NexusCombinedReview(onCoreRoute:(String)->Unit,onOpen:(Uri,String,St
                     }
                 }
             }
-            item{
+            if (offset > 0 || rows.size == 50 || problem.isNotBlank()) item{
                 Row(verticalAlignment=Alignment.CenterVertically){
                     TextButton(enabled=!busy&&offset>0,onClick={offset=(offset-50).coerceAtLeast(0)}){Text("Previous")}
                     TextButton(enabled=!busy&&rows.size==50,onClick={offset+=50}){Text("Next")}
@@ -382,14 +390,6 @@ private fun NexusCombinedReview(onCoreRoute:(String)->Unit,onOpen:(Uri,String,St
                 }
             }
         }
-        if(LocalNexusChromeVisible.current)NexusFloatingPill(Modifier.align(Alignment.TopStart).padding(6.dp)){
-            Box{
-                NexusFloatingAction("Filter","Review type"){reviewMenu=true}
-                DropdownMenu(expanded=reviewMenu,onDismissRequest={reviewMenu=false}){
-                    DropdownMenuItem(text={Text("Recognition")},onClick={reviewMenu=false;files=false})
-                    DropdownMenuItem(text={Text("File organization")},onClick={reviewMenu=false;files=true;refresh++})
-                }
-            }
         }
     }
 }

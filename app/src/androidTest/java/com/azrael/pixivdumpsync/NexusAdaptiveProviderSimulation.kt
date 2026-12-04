@@ -15,6 +15,7 @@ import com.azrael.galleryflow.KyoraSelectedGalleryIdentity
 import com.azrael.galleryflow.MediaKind
 import com.azrael.galleryflow.MediaRef
 import com.azrael.galleryflow.SourceId
+import com.azrael.galleryflow.SyncControl
 import com.azrael.galleryflow.SyncEngine
 import com.azrael.galleryflow.SyncMode
 import com.azrael.galleryflow.TransferState
@@ -34,7 +35,7 @@ internal object NexusAdaptiveProviderSimulation {
             targetSiteSource = SourceId.ADAPTIVE.wireName, targetGalleryUrl = card.url,
             targetGalleryTitle = card.title, progress = status)
         check(receipt.errors == 0 && receipt.incompleteGalleries == 0 && receipt.galleriesCompleted == 1) {
-            "The public sample did not complete through GalleryFlow"
+            "Public sample through GalleryFlow: $receipt (${SyncControl.snapshot().message})"
         }
         val galleryId = KyoraSelectedGalleryIdentity.galleryId(SourceId.ADAPTIVE, card.url)
         val files = GalleryDb(context).use { it.galleryMedia(SourceId.ADAPTIVE, galleryId) }
@@ -83,6 +84,15 @@ internal object NexusAdaptiveProviderSimulation {
             val engine = AdaptiveProviderEngine(evidence) { AdaptiveProviderUrl.sameProvider(seed, it) }
             val initial = engine.catalog(seed, emptyList())
             AdaptiveRecipeHistory.verified(context, id, seed, null, initial.recipe, initial.samples)
+            GalleryDb(context).use { db ->
+                val entity = com.azrael.galleryflow.SourceEntity(SourceId.ADAPTIVE, id, initial.title, seed, "site")
+                db.addEntity(entity, liveByDefault = false)
+                try {
+                    val parent = checkNotNull(KyoraSelectedGalleryIdentity.parent(db.listEntities(), id,
+                        item, "nexus-test-gallery.example", SourceId.ADAPTIVE.wireName))
+                    check(parent.selected && !parent.liveEnabled)
+                } finally { db.archiveEntity(SourceId.ADAPTIVE, id) }
+            }
             val read = checkNotNull(AdaptiveRecipeHistory.read(context, id))
             check(read.revision == 1L && read.current == initial.recipe)
             layout = "revised"

@@ -34,7 +34,8 @@ def check():
     shell=(APP/"java/com/asterion/nexus/NexusPremiumHomeActivity.kt").read_text(encoding="utf-8")
     workspace=(APP/"java/com/asterion/nexus/NexusUnifiedWorkspace.kt").read_text(encoding="utf-8")
     nav=shell.split('NexusFloatingAction("Menu","Switch workspace")',1)[1].split('NexusFloatingAction("More","Current view options")',1)[0]
-    assert re.findall(r'DropdownMenuItem\(text=\{Text\("([^"]+)"\)\}',nav)==["Library","Organising","Downloading"], "Exactly three primary destinations in the contextual navigation menu required"
+    assert "contexts.forEach" in nav and "select(group,choice)" in nav
+    assert "navigationGroup" not in shell, "Every workspace route must be directly selectable from the anchored menu"
     assert 'NavigationBar(' not in shell and 'NexusSectionRail(' not in shell, "No permanently reserved navigation bar or tab rail"
     assert 'activeSection by mutableStateOf("Home")' in shell
     assert '"Library" to listOf("Home","Folders")' in shell, "Media filters belong to the folder view"
@@ -106,13 +107,12 @@ def check():
     assert "NexusVisual.silver" in workspace and "NexusVisual.silver" in shell
     assert 'NexusUnifiedTransfers(' in workspace, "Native transfer queue must remain in the single workspace"
     assert 'if(initial>=wide)' in adaptive and 'Row(first,first+1,initial)' in adaptive and 'width((height*proportions[i])' in adaptive, "Wide media must receive an adaptive full-width row"
-    # The owner rejected a centralized command board; each primary group
-    # now opens its own context and dispatches through the same route.
+    # Each workspace and its context are selectable in one menu.
     for destination in ("Library","Organising","Downloading"):
-        assert f'navigationGroup="{destination}"' in nav, "Primary menu must expose every destination"
-    assert 'if(navigationGroup.isEmpty())' in nav and 'contexts[navigationGroup].orEmpty().forEach' in nav
-    assert 'select(group,choice)' in nav and 'contexts.forEach' not in nav
-    assert 'if(choice=="Transfers")"Downloads" else choice' in nav
+        assert f'"{destination}" to listOf(' in shell, "Primary menu must expose every destination"
+    assert 'contexts.forEach' in nav and 'choices.forEach' in nav
+    assert 'onClick={showMore=false;select(group,choice)}' in nav
+    assert '"Transfers" -> "Downloads"' in nav and '"Activity" -> "Automation"' in nav
     downloads=workspace.split("private fun NexusUnifiedTransfers(",1)[1].split("private val cloudPreviewSlots",1)[0]
     assert 'mutableStateOf("Board")' in downloads and '"Board","Active"->row.state=="ACTIVE"' in downloads
     assert all(x in downloads for x in ('"Downloaded"','"Failed"','"Queued"','"Back to board"'))

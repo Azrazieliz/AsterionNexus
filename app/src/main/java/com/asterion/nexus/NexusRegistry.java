@@ -6,6 +6,7 @@ import android.database.Cursor;
 import android.database.sqlite.SQLiteDatabase;
 import android.database.sqlite.SQLiteOpenHelper;
 import android.net.Uri;
+import com.openlocal.office.core.FgFilenameSearch;
 import com.openlocal.office.core.FgTeraboxClient;
 import com.openlocal.office.core.FgTeraboxDocumentsProvider;
 import java.io.*;
@@ -227,8 +228,29 @@ public final class NexusRegistry {
     private List<Item> searchPage(String query,int offset,int limit,String category,boolean deviceOnly){
         if(limit<1||limit>200||offset<0||offset>1000000)
             throw new IllegalArgumentException("Invalid library page");
-        String needle=query==null?"":query.toLowerCase(Locale.ROOT);
-        needle=needle.replace("\\","\\\\").replace("%","\\%").replace("_","\\_");
+        String needle=FgFilenameSearch.needle(query);
+        String escaped=FgFilenameSearch.escapeLike(needle);
+        String name="LOWER(l.display_name)";
+        String match=name+" LIKE ? ESCAPE '\\'";
+        ArrayList<String> arguments=new ArrayList<>();
+        String search="";
+        String ranking="";
+        if(!needle.isEmpty()){
+            search=" AND ("+match;
+            arguments.add("%"+escaped+"%");
+            List<String> tokens=FgFilenameSearch.tokens(needle);
+            if(tokens.size()>1){
+                search+=" OR ("+String.join(" AND ",Collections.nCopies(tokens.size(),match))+")";
+                for(String token:tokens)arguments.add("%"+FgFilenameSearch.escapeLike(token)+"%");
+            }
+            search+=")";
+            ranking="CASE WHEN "+name+"=? THEN 0 WHEN "+match+" THEN 1 WHEN "+match+" THEN 2 ELSE 3 END,";
+            arguments.add(needle);
+            arguments.add(escaped+"%");
+            arguments.add("%"+escaped+"%");
+        }
+        arguments.add(Integer.toString(limit));
+        arguments.add(Integer.toString(offset));
         String book="(o.mime LIKE '%pdf%' OR o.mime LIKE '%epub%' OR "+
                 "o.mime LIKE '%comic%' OR o.mime='application/x-cbz' OR o.mime='application/x-cbr' OR LOWER(l.display_name) LIKE '%.cbr' OR o.mime LIKE '%wordprocessingml%' OR o.mime='text/plain')";
         String restriction;
@@ -249,11 +271,11 @@ public final class NexusRegistry {
         try(Cursor c=helper.getReadableDatabase().rawQuery(
             "SELECT l.id,l.sha256,l.display_name,o.mime,l.source_kind,l.account_key,o.byte_length "+
             "FROM locations l JOIN originals o ON l.sha256=o.sha256 "+
-            "WHERE LOWER(l.display_name) LIKE ? ESCAPE '\\' "+restriction+
+            "WHERE 1=1"+search+restriction+
             (deviceOnly?" AND l.source_kind<>'cloud-verified' AND NOT EXISTS (SELECT 1 FROM publication_staging s WHERE s.sha256=o.sha256)"+
             " AND NOT EXISTS (SELECT 1 FROM local_evictions e WHERE e.sha256=o.sha256)":"")+
-            " ORDER BY l.created_at DESC,l.id DESC LIMIT ? OFFSET ?",
-            new String[]{"%"+needle+"%",Integer.toString(limit),Integer.toString(offset)})){
+            " ORDER BY "+ranking+"l.created_at DESC,l.id DESC LIMIT ? OFFSET ?",
+            arguments.toArray(new String[0]))){
             while(c.moveToNext())found.add(item(c));
         }finally{helper.close();}
         return found;

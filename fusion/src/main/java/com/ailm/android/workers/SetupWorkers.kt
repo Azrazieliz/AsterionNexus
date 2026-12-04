@@ -554,7 +554,16 @@ class LibraryAutomationWorker(
             val firstBatch = StandaloneRuntime.automationImageBatch(forceAll, cursorOrder, cursorId, BATCH_SIZE)
             if (firstBatch.isEmpty()) return finishRun()
 
-            safeForeground(processed, total, "Preparing library automation")
+            val foreground = safeForeground(processed, total, "Preparing library automation")
+            fun deferForResources(imageId: Int): Result {
+                if (runAttemptCount >= MAX_AUTOMATION_RETRIES) {
+                    status("paused", "Android memory or thermal pressure persisted. The next image is still pending.", imageId)
+                    runCatching { AutomationNotificationReceiver.showPausedNotification(applicationContext, processed, total) }
+                    return Result.success()
+                }
+                status("queued", "Waiting for Android memory or thermal recovery. The next image is still pending.", imageId)
+                return Result.retry()
+            }
             status("running", "Waiting for existing AI tasks to release memory before validation.")
             val backgroundIdle = withContext(Dispatchers.IO) {
                 StandaloneRuntime.awaitAutomationAiQueueIdle(180_000L)
@@ -574,6 +583,7 @@ class LibraryAutomationWorker(
                 return Result.retry()
             }
             if (checkpoint["probed"] != true) {
+                if (nativeResourcePressure()) return deferForResources(firstBatch.first().imageId)
                 status("running", "Checking image access before processing the first artwork.")
                 var probe = withContext(Dispatchers.IO) { StandaloneRuntime.probeAutomationExecution(firstBatch.map { it.imageId }) }
                 if (probe["ready"] != true && probe["recoverable"] == true) {
@@ -602,6 +612,7 @@ class LibraryAutomationWorker(
             }
 
             val startedAt = SystemClock.elapsedRealtime()
+            var lastNotification = 0L
             var imagesThisWorker = 0
             var finished = false
             while (!isStopped && StandaloneRuntime.automationRunIsCurrent(generation) &&
@@ -618,23 +629,20 @@ class LibraryAutomationWorker(
                     if (isStopped || !StandaloneRuntime.automationRunIsCurrent(generation)) break
                     val imageId = candidate.imageId
                     if (nativeResourcePressure()) {
-                        // Defer BEFORE starting another expensive ONNX image.
-                        // The prior image cursor remains durable and unchanged.
-                        if (runAttemptCount >= MAX_AUTOMATION_RETRIES) {
-                            status("paused", "Android memory or thermal pressure persisted. Resume at image #$imageId when resources recover.", imageId)
-                            AutomationNotificationReceiver.showPausedNotification(applicationContext, processed, total)
-                            return Result.success()
-                        }
-                        status("queued", "Android memory or thermals need recovery. " +
-                            "Next image #$imageId remains pending.", imageId)
-                        Log.w("AsterionAutomation",
-                            "resource_pressure_native_inference_deferred imageId=$imageId")
-                        return Result.retry()
+                        return deferForResources(imageId)
                     }
                     status("running", "Attempting image ${processed + 1} of $total", imageId)
                     setProgress(workDataOf("processed" to processed, "total" to total,
                         "failed" to failed, "review" to review, "current_image_id" to imageId))
-                    safeForeground(processed, total, "Processing image ${processed + 1} of $total")
+                    val now = SystemClock.elapsedRealtime()
+                    if (foreground && now - lastNotification >= 1500L) {
+                        lastNotification = now
+                        runCatching {
+                            val info = foregroundInfo(processed,total,"Processing image ${processed + 1} of $total")
+                            applicationContext.getSystemService(NotificationManager::class.java)
+                                .notify(info.notificationId,info.notification)
+                        }.onFailure { Log.w("AsterionAutomation", "Progress notification unavailable", it) }
+                    }
                     val result = withContext(Dispatchers.IO) {
                         StandaloneRuntime.runAutonomousImageWorkflow(mapOf("image_id" to imageId, "automation_generation" to generation))
                     }
@@ -827,13 +835,15 @@ class LibraryAutomationWorker(
      * be denied promotion, in which case its durable WorkManager checkpoint
      * remains authoritative and OS quotas still apply.
      */
-    private suspend fun safeForeground(processed: Int, total: Int, label: String) {
+    private suspend fun safeForeground(processed: Int, total: Int, label: String): Boolean {
         try {
             setForeground(foregroundInfo(processed, total, label))
+            return true
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (error: Exception) {
             Log.w("AsterionAutomation", "Foreground promotion denied; continuing scheduled worker", error)
+            return false
         }
     }
 

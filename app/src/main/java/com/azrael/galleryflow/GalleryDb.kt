@@ -18,6 +18,10 @@ internal object GalleryRetryBackoff {
 }
 
 class GalleryDb(context: Context) : SQLiteOpenHelper(context.applicationContext, "galleryflow.db", null, 7) {
+    private companion object {
+        const val ACTIVE_ENTITIES = "archived=0 AND source IN ('kiutaku','4khd','buondua','cosplaytele','everia','generic','adaptive')"
+    }
+
     private val signalContext=context.applicationContext
     override fun onOpen(db:SQLiteDatabase) {
         super.onOpen(db)
@@ -379,7 +383,7 @@ class GalleryDb(context: Context) : SQLiteOpenHelper(context.applicationContext,
         readableDatabase.query(
             "entities",
             arrayOf("source","entity_id","display_name","canonical_url","kind","selected","live_enabled","live_cursor","last_sync_at","last_error"),
-            "archived=0 AND source IN ('kiutaku','4khd','buondua','cosplaytele','everia','generic')",
+            ACTIVE_ENTITIES,
             null,null,null,"display_name COLLATE NOCASE ASC"
         ).use { c ->
             while (c.moveToNext()) {
@@ -436,11 +440,11 @@ class GalleryDb(context: Context) : SQLiteOpenHelper(context.applicationContext,
     }
 
     fun setAllSelected(value:Boolean) {
-        writableDatabase.execSQL("UPDATE entities SET selected=? WHERE archived=0 AND source IN ('kiutaku','4khd','buondua','cosplaytele','everia','generic')",
+        writableDatabase.execSQL("UPDATE entities SET selected=? WHERE $ACTIVE_ENTITIES",
             arrayOf(if(value)1 else 0))
     }
     fun setAllLiveEnabled(value:Boolean) {
-        writableDatabase.execSQL("UPDATE entities SET live_enabled=? WHERE archived=0 AND source IN ('kiutaku','4khd','buondua','cosplaytele','everia','generic')",
+        writableDatabase.execSQL("UPDATE entities SET live_enabled=? WHERE $ACTIVE_ENTITIES",
             arrayOf(if(value)1 else 0))
     }
     fun setSelected(source: SourceId, entityId: String, value: Boolean) =

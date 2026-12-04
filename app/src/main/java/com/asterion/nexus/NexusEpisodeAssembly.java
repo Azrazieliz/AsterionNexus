@@ -12,6 +12,7 @@ import java.io.*;
 import java.nio.ByteBuffer;
 import java.security.MessageDigest;
 import java.util.*;
+import java.util.function.LongConsumer;
 
 /** Lossless, conservative native MP4 assembly. Never removes unreviewed content. */
 public final class NexusEpisodeAssembly {
@@ -20,6 +21,13 @@ public final class NexusEpisodeAssembly {
         "profile","level","rotation-degrees","color-standard","color-range","color-transfer",
         "pixel-aspect-ratio-width","pixel-aspect-ratio-height","aac-profile"};
     private NexusEpisodeAssembly(){}
+    public interface ProgressListener {
+        void report(String stage, int episode, int total, long sampleTimeUs);
+    }
+
+    private static void checkpoint()throws InterruptedIOException{
+        if(Thread.currentThread().isInterrupted())throw new InterruptedIOException("Assembly interrupted");
+    }
     private static void require(boolean value,String reason)throws IOException{
         if(!value)throw new IOException(reason);
     }
@@ -92,15 +100,24 @@ public final class NexusEpisodeAssembly {
     }
     private static long transfer(MediaExtractor extractor,Layout l,MediaMuxer muxer,int[] output,long offset,
                                  Evidence evidence,long keepFrom,long keepUntil)throws Exception{
+        return transfer(extractor,l,muxer,output,offset,evidence,keepFrom,keepUntil,null);
+    }
+    private static long transfer(MediaExtractor extractor,Layout l,MediaMuxer muxer,int[] output,long offset,
+                                 Evidence evidence,long keepFrom,long keepUntil,LongConsumer progress)throws Exception{
         for(int k=0;k<2;k++)if(l.tracks[k]>=0)extractor.selectTrack(l.tracks[k]);
         long start=extractor.getSampleTime();require(start>=0,"Empty media");
         long[] last={-1,-1},delta={0,0},first={-1,-1},keptFirst={-1,-1},keptLast={-1,-1},keptDelta={0,0};
         ByteBuffer data=ByteBuffer.allocateDirect(1024*1024);
         MediaCodec.BufferInfo info=new MediaCodec.BufferInfo();
+        long reportAt=0L;
         while(extractor.getSampleTrackIndex()>=0){
-            if(Thread.currentThread().isInterrupted())throw new InterruptedIOException("Assembly paused");
+            checkpoint();
             int index=extractor.getSampleTrackIndex(),k=index==l.tracks[0]?0:1;
             long time=extractor.getSampleTime()-start;
+            if(progress!=null && time>=reportAt){
+                progress.accept(time);
+                reportAt=time+2_000_000L;
+            }
             long size=extractor.getSampleSize();
             require(size>0&&size<=MAX_SAMPLE,"Unsupported sample size");
             int flags=extractor.getSampleFlags();
@@ -276,9 +293,15 @@ public final class NexusEpisodeAssembly {
         catch(Exception e){atomic.failWrite(stream);throw e;}
     }
     public static synchronized NexusRegistry.Item assemble(Context context,String title,List<String> ids)throws Exception{
+        return assemble(context,title,ids,(stage,episode,total,time)->{});
+    }
+    public static synchronized NexusRegistry.Item assemble(Context context,String title,List<String> ids,
+            ProgressListener progress)throws Exception{
         String name=title.trim();
         require(!name.isEmpty()&&name.length()<=150&&!name.contains("/")&&!name.contains("\\")&&!name.matches(".*[\\p{Cntrl}].*"),"Invalid series title");
         require(ids.size()>=2&&ids.size()<=100&&new HashSet<>(ids).size()==ids.size(),"Select 2–100 distinct episodes in order");
+        checkpoint();
+        progress.report("preparing",0,ids.size(),0);
         Context app=context.getApplicationContext();NexusRegistry registry=new NexusRegistry(app);
         File projects=new File(app.getFilesDir(),"nexus-assemblies");
         require(projects.isDirectory()||projects.mkdirs(),"Assembly storage unavailable");
@@ -305,7 +328,10 @@ public final class NexusEpisodeAssembly {
         try{
             Layout expected=null;
             ArrayList<NexusRepeatedEdges.Episode> episodeEdges=new ArrayList<>();
-            for(String sha:ids){
+            for(int index=0;index<ids.size();index++){
+                checkpoint();
+                progress.report("checking",index+1,ids.size(),0);
+                String sha=ids.get(index);
                 NexusRegistry.Item item=registry.find(sha);
                 require(item!=null&&item.mime.startsWith("video/"),"Verified episode unavailable");
                 File original=NexusVideoInputs.file(app,item);
@@ -317,12 +343,14 @@ public final class NexusEpisodeAssembly {
                 finally{extractor.release();}
                 try{episodeEdges.add(scanEdges(original,sourceLayout));}
                 catch(Exception uncertain){episodeEdges.add(new NexusRepeatedEdges.Episode(1,Collections.emptyList()));}
+                checkpoint();
                 sources.put(new JSONObject().put("sha256",sha).put("name",item.displayName).put("bytes",item.length));
             }
             List<NexusRepeatedEdges.Cut> cuts=NexusRepeatedEdges.plan(episodeEdges);
             // Reject the entire automatic cut plan if any boundary does not
             // preserve source A/V synchronization. Full assembly remains available.
             boolean cutsVerified=true;
+            progress.report("boundaries",0,ids.size(),0);
             for(int i=0;i<inputs.size();i++){
                 NexusRepeatedEdges.Cut cut=cuts.get(i);
                 long until=cut.end==episodeEdges.get(i).duration?Long.MAX_VALUE:cut.end;
@@ -349,6 +377,9 @@ public final class NexusEpisodeAssembly {
             registry.job(identity,"RECEIVING",0,null);
             project.put("state","ASSEMBLING");journal(manifest,project);
             for(int i=0;i<inputs.size();i++){
+                checkpoint();
+                final int episode=i+1;
+                progress.report("assembling",episode,ids.size(),0);
                 MediaExtractor extractor=open(inputs.get(i));
                 try{
                     Layout l=layout(extractor);compatible(expected,l);
@@ -358,12 +389,14 @@ public final class NexusEpisodeAssembly {
                     sources.getJSONObject(i).put("source_keep_from_us",from)
                         .put("source_keep_until_us",until==Long.MAX_VALUE?JSONObject.NULL:until)
                         .put("cut_evidence",from>0||until!=Long.MAX_VALUE?"exact_audio_video_packet_match_with_retained_witness":"no_proven_repeated_edge");
-                    offset=Math.addExact(offset,transfer(extractor,l,muxer,tracks,offset,evidence,from,until));
+                    offset=Math.addExact(offset,transfer(extractor,l,muxer,tracks,offset,evidence,from,until,
+                        time->progress.report("assembling",episode,ids.size(),time)));
                     sources.getJSONObject(i).put("end_us",offset);
                 }finally{extractor.release();}
             }
             muxer.stop();started=false;muxer.release();muxer=null;
             registry.job(identity,"BYTES_COMPLETE",output.length(),null);
+            progress.report("verifying",ids.size(),ids.size(),0);
             MediaExtractor check=open(output);
             try{
                 Layout l=layout(check);compatible(expected,l);
@@ -371,6 +404,8 @@ public final class NexusEpisodeAssembly {
                 evidence.verify(actual);require(Math.abs(duration-offset)<=1000000,"Output duration verification failed");
             }finally{check.release();}
             registry.job(identity,"VERIFIED",output.length(),null);
+            checkpoint();
+            progress.report("saving",ids.size(),ids.size(),0);
             NexusRegistry.Item result;
             try(InputStream in=new FileInputStream(output)){
                 result=registry.ingestForPublication(in,name.replaceFirst("(?i)\\.mp4$","")+".mp4","video/mp4","nexus-assembly","device",identity,output.length(),null);

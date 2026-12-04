@@ -178,7 +178,12 @@ class LocalAiManager(
     }
 
     fun requestBundledArtworkTaggerInstallation() {
-        if (!initialized || !bundledTaggerInstall.begin(android.os.SystemClock.elapsedRealtime())) return
+        if (!initialized) return
+        val repair = bundledTaggerInstall.state == "ready" &&
+            repository.getModel(BUNDLED_TAGGER_ID, BUNDLED_TAGGER_VERSION)?.let {
+                it.sourceUri == BUNDLED_TAGGER_URI && !modelArtifactsPresent(it)
+            } != false
+        if (!bundledTaggerInstall.begin(android.os.SystemClock.elapsedRealtime(), repair)) return
         runtimeScope.launch(Dispatchers.IO) {
             runCatching { bootstrapBundledArtworkTagger() }.onFailure {
                 bundledTaggerInstall.finish("failed", android.os.SystemClock.elapsedRealtime())
@@ -193,64 +198,46 @@ class LocalAiManager(
      * without replacing any existing user model or blocking the Gallery UI.
      */
     private fun bootstrapBundledArtworkTagger() {
-        val modelId = "asterion-wd-vit-tagger-v3"
-        // Rating-head metadata changed after the first v3.0.0 package. Keep
-        // the earlier installed artifact intact and admit this upgrade as a
-        // distinct version so existing users actually receive new RT labels.
-        val version = "3.0.1"
-        if (repository.getModel(modelId, version)?.let(::modelArtifactsPresent) == true &&
-            modelTaskExecutionReadiness(modelId,version,"tag_prediction")["ready"]==true){
-            bundledTaggerInstall.finish("ready", android.os.SystemClock.elapsedRealtime()); return
+        val existing = repository.getModel(BUNDLED_TAGGER_ID, BUNDLED_TAGGER_VERSION)
+        if (existing != null && (existing.sourceUri != BUNDLED_TAGGER_URI ||
+                (modelArtifactsPresent(existing) && modelTaskExecutionReadiness(BUNDLED_TAGGER_ID,
+                    BUNDLED_TAGGER_VERSION, "tag_prediction")["ready"] == true))) {
+            bundledTaggerInstall.finish("ready", android.os.SystemClock.elapsedRealtime())
+            return
         }
-        val assetName = "bundled_wd_vit_v3.zip"
-        if (appContext.assets.list("")?.contains(assetName) != true) {
+        if (appContext.assets.list("")?.contains(BUNDLED_TAGGER_ASSET) != true) {
             bundledTaggerInstall.finish("unavailable", android.os.SystemClock.elapsedRealtime())
             Log.w("AsterionBundledTagger", "Alternate bundled model asset is missing")
             return
         }
-            runCatching {
-                val stagingDir = File(appContext.filesDir, "bundled-model-staging").apply { mkdirs() }
-                // Do not reuse a v3.0.0 staging ZIP when this APK supplies
-                // the corrected dedicated SFW/Ecchi/NSFW rating head.
-                val staged = File(stagingDir, "bundled_wd_vit_v3_3_0_1.zip")
-                // A failed/interrupted prior import may leave a corrupt ZIP.
-                // Recreate only this private staging copy from this APK's asset;
-                // existing installed models and owner model files stay intact.
-                run {
-                    val temporary = File(stagingDir, "$assetName.part")
-                    temporary.delete()
-                    appContext.assets.open(assetName).use { input ->
-                        temporary.outputStream().use { output -> input.copyTo(output) }
-                    }
-                    check(temporary.isFile && temporary.length() > 300_000_000L) {
-                        "Bundled visual model is truncated"
-                    }
-                    check(!staged.exists() || staged.delete()) { "Bundled model staging could not be replaced" }
-                    check(temporary.renameTo(staged)) { "Bundled model staging could not be finalized" }
-                }
-                val installed = importLocalModel(
-                    mapOf(
-                        "model_id" to modelId,
-                        "version" to version,
-                        "display_name" to "WD ViT v3 specialist artwork classifier",
-                        "source_path" to staged.absolutePath,
-                        "source_uri" to "apk-assets://bundled_wd_vit_v3.zip",
-                    ),
-                )
-                check(installed["ok"] == true) {
-                    "Bundled visual model import failed: ${installed["message"]}"
-                }
-                val readiness = modelTaskExecutionReadiness(modelId, version, "tag_prediction")
-                check(readiness["ready"] == true) {
-                    "Bundled visual model not execution ready: ${readiness["message"]}"
-                }
-                staged.delete()
-                bundledTaggerInstall.finish("ready", android.os.SystemClock.elapsedRealtime())
-                Log.i("AsterionBundledTagger", "Installed and registered WD ViT v3 for native Fusion tagging")
-            }.onFailure { error ->
-                bundledTaggerInstall.finish("failed", android.os.SystemClock.elapsedRealtime())
-                Log.e("AsterionBundledTagger", "Bundled visual classifier is not ready", error)
+        val stagingDir = File(appContext.filesDir, "bundled-model-staging").apply { mkdirs() }
+        val staged = File(stagingDir, "bundled_wd_vit_v3_3_0_1.zip")
+        val temporary = File(stagingDir, "$BUNDLED_TAGGER_ASSET.part")
+        try {
+            appContext.assets.open(BUNDLED_TAGGER_ASSET).use { input ->
+                temporary.outputStream().use { output -> input.copyTo(output) }
             }
+            check(temporary.isFile && temporary.length() > 300_000_000L) { "Bundled visual model is truncated" }
+            check(!staged.exists() || staged.delete()) { "Bundled model staging could not be replaced" }
+            check(temporary.renameTo(staged)) { "Bundled model staging could not be finalized" }
+            val installed = importLocalModel(mapOf(
+                "model_id" to BUNDLED_TAGGER_ID,
+                "version" to BUNDLED_TAGGER_VERSION,
+                "display_name" to "WD ViT v3 specialist artwork classifier",
+                "source_path" to staged.absolutePath,
+                "source_uri" to BUNDLED_TAGGER_URI,
+            ))
+            check(installed["ok"] == true) { "Bundled visual model import failed: ${installed["message"]}" }
+            val readiness = modelTaskExecutionReadiness(BUNDLED_TAGGER_ID, BUNDLED_TAGGER_VERSION, "tag_prediction")
+            check(readiness["ready"] == true) {
+                "Bundled visual model not execution ready: ${readiness["message"]}"
+            }
+            bundledTaggerInstall.finish("ready", android.os.SystemClock.elapsedRealtime())
+            Log.i("AsterionBundledTagger", "Installed and registered WD ViT v3 for native Fusion tagging")
+        } finally {
+            temporary.delete()
+            staged.delete()
+        }
     }
 
     fun executionChain(): Map<String, Any> {
@@ -447,7 +434,9 @@ class LocalAiManager(
 
     private fun modelArtifactsPresent(model: AiModelDescriptor): Boolean {
         val primary = model.installPath.trim()
-        if (primary.isBlank() || !File(primary).isFile) {
+        val file = File(primary)
+        if (primary.isBlank() || !file.isFile ||
+            (model.sourceUri == BUNDLED_TAGGER_URI && file.length() != model.sizeBytes)) {
             return false
         }
         val rolePaths = model.metadata["artifact_paths_by_role"] as? Map<*, *> ?: return true
@@ -2481,6 +2470,10 @@ class LocalAiManager(
     }
 
     companion object {
+        private const val BUNDLED_TAGGER_ID = "asterion-wd-vit-tagger-v3"
+        private const val BUNDLED_TAGGER_VERSION = "3.0.1"
+        private const val BUNDLED_TAGGER_ASSET = "bundled_wd_vit_v3.zip"
+        private const val BUNDLED_TAGGER_URI = "apk-assets://$BUNDLED_TAGGER_ASSET"
         private const val TAG = "AilmLocalAiManager"
         private const val DEFAULT_SEMANTIC_TIMEOUT_MS = 7_500L
         private const val DEFAULT_PIPELINE_STAGE_TIMEOUT_MS = 12_000L
