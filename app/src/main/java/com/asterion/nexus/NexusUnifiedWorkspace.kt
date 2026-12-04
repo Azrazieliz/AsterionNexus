@@ -52,6 +52,9 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -1202,6 +1205,20 @@ private fun NexusUnifiedTransfers(onOpen:(Uri,String,String,Int)->Unit){
     var transferOptions by remember{mutableStateOf(false)}
     Box(Modifier.fillMaxSize()){
     Column(Modifier.fillMaxSize().padding(horizontal=12.dp)){
+        // Keep feedback in the viewport without jumping a scrolled history
+        // back to the summary. Queue refreshes do not clear this message.
+        actionError?.let{error->
+            Surface(modifier=Modifier.fillMaxWidth().padding(top=8.dp),
+                color=MaterialTheme.colorScheme.errorContainer,
+                contentColor=MaterialTheme.colorScheme.onErrorContainer,
+                shape=RoundedCornerShape(12.dp)){
+                Row(Modifier.padding(start=12.dp,end=4.dp),verticalAlignment=Alignment.CenterVertically){
+                    Text(error,modifier=Modifier.weight(1f).semantics{liveRegion=LiveRegionMode.Polite},
+                        fontSize=13.sp)
+                    TextButton(onClick={actionError=null}){Text("Dismiss")}
+                }
+            }
+        }
         LazyColumn(modifier=Modifier.weight(1f),contentPadding=PaddingValues(top=12.dp,bottom=80.dp),
             verticalArrangement=Arrangement.spacedBy(9.dp)){
             item(key="download-summary"){
@@ -1251,13 +1268,6 @@ private fun NexusUnifiedTransfers(onOpen:(Uri,String,String,Int)->Unit){
                         }
                     }
                     if(!latestReadOk)Text(status,color=C_MUTED,fontSize=12.sp)
-                    actionError?.let{error->
-                        Row(verticalAlignment=Alignment.CenterVertically){
-                            Text(error,color=MaterialTheme.colorScheme.error,
-                                modifier=Modifier.weight(1f),fontSize=13.sp)
-                            TextButton(onClick={actionError=null}){Text("Dismiss")}
-                        }
-                    }
                 }
             }
             items(visible,key={it.key}){item->

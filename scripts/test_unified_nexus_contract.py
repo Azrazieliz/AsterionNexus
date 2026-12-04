@@ -119,7 +119,12 @@ def check():
     assert 'if(filter=="Publication")row.isPublication else !row.isPublication' in downloads, "Separate acquisition from publication records"
     assert 'val sourceCounts=totals?.values' in downloads, "Include direct cloud acquisition totals"
     assert 'if(filter=="Board"&&!latestReadOk)emptyList()' in downloads, "Stale rows must not claim to be downloading now"
-    assert 'actionError?.let{error->' in downloads and 'status="Showing "+entries.size' in downloads
+    assert 'status="Showing "+entries.size' in downloads
+    fixed_feedback,scrolling_lane=downloads.split('        LazyColumn(modifier=Modifier.weight(1f)',1)
+    assert 'actionError?.let{error->' in fixed_feedback and 'actionError?.let{error->' not in scrolling_lane, (
+        "Download action failures must stay visible outside a scrolled history"
+    )
+    assert 'liveRegion=LiveRegionMode.Polite' in fixed_feedback, "Announce new download action errors"
     following=(APP/"java/com/asterion/nexus/NexusFollowingPane.kt").read_text(encoding="utf-8")
     assert '"Saved profile · verify attribution in its specialist",\n                    provider,null,directoryVisible=false' in following, "Saved profiles are not global creator follows"
     directory_menu=following.split('DropdownMenu(expanded=options',1)[1].split('if(loading||busy)',1)[0]
