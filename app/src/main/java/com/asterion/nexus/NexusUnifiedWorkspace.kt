@@ -52,6 +52,9 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -187,7 +190,7 @@ fun NexusWorkspace(
         "Indexed sources"->NexusAcquisitionCatalog(false,onLibraryRefresh,"ALL")
         "Creators"->NexusFollowingPane("ALL",onManageSpecialist=onCoreRoute){onCoreRoute("Back")}
         "Search"->NexusUnifiedSearch(onLibraryRefresh)
-        "Transfers"->NexusUnifiedTransfers(onOpen)
+        "Transfers"->NexusUnifiedTransfers()
         "Asterion Bridges"->NexusPartnerPane()
         "Cloud"->NexusUnifiedCloud(onOpen,onLibraryRefresh)
         "CloudConnect"->NexusUnifiedCloud(onOpen,onLibraryRefresh,true){onCoreRoute("ReturnLibrary")}
@@ -1121,7 +1124,7 @@ private fun NexusAcquisitionCatalog(suggestions:Boolean,onLibraryRefresh:()->Uni
  * No module opens a second app; saved original opens through Nexus routing.
  */
 @Composable
-private fun NexusUnifiedTransfers(onOpen:(Uri,String,String,Int)->Unit){
+private fun NexusUnifiedTransfers(){
     val ctx=LocalContext.current as Activity
     val scope=rememberCoroutineScope()
     var entries by remember{mutableStateOf<List<UnifiedDownloadsUi.NexusQueueEntry>>(emptyList())}
@@ -1131,6 +1134,15 @@ private fun NexusUnifiedTransfers(onOpen:(Uri,String,String,Int)->Unit){
     // The board is the default. History is opened deliberately by status.
     var filter by rememberSaveable{mutableStateOf("Board")}
     var status by remember{mutableStateOf("Reading download records")}
+    // Queue refreshes must not immediately replace the outcome of an action.
+    var actionError by remember{mutableStateOf<String?>(null)}
+    fun performDownloadAction(errorMessage:String,action:()->Unit){
+        actionError=null
+        try{action()}
+        catch(cancelled:CancellationException){throw cancelled}
+        catch(error:Exception){actionError=errorMessage}
+    }
+
     var refreshing by remember{mutableStateOf(false)}
     var loaded by remember{mutableStateOf(false)}
     var latestReadOk by remember{mutableStateOf(false)}
@@ -1174,8 +1186,8 @@ private fun NexusUnifiedTransfers(onOpen:(Uri,String,String,Int)->Unit){
             delay(300L)
         }
     }
-    val visible=remember(entries,filter){
-        entries.filter{row->if(filter=="Publication")row.isPublication else !row.isPublication&&when(filter){
+    val visible=remember(entries,filter,latestReadOk){
+        if(filter=="Board"&&!latestReadOk)emptyList() else entries.filter{row->if(filter=="Publication")row.isPublication else !row.isPublication&&when(filter){
             "Board","Active"->row.state=="ACTIVE"
             "Downloaded"->row.state=="DONE"
             "Failed"->row.state=="FAILED"
@@ -1193,6 +1205,20 @@ private fun NexusUnifiedTransfers(onOpen:(Uri,String,String,Int)->Unit){
     var transferOptions by remember{mutableStateOf(false)}
     Box(Modifier.fillMaxSize()){
     Column(Modifier.fillMaxSize().padding(horizontal=12.dp)){
+        // Keep feedback in the viewport without jumping a scrolled history
+        // back to the summary. Queue refreshes do not clear this message.
+        actionError?.let{error->
+            Surface(modifier=Modifier.fillMaxWidth().padding(top=8.dp),
+                color=MaterialTheme.colorScheme.errorContainer,
+                contentColor=MaterialTheme.colorScheme.onErrorContainer,
+                shape=RoundedCornerShape(12.dp)){
+                Row(Modifier.padding(start=12.dp,end=4.dp),verticalAlignment=Alignment.CenterVertically){
+                    Text(error,modifier=Modifier.weight(1f).semantics{liveRegion=LiveRegionMode.Polite},
+                        fontSize=13.sp)
+                    TextButton(onClick={actionError=null}){Text("Dismiss")}
+                }
+            }
+        }
         LazyColumn(modifier=Modifier.weight(1f),contentPadding=PaddingValues(top=12.dp,bottom=80.dp),
             verticalArrangement=Arrangement.spacedBy(9.dp)){
             item(key="download-summary"){
@@ -1282,16 +1308,17 @@ private fun NexusUnifiedTransfers(onOpen:(Uri,String,String,Int)->Unit){
                             modifier=Modifier.padding(top=10.dp)){
                             if(item.state=="DONE"&&!item.savedUri.isNullOrBlank()){
                                 UnifiedButton("Open",latestReadOk){
-                                    runCatching{onOpen(Uri.parse(item.savedUri),
-                                        item.mime,item.title,-1)}
-                                        .onFailure{status="Cannot open file: "+
-                                            it.message.orEmpty().take(110)}
+                                    performDownloadAction("Could not open this downloaded file."){
+                                        // Keep synchronous launch failures here, where the
+                                        // Downloads banner can report them.
+                                        NexusFileOpen.open(ctx,Uri.parse(item.savedUri),item.mime,item.title)
+                                    }
                                 }
                             }else if(item.perform!=null&&!item.actionLabel.isNullOrBlank()){
                                 UnifiedButton(item.actionLabel,latestReadOk){
-                                    runCatching{item.perform.invoke()}
-                                        .onFailure{status="Action failed: "+
-                                            it.message.orEmpty().take(110)}
+                                    performDownloadAction("Could not start this download action."){
+                                        item.perform.invoke()
+                                    }
                                     refresh()
                                 }
                             }
@@ -1299,7 +1326,7 @@ private fun NexusUnifiedTransfers(onOpen:(Uri,String,String,Int)->Unit){
                                 TextButton(onClick={issueDetails=item}){Text("Details")}
                             }
                             if(item.remove!=null){
-                                UnifiedButton(if(item.state=="DONE")"Hide" else "Remove"){
+                                UnifiedButton(if(item.state=="DONE")"Hide" else "Remove",latestReadOk){
                                     pendingRemove=item
                                 }
                             }
@@ -1330,8 +1357,12 @@ private fun NexusUnifiedTransfers(onOpen:(Uri,String,String,Int)->Unit){
                     transferOptions=false
                     val enabled=!powered
                     powered=enabled;scope.launch{
-                        runCatching{withContext(Dispatchers.IO){com.azrael.pixivdumpsync.AppPower.set(ctx,enabled)}}.onFailure{
-                            powered=com.azrael.pixivdumpsync.AppPower.enabled(ctx);status="Download setting unavailable"
+                        actionError=null
+                        try{withContext(Dispatchers.IO){com.azrael.pixivdumpsync.AppPower.set(ctx,enabled)}}
+                        catch(cancelled:CancellationException){throw cancelled}
+                        catch(error:Exception){
+                            powered=com.azrael.pixivdumpsync.AppPower.enabled(ctx)
+                            actionError="Could not change the download setting."
                         }
                     }
                 })
@@ -1374,9 +1405,8 @@ private fun NexusUnifiedTransfers(onOpen:(Uri,String,String,Int)->Unit){
                     pendingRemove=null
                     val action=entries.firstOrNull{it.key==selected.key&&it.state==selected.state}?.remove
                     if(!latestReadOk||action==null){
-                        status="Download changed · refresh before removing"
-                    }else runCatching{action.invoke()}
-                        .onFailure{status="Removal failed: "+it.message.orEmpty().take(110)}
+                        actionError="This record changed. Refresh Downloads before removing it."
+                    }else performDownloadAction("Could not remove this download record.",action)
                     refresh()
                 }){Text("Continue")}
             },

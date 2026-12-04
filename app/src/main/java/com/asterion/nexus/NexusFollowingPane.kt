@@ -44,6 +44,7 @@ internal fun NexusFollowingPane(area:String,onManageSpecialist:((String)->Unit)?
     var busy by remember{mutableStateOf(false)}
     var loading by remember{mutableStateOf(true)}
     var options by remember{mutableStateOf(false)}
+    var sourceTools by rememberSaveable{mutableStateOf(false)}
     var add by remember{mutableStateOf(false)}
     var addProvider by remember{mutableStateOf("ARTWORK")}
     var query by remember{mutableStateOf("")}
@@ -94,7 +95,8 @@ internal fun NexusFollowingPane(area:String,onManageSpecialist:((String)->Unit)?
         // Preserve those records in the gallery specialist; don't project them
         // into this directory. Search history is likewise not a follow.
         "COSPLAY"->GalleryDb(a).use{it.listEntities()}.filter{entity->
-            entity.selected && !CosplayGalleryVisibility.hasGalleryCards(entity.kind)
+            entity.selected && !CosplayGalleryVisibility.hasGalleryCards(entity.kind) &&
+                !ProviderRetirement.isRetired(entity.canonicalUrl)
         }.map{entity->
             Subscription("gallery:"+entity.source+":"+entity.entityId,entity.displayName,"Gallery creator",provider,entity.liveEnabled)
         }
@@ -106,7 +108,7 @@ internal fun NexusFollowingPane(area:String,onManageSpecialist:((String)->Unit)?
             .distinctBy{it.name.trim().lowercase(java.util.Locale.ROOT) to it.source}.map{watch->
                 Subscription("tracked:"+watch.id,watch.name,
                     if(watch.source.isBlank())"Name matches · unverified" else "Saved profile · verify attribution in its specialist",
-                    provider,null,directoryVisible=watch.source.isNotBlank())
+                    provider,null,directoryVisible=false)
             }
         "KOIKATSU"->KoikatsuFollowDb(a).use{it.follows()}.map{follow->
             Subscription("asset:"+follow.name,follow.name,"Character asset creator",provider,follow.enabled)
@@ -139,7 +141,9 @@ internal fun NexusFollowingPane(area:String,onManageSpecialist:((String)->Unit)?
     fun manage(provider:String){
         selectedKey=null
         when(provider){
-            "COSPLAY","CREATORS"->specialist=provider
+            "COSPLAY"->if(onManageSpecialist!=null)onManageSpecialist(AcquisitionModule.Cosplay.route)
+                else specialist=provider
+            "CREATORS"->specialist=provider
             "KOIKATSU"->if(onManageSpecialist!=null)onManageSpecialist(AcquisitionModule.Assets.route) else specialist=provider
             "PERFORMERS"->if(onManageSpecialist!=null)onManageSpecialist(AcquisitionModule.Models.route) else specialist=provider
             "ARTWORK"->a.startActivity(Intent(a,LoginActivity::class.java))
@@ -186,16 +190,7 @@ internal fun NexusFollowingPane(area:String,onManageSpecialist:((String)->Unit)?
                     DropdownMenuItem(text={Text("Show "+label)},onClick={options=false;selectedProvider=id})
                 }
                 HorizontalDivider()
-                DropdownMenuItem(text={Text("Pixiv account")},onClick={options=false;manage("ARTWORK")})
-                DropdownMenuItem(text={Text("Sync new Pixiv works")},enabled=!busy,onClick={options=false;runAction{pixivSync(SyncMode.LIVE)}})
-                DropdownMenuItem(text={Text("Backfill Pixiv follows")},enabled=!busy,onClick={options=false;runAction{pixivSync(SyncMode.BACKFILL)}})
-                DropdownMenuItem(text={Text("X account")},onClick={options=false;manage("X")})
-                DropdownMenuItem(text={Text("Import X follows")},onClick={options=false;a.startActivity(Intent(a,XFollowingImportActivity::class.java))})
-                DropdownMenuItem(text={Text("Sync new X photos")},enabled=!busy,onClick={options=false;runAction{check(AppPower.enabled(a));XPhotoScheduler.ensure(a);XPhotoEngine.start(a)}})
-                DropdownMenuItem(text={Text("Gallery creator settings")},onClick={options=false;manage("COSPLAY")})
-                DropdownMenuItem(text={Text("Search creator archives")},onClick={options=false;manage("CREATORS")})
-                DropdownMenuItem(text={Text("Search tracked profiles")},onClick={options=false;manage("PERFORMERS")})
-                DropdownMenuItem(text={Text("Character asset settings")},onClick={options=false;manage("KOIKATSU")})
+                DropdownMenuItem(text={Text("Source tools")},onClick={options=false;sourceTools=true})
                 DropdownMenuItem(text={Text("Refresh")},onClick={options=false;refresh++})
             }
         }
@@ -228,6 +223,33 @@ internal fun NexusFollowingPane(area:String,onManageSpecialist:((String)->Unit)?
                 }
             }
         }
+    }
+    if(sourceTools){
+        fun open(action:()->Unit){sourceTools=false;action()}
+        AlertDialog(onDismissRequest={sourceTools=false},title={Text("Source tools")},
+            text={Column(Modifier.heightIn(max=360.dp).verticalScroll(rememberScrollState())){
+                Text("Accounts and specialist workflows are separate from followed creators.",
+                    color=NexusVisual.muted,style=MaterialTheme.typography.bodySmall)
+                TextButton(onClick={open{manage("ARTWORK")}}){Text("Pixiv account")}
+                TextButton(enabled=!busy,onClick={open{runAction{pixivSync(SyncMode.LIVE)}}}){
+                    Text("Sync new Pixiv works")
+                }
+                TextButton(enabled=!busy,onClick={open{runAction{pixivSync(SyncMode.BACKFILL)}}}){
+                    Text("Backfill Pixiv follows")
+                }
+                TextButton(onClick={open{manage("X")}}){Text("X account")}
+                TextButton(onClick={open{a.startActivity(Intent(a,XFollowingImportActivity::class.java))}}){
+                    Text("Import X follows")
+                }
+                TextButton(enabled=!busy,onClick={open{runAction{
+                    check(AppPower.enabled(a)){"Resume downloads first"}
+                    XPhotoScheduler.ensure(a);XPhotoEngine.start(a)
+                }}}){Text("Sync new X photos")}
+                TextButton(onClick={open{manage("COSPLAY")}}){Text("Gallery source settings")}
+                TextButton(onClick={open{manage("CREATORS")}}){Text("Creator archive search")}
+                TextButton(onClick={open{manage("PERFORMERS")}}){Text("Tracked names and profiles")}
+                TextButton(onClick={open{manage("KOIKATSU")}}){Text("Character asset settings")}
+            }},confirmButton={TextButton(onClick={sourceTools=false}){Text("Close")}})
     }
     selected?.let{row->
         AlertDialog(onDismissRequest={selectedKey=null},title={Text(row.title,maxLines=2)},
