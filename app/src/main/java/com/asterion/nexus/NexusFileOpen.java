@@ -10,7 +10,14 @@ import java.util.List;
 /** One content-oriented viewer router, regardless of original source. */
 public final class NexusFileOpen {
     public record PlaybackItem(Uri uri, String mime, String name, String identity) {}
+    public static final String ASTERION_MIME="application/vnd.asterion.package";
     private NexusFileOpen(){}
+    public static boolean supportsAsterion(String mime,String name){
+        if(ASTERION_MIME.equalsIgnoreCase(mime))return true;
+        String lower=name==null?"":name.toLowerCase(java.util.Locale.ROOT);
+        return lower.endsWith(".asterion")||lower.endsWith(".astk")||
+            lower.endsWith(".asta")||lower.endsWith(".astmodel");
+    }
     public static void open(Activity activity,Uri uri,String mime,String title){
         openAt(activity,uri,mime,title,0L);
     }
@@ -20,7 +27,11 @@ public final class NexusFileOpen {
             FgTeraboxClient.mime(title==null?"":title):mime;
         resolved=NexusRegistry.canonicalComicMime(title,resolved);
         Intent intent;
-        if(NexusGltfActivity.supports(resolved,title)){
+        if(supportsAsterion(resolved,title)){
+            intent=new Intent(activity,NexusAsterionActivity.class);
+            resolved=ASTERION_MIME;
+            intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        }else if(NexusGltfActivity.supports(resolved,title)){
             intent=new Intent(activity,NexusGltfActivity.class);
         }else if(NexusMesh.supported(resolved,title)){
             intent=new Intent(activity,NexusMeshActivity.class);

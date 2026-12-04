@@ -205,6 +205,8 @@ public final class FgTeraboxClient {
     }
     private static String typeFor(String name){
         String low=name.toLowerCase(Locale.ROOT);
+        if(low.endsWith(".asterion")||low.endsWith(".astk")||low.endsWith(".asta")||low.endsWith(".astmodel"))
+            return "application/vnd.asterion.package";
         if(low.endsWith(".png"))return "image/png";
         if(low.endsWith(".webp"))return "image/webp";
         if(low.endsWith(".gif"))return "image/gif";

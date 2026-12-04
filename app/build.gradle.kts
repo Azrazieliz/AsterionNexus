@@ -162,7 +162,21 @@ kotlin {
     compilerOptions { jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17) }
 }
 
+// The same pinned native document SDK is embedded in Nexus and Astra.
+val asterionOutput = layout.buildDirectory.dir("generated/asterion-runtime")
+val buildAsterionRuntime by tasks.registering(Exec::class) {
+    group = "build"
+    inputs.files(rootProject.fileTree("vendor/asterion-format/native") {
+        exclude("target/**", "android/build/**")
+    })
+    inputs.files(rootProject.file("scripts/build-asterion-runtime.sh"),rootProject.file(".gitmodules"))
+    outputs.file(asterionOutput.map { it.file("asterion-runtime.aar") })
+    commandLine("bash", rootProject.file("scripts/build-asterion-runtime.sh").absolutePath,
+        asterionOutput.get().asFile.absolutePath)
+}
+
 dependencies {
+    implementation(files(asterionOutput.map { it.file("asterion-runtime.aar") }).builtBy(buildAsterionRuntime))
     implementation("androidx.core:core-ktx:1.15.0")
     implementation("com.google.android.filament:filament-utils-android:1.56.0")
     implementation("androidx.media3:media3-transformer:1.11.1")

@@ -211,7 +211,9 @@ public final class NexusLibraryActivity extends Activity {
     private void open(NexusRegistry.Item item){
         try{
             Uri uri=NexusLibraryProvider.uriFor(this,item.sha256);
-            if(item.mime.equals("application/pdf")||item.mime.equals("application/epub+zip")||
+            if(NexusFileOpen.supportsAsterion(item.mime,item.displayName)){
+                NexusFileOpen.open(this,uri,item.mime,item.displayName);
+            }else if(item.mime.equals("application/pdf")||item.mime.equals("application/epub+zip")||
                 item.mime.equals("application/vnd.comicbook+zip")||item.mime.equals("application/zip")||
                 item.mime.equals("application/vnd.openxmlformats-officedocument.wordprocessingml.document")){
                 Intent reader=new Intent(this,NexusReaderActivity.class);
