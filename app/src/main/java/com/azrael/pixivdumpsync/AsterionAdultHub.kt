@@ -522,6 +522,7 @@ object AsterionAdultHub {
             val sync=Switch(a).apply{
                 text=if(AdultGalleryActions.owns(site.url)) "Sync new photo galleries" else "Sync new videos"
                 textSize=14f;setTextColor(ui.white)
+                isEnabled=AdultGalleryActions.automaticCatalogAllowed(site.url)
                 isChecked=SiteControls.sync(a,site.url,site.source?.enabled?:false)
                 contentDescription="Sync new videos from "+site.name
                 setOnCheckedChangeListener{_,enabled->

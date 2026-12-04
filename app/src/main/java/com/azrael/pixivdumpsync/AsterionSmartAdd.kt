@@ -20,6 +20,7 @@ object AsterionSmartAdd {
     private val ui=NocturneDesign
     private enum class Kind(val label:String){
         PIXIV("Pixiv artist"), X("X account"), COSPLAY("Cosplay / image gallery"),
+        PHOTO_ALBUM("Photo gallery"),
         VIDEO("Video / performer"), COMICS("Manga / comics"),
         BOOKS("EPUB / novels"), TORRENTS("Games / torrents"),
         ASSETS("3D assets / Koikatsu"),
@@ -32,6 +33,7 @@ object AsterionSmartAdd {
     private fun guess(address:String):Kind? {
         val host=runCatching{URI(address).host.orEmpty().lowercase().removePrefix("www.")}
             .getOrDefault("")
+        if (AdultGalleryActions.owns(address)) return Kind.PHOTO_ALBUM
         if(host=="pixiv.net"||host.endsWith(".pixiv.net"))return Kind.PIXIV
         if(host=="x.com"||host=="twitter.com"||host=="mobile.twitter.com")return Kind.X
         if(host in listOf("toonily.com","mangaread.org","sushiscan.net","nhentai.net","nhentai.xxx"))
@@ -71,6 +73,7 @@ object AsterionSmartAdd {
             Kind.PIXIV->"ARTWORK"
             Kind.X->"X"
             Kind.COSPLAY->"COSPLAY"
+            Kind.PHOTO_ALBUM->"ADULT"
             Kind.VIDEO->if(AlohaSources.all.any{
                 SiteControls.key(it.url)==SiteControls.key(address) &&
                     it.area==AlohaArea.HENTAI
@@ -87,6 +90,7 @@ object AsterionSmartAdd {
         }
         val native=when(kind){
             Kind.PIXIV,Kind.X,Kind.COSPLAY,Kind.VIDEO->true
+            Kind.PHOTO_ALBUM->false
             Kind.COMICS->status.contains("ZIP queued")
             Kind.BOOKS->address.substringBefore('?').endsWith(".epub",true) ||
                 NovelEpubParser.supportedSeries(address)
@@ -149,6 +153,25 @@ object AsterionSmartAdd {
                         record(a,kind,address,"Gallery followed; backfill queued")
                         status.text=it+" · following and backfill queued";done()
                     }.onFailure{status.text="Gallery adapter error: "+it.message}
+                }
+            }
+            Kind.PHOTO_ALBUM->thread(name = "nexus-adult-photo-source") {
+                val result = runCatching {
+                    if (AdultGalleryActions.isAlbum(address, address))
+                        AdultGalleryActions.selectedGallery(a, address, address, URI(address).host.orEmpty())
+                    else {
+                        require(AdultGalleryActions.owns(address)) { "Enter a supported photo provider URL" }
+                        AdultGalleryActions.ensureIndex(app, address)
+                        if (AdultGalleryActions.automaticCatalogAllowed(address)) {
+                            SourceIndex.refreshSitePreview(app, "ADULT", address)
+                            "Photo provider added"
+                        } else AdultGalleryActions.AUTOMATION_RESTRICTED
+                    }
+                }
+                a.runOnUiThread {
+                    if (a.isFinishing || a.isDestroyed) return@runOnUiThread
+                    status.text = result.getOrElse { it.message ?: "Photo source could not be added" }
+                    if (result.isSuccess) done()
                 }
             }
             Kind.VIDEO->{

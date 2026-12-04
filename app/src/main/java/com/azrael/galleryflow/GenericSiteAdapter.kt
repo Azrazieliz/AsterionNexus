@@ -44,6 +44,8 @@ class GenericSiteAdapter(private val http: HttpClient) : SourceAdapter {
             yield(toGallery(entity, url, entity.displayName))
             return@sequence
         }
+        if (!com.azrael.pixivdumpsync.AdultGalleryActions.automaticCatalogAllowed(url))
+            throw AdapterException(com.azrael.pixivdumpsync.AdultGalleryActions.AUTOMATION_RESTRICTED)
         if (entity.kind == "gallery_only") {
             val doc = documentWithRetry(url)
             val host = URI(url).host.lowercase(Locale.ROOT)
@@ -116,7 +118,7 @@ class GenericSiteAdapter(private val http: HttpClient) : SourceAdapter {
             if (title == null) {
                 title = doc.selectFirst("h1")?.text()?.takeIf(String::isNotBlank)
                     ?: doc.title().ifBlank { gallery.title }
-                if(SelectedAlbumScope.owns(url)){
+                if(SelectedAlbumScope.owns(url) || GallerySiteOriginalExtractors.isStrictAlbum(url)){
                     // Publisher-selected OG description is article metadata,
                     // unlike related-card counts and pagination sidebars.
                     val description=doc.selectFirst(
@@ -173,7 +175,7 @@ class GenericSiteAdapter(private val http: HttpClient) : SourceAdapter {
                     "ErosBerry selected album exposed no first-party photo pages")
                 if(photoLinks.size>MAX_PHOTO_PAGES)throw AdapterException(
                     "ErosBerry album exceeds bounded photo-page capacity")
-                next=null
+                next=nextListingPage(doc, current, visitedAlbumPages)
                 continue
             }
             // Dedicated gallery publishers expose originals on the selected
@@ -218,7 +220,7 @@ class GenericSiteAdapter(private val http: HttpClient) : SourceAdapter {
             // text metadata. Preserve a nullable count, and verify each
             // actual archive image independently after download. Unknown
             // completeness must not be represented as a publisher match.
-            val expected=SelectedAlbumScope.advertisedCount(meta.title,gallery.title)
+            val expected=declaredAlbumPhotos ?: SelectedAlbumScope.advertisedCount(meta.title,gallery.title)
             val bridge=officialArchives.first()
             val normalized=URI(bridge).let{
                 URI(it.scheme,it.authority,it.path,null,null).toString()
@@ -269,7 +271,7 @@ class GenericSiteAdapter(private val http: HttpClient) : SourceAdapter {
             throw AdapterException("No original image files discovered in this album; " +
                 "the site may need login, JavaScript or a dedicated adapter.")
         }
-        if(SelectedAlbumScope.owns(url))
+        if(SelectedAlbumScope.owns(url) || GallerySiteOriginalExtractors.isStrictAlbum(url))
             SelectedAlbumScope.verifyAdvertisedCount(
                 declaredAlbumPhotos ?: SelectedAlbumScope.advertisedCount(
                     gallery.title,title.orEmpty(),gallery.canonicalUrl),
@@ -391,12 +393,16 @@ class GenericSiteAdapter(private val http: HttpClient) : SourceAdapter {
                 else path
             }
         val currentIndex = pageNumber(currentUri)
+        fun listingIdentity(uri: URI): List<String> = uri.rawQuery.orEmpty().split('&')
+            .filter { it.isNotBlank() && it.substringBefore('=').lowercase(Locale.ROOT) !in PAGE_QUERY_KEYS }
+            .sorted()
+        val selectedIdentity = listingIdentity(currentUri)
         val links = doc.select("a[href],link[rel=next][href]").mapNotNull { anchor ->
             val href = anchor.absUrl("href").ifBlank {
                 absolute(current, anchor.attr("href")).orEmpty()
             }
             val uri = runCatching { URI(href) }.getOrNull() ?: return@mapNotNull null
-            if (href in visited ||
+            if (href in visited || selectedIdentity != listingIdentity(uri) ||
                 com.azrael.pixivdumpsync.SiteControls.key(href) !=
                     com.azrael.pixivdumpsync.SiteControls.key(current))
                 return@mapNotNull null
@@ -422,6 +428,8 @@ class GenericSiteAdapter(private val http: HttpClient) : SourceAdapter {
         return links.minWithOrNull(compareBy<Triple<Int,Int,String>> { it.first }
             .thenBy { it.second })?.third
     }
+
+    private val PAGE_QUERY_KEYS = setOf("page", "paged", "p", "offset")
 
     private fun pageNumber(uri: URI): Int {
         val raw = uri.query.orEmpty()

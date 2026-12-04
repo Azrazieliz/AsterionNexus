@@ -10,6 +10,7 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
 import org.jsoup.Jsoup
+import org.jsoup.nodes.DataNode
 import org.jsoup.nodes.Document
 import java.io.BufferedInputStream
 import java.io.File
@@ -76,15 +77,9 @@ internal class AdaptiveProviderTransport(
     override fun page(address: String): Document =
         request(address, address, page = true).use { response ->
             val type = response.header("Content-Type").orEmpty().lowercase()
-            val total = response.body?.contentLength() ?: -1
-            if (response.code != 200 || total > MAX_HTML ||
-                type.isNotEmpty() && !type.contains("html"))
+            if (response.code != 200 || type.isNotEmpty() && !type.contains("html"))
                 throw AdapterException("Expected a complete HTML page at ${response.request.url.host}")
-            val body = response.body ?: throw AdapterException("Provider returned an empty page")
-            val source = body.source()
-            if (source.request(MAX_HTML.toLong() + 1))
-                throw AdapterException("Provider page exceeded the inspection size limit")
-            val html = source.readString(body.contentType()?.charset() ?: Charsets.UTF_8)
+            val html = boundedText(response, MAX_HTML)
             val doc = Jsoup.parse(html, response.request.url.toString())
             if (com.asterion.videoflow.WebDiscovery.accessChallenge(doc))
                 throw AdapterException("The website requires verification in its own browser session")
@@ -94,12 +89,36 @@ internal class AdaptiveProviderTransport(
     override fun rendered(address: String): Document? {
         if (!AdaptiveProviderUrl.sameProvider(provider, address) || !SiteSession.bound(context, address))
             return null
-        val content = com.azrael.pixivdumpsync.BrowserPageFetch.html(context, address)
+        val observed = linkedSetOf<String>()
+        val content = com.azrael.pixivdumpsync.BrowserPageFetch.html(context, address, null, observed)
         if (content.length > MAX_HTML) throw AdapterException("Rendered page exceeded the inspection size limit")
         val doc = Jsoup.parse(content, address)
         if (com.asterion.videoflow.WebDiscovery.accessChallenge(doc))
             throw AdapterException("The website is still waiting for session verification")
+        val api = synchronized(observed) { observed.toList() }
+        for (endpoint in api) {
+            val json = try {
+                request(endpoint, address, page = true, json = true).use {
+                    if (it.header("Content-Type").orEmpty().contains("json", true)) boundedText(it, 200_000)
+                    else null
+                }
+            } catch (e: HttpStatusException) {
+                if (e.code == 429) throw e
+                null
+            }
+            if (json != null)
+                doc.head().appendElement("script").attr("type", "application/ld+json")
+                    .appendChild(DataNode(json))
+        }
         return doc
+    }
+
+    private fun boundedText(response: Response, limit: Int): String {
+        val body = response.body ?: throw AdapterException("Provider returned an empty page")
+        val source = body.source()
+        if (body.contentLength() > limit || source.request(limit.toLong() + 1))
+            throw AdapterException("Provider page exceeded the inspection size limit")
+        return source.readString(body.contentType()?.charset() ?: Charsets.UTF_8)
     }
 
     override fun verify(candidate: AdaptiveCandidate): AdaptiveOriginal? =
@@ -121,6 +140,9 @@ internal class AdaptiveProviderTransport(
             if (!runCatching {
                     OriginalPayloadVerifier.verify(candidate.kind, size, bytes, bytes.size)
                 }.isSuccess) return null
+            val detected = OriginalPayloadVerifier.detectedMime(bytes) ?: return null
+            val declaredFamily = type.substringBefore('/')
+            if (declaredFamily in setOf("image", "video") && declaredFamily != detected.substringBefore('/')) return null
             if (candidate.kind == MediaKind.IMAGE) {
                 val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
                 BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
@@ -130,7 +152,7 @@ internal class AdaptiveProviderTransport(
                     (candidate.advertisedWidth ?: 0) > width)
                     return null
                 AdaptiveOriginal(candidate, bounds.outMimeType ?: type, width, height, total)
-            } else AdaptiveOriginal(candidate, type, expectedBytes = total)
+            } else AdaptiveOriginal(candidate, detected, expectedBytes = total)
         }
 
     fun open(media: MediaRef): GalleryMediaResponse {
@@ -159,6 +181,7 @@ internal class AdaptiveProviderTransport(
         address: String,
         referer: String,
         page: Boolean = false,
+        json: Boolean = false,
         range: Boolean = false,
         transfer: Boolean = false
     ): Response {
@@ -178,6 +201,7 @@ internal class AdaptiveProviderTransport(
             val request = Request.Builder().url(current)
                 .header("User-Agent", HttpClient.USER_AGENT)
                 .header("Accept-Encoding", "identity")
+            if (json) request.header("Accept", "application/json,application/ld+json")
             if (range) request.header("Range", "bytes=0-${PROBE_BYTES - 1}")
             if (!page) {
                 // A third-party CDN gets only the publisher's origin.
@@ -228,11 +252,33 @@ internal class AdaptiveProviderTransport(
             .readTimeout(45, TimeUnit.SECONDS).build()
 
         fun verifyFile(file: File, media: MediaRef) {
-            if (media.kind != MediaKind.IMAGE) return
-            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-            BitmapFactory.decodeFile(file.path, bounds)
-            if (bounds.outWidth != media.expectedOriginalWidth || bounds.outHeight != media.expectedOriginalHeight)
-                throw AdapterException("Image dimensions changed after provider verification")
+            when (media.kind) {
+                MediaKind.IMAGE -> {
+                    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                    BitmapFactory.decodeFile(file.path, bounds)
+                    if (bounds.outWidth != media.expectedOriginalWidth || bounds.outHeight != media.expectedOriginalHeight)
+                        throw AdapterException("Image dimensions changed after provider verification")
+                    val sampled = BitmapFactory.Options().apply {
+                        inSampleSize = Integer.highestOneBit((maxOf(bounds.outWidth, bounds.outHeight) / 512).coerceAtLeast(1))
+                    }
+                    BitmapFactory.decodeFile(file.path, sampled)?.recycle()
+                        ?: throw AdapterException("Original image payload could not be decoded")
+                }
+                MediaKind.VIDEO -> {
+                    val mediaInfo = android.media.MediaMetadataRetriever()
+                    try {
+                        mediaInfo.setDataSource(file.path)
+                        val duration = mediaInfo.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_DURATION)
+                            ?.toLongOrNull() ?: 0
+                        val width = mediaInfo.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)
+                            ?.toIntOrNull() ?: 0
+                        if (duration <= 0 || width <= 0) throw AdapterException("Original video has no playable video track")
+                    } finally {
+                        mediaInfo.release()
+                    }
+                }
+                MediaKind.ARCHIVE -> Unit
+            }
         }
     }
 }

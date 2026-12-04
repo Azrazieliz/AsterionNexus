@@ -96,6 +96,20 @@ class AdaptiveProviderEngineTest {
         assertFalse(AdaptiveProviderUrl.sameProvider(root, "https://gallery.example.other.example/"))
     }
 
+    @Test fun selectedStructuredGalleryIgnoresUnrelatedImageObjectsAndThumbnails() {
+        evidence.pages[first] = """
+            <script type="application/ld+json">{"@graph":[
+              {"@type":"ImageGallery","url":"$first","associatedMedia":[
+                {"@type":"ImageObject","contentUrl":"/image?id=177","width":1600,"thumbnailUrl":"/preview.jpg"}]},
+              {"@type":"ImageObject","url":"$second","contentUrl":"/unrelated.jpg"}
+            ]}</script>
+        """
+        val result = engine.catalog(first, emptyList())
+        val media = engine.album(first, first, listOf(result.recipe)).originals.single().candidate
+        assertEquals("${root}image?id=177", media.url)
+        assertEquals(setOf(media.url), evidence.probed.toSet())
+    }
+
     private inner class Publisher : AdaptiveEvidence {
         val pages = mutableMapOf<String, String>()
         val invalid = mutableSetOf<String>()

@@ -103,7 +103,7 @@ object SourceIndexPanel {
         // provider backfill. Display separately from actually checked sources.
         val native=sources.count{it.enabled && it.adapter=="native"}
         val checked=sources.count{it.enabled &&
-            it.adapter in setOf("generic", AdaptiveProviderActions.ADAPTER) && it.lastCheck>0 && it.error.isNullOrEmpty()}
+            it.adapter in SourceIndex.catalogAdapters && it.lastCheck>0 && it.error.isNullOrEmpty()}
         val problems=sources.count{!it.error.isNullOrEmpty()}
         val accounts=sources.count{it.enabled &&
             com.azrael.galleryflow.SiteSession.bound(a,it.url)}
@@ -408,8 +408,9 @@ object SourceIndexPanel {
                 root.removeAllViews()
                 root.addView(ui.text(a,name,15f,ui.white,true),ui.lp(a,2))
                 val issues=group.mapNotNull{it.error?.takeIf(String::isNotBlank)}
-                val checked=group.filter{it.adapter=="generic" && it.lastCheck>0}
+                val checked=group.filter{it.adapter in SourceIndex.catalogAdapters && it.lastCheck>0}
                 val progress=when{
+                    !AdultGalleryActions.automaticCatalogAllowed(site.url)->AdultGalleryActions.AUTOMATION_RESTRICTED
                     issues.isNotEmpty()->"ERROR · "+issues.first().take(110)
                     checked.isNotEmpty()->"Indexed "+
                         checked.sumOf{it.discovered}+" observed items · "+
@@ -427,6 +428,7 @@ object SourceIndexPanel {
                     text="Sync"
                     textSize=12f
                     setTextColor(ui.white)
+                    isEnabled=AdultGalleryActions.automaticCatalogAllowed(site.url)
                     isChecked=SiteControls.sync(a,site.url,
                         group.any{it.enabled})
                     contentDescription="Sync new items on "+name

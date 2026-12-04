@@ -107,7 +107,7 @@ internal class AdaptiveGalleryAdapter(private val context: Context) : SourceAdap
  * the current recipe and its rollback copy is a single synchronous write.
  * A slower concurrent inspection cannot overwrite a newer verified repair.
  */
-private object AdaptiveRecipeHistory {
+internal object AdaptiveRecipeHistory {
     private const val FILE = "nexus_verified_provider_recipes_v1"
 
     data class Snapshot(

@@ -1022,6 +1022,7 @@ internal object SourceIndexParser {
 }
 
 object SourceIndex {
+    internal val catalogAdapters = setOf("generic", AdaptiveProviderActions.ADAPTER, AdultGalleryActions.INDEX_ADAPTER)
     private const val RECURRING_ID=48531
     internal const val CATCHUP_ID=48532
     private const val STATE="asterion_source_index_cursor"
@@ -1094,6 +1095,11 @@ object SourceIndex {
             // variants. Keep their identities and progress while assigning
             // every torrent publisher to the same native module.
             for(record in db.sources()) {
+                if (AdultGalleryActions.owns(record.url)) {
+                    if (record.area != "ADULT") db.migrateArea(record.url, "ADULT")
+                    if (record.adapter != AdultGalleryActions.INDEX_ADAPTER)
+                        db.setAdapter(record.url, AdultGalleryActions.INDEX_ADAPTER)
+                }
                 if(SiteControls.key(record.url) in setOf(
                         "xxxclub.to","onejav.com","sukebei.nyaa.si")) {
                     db.migrateArea(record.url,"TORRENTS")
@@ -1126,11 +1132,12 @@ object SourceIndex {
                     else->"CREATORS"
                 }
                 val publisherHost=SiteControls.key(url)
-                val actualArea=if(publisherHost in setOf(
+                val actualArea=if (AdultGalleryActions.owns(url)) "ADULT" else if(publisherHost in setOf(
                         "xxxclub.to","onejav.com","sukebei.nyaa.si"))
                     "TORRENTS" else area
                 db.add(url,URI(url).host.orEmpty(),actualArea,
-                    if(publisherHost in setOf("xxxclub.to","onejav.com",
+                    if (AdultGalleryActions.owns(url)) AdultGalleryActions.INDEX_ADAPTER
+                    else if(publisherHost in setOf("xxxclub.to","onejav.com",
                             "sukebei.nyaa.si") ||
                         type in setOf("PIXIV","X","COSPLAY","VIDEO") ||
                         (type=="BOOKS" && NovelEpubParser.supportedSeries(url)))
@@ -1208,6 +1215,7 @@ object SourceIndex {
                             db.clearStaleNativePreviewError(site.url)
                     }
                     all.filterNot{
+                        !AdultGalleryActions.automaticCatalogAllowed(it.url) ||
                         (area=="COSPLAY" && it.adapter=="native") ||
                         // OneJAV is a torrent feed, not a video-thumbnail site.
                         // Its native adapter owns authentication and history;
@@ -1312,7 +1320,7 @@ object SourceIndex {
         if(ProviderRetirement.isRetired(address) || !AppPower.enabled(app))return
         val source=SourceIndexDb(app).use{db->db.sources().firstOrNull{it.url==address}}
             ?:return
-        if(!manual && (!source.enabled || source.adapter !in setOf("generic", AdaptiveProviderActions.ADAPTER)))return
+        if(!manual && (!source.enabled || source.adapter !in catalogAdapters))return
         if(!manual){
             // Preserve the targeted nature of a live check. A non-manual
             // request must never expand into a scan of all module sources.
@@ -1390,7 +1398,7 @@ object SourceIndex {
             }
             val all=SourceIndexDb(context).use{it.sources().filter{source->
                 source.enabled && SiteControls.any(context,source.url) &&
-                    source.adapter in setOf("generic", AdaptiveProviderActions.ADAPTER) &&
+                    source.adapter in catalogAdapters &&
                     (area==null||area==source.area)
             }}
             // Pending post details and original enqueue retries must keep
@@ -1596,9 +1604,12 @@ object SourceIndex {
         val source=SourceIndexDb(context).use{db->
             db.sources().firstOrNull{it.url==address}
         }?:error("Site is not registered")
-        require(source.adapter=="generic"){"This provider uses a native scanner"}
+        require(source.adapter in catalogAdapters){"This provider uses a native scanner"}
         try{
             scanOne(context,source,stop,true)
+            // Dedicated gallery providers are only indexed here. All their
+            // originals go through exact GalleryFlow requests.
+            if (source.adapter != "generic") return
             if(stop())return
             // Follow the source's actual detail links and queue originals,
             // rather than treating a count of HTML pages as a completed backfill.
@@ -1673,6 +1684,8 @@ object SourceIndex {
                         stop:()->Boolean={false},manual:Boolean=false,
                         previewOnly:Boolean=false){
         if(ProviderRetirement.isRetired(source.url))return
+        if (!AdultGalleryActions.automaticCatalogAllowed(source.url))
+            throw IllegalStateException(AdultGalleryActions.AUTOMATION_RESTRICTED)
         if (source.adapter == AdaptiveProviderActions.ADAPTER) {
             AdaptiveProviderActions.scan(context, source, stop, manual, previewOnly)
             return

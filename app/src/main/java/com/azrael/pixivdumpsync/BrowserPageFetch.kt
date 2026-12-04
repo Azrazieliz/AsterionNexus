@@ -62,7 +62,13 @@ object BrowserPageFetch {
         return uri.scheme=="https" && uri.userInfo==null &&
             uri.port==-1 && (host in publicBrowserHosts || selectedPornhub)
     }
-    fun html(context:Context,url:String,playerReferer:String?=null):String {
+    fun html(context:Context,url:String,playerReferer:String?=null):String =
+        html(context, url, playerReferer, null)
+
+    internal fun html(
+        context: Context, url: String, playerReferer: String?,
+        observedJson: MutableSet<String>?
+    ): String {
         com.asterion.videoflow.NetworkRoute.requireVpn(context,url)
         val attestedFrame=playerReferer?.let{
             com.asterion.videoflow.SiteSpecificOriginalSources
@@ -253,6 +259,18 @@ object BrowserPageFetch {
                 override fun shouldInterceptRequest(
                     v:WebView,request:WebResourceRequest
                 ):android.webkit.WebResourceResponse? {
+                    if (observedJson != null && !request.isForMainFrame && request.method == "GET") {
+                        val address = request.url.toString()
+                        val acceptsJson = request.requestHeaders.entries.any {
+                            it.key.equals("Accept", true) && it.value.contains("application/json", true)
+                        }
+                        if ((acceptsJson || request.url.path.orEmpty().endsWith(".json", true)) &&
+                            com.azrael.galleryflow.AdaptiveProviderUrl.sameProvider(url, address)) {
+                            synchronized(observedJson) {
+                                if (observedJson.size < 4) observedJson.add(address)
+                            }
+                        }
+                    }
                     if(selectedRecordingFrame){
                         val media=request.url.toString()
                         val referer=request.requestHeaders.entries.firstOrNull{

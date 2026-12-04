@@ -3,6 +3,8 @@ package com.azrael.pixivdumpsync
 import org.jsoup.Jsoup
 import org.junit.Assert.*
 import org.junit.Test
+import com.azrael.galleryflow.GenericSiteAdapter
+import com.azrael.galleryflow.HttpClient
 
 /** First-party album admission across all three owner-approved photo sites.
  * No media is transferred by these parser fixtures. */
@@ -61,5 +63,17 @@ class AdultGalleryProviderIntegrationTest {
                 </main>""",source)
             assertTrue(SourceIndexParser.entries(doc,source,"ADULT",123L).isEmpty())
         }
+    }
+
+    @Test fun onlyPaginationOfTheSelectedGalleryCanAdvance() {
+        val selected = "https://en.girlstop.info/psto.php?id=258008"
+        val document = Jsoup.parse("""
+            <a rel=next href="/psto.php?id=258009">Next album</a>
+            <a rel=next href="/psto.php?page=2&id=258008">Next page of this album</a>
+        """, selected)
+        assertEquals("https://en.girlstop.info/psto.php?page=2&id=258008",
+            GenericSiteAdapter(HttpClient()).nextListingPage(document, selected, setOf(selected)))
+        assertFalse(AdultGalleryActions.automaticCatalogAllowed(selected))
+        assertTrue(AdultGalleryActions.automaticCatalogAllowed("https://www.pornpics.com/popular/"))
     }
 }

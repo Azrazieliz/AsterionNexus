@@ -15,8 +15,13 @@ import com.azrael.galleryflow.SyncMode
  * engine, NOT VideoFlow. Keep one durable site entity and separate selected albums.
  */
 internal object AdultGalleryActions {
+    const val INDEX_ADAPTER = "adult_gallery"
     private val hosts = setOf("pornpics.com", "girlstop.info", "erosberry.com")
     fun owns(url: String): Boolean = SiteControls.key(url) in hosts
+    // Nexus #12 retains publisher browsing and exact album selection.
+    // GirlsTop has not authorized automated monitoring or backfill.
+    fun automaticCatalogAllowed(url: String): Boolean = SiteControls.key(url) != "girlstop.info"
+    const val AUTOMATION_RESTRICTED = "GirlsTop requires publisher permission for automated catalog checks and backfill."
 
     fun isAlbum(source: String, target: String): Boolean =
         owns(source) && SiteBackfillProfiles.recognizesGalleryPage(source, target)
@@ -29,9 +34,11 @@ internal object AdultGalleryActions {
     fun ensureIndex(context: Context, address: String) {
         val approved = site(address)
         SourceIndexDb(context).use { db ->
-            if(db.sources().none { it.area == "ADULT" &&
-                SiteControls.key(it.url) == SiteControls.key(approved.url) })
-                db.add(approved.url, approved.name, "ADULT", "generic")
+            db.add(approved.url, approved.name, "ADULT", INDEX_ADAPTER)
+            db.sources().filter { SiteControls.key(it.url) == SiteControls.key(approved.url) }.forEach {
+                if (it.area != "ADULT") db.migrateArea(it.url, "ADULT")
+                if (it.adapter != INDEX_ADAPTER) db.setAdapter(it.url, INDEX_ADAPTER)
+            }
         }
     }
 
@@ -61,6 +68,7 @@ internal object AdultGalleryActions {
                         album: String? = null, title: String? = null): String {
         val approved = site(address)
         if(!AppPower.enabled(context)) return "Downloads are paused"
+        if (album == null && !automaticCatalogAllowed(approved.url)) return AUTOMATION_RESTRICTED
         if(album != null) require(isAlbum(approved.url, album)) {
             "Select an individual first-party photo album, not a category or model"
         }

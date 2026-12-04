@@ -38,6 +38,7 @@ grep -F 'AST_SIM: EMBEDDED_OK' nexus-android-instrumentation.txt
 grep -F 'AST_SIM: DONOR_MIGRATION_OK' nexus-android-instrumentation.txt
 grep -F 'AST_SIM: CORE_LEGACY_RECOVERY_OK' nexus-android-instrumentation.txt
 grep -F 'AST_SIM: DISCOVERY_CATALOGUE_OK' nexus-android-instrumentation.txt
+grep -F 'AST_SIM: ADAPTIVE_PROVIDER_RECIPE_AND_ORIGINAL_OK' nexus-android-instrumentation.txt
 grep -F 'AST_SIM: NATIVE_INFERENCE_CANCELLATION_OK' nexus-android-instrumentation.txt
 grep -F 'AST_SIM: ARTWORK_STAGING_RECOVERY_OK' nexus-android-instrumentation.txt
 grep -F 'AST_SIM: PIXIV_PUBLICATION_AUTHORIZATION_OK' nexus-android-instrumentation.txt
@@ -79,3 +80,12 @@ tail -n 25 nexus-android-instrumentation.txt
 test "$restart_exit" = 0
 grep -F 'AST_SIM: PERSISTENT_PREVIEW_PROCESS_RESTART_OK' nexus-android-instrumentation.txt
 if grep -Fq 'FATAL EXCEPTION' nexus-android-crashes.txt; then cat nexus-android-crashes.txt; exit 1; fi
+
+# Independent live qualification uses a published NASA photograph and the
+# same adaptive catalog, selected-original transfer, and readback as Nexus.
+timeout --signal=TERM --kill-after=10s 180s adb shell am instrument -w -r \
+  -e nexus_live_adaptive true com.asterion.nexus.testphone1111.test/com.azrael.pixivdumpsync.DeviceTransferSimulation \
+  | tee nexus-android-live-adaptive.txt
+if ! grep -F 'AST_SIM: ADAPTIVE_PUBLIC_ORIGINAL_REOPENED_OK' nexus-android-live-adaptive.txt; then
+    grep -E 'AST_SIM: ADAPTIVE_PUBLIC_ORIGINAL_EXTERNAL_HTTP_[0-9]+' nexus-android-live-adaptive.txt
+fi

@@ -1,5 +1,8 @@
 package com.azrael.galleryflow
 
+import org.json.JSONArray
+import org.json.JSONObject
+import org.json.JSONTokener
 import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
 import java.net.URI
@@ -87,7 +90,7 @@ internal class AdaptiveProviderEngine(
         fun detail(card: AdaptiveCard): Document? {
             if (card.url in detailPages) return detailPages[card.url]
             if (detailPages.size >= MAX_CATALOG_SAMPLES) return null
-            return availablePage(card.url).also { detailPages[card.url] = it }
+            return detailPage(card.url).also { detailPages[card.url] = it }
         }
         val title = title(page)
         progress("Testing publisher media")
@@ -147,8 +150,10 @@ internal class AdaptiveProviderEngine(
         val listingSelector = saved.firstOrNull()?.listingSelector
         val corroborating = if (listingSelector == null) null else {
             val listing = availablePage(root) ?: return null
-            cards(listing, listingSelector).firstOrNull { it.url != page.location() }
-                ?.let { availablePage(it.url) }
+            val entries = cards(listing, listingSelector).ifEmpty {
+                evidence.rendered(listing.location())?.let { cards(it, listingSelector) }.orEmpty()
+            }
+            entries.firstOrNull { it.url != page.location() }?.let { detailPage(it.url) }
         }
         for (candidate in candidateRules(page)) {
             if (saved.isNotEmpty() && saved.none { it.kind == candidate.kind }) continue
@@ -183,7 +188,7 @@ internal class AdaptiveProviderEngine(
             }
             val next = if (recipe.kind == MediaKind.IMAGE) next(page) else null
             if (next == null) break
-            page = availablePage(next) ?: return null
+            page = detailPage(next) ?: return null
         }
         val advertised = SelectedAlbumScope.advertisedCount(title(first),
             first.selectFirst("meta[property=og:description],meta[name=description]")
@@ -198,6 +203,12 @@ internal class AdaptiveProviderEngine(
     } catch (e: HttpStatusException) {
         if (e.code !in setOf(404, 410)) throw e
         null
+    }
+
+    private fun detailPage(url: String): Document? {
+        val page = availablePage(url) ?: return null
+        if (candidateRules(page).any { originals(page, it).isNotEmpty() }) return page
+        return evidence.rendered(page.location()) ?: page
     }
 
     private fun verify(candidate: AdaptiveCandidate): AdaptiveOriginal? = try {
@@ -224,6 +235,8 @@ internal class AdaptiveProviderEngine(
             .groupingBy { it }.eachCount().entries.sortedByDescending { it.value }.take(8)
         for ((scope, _) in imageScopes) yield(AdaptiveRecipe(null, "$scope img", MediaKind.IMAGE))
         if (imageScopes.isNotEmpty()) yield(AdaptiveRecipe(null, "main img, article img", MediaKind.IMAGE))
+        if (page.selectFirst(STRUCTURED) != null)
+            yield(AdaptiveRecipe(null, STRUCTURED, MediaKind.IMAGE))
         for (kind in listOf(MediaKind.ARCHIVE, MediaKind.VIDEO)) {
             val selector = if (kind == MediaKind.VIDEO) "video, a[download][href]" else "a[download][href], a[rel=original][href]"
             yield(AdaptiveRecipe(null, selector, kind))
@@ -269,23 +282,77 @@ internal class AdaptiveProviderEngine(
 
     private fun originals(page: Document, rule: AdaptiveRecipe): List<AdaptiveCandidate> {
         val url = page.location()
+        if (rule.originalSelector == STRUCTURED)
+            return structuredImages(page).distinctBy { mediaIdentity(it.url) }.take(MAX_ALBUM_ORIGINALS + 1)
         val found = page.select(rule.originalSelector).asSequence().filterNot(::ignored)
             .mapNotNull { node ->
                 when (rule.kind) {
                     MediaKind.IMAGE -> image(node, url)
                     MediaKind.ARCHIVE -> media(node.attr("href"), url, rule.kind)
-                        ?.takeIf { ARCHIVE.containsMatchIn(URI(it.url).path.orEmpty()) }
+                        ?.takeIf { ARCHIVE.containsMatchIn(URI(it.url).path.orEmpty()) ||
+                            ARCHIVE.containsMatchIn(node.attr("download")) || node.attr("type") == "application/zip" }
                     MediaKind.VIDEO -> {
                         val variants = if (node.normalName() == "video")
-                            (listOf(node) + node.select("source[src]")).mapNotNull {
-                                media(it.attr("src"), url, rule.kind)
-                            } else listOfNotNull(media(node.attr("href"), url, rule.kind))
-                        variants.filter { VIDEO.containsMatchIn(URI(it.url).path.orEmpty()) }
-                            .distinctBy { it.url }.singleOrNull()
+                            (listOf(node) + node.select("source[src]")).mapNotNull { source ->
+                                video(source, source.attr("src"), url)
+                            } else listOfNotNull(video(node, node.attr("href"), url))
+                        variants.distinctBy { it.url }.singleOrNull()
                     }
                 }
             }.distinctBy { mediaIdentity(it.url) }.take(MAX_ALBUM_ORIGINALS + 1).toList()
         return if (rule.kind == MediaKind.IMAGE) found else found.singleOrNull()?.let(::listOf).orEmpty()
+    }
+
+    private fun video(node: Element, link: String, page: String): AdaptiveCandidate? =
+        media(link, page, MediaKind.VIDEO)?.takeIf {
+            VIDEO.containsMatchIn(URI(it.url).path.orEmpty()) ||
+                node.attr("type").substringBefore(';') in setOf("video/mp4", "video/webm", "video/quicktime")
+        }
+
+    private fun structuredImages(page: Document): List<AdaptiveCandidate> {
+        fun objects(value: Any?): List<JSONObject> = when (value) {
+            is JSONObject -> listOf(value)
+            is JSONArray -> (0 until minOf(value.length(), MAX_ALBUM_ORIGINALS + 1))
+                .mapNotNull { value.optJSONObject(it) }
+            else -> emptyList()
+        }
+        fun namedPage(record: JSONObject): Boolean {
+            val pageRef = record.opt("mainEntityOfPage")
+            val identity = when (pageRef) {
+                is JSONObject -> pageRef.optString("@id").ifBlank { pageRef.optString("url") }
+                is String -> pageRef
+                else -> record.optString("url")
+            }
+            return AdaptiveProviderUrl.resolve(page.location(), identity) == page.location()
+        }
+        val images = mutableListOf<AdaptiveCandidate>()
+        for (script in page.select(STRUCTURED).take(12)) {
+            val data = script.data()
+            if (data.length !in 2..200_000) continue
+            val roots = objects(runCatching { JSONTokener(data).nextValue() }.getOrNull())
+            for (record in roots.flatMap { listOf(it) + objects(it.opt("@graph")) }) {
+                if (!namedPage(record)) continue
+                val items = when (record.optString("@type")) {
+                    "ImageObject" -> listOf(record)
+                    "ImageGallery" -> objects(record.opt("associatedMedia")) + objects(record.opt("image"))
+                    "WebPage" -> objects(record.opt("mainEntity")).flatMap { item ->
+                        when (item.optString("@type")) {
+                            "ImageGallery" -> objects(item.opt("associatedMedia")) + objects(item.opt("image"))
+                            "ImageObject" -> listOf(item)
+                            else -> emptyList()
+                        }
+                    }
+                    else -> emptyList()
+                }
+                for (item in items) {
+                    if (item.optString("@type") != "ImageObject") continue
+                    media(item.optString("contentUrl"), page.location(), MediaKind.IMAGE)?.let {
+                        images.add(it.copy(advertisedWidth = item.optInt("width").takeIf { width -> width > 0 }))
+                    }
+                }
+            }
+        }
+        return images
     }
 
     private fun image(node: Element, page: String): AdaptiveCandidate? {
@@ -351,6 +418,7 @@ internal class AdaptiveProviderEngine(
         private const val MAX_CATALOG_SAMPLES = 8
         private const val MAX_ALBUM_PAGES = 20
         private const val MAX_ALBUM_ORIGINALS = 160
+        private const val STRUCTURED = "script[type=application/ld+json]"
         private const val EXCLUDED = "nav,header,footer,aside,.related,.recommendations,.preview,.trailer,.teaser,.ads,.advertisement,[data-ad]"
         private val CSS_TOKEN = Regex("[A-Za-z_][A-Za-z0-9_-]{0,60}")
         private val ORIGINAL_ATTRIBUTES = listOf("data-full-src", "data-full", "data-original", "data-orig-file", "data-zoom-image")

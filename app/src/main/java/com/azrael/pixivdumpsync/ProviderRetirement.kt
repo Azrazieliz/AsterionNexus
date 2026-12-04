@@ -22,10 +22,32 @@ object ProviderRetirement {
         return retired.any { host==it || host.endsWith("."+it) }
     }
 
-    /** Idempotent and data-preserving: disable existing subscriptions only. */
+    /** Reconcile explicit provider decisions without removing saved albums or cursors. */
     fun disableExisting(context:Context) {
         val app=context.applicationContext
         val pref=app.getSharedPreferences("asterion_provider_retirements_v1",0)
+        if (pref.getBoolean("pornpics.com-disabled", false) &&
+            !pref.getBoolean("pornpics.com-reactivated-v1", false)) {
+            val canonical = "https://www.pornpics.com/"
+            val enabled = SiteControls.sync(app, canonical, default = true)
+            val live = SiteControls.explicitlyEnabled(app, canonical)
+            val restored = runCatching {
+                SourceIndexDb(app).use { db ->
+                    db.sources().filter { SiteControls.key(it.url) == "pornpics.com" }.forEach {
+                        db.enable(it.url, enabled)
+                        db.setAdapter(it.url, AdultGalleryActions.INDEX_ADAPTER)
+                    }
+                }
+                com.azrael.galleryflow.GalleryDb(app).use { db ->
+                    db.listEntities().filter { it.kind == "site" &&
+                        SiteControls.key(it.canonicalUrl) == "pornpics.com" }.forEach {
+                        db.setSelected(it.source, it.entityId, enabled)
+                        db.setLiveEnabled(it.source, it.entityId, live)
+                    }
+                }
+            }.isSuccess
+            if (restored) pref.edit().putBoolean("pornpics.com-reactivated-v1", true).commit()
+        }
         // Archivebate is explicitly restored by the owner. Older releases
         // disabled saved Archivebate subscriptions through this migration
         // ledger; restore them once without disturbing any other provider.
