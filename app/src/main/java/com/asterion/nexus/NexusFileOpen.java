@@ -20,7 +20,9 @@ public final class NexusFileOpen {
             FgTeraboxClient.mime(title==null?"":title):mime;
         resolved=NexusRegistry.canonicalComicMime(title,resolved);
         Intent intent;
-        if(NexusGltfActivity.supports(resolved,title)){
+        if(NexusAsterionPackage.supports(title,resolved)){
+            intent=new Intent(activity,NexusAsterionPackageActivity.class);
+        }else if(NexusGltfActivity.supports(resolved,title)){
             intent=new Intent(activity,NexusGltfActivity.class);
         }else if(NexusMesh.supported(resolved,title)){
             intent=new Intent(activity,NexusMeshActivity.class);
@@ -45,6 +47,7 @@ public final class NexusFileOpen {
             return;
         }
         intent.setDataAndType(uri,resolved);
+        intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
         intent.putExtra("title",title);
         if(positionMs>0)intent.putExtra("nexus_position_ms",positionMs);
         activity.startActivity(intent);

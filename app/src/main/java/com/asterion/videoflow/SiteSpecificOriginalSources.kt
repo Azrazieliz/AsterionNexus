@@ -55,6 +55,7 @@ internal object SiteSpecificOriginalSources {
         "3dhentaix.com","uncensoredhentai.xxx")
     internal fun host(url:String):String=runCatching {
         URI(url).host.orEmpty().lowercase(Locale.ROOT).removePrefix("www.")
+            .let{if(it=="javideo.si")"javideo.net" else it}
     }.getOrDefault("")
     fun owns(url:String)=host(url) in owners
     /** File-hosting landing pages are not MP4 media even if their title

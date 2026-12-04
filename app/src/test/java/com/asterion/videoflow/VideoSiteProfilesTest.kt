@@ -5,6 +5,46 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class VideoSiteProfilesTest {
+    @Test fun ownerRequestedVideoProvidersRetainVerifiedSelectedPageRoutes(){
+        assertTrue(VideoSiteProfiles.isVideoPage(
+            "https://dsysav.com/en/watch?v=MxWT7NmlUoT"))
+        assertTrue(VideoSiteProfiles.isVideoPage(
+            "https://jav.guru/1076295/start-663-sample-post/"))
+        assertTrue(VideoSiteProfiles.isVideoPage(
+            "https://en.xchina.co/video/6b00b2b6032b1"))
+        assertTrue(VideoSiteProfiles.isVideoPage(
+            "https://javideo.net/en/fc2ppv-5010565"))
+        assertTrue(VideoSiteProfiles.isVideoPage(
+            "https://javideo.si/en/dvaj-724-mosaic"))
+        assertTrue(VideoSiteProfiles.sameProvider(
+            "https://javideo.net/en/", "https://javideo.si/en/dvaj-724-mosaic"))
+        assertTrue(PublisherOriginalExtractors.owns(
+            "https://javideo.si/en/fc2ppv-5010565"))
+        assertEquals("javideo.net",NetworkRoute.siteKey(
+            "https://javideo.si/en/fc2ppv-5010565"))
+        assertFalse(PublisherOriginalExtractors.owns(
+            "https://javideo.si.attacker.example/en/fc2ppv-5010565"))
+        assertFalse(VideoSiteProfiles.isVideoPage(
+            "https://javideo.si/en/contact"))
+        assertFalse(VideoSiteProfiles.sameProvider(
+            "https://javideo.net/en/", "https://javideo.si.attacker.example/en/dvaj-724"))
+    }
+
+    @Test fun liveDSYSAVRedirectAndJavideoMirrorKeepProviderIdentity(){
+        assertTrue(VideoSiteProfiles.isVideoPage(
+            "https://dsav.app/en/watch?v=MxWT7NmlUoT"))
+        assertTrue(VideoSiteProfiles.sameProvider(
+            "https://dsysav.com/en","https://dsav.app/en"))
+        assertEquals("dsysav.com",NetworkRoute.siteKey(
+            "https://dsav.app/en/watch?v=MxWT7NmlUoT"))
+        assertTrue(PublisherOriginalExtractors.owns(
+            "https://dsav.app/en/watch?v=MxWT7NmlUoT"))
+        assertFalse(VideoSiteProfiles.isVideoPage(
+            "https://dsav.app.evil.example/en/watch?v=MxWT7NmlUoT"))
+        assertTrue(VideoSiteProfiles.isVideoPage(
+            "https://javideo.si/en/fc2ppv-5010565"))
+    }
+
     @Test fun approvedFullPornerRecognizesOnlyRealWatchPages(){
         assertTrue(VideoSiteProfiles.isVideoPage(
             "https://fullporner.com/watch/6af501862f7835591446c7d3"))

@@ -11,7 +11,7 @@ import java.util.Locale
 object ProviderRetirement {
     // Both OMG aliases expose the same public 34/34 video identifiers as
     // FreePornVideos in the 2026-11-11 verified listing comparison.
-    private val retired=setOf("chaturbate.com","camstreams.tv","pornpics.com","celeb.st","onscreens.me","cums.net","pornhits.com","omg.porn","omg.xxx","recu.me",
+    private val retired=setOf("chaturbate.com","camstreams.tv","celeb.st","onscreens.me","cums.net","pornhits.com","omg.porn","omg.xxx","recu.me",
         "porntrex.com","xnxx.com","xvideos.com","peekvids.com","tnaflix.com",
         "mp4hentai.com","hentaihaven.xxx","helloporn.com","pornavhd.com",
         "avple.tv","4kgirl.com")
@@ -22,10 +22,32 @@ object ProviderRetirement {
         return retired.any { host==it || host.endsWith("."+it) }
     }
 
-    /** Idempotent and data-preserving: disable existing subscriptions only. */
+    /** Reconcile explicit provider decisions without removing saved albums or cursors. */
     fun disableExisting(context:Context) {
         val app=context.applicationContext
         val pref=app.getSharedPreferences("asterion_provider_retirements_v1",0)
+        if (pref.getBoolean("pornpics.com-disabled", false) &&
+            !pref.getBoolean("pornpics.com-reactivated-v1", false)) {
+            val canonical = "https://www.pornpics.com/"
+            val enabled = SiteControls.sync(app, canonical, default = true)
+            val live = SiteControls.explicitlyEnabled(app, canonical)
+            val restored = runCatching {
+                SourceIndexDb(app).use { db ->
+                    db.sources().filter { SiteControls.key(it.url) == "pornpics.com" }.forEach {
+                        db.enable(it.url, enabled)
+                        db.setAdapter(it.url, AdultGalleryActions.INDEX_ADAPTER)
+                    }
+                }
+                com.azrael.galleryflow.GalleryDb(app).use { db ->
+                    db.listEntities().filter { it.kind == "site" &&
+                        SiteControls.key(it.canonicalUrl) == "pornpics.com" }.forEach {
+                        db.setSelected(it.source, it.entityId, enabled)
+                        db.setLiveEnabled(it.source, it.entityId, live)
+                    }
+                }
+            }.isSuccess
+            if (restored) pref.edit().putBoolean("pornpics.com-reactivated-v1", true).commit()
+        }
         // Archivebate is explicitly restored by the owner. Older releases
         // disabled saved Archivebate subscriptions through this migration
         // ledger; restore them once without disturbing any other provider.

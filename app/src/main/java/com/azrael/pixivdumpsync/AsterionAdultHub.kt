@@ -65,6 +65,7 @@ object AsterionAdultHub {
     // A real source-owned media cover may precede native original indexing.
     // Exclude category/menu links and never claim a cover proves a download.
     internal fun publicMedia(url:String,title:String,cover:String):Boolean{
+        if(AdultGalleryActions.owns(url))return false // Album cards come from indexed source-owned sets.
         if(SiteControls.key(url) in setOf("onscreens.me","pimpbunny.com") &&
             !com.asterion.videoflow.VideoSiteProfiles.isVideoPage(url))
             return false
@@ -85,6 +86,9 @@ object AsterionAdultHub {
      * as if they were individual media. Never invent missing thumbnails.
      */
     internal fun realMedia(item:IndexedItem):Boolean {
+        if (AdaptiveProviderActions.isItem(item.kind)) return SourceIndexParser.safe(item.url)
+        if(item.area=="ADULT" && AdultGalleryActions.owns(item.source))
+            return AdultGalleryActions.isAlbum(item.source,item.url)
         if(item.area in setOf("ADULT","HENTAI","VIDEOS") &&
             SiteControls.key(item.source) in setOf("onscreens.me","pimpbunny.com") &&
             !com.asterion.videoflow.VideoSiteProfiles.isVideoPage(item.url))
@@ -516,8 +520,9 @@ object AsterionAdultHub {
                 }
             }
             val sync=Switch(a).apply{
-                text="Sync new videos"
+                text=if(AdultGalleryActions.owns(site.url)) "Sync new photo galleries" else "Sync new videos"
                 textSize=14f;setTextColor(ui.white)
+                isEnabled=AdultGalleryActions.automaticCatalogAllowed(site.url)
                 isChecked=SiteControls.sync(a,site.url,site.source?.enabled?:false)
                 contentDescription="Sync new videos from "+site.name
                 setOnCheckedChangeListener{_,enabled->
@@ -525,6 +530,12 @@ object AsterionAdultHub {
                     thread(name="asterion-site-sync"){
                         val app=a.applicationContext
                         val address=site.source?.url?:site.url
+                        if(enabled && AdultGalleryActions.owns(site.url)){
+                            AdultGalleryActions.ensureIndex(app,site.url)
+                            SiteControls.applyToEngines(app,site.url)
+                            AdultGalleryActions.checkNew(app,site.url)
+                            return@thread
+                        }
                         if(enabled){
                             SourceIndexDb(app).use{
                                 it.add(address,site.name,area,site.source?.adapter?:"native")
@@ -543,6 +554,10 @@ object AsterionAdultHub {
                 if(!AppPower.enabled(a))
                     Toast.makeText(a,"Resume first",Toast.LENGTH_SHORT).show()
                 else{
+                    if(AdultGalleryActions.owns(site.url))
+                        thread(name="asterion-adult-gallery-check"){
+                            runCatching{AdultGalleryActions.checkNew(a.applicationContext,site.url)}
+                        }
                     SourceIndex.refreshSitePreview(a.applicationContext,area,site.url){
                         a.runOnUiThread{if(!a.isFinishing&&!a.isDestroyed)refresh()}
                     }
@@ -565,7 +580,9 @@ object AsterionAdultHub {
                                 "generic")
                             db.sources().firstOrNull{it.url==site.url}
                         }
-                        if(src?.adapter=="native")
+                        if(AdultGalleryActions.owns(site.url))
+                            AdultGalleryActions.backfill(a,site.url)
+                        else if(src?.adapter=="native")
                             ProviderBackfillActions.request(a,src)
                         else if(SiteRunControl.start(a,src?.url?:site.url,area))
                             "History queued · "+site.name

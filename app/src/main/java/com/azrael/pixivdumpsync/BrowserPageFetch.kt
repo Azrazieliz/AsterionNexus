@@ -31,7 +31,7 @@ object BrowserPageFetch {
         "voe.sx","kamehaus.net",
         "streamtape.com","streamtape.to","streamtape.net",
         "streamtape.site","sbtape.com",
-        "hqpornerxxx.com","helloporn.com","javideo.net","play.javideo.net",
+        "hqpornerxxx.com","helloporn.com","javideo.net","javideo.si","play.javideo.net",
         "porneec.com","taiav.com","livecamrips.to",
         "hentaihaven.xxx","uncensoredhentai.xxx","mp4hentai.com","roshy.tv",
         "mirrored.to","upfiles.com","upfilesgo.com",
@@ -47,7 +47,7 @@ object BrowserPageFetch {
         // DSYSAV is a Next.js site: HTTP returns 200/10 KB but zero watch
         // anchors. Its first-party catalog appears only after authorized
         // browser JS requests; never index the empty SSR shell as success.
-        "dsysav.com")
+        "dsysav.com","dsav.app")
     fun publicEligible(url:String):Boolean {
         val uri=runCatching{java.net.URI(url)}.getOrNull()?:return false
         val host=uri.host.orEmpty().lowercase().removePrefix("www.")
@@ -62,7 +62,13 @@ object BrowserPageFetch {
         return uri.scheme=="https" && uri.userInfo==null &&
             uri.port==-1 && (host in publicBrowserHosts || selectedPornhub)
     }
-    fun html(context:Context,url:String,playerReferer:String?=null):String {
+    fun html(context:Context,url:String,playerReferer:String?=null):String =
+        html(context, url, playerReferer, null)
+
+    internal fun html(
+        context: Context, url: String, playerReferer: String?,
+        observedJson: MutableSet<String>?
+    ): String {
         com.asterion.videoflow.NetworkRoute.requireVpn(context,url)
         val attestedFrame=playerReferer?.let{
             com.asterion.videoflow.SiteSpecificOriginalSources
@@ -102,6 +108,13 @@ object BrowserPageFetch {
             return html
         }
         val host=Uri.parse(url).host.orEmpty().lowercase().removePrefix("www.")
+            .let{
+                when(it){
+                    "javideo.si"->"javideo.net"
+                    "dsav.app"->"dsysav.com"
+                    else->it
+                }
+            }
         val result=AtomicReference<String?>()
         val error=AtomicReference<String?>()
         val latch=CountDownLatch(1)
@@ -246,6 +259,18 @@ object BrowserPageFetch {
                 override fun shouldInterceptRequest(
                     v:WebView,request:WebResourceRequest
                 ):android.webkit.WebResourceResponse? {
+                    if (observedJson != null && !request.isForMainFrame && request.method == "GET") {
+                        val address = request.url.toString()
+                        val acceptsJson = request.requestHeaders.entries.any {
+                            it.key.equals("Accept", true) && it.value.contains("application/json", true)
+                        }
+                        if ((acceptsJson || request.url.path.orEmpty().endsWith(".json", true)) &&
+                            com.azrael.galleryflow.AdaptiveProviderUrl.sameProvider(url, address)) {
+                            synchronized(observedJson) {
+                                if (observedJson.size < 4) observedJson.add(address)
+                            }
+                        }
+                    }
                     if(selectedRecordingFrame){
                         val media=request.url.toString()
                         val referer=request.requestHeaders.entries.firstOrNull{
@@ -438,7 +463,9 @@ object BrowserPageFetch {
                             // initializes fluidPlayer around #flvv. Request
                             // the selected element's normal HTML5 source,
                             // never intercept unrelated browser requests.
-                            const selectedPlayerHost=location.hostname.replace(/^www\./,'');
+                            const selectedPlayerHost=location.hostname.replace(/^www\./,'')
+                                .replace(/^javideo\.si$/,'javideo.net')
+                                .replace(/^dsav\.app$/,'dsysav.com');
                             // The owner-selected UncensoredHentai NHPlayer
                             // /v/ page publishes exactly one /player.php
                             // server (keys i,s,vid). The ordinary first-party
@@ -823,7 +850,9 @@ object BrowserPageFetch {
                             // Keep only the exact selected publisher's
                             // documented player iframe. Never serialize ad,
                             // social/comment or recommendation iframe URLs.
-                            const publisher=location.hostname.replace(/^www\./,'');
+                            const publisher=location.hostname.replace(/^www\./,'')
+                                .replace(/^javideo\.si$/,'javideo.net')
+                                .replace(/^dsav\.app$/,'dsysav.com');
                             // Only a first-party selected page's own poster
                             // metadata, not a card from a related-video list.
                             // The compact browser snapshot previously stripped
@@ -1227,8 +1256,8 @@ object BrowserPageFetch {
                                         const params=[...link.searchParams.keys()];
                                         const id=link.searchParams.get('v')||'';
                                         if(link.protocol==='https:' &&
-                                            link.hostname.replace(/^www\./,'')===
-                                                'dsysav.com' &&
+                                            ['dsysav.com','dsav.app'].includes(
+                                                link.hostname.replace(/^www\./,'')) &&
                                             link.pathname==='/en/watch' &&
                                             params.length===1 && params[0]==='v' &&
                                             /^[A-Za-z0-9_-]{8,45}$/.test(id))

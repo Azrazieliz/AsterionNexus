@@ -52,6 +52,9 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -61,6 +64,9 @@ import com.ailm.android.runtime.StandaloneRuntime
 import com.ailm.android.runtime.LocalDatabase
 import com.ailm.android.runtime.FusionDatabaseRepository
 import com.azrael.pixivdumpsync.AsterionSearchHub
+import com.azrael.pixivdumpsync.AsterionSmartAdd
+import com.azrael.pixivdumpsync.AdaptiveProviderActions
+import com.azrael.pixivdumpsync.AdultGalleryActions
 import com.azrael.pixivdumpsync.UnifiedDownloadsUi
 import com.azrael.pixivdumpsync.DownloadStateSignals
 import com.azrael.pixivdumpsync.SourceIndex
@@ -187,12 +193,12 @@ fun NexusWorkspace(
         "Indexed sources"->NexusAcquisitionCatalog(false,onLibraryRefresh,"ALL")
         "Creators"->NexusFollowingPane("ALL",onManageSpecialist=onCoreRoute){onCoreRoute("Back")}
         "Search"->NexusUnifiedSearch(onLibraryRefresh)
-        "Transfers"->NexusUnifiedTransfers(onOpen)
+        "Transfers"->NexusUnifiedTransfers()
         "Asterion Bridges"->NexusPartnerPane()
         "Cloud"->NexusUnifiedCloud(onOpen,onLibraryRefresh)
         "CloudConnect"->NexusUnifiedCloud(onOpen,onLibraryRefresh,true){onCoreRoute("ReturnLibrary")}
         "Collections"->NexusCollectionsPane(onOpen,onCoreRoute)
-        "Review"->NexusCombinedReview(onCoreRoute,onOpen)
+        "Review","Review:files"->NexusCombinedReview(onCoreRoute,section=="Review:files")
         "Activity"->com.ailm.android.ui.screens.NexusCorePane(section,onCoreRoute){
             NexusProcessingActivity(onCoreRoute)
         }
@@ -242,7 +248,9 @@ private fun NexusProcessingActivity(onRoute:(String)->Unit){
         HorizontalDivider(color=C_BORDER)
         Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
             Text("Cloud organisation",style=MaterialTheme.typography.titleMedium,modifier=Modifier.weight(1f))
-            TextButton(onClick={NexusOrganizationActions.show(activity)}){Text("Options")}
+            if(ready&&cloud.isEmpty()&&!cloudError)
+                TextButton(onClick={onRoute("CloudConnect")}){Text("Connect TeraBox")}
+            else TextButton(onClick={NexusOrganizationActions.show(activity)}){Text("Cloud settings")}
         }
         if(cloudError)Text("Cloud organisation status unavailable",fontSize=12.sp,color=C_MUTED)
         else if(ready&&cloud.isEmpty())Text("No connected cloud account",fontSize=12.sp,color=C_MUTED)
@@ -259,15 +267,15 @@ private fun NexusProcessingActivity(onRoute:(String)->Unit){
         }
         Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){
             TextButton(onClick={NexusCloudActions.history(activity)}){Text("Move history")}
-            TextButton(onClick={onRoute("Review")}){Text("Review files")}
+            if(cloud.isNotEmpty())TextButton(onClick={onRoute("Review:files")}){Text("Review files")}
         }
+        if(translationError||translations.isNotEmpty()){
         HorizontalDivider(color=C_BORDER)
         Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
             Text("Offline translation",style=MaterialTheme.typography.titleMedium,modifier=Modifier.weight(1f))
             if(translations.size>=5||expanded)TextButton(onClick={expanded=!expanded}){Text(if(expanded)"Less" else "More")}
         }
         if(translationError)Text("Translation activity unavailable",fontSize=12.sp,color=C_MUTED)
-        else if(ready&&translations.isEmpty())Text("No queued translation work",fontSize=12.sp,color=C_MUTED)
         translations.forEach{entry->
             val label=when(entry.state){
                 "queued"->"Queued"
@@ -291,47 +299,67 @@ private fun NexusProcessingActivity(onRoute:(String)->Unit){
             }
             HorizontalDivider(color=C_BORDER.copy(alpha=.45f))
         }
+        }
     }
 }
 
 /** One Review destination, with existing Core recognition and file-level
  * organization exceptions. Neither view contains subjective ratings. */
 @Composable
-private fun NexusCombinedReview(onCoreRoute:(String)->Unit,onOpen:(Uri,String,String,Int)->Unit){
+private fun NexusCombinedReview(onCoreRoute:(String)->Unit,showFilesInitially:Boolean){
     val activity=LocalContext.current as Activity
     val registry=remember(activity){NexusRegistry(activity)}
     val scope=rememberCoroutineScope()
-    var files by rememberSaveable{mutableStateOf(false)}
+    var files by rememberSaveable(showFilesInitially){mutableStateOf(showFilesInitially)}
     var refresh by remember{mutableIntStateOf(0)}
     var offset by rememberSaveable{mutableIntStateOf(0)}
     var busy by remember{mutableStateOf(false)}
     var problem by remember{mutableStateOf("")}
+    var scopes by remember{mutableStateOf<Set<String>?>(null)}
     var rows by remember{mutableStateOf<List<NexusRegistry.OrganizationReview>>(emptyList())}
     LaunchedEffect(files,refresh,offset){
         if(!files)return@LaunchedEffect
         busy=true
         try{
-            rows=withContext(Dispatchers.IO){registry.organizationReviews(50,offset)}
+            val (connected,pending)=withContext(Dispatchers.IO){
+                val accounts=FgTeraboxClient.accounts(activity).mapTo(linkedSetOf()){it.scope}
+                accounts to registry.organizationReviews(accounts,50,offset)
+            }
+            scopes=connected
+            rows=pending
             if(rows.isEmpty()&&offset>0)offset=(offset-50).coerceAtLeast(0)
             problem=""
         }catch(e:CancellationException){throw e}
-        catch(e:Exception){problem=e.message.orEmpty().ifBlank{"Review unavailable"}}
+        catch(e:Exception){scopes=null;rows=emptyList();problem=e.message.orEmpty().ifBlank{"Review unavailable"}}
         finally{busy=false}
     }
-    var reviewMenu by remember{mutableStateOf(false)}
-    Box(Modifier.fillMaxSize()){
+    Column(Modifier.fillMaxSize()){
+        SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth().padding(horizontal=14.dp,vertical=6.dp)){
+            SegmentedButton(selected=!files,onClick={files=false},
+                shape=SegmentedButtonDefaults.itemShape(0,2)){ Text("Artwork") }
+            SegmentedButton(selected=files,onClick={files=true;refresh++},
+                shape=SegmentedButtonDefaults.itemShape(1,2)){ Text("Cloud files") }
+        }
+        Box(Modifier.weight(1f).fillMaxWidth()){
         if(!files)Box(Modifier.fillMaxSize()){
             com.ailm.android.ui.screens.NexusCorePane("Review",onCoreRoute)
         }else LazyColumn(Modifier.fillMaxSize(),
-            contentPadding=PaddingValues(horizontal=4.dp,vertical=4.dp),
+            contentPadding=PaddingValues(start=14.dp,end=14.dp,top=8.dp,bottom=78.dp),
             verticalArrangement=Arrangement.spacedBy(8.dp)){
             if(problem.isNotBlank())item{Text(problem,color=C_MUTED)}
-            if(rows.isEmpty()&&!busy)item{Text("No pending file organization decisions",color=C_MUTED)}
+            if(rows.isEmpty()&&(busy||scopes==null&&problem.isBlank()))item { LinearProgressIndicator(Modifier.fillMaxWidth()) }
+            if(scopes?.isEmpty()==true&&!busy&&problem.isBlank())item{
+                Text("Connect TeraBox to review cloud files",color=C_MUTED)
+                TextButton(onClick={onCoreRoute("CloudConnect")}){Text("Connect TeraBox")}
+            }else if(!scopes.isNullOrEmpty()&&rows.isEmpty()&&!busy&&problem.isBlank())item{
+                Text("Cloud file review is clear",color=C_MUTED)
+            }
             items(rows,key={it.account()+":"+it.path()}){row->
                 Card(colors=CardDefaults.cardColors(containerColor=C_CARD)){
                     Column(Modifier.fillMaxWidth().padding(12.dp)){
                         Text(row.path().substringAfterLast('/'),fontWeight=FontWeight.Medium,color=C_TEXT)
-                        Text(row.path(),fontSize=12.sp,color=C_MUTED)
+                        Text(row.path().substringBeforeLast('/',"/"),fontSize=12.sp,color=C_MUTED,
+                            maxLines=1,overflow=TextOverflow.Ellipsis)
                         Text(row.reason(),color=C_TEXT)
                         if(row.proposedFolder().isNotBlank())
                             Text("Proposed folder: "+row.proposedFolder(),fontSize=12.sp,color=C_MUTED)
@@ -355,7 +383,7 @@ private fun NexusCombinedReview(onCoreRoute:(String)->Unit,onOpen:(Uri,String,St
                                     catch(e:Exception){problem=e.message.orEmpty().ifBlank{"Original unavailable"}}
                                     finally{busy=false}
                                 }
-                            }){Text("Review file")}
+                            }){Text("Open file")}
                             TextButton(enabled=!busy,onClick={
                                 scope.launch{
                                     busy=true
@@ -369,7 +397,7 @@ private fun NexusCombinedReview(onCoreRoute:(String)->Unit,onOpen:(Uri,String,St
                     }
                 }
             }
-            item{
+            if (offset > 0 || rows.size == 50 || problem.isNotBlank()) item{
                 Row(verticalAlignment=Alignment.CenterVertically){
                     TextButton(enabled=!busy&&offset>0,onClick={offset=(offset-50).coerceAtLeast(0)}){Text("Previous")}
                     TextButton(enabled=!busy&&rows.size==50,onClick={offset+=50}){Text("Next")}
@@ -377,14 +405,6 @@ private fun NexusCombinedReview(onCoreRoute:(String)->Unit,onOpen:(Uri,String,St
                 }
             }
         }
-        if(LocalNexusChromeVisible.current)NexusFloatingPill(Modifier.align(Alignment.TopStart).padding(6.dp)){
-            Box{
-                NexusFloatingAction("Filter","Review type"){reviewMenu=true}
-                DropdownMenu(expanded=reviewMenu,onDismissRequest={reviewMenu=false}){
-                    DropdownMenuItem(text={Text("Recognition")},onClick={reviewMenu=false;files=false})
-                    DropdownMenuItem(text={Text("File organization")},onClick={reviewMenu=false;files=true;refresh++})
-                }
-            }
         }
     }
 }
@@ -411,10 +431,32 @@ private fun NexusUnifiedSearch(
     var moreOnline by remember{mutableStateOf(false)}
     var nextPageFailed by remember{mutableStateOf(false)}
     var acquiring by remember{mutableStateOf(false)}
+    var acquisitionStatus by remember{mutableStateOf("")}
+    var providerCursor by remember{mutableStateOf<String?>(null)}
     var activeSearch by remember{mutableStateOf<Job?>(null)}
     val generation=remember{AtomicInteger()}
     DisposableEffect(Unit){onDispose{generation.incrementAndGet();activeSearch?.cancel()}}
     suspend fun providerPage(query:String,mode:Int,page:Int,token:Int){
+        if (AdaptiveProviderActions.supports(query)) {
+            val cursor = providerCursor
+            val provider = hits.firstOrNull()?.origin
+            val main = Handler(Looper.getMainLooper())
+            val discovery = runInterruptible(Dispatchers.IO) {
+                if (page == 0) AdaptiveProviderActions.enroll(ctx, query) { phase ->
+                    main.post { if (token == generation.get()) status = phase }
+                } else AdaptiveProviderActions.next(ctx, requireNotNull(provider), requireNotNull(cursor))
+            }
+            if (token != generation.get()) return
+            hits = (hits + discovery.entries.map { it.nexusEntry() }).distinctBy { it.web }
+            providerCursor = discovery.next
+            providerCount = 1
+            moreOnline = discovery.next != null
+            searchPage = page
+            completedQuery = query
+            completedMode = mode
+            status = "${hits.size} items · procedure v${discovery.revision} · ${discovery.verifiedSelections} tested"
+            return
+        }
         val response=runInterruptible(Dispatchers.IO){AsterionSearchHub.searchForNexus(ctx as Activity,query,mode,page)}
         if(token!=generation.get())return
         val responded=response.optInt("searched")
@@ -474,7 +516,7 @@ private fun NexusUnifiedSearch(
         activeSearch=scope.launch{
             try{
                 providerPage(completedQuery,completedMode,searchPage+1,token)
-                if(token==generation.get())status=resultStatus()
+                if(token==generation.get() && !AdaptiveProviderActions.supports(completedQuery))status=resultStatus()
             }
             catch(cancelled:CancellationException){throw cancelled}
             catch(_:Exception){
@@ -487,19 +529,60 @@ private fun NexusUnifiedSearch(
         }
     }
     fun execute(){
-        val query=term.trim()
-        if(query.length !in 2..180){status="Enter 2–180 characters";return}
+        val input=term.trim()
+        val query=if(input.startsWith("www.",true))"https://$input" else input
+        if(query!=input)term=query
+        val providerUrl = AdaptiveProviderActions.supports(query)
+        val directAddress = AsterionSearchHub.isDirectAddress(query)
+        if(!providerUrl && !directAddress && query.length !in 2..180){status="Enter 2–180 characters";return}
         val token=generation.incrementAndGet()
         activeSearch?.cancel()
-        loading=true;hits=emptyList();providerErrors=emptyList();coverageByPage=emptyMap();providerCount=0;searchPage=-1;moreOnline=false;nextPageFailed=false;providerFilter="";creatorFilter="";completedQuery="";completedMode=-1;status="Searching external providers"
+        providerCursor = null
+        loading=true;hits=emptyList();providerErrors=emptyList();coverageByPage=emptyMap();providerCount=0;searchPage=-1;moreOnline=false;nextPageFailed=false;providerFilter="";creatorFilter="";completedQuery="";completedMode=-1;status=if(providerUrl)"Discovering provider" else "Searching external providers"
+        if(directAddress && !providerUrl){
+            loading=false
+            val https=com.azrael.galleryflow.AdaptiveProviderUrl.parse(query)
+            if(https==null && !query.startsWith("magnet:?xt=urn:btih:",true)){
+                status="Enter a public HTTPS provider or supported torrent link"
+                return
+            }
+            val area=when{
+                AdultGalleryActions.isAlbum(query,query)->"ADULT"
+                ApprovedCosplayActions.isGalleryPage(query)->"COSPLAY"
+                SelectedVideoRouter.isSelectedVideo("VIDEOS",query)->"VIDEOS"
+                else->null
+            }
+            if(area!=null && https!=null){
+                loading=true
+                status="Resolving the selected original"
+                val title=https.pathSegments.lastOrNull{it.isNotBlank()}?.replace('-',' ') ?: https.host
+                val item=NexusUnifiedEntry(title,"",https.host,web=query,area=area,origin=query)
+                activeSearch=scope.launch{
+                    try{status=withContext(Dispatchers.IO){acquireNexusEntry(ctx as Activity,item)};onLibraryRefresh()}
+                    catch(e:CancellationException){throw e}
+                    catch(e:Exception){status=e.message.orEmpty().ifBlank{"Original unavailable"}}
+                    finally{if(token==generation.get())loading=false}
+                }
+            }else{
+                status="Opening source"
+                try{
+                    AsterionSmartAdd.enrollFromSearch(ctx as Activity,query,{message->
+                        if(token==generation.get())status=message
+                    },onLibraryRefresh)
+                }catch(e:Exception){status=e.message.orEmpty().ifBlank{"Source could not be opened"}}
+            }
+            return
+        }
         val requestedMode=onlineMode
         activeSearch=scope.launch{
             try{
                 providerPage(query,requestedMode,0,token)
-                if(token==generation.get())status=resultStatus()
+                if(token==generation.get() && !providerUrl)status=resultStatus()
             }catch(e:Exception){
                 if(e is CancellationException)throw e
-                if(token==generation.get())status="External provider search failed. Retry."
+                if(token==generation.get())status=if(providerUrl)
+                    e.message.orEmpty().ifBlank { "Provider discovery failed" }
+                    else "External provider search failed. Retry."
             }finally{if(token==generation.get())loading=false}
         }
     }
@@ -531,6 +614,7 @@ private fun NexusUnifiedSearch(
     }
     fun invalidateSearch(){
         generation.incrementAndGet();activeSearch?.cancel();loading=false;hits=emptyList();providerErrors=emptyList();coverageByPage=emptyMap();providerCount=0
+        providerCursor = null
         moreOnline=false;nextPageFailed=false;providerFilter="";creatorFilter="";completedQuery="";completedMode=-1;status=""
     }
     val focus=LocalFocusManager.current
@@ -548,7 +632,7 @@ private fun NexusUnifiedSearch(
     Column(Modifier.fillMaxSize()){
         Row(Modifier.fillMaxWidth().padding(horizontal=5.dp,vertical=2.dp),verticalAlignment=Alignment.CenterVertically){
             OutlinedTextField(value=term,onValueChange={if(it!=term){term=it;invalidateSearch()}},singleLine=true,
-                placeholder={Text("Search",color=C_MUTED)},modifier=Modifier.weight(1f),
+                placeholder={Text("Search or enter a provider URL",color=C_MUTED)},modifier=Modifier.weight(1f),
                 shape=RoundedCornerShape(24.dp),keyboardOptions=KeyboardOptions(imeAction=ImeAction.Search),
                 keyboardActions=KeyboardActions(onSearch={if(!loading){focus.clearFocus();execute()}}),
                 trailingIcon={Row(verticalAlignment=Alignment.CenterVertically){
@@ -562,8 +646,6 @@ private fun NexusUnifiedSearch(
                                 HorizontalDivider()
                                 DropdownMenuItem(text={Text("Filter results")},onClick={modesOpen=false;sourcesOpen=true})
                             }
-                            if(completedQuery.isNotBlank()||providerErrors.isNotEmpty())DropdownMenuItem(text={Text("Source status")},onClick={modesOpen=false;diagnostics=true})
-                            if(status.isNotBlank())DropdownMenuItem(text={Text(status)},enabled=false,onClick={})
                         }
                         DropdownMenu(expanded=sourcesOpen,onDismissRequest={sourcesOpen=false}){
                             DropdownMenuItem(text={Text("Clear filters")},onClick={
@@ -580,8 +662,15 @@ private fun NexusUnifiedSearch(
                 }})
         }
         if(loading)LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp))
-        if(shown.isEmpty()&&!loading&&status.isNotBlank())Text(status,color=C_MUTED,fontSize=12.sp,
-            modifier=Modifier.padding(8.dp))
+        if(status.isNotBlank() || acquisitionStatus.isNotBlank()){
+            Row(Modifier.fillMaxWidth().padding(horizontal=10.dp,vertical=4.dp),verticalAlignment=Alignment.CenterVertically){
+                Column(Modifier.weight(1f).semantics{liveRegion=LiveRegionMode.Polite}){
+                    if(status.isNotBlank())Text(status,color=C_MUTED,fontSize=12.sp)
+                    if(acquisitionStatus.isNotBlank())Text(acquisitionStatus,color=C_TEXT,fontSize=12.sp)
+                }
+                if(providerErrors.isNotEmpty())TextButton(onClick={diagnostics=true}){Text("Sources")}
+            }
+        }
         val resultGrid=rememberLazyStaggeredGridState()
         val lastResult by remember{derivedStateOf{resultGrid.layoutInfo.visibleItemsInfo.lastOrNull()?.index?:-1}}
         LaunchedEffect(lastResult,shown.size,loading,moreOnline,nextPageFailed){
@@ -595,11 +684,11 @@ private fun NexusUnifiedSearch(
             }){item->
                 NexusSearchTile(item){
                     if(!acquiring&&item.web!=null){
-                        acquiring=true;status="Resolving chosen original"
+                        acquiring=true;acquisitionStatus="Resolving selected original"
                         scope.launch{
-                            try{status=withContext(Dispatchers.IO){acquireNexusEntry(ctx as Activity,item)};onLibraryRefresh()}
+                            try{acquisitionStatus=withContext(Dispatchers.IO){acquireNexusEntry(ctx as Activity,item)};onLibraryRefresh()}
                             catch(e:CancellationException){throw e}
-                            catch(e:Exception){status="Original unavailable: "+e.message.orEmpty()}
+                            catch(e:Exception){acquisitionStatus=e.message.orEmpty().ifBlank{"Original unavailable"}}
                             finally{acquiring=false}
                         }
                     }
@@ -700,6 +789,10 @@ internal suspend fun acquireNexusEntry(activity:Activity,item:NexusUnifiedEntry)
     check(com.azrael.pixivdumpsync.AppPower.enabled(activity)){"Resume downloads first"}
     val area=item.area.uppercase(java.util.Locale.ROOT)
     val source=item.origin.takeIf{SourceIndexParser.safe(it)}?:url
+    if (AdaptiveProviderActions.isItem(item.kind))
+        return AdaptiveProviderActions.acquire(activity, source, url, item.title)
+    if (AdultGalleryActions.isAlbum(source, url))
+        return AdultGalleryActions.selectedGallery(activity, source, url, item.title)
     val plan=NexusProviderDispatch.route(url,area,item.kind,item.filename,item.queued)
     when(plan){
         NexusProviderDispatch.Route.ALREADY_TRACKED->return "Already submitted. Check Acquisition activity for publication status."
@@ -1121,7 +1214,7 @@ private fun NexusAcquisitionCatalog(suggestions:Boolean,onLibraryRefresh:()->Uni
  * No module opens a second app; saved original opens through Nexus routing.
  */
 @Composable
-private fun NexusUnifiedTransfers(onOpen:(Uri,String,String,Int)->Unit){
+private fun NexusUnifiedTransfers(){
     val ctx=LocalContext.current as Activity
     val scope=rememberCoroutineScope()
     var entries by remember{mutableStateOf<List<UnifiedDownloadsUi.NexusQueueEntry>>(emptyList())}
@@ -1131,6 +1224,15 @@ private fun NexusUnifiedTransfers(onOpen:(Uri,String,String,Int)->Unit){
     // The board is the default. History is opened deliberately by status.
     var filter by rememberSaveable{mutableStateOf("Board")}
     var status by remember{mutableStateOf("Reading download records")}
+    // Queue refreshes must not immediately replace the outcome of an action.
+    var actionError by remember{mutableStateOf<String?>(null)}
+    fun performDownloadAction(errorMessage:String,action:()->Unit){
+        actionError=null
+        try{action()}
+        catch(cancelled:CancellationException){throw cancelled}
+        catch(error:Exception){actionError=errorMessage}
+    }
+
     var refreshing by remember{mutableStateOf(false)}
     var loaded by remember{mutableStateOf(false)}
     var latestReadOk by remember{mutableStateOf(false)}
@@ -1174,8 +1276,8 @@ private fun NexusUnifiedTransfers(onOpen:(Uri,String,String,Int)->Unit){
             delay(300L)
         }
     }
-    val visible=remember(entries,filter){
-        entries.filter{row->if(filter=="Publication")row.isPublication else !row.isPublication&&when(filter){
+    val visible=remember(entries,filter,latestReadOk){
+        if(filter=="Board"&&!latestReadOk)emptyList() else entries.filter{row->if(filter=="Publication")row.isPublication else !row.isPublication&&when(filter){
             "Board","Active"->row.state=="ACTIVE"
             "Downloaded"->row.state=="DONE"
             "Failed"->row.state=="FAILED"
@@ -1193,6 +1295,20 @@ private fun NexusUnifiedTransfers(onOpen:(Uri,String,String,Int)->Unit){
     var transferOptions by remember{mutableStateOf(false)}
     Box(Modifier.fillMaxSize()){
     Column(Modifier.fillMaxSize().padding(horizontal=12.dp)){
+        // Keep feedback in the viewport without jumping a scrolled history
+        // back to the summary. Queue refreshes do not clear this message.
+        actionError?.let{error->
+            Surface(modifier=Modifier.fillMaxWidth().padding(top=8.dp),
+                color=MaterialTheme.colorScheme.errorContainer,
+                contentColor=MaterialTheme.colorScheme.onErrorContainer,
+                shape=RoundedCornerShape(12.dp)){
+                Row(Modifier.padding(start=12.dp,end=4.dp),verticalAlignment=Alignment.CenterVertically){
+                    Text(error,modifier=Modifier.weight(1f).semantics{liveRegion=LiveRegionMode.Polite},
+                        fontSize=13.sp)
+                    TextButton(onClick={actionError=null}){Text("Dismiss")}
+                }
+            }
+        }
         LazyColumn(modifier=Modifier.weight(1f),contentPadding=PaddingValues(top=12.dp,bottom=80.dp),
             verticalArrangement=Arrangement.spacedBy(9.dp)){
             item(key="download-summary"){
@@ -1282,16 +1398,17 @@ private fun NexusUnifiedTransfers(onOpen:(Uri,String,String,Int)->Unit){
                             modifier=Modifier.padding(top=10.dp)){
                             if(item.state=="DONE"&&!item.savedUri.isNullOrBlank()){
                                 UnifiedButton("Open",latestReadOk){
-                                    runCatching{onOpen(Uri.parse(item.savedUri),
-                                        item.mime,item.title,-1)}
-                                        .onFailure{status="Cannot open file: "+
-                                            it.message.orEmpty().take(110)}
+                                    performDownloadAction("Could not open this downloaded file."){
+                                        // Keep synchronous launch failures here, where the
+                                        // Downloads banner can report them.
+                                        NexusFileOpen.open(ctx,Uri.parse(item.savedUri),item.mime,item.title)
+                                    }
                                 }
                             }else if(item.perform!=null&&!item.actionLabel.isNullOrBlank()){
                                 UnifiedButton(item.actionLabel,latestReadOk){
-                                    runCatching{item.perform.invoke()}
-                                        .onFailure{status="Action failed: "+
-                                            it.message.orEmpty().take(110)}
+                                    performDownloadAction("Could not start this download action."){
+                                        item.perform.invoke()
+                                    }
                                     refresh()
                                 }
                             }
@@ -1299,7 +1416,7 @@ private fun NexusUnifiedTransfers(onOpen:(Uri,String,String,Int)->Unit){
                                 TextButton(onClick={issueDetails=item}){Text("Details")}
                             }
                             if(item.remove!=null){
-                                UnifiedButton(if(item.state=="DONE")"Hide" else "Remove"){
+                                UnifiedButton(if(item.state=="DONE")"Hide" else "Remove",latestReadOk){
                                     pendingRemove=item
                                 }
                             }
@@ -1330,8 +1447,12 @@ private fun NexusUnifiedTransfers(onOpen:(Uri,String,String,Int)->Unit){
                     transferOptions=false
                     val enabled=!powered
                     powered=enabled;scope.launch{
-                        runCatching{withContext(Dispatchers.IO){com.azrael.pixivdumpsync.AppPower.set(ctx,enabled)}}.onFailure{
-                            powered=com.azrael.pixivdumpsync.AppPower.enabled(ctx);status="Download setting unavailable"
+                        actionError=null
+                        try{withContext(Dispatchers.IO){com.azrael.pixivdumpsync.AppPower.set(ctx,enabled)}}
+                        catch(cancelled:CancellationException){throw cancelled}
+                        catch(error:Exception){
+                            powered=com.azrael.pixivdumpsync.AppPower.enabled(ctx)
+                            actionError="Could not change the download setting."
                         }
                     }
                 })
@@ -1374,9 +1495,8 @@ private fun NexusUnifiedTransfers(onOpen:(Uri,String,String,Int)->Unit){
                     pendingRemove=null
                     val action=entries.firstOrNull{it.key==selected.key&&it.state==selected.state}?.remove
                     if(!latestReadOk||action==null){
-                        status="Download changed · refresh before removing"
-                    }else runCatching{action.invoke()}
-                        .onFailure{status="Removal failed: "+it.message.orEmpty().take(110)}
+                        actionError="This record changed. Refresh Downloads before removing it."
+                    }else performDownloadAction("Could not remove this download record.",action)
                     refresh()
                 }){Text("Continue")}
             },

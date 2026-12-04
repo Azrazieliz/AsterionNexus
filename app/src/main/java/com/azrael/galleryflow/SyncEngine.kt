@@ -150,8 +150,10 @@ class SyncEngine(private val context: Context) {
             stats.interrupted=SyncControl.isStopping()||Thread.currentThread().isInterrupted||
                 t is SyncCancelledException||t is InterruptedException
             if (!stats.interrupted) stats.errors++
-            SyncControl.finish(if (stats.interrupted) "Stopped" else
-                "Sync interrupted: " + (t.message ?: t.javaClass.simpleName))
+            val reason = if (stats.interrupted) "Stopped" else
+                "Sync interrupted: " + (t.message ?: t.javaClass.simpleName)
+            SyncControl.finish(reason)
+            progress(reason)
         } finally {
             db.close()
         }
@@ -180,8 +182,7 @@ class SyncEngine(private val context: Context) {
         // instead of /photos/<real-id>/ and found no originals.
         val selected=KyoraSelectedGalleryIdentity.canonicalUrl(
             entity.source,rawUrl)
-        require(KyoraSelectedGalleryIdentity.sameApprovedSite(
-                entity.canonicalUrl,selected)){
+        require(KyoraSelectedGalleryIdentity.owns(entity, selected)){
             "The album URL must belong to its own registered provider"
         }
         val id=KyoraSelectedGalleryIdentity.galleryId(entity.source,selected)
@@ -191,7 +192,7 @@ class SyncEngine(private val context: Context) {
         // An exact owner selection is the only action allowed to override a
         // previously cancelled gallery and its unsaved media identities.
         db.rearmCancelledSelectedAlbum(entity.source,selected)
-        progress("Downloading only selected gallery: "+ref.title)
+        progress("Resolving selected media: "+ref.title)
         if(processGallery(entity,ref,adapter,db,files,flow,stats,progress,
                 exactSelection=true)){
             db.clearRetry(ref)
@@ -639,7 +640,15 @@ class SyncEngine(private val context: Context) {
                             allComplete = false
                             val detail=when(cause){
                                 is HttpStatusException->"Publisher returned HTTP "+cause.code
-                                is InteractiveProviderRequiredException->"Normal provider access required"
+                                is InteractiveProviderRequiredException->
+                                    // Preserve the publisher's concrete reason for the
+                                    // owner's 4KHD original-resolution failures.
+                                    // Do not leak share URLs, tokens or access cookies.
+                                    (cause.provider+": "+
+                                        cause.message.orEmpty()
+                                            .substringBefore("https://")
+                                            .substringBefore("http://")
+                                            .take(135)).take(150)
                                 else->(cause.message?:cause.javaClass.simpleName).substringBefore("https://").take(150)
                             }
                             transferError=detail

@@ -445,6 +445,22 @@ acceptance. The owner must supply the live authorized inputs; no provider
 secrets, actual private paths, selected originals, or owner receipts are
 committed to the source repository.
 
+### Private inspection of selected originals
+
+The private image inspector uses the existing gateway and read grant. Use a
+local owner-private request containing `origin`, `token_file`, `grant_id`,
+`account`, `asset_id`, `revision`, and optionally `ca_file` and the selected
+asset's current `path` if it is unindexed. In a desktop client with Tk and
+Pillow available, run:
+
+    python -m remote_corpus.inspect_image --request-file /private/inspection.json
+
+The viewer verifies the pinned original's range integrity and checksum before
+decoding. Select **1:1** and drag to inspect full-resolution pixels. The image
+stays in memory. **Tags and rating** reads the catalogue at the advertised
+knowledge revision when the grant covers the selected path. The viewer reports
+an unpublished snapshot and insufficient knowledge scope separately.
+
 ### Remote-original-first operational gate
 
 The installed Nexus Android app may already have a valid TeraBox account,

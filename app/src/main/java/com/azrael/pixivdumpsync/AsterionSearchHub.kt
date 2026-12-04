@@ -42,6 +42,8 @@ object AsterionSearchHub {
     internal const val MODELS=6
     private val ui by lazy { NocturneDesign }
     private val modes=listOf("All videos","Adult videos","Hentai videos","Games / visual novels","EPUB books")
+    private val addressPrefix=Regex("^(?:[a-z][a-z0-9+.-]*://|www\\.|magnet:\\?)", RegexOption.IGNORE_CASE)
+    internal fun isDirectAddress(value:String):Boolean=addressPrefix.containsMatchIn(value.trim())
     internal data class Found(val title:String,val url:String,val source:String,
                              val thumbnail:String="",val filename:String="",val detail:String="",val kind:String="",
                              val referer:String="",val creators:List<String> = emptyList())
@@ -97,6 +99,7 @@ object AsterionSearchHub {
         }
     }
     private fun search(context:Context,term:String,mode:Int,indexPage:Int=0,pagedCatalog:Boolean=false,saveManualHistory:Boolean=true,externalOnly:Boolean=false):Reply {
+        require(!isDirectAddress(term)) { "Open links directly to keep their address out of public searches" }
         val ctx=context.applicationContext
         if(mode==COMICS){
             val titles=MangaDexChapters.searchTitles(term,indexPage)

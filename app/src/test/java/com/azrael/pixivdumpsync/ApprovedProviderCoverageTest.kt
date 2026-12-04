@@ -11,7 +11,7 @@ import org.junit.Test
 class ApprovedProviderCoverageTest {
     @Test fun allOwnerRetainedSitesHaveASyncEngine(){
         val sites=AlohaSources.all
-        assertEquals(41,sites.size)
+        assertEquals(44,sites.size)
         val missing=sites.filter{site->
             var host=site.host.lowercase()
             for(prefix in listOf("m.","fr.","en.")){
@@ -23,7 +23,10 @@ class ApprovedProviderCoverageTest {
                         "cosplaytele.com","notfans.com") ||
                     SiteBackfillProfiles.supports(host)
                 AlohaArea.ADULT,AlohaArea.HENTAI ->
-                    host in VideoSiteProfiles.coveredHosts
+                    host in VideoSiteProfiles.coveredHosts ||
+                    (site.area==AlohaArea.ADULT &&
+                        AdultGalleryActions.owns(site.url) &&
+                        SiteBackfillProfiles.supports(host))
                 AlohaArea.TORRENTS ->
                     TorrentFeedParser.source(site.url) in
                         setOf("ONEJAV","SUKEBEI","XXXCLUB")

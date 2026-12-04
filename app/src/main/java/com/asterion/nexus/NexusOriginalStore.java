@@ -23,6 +23,11 @@ public final class NexusOriginalStore {
     }
     public static VerifiedFile ingest(InputStream input,File privateRoot,long expectedLength,String expectedSha256)
             throws IOException {
+        return ingest(input,privateRoot,expectedLength,expectedSha256,null);
+    }
+    @FunctionalInterface interface ContentVerifier { void verify(File staged) throws IOException; }
+    static VerifiedFile ingest(InputStream input,File privateRoot,long expectedLength,String expectedSha256,
+                               ContentVerifier verifier) throws IOException {
         if(input==null||privateRoot==null)throw new IllegalArgumentException("Missing original input");
         if(expectedLength < -1L)throw new IllegalArgumentException("Invalid expected size");
         if(expectedSha256!=null&&!expectedSha256.matches("[a-fA-F0-9]{64}"))
@@ -54,6 +59,7 @@ public final class NexusOriginalStore {
             String contentId=hex(sha.digest());
             if(expectedSha256!=null&&!contentId.equalsIgnoreCase(expectedSha256))
                 throw new IOException("Original digest mismatch");
+            if(verifier!=null)verifier.verify(part);
             final long verifiedLength=bytes;
             return locked(privateRoot,contentId,()->{
                 File published=new File(originals,contentId);

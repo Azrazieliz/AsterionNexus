@@ -36,6 +36,21 @@ internal object OriginalPayloadVerifier {
         return null
     }
 
+    internal fun detectedMime(data: ByteArray): String? = when (signature(data, data.size)) {
+        "jpeg" -> "image/jpeg"
+        "png" -> "image/png"
+        "gif" -> "image/gif"
+        "webp" -> "image/webp"
+        "avif" -> "image/avif"
+        "mp4" -> "video/mp4"
+        "webm" -> "video/webm"
+        "flv" -> "video/x-flv"
+        "zip" -> "application/zip"
+        "rar" -> "application/x-rar-compressed"
+        "7z" -> "application/x-7z-compressed"
+        else -> null
+    }
+
     internal fun verifyArchiveMember(kind:MediaKind,bytes:Long,declared:Long,
                                      first:ByteArray,firstSize:Int){
         if(declared>=0L && bytes!=declared)

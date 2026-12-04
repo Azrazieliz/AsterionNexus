@@ -34,7 +34,8 @@ def check():
     shell=(APP/"java/com/asterion/nexus/NexusPremiumHomeActivity.kt").read_text(encoding="utf-8")
     workspace=(APP/"java/com/asterion/nexus/NexusUnifiedWorkspace.kt").read_text(encoding="utf-8")
     nav=shell.split('NexusFloatingAction("Menu","Switch workspace")',1)[1].split('NexusFloatingAction("More","Current view options")',1)[0]
-    assert re.findall(r'DropdownMenuItem\(text=\{Text\("([^"]+)"\)\}',nav)==["Library","Organising","Downloading"], "Exactly three primary destinations in the contextual navigation menu required"
+    assert "contexts.forEach" in nav and "select(group,choice)" in nav
+    assert "navigationGroup" not in shell, "Every workspace route must be directly selectable from the anchored menu"
     assert 'NavigationBar(' not in shell and 'NexusSectionRail(' not in shell, "No permanently reserved navigation bar or tab rail"
     assert 'activeSection by mutableStateOf("Home")' in shell
     assert '"Library" to listOf("Home","Folders")' in shell, "Media filters belong to the folder view"
@@ -106,21 +107,49 @@ def check():
     assert "NexusVisual.silver" in workspace and "NexusVisual.silver" in shell
     assert 'NexusUnifiedTransfers(' in workspace, "Native transfer queue must remain in the single workspace"
     assert 'if(initial>=wide)' in adaptive and 'Row(first,first+1,initial)' in adaptive and 'width((height*proportions[i])' in adaptive, "Wide media must receive an adaptive full-width row"
-    # The owner rejected a centralized command board; each primary group
-    # now opens its own context and dispatches through the same route.
+    # Each workspace and its context are selectable in one menu.
     for destination in ("Library","Organising","Downloading"):
-        assert f'navigationGroup="{destination}"' in nav, "Primary menu must expose every destination"
-    assert 'if(navigationGroup.isEmpty())' in nav and 'contexts[navigationGroup].orEmpty().forEach' in nav
-    assert 'select(group,choice)' in nav and 'contexts.forEach' not in nav
-    assert 'if(choice=="Transfers")"Downloads" else choice' in nav
+        assert f'"{destination}" to listOf(' in shell, "Primary menu must expose every destination"
+    assert 'contexts.forEach' in nav and 'choices.forEach' in nav
+    assert 'onClick={showMore=false;select(group,choice)}' in nav
+    assert '"Transfers" -> "Downloads"' in nav and '"Activity" -> "Automation"' in nav
     downloads=workspace.split("private fun NexusUnifiedTransfers(",1)[1].split("private val cloudPreviewSlots",1)[0]
     assert 'mutableStateOf("Board")' in downloads and '"Board","Active"->row.state=="ACTIVE"' in downloads
     assert all(x in downloads for x in ('"Downloaded"','"Failed"','"Queued"','"Back to board"'))
     assert 'if(filter=="Publication")row.isPublication else !row.isPublication' in downloads, "Separate acquisition from publication records"
     assert 'val sourceCounts=totals?.values' in downloads, "Include direct cloud acquisition totals"
+    assert 'if(filter=="Board"&&!latestReadOk)emptyList()' in downloads, "Stale rows must not claim to be downloading now"
+    assert 'status="Showing "+entries.size' in downloads
+    fixed_feedback,scrolling_lane=downloads.split('        LazyColumn(modifier=Modifier.weight(1f)',1)
+    assert 'actionError?.let{error->' in fixed_feedback and 'actionError?.let{error->' not in scrolling_lane, (
+        "Download action failures must stay visible outside a scrolled history"
+    )
+    assert 'liveRegion=LiveRegionMode.Polite' in fixed_feedback, "Announce new download action errors"
+    assert '"Transfers"->NexusUnifiedTransfers()' in workspace, "Downloads must own its launch feedback"
+    checked_open='performDownloadAction("Could not open this downloaded file.")'
+    assert checked_open in downloads
+    open_block=downloads.split(checked_open,1)[1].split('}else if(item.perform',1)[0]
+    assert 'NexusFileOpen.open(ctx,Uri.parse(item.savedUri),item.mime,item.title)' in open_block, (
+        "The Downloads banner, not the generic workspace, must catch synchronous viewer launch errors"
+    )
+
+    following=(APP/"java/com/asterion/nexus/NexusFollowingPane.kt").read_text(encoding="utf-8")
+    assert '"Saved profile · verify attribution in its specialist",\n                    provider,null,directoryVisible=false' in following, "Saved profiles are not global creator follows"
+    directory_menu=following.split('DropdownMenu(expanded=options',1)[1].split('if(loading||busy)',1)[0]
+    assert '"Source tools"' in directory_menu and '"Pixiv account"' not in directory_menu
+    legacy_following=(APP/"java/com/azrael/pixivdumpsync/AsterionUnifiedFollowing.kt").read_text(encoding="utf-8")
+    assert 'if(creatorsOnly && followed.isEmpty()){' in legacy_following and '"No followed gallery creators.' in legacy_following
+
     assert 'fun select(target:String,choice:String)' in shell and 'onRoute("Cloud")' in shell and 'openSpecialist("CloudConnect")' in shell, "Source workflows must remain reachable"
     assert 'AnimatedVisibility(visible=(!librarySearch||!showSearch)&&(chromeVisible||showMore||showTools||showStorage)' in shell and 'nestedScroll(scrollObserver)' in shell and 'chromeVisible=false;scrollEpoch++' in shell, "Contextual controls must yield to scrolling"
     assert 'val ratio=thumbnail?.let{' in shell, "Media tiles must preserve original aspect ratio"
+    home=(APP/"java/com/asterion/nexus/NexusLibraryHome.kt").read_text(encoding="utf-8")
+    assert 'registry.searchDevicePage("",0,48,category)' in home, "Never surface publication staging on Home"
+    assert 'recentRegistry("Videos",watching,cloudVideos.isNotEmpty())' in home
+    assert 'recentRegistry("Books",reading,cloudBooks.isNotEmpty())' in home
+    assert 'recentVideos.isNotEmpty()&&watching.isEmpty()' not in home
+    assert 'recentBooks.isNotEmpty()&&reading.isEmpty()' not in home
+    assert 'if(homeLoading||(recentMedia==null&&!localMediaFailed))' in home
     registry=(APP/"java/com/asterion/nexus/NexusRegistry.java").read_text(encoding="utf-8")
     assert 'searchPage(String query,int offset,int limit,String category)' in registry
     assert 'val chosenCategory=category' in shell and 'loadPage(reset=true)' in shell

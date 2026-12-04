@@ -44,6 +44,8 @@ class GenericSiteAdapter(private val http: HttpClient) : SourceAdapter {
             yield(toGallery(entity, url, entity.displayName))
             return@sequence
         }
+        if (!com.azrael.pixivdumpsync.AdultGalleryActions.automaticCatalogAllowed(url))
+            throw AdapterException(com.azrael.pixivdumpsync.AdultGalleryActions.AUTOMATION_RESTRICTED)
         if (entity.kind == "gallery_only") {
             val doc = documentWithRetry(url)
             val host = URI(url).host.lowercase(Locale.ROOT)
@@ -116,7 +118,7 @@ class GenericSiteAdapter(private val http: HttpClient) : SourceAdapter {
             if (title == null) {
                 title = doc.selectFirst("h1")?.text()?.takeIf(String::isNotBlank)
                     ?: doc.title().ifBlank { gallery.title }
-                if(SelectedAlbumScope.owns(url)){
+                if(SelectedAlbumScope.owns(url) || GallerySiteOriginalExtractors.isStrictAlbum(url)){
                     // Publisher-selected OG description is article metadata,
                     // unlike related-card counts and pagination sidebars.
                     val description=doc.selectFirst(
@@ -165,6 +167,17 @@ class GenericSiteAdapter(private val http: HttpClient) : SourceAdapter {
                 next=null
                 continue
             }
+            // ErosBerry's exact selected album links to individual full-size
+            // photo pages. Its #eb-gallery contains only 400px thumbnails.
+            if(GallerySiteOriginalExtractors.isErosberryAlbum(url)){
+                photoLinks.addAll(GallerySiteOriginalExtractors.erosberryPhotoPages(doc,url))
+                if(photoLinks.isEmpty())throw AdapterException(
+                    "ErosBerry selected album exposed no first-party photo pages")
+                if(photoLinks.size>MAX_PHOTO_PAGES)throw AdapterException(
+                    "ErosBerry album exceeds bounded photo-page capacity")
+                next=nextListingPage(doc, current, visitedAlbumPages)
+                continue
+            }
             // Dedicated gallery publishers expose originals on the selected
             // page itself. Do not crawl unrelated recommendation/photo cards
             // when a parser reports no images on that page.
@@ -207,7 +220,7 @@ class GenericSiteAdapter(private val http: HttpClient) : SourceAdapter {
             // text metadata. Preserve a nullable count, and verify each
             // actual archive image independently after download. Unknown
             // completeness must not be represented as a publisher match.
-            val expected=SelectedAlbumScope.advertisedCount(meta.title,gallery.title)
+            val expected=declaredAlbumPhotos ?: SelectedAlbumScope.advertisedCount(meta.title,gallery.title)
             val bridge=officialArchives.first()
             val normalized=URI(bridge).let{
                 URI(it.scheme,it.authority,it.path,null,null).toString()
@@ -219,7 +232,17 @@ class GenericSiteAdapter(private val http: HttpClient) : SourceAdapter {
                 expectedArchivePhotos=expected))
         }
         val images = linkedMapOf<String, AlbumImageExtractor.Item>()
-        if (GallerySiteOriginalExtractors.isStrictAlbum(url) ||
+        if(GallerySiteOriginalExtractors.isErosberryAlbum(url)){
+            for((n,link) in photoLinks.withIndex()){
+                if(!SyncControl.checkpoint())throw SyncCancelledException()
+                val detail=documentWithRetry(link,url)
+                val image=GallerySiteOriginalExtractors
+                    .erosberryPhotoOriginal(detail,url,link)
+                    ?:throw AdapterException(
+                        "ErosBerry photo "+(n+1)+" lacks a verified full original")
+                images.putIfAbsent(image.url,image)
+            }
+        }else if (GallerySiteOriginalExtractors.isStrictAlbum(url) ||
             SelectedAlbumScope.owns(url)) {
             // An empty PornPics original parse is a failure, not permission
             // to import recommendations or thumbnails from another album.
@@ -248,7 +271,7 @@ class GenericSiteAdapter(private val http: HttpClient) : SourceAdapter {
             throw AdapterException("No original image files discovered in this album; " +
                 "the site may need login, JavaScript or a dedicated adapter.")
         }
-        if(SelectedAlbumScope.owns(url))
+        if(SelectedAlbumScope.owns(url) || GallerySiteOriginalExtractors.isStrictAlbum(url))
             SelectedAlbumScope.verifyAdvertisedCount(
                 declaredAlbumPhotos ?: SelectedAlbumScope.advertisedCount(
                     gallery.title,title.orEmpty(),gallery.canonicalUrl),
@@ -337,11 +360,15 @@ class GenericSiteAdapter(private val http: HttpClient) : SourceAdapter {
         for (a in doc.select("a[href]")) {
             val link = absolute(doc.baseUri(), a.attr("href")) ?: continue
             val uri = runCatching { URI(link) }.getOrNull() ?: continue
-            if (uri.host?.lowercase(Locale.ROOT) != host) continue
+            if (com.azrael.pixivdumpsync.SiteControls.key(link) !=
+                com.azrael.pixivdumpsync.SiteControls.key("https://" + host + "/"))
+                continue
+            val photoSet = com.azrael.pixivdumpsync.SiteBackfillProfiles
+                .recognizesGalleryPage("https://" + host + "/", link)
             val celebImageSet=host.removePrefix("www.")=="celeb.st" &&
                 Regex("""(?i)^/creator/[^/]+/(?:images|posts)/?$""")
                     .matches(uri.path.orEmpty())
-            if ((!looksGalleryPage(uri.path) && !celebImageSet) ||
+            if ((!looksGalleryPage(uri.path) && !celebImageSet && !photoSet) ||
                 Regex("/(?:photo|pic|picture|image)/[^/]+$", RegexOption.IGNORE_CASE)
                     .containsMatchIn(uri.path)) continue
             found.putIfAbsent(canonical(uri), a.text().ifBlank { uri.path })
@@ -366,13 +393,19 @@ class GenericSiteAdapter(private val http: HttpClient) : SourceAdapter {
                 else path
             }
         val currentIndex = pageNumber(currentUri)
+        fun listingIdentity(uri: URI): List<String> = uri.rawQuery.orEmpty().split('&')
+            .filter { it.isNotBlank() && it.substringBefore('=').lowercase(Locale.ROOT) !in PAGE_QUERY_KEYS }
+            .sorted()
+        val selectedIdentity = listingIdentity(currentUri)
         val links = doc.select("a[href],link[rel=next][href]").mapNotNull { anchor ->
             val href = anchor.absUrl("href").ifBlank {
                 absolute(current, anchor.attr("href")).orEmpty()
             }
             val uri = runCatching { URI(href) }.getOrNull() ?: return@mapNotNull null
-            if (href in visited || uri.host?.lowercase(Locale.ROOT) !=
-                currentUri.host?.lowercase(Locale.ROOT)) return@mapNotNull null
+            if (href in visited || selectedIdentity != listingIdentity(uri) ||
+                com.azrael.pixivdumpsync.SiteControls.key(href) !=
+                    com.azrael.pixivdumpsync.SiteControls.key(current))
+                return@mapNotNull null
             val sameListing = uri.path.trimEnd('/') == basePath ||
                 uri.path.trimEnd('/').matches(Regex(Regex.escape(basePath) +
                     "/(?:page|p)/\\d+", RegexOption.IGNORE_CASE)) ||
@@ -395,6 +428,8 @@ class GenericSiteAdapter(private val http: HttpClient) : SourceAdapter {
         return links.minWithOrNull(compareBy<Triple<Int,Int,String>> { it.first }
             .thenBy { it.second })?.third
     }
+
+    private val PAGE_QUERY_KEYS = setOf("page", "paged", "p", "offset")
 
     private fun pageNumber(uri: URI): Int {
         val raw = uri.query.orEmpty()

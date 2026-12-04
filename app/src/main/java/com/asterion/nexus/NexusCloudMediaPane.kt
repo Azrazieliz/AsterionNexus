@@ -660,11 +660,24 @@ internal fun NexusMediaGlyph(kind:String,tint:Color,modifier:Modifier=Modifier){
             p.moveTo(2.5f*u,6f*u);p.lineTo(9f*u,6f*u);p.lineTo(11.5f*u,9f*u);p.lineTo(21.5f*u,9f*u)
             p.lineTo(21.5f*u,20f*u);p.lineTo(2.5f*u,20f*u);p.close()
             drawPath(p,tint,style=stroke)
-        }else{
+        }else if(kind=="video"){
+            drawRoundRect(tint,topLeft=androidx.compose.ui.geometry.Offset(2f*u,3f*u),size=androidx.compose.ui.geometry.Size(20f*u,18f*u),cornerRadius=androidx.compose.ui.geometry.CornerRadius(2f*u),style=stroke)
+            p.moveTo(10f*u,8f*u);p.lineTo(16f*u,12f*u);p.lineTo(10f*u,16f*u);p.close()
+            drawPath(p,tint,style=stroke)
+        }else if(kind in setOf("book","comic","pdf")){
+            p.moveTo(12f*u,6f*u);p.cubicTo(9f*u,4f*u,5f*u,4f*u,2f*u,5f*u);p.lineTo(2f*u,19f*u)
+            p.cubicTo(5f*u,18f*u,9f*u,18f*u,12f*u,20f*u);p.cubicTo(15f*u,18f*u,19f*u,18f*u,22f*u,19f*u)
+            p.lineTo(22f*u,5f*u);p.cubicTo(19f*u,4f*u,15f*u,4f*u,12f*u,6f*u);p.lineTo(12f*u,20f*u)
+            drawPath(p,tint,style=stroke)
+        }else if(kind=="image"){
             drawRoundRect(tint,topLeft=androidx.compose.ui.geometry.Offset(2f*u,3f*u),size=androidx.compose.ui.geometry.Size(20f*u,18f*u),cornerRadius=androidx.compose.ui.geometry.CornerRadius(2f*u),style=stroke)
             p.moveTo(3f*u,18f*u);p.lineTo(9f*u,12f*u);p.lineTo(13f*u,16f*u);p.lineTo(17f*u,11f*u);p.lineTo(21f*u,16f*u)
             drawPath(p,tint,style=stroke)
             drawCircle(tint,1.8f*u,androidx.compose.ui.geometry.Offset(8f*u,8f*u))
+        }else{
+            p.moveTo(5f*u,3f*u);p.lineTo(14f*u,3f*u);p.lineTo(19f*u,8f*u);p.lineTo(19f*u,21f*u);p.lineTo(5f*u,21f*u);p.close()
+            p.moveTo(14f*u,3f*u);p.lineTo(14f*u,9f*u);p.lineTo(19f*u,9f*u)
+            drawPath(p,tint,style=stroke)
         }
     }
 }

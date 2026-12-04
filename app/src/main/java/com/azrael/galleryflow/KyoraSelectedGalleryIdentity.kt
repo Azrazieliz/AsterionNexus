@@ -18,10 +18,16 @@ internal object KyoraSelectedGalleryIdentity {
         return a==b || setOf(a,b)==setOf("buondua.com","buondua.net")
     }
 
+    fun owns(entity: EntityRecord, selected: String): Boolean =
+        if (entity.source == SourceId.ADAPTIVE)
+            AdaptiveProviderUrl.sameProvider(entity.canonicalUrl, selected)
+        else if (com.azrael.pixivdumpsync.AdultGalleryActions.owns(entity.canonicalUrl))
+            com.azrael.pixivdumpsync.AdultGalleryActions.isAlbum(entity.canonicalUrl, selected)
+        else sameApprovedSite(entity.canonicalUrl, selected)
+
     fun parent(entities:List<EntityRecord>,entityId:String,
                rawUrl:String,selectedSiteHost:String?,
                selectedSiteSource:String?=null):EntityRecord? {
-        val selectedHost=host(rawUrl)
         // SiteControls stores BuonDua's .com/.net aliases under .net.
         fun provider(url:String):String =
             host(url).let{if(it=="buondua.com")"buondua.net" else it}
@@ -29,8 +35,9 @@ internal object KyoraSelectedGalleryIdentity {
             it.entityId==entityId && it.kind=="site" &&
                 (selectedSiteSource==null ||
                     it.source.wireName==selectedSiteSource) &&
-                sameApprovedSite(it.canonicalUrl,rawUrl) &&
+                owns(it, rawUrl) &&
                 (selectedSiteHost==null ||
+                    com.azrael.pixivdumpsync.SiteControls.key(it.canonicalUrl)==selectedSiteHost ||
                     provider(it.canonicalUrl)==selectedSiteHost)
         }
         // An ambiguous root is an error, never a random other site.

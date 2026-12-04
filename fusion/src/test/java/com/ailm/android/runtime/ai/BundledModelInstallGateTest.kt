@@ -35,5 +35,18 @@ class BundledModelInstallGateTest {
         assertTrue(gate.begin(0))
         gate.finish("unavailable", 1)
         assertFalse(gate.begin(100_000))
+        assertFalse(gate.begin(100_000, repair = true))
+    }
+
+    @Test fun aReadyInstallationCanRepairLostArtifactsOnce() {
+        val gate = BundledModelInstallGate(100)
+        assertTrue(gate.begin(1))
+        gate.finish("ready", 2)
+        assertFalse(gate.begin(3))
+        assertTrue(gate.begin(3, repair = true))
+        assertFalse(gate.begin(4, repair = true))
+        gate.finish("failed", 5)
+        assertFalse(gate.begin(104, repair = true))
+        assertTrue(gate.begin(105, repair = true))
     }
 }

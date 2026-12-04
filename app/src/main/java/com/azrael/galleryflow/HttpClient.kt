@@ -10,6 +10,14 @@ import java.net.URL
 import java.util.Collections
 import java.util.Locale
 
+interface GalleryMediaResponse : AutoCloseable {
+    val input: BufferedInputStream
+    val contentType: String?
+    val contentLength: Long
+    val contentDisposition: String?
+    val finalUrl: String
+}
+
 object NetworkRequestRegistry {
     private val active = Collections.synchronizedSet(mutableSetOf<HttpURLConnection>())
     fun register(conn: HttpURLConnection) { active += conn }
@@ -516,12 +524,12 @@ open class HttpClient(private val context:android.content.Context?=null) {
 
     data class OpenResponse(
         val connection: HttpURLConnection,
-        val input: BufferedInputStream,
-        val contentType: String?,
-        val contentLength: Long,
-        val contentDisposition: String?,
-        val finalUrl: String
-    ) : AutoCloseable {
+        override val input: BufferedInputStream,
+        override val contentType: String?,
+        override val contentLength: Long,
+        override val contentDisposition: String?,
+        override val finalUrl: String
+    ) : GalleryMediaResponse {
         override fun close() {
             runCatching { input.close() }
             NetworkRequestRegistry.unregister(connection)

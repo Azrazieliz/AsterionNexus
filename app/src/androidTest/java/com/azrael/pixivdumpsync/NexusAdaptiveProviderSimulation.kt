@@ -1,0 +1,116 @@
+package com.azrael.pixivdumpsync
+
+import android.content.Context
+import android.graphics.Bitmap
+import com.azrael.galleryflow.AdaptiveCandidate
+import com.azrael.galleryflow.AdaptiveEvidence
+import com.azrael.galleryflow.AdaptiveGalleryAdapter
+import com.azrael.galleryflow.AdaptiveOriginal
+import com.azrael.galleryflow.AdaptiveProviderEngine
+import com.azrael.galleryflow.AdaptiveProviderTransport
+import com.azrael.galleryflow.AdaptiveProviderUrl
+import com.azrael.galleryflow.AdaptiveRecipeHistory
+import com.azrael.galleryflow.GalleryDb
+import com.azrael.galleryflow.KyoraSelectedGalleryIdentity
+import com.azrael.galleryflow.MediaKind
+import com.azrael.galleryflow.MediaRef
+import com.azrael.galleryflow.SourceId
+import com.azrael.galleryflow.SyncControl
+import com.azrael.galleryflow.SyncEngine
+import com.azrael.galleryflow.SyncMode
+import com.azrael.galleryflow.TransferState
+import android.graphics.BitmapFactory
+import android.net.Uri
+import org.jsoup.Jsoup
+import java.io.File
+
+internal object NexusAdaptiveProviderSimulation {
+    fun live(context: Context, status: (String) -> Unit) {
+        val source = "https://commons.wikimedia.org/wiki/File:NASA-Apollo8-Dec24-Earthrise.jpg"
+        val found = AdaptiveProviderActions.enroll(context, source, status)
+        val card = found.entries.single { it.url == source }
+        val providerId = AdaptiveGalleryAdapter.entityId(source)
+        check(SourceIndexDb(context).use { db -> db.sources().any { it.url == source && it.adapter == "adaptive" } })
+        val receipt = SyncEngine(context).run(SyncMode.BACKFILL, providerId,
+            targetSiteSource = SourceId.ADAPTIVE.wireName, targetGalleryUrl = card.url,
+            targetGalleryTitle = card.title, progress = status)
+        check(receipt.errors == 0 && receipt.incompleteGalleries == 0 && receipt.galleriesCompleted == 1) {
+            "Public sample through GalleryFlow: $receipt (${SyncControl.snapshot().message})"
+        }
+        val galleryId = KyoraSelectedGalleryIdentity.galleryId(SourceId.ADAPTIVE, card.url)
+        val files = GalleryDb(context).use { it.galleryMedia(SourceId.ADAPTIVE, galleryId) }
+        check(files.isNotEmpty() && files.all { it.state == TransferState.COMPLETE && !it.sha256.isNullOrBlank() })
+        val dimensions = files.map { file ->
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            val uri = Uri.parse(requireNotNull(file.contentUri))
+            checkNotNull(context.contentResolver.openInputStream(uri)).use {
+                BitmapFactory.decodeStream(it, null, bounds)
+            }
+            bounds.outWidth to bounds.outHeight
+        }
+        check((2400 to 2400) in dimensions) { "Publisher image dimensions missing from the completed originals" }
+        status("ADAPTIVE_PUBLIC_ORIGINAL_REOPENED_OK")
+    }
+
+    fun run(context: Context, status: (String) -> Unit) {
+        val seed = "https://nexus-test-gallery.example/fixture/"
+        val item = seed + "album"
+        val id = AdaptiveGalleryAdapter.entityId(seed)
+        val image = File.createTempFile("adaptive-test-original-", ".png", context.cacheDir)
+        val prefs = context.getSharedPreferences("nexus_verified_provider_recipes_v1", Context.MODE_PRIVATE)
+        try {
+            val bitmap = Bitmap.createBitmap(960, 720, Bitmap.Config.ARGB_8888)
+            try {
+                bitmap.eraseColor(0xff224466.toInt())
+                image.outputStream().use { check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, it)) }
+            } finally { bitmap.recycle() }
+            var layout = "original"
+            val evidence = object : AdaptiveEvidence {
+                override fun page(address: String) = Jsoup.parse(
+                    if (address == seed)
+                        """<main id="catalog-$layout"><a href="$item"><img alt="Album" src="/thumbnail.png"></a></main>"""
+                    else """<main><article id="gallery-$layout"><img data-full="/$layout.png"></article></main>""",
+                    address
+                )
+                override fun verify(candidate: AdaptiveCandidate): AdaptiveOriginal {
+                    check(candidate.kind == MediaKind.IMAGE && candidate.url.endsWith("/$layout.png"))
+                    val original = MediaRef(SourceId.ADAPTIVE, "fixture", "album", 0,
+                        candidate.url, candidate.url, item, "image/png",
+                        expectedOriginalWidth = 960, expectedOriginalHeight = 720)
+                    AdaptiveProviderTransport.verifyFile(image, original)
+                    return AdaptiveOriginal(candidate, "image/png", 960, 720, image.length())
+                }
+            }
+            val engine = AdaptiveProviderEngine(evidence) { AdaptiveProviderUrl.sameProvider(seed, it) }
+            val initial = engine.catalog(seed, emptyList())
+            AdaptiveRecipeHistory.verified(context, id, seed, null, initial.recipe, initial.samples)
+            GalleryDb(context).use { db ->
+                val entity = com.azrael.galleryflow.SourceEntity(SourceId.ADAPTIVE, id, initial.title, seed, "site")
+                db.addEntity(entity, liveByDefault = false)
+                try {
+                    val parent = checkNotNull(KyoraSelectedGalleryIdentity.parent(db.listEntities(), id,
+                        item, "nexus-test-gallery.example", SourceId.ADAPTIVE.wireName))
+                    check(parent.selected && !parent.liveEnabled)
+                } finally { db.archiveEntity(SourceId.ADAPTIVE, id) }
+            }
+            val read = checkNotNull(AdaptiveRecipeHistory.read(context, id))
+            check(read.revision == 1L && read.current == initial.recipe)
+            layout = "revised"
+            val replacement = engine.catalog(seed, listOf(read.current))
+            val installed = AdaptiveRecipeHistory.verified(context, id, seed, read,
+                replacement.recipe, replacement.samples)
+            check(installed.revision == 2L && installed.previous == initial.recipe)
+            check(engine.album(seed, item, listOf(installed.current)).originals.size == 1)
+            check(AdaptiveRecipeHistory.verified(context, id, seed, read, initial.recipe, 1) == installed)
+            layout = "original"
+            val recovered = engine.catalog(seed, listOfNotNull(installed.current, installed.previous))
+            val rolledBack = AdaptiveRecipeHistory.verified(context, id, seed, installed,
+                recovered.recipe, recovered.samples)
+            check(rolledBack.current == initial.recipe && rolledBack.previous == replacement.recipe)
+            status("ADAPTIVE_PROVIDER_RECIPE_AND_ORIGINAL_OK")
+        } finally {
+            prefs.edit().remove(id).commit()
+            image.delete()
+        }
+    }
+}

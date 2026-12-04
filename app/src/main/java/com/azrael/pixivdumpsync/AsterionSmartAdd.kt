@@ -20,6 +20,7 @@ object AsterionSmartAdd {
     private val ui=NocturneDesign
     private enum class Kind(val label:String){
         PIXIV("Pixiv artist"), X("X account"), COSPLAY("Cosplay / image gallery"),
+        PHOTO_ALBUM("Photo gallery"),
         VIDEO("Video / performer"), COMICS("Manga / comics"),
         BOOKS("EPUB / novels"), TORRENTS("Games / torrents"),
         ASSETS("3D assets / Koikatsu"),
@@ -32,6 +33,7 @@ object AsterionSmartAdd {
     private fun guess(address:String):Kind? {
         val host=runCatching{URI(address).host.orEmpty().lowercase().removePrefix("www.")}
             .getOrDefault("")
+        if (AdultGalleryActions.owns(address)) return Kind.PHOTO_ALBUM
         if(host=="pixiv.net"||host.endsWith(".pixiv.net"))return Kind.PIXIV
         if(host=="x.com"||host=="twitter.com"||host=="mobile.twitter.com")return Kind.X
         if(host in listOf("toonily.com","mangaread.org","sushiscan.net","nhentai.net","nhentai.xxx"))
@@ -71,6 +73,7 @@ object AsterionSmartAdd {
             Kind.PIXIV->"ARTWORK"
             Kind.X->"X"
             Kind.COSPLAY->"COSPLAY"
+            Kind.PHOTO_ALBUM->"ADULT"
             Kind.VIDEO->if(AlohaSources.all.any{
                 SiteControls.key(it.url)==SiteControls.key(address) &&
                     it.area==AlohaArea.HENTAI
@@ -87,6 +90,7 @@ object AsterionSmartAdd {
         }
         val native=when(kind){
             Kind.PIXIV,Kind.X,Kind.COSPLAY,Kind.VIDEO->true
+            Kind.PHOTO_ALBUM->false
             Kind.COMICS->status.contains("ZIP queued")
             Kind.BOOKS->address.substringBefore('?').endsWith(".epub",true) ||
                 NovelEpubParser.supportedSeries(address)
@@ -103,31 +107,32 @@ object AsterionSmartAdd {
         SourceIndex.enroll(a.applicationContext,address,area,
             URI(address).host.orEmpty(),native)
     }
-    private fun register(a:Activity,url:String,kind:Kind,status:TextView,done:()->Unit){
+    private fun register(a:Activity,url:String,kind:Kind,report:(String)->Unit,done:()->Unit){
         val address=url.trim()
         if(!SearchRanking.validUrl(address)){
-            status.text="Enter an HTTP(S) profile, collection, or provider URL"
+            report("Enter an HTTP(S) profile, collection, or provider URL")
             return
         }
         val app=a.applicationContext
-        status.text="Adding to "+kind.label+"…"
+        report("Adding to "+kind.label+"…")
         when(kind){
             Kind.PIXIV->{
                 val ids=InputParser.parseUserIds(address)
-                if(ids.isEmpty()){status.text="A Pixiv artist profile or ID is required";return}
+                if(ids.isEmpty()){report("A Pixiv artist profile or ID is required");return}
                 AppDb(a).use{db->ids.forEach{db.addArtist(it)}}
                 record(a,kind,address,"Pixiv artists imported")
-                status.text="Added "+ids.size+" Pixiv artists; start their backfill in Pixiv"
+                report("Added "+ids.size+" Pixiv artists; start their backfill in Pixiv")
                 done()
             }
             Kind.X->{
                 if(!XPhotoQueue(a).use{it.addSource(address)}){
-                    status.text="Invalid or already followed X account";return
+                    report("Invalid or already followed X account")
+                    return
                 }
                 XPhotoScheduler.ensure(a)
                 XPhotoEngine.start(a)
                 record(a,kind,address,"X photo backfill queued")
-                status.text="X account followed · backfill started";done()
+                report("X account followed · backfill started");done()
             }
             Kind.COSPLAY->thread(name="asterion-enroll-gallery"){
                 val result=runCatching{
@@ -147,8 +152,27 @@ object AsterionSmartAdd {
                 a.runOnUiThread {
                     result.onSuccess{
                         record(a,kind,address,"Gallery followed; backfill queued")
-                        status.text=it+" · following and backfill queued";done()
-                    }.onFailure{status.text="Gallery adapter error: "+it.message}
+                        report(it+" · following and backfill queued");done()
+                    }.onFailure{report("Gallery adapter error: "+it.message)}
+                }
+            }
+            Kind.PHOTO_ALBUM->thread(name = "nexus-adult-photo-source") {
+                val result = runCatching {
+                    if (AdultGalleryActions.isAlbum(address, address))
+                        AdultGalleryActions.selectedGallery(a, address, address, URI(address).host.orEmpty())
+                    else {
+                        require(AdultGalleryActions.owns(address)) { "Enter a supported photo provider URL" }
+                        AdultGalleryActions.ensureIndex(app, address)
+                        if (AdultGalleryActions.automaticCatalogAllowed(address)) {
+                            SourceIndex.refreshSitePreview(app, "ADULT", address)
+                            "Photo provider added"
+                        } else AdultGalleryActions.AUTOMATION_RESTRICTED
+                    }
+                }
+                a.runOnUiThread {
+                    if (a.isFinishing || a.isDestroyed) return@runOnUiThread
+                    report(result.getOrElse { it.message ?: "Photo source could not be added" })
+                    if (result.isSuccess) done()
                 }
             }
             Kind.VIDEO->{
@@ -158,7 +182,7 @@ object AsterionSmartAdd {
                     CreatorArchiveScheduler.ensure(a)
                     CreatorArchiveScheduler.scanNow(a)
                     record(a,kind,address,"Creator archive follows · backfill queued")
-                    status.text="Creator archive added; checking original attachments";done()
+                    report("Creator archive added; checking original attachments");done()
                     return
                 }
                 val saved=VideoDb(a).use{db->
@@ -170,14 +194,14 @@ object AsterionSmartAdd {
                 if(saved){
                     VideoEngine.launch(a,true)
                     record(a,kind,address,"Video monitoring and backfill queued")
-                    status.text="Video source enabled; historical scan requested";done()
-                } else status.text="Video site cannot be enrolled"
+                    report("Video source enabled; historical scan requested");done()
+                } else report("Video site cannot be enrolled")
             }
             Kind.COMICS->{
                 val domain=Uri.parse(address).host.orEmpty().removePrefix("www.")
                 if(domain in setOf("nhentai.net","nhentai.xxx") &&
                     !NhentaiChapters.isGallery(address)){
-                    status.text="Select an nHentai gallery /g/ID. Catalog listings cannot form one complete ZIP"
+                    report("Select an nHentai gallery /g/ID. Catalog listings cannot form one complete ZIP")
                     return
                 }
                 val path=Uri.parse(address).path.orEmpty().trim('/')
@@ -186,27 +210,27 @@ object AsterionSmartAdd {
                     ChapterQueue(a).use{it.enqueue(address,title)}
                     ChapterArchives.start(a)
                     record(a,kind,address,"Comic series ZIP queued")
-                    status.text="Comic series added to chapter ZIP queue";done()
+                    report("Comic series added to chapter ZIP queue");done()
                 }else{
                     record(a,kind,address,"Catalogued · a series URL is needed for backfill")
-                    status.text="Saved as Comics. Provide a series URL to start a ZIP archive";done()
+                    report("Saved as Comics. Provide a series URL to start a ZIP archive");done()
                 }
             }
             Kind.BOOKS->{
                 if(address.substringBefore('?').endsWith(".epub",true)){
                     ResourceDownloads.route(a,address,"Books")
                     record(a,kind,address,"EPUB download requested")
-                    status.text="EPUB download queued";done()
+                    report("EPUB download queued");done()
                 }else if(NovelEpubParser.supportedSeries(address)){
                     val series=Uri.parse(address).path.orEmpty().trim('/')
                         .substringAfterLast('/').replace('-', ' ').ifBlank{"Novel"}
                     NovelEpubService.enqueue(a,address,series)
                     record(a,kind,address,"Complete EPUB novel queued")
-                    status.text="Novel chapters queued for EPUB assembly"
+                    report("Novel chapters queued for EPUB assembly")
                     done()
                 }else{
                     record(a,kind,address,"Provider indexed · EPUB original required")
-                    status.text="Source indexed; only verified EPUB files or supported complete novel series are acquired"
+                    report("Source indexed; only verified EPUB files or supported complete novel series are acquired")
                     done()
                 }
             }
@@ -217,7 +241,7 @@ object AsterionSmartAdd {
                         .setItems(arrayOf("Game files","Adult / other videos","EPUB books")){_,which->
                             ResourceDownloads.route(a,address,categories[which])
                             record(a,kind,address,"Torrent metadata requested · "+categories[which])
-                            status.text="Torrent file selection requested"
+                            report("Torrent file selection requested")
                             done()
                         }.setNegativeButton("Cancel",null).show()
                 }else{
@@ -226,18 +250,18 @@ object AsterionSmartAdd {
                         TorrentFeedDb(a).use{it.enroll(feed)}
                         record(a,kind,address,"Registered torrent feed; history requested")
                         TorrentSourceBackfill.startSite(a.applicationContext,feed)
-                        status.text="Torrent feed added to native discovery; checking history"
+                        report("Torrent feed added to native discovery; checking history")
                     }else {
                         record(a,kind,address,"Saved as torrent source; adapter unsupported")
-                        status.text="Source saved, but this provider has no supported torrent parser"
+                        report("Source saved, but this provider has no supported torrent parser")
                     }
                     done()
                 }
             }
             Kind.STUDIO,Kind.MMD,Kind.LIVE2D,Kind.ANIMATION,Kind.MODS->{
                 record(a,kind,address,"Enrolled in native source index; check source status")
-                status.text="Saved under "+kind.label+
-                    "; manage its Sync and Backfill in that category"
+                report("Saved under "+kind.label+
+                    " · manage Sync and Backfill in that category")
                 done()
             }
             Kind.ASSETS->{
@@ -247,10 +271,10 @@ object AsterionSmartAdd {
                     CreatorArchiveScheduler.ensure(a)
                     CreatorArchiveScheduler.scanNow(a)
                     record(a,kind,address,"Creator archive followed · attachment backfill queued")
-                    status.text="Creator archive added to 3D assets";done()
+                    report("Creator archive added to 3D assets");done()
                 }else{
                     record(a,kind,address,"Saved under 3D assets · indexing supported originals")
-                    status.text="3D assets source enrolled; previews will appear in Assets";done()
+                    report("3D assets source enrolled; previews will appear in Assets");done()
                 }
             }
         }
@@ -265,8 +289,8 @@ object AsterionSmartAdd {
         }
         val kind=guess(parsed.first)
         if(kind!=null){
-            val status=TextView(a)
-            register(a,parsed.first,kind,status){onDone(status.text.toString())}
+            var status = ""
+            register(a, parsed.first, kind, { status = it }) { onDone(status) }
             return
         }
         val archive=CreatorArchives.parseCreatorUrl(parsed.first)
@@ -285,33 +309,49 @@ object AsterionSmartAdd {
         onDone("Creator profile enrolled; originals and access checked by SourceIndex")
     }
     /** The Search input is also the sole Add input. No second tab or form. */
-    fun enrollFromSearch(a:Activity,raw:String,status:TextView,done:()->Unit){
+    fun enrollFromSearch(a:Activity,raw:String,status:TextView,done:()->Unit) =
+        enrollFromSearch(a, raw, { status.text = it }, done)
+
+    fun enrollFromSearch(a:Activity,raw:String,report:(String)->Unit,done:()->Unit){
             val url=raw.trim()
             if(url.startsWith("magnet:?xt=urn:btih:",true)){
                 AlertDialog.Builder(a).setTitle("Select torrent content type")
                     .setItems(arrayOf("Game / visual novel","Video","EPUB book")){_,type->
                         val folder=arrayOf("Games","Videos","Books")[type]
                         ResourceDownloads.route(a,url,folder)
-                        status.text="Torrent queued under "+folder+" · file selection"
+                        report("Torrent queued under "+folder+" · file selection")
                         done()
                     }.setNegativeButton("Cancel",null).show()
                 return
             }
             val mediaFile=Regex("(?i)\\.(?:mp4|webm|mkv|zip|epub|torrent|png|jpg|jpeg|webp|apk)(?:[?#]|$)")
                 .containsMatchIn(url)
-            if(mediaFile){
+            if(mediaFile && !AdaptiveProviderActions.isMediaDescription(url)){
                 ResourceDownloads.route(a,url,"Files")
-                status.text="File transfer requested · see Downloads for results"
+                report("File transfer requested · see Downloads for results")
                 return
             }
             val proposed=guess(url)
-            if(proposed!=null)register(a,url,proposed,status,done)
+            if(proposed!=null)register(a,url,proposed,report,done)
+            else if (AdaptiveProviderActions.supports(url)) {
+                report("Discovering provider")
+                thread(name = "nexus-provider-discovery") {
+                    val result = runCatching { AdaptiveProviderActions.enroll(a.applicationContext, url) }
+                    a.runOnUiThread {
+                        if (a.isFinishing || a.isDestroyed) return@runOnUiThread
+                        result.onSuccess {
+                            report("${it.entries.size} items · provider procedure v${it.revision}")
+                            done()
+                        }.onFailure { report(it.message ?: "Provider discovery failed") }
+                    }
+                }
+            }
             else if(SearchRanking.validUrl(url)){
                 AlertDialog.Builder(a).setTitle("Choose content type")
                     .setItems(Kind.values().map{it.label}.toTypedArray()){_,which->
-                        register(a,url,Kind.values()[which],status,done)
+                        register(a,url,Kind.values()[which],report,done)
                     }.setNegativeButton("Cancel",null).show()
-            }else status.text="Enter a valid site or profile URL"
+            }else report("Enter a valid site or profile URL")
     }
     fun render(a:Activity,p:LinearLayout,done:()->Unit){
         p.addView(ui.text(a,"Add a source",23f,ui.white,true),ui.lp(a,14))

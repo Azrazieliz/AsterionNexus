@@ -10,6 +10,7 @@ enum class SourceId(val wireName: String) {
     FOUR_K_GIRL("4kgirl"),
     EVERIA("everia"),
     GENERIC("generic"),
+    ADAPTIVE("adaptive"),
     RULE34("rule34"),
     GELBOORU("gelbooru"),
     DANBOORU("danbooru"),
@@ -83,7 +84,10 @@ data class MediaRef(
     val archivePassword: String? = null,
     val archiveVideosOnly: Boolean = false,
     val tags: List<String> = emptyList(),
-    val expectedArchivePhotos: Int? = null
+    val expectedArchivePhotos: Int? = null,
+    val expectedOriginalWidth: Int? = null,
+    val expectedOriginalHeight: Int? = null,
+    val expectedOriginalBytes: Long? = null
 )
 
 data class EntityRecord(

@@ -134,6 +134,9 @@ private fun NexusAutomationActivity(vm:AppViewModel,onRoute:(String)->Unit,activ
     fun count(key:String)=(info["automation_"+key] as? Number)?.toInt()?.coerceAtLeast(0)?:0
     val total=count("total")
     val processed=count("processed")
+    val failed=count("failed")
+    val deferred=count("skipped")
+    val completed=(processed-failed-deferred-count("review")).coerceAtLeast(0)
     val current=count("current_image_id")
     val reviews=count("pending_review_count")
     var menu by remember{mutableStateOf(false)}
@@ -155,13 +158,15 @@ private fun NexusAutomationActivity(vm:AppViewModel,onRoute:(String)->Unit,activ
             delay(3500L)
         }
     }
-    LazyColumn(Modifier.fillMaxSize(),contentPadding=PaddingValues(horizontal=16.dp,vertical=8.dp),
+    LazyColumn(Modifier.fillMaxSize(),contentPadding=PaddingValues(start=14.dp,end=14.dp,top=10.dp,bottom=78.dp),
         verticalArrangement=Arrangement.spacedBy(14.dp)){
         item{
+          Surface(color=MaterialTheme.colorScheme.surfaceVariant,shape=MaterialTheme.shapes.large){
+           Column(Modifier.fillMaxWidth().padding(16.dp),verticalArrangement=Arrangement.spacedBy(10.dp)){
             Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
                 Column(Modifier.weight(1f)){
                     Text(when(status){
-                        null->"Opening processing activity"
+                        null->"Artwork automation"
                         "running"->"Organising artwork"
                         "queued"->"Processing queued"
                         "pausing"->"Finishing current file"
@@ -178,7 +183,7 @@ private fun NexusAutomationActivity(vm:AppViewModel,onRoute:(String)->Unit,activ
                         color=MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 Box{
-                    TextButton(onClick={menu=true}){Text("Options")}
+                    TextButton(onClick={menu=true}){Text("Processing options")}
                     DropdownMenu(expanded=menu,onDismissRequest={menu=false}){
                         if(running)DropdownMenuItem(text={Text("Stop processing")},onClick={menu=false;stopConfirm=true})
                         if(!running&&ready&&count("failed")>0)
@@ -190,8 +195,25 @@ private fun NexusAutomationActivity(vm:AppViewModel,onRoute:(String)->Unit,activ
             }
             if(total>0){
                 LinearProgressIndicator(progress={(processed.toFloat()/total).coerceIn(0f,1f)},
-                    modifier=Modifier.fillMaxWidth().padding(top=10.dp).height(3.dp))
-            }else if(running||status==null)LinearProgressIndicator(Modifier.fillMaxWidth().padding(top=10.dp).height(2.dp))
+                    modifier=Modifier.fillMaxWidth().height(4.dp))
+                Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween){
+                    AutomationMetric("Completed",completed)
+                    AutomationMetric("Review",count("review"))
+                    AutomationMetric("Failed",failed)
+                    AutomationMetric("Deferred",deferred)
+                }
+            }else if(running||status==null)LinearProgressIndicator(Modifier.fillMaxWidth().height(3.dp))
+            Row(horizontalArrangement=Arrangement.spacedBy(8.dp),verticalAlignment=Alignment.CenterVertically){
+                if(running)Button(onClick={vm.pauseLibraryAutomation(context)},enabled=status!="pausing"){Text("Pause")}
+                else Button(onClick={
+                    if(paused)vm.resumeLibraryAutomation(context) else start()
+                }){Text(if(paused)"Resume" else if(waitingForSetup)"Queue organisation" else "Organise")}
+                if(reviews>0)TextButton(onClick={onRoute("Review")}){Text("Review $reviews")}
+                else if(!ready&&!waitingForSetup&&status!=null)
+                    TextButton(onClick={onRoute("Core:PluginManager")}){Text("Models")}
+            }
+           }
+          }
         }
         if(current>0&&running)item{
             val row by produceState<Map<String,Any>?>(null,current){
@@ -212,29 +234,10 @@ private fun NexusAutomationActivity(vm:AppViewModel,onRoute:(String)->Unit,activ
                 }
             }
         }
-        item{
-            Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)){
-                if(running){
-                    OutlinedButton(onClick={vm.pauseLibraryAutomation(context)},enabled=status!="pausing"){Text("Pause")}
-                }else{
-                    // Readiness is checked again by the real job admission path.
-                    // A stale overview must not swallow Start, and safe knowledge
-                    // reconciliation may legitimately queue work for later.
-                    Button(onClick={
-                        if(paused)vm.resumeLibraryAutomation(context)
-                        else start()
-                    }){Text(if(paused)"Resume" else if(waitingForSetup)"Queue organisation" else "Organise")}
-                    if(!ready&&!waitingForSetup)TextButton(onClick={onRoute("Core:Automation")}){Text("Setup")}
-                }
-                if(reviews>0)TextButton(onClick={onRoute("Review")}){Text("$reviews to review")}
-            }
-        }
-        if(!state.lastActionMessage.isNullOrBlank())item{
-            Text("Last request: "+state.lastActionMessage.orEmpty(),style=MaterialTheme.typography.bodyMedium,color=MaterialTheme.colorScheme.onSurfaceVariant)
-        }
         val message=info["automation_message"]?.toString().orEmpty()
-        if(message.isNotBlank())item{
-            Text(message,style=MaterialTheme.typography.bodyMedium,color=MaterialTheme.colorScheme.onSurfaceVariant)
+        val latest=if(running)message else state.lastActionMessage?.takeIf{it.isNotBlank()}?:message
+        if(latest.isNotBlank())item{
+            Text(latest,style=MaterialTheme.typography.bodyMedium,color=MaterialTheme.colorScheme.onSurfaceVariant)
         }
         if(!ready&&!running&&status!=null)item{
             val reason=info["automation_readiness_message"]?.toString().orEmpty()
@@ -243,18 +246,20 @@ private fun NexusAutomationActivity(vm:AppViewModel,onRoute:(String)->Unit,activ
         if(!state.errorMessage.isNullOrBlank())item{
             Text(state.errorMessage.orEmpty(),color=MaterialTheme.colorScheme.error,style=MaterialTheme.typography.bodyMedium)
         }
-        if(count("failed")>0||count("skipped")>0)item{
-            Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(12.dp)){
-                if(count("failed")>0)Text("${count("failed")} incomplete",color=MaterialTheme.colorScheme.error)
-                if(count("skipped")>0)Text("${count("skipped")} deferred",color=MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-        }
         item{activityExtras()}
     }
     if(stopConfirm)AlertDialog(onDismissRequest={stopConfirm=false},title={Text("Stop organisation?")},
         text={Text("Completed work and saved checkpoints are retained.")},
         confirmButton={TextButton(onClick={stopConfirm=false;vm.stopLibraryAutomation(context)}){Text("Stop")}},
         dismissButton={TextButton(onClick={stopConfirm=false}){Text("Continue")}})
+}
+
+@Composable
+private fun AutomationMetric(label:String,value:Int){
+    Column(verticalArrangement=Arrangement.spacedBy(2.dp)){
+        Text(value.toString(),style=MaterialTheme.typography.titleMedium,fontWeight=FontWeight.SemiBold)
+        Text(label,style=MaterialTheme.typography.labelSmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
+    }
 }
 
 /** Native Core metadata, corrections and learned ratings for the exact opened

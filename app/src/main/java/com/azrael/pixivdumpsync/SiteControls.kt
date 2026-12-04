@@ -22,6 +22,9 @@ object SiteControls {
         return when(host){
             "buondua.com"->"buondua.net"
             "omg.xxx"->"omg.porn"
+            // JAVIDEO publishes javideo.si as its own regional backup.
+            "javideo.si"->"javideo.net"
+            "dsav.app"->"dsysav.com"
             "novelbuddy.com"->"novelbuddy.me"
             else->host
         }
@@ -33,13 +36,15 @@ object SiteControls {
     internal fun controlKey(url:String):String = key(url)
     fun sync(context:Context,url:String,default:Boolean=false):Boolean {
         val host=controlKey(url)
-        if(host.isBlank() || ProviderRetirement.isRetired(url))return false
+        if(host.isBlank() || ProviderRetirement.isRetired(url) ||
+            !AdultGalleryActions.automaticCatalogAllowed(url))return false
         return context.getSharedPreferences(PREFS,Context.MODE_PRIVATE)
             .getBoolean("sync:$host",default)
     }
     fun backfill(context:Context,url:String,default:Boolean=false):Boolean {
         val host=controlKey(url)
-        if(host.isBlank() || ProviderRetirement.isRetired(url))return false
+        if(host.isBlank() || ProviderRetirement.isRetired(url) ||
+            !AdultGalleryActions.automaticCatalogAllowed(url))return false
         return context.getSharedPreferences(PREFS,Context.MODE_PRIVATE)
             .getBoolean("backfill:$host",default)
     }
@@ -47,7 +52,8 @@ object SiteControls {
     /** Auto-discovery is not permission to download the site's contents. */
     fun explicitlyEnabled(context:Context,url:String):Boolean {
         val host=controlKey(url)
-        if(host.isBlank() || ProviderRetirement.isRetired(url))return false
+        if(host.isBlank() || ProviderRetirement.isRetired(url) ||
+            !AdultGalleryActions.automaticCatalogAllowed(url))return false
         val p=context.getSharedPreferences(PREFS,Context.MODE_PRIVATE)
         return p.contains("sync:$host") && p.getBoolean("sync:$host",false)
     }

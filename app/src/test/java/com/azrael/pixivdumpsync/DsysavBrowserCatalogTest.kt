@@ -46,6 +46,31 @@ class DsysavBrowserCatalogTest {
         SourceIndexParser.requireRenderedCatalog(home,home,"ADULT",real)
     }
 
+    @Test fun publisherRedirectToDsavAppKeepsExactSelectedWatch(){
+        val mirrorHome="https://dsav.app/en"
+        val exact="https://dsav.app/en/watch?v=MxWT7NmlUoT"
+        assertEquals("dsysav.com",SiteControls.key(mirrorHome))
+        assertTrue(BrowserPageFetch.publicEligible(mirrorHome))
+        assertTrue(BrowserPageFetch.publicEligible(exact))
+        assertTrue(VideoSiteProfiles.sameProvider(home,mirrorHome))
+        assertTrue(VideoSiteProfiles.isVideoPage(exact))
+        assertFalse(VideoSiteProfiles.sameProvider(home,
+            "https://dsav.app.evil.example/en"))
+        val doc=Jsoup.parse("""
+           <main><article><a href="/en/watch?v=MxWT7NmlUoT"
+              title="Publisher selected watch">Publisher selected watch</a>
+           </article></main>
+        """.trimIndent(),mirrorHome)
+        val results=SourceIndexParser.entries(doc,home,"ADULT",321L)
+        assertEquals(1,results.size)
+        assertEquals(exact,results.single().url)
+        SourceIndexParser.requireRenderedCatalog(home,home,"ADULT",doc)
+        val shell=Jsoup.parse("<div id='__next'></div>",mirrorHome)
+        assertThrows(IllegalStateException::class.java){
+            SourceIndexParser.requireRenderedCatalog(home,home,"ADULT",shell)
+        }
+    }
+
     @Test fun emptyServerShellNeverPretendsToContainVideo(){
         val page=Jsoup.parse("""
             <html><head><title>DSAV</title></head>

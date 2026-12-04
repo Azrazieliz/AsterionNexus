@@ -266,12 +266,26 @@ class NexusPremiumHomeActivity : ComponentActivity() {
         com.ailm.android.startup.AppBootstrap.initializeApplication(applicationContext)
         lifecycleScope.launch {
             kotlinx.coroutines.delay(1100)
-            com.azrael.pixivdumpsync.AcquisitionBootstrap.start(applicationContext)
+            try { com.azrael.pixivdumpsync.AcquisitionBootstrap.start(applicationContext) }
+            catch(failure:Exception) {
+                if(failure is kotlinx.coroutines.CancellationException)throw failure
+                android.util.Log.e("NexusStartup","Acquisition services could not start",failure)
+            }
             com.ailm.android.startup.AppBootstrap.awaitInitialization()
             if(com.ailm.android.startup.AppBootstrap.isRuntimeInitialized()){
                 kotlinx.coroutines.delay(8000)
-                com.ailm.android.runtime.StandaloneRuntime.beginDeferredBundledModelSetup()
-                withContext(Dispatchers.IO){NexusBookIndex(applicationContext).retryBlocked()}
+                withContext(Dispatchers.IO){
+                    try { com.ailm.android.runtime.StandaloneRuntime.beginDeferredBundledModelSetup() }
+                    catch(failure:Exception) {
+                        if(failure is kotlinx.coroutines.CancellationException)throw failure
+                        android.util.Log.e("NexusStartup","Bundled model setup could not be started",failure)
+                    }
+                    try { NexusBookIndex(applicationContext).retryBlocked() }
+                    catch(failure:Exception) {
+                        if(failure is kotlinx.coroutines.CancellationException)throw failure
+                        android.util.Log.e("NexusStartup","Book indexing could not resume",failure)
+                    }
+                }
             }
         }
     }
@@ -367,9 +381,12 @@ class NexusPremiumHomeActivity : ComponentActivity() {
                         if(s>=0&&!cursor.isNull(s))length=cursor.getLong(s)
                     }
                 }
-                val result=contentResolver.openInputStream(uri)?.use{stream->
+                val type=contentResolver.getType(uri)
+                val result=contentResolver.openInputStream(uri)?.buffered()?.use{stream->
+                    val asterion = NexusAsterionPackage.supports(name, type) || NexusAsterionPackage.wire(stream) != null
                     NexusRegistry(applicationContext).ingest(stream,name,
-                        contentResolver.getType(uri),"document","device",
+                        if(asterion)NexusAsterionPackage.MIME else type,
+                        if(asterion)"asterion-package" else "document","device",
                         uri.toString(),length,null)
                 }?:throw java.io.IOException("Selected file cannot be opened")
                 runOnUiThread{
@@ -469,6 +486,7 @@ private fun NexusHome(
             "Home" -> libraryContext="Home"
             "Library","CoreGallery" -> libraryContext="Folders"
             "Activity","Review" -> organisingContext=section
+            "Review:files" -> organisingContext="Review"
             "Modules","Suggestions","Search","Creators","Transfers" -> downloadingContext=section
         }
     }
@@ -479,7 +497,6 @@ private fun NexusHome(
     }
     val workspaceStates=rememberSaveableStateHolder()
     var showMore by rememberSaveable { mutableStateOf(false) }
-    var navigationGroup by rememberSaveable { mutableStateOf("") }
     var showStorage by remember{mutableStateOf(false)}
     var showTools by remember{mutableStateOf(false)}
     var toolGroup by remember{mutableStateOf("")}
@@ -541,7 +558,7 @@ private fun NexusHome(
         acquisitionModule != null || section.startsWith("Indexed sources:") -> "Downloading"
         coreContext->if(coreInLibrary)"Library" else "Organising"
         else->when(section){
-        "Organize","Intelligence","Activity","Taxonomy","Review","Asterion Bridges"->"Organising"
+        "Organize","Intelligence","Activity","Taxonomy","Review","Review:files","Asterion Bridges"->"Organising"
         "Modules","Search","Suggestions","Transfers","Creators","Indexed sources"->"Downloading"
         else->"Library"
         }
@@ -581,14 +598,14 @@ private fun NexusHome(
     // reveals navigation; Android Back returns to the preceding workspace.
     androidx.activity.compose.BackHandler{
         when{
-            showMore->{if(navigationGroup.isNotEmpty())navigationGroup="" else showMore=false}
+            showMore->showMore=false
             showStorage->showStorage=false
             showTools->{showTools=false;toolGroup=""}
             showSearch->{focus.clearFocus();onShowSearch(false);onQuery("")}
-            else->if(!onReturn()){chromeVisible=true;navigationGroup="";showMore=true}
+            else->if(!onReturn()){chromeVisible=true;showMore=true}
         }
     }
-    val openNavigation by rememberUpdatedState(newValue={chromeVisible=true;navigationGroup="";showMore=true})
+    val openNavigation by rememberUpdatedState(newValue={chromeVisible=true;showMore=true})
     val scrollObserver=remember{
         object:NestedScrollConnection{
             override fun onPreScroll(available:Offset,source:NestedScrollSource):Offset{
@@ -604,7 +621,7 @@ private fun NexusHome(
     val mediaWorkspace=section in setOf("Home","Library","CoreGallery","Collections")
     CompositionLocalProvider(LocalNexusChromeVisible provides (!showSearch&&(chromeVisible||showMore||showTools||showStorage))){
     Box(Modifier.fillMaxSize().background(CanvasColor).imePadding().nestedScroll(scrollObserver)
-        .semantics{customActions=listOf(CustomAccessibilityAction("Open navigation"){navigationGroup="";showMore=true;true})}
+        .semantics{customActions=listOf(CustomAccessibilityAction("Open navigation"){chromeVisible=true;showMore=true;true})}
         .pointerInput(Unit){
             awaitEachGesture{
                 val down=awaitFirstDown(requireUnconsumed=false,pass=androidx.compose.ui.input.pointer.PointerEventPass.Initial)
@@ -733,6 +750,7 @@ private fun NexusHome(
                                 "CoreGallery"->select("Library","Folders")
                                 "Collections"->onRoute("Collections")
                                 "Cloud"->onRoute("Cloud")
+                                "CloudConnect","Review:files"->onRoute(target)
                                 "ReturnLibrary"->select("Library",libraryContext)
                                 "Back"->{focus.clearFocus();if(!onReturn())select("Library","Home")}
                                 "Activity","Taxonomy","Review"->select("Organising",target)
@@ -781,34 +799,22 @@ private fun NexusHome(
                             onShowSearch(true)
                         }else select("Downloading","Search")
                     }
-                }else NexusFloatingAction("Review","Review"){select("Organising","Review")}
+                }
                 Box{
-                    NexusFloatingAction("Menu","Switch workspace"){showStorage=false;showTools=false;navigationGroup=destination;showMore=true}
-                    DropdownMenu(expanded=showMore,onDismissRequest={showMore=false;navigationGroup=""},
-                        modifier=Modifier.widthIn(min=176.dp,max=240.dp)){
-                        if(navigationGroup.isEmpty()){
-                            DropdownMenuItem(text={Text("Library")},onClick={navigationGroup="Library"})
-                            DropdownMenuItem(text={Text("Organising")},onClick={navigationGroup="Organising"})
-                            DropdownMenuItem(text={Text("Downloading")},onClick={navigationGroup="Downloading"})
-                        }else{
-                            DropdownMenuItem(text={Row(verticalAlignment=Alignment.CenterVertically){
-                                NexusActionMark("Back",NexusVisual.muted,18)
-                                Spacer(Modifier.width(10.dp))
-                                Text(navigationGroup,color=NexusVisual.muted,fontWeight=FontWeight.Medium)
-                            }},onClick={navigationGroup=""})
-                            contexts[navigationGroup].orEmpty().forEach{choice->
-                                val current=navigationGroup==destination&&choice==context
-                                DropdownMenuItem(text={
-                                    Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
-                                        Text(if(choice=="Transfers")"Downloads" else choice,Modifier.weight(1f),
-                                            fontWeight=if(current)FontWeight.SemiBold else FontWeight.Normal)
-                                        if(current)NexusActionMark("Review",NexusVisual.silver,18)
-                                    }
-                                },onClick={
-                                    val group=navigationGroup
-                                    showMore=false;navigationGroup=""
-                                    select(group,choice)
-                                })
+                    NexusFloatingAction("Menu","Switch workspace"){showStorage=false;showTools=false;showMore=true}
+                    DropdownMenu(expanded=showMore,onDismissRequest={showMore=false},
+                        modifier=Modifier.width(220.dp).heightIn(max=530.dp)){
+                        contexts.forEach { (group, choices) ->
+                            Text(group, Modifier.padding(start=16.dp, top=8.dp, bottom=2.dp),
+                                color=NexusVisual.muted, style=MaterialTheme.typography.labelMedium)
+                            choices.forEach { choice ->
+                                val current = group == destination && choice == context
+                                val label = when (choice) { "Transfers" -> "Downloads"; "Activity" -> "Automation"; else -> choice }
+                                DropdownMenuItem(
+                                    text={Text(label,fontWeight=if(current)FontWeight.SemiBold else FontWeight.Normal)},
+                                    trailingIcon=if(current) {{NexusActionMark("Review",NexusVisual.silver,18)}} else null,
+                                    onClick={showMore=false;select(group,choice)}
+                                )
                             }
                         }
                     }
@@ -830,13 +836,7 @@ private fun NexusHome(
                                     onClick={done{if(category=="Books")localBookDeck=!localBookDeck else localVideoFeed=!localVideoFeed}})
                             }
                             "library"->{
-                                DropdownMenuItem(text={Text("Import file")},onClick={done(onImport)})
-                                DropdownMenuItem(text={Text("Collections")},onClick={done{onRoute("Collections")}})
-                                DropdownMenuItem(text={Text("Assemble episodes")},onClick={done{onRoute("EpisodeAssembly")}})
                                 DropdownMenuItem(text={Text("Artwork preference suggestions")},onClick={done{onRoute("Preference suggestions")}})
-                                DropdownMenuItem(text={Text("Artwork tools")},onClick={toolGroup="artwork"})
-                            }
-                            "artwork"->{
                                 listOf("Indexed artwork" to "LibraryBrowser","Manage artwork folders" to "FolderBrowser",
                                     "Advanced artwork search" to "AdvancedSearch","Visual similarity search" to "SemanticSearch",
                                     "Character recognition history" to "CharacterPage","Series recognition history" to "SeriesPage").forEach{(label,route)->
@@ -850,7 +850,7 @@ private fun NexusHome(
                                         characterWorkbook.launch(arrayOf(NexusSpreadsheet.XLSX,"application/zip","application/x-zip-compressed"))
                                     }})
                                 listOf("Recognition results" to "RecognitionResults","Fusion knowledge" to "FusionDatabase",
-                                    "Models and learning" to "PluginManager","Statistics" to "Statistics").forEach{(label,route)->
+                                    "Statistics" to "Statistics").forEach{(label,route)->
                                     DropdownMenuItem(text={Text(label)},onClick={done{openSpecialist("Core:"+route)}})
                                 }
                             }
@@ -867,7 +867,13 @@ private fun NexusHome(
                                 "Library"->{
                                     if(section=="Home")DropdownMenuItem(text={Text("Customize Home")},onClick={done{customizeHome=true}})
                                     if(section=="Library"&&!cloudMedia)DropdownMenuItem(text={Text("Filter / layout")},onClick={toolGroup="filters"})
-                                    DropdownMenuItem(text={Text("Library tools")},onClick={toolGroup="library"})
+                                    DropdownMenuItem(text={Text("Import file")},onClick={done(onImport)})
+                                    if(android.os.Process.is64Bit())DropdownMenuItem(text={Text("Asterion documents")},onClick={done{
+                                        activity.startActivity(Intent(activity,NexusAsterionWorkspaceActivity::class.java))
+                                    }})
+                                    DropdownMenuItem(text={Text("Collections")},onClick={done{onRoute("Collections")}})
+                                    DropdownMenuItem(text={Text("Assemble episodes")},onClick={done{onRoute("EpisodeAssembly")}})
+                                    DropdownMenuItem(text={Text("Artwork tools")},onClick={toolGroup="library"})
                                 }
                                 "Downloading"->{
                                     DropdownMenuItem(text={Text("Acquire direct URL")},onClick={done(onAcquire)})
@@ -878,6 +884,7 @@ private fun NexusHome(
                                         }})
                                 }
                                 else->{
+                                    DropdownMenuItem(text={Text("Models and learning")},onClick={done{openSpecialist("Core:PluginManager")}})
                                     DropdownMenuItem(text={Text("Knowledge")},onClick={toolGroup="knowledge"})
                                     DropdownMenuItem(text={Text("Processing tools")},onClick={toolGroup="processing"})
                                 }

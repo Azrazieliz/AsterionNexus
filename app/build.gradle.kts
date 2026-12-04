@@ -162,7 +162,21 @@ kotlin {
     compilerOptions { jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17) }
 }
 
+val asterionSdk = layout.buildDirectory.dir("asterion-sdk")
+val buildAsterionSdk by tasks.registering(Exec::class) {
+    val root = rootProject.layout.projectDirectory
+    val script = root.file("scripts/build_asterion_runtime.sh")
+    inputs.file(script)
+    inputs.property("runtimeRevision", providers.exec {
+        workingDir(root.asFile)
+        commandLine("git", "rev-parse", "HEAD:vendor/asterion-format")
+    }.standardOutput.asText.map { it.trim() })
+    outputs.file(asterionSdk.map { it.file("asterion-runtime.aar") })
+    commandLine("bash", script.asFile, asterionSdk.get().asFile)
+}
+
 dependencies {
+    implementation(files(asterionSdk.map { it.file("asterion-runtime.aar") }).builtBy(buildAsterionSdk))
     implementation("androidx.core:core-ktx:1.15.0")
     implementation("com.google.android.filament:filament-utils-android:1.56.0")
     implementation("androidx.media3:media3-transformer:1.11.1")
@@ -176,6 +190,8 @@ dependencies {
     implementation("com.microsoft.onnxruntime:onnxruntime-android:1.28.0")
     implementation(project(":rounder"))
     implementation("org.jsoup:jsoup:1.18.1")
+    implementation("com.squareup.okhttp3:okhttp:4.12.0")
+    implementation("androidx.work:work-runtime-ktx:2.10.0")
     implementation("org.libtorrent4j:libtorrent4j:2.1.0-39")
     runtimeOnly("org.libtorrent4j:libtorrent4j-android-arm64:2.1.0-39")
     runtimeOnly("org.libtorrent4j:libtorrent4j-android-arm:2.1.0-39")

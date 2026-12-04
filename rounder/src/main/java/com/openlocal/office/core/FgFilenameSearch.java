@@ -13,6 +13,9 @@ public final class FgFilenameSearch {
     public static String needle(String value){
         return value==null?"":value.trim().toLowerCase(Locale.ROOT);
     }
+    public static String escapeLike(String value){
+        return value.replace("\\","\\\\").replace("%","\\%").replace("_","\\_");
+    }
     public static List<String> tokens(String value){
         LinkedHashSet<String> unique=new LinkedHashSet<>();
         for(String word:SEPARATOR.split(needle(value))){

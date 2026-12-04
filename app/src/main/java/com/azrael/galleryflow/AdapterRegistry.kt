@@ -15,7 +15,8 @@ object AdapterRegistry {
     val adapters:List<SourceAdapter> = build(HttpClient())
     private fun candidates(context:Context?):List<SourceAdapter> =
         if(context==null)adapters else build(HttpClient(context.applicationContext))
-    fun available(source:SourceId):Boolean = adapters.any{it.source==source}
+    fun available(source:SourceId):Boolean =
+        source == SourceId.ADAPTIVE || adapters.any{it.source==source}
     fun forUrl(url:String,context:Context?=null):SourceAdapter {
         if(com.azrael.pixivdumpsync.ProviderRetirement.isRetired(url))
             throw AdapterException("Retired provider; saved history retained")
@@ -23,7 +24,8 @@ object AdapterRegistry {
             ?:throw AdapterException("Enter a supported HTTP or HTTPS gallery URL.")
     }
     fun forSource(source:SourceId,context:Context?=null):SourceAdapter =
-        candidates(context).firstOrNull{it.source==source}
+        if (source == SourceId.ADAPTIVE) AdaptiveGalleryAdapter(requireNotNull(context).applicationContext)
+        else candidates(context).firstOrNull{it.source==source}
             ?:throw AdapterException("No installed adapter for "+source.wireName)
     fun defaultEntities():List<SourceEntity> =
         adapters.filter{it.enabled}.flatMap{it.defaultEntities()}

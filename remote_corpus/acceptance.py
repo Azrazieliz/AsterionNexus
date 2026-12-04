@@ -79,7 +79,7 @@ def _page_ok(page):
         raise CorpusError("provider_rate_limited",429,page.get("retry_after_seconds") or 30)
     return page
 
-def verify_original(client,asset,max_bytes):
+def verify_original(client,asset,max_bytes,consume=None):
     identity=asset_identity(asset)
     size=identity["size_bytes"]
     if not (asset.get("mime") or "").startswith("image/") or not 2<=size<=max_bytes:
@@ -92,12 +92,16 @@ def verify_original(client,asset,max_bytes):
     first=client.range(asset,0,offset)
     if len(first)!=offset:
         raise CorpusError("original_incomplete",502)
+    if consume is not None:
+        consume(first)
     sha=hashlib.sha256(first);md5=hashlib.md5(first,usedforsecurity=False)
     prefix=bytearray(first[:MAX_PREFIX]);total=len(first)
     for chunk in client.iter_original(asset,offset=offset):
         total+=len(chunk)
         if total>size:
             raise CorpusError("original_incomplete",502)
+        if consume is not None:
+            consume(chunk)
         sha.update(chunk);md5.update(chunk)
         prefix.extend(chunk[:max(0,MAX_PREFIX-len(prefix))])
     if (total!=size or (identity["provider_md5"] and md5.hexdigest()!=identity["provider_md5"]) or

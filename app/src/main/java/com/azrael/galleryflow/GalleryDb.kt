@@ -18,6 +18,10 @@ internal object GalleryRetryBackoff {
 }
 
 class GalleryDb(context: Context) : SQLiteOpenHelper(context.applicationContext, "galleryflow.db", null, 7) {
+    private companion object {
+        const val ACTIVE_ENTITIES = "archived=0 AND source IN ('kiutaku','4khd','buondua','cosplaytele','everia','generic','adaptive')"
+    }
+
     private val signalContext=context.applicationContext
     override fun onOpen(db:SQLiteDatabase) {
         super.onOpen(db)
@@ -254,7 +258,7 @@ class GalleryDb(context: Context) : SQLiteOpenHelper(context.applicationContext,
             arrayOf(source.wireName, entityId, Long.MAX_VALUE.toString())
         ).use { c -> if (c.moveToFirst()) c.getInt(0) else 0 }
 
-    fun addEntity(entity: SourceEntity) {
+    fun addEntity(entity: SourceEntity, liveByDefault: Boolean = true) {
         require(entity.source!=SourceId.FOUR_K_GIRL &&
             !com.azrael.pixivdumpsync.ProviderRetirement.isRetired(entity.canonicalUrl)){
             "Retired provider; saved history retained"
@@ -266,15 +270,15 @@ class GalleryDb(context: Context) : SQLiteOpenHelper(context.applicationContext,
             put("canonical_url", entity.canonicalUrl)
             put("kind", entity.kind)
             put("selected", 1)
-            put("live_enabled", 1)
+            put("live_enabled", if (liveByDefault) 1 else 0)
             put("archived", 0)
         }
         writableDatabase.insertWithOnConflict("entities", null, values, SQLiteDatabase.CONFLICT_IGNORE)
         // Re-adding an archived site restores it; normal existing settings stay unchanged.
         writableDatabase.execSQL(
-            "UPDATE entities SET archived=0, selected=1, live_enabled=1 " +
+            "UPDATE entities SET archived=0, selected=1, live_enabled=? " +
                 "WHERE source=? AND entity_id=? AND archived=1",
-            arrayOf(entity.source.wireName, entity.stableId)
+            arrayOf(if (liveByDefault) 1 else 0, entity.source.wireName, entity.stableId)
         )
         writableDatabase.update(
             "entities",
@@ -379,7 +383,7 @@ class GalleryDb(context: Context) : SQLiteOpenHelper(context.applicationContext,
         readableDatabase.query(
             "entities",
             arrayOf("source","entity_id","display_name","canonical_url","kind","selected","live_enabled","live_cursor","last_sync_at","last_error"),
-            "archived=0 AND source IN ('kiutaku','4khd','buondua','cosplaytele','everia','generic')",
+            ACTIVE_ENTITIES,
             null,null,null,"display_name COLLATE NOCASE ASC"
         ).use { c ->
             while (c.moveToNext()) {
@@ -436,11 +440,11 @@ class GalleryDb(context: Context) : SQLiteOpenHelper(context.applicationContext,
     }
 
     fun setAllSelected(value:Boolean) {
-        writableDatabase.execSQL("UPDATE entities SET selected=? WHERE archived=0 AND source IN ('kiutaku','4khd','buondua','cosplaytele','everia','generic')",
+        writableDatabase.execSQL("UPDATE entities SET selected=? WHERE $ACTIVE_ENTITIES",
             arrayOf(if(value)1 else 0))
     }
     fun setAllLiveEnabled(value:Boolean) {
-        writableDatabase.execSQL("UPDATE entities SET live_enabled=? WHERE archived=0 AND source IN ('kiutaku','4khd','buondua','cosplaytele','everia','generic')",
+        writableDatabase.execSQL("UPDATE entities SET live_enabled=? WHERE $ACTIVE_ENTITIES",
             arrayOf(if(value)1 else 0))
     }
     fun setSelected(source: SourceId, entityId: String, value: Boolean) =

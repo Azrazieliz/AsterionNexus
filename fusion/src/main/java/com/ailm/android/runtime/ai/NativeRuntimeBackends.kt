@@ -523,8 +523,12 @@ internal object OnnxRuntimeClient {
         inputs: List<PreparedInferenceTensor>,
     ): Map<String, OnnxRuntimeTensorOutput> {
         val environment = OrtEnvironment.getEnvironment()
-        val tensors = inputs.associate { input -> input.name to createTensor(environment, input) }
+        val tensors = linkedMapOf<String, OnnxTensor>()
         try {
+            for (input in inputs) {
+                require(input.name !in tensors) { "Duplicate ONNX input '${input.name}'" }
+                tensors[input.name] = createTensor(environment, input)
+            }
             NativeInferenceCancellation.run(session, tensors).use { result ->
                 val outputMap = linkedMapOf<String, OnnxRuntimeTensorOutput>()
                 result.forEach { output ->

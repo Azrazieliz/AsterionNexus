@@ -34,9 +34,11 @@ class DeviceTransferSimulation:Instrumentation() {
     // Otherwise onStart is never invoked, `am instrument -w` hangs until
     // the CI timeout, and no native/Python transfer is actually tested.
     private var cacheRestart=false
+    private var liveAdaptive=false
     override fun onCreate(arguments:Bundle?) {
         super.onCreate(arguments)
         cacheRestart=arguments?.getString("nexus_cache_restart")=="true"
+        liveAdaptive=arguments?.getString("nexus_live_adaptive")=="true"
         start()
     }
     private fun reportFailure(t:Throwable){
@@ -59,6 +61,21 @@ class DeviceTransferSimulation:Instrumentation() {
     override fun onStart(){
         Log.i("ASTERION_SIM","AST_SIM: INSTRUMENTATION_ON_START")
         super.onStart()
+        if (liveAdaptive) {
+            try {
+                NexusAdaptiveProviderSimulation.live(targetContext, ::status)
+                finish(0, Bundle().apply { putString("result", "LIVE_ADAPTIVE_PASS") })
+            } catch (failure: com.azrael.galleryflow.HttpStatusException) {
+                if (failure.code !in setOf(401, 403, 429, 502, 503, 504)) reportFailure(failure)
+                else {
+                    status("ADAPTIVE_PUBLIC_ORIGINAL_EXTERNAL_HTTP_${failure.code}")
+                    finish(0, Bundle().apply { putString("result", "LIVE_ADAPTIVE_EXTERNAL_BLOCK") })
+                }
+            } catch (failure: Throwable) {
+                reportFailure(failure)
+            }
+            return
+        }
         if(cacheRestart){
             try{
                 NexusPreviewSimulation.verifyAfterProcessRestart(this,::status)
@@ -304,11 +321,14 @@ class DeviceTransferSimulation:Instrumentation() {
                 NexusNativeCancellationSimulation.run(this,::status)
                 NexusMigrationSimulation.run(this,::status)
                 NexusDiscoverySimulation.run(this,::status)
+                NexusAdaptiveProviderSimulation.run(context,::status)
                 PixivPublicationSimulation.run(this,::status)
                 SearchEvidenceSimulation.run(this,::status)
                 AcquisitionRecoverySimulation.run(this,::status)
                 com.asterion.nexus.NexusArtworkStorageSimulation.run(this,::status)
+                NexusAsterionPackageSimulation.run(this, ::status)
                 NexusMediaSimulation.run(this,::status)
+                NexusWorkspaceSimulation.run(this, ::status)
                 NexusTranslationSimulation.run(this,::status)
                 check(serverProblems.isEmpty()) {
                     "Unexpected fixture HTTP service failure: "+serverProblems.joinToString()

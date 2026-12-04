@@ -542,6 +542,34 @@ internal object NexusMediaSimulation{
             }
         val a=ingest("clip-a.mp4","video/mp4")
         val b=ingest("clip-b.mp4","video/mp4")
+        check(registry.searchDevicePage(" clip a ",0,10,"Videos").any{it.sha256==a.sha256})
+        check(registry.searchDevicePage("clip a",0,10,"Images").isEmpty())
+        status("DEVICE_FILENAME_SEARCH_OK")
+        val episodeA=ingest("clip-a-assembly.mp4","video/mp4")
+        val episodeB=ingest("clip-b-assembly.mp4","video/mp4")
+        val stages=mutableListOf<Pair<String,Int>>()
+        val assembled=NexusEpisodeAssembly.assemble(context,"CI episode assembly",listOf(episodeA.sha256,episodeB.sha256)) {
+            stage,episode,total,_ ->
+            check(total==2)
+            stages.add(stage to episode)
+        }
+        check(registry.verifyOriginal(assembled) && registry.verifyOriginal(episodeA) && registry.verifyOriginal(episodeB))
+        check(stages.containsAll(listOf("checking" to 1,"checking" to 2,"assembling" to 1,
+            "assembling" to 2,"verifying" to 2,"saving" to 2)))
+        check(registry.related(assembled.sha256,10).map{it.sha256}.toSet()==setOf(episodeA.sha256,episodeB.sha256))
+        val work=androidx.work.WorkManager.getInstance(context)
+        NexusEpisodeAssemblyWorker.enqueue(context,"CI episode assembly",listOf(episodeA.sha256,episodeB.sha256))
+            .result.get(10,TimeUnit.SECONDS)
+        val assemblyDeadline=SystemClock.elapsedRealtime()+45_000L
+        var finished:androidx.work.WorkInfo?=null
+        while(finished==null && SystemClock.elapsedRealtime()<assemblyDeadline){
+            finished=work.getWorkInfosForUniqueWork(NexusEpisodeAssemblyWorker.WORK).get(5,TimeUnit.SECONDS)
+                .firstOrNull{it.state.isFinished}
+            if(finished==null)Thread.sleep(150)
+        }
+        check(finished!=null && finished.state==androidx.work.WorkInfo.State.SUCCEEDED &&
+            finished.outputData.getString("original")==assembled.sha256){"Assembly worker finished as $finished"}
+        status("EPISODE_ASSEMBLY_ORIGINAL_AND_PROGRESS_OK")
         registry.notePlaybackProgress(a.sha256, 750L, 2000L)
         check(registry.recentContinuation(true, 4).any { row ->
             row.uri() == NexusLibraryProvider.uriFor(context, a.sha256) && row.position() == 750L
