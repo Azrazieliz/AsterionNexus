@@ -64,6 +64,7 @@ import com.ailm.android.runtime.StandaloneRuntime
 import com.ailm.android.runtime.LocalDatabase
 import com.ailm.android.runtime.FusionDatabaseRepository
 import com.azrael.pixivdumpsync.AsterionSearchHub
+import com.azrael.pixivdumpsync.AsterionSmartAdd
 import com.azrael.pixivdumpsync.AdaptiveProviderActions
 import com.azrael.pixivdumpsync.AdultGalleryActions
 import com.azrael.pixivdumpsync.UnifiedDownloadsUi
@@ -416,6 +417,7 @@ private fun NexusUnifiedSearch(
     var moreOnline by remember{mutableStateOf(false)}
     var nextPageFailed by remember{mutableStateOf(false)}
     var acquiring by remember{mutableStateOf(false)}
+    var acquisitionStatus by remember{mutableStateOf("")}
     var providerCursor by remember{mutableStateOf<String?>(null)}
     var activeSearch by remember{mutableStateOf<Job?>(null)}
     val generation=remember{AtomicInteger()}
@@ -513,13 +515,50 @@ private fun NexusUnifiedSearch(
         }
     }
     fun execute(){
-        val query=term.trim()
+        val input=term.trim()
+        val query=if(input.startsWith("www.",true))"https://$input" else input
+        if(query!=input)term=query
         val providerUrl = AdaptiveProviderActions.supports(query)
-        if(!providerUrl && query.length !in 2..180){status="Enter 2–180 characters";return}
+        val directAddress = AsterionSearchHub.isDirectAddress(query)
+        if(!providerUrl && !directAddress && query.length !in 2..180){status="Enter 2–180 characters";return}
         val token=generation.incrementAndGet()
         activeSearch?.cancel()
         providerCursor = null
         loading=true;hits=emptyList();providerErrors=emptyList();coverageByPage=emptyMap();providerCount=0;searchPage=-1;moreOnline=false;nextPageFailed=false;providerFilter="";creatorFilter="";completedQuery="";completedMode=-1;status=if(providerUrl)"Discovering provider" else "Searching external providers"
+        if(directAddress && !providerUrl){
+            loading=false
+            val https=com.azrael.galleryflow.AdaptiveProviderUrl.parse(query)
+            if(https==null && !query.startsWith("magnet:?xt=urn:btih:",true)){
+                status="Enter a public HTTPS provider or supported torrent link"
+                return
+            }
+            val area=when{
+                AdultGalleryActions.isAlbum(query,query)->"ADULT"
+                ApprovedCosplayActions.isGalleryPage(query)->"COSPLAY"
+                SelectedVideoRouter.isSelectedVideo("VIDEOS",query)->"VIDEOS"
+                else->null
+            }
+            if(area!=null && https!=null){
+                loading=true
+                status="Resolving the selected original"
+                val title=https.pathSegments.lastOrNull{it.isNotBlank()}?.replace('-',' ') ?: https.host
+                val item=NexusUnifiedEntry(title,"",https.host,web=query,area=area,origin=query)
+                activeSearch=scope.launch{
+                    try{status=withContext(Dispatchers.IO){acquireNexusEntry(ctx as Activity,item)};onLibraryRefresh()}
+                    catch(e:CancellationException){throw e}
+                    catch(e:Exception){status=e.message.orEmpty().ifBlank{"Original unavailable"}}
+                    finally{if(token==generation.get())loading=false}
+                }
+            }else{
+                status="Opening source"
+                try{
+                    AsterionSmartAdd.enrollFromSearch(ctx as Activity,query,{message->
+                        if(token==generation.get())status=message
+                    },onLibraryRefresh)
+                }catch(e:Exception){status=e.message.orEmpty().ifBlank{"Source could not be opened"}}
+            }
+            return
+        }
         val requestedMode=onlineMode
         activeSearch=scope.launch{
             try{
@@ -593,8 +632,6 @@ private fun NexusUnifiedSearch(
                                 HorizontalDivider()
                                 DropdownMenuItem(text={Text("Filter results")},onClick={modesOpen=false;sourcesOpen=true})
                             }
-                            if(completedQuery.isNotBlank()||providerErrors.isNotEmpty())DropdownMenuItem(text={Text("Source status")},onClick={modesOpen=false;diagnostics=true})
-                            if(status.isNotBlank())DropdownMenuItem(text={Text(status)},enabled=false,onClick={})
                         }
                         DropdownMenu(expanded=sourcesOpen,onDismissRequest={sourcesOpen=false}){
                             DropdownMenuItem(text={Text("Clear filters")},onClick={
@@ -611,8 +648,15 @@ private fun NexusUnifiedSearch(
                 }})
         }
         if(loading)LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp))
-        if(status.isNotBlank() && (AdaptiveProviderActions.supports(term.trim()) || shown.isEmpty()&&!loading))Text(status,color=C_MUTED,fontSize=12.sp,
-            modifier=Modifier.padding(8.dp))
+        if(status.isNotBlank() || acquisitionStatus.isNotBlank()){
+            Row(Modifier.fillMaxWidth().padding(horizontal=10.dp,vertical=4.dp),verticalAlignment=Alignment.CenterVertically){
+                Column(Modifier.weight(1f).semantics{liveRegion=LiveRegionMode.Polite}){
+                    if(status.isNotBlank())Text(status,color=C_MUTED,fontSize=12.sp)
+                    if(acquisitionStatus.isNotBlank())Text(acquisitionStatus,color=C_TEXT,fontSize=12.sp)
+                }
+                if(providerErrors.isNotEmpty())TextButton(onClick={diagnostics=true}){Text("Sources")}
+            }
+        }
         val resultGrid=rememberLazyStaggeredGridState()
         val lastResult by remember{derivedStateOf{resultGrid.layoutInfo.visibleItemsInfo.lastOrNull()?.index?:-1}}
         LaunchedEffect(lastResult,shown.size,loading,moreOnline,nextPageFailed){
@@ -626,11 +670,11 @@ private fun NexusUnifiedSearch(
             }){item->
                 NexusSearchTile(item){
                     if(!acquiring&&item.web!=null){
-                        acquiring=true;status="Resolving chosen original"
+                        acquiring=true;acquisitionStatus="Resolving selected original"
                         scope.launch{
-                            try{status=withContext(Dispatchers.IO){acquireNexusEntry(ctx as Activity,item)};onLibraryRefresh()}
+                            try{acquisitionStatus=withContext(Dispatchers.IO){acquireNexusEntry(ctx as Activity,item)};onLibraryRefresh()}
                             catch(e:CancellationException){throw e}
-                            catch(e:Exception){status="Original unavailable: "+e.message.orEmpty()}
+                            catch(e:Exception){acquisitionStatus=e.message.orEmpty().ifBlank{"Original unavailable"}}
                             finally{acquiring=false}
                         }
                     }

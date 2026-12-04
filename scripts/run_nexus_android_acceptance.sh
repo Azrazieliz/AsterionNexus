@@ -39,6 +39,9 @@ grep -F 'AST_SIM: DONOR_MIGRATION_OK' nexus-android-instrumentation.txt
 grep -F 'AST_SIM: CORE_LEGACY_RECOVERY_OK' nexus-android-instrumentation.txt
 grep -F 'AST_SIM: DISCOVERY_CATALOGUE_OK' nexus-android-instrumentation.txt
 grep -F 'AST_SIM: ADAPTIVE_PROVIDER_RECIPE_AND_ORIGINAL_OK' nexus-android-instrumentation.txt
+grep -F 'AST_SIM: ASTERION_WIRE_IMPORT_AND_LAZY_HASH_OK' nexus-android-instrumentation.txt
+grep -F 'AST_SIM: DEVICE_FILENAME_SEARCH_OK' nexus-android-instrumentation.txt
+grep -F 'AST_SIM: EPISODE_ASSEMBLY_ORIGINAL_AND_PROGRESS_OK' nexus-android-instrumentation.txt
 grep -F 'AST_SIM: NATIVE_INFERENCE_CANCELLATION_OK' nexus-android-instrumentation.txt
 grep -F 'AST_SIM: ARTWORK_STAGING_RECOVERY_OK' nexus-android-instrumentation.txt
 grep -F 'AST_SIM: PIXIV_PUBLICATION_AUTHORIZATION_OK' nexus-android-instrumentation.txt

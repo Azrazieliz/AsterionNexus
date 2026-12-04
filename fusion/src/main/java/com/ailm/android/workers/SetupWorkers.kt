@@ -556,6 +556,7 @@ class LibraryAutomationWorker(
 
             val foreground = safeForeground(processed, total, "Preparing library automation")
             fun deferForResources(imageId: Int): Result {
+                StandaloneRuntime.releaseAutomationModelMemory()
                 if (runAttemptCount >= MAX_AUTOMATION_RETRIES) {
                     status("paused", "Android memory or thermal pressure persisted. The next image is still pending.", imageId)
                     runCatching { AutomationNotificationReceiver.showPausedNotification(applicationContext, processed, total) }

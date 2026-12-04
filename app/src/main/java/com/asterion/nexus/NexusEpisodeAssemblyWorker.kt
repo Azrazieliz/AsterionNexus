@@ -10,6 +10,7 @@ import androidx.work.CoroutineWorker
 import androidx.work.ExistingWorkPolicy
 import androidx.work.ForegroundInfo
 import androidx.work.OneTimeWorkRequestBuilder
+import androidx.work.Operation
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import androidx.work.workDataOf
@@ -41,10 +42,16 @@ internal class NexusEpisodeAssemblyWorker(context: Context, params: WorkerParame
                         setProgressAsync(workDataOf("stage" to stage, "episode" to episode,
                             "total" to total, "time_us" to time))
                     }
-                }.also { NexusCloudPublication.enqueueIfConnected(app, it) }
+                }
+            }
+            val publication = runInterruptible(Dispatchers.IO) {
+                runCatching {
+                    NexusCloudPublication.enqueueIfConnected(app, result)
+                    NexusCloudPublication.status(app, result)
+                }.getOrDefault("Output saved. TeraBox publication status is unavailable.")
             }
             return Result.success(workDataOf("original" to result.sha256,
-                "publication" to NexusCloudPublication.status(app, result)))
+                "publication" to publication))
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -64,17 +71,23 @@ internal class NexusEpisodeAssemblyWorker(context: Context, params: WorkerParame
 
     companion object {
         const val WORK = "nexus_episode_assembly"
+        private const val SUBMITTED = "nexus_episode_assembly_at:"
         private const val CHANNEL = "nexus_episode_assembly_progress"
 
-        fun enqueue(context: Context, title: String, episodes: List<String>) {
+        fun submissionTime(tags: Set<String>): Long = tags.firstNotNullOfOrNull { tag ->
+            tag.takeIf { it.startsWith(SUBMITTED) }?.removePrefix(SUBMITTED)?.toLongOrNull()
+        } ?: 0L
+
+        fun enqueue(context: Context, title: String, episodes: List<String>): Operation {
             require(title.trim().length in 1..150 && episodes.size in 2..100 &&
                 episodes.distinct().size == episodes.size && episodes.all { it.matches(Regex("[a-f0-9]{64}")) }) {
                 "Choose a title and at least two verified episodes"
             }
             val request = OneTimeWorkRequestBuilder<NexusEpisodeAssemblyWorker>()
                 .setInputData(workDataOf("title" to title.trim(), "episodes" to episodes.toTypedArray()))
+                .addTag(SUBMITTED + System.currentTimeMillis())
                 .build()
-            WorkManager.getInstance(context).enqueueUniqueWork(WORK, ExistingWorkPolicy.KEEP, request)
+            return WorkManager.getInstance(context).enqueueUniqueWork(WORK, ExistingWorkPolicy.KEEP, request)
         }
     }
 }

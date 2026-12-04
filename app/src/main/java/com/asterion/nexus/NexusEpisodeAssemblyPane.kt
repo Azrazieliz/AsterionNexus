@@ -17,7 +17,10 @@ import androidx.work.WorkManager
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.withContext
+import java.util.concurrent.TimeUnit
 
 @Composable
 fun NexusEpisodeAssemblyPane(onRefresh: () -> Unit) {
@@ -27,7 +30,9 @@ fun NexusEpisodeAssemblyPane(onRefresh: () -> Unit) {
     val info by remember(manager) {
         manager.getWorkInfosForUniqueWorkFlow(NexusEpisodeAssemblyWorker.WORK)
     }.collectAsState(initial = emptyList())
-    val job = info.firstOrNull { !it.state.isFinished } ?: info.firstOrNull()
+    val job = info.firstOrNull { !it.state.isFinished }
+        ?: info.maxByOrNull { NexusEpisodeAssemblyWorker.submissionTime(it.tags) }
+    val scope = rememberCoroutineScope()
     var title by rememberSaveable { mutableStateOf("") }
     var query by rememberSaveable { mutableStateOf("") }
     var page by rememberSaveable { mutableIntStateOf(0) }
@@ -57,11 +62,7 @@ fun NexusEpisodeAssemblyPane(onRefresh: () -> Unit) {
             chosen.mapNotNull { sha -> runCatching { registry.find(sha) }.getOrNull() }
         }
     }
-    LaunchedEffect(starting, job?.id, job?.state) {
-        if (starting) {
-            delay(700)
-            starting = false
-        }
+    LaunchedEffect(job?.id, job?.state) {
         if (job?.state == WorkInfo.State.SUCCEEDED) onRefresh()
     }
     LazyColumn(
@@ -107,9 +108,16 @@ fun NexusEpisodeAssemblyPane(onRefresh: () -> Unit) {
                 Button(enabled = !busy && title.isNotBlank() && chosen.size >= 2 && selected.size == chosen.size,
                     onClick = {
                         operationProblem = ""
-                        runCatching { NexusEpisodeAssemblyWorker.enqueue(app, title, chosen) }
-                            .onSuccess { starting = true }
-                            .onFailure { operationProblem = it.message ?: "Assembly could not be queued" }
+                        starting = true
+                        scope.launch {
+                            try {
+                                runInterruptible(Dispatchers.IO) {
+                                    NexusEpisodeAssemblyWorker.enqueue(app, title, chosen).result.get(10, TimeUnit.SECONDS)
+                                }
+                            } catch (e: CancellationException) { throw e }
+                            catch (e: Exception) { operationProblem = e.cause?.message ?: e.message ?: "Assembly could not be queued" }
+                            finally { starting = false }
+                        }
                     }) { Text("Assemble MP4") }
                 TextButton(enabled = !busy && chosen.isNotEmpty() && selected.size == chosen.size, onClick = {
                     NexusVideoEditActivity.open(activity, chosen, title, chosen.size >= 2)

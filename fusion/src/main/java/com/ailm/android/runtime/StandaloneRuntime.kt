@@ -2577,11 +2577,14 @@ object StandaloneRuntime {
 
     private data class NativeTaggerModel(
         val id: String, val version: String, val labels: List<String>, val packageHash: String,
+        val matchingTaxonomyLabels: Int,
     )
 
     /** Select a native ONNX classification head with live Fusion family coverage. */
-    private fun resolvedNativeTaggerModel(): NativeTaggerModel? =
-        localAiManager.listInstalledModels().asSequence().mapNotNull { model ->
+    private fun resolvedNativeTaggerModel(): NativeTaggerModel? {
+        val taxonomy = fusionTaxonomy.allTags()
+        if (taxonomy.isEmpty()) return null
+        return localAiManager.listInstalledModels().asSequence().mapNotNull { model ->
             val id = model["model_id"]?.toString().orEmpty()
             val version = model["version"]?.toString().orEmpty()
             val metadata = model["metadata"] as? Map<*, *> ?: return@mapNotNull null
@@ -2599,14 +2602,19 @@ object StandaloneRuntime {
             // Declaring a tag_prediction head does not mean that its actual
             // labels correspond to the user's Fusion corpus. Reject unrelated
             // image classifiers that would otherwise run on every image.
-            if (FusionVisualLabelMapper.candidateHeadLabels(fusionTaxonomy.allTags(), labels).isEmpty()) {
-                return@mapNotNull null
-            }
+            val matched = FusionVisualLabelMapper.candidateHeadLabels(taxonomy, labels).size
+            if (matched == 0) return@mapNotNull null
             if (localAiManager.modelTaskExecutionReadiness(id, version, "tag_prediction")["ready"] != true) {
                 return@mapNotNull null
             }
-            NativeTaggerModel(id, version, labels, model["hash_sha256"]?.toString().orEmpty())
-        }.firstOrNull()
+            NativeTaggerModel(id, version, labels, model["hash_sha256"]?.toString().orEmpty(), matched)
+        }.maxWithOrNull(compareBy<NativeTaggerModel> { FusionNsfwRatingPolicy.supportsArtworkHead(it.id, it.labels) }
+            .thenBy { it.matchingTaxonomyLabels })
+    }
+
+    internal fun releaseAutomationModelMemory() {
+        com.ailm.android.runtime.ai.OnnxRuntimeClient.releaseTaggerSession()
+    }
 
     private fun resolvedAutonomousImageStages(): List<String> {
         val execution = localAiManager.taskExecutionReadiness(

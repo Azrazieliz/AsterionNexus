@@ -557,6 +557,18 @@ internal object NexusMediaSimulation{
         check(stages.containsAll(listOf("checking" to 1,"checking" to 2,"assembling" to 1,
             "assembling" to 2,"verifying" to 2,"saving" to 2)))
         check(registry.related(assembled.sha256,10).map{it.sha256}.toSet()==setOf(episodeA.sha256,episodeB.sha256))
+        val work=androidx.work.WorkManager.getInstance(context)
+        NexusEpisodeAssemblyWorker.enqueue(context,"CI episode assembly",listOf(episodeA.sha256,episodeB.sha256))
+            .result.get(10,TimeUnit.SECONDS)
+        val assemblyDeadline=SystemClock.elapsedRealtime()+45_000L
+        var finished:androidx.work.WorkInfo?=null
+        while(finished==null && SystemClock.elapsedRealtime()<assemblyDeadline){
+            finished=work.getWorkInfosForUniqueWork(NexusEpisodeAssemblyWorker.WORK).get(5,TimeUnit.SECONDS)
+                .firstOrNull{it.state.isFinished}
+            if(finished==null)Thread.sleep(150)
+        }
+        check(finished!=null && finished.state==androidx.work.WorkInfo.State.SUCCEEDED &&
+            finished.outputData.getString("original")==assembled.sha256){"Assembly worker finished as $finished"}
         status("EPISODE_ASSEMBLY_ORIGINAL_AND_PROGRESS_OK")
         registry.notePlaybackProgress(a.sha256, 750L, 2000L)
         check(registry.recentContinuation(true, 4).any { row ->

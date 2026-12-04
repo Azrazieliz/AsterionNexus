@@ -165,7 +165,7 @@ internal object NexusAsterionPackage {
                 require(TYPES.matches(it)) { "Invalid object type" }
             } else category
             Entry(id, digest(record, "hash"), type)
-        }
+        }.toList()
     }
 
     private fun fields(row: JSONObject, vararg names: String) {
