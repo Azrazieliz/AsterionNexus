@@ -190,7 +190,7 @@ fun NexusWorkspace(
         "Indexed sources"->NexusAcquisitionCatalog(false,onLibraryRefresh,"ALL")
         "Creators"->NexusFollowingPane("ALL",onManageSpecialist=onCoreRoute){onCoreRoute("Back")}
         "Search"->NexusUnifiedSearch(onLibraryRefresh)
-        "Transfers"->NexusUnifiedTransfers(onOpen)
+        "Transfers"->NexusUnifiedTransfers()
         "Asterion Bridges"->NexusPartnerPane()
         "Cloud"->NexusUnifiedCloud(onOpen,onLibraryRefresh)
         "CloudConnect"->NexusUnifiedCloud(onOpen,onLibraryRefresh,true){onCoreRoute("ReturnLibrary")}
@@ -1124,7 +1124,7 @@ private fun NexusAcquisitionCatalog(suggestions:Boolean,onLibraryRefresh:()->Uni
  * No module opens a second app; saved original opens through Nexus routing.
  */
 @Composable
-private fun NexusUnifiedTransfers(onOpen:(Uri,String,String,Int)->Unit){
+private fun NexusUnifiedTransfers(){
     val ctx=LocalContext.current as Activity
     val scope=rememberCoroutineScope()
     var entries by remember{mutableStateOf<List<UnifiedDownloadsUi.NexusQueueEntry>>(emptyList())}
@@ -1309,7 +1309,9 @@ private fun NexusUnifiedTransfers(onOpen:(Uri,String,String,Int)->Unit){
                             if(item.state=="DONE"&&!item.savedUri.isNullOrBlank()){
                                 UnifiedButton("Open",latestReadOk){
                                     performDownloadAction("Could not open this downloaded file."){
-                                        onOpen(Uri.parse(item.savedUri),item.mime,item.title,-1)
+                                        // Keep synchronous launch failures here, where the
+                                        // Downloads banner can report them.
+                                        NexusFileOpen.open(ctx,Uri.parse(item.savedUri),item.mime,item.title)
                                     }
                                 }
                             }else if(item.perform!=null&&!item.actionLabel.isNullOrBlank()){

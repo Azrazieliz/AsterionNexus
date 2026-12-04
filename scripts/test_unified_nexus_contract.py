@@ -125,6 +125,14 @@ def check():
         "Download action failures must stay visible outside a scrolled history"
     )
     assert 'liveRegion=LiveRegionMode.Polite' in fixed_feedback, "Announce new download action errors"
+    assert '"Transfers"->NexusUnifiedTransfers()' in workspace, "Downloads must own its launch feedback"
+    checked_open='performDownloadAction("Could not open this downloaded file.")'
+    assert checked_open in downloads
+    open_block=downloads.split(checked_open,1)[1].split('}else if(item.perform',1)[0]
+    assert 'NexusFileOpen.open(ctx,Uri.parse(item.savedUri),item.mime,item.title)' in open_block, (
+        "The Downloads banner, not the generic workspace, must catch synchronous viewer launch errors"
+    )
+
     following=(APP/"java/com/asterion/nexus/NexusFollowingPane.kt").read_text(encoding="utf-8")
     assert '"Saved profile · verify attribution in its specialist",\n                    provider,null,directoryVisible=false' in following, "Saved profiles are not global creator follows"
     directory_menu=following.split('DropdownMenu(expanded=options',1)[1].split('if(loading||busy)',1)[0]
