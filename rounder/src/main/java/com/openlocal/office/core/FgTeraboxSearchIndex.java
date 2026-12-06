@@ -346,6 +346,11 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
                 if(acquired)lease.unlock();
                 running.remove(scope);
                 if(rateRetry>0)scheduleRateRetry(scope,rateRetry);
+                else if(!closed&&listener!=null&&scope.equals(connectedScope())){
+                    // An open search view continues bounded due-directory
+                    // checks without requiring repeated manual searches.
+                    scheduleRateRetry(scope,System.currentTimeMillis()+DIRECTORY_PROBE_INTERVAL_MS);
+                }
             }
         });
     }
@@ -415,13 +420,16 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
                 // The display cache is useful for browsing but cannot
                 // certify a recursive enumeration of current provider data.
                 // Already committed scanner pages need no repeat request.
-                JSONArray rows=scoped.refreshDirectoryPage(task.path,task.page);
-                if(Thread.currentThread().isInterrupted()||!keepGoing.getAsBoolean())
-                    throw new java.io.InterruptedIOException("Catalogue preparation interrupted");
-                scoped.requireScope(scope);
-                if(!scope.equals(connectedScope()))throw new java.io.IOException("Cloud account changed");
-                if(rows==null)throw new IncompleteListing();
-                writePage(db,scope,generation,task,rows);
+                final Task receivedTask=task;
+                final int receivedGeneration=generation;
+                scoped.refreshDirectoryPageForIndex(task.path,task.page,rows->{
+                    if(Thread.currentThread().isInterrupted()||!keepGoing.getAsBoolean())
+                        throw new java.io.InterruptedIOException("Catalogue preparation interrupted");
+                    scoped.requireScope(scope);
+                    if(!scope.equals(connectedScope()))throw new java.io.IOException("Cloud account changed");
+                    if(rows==null)throw new IncompleteListing();
+                    writePage(db,scope,receivedGeneration,receivedTask,rows);
+                });
                 consecutiveFailures=0;
             }catch(Exception failure){
                 if(Thread.currentThread().isInterrupted()||!keepGoing.getAsBoolean()||!folderFailure(failure))throw failure;
@@ -961,70 +969,105 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
         return result;
     }
 
-    /** Admit changed incoming metadata without a 300k-file full-account rebuild. */
+    /** Admit positive, fresh provider observations only. Cached listings
+     * must never call this method. A listing is not proof of recursive coverage
+     * or of deletion. Scanner tasks remain the sole authority on completion. */
     public int ingestIncoming(String directory,int page,JSONArray listing)throws Exception{
         String scope=connectedScope();
-        int gen=currentGeneration();
-        if(scope.isEmpty()||gen==0||listing==null)return 0;
-        if(directory==null||!directory.startsWith("/"))return 0;
+        if(scope.isEmpty()||listing==null)return 0;
+        if(directory==null||!directory.startsWith("/")||listing.length()>FgTeraboxClient.pageSize())
+            throw new IncompleteListing();
+        cloud.requireScope(scope);
         SQLiteDatabase db=getWritableDatabase();
-        int touched=0;
+        int inserted=0,changed=0,unchanged=0;
         db.beginTransactionNonExclusive();
         try{
             State latest=state(db,scope);
-            // Browsing is not recursive enumeration evidence. A building
-            // generation is populated solely by its persisted scan tasks.
-            if(latest.active<=0||gen!=latest.active){db.setTransactionSuccessful();return 0;}
+            int gen=latest.active>0?latest.active:latest.building;
+            if(gen<=0){
+                gen=1;
+                db.execSQL("INSERT OR IGNORE INTO accounts(scope) VALUES(?)",new Object[]{scope});
+                db.execSQL("UPDATE accounts SET active=?,building=?,next_probe_at=? WHERE scope=?",
+                    new Object[]{gen,gen,System.currentTimeMillis()+DIRECTORY_PROBE_INTERVAL_MS,scope});
+                db.execSQL("INSERT OR IGNORE INTO pending(scope,generation,path,page) VALUES(?,?,?,1)",new Object[]{scope,gen,"/"});
+                db.execSQL("INSERT OR IGNORE INTO directory_checks(scope,path,checked_at) VALUES(?,?,0)",new Object[]{scope,"/"});
+            }
+            // A recursive scan of THIS directory already owns its page
+            // ordering. Positive observations may still update metadata, but
+            // never advance or mark that cursor as complete.
             long revision=-1L;
+            Set<String> seen=new java.util.HashSet<>();
             SQLiteStatement put=db.compileStatement(
                 "INSERT OR REPLACE INTO objects(scope,generation,path,name,needle,kind,folder,size,modified,parent,checksum,listing_page,preview_missing,fs_id,intake_revision) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)");
             try{
-                for(int i=0;i<listing.length();i++){
-                    JSONObject raw=listing.optJSONObject(i);
-                    if(raw==null)continue;
+                for(int n=0;n<listing.length();n++){
+                    JSONObject raw=listing.optJSONObject(n);
+                    if(raw==null)throw new IncompleteListing();
                     JSONObject row;
                     try{row=FgTeraboxClient.mapEntry(raw);}
-                    catch(Exception bad){continue;}
-                    String path=row.optString("path","");
-                    if(!path.startsWith(directory.endsWith("/")?directory:directory+"/"))continue;
-                    String name=row.optString("name","");
-                    if(name.isBlank())continue;
-                    boolean isFolder=row.optBoolean("folder",false);
-                    put.clearBindings();
-                    put.bindString(1,scope);put.bindLong(2,gen);
-                    put.bindString(3,path);put.bindString(4,name);
-                    put.bindString(5,name.toLowerCase(Locale.ROOT));
-                    put.bindString(6,isFolder?"folder":category(name));
-                    put.bindLong(7,isFolder?1:0);
-                    put.bindLong(8,row.optLong("size",-1));
-                    put.bindLong(9,row.optLong("modified",0));
-                    put.bindString(10,directory);
-                    String checksum=raw.optString("md5","").toLowerCase(Locale.ROOT);
-                    if(checksum.matches("[0-9a-f]{32}"))put.bindString(11,checksum);
-                    else put.bindNull(11);
-                    put.bindLong(12,page);
-                    put.bindLong(13,FgTeraboxClient.previewUnavailable(raw)?1:0);
+                    catch(Exception malformed){throw new IncompleteListing();}
+                    String path=row.optString("path",""),name=row.optString("name","");
+                    String prefix="/".equals(directory)?"/":directory+"/";
+                    boolean folder=row.optBoolean("folder",false);
+                    long size=row.optLong("size",-1),modified=row.optLong("modified",0);
+                    if(!path.startsWith(prefix)||path.equals(directory)||name.isBlank()||
+                        !path.substring(prefix.length()).equals(name)||name.contains("/")||
+                        ".".equals(name)||"..".equals(name)||path.indexOf('\\')>=0||
+                        path.chars().anyMatch(Character::isISOControl)||(!folder&&size<0)||!seen.add(path))
+                        throw new IncompleteListing();
+                    String kind=folder?"folder":category(name);
+                    String digest=raw.optString("md5","").toLowerCase(Locale.ROOT);
+                    if(!digest.matches("[0-9a-f]{32}"))digest="";
                     long remoteId=Math.max(0L,raw.optLong("fs_id",0L));
-                    put.bindLong(14,remoteId);
-                    // Repeated browsing of an identical page must not
-                    // invalidate a complete intake or enqueue unchanged rows.
-                    long existing=-1L;
-                    try(Cursor match=db.rawQuery("SELECT intake_revision FROM objects WHERE scope=? AND generation=? AND path=? "+
-                        "AND name=? AND kind=? AND folder=? AND size=? AND modified=? AND parent=? AND COALESCE(checksum,'')=? AND fs_id=?",
-                        new String[]{scope,Integer.toString(gen),path,name,isFolder?"folder":category(name),
-                            isFolder?"1":"0",Long.toString(row.optLong("size",-1)),Long.toString(row.optLong("modified",0)),
-                            directory,checksum.matches("[0-9a-f]{32}")?checksum:"",Long.toString(remoteId)})){
-                        if(match.moveToFirst())existing=match.getLong(0);
+                    int missing=FgTeraboxClient.previewUnavailable(raw)?1:0;
+                    boolean exists=false,same=false;
+                    int listingPage=page>0?page:0;
+                    try(Cursor old=db.rawQuery("SELECT name,kind,folder,size,modified,parent,COALESCE(checksum,''),fs_id,listing_page,preview_missing FROM objects WHERE scope=? AND generation=? AND path=?",
+                        new String[]{scope,Integer.toString(gen),path})){
+                        if(old.moveToFirst()){
+                            exists=true;
+                            if(size==old.getLong(3)&&modified==old.getLong(4)&&modified>0&&
+                                (remoteId==0||remoteId==old.getLong(7))){
+                                if(remoteId==0)remoteId=old.getLong(7);
+                                if(digest.isEmpty())digest=old.getString(6);
+                            }
+                            if(page<=0)listingPage=old.getInt(8);
+                            same=name.equals(old.getString(0))&&kind.equals(old.getString(1))&&
+                                (folder?1:0)==old.getInt(2)&&size==old.getLong(3)&&modified==old.getLong(4)&&
+                                directory.equals(old.getString(5))&&digest.equals(old.getString(6))&&remoteId==old.getLong(7);
+                            if(same&&(listingPage!=old.getInt(8)||missing!=old.getInt(9)))
+                                db.execSQL("UPDATE objects SET listing_page=?,preview_missing=? WHERE scope=? AND generation=? AND path=?",
+                                    new Object[]{listingPage,missing,scope,gen,path});
+                        }
                     }
-                    if(existing<0&&revision<0)revision=advanceRevision(db,scope);
-                    put.bindLong(15,existing>=0?existing:revision);
+                    if(folder){
+                        long known=android.database.DatabaseUtils.longForQuery(db,
+                            "SELECT COUNT(*) FROM directory_checks WHERE scope=? AND path=?",new String[]{scope,path});
+                        if(!same||known==0){
+                            db.execSQL("INSERT OR IGNORE INTO pending(scope,generation,path,page) VALUES(?,?,?,1)",
+                                new Object[]{scope,gen,path});
+                            db.execSQL("INSERT OR IGNORE INTO directory_checks(scope,path,checked_at) VALUES(?,?,0)",new Object[]{scope,path});
+                            db.execSQL("UPDATE accounts SET building=? WHERE scope=?",new Object[]{gen,scope});
+                        }
+                    }
+                    if(same){unchanged++;continue;}
+                    if(revision<0)revision=advanceRevision(db,scope);
+                    put.clearBindings();
+                    put.bindString(1,scope);put.bindLong(2,gen);put.bindString(3,path);
+                    put.bindString(4,name);put.bindString(5,name.toLowerCase(Locale.ROOT));put.bindString(6,kind);
+                    put.bindLong(7,folder?1:0);put.bindLong(8,size);put.bindLong(9,modified);put.bindString(10,directory);
+                    if(digest.isEmpty())put.bindNull(11);else put.bindString(11,digest);
+                    put.bindLong(12,listingPage);put.bindLong(13,missing);put.bindLong(14,remoteId);put.bindLong(15,revision);
                     put.executeInsert();
-                    touched++;
+                    if(exists)changed++;else inserted++;
                 }
             }finally{put.close();}
+            db.execSQL("UPDATE accounts SET indexed=indexed+? WHERE scope=?",new Object[]{inserted,scope});
+            metrics(db,scope,inserted,changed,unchanged,0);
+            cloud.requireScope(scope);
             db.setTransactionSuccessful();
         }finally{db.endTransaction();}
-        return touched;
+        return inserted+changed;
     }
     /** One private indexed lookup per page, never one SQLite query per image. */
     public java.util.Set<String> markedForPage(JSONArray page){

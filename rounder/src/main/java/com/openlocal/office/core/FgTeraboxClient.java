@@ -771,8 +771,53 @@ public final class FgTeraboxClient {
             .put("hasMore",rows.length()>=PAGE).put("folders",children);
     }
 
-    /** Fresh metadata for newest incoming items; bypass the browsing cache. */
+    // A folder's network observations and catalogue commits share a lock
+    // across app processes. A slower response must not overwrite metadata
+    // observed by a later request. Never hold a SQLite writer over network I/O.
+    private static final java.util.concurrent.locks.ReentrantLock[] listingLocks=
+        new java.util.concurrent.locks.ReentrantLock[64];
+    static{for(int i=0;i<listingLocks.length;i++)listingLocks[i]=new java.util.concurrent.locks.ReentrantLock(true);}
+    interface ListingConsumer{void accept(JSONArray rows)throws Exception;}
+    interface ListingWork{JSONArray read()throws Exception;}
+    private JSONArray underListingLock(String scope,String folder,ListingWork work)throws Exception{
+        if(scope.isEmpty())return work.read();
+        String key=cacheId(scope+"|"+folder);
+        int stripe=Integer.parseInt(key.substring(0,2),16)%listingLocks.length;
+        java.util.concurrent.locks.ReentrantLock local=listingLocks[stripe];
+        local.lockInterruptibly();
+        try{
+            File dir=new File(app.getFilesDir(),"terabox-listing-locks");
+            if(!dir.isDirectory()&&!dir.mkdirs()&&!dir.isDirectory())throw new IOException("Catalogue lock unavailable");
+            try(RandomAccessFile owner=new RandomAccessFile(new File(dir,stripe+".lock"),"rw");
+                java.nio.channels.FileLock ignored=owner.getChannel().lock()){
+                requireScope(scope);
+                return work.read();
+            }
+        }finally{local.unlock();}
+    }
+    private void observeListing(String scope,String folder,int page,JSONArray rows)throws Exception{
+        requireScope(scope);
+        try(FgTeraboxSearchIndex index=new FgTeraboxSearchIndex(app,this,scope,null)){
+            index.ingestIncoming(folder,page,rows);
+        }
+    }
+
+    /** Fresh metadata for newest incoming items; bypass the browsing cache.
+     * Its time-descending offsets are NOT normal directory page offsets. */
     public JSONArray listIncomingPage(String path,int page)throws Exception{
+        String folder=safePath(path),scope=metadataScope();
+        return underListingLock(scope,folder,()->{
+            long editedAt=directoryEditedAt(scope,folder);
+            JSONArray rows=readIncomingPage(folder,page);
+            if(!scope.isEmpty()){
+                requireScope(scope);
+                if(directoryEditedAt(scope,folder)!=editedAt)throw new DirectoryChanged();
+                observeListing(scope,folder,-1,rows);
+            }
+            return rows;
+        });
+    }
+    private JSONArray readIncomingPage(String path,int page)throws Exception{
         if(page<1||page>20)throw new IllegalArgumentException("Incoming page out of range");
         Map<String,String> args=new LinkedHashMap<>();
         args.put("dir",safePath(path));
@@ -830,7 +875,9 @@ public final class FgTeraboxClient {
         synchronized(hotPages){
             HotPage hit=hotPages.get(key);
             if(hit!=null&&hit.fetchedAt>=editedAt&&hit.fetchedAt<=now&&
-                (allowExpired||now-hit.fetchedAt<15L*60*1000L))return hit.rows;
+                (allowExpired||now-hit.fetchedAt<15L*60*1000L)){
+                requireScope(scope);return hit.rows;
+            }
         }
         File saved=directoryPageFile(key);
         long fetchedAt=saved.lastModified();
@@ -867,8 +914,25 @@ public final class FgTeraboxClient {
         DirectoryChanged(){super("Cloud folder changed while loading; page must be read again");}
     }
     public JSONArray refreshDirectoryPage(String folder,int page)throws Exception{
-        final String scope=metadataScope();
-        if(scope.isEmpty())return listPage(folder,page);
+        final String safe=safePath(folder),scope=metadataScope();
+        if(scope.isEmpty())return listPage(safe,page);
+        return refreshDirectoryPageForIndex(safe,page,rows->observeListing(scope,safe,page,rows));
+    }
+
+    /** Scanner owns its pending cursor; commit its received page under the
+     * same listing lease used for fresh browsing and incoming observations. */
+    JSONArray refreshDirectoryPageForIndex(String folder,int page,ListingConsumer consumer)throws Exception{
+        final String safe=safePath(folder),scope=metadataScope();
+        requireScope(scope);
+        return underListingLock(scope,safe,()->{
+            JSONArray rows=readDirectoryPage(scope,safe,page);
+            requireScope(scope);
+            consumer.accept(rows);
+            return rows;
+        });
+    }
+
+    private JSONArray readDirectoryPage(String scope,String folder,int page)throws Exception{
         requireScope(scope);
         String hotKey=scope+"|"+folder+"|"+page;
         long editedAt=directoryEditedAt(scope,folder);
@@ -884,13 +948,14 @@ public final class FgTeraboxClient {
         byte[] bytes=latest.toString().getBytes(StandardCharsets.UTF_8);
         if(bytes.length<=1024*1024){
             File tmp=new File(dir,saved.getName()+"."+java.util.UUID.randomUUID()+".part");
-            try(java.util.zip.GZIPOutputStream zip=new java.util.zip.GZIPOutputStream(
-                new FileOutputStream(tmp))){
-                zip.write(bytes);
+            try(FileOutputStream output=new FileOutputStream(tmp);
+                java.util.zip.GZIPOutputStream zip=new java.util.zip.GZIPOutputStream(output)){
+                zip.write(bytes);zip.finish();zip.flush();output.getFD().sync();
             }catch(Exception ex){tmp.delete();return latest;}
             if(!tmp.setLastModified(fetchedAt)||directoryEditedAt(scope,folder)!=editedAt||
                 !tmp.renameTo(saved))tmp.delete();
         }
+        if(directoryEditedAt(scope,folder)!=editedAt)throw new DirectoryChanged();
         return latest;
     }
 
