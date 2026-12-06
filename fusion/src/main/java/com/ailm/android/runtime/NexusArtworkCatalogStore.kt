@@ -157,7 +157,8 @@ class NexusArtworkCatalogStore(private val database: LocalDatabase) {
             val rows = db.rawQuery(
                 "SELECT i.image_id,i.uri FROM images i LEFT JOIN nexus_artwork_catalog_bindings b ON b.image_id=i.image_id " +
                     "LEFT JOIN nexus_artwork_catalog_exclusions e ON e.image_id=i.image_id " +
-                    "WHERE i.image_id>? AND b.image_id IS NULL AND e.image_id IS NULL ORDER BY i.image_id LIMIT 256", arrayOf(after.toString()),
+                    "WHERE i.image_id>? AND i.uri LIKE ? AND b.image_id IS NULL AND e.image_id IS NULL ORDER BY i.image_id LIMIT 256",
+                arrayOf(after.toString(),"content://"+AUTHORITY+"/%"),
             ).use { cursor -> buildList { while (cursor.moveToNext()) add(cursor.getInt(0) to cursor.getString(1)) } }
             if (rows.isEmpty()) break
             db.beginTransactionNonExclusive()
@@ -191,9 +192,9 @@ class NexusArtworkCatalogStore(private val database: LocalDatabase) {
         }
     }
 
-    /** A growing provider generation can gain paths before its last cursor.
-     * Partial intake must restart and may never reconcile absent bindings.
-     * Prefix the policy so a later complete pass cannot reuse a partial cursor. */
+    /** Legacy path-ordered partial callers restart their cursor. Production
+     * delta intake below resumes committed revisions; neither partial mode
+     * may reconcile absent bindings. */
     fun beginAccount(account: String, generation: Int, partial: Boolean = false, sourceRevision: Long? = null): String =
         beginAccountPolicy(account,generation,if(partial)"partial\n" else completePrefix(sourceRevision),partial,false)
 
@@ -393,7 +394,11 @@ class NexusArtworkCatalogStore(private val database: LocalDatabase) {
                 WHERE a.account=? AND a.generation=? AND a.authorized=1 AND a.complete=1 AND a.policy=?
                 AND NOT EXISTS(SELECT 1 FROM nexus_artwork_catalog_bindings b JOIN images i ON i.image_id=b.image_id
                     WHERE b.account=a.account AND ((b.authorized=1 AND b.seen_generation<>a.generation)
-                    OR (b.authorized=0 AND b.conflicted=0 AND b.seen_generation=a.generation AND i.active=1))) LIMIT 1""".trimIndent(),
+                    OR (b.authorized=0 AND b.conflicted=0 AND b.seen_generation=a.generation AND i.active=1
+                        AND NOT EXISTS(SELECT 1 FROM library_folders f WHERE f.folder_uri=i.folder_uri AND f.enabled=0)
+                        AND NOT EXISTS(SELECT 1 FROM nexus_artwork_catalog_roots r JOIN library_folders f ON f.folder_uri=r.folder_uri
+                            WHERE r.account=a.account AND f.enabled=0 AND (r.path='/' OR b.path=r.path
+                                OR substr(b.path,1,length(r.path)+1)=r.path||'/'))))) LIMIT 1""".trimIndent(),
             arrayOf(account,generation.toString(),policy)).use{it.moveToFirst()}
     }
 

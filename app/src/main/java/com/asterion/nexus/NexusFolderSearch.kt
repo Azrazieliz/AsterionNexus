@@ -66,6 +66,14 @@ private class ScopedFolderSearch(
     private var next = 0
     private var observedCount = -1L
     private var catalogueGeneration = 0
+    private var catalogueRevision = -1L
+    private var queryFailed=false
+    var blockedPages by mutableLongStateOf(0L)
+        private set
+    var pendingPages by mutableLongStateOf(0L)
+        private set
+    var problem by mutableStateOf("")
+        private set
     var catalogueChanged by mutableStateOf(false)
         private set
     private var refreshPending = false
@@ -90,6 +98,7 @@ private class ScopedFolderSearch(
         catalogueChanged = false
         emptyPages = 0
         refreshPending = false
+        queryFailed=false
         unavailable = false
         request(0)
     }
@@ -125,7 +134,11 @@ private class ScopedFolderSearch(
             // finished. Preserve the last known catalogue state.
             if (result.has("building")) building = result.optBoolean("building")
             observedCount = result.optLong("indexed", observedCount)
-            unavailable = result.optString("error").isNotBlank()
+            queryFailed=!result.has("hasMore")
+            if(result.has("blocked_pages"))blockedPages=result.optLong("blocked_pages")
+            if(result.has("pending_pages"))pendingPages=result.optLong("pending_pages")
+            problem=result.optString("error")
+            unavailable=queryFailed||(problem.isNotBlank()&&!(blockedPages>0&&problem.contains("folder page(s) awaiting retry")))
             val items = result.optJSONArray("items") ?: JSONArray()
             val incoming = buildList {
                 for (i in 0 until items.length()) {
@@ -142,7 +155,7 @@ private class ScopedFolderSearch(
                             item.optInt("listingPage",-1)))
                 }
             }
-            if (unavailable && !result.has("hasMore")) {
+            if (queryFailed) {
                 // A failed query must not erase usable results. If the
                 // scanner failed but this query succeeded, the active snapshot
                 // is still usable and must be displayed with the warning.
@@ -151,7 +164,10 @@ private class ScopedFolderSearch(
             }
             val page = result.optInt("offset")
             val revision = result.optInt("generation")
-            if (page > 0 && catalogueGeneration != revision) {
+            val metadataRevision=result.optLong("intake_revision",-1L)
+            val mutableVisible=result.optInt("active_generation")==0||!building
+            if (page > 0 && (catalogueGeneration != revision||
+                    (mutableVisible&&metadataRevision>=0&&catalogueRevision>=0&&metadataRevision!=catalogueRevision))) {
                 catalogueChanged = false
                 next = 0
                 emptyPages = 0
@@ -160,6 +176,7 @@ private class ScopedFolderSearch(
             }
             if (page == 0) {
                 catalogueGeneration = revision
+                catalogueRevision=metadataRevision
                 catalogueChanged = false
             }
             rows = if (page == 0) incoming.distinctBy { it.key } else (rows + incoming).distinctBy { it.key }
@@ -167,7 +184,7 @@ private class ScopedFolderSearch(
             hasMore = result.optBoolean("hasMore") && items.length() > 0
             // A filtered provider page can contain no visible rows even when
             // later pages match. Advance bounded empty pages without user taps.
-            if (incoming.isEmpty() && hasMore && emptyPages < 4 && !unavailable) {
+            if (incoming.isEmpty() && hasMore && emptyPages < 4) {
                 emptyPages++
                 request(next)
             } else {
@@ -184,17 +201,22 @@ private class ScopedFolderSearch(
         val status = runCatching { JSONObject(response) }.getOrNull() ?: return
         main.post {
             if (closed || status.optString("scope") != account.scope) return@post
-            val problem = status.optString("error").isNotBlank()
+            problem=status.optString("error")
+            blockedPages=status.optLong("blocked_pages",blockedPages)
+            pendingPages=status.optLong("pending_pages",pendingPages)
             val state = status.optBoolean("building")
             val count = status.optLong("indexed", observedCount)
-            val changed = building != state || observedCount != count
+            val revision=status.optInt("generation")
+            val metadataRevision=status.optLong("intake_revision",-1L)
+            val mutableVisible=status.optInt("active_generation")==0||!state
+            val changed = building != state || revision!=catalogueGeneration ||
+                (mutableVisible&&(observedCount!=count||catalogueRevision!=metadataRevision))
             building = state
             observedCount = count
-            unavailable = problem
-            val revision = status.optInt("generation")
-            if (revision > 0 && catalogueGeneration > 0 &&
-                revision != catalogueGeneration && next > 96) catalogueChanged = true
-            if (changed && term.isNotBlank() && !problem && next <= 96) {
+            unavailable=queryFailed||(problem.isNotBlank()&&!(blockedPages>0&&problem.contains("folder page(s) awaiting retry")))
+            if (changed && next > 96 && revision > 0 &&
+                (revision!=catalogueGeneration||mutableVisible)) catalogueChanged = true
+            if (changed && term.isNotBlank() && !queryFailed && next <= 96) {
                 val now = android.os.SystemClock.elapsedRealtime()
                 // Progress events must not supersede each in-flight search token.
                 // Coalesce updates while querying and refresh at build completion.
@@ -223,7 +245,8 @@ internal fun NexusFolderSearch(
 ) {
     val context = LocalContext.current
     val scopes = accounts.map { it.scope }
-    val searches = remember(context, scopes, category) {
+    var connectionRetry by remember(context,scopes,category){mutableIntStateOf(0)}
+    val searches = remember(context, scopes, category,connectionRetry) {
         accounts.mapNotNull { account ->
             runCatching { ScopedFolderSearch(context, account, category) }.getOrNull()
         }
@@ -234,19 +257,26 @@ internal fun NexusFolderSearch(
         searches.forEach { it.search(query.trim()) }
     }
     val results = (knownMatches+searches.flatMap { it.rows }).distinctBy{it.key}
-        .filter{com.openlocal.office.core.FgFilenameSearch.rank(it.name,query)>=0}
+        .filter{it.account.scope in scopes&&com.openlocal.office.core.FgFilenameSearch.rank(it.name,query)>=0}
         .sortedWith(compareBy<FolderMatch>{com.openlocal.office.core.FgFilenameSearch.rank(it.name,query)}
             .thenBy{it.name.lowercase(java.util.Locale.ROOT)}.thenBy{it.key})
     val building = searches.any { it.building }
     val indexing = searches.any { it.building && !it.unavailable }
     val searching = searches.any { it.loading }
     val failed = searches.size != accounts.size || searches.any { it.unavailable }
+    val blocked=searches.sumOf{it.blockedPages}
+    val pending=searches.sumOf{it.pendingPages}
+    fun retry(){
+        if(searches.size!=accounts.size)connectionRetry++
+        else searches.forEach(ScopedFolderSearch::refreshCatalogue)
+    }
     var options by remember { mutableStateOf(false) }
     Box(Modifier.fillMaxSize()){
     Column(Modifier.fillMaxSize().padding(horizontal = 4.dp)) {
         if (indexing || searching) {
             LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp))
-            Text(if(indexing)"Searching available files · cloud catalogue still indexing"
+            Text(if(indexing)"Searching available files · cloud catalogue still indexing"+
+                    if(pending>0)" · $pending folder pages pending" else ""
                 else "Searching library",color=NexusVisual.muted,
                 style=MaterialTheme.typography.bodySmall,modifier=Modifier.padding(8.dp))
         }
@@ -257,10 +287,16 @@ internal fun NexusFolderSearch(
             else "Showing available results · some accounts are unavailable",
             color = NexusVisual.muted, style = MaterialTheme.typography.bodySmall,
             modifier = Modifier.padding(8.dp))
-        if (failed && !searching) TextButton(onClick = {
-            searches.filter { it.unavailable }.forEach(ScopedFolderSearch::refreshCatalogue)
-        }, enabled = searches.any { it.unavailable }) { Text("Retry unavailable accounts") }
-        if (accounts.isNotEmpty() && results.isEmpty() && !searching && !building && !failed && searches.none { it.hasMore }) {
+        if(blocked>0)Text("$blocked folder page(s) awaiting retry · committed results remain available",
+            color=NexusVisual.muted,style=MaterialTheme.typography.bodySmall,modifier=Modifier.padding(8.dp))
+        for(search in searches.filter{it.problem.isNotBlank()}){
+            Text(search.account.label+" · "+search.problem,color=NexusVisual.muted,
+                style=MaterialTheme.typography.bodySmall,modifier=Modifier.padding(horizontal=8.dp,vertical=2.dp))
+        }
+        if ((failed||blocked>0) && !searching) TextButton(onClick = {retry()}) {
+            Text("Retry catalogue · provider cooldown respected")
+        }
+        if (accounts.isNotEmpty() && results.isEmpty() && !searching && !building && !failed && blocked==0L && searches.none { it.hasMore }) {
             Text("No matching files", color = NexusVisual.muted, modifier = Modifier.padding(12.dp))
         }
         val more:@Composable ()->Unit={
@@ -340,8 +376,8 @@ internal fun NexusFolderSearch(
             androidx.compose.material3.DropdownMenu(expanded=options,onDismissRequest={options=false}){
                 if(searches.any{it.catalogueChanged})androidx.compose.material3.DropdownMenuItem(
                     text={Text("Update results")},onClick={options=false;searches.forEach{it.search(query.trim())}})
-                androidx.compose.material3.DropdownMenuItem(text={Text(if(failed)"Retry" else "Refresh catalogue")},
-                    enabled=!searching&&(!building||failed),onClick={options=false;searches.forEach(ScopedFolderSearch::refreshCatalogue)})
+                androidx.compose.material3.DropdownMenuItem(text={Text(if(failed||blocked>0)"Retry" else "Refresh catalogue")},
+                    enabled=!searching&&(!building||failed||blocked>0),onClick={options=false;retry()})
             }
         }
     }

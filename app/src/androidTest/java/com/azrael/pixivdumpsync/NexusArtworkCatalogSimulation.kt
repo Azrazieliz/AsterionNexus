@@ -100,7 +100,8 @@ internal object NexusArtworkCatalogSimulation {
             store.connectedAccounts(accounts)
             fun entries(account: String, rows: List<FgTeraboxSearchIndex.ArtworkMetadata>) = rows.map {
                 NexusArtworkCatalogEntry(account, it.path, it.fsId, uri(account, it.path, it.size), root(account),
-                    root(account, it.parent), it.name, "image/jpeg", it.size, it.modified, it.checksum)
+                    root(account, it.parent), it.name, "image/jpeg", it.size, it.modified, it.checksum,
+                    intakeRevision=it.revision)
             }
             index(a).use { source ->
                 val generation = source.prepareArtworkCatalog { true }
@@ -257,6 +258,43 @@ internal object NexusArtworkCatalogSimulation {
             check(bindingAuthorized(imageId(b, "/Art/0000.jpg")) && bindingAuthorized(imageId(b, "/Art/0001.jpg")))
             check(repository.getImageRecordsByIds(listOf(vanishedId)).size == 1) { "Reconciliation deleted the prior original record" }
             status("CATALOGUE_PARTIAL_RECONCILIATION_OK partial completion refused, absent original revoked only after complete intake, historical identity preserved")
+            // No provider access is required by this fixture: every pending
+            // directory task is durably deferred beyond the current clock.
+            index(b).use{source->
+                val db=source.writableDatabase
+                db.beginTransactionNonExclusive()
+                try{
+                    db.execSQL("UPDATE accounts SET building=2,intake_revision=1,error='Folder retry pending' WHERE scope=?",arrayOf(b))
+                    db.execSQL("INSERT INTO pending(scope,generation,path,page,attempts,retry_at,error) VALUES(?,2,'/Blocked',3,2,?,'Fixture directory failure')",
+                        arrayOf(b,System.currentTimeMillis()+600_000L))
+                    db.execSQL("INSERT INTO objects(scope,generation,path,name,needle,kind,folder,size,modified,parent,checksum,fs_id,intake_revision) VALUES(?,2,'/Art/Z.jpg','Z.jpg','z.jpg','image',0,1234,1000,'/Art',?,77001,1)",
+                        arrayOf(b,"d".repeat(32)))
+                    db.setTransactionSuccessful()
+                }finally{db.endTransaction()}
+                val partial=source.prepareArtworkCatalogSlice{true}
+                check(partial.generation==2&&!partial.complete&&partial.reason.contains("awaiting retry"))
+                check(source.currentGeneration()==1&&!source.artworkCatalogComplete(2))
+                val firstCursor=store.beginDeltaAccount(b,2)
+                val first=entries(b,source.artworkMetadataDeltaPage(2,firstCursor.revision,firstCursor.path,256))
+                check(first.size==1&&first.single().path=="/Art/Z.jpg")
+                val result=store.importDeltaPage(b,2,firstCursor,first)
+                val saved=NexusArtworkCatalogStore.DeltaCursor.parse(result.cursor)
+                check(saved.revision==1L&&saved.path=="/Art/Z.jpg")
+                // A later committed page contains an earlier filename.
+                db.execSQL("UPDATE accounts SET intake_revision=2 WHERE scope=?",arrayOf(b))
+                db.execSQL("INSERT INTO objects(scope,generation,path,name,needle,kind,folder,size,modified,parent,checksum,fs_id,intake_revision) VALUES(?,2,'/Art/A.jpg','A.jpg','a.jpg','image',0,1234,1000,'/Art',?,77002,2)",
+                    arrayOf(b,"e".repeat(32)))
+                check(store.beginDeltaAccount(b,2)==saved){"Partial cursor lost on next preparation"}
+                val later=entries(b,source.artworkMetadataDeltaPage(2,saved.revision,saved.path,256))
+                check(later.size==1&&later.single().path=="/Art/A.jpg")
+                val next=NexusArtworkCatalogStore.DeltaCursor.parse(store.importDeltaPage(b,2,saved,later).cursor)
+                check(source.artworkMetadataDeltaPage(2,next.revision,next.path,256).isEmpty())
+                check(runCatching{store.finishAccount(b,2)}.isFailure)
+                check(bindingAuthorized(imageId(b,"/Art/0000.jpg"))){"Deferred catalogue revoked previous recognized artwork"}
+                var finalized=false
+                check(!source.finalizeArtworkCatalog(2,partial.revision){finalized=true}&&!finalized)
+            }
+            status("CATALOGUE_DELTA_RETRY_OK deferred page retained, prior generation searchable, earlier-sorting late row imported once, incomplete finalization rejected")
         } finally { core.close(); context.dispose() }
     }
 }
