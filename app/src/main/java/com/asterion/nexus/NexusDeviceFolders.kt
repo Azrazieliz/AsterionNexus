@@ -140,7 +140,7 @@ internal fun NexusDeviceFolders(
         }
     }
     Box(modifier.fillMaxSize()){
-    Column(Modifier.fillMaxSize()){
+    Column(Modifier.fillMaxSize().safeDrawingPadding()){
         if(tree==null||history.isEmpty()){
             if(roots.isNotEmpty())LazyRow(contentPadding=PaddingValues(horizontal=10.dp,vertical=4.dp),
                 horizontalArrangement=Arrangement.spacedBy(8.dp)){
@@ -197,6 +197,7 @@ internal fun NexusDeviceFolders(
                 keyOf={it.uri.toString()+":"+it.modified+":"+it.size},
                 initialRatio={if(it.folder)1.3f else if(it.mime.startsWith("video/"))16f/9f else if(it.mime.startsWith("image/"))1f else 3.8f},
                 onVisible={last=it},
+                contentPadding=PaddingValues(bottom=64.dp),
                 footer={
                     if(shown.isEmpty()&&!busy&&!next&&problem.isBlank())Text("No matching files",color=NexusVisual.muted,modifier=Modifier.padding(12.dp))
                     if(next&&!busy)TextButton(onClick={offset+=96},modifier=Modifier.fillMaxWidth()){Text("More files")}
@@ -208,7 +209,7 @@ internal fun NexusDeviceFolders(
                     })
                 }
             }
-            if(selected.isNotEmpty())NexusFloatingPill(Modifier.align(Alignment.BottomStart).navigationBarsPadding().padding(8.dp)){
+            if(selected.isNotEmpty())NexusFloatingPill(Modifier.align(Alignment.BottomStart).padding(start=8.dp,bottom=60.dp)){
                 NexusFloatingAction("Close","Clear selection"){selected=emptyList()}
                 NexusFloatingAction("Review","Select all loaded files"){selected=shown.filterNot{it.folder}.map{it.id}}
                 val item=shown.singleOrNull{selected.size==1&&it.id==selected.first()}
@@ -219,7 +220,7 @@ internal fun NexusDeviceFolders(
             }
         }
     }
-    if(LocalNexusChromeVisible.current)NexusFloatingPill(Modifier.align(Alignment.TopStart).statusBarsPadding().padding(start=6.dp,top=6.dp)){
+    if(LocalNexusChromeVisible.current)NexusFloatingPill(Modifier.align(Alignment.BottomStart).navigationBarsPadding().padding(start=6.dp,bottom=10.dp)){
         Box{
             NexusFloatingAction("Folder","Device folders and path"){menu=true}
             DropdownMenu(expanded=menu,onDismissRequest={menu=false}){

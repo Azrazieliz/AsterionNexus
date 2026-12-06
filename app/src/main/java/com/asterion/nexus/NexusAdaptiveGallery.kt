@@ -56,6 +56,7 @@ internal fun <T> NexusAdaptiveGallery(
     initialRatio:(T)->Float={1f},
     onVisible:(Int)->Unit={},
     footer:@Composable ()->Unit={},
+    contentPadding:PaddingValues=PaddingValues(0.dp),
     cell:@Composable (T,Modifier,(Float)->Unit)->Unit
 ){
     val ratios=remember{mutableStateMapOf<String,Float>()}
@@ -124,7 +125,7 @@ internal fun <T> NexusAdaptiveGallery(
                     }
                 }while(event.changes.any{it.pressed})
             }
-        },verticalArrangement=Arrangement.spacedBy(1.dp),contentPadding=PaddingValues(0.dp)){
+        },verticalArrangement=Arrangement.spacedBy(1.dp),contentPadding=contentPadding){
             items(count=rows.size,key={index->"row:"+keys[rows[index].start]}){index->
                 val row=rows[index]
                 val count=row.end-row.start
@@ -135,7 +136,7 @@ internal fun <T> NexusAdaptiveGallery(
                 val cap=if(count==1&&row.sum>=1.45f)width*.72f else width/density.coerceIn(2,5)*1.45f
                 val height=if(index<rows.lastIndex)naturalHeight.coerceAtMost(width*1.35f)
                     else naturalHeight.coerceAtMost(cap.coerceAtLeast(width*.44f))
-                Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(1.dp)){
+                Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(1.dp,androidx.compose.ui.Alignment.CenterHorizontally)){
                     for(i in row.start until row.end){
                         val item=entries[i]
                         val id=keys[i]
