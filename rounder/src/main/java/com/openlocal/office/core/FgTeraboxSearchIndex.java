@@ -54,7 +54,7 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
         this(context,cloud,null,listener);
     }
     public FgTeraboxSearchIndex(Context context,FgTeraboxClient cloud,String scope,Listener listener) {
-        super(context.getApplicationContext(),"rounder-terabox-search-v1.db",null,7);
+        super(context.getApplicationContext(),"rounder-terabox-search-v1.db",null,8);
         this.cloud=cloud;
         this.context=context.getApplicationContext();
         this.boundScope=scope;
@@ -70,7 +70,8 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
         db.execSQL("CREATE INDEX objects_provider_identity ON objects(scope,generation,fs_id,path)");
         db.execSQL("CREATE INDEX objects_exact ON objects(scope,generation,checksum,size)");
         db.execSQL("CREATE INDEX objects_candidates ON objects(scope,generation,needle,size)");
-        db.execSQL("CREATE TABLE pending (scope TEXT NOT NULL, generation INTEGER NOT NULL, path TEXT NOT NULL, page INTEGER NOT NULL, PRIMARY KEY(scope,generation,path))");
+        db.execSQL("CREATE TABLE pending (scope TEXT NOT NULL, generation INTEGER NOT NULL, path TEXT NOT NULL, page INTEGER NOT NULL, attempts INTEGER NOT NULL DEFAULT 0, retry_at INTEGER NOT NULL DEFAULT 0, error TEXT, PRIMARY KEY(scope,generation,path))");
+        db.execSQL("CREATE INDEX pending_due ON pending(scope,generation,retry_at,path)");
         db.execSQL("CREATE INDEX objects_preview ON objects(scope,generation,kind,preview_missing)");
         db.execSQL("CREATE TABLE preview_marks (scope TEXT NOT NULL, path TEXT NOT NULL, marked INTEGER NOT NULL DEFAULT 1, PRIMARY KEY(scope,path))");
     }
@@ -103,6 +104,12 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
         if(oldVersion<6)db.execSQL("CREATE INDEX IF NOT EXISTS objects_home_recency ON objects(scope,generation,kind,modified DESC,path)");
         // Identity lookup is an additive query index, not a second catalogue.
         if(oldVersion<7)db.execSQL("CREATE INDEX IF NOT EXISTS objects_provider_identity ON objects(scope,generation,fs_id,path)");
+        if(oldVersion<8){
+            db.execSQL("ALTER TABLE pending ADD COLUMN attempts INTEGER NOT NULL DEFAULT 0");
+            db.execSQL("ALTER TABLE pending ADD COLUMN retry_at INTEGER NOT NULL DEFAULT 0");
+            db.execSQL("ALTER TABLE pending ADD COLUMN error TEXT");
+            db.execSQL("CREATE INDEX IF NOT EXISTS pending_due ON pending(scope,generation,retry_at,path)");
+        }
     }
     private static final class State {
         int active,building;
@@ -122,14 +129,67 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
     }
     private static final class Task {
         final String path;
-        final int page;
-        Task(String path,int page){this.path=path;this.page=page;}
+        final int page,attempts;
+        Task(String path,int page,int attempts){this.path=path;this.page=page;this.attempts=attempts;}
     }
     private static Task next(SQLiteDatabase db,String scope,int generation){
-        try(Cursor c=db.rawQuery("SELECT path,page FROM pending WHERE scope=? AND generation=? ORDER BY path LIMIT 1",
-                new String[]{scope,Integer.toString(generation)})){
-            return c.moveToFirst()?new Task(c.getString(0),c.getInt(1)):null;
+        try(Cursor c=db.rawQuery("SELECT path,page,attempts FROM pending WHERE scope=? AND generation=? AND retry_at<=? ORDER BY attempts,path LIMIT 1",
+                new String[]{scope,Integer.toString(generation),Long.toString(System.currentTimeMillis())})){
+            return c.moveToFirst()?new Task(c.getString(0),c.getInt(1),c.getInt(2)):null;
         }
+    }
+    private static final class PendingStatus {
+        long count,blocked,nextRetry;
+        String reason="";
+    }
+    private static PendingStatus pendingStatus(SQLiteDatabase db,String scope,int generation){
+        PendingStatus result=new PendingStatus();
+        if(generation<=0)return result;
+        String[] args={scope,Integer.toString(generation)};
+        try(Cursor c=db.rawQuery("SELECT COUNT(*),COALESCE(SUM(CASE WHEN attempts>0 THEN 1 ELSE 0 END),0),COALESCE(MIN(retry_at),0) FROM pending WHERE scope=? AND generation=?",args)){
+            if(c.moveToFirst()){
+                result.count=c.getLong(0);result.blocked=c.getLong(1);result.nextRetry=c.getLong(2);
+            }
+        }
+        try(Cursor c=db.rawQuery("SELECT error FROM pending WHERE scope=? AND generation=? AND attempts>0 AND error IS NOT NULL ORDER BY retry_at,path LIMIT 1",args)){
+            if(c.moveToFirst())result.reason=c.getString(0);
+        }
+        return result;
+    }
+    private static String pendingMessage(PendingStatus pending){
+        if(pending.blocked==0)return "";
+        return pending.blocked+" folder page(s) awaiting retry"+
+            (pending.reason.isEmpty()?"":" · "+pending.reason);
+    }
+    private static boolean taskCurrent(SQLiteDatabase db,String scope,int generation,Task task){
+        try(Cursor c=db.rawQuery("SELECT 1 FROM pending p JOIN accounts a ON a.scope=p.scope AND a.building=p.generation WHERE p.scope=? AND p.generation=? AND p.path=? AND p.page=? AND p.attempts=? LIMIT 1",
+                new String[]{scope,Integer.toString(generation),task.path,Integer.toString(task.page),Integer.toString(task.attempts)})){
+            return c.moveToFirst();
+        }
+    }
+    private static final class IncompleteListing extends java.io.IOException {
+        IncompleteListing(){super("Directory listing contains incomplete or inconsistent entries");}
+    }
+    private static boolean folderFailure(Exception error){
+        return error instanceof IncompleteListing ||
+            error instanceof FgTeraboxClient.DirectoryChanged ||
+            (error instanceof FgTeraboxClient.MetadataFailure&&
+                "directory listing".equals(((FgTeraboxClient.MetadataFailure)error).operation)&&
+                !((FgTeraboxClient.MetadataFailure)error).sessionExpired);
+    }
+    private void deferPage(SQLiteDatabase db,String scope,int generation,Task task,Exception error){
+        long now=System.currentTimeMillis();
+        long delay=Math.min(15L*60*1000L,30_000L*(1L<<Math.min(5,task.attempts)));
+        db.beginTransactionNonExclusive();
+        try{
+            if(taskCurrent(db,scope,generation,task)){
+                db.execSQL("UPDATE pending SET attempts=?,retry_at=?,error=? WHERE scope=? AND generation=? AND path=? AND page=?",
+                    new Object[]{Math.min(30,task.attempts+1),now+delay,safeCatalogFailure(error),scope,generation,task.path,task.page});
+                db.execSQL("UPDATE accounts SET error=? WHERE scope=? AND building=?",
+                    new Object[]{pendingMessage(pendingStatus(db,scope,generation)),scope,generation});
+            }
+            db.setTransactionSuccessful();
+        }finally{db.endTransaction();}
     }
     private String connectedScope(){
         if(closed||!cloud.configured())return "";
@@ -155,7 +215,7 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
         if(scope.isEmpty())return;
         // A refresh command cannot override a provider-imposed deadline.
         long blockedUntil=retryAfter.getOrDefault(scope,0L);
-        if(System.currentTimeMillis()<blockedUntil)return;
+        if(System.currentTimeMillis()<blockedUntil){scheduleRateRetry(scope,blockedUntil);return;}
         if(!running.add(scope))return;
         ScheduledFuture<?> prior=scheduledRetries.remove(scope);
         if(prior!=null)prior.cancel(false);
@@ -165,17 +225,22 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
             long rateRetry=0L;
             try{
                 lease.lockInterruptibly();acquired=true;
-                if(!closed)scan(scope,force);
+                if(!closed&&!scan(scope,force,()->true,Integer.MAX_VALUE,Long.MAX_VALUE)){
+                    State snapshot=state(getReadableDatabase(),scope);
+                    PendingStatus pending=pendingStatus(getReadableDatabase(),scope,snapshot.building);
+                    if(pending.count>0)rateRetry=Math.max(System.currentTimeMillis()+1000L,pending.nextRetry);
+                }
             }
             catch(Exception e){
                 if(closed)return;
                 android.util.Log.w("FG_CLOUD_SEARCH","Index interrupted: "+e.getClass().getSimpleName());
                 if(e instanceof FgProviderRateGate.RateLimitedException)
                     rateRetry=((FgProviderRateGate.RateLimitedException)e).retryAtMs;
-                retryAfter.put(scope,rateRetry>0?rateRetry:System.currentTimeMillis()+60000L);
+                if(rateRetry<=0)rateRetry=System.currentTimeMillis()+60_000L;
+                retryAfter.put(scope,rateRetry);
                 try{
                     SQLiteDatabase db=getWritableDatabase();
-                    String problem=e.getMessage()==null?e.getClass().getSimpleName():e.getMessage();
+                    String problem=safeCatalogFailure(e);
                     // A failure before the first scan transaction must also
                     // have a durable error state, not look like an empty library.
                     db.execSQL("INSERT OR IGNORE INTO accounts(scope,error) VALUES(?,?)",
@@ -226,7 +291,7 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
             }finally{db.endTransaction();}
         }
         progress(scope,true);
-        int processedPages=0;
+        int processedPages=0,consecutiveFailures=0;
         Task task;
         while((task=next(db,scope,generation))!=null) {
             if(processedPages>=pageBudget||SystemClock.elapsedRealtime()>=deadline)return false;
@@ -234,14 +299,28 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
                 throw new java.io.InterruptedIOException("Catalogue preparation interrupted");
             if(!scope.equals(connectedScope()))
                 throw new java.io.IOException("TeraBox account disconnected or changed");
-            // A failed metadata page is retried on the next scan, at this exact
-            // folder/page. Cursor is persisted after each committed page.
-            JSONArray rows=(s.active>0?scoped.refreshDirectoryPage(task.path,task.page):scoped.listPageCached(task.path,task.page));
-            if(Thread.currentThread().isInterrupted()||!keepGoing.getAsBoolean())
-                throw new java.io.InterruptedIOException("Catalogue preparation interrupted");
-            if(!scope.equals(connectedScope()))throw new java.io.IOException("Cloud account changed");
-            if(rows==null)throw new java.io.IOException("Cloud directory page is unavailable");
-            writePage(db,scope,generation,task,rows);
+            // An unrecognized provider directory error (including code 1)
+            // is not proof of absence. Retain the exact page and defer only
+            // that task; authentication, transport and rate-limit failures
+            // still stop the entire current scan.
+            try{
+                JSONArray rows=task.attempts>0||s.active>0
+                    ?scoped.refreshDirectoryPage(task.path,task.page):scoped.listPageCached(task.path,task.page);
+                if(Thread.currentThread().isInterrupted()||!keepGoing.getAsBoolean())
+                    throw new java.io.InterruptedIOException("Catalogue preparation interrupted");
+                scoped.requireScope(scope);
+                if(!scope.equals(connectedScope()))throw new java.io.IOException("Cloud account changed");
+                if(rows==null)throw new IncompleteListing();
+                writePage(db,scope,generation,task,rows);
+                consecutiveFailures=0;
+            }catch(Exception failure){
+                if(Thread.currentThread().isInterrupted()||!keepGoing.getAsBoolean()||!folderFailure(failure))throw failure;
+                scoped.requireScope(scope);
+                deferPage(db,scope,generation,task,failure);
+                // Avoid hammering the provider if an apparently folder-local
+                // error is in fact an account-wide outage.
+                if(++consecutiveFailures>=4){progress(scope,true);return false;}
+            }
             processedPages++;
             progress(scope,false);
         }
@@ -249,8 +328,24 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
             throw new java.io.InterruptedIOException("Catalogue preparation interrupted");
         db.beginTransactionNonExclusive();
         try{
-            db.execSQL("UPDATE accounts SET active=?,building=0,error=NULL,completed_at=? WHERE scope=? AND building=?",
-                new Object[]{generation,System.currentTimeMillis(),scope,generation});
+            State latest=state(db,scope);
+            PendingStatus pending=pendingStatus(db,scope,generation);
+            if(latest.building!=generation||pending.count>0){
+                // No eligible task is not equivalent to no pending task.
+                // Keep the previous complete generation and every committed
+                // page until the deferred queue really reaches zero.
+                if(latest.building==generation)
+                    db.execSQL("UPDATE accounts SET error=? WHERE scope=? AND building=?",
+                        new Object[]{pendingMessage(pending),scope,generation});
+                db.setTransactionSuccessful();
+                return false;
+            }
+            scoped.requireScope(scope);
+            long count=android.database.DatabaseUtils.longForQuery(db,
+                "SELECT COUNT(*) FROM objects WHERE scope=? AND generation=?",
+                new String[]{scope,Integer.toString(generation)});
+            db.execSQL("UPDATE accounts SET active=?,building=0,indexed=?,error=NULL,completed_at=? WHERE scope=? AND building=?",
+                new Object[]{generation,count,System.currentTimeMillis(),scope,generation});
             db.execSQL("DELETE FROM objects WHERE scope=? AND generation<>?",
                 new Object[]{scope,generation});
             db.setTransactionSuccessful();
@@ -264,6 +359,11 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
             throws Exception {
         db.beginTransactionNonExclusive();
         try{
+            // A local rename/delete or another committed page may have
+            // superseded this task while its network request was running.
+            if(!taskCurrent(db,scope,generation,task)){db.setTransactionSuccessful();return;}
+            if(rows.length()>FgTeraboxClient.pageSize())throw new IncompleteListing();
+            Set<String> pagePaths=new java.util.HashSet<>();
             SQLiteStatement put=db.compileStatement(
                 "INSERT OR REPLACE INTO objects(scope,generation,path,name,needle,kind,folder,size,modified,parent,checksum,listing_page,preview_missing,fs_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)");
             SQLiteStatement queue=db.compileStatement(
@@ -272,13 +372,13 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
             try{
                 for(int i=0;i<rows.length();i++){
                     JSONObject raw=rows.optJSONObject(i);
-                    if(raw==null)continue;
+                    if(raw==null)throw new IncompleteListing();
                     JSONObject row;
                     try{row=FgTeraboxClient.mapEntry(raw);}
-                    catch(Exception malformed){continue;}
+                    catch(Exception malformed){throw new IncompleteListing();}
                     String path=row.optString("path","");
                     String name=row.optString("name","");
-                    if(!path.startsWith("/")||name.isBlank())continue;
+                    if(!path.startsWith("/")||name.isBlank()||!pagePaths.add(path))throw new IncompleteListing();
                     boolean folder=row.optBoolean("folder",false);
                     // Reject malformed descendants to prevent cross-tree recursion.
                     String parent=task.path.equals("/")?"/":task.path;
@@ -286,7 +386,10 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
                     if(!path.startsWith(prefix)||path.equals(parent)||
                         path.substring(prefix.length()).isEmpty()||
                         path.substring(prefix.length()).contains("/")||
-                        path.endsWith("/.")||path.endsWith("/..")||path.indexOf('\\')>=0)continue;
+                        path.endsWith("/.")||path.endsWith("/..")||path.indexOf('\\')>=0||
+                        !path.substring(prefix.length()).equals(name)||
+                        path.chars().anyMatch(Character::isISOControl)||
+                        (!folder&&row.optLong("size",-1)<0))throw new IncompleteListing();
                     String kind=folder?"folder":category(name);
                     put.clearBindings();
                     put.bindString(1,scope);
@@ -319,11 +422,12 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
                 db.execSQL("DELETE FROM pending WHERE scope=? AND generation=? AND path=?",
                     new Object[]{scope,generation,task.path});
             }else{
-                db.execSQL("UPDATE pending SET page=? WHERE scope=? AND generation=? AND path=?",
+                if(task.page>=100000)throw new IncompleteListing();
+                db.execSQL("UPDATE pending SET page=?,attempts=0,retry_at=0,error=NULL WHERE scope=? AND generation=? AND path=?",
                     new Object[]{task.page+1,scope,generation,task.path});
             }
-            db.execSQL("UPDATE accounts SET indexed=indexed+?,error=NULL WHERE scope=?",
-                new Object[]{admitted,scope});
+            db.execSQL("UPDATE accounts SET indexed=indexed+?,error=? WHERE scope=? AND building=?",
+                new Object[]{admitted,pendingMessage(pendingStatus(db,scope,generation)),scope,generation});
             db.setTransactionSuccessful();
         }finally{db.endTransaction();}
     }
@@ -340,11 +444,12 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
         try{
             if(!keepGoing.getAsBoolean())throw new java.io.InterruptedIOException("Catalogue preparation interrupted");
             cloud.requireScope(scope);
-            scan(scope,false,keepGoing);
+            boolean finished=scan(scope,false,keepGoing,Integer.MAX_VALUE,Long.MAX_VALUE);
             cloud.requireScope(scope);
-            int generation=state(getReadableDatabase(),scope).active;
-            if(generation<=0)throw new java.io.IOException("Complete catalogue metadata unavailable");
-            return generation;
+            State snapshot=state(getReadableDatabase(),scope);
+            if(!finished||snapshot.building!=0||snapshot.active<=0)
+                throw new java.io.IOException("Complete catalogue metadata unavailable; retained pages will resume");
+            return snapshot.active;
         }finally{lease.unlock();}
     }
     /** Metadata already committed by a scanner can be consumed without
@@ -360,7 +465,8 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
     }
     private static String safeCatalogFailure(Exception error){
         if(error instanceof FgTeraboxClient.MetadataFailure||
-                error instanceof FgProviderRateGate.RateLimitedException)
+                error instanceof FgProviderRateGate.RateLimitedException||
+                error instanceof IncompleteListing||error instanceof FgTeraboxClient.DirectoryChanged)
             return error.getMessage();
         if(error instanceof java.net.UnknownHostException)return "TeraBox hostname resolution failed";
         if(error instanceof java.net.SocketTimeoutException)return "TeraBox metadata request timed out";
@@ -399,6 +505,7 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
             State current=state(getReadableDatabase(),scope);
             int generation=current.building>0?current.building:current.active;
             boolean complete=finished&&current.active>0&&current.building==0;
+            if(!complete&&!current.error.isEmpty())reason=current.error;
             return new ArtworkCatalogSlice(generation,complete,complete?"":reason);
         }finally{if(acquired)lease.unlock();}
     }
@@ -485,6 +592,9 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
                     .put("token",request).put("scope",scope)
                     .put("building",indexing).put("indexed",s.indexed).put("generation",gen)
                     .put("error",s.error).put("offset",Math.max(0,offset));
+                PendingStatus pending=pendingStatus(getReadableDatabase(),scope,s.building);
+                reply.put("pending_pages",pending.count).put("blocked_pages",pending.blocked)
+                    .put("retry_at_ms",pending.nextRetry);
                 JSONArray results=new JSONArray();
                 boolean more=false;
                 boolean affected="affected".equals(category);
@@ -582,8 +692,11 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
         try{
             State s=state(getReadableDatabase(),scope);
             if(listener==null)return;
+            PendingStatus pending=pendingStatus(getReadableDatabase(),scope,s.building);
             listener.onProgress(new JSONObject().put("scope",scope)
                 .put("indexed",s.indexed).put("building",s.building!=0)
+                .put("pending_pages",pending.count).put("blocked_pages",pending.blocked)
+                .put("retry_at_ms",pending.nextRetry)
                 .put("generation",s.active>0?s.active:s.building).put("error",s.error).toString());
         }catch(Exception ignored){}
     }

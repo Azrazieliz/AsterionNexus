@@ -837,6 +837,9 @@ public final class FgTeraboxClient {
         return cached!=null?cached:refreshDirectoryPage(folder,page);
     }
 
+    public static final class DirectoryChanged extends IOException {
+        DirectoryChanged(){super("Cloud folder changed while loading; page must be read again");}
+    }
     public JSONArray refreshDirectoryPage(String folder,int page)throws Exception{
         final String scope=metadataScope();
         if(scope.isEmpty())return listPage(folder,page);
@@ -846,7 +849,7 @@ public final class FgTeraboxClient {
         JSONArray latest=listPage(folder,page);
         requireScope(scope);
         if(directoryEditedAt(scope,folder)!=editedAt)
-            throw new IOException("Cloud folder changed while loading");
+            throw new DirectoryChanged();
         long fetchedAt=System.currentTimeMillis();
         cacheHotPage(hotKey,latest,fetchedAt);
         File saved=directoryPageFile(hotKey);
