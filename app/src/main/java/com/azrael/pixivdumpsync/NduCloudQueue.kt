@@ -244,13 +244,13 @@ class NduCloudQueue(context: Context) :
     }
     fun uploadedFor(uri:String):Boolean=receiptFor(uri)!=null
     data class NexusPublication(val uri:String,val name:String,val state:String,
-        val error:String?,val size:Long,val path:String?,val scope:String="",val obligationKey:String="",val receiptValid:Boolean=false)
+        val error:String?,val size:Long,val path:String?,val scope:String="",val obligationKey:String="",val receiptValid:Boolean=false,val destination:String?=null)
     fun nexusPublications():List<NexusPublication>{
         val rows=mutableListOf<NexusPublication>()
-        readableDatabase.rawQuery("SELECT content_uri,name,state,last_error,remote_size,remote_path,account_scope,category||':'||obligation_key,CASE WHEN "+invalidReceipt("")+" THEN 0 ELSE 1 END FROM jobs WHERE account_scope<>'' AND content_uri LIKE ? ORDER BY CASE WHEN state='VERIFIED' THEN 1 ELSE 0 END,retry_after ASC,verified_at DESC LIMIT 500",
+        readableDatabase.rawQuery("SELECT content_uri,name,state,last_error,remote_size,remote_path,account_scope,category||':'||obligation_key,CASE WHEN "+invalidReceipt("")+" THEN 0 ELSE 1 END,destination_folder FROM jobs WHERE account_scope<>'' AND content_uri LIKE ? ORDER BY CASE WHEN state='VERIFIED' THEN 1 ELSE 0 END,retry_after ASC,verified_at DESC LIMIT 500",
             arrayOf("content://"+app.packageName+".library/original/%")).use{c->
             while(c.moveToNext())rows.add(NexusPublication(c.getString(0),c.getString(1),c.getString(2),
-                c.getString(3),c.getLong(4),c.getString(5),c.getString(6),c.getString(7),c.getInt(8)==1))
+                c.getString(3),c.getLong(4),c.getString(5),c.getString(6),c.getString(7),c.getInt(8)==1,c.getString(9)))
         }
         return rows
     }

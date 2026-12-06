@@ -110,7 +110,7 @@ internal object NexusPublicationFolders {
         val now=android.os.SystemClock.elapsedRealtime()
         if(!force)snapshots[scope]?.takeIf{now-it.at in 0L..60_000L}?.let{return it}
         val indexed=FgTeraboxSearchIndex(context,cloud,scope,null).use{it.destinationFolders()}
-        if(indexed.complete&&!force)return Snapshot(indexed.paths,true,now).also{snapshots[scope]=it}
+        if(indexed.complete)return Snapshot(indexed.paths,true,now).also{snapshots[scope]=it}
         val folders=linkedSetOf<String>()
         val pending=java.util.ArrayDeque<Pair<String,Int>>().apply{add("/" to 0)}
         val seen=hashSetOf<String>()
@@ -223,7 +223,7 @@ internal object NexusPublicationFolders {
         }
         val snapshot=shared?:scanDestinations(context,cloud,scope,refresh)
         val candidate=adaptiveCandidate(category,snapshot.paths)
-        if(!snapshot.complete&&candidate!=ownerObserved(category))
+        if(!snapshot.complete&&(candidate==null||candidate!=ownerObserved(category)))
             throw DestinationMappingPending(labels.getValue(category)+" folder catalogue incomplete; retry or select an existing folder")
         if(candidate==null)throw DestinationMappingRequired(labels.getValue(category)+" has no unique existing folder; choose one in Library")
         val selected=requireExisting(cloud,scope,candidate)
@@ -249,7 +249,7 @@ internal object NexusPublicationFolders {
             for((category,label) in labels){
                 val explicit=configured(context,scope,category)
                 val mapped=automatic(context,scope,category)
-                append(label).append(" — ").append(if(explicit!=null)"Manual" else if(mapped!=null)"Automatic" else "Not mapped").append('\n')
+                append(label).append(" — ").append(if(explicit!=null)"Manual" else if(mapped!=null)"Automatic (saved)" else "Not mapped").append('\n')
                 append(explicit?:mapped?:"Choose existing folder or auto-map").append("\n\n")
             }
             append("Manual choices stay in force. Already pinned jobs keep their destinations.")

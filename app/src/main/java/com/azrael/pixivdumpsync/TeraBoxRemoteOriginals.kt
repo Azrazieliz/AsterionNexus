@@ -103,7 +103,9 @@ internal class TeraBoxRemoteQueue(ctx:Context):
 
     /** Safe display metadata: signed origin URLs never appear in UI. */
     data class Display(val id:String,val category:String,val filename:String,
-                       val state:String,val error:String?,val updatedAt:Long)
+                       val state:String,val error:String?,val updatedAt:Long,
+                       val accountScope:String="",val destination:String="",val receiptPath:String?=null,
+                       val receiptSize:Long=0,val taskId:String?=null)
     fun stateForId(id:String):String?{
         if(!id.matches(Regex("[0-9a-f]{64}")))return null
         return readableDatabase.rawQuery(
@@ -112,61 +114,69 @@ internal class TeraBoxRemoteQueue(ctx:Context):
             if(c.moveToFirst())c.getString(0) else null
         }
     }
+    private val receiptEvidence="destination<>'' AND remote_size>0 AND remote_fs_id>0 AND remote_path=destination||'/'||filename"
+    private val displayState="CASE WHEN state='VERIFIED' AND NOT COALESCE(("+receiptEvidence+"),0) THEN 'HELD' "+
+        "WHEN state IN ('ERROR','QUEUED') AND destination='' AND task_id IS NULL "+
+        "AND (last_error LIKE 'Download destination:%' OR last_error LIKE 'Choose an existing TeraBox folder%') THEN 'HELD' ELSE state END"
+    private fun visibleScopes():List<String> =
+        (if(app.packageName.startsWith("com.asterion.nexus"))NduSettings.uploadAccounts(app).map{it.scope}
+        else listOf(scope())).filter{it.isNotBlank()}.distinct()
+
     fun hasVerifiedReceipt(id:String):Boolean{
         if(!id.matches(Regex("[0-9a-f]{64}")))return false
         return readableDatabase.rawQuery(
-            "SELECT 1 FROM remote_originals WHERE id=? "+
-                "AND state='VERIFIED' AND remote_size>0 AND remote_fs_id>0 "+
-                "AND remote_path IS NOT NULL AND account_scope=? AND account_scope<>'' LIMIT 1",
+            "SELECT 1 FROM remote_originals WHERE id=? AND state='VERIFIED' AND "+receiptEvidence+
+                " AND account_scope=? AND account_scope<>'' LIMIT 1",
             arrayOf(id,scope())).use{it.moveToFirst()}
     }
     fun recent(limit:Int=100):List<Display> = listForDownloads(emptyList(),limit)
-
     fun listForDownloads(states:List<String>,limit:Int):List<Display>{
+        val scopes=visibleScopes()
+        if(scopes.isEmpty())return emptyList()
         val found=ArrayList<Display>()
-        val where=if(states.isEmpty())"" else " AND state IN ("+states.joinToString(","){"?"}+")"
+        val where=if(states.isEmpty())"" else " AND ("+displayState+") IN ("+states.joinToString(","){"?"}+")"
         readableDatabase.rawQuery(
-            "SELECT id,category,filename,state,last_error,updated_at "+
-                "FROM remote_originals WHERE state!='CANCELLED' AND account_scope=? AND account_scope<>''"+
-                where+" ORDER BY updated_at DESC,id LIMIT ?",
-            (listOf(scope())+states+limit.coerceIn(1,300).toString()).toTypedArray()).use{c->
-            while(c.moveToNext())found.add(Display(c.getString(0),
-                c.getString(1),c.getString(2),c.getString(3),
-                c.getString(4),c.getLong(5)))
+            "SELECT id,category,filename,("+displayState+"),last_error,updated_at,account_scope,destination,"+
+                "CASE WHEN state='VERIFIED' AND "+receiptEvidence+" THEN remote_path END,remote_size,task_id "+
+                "FROM remote_originals WHERE state!='CANCELLED' AND account_scope IN ("+
+                scopes.joinToString(","){"?"}+")"+where+" ORDER BY updated_at DESC,id LIMIT ?",
+            (scopes+states+limit.coerceIn(1,300).toString()).toTypedArray()).use{c->
+            while(c.moveToNext())found.add(Display(c.getString(0),c.getString(1),c.getString(2),c.getString(3),
+                c.getString(4),c.getLong(5),c.getString(6),c.getString(7),c.getString(8),c.getLong(9),c.getString(10)))
         }
         return found
     }
-    /** Same authorization and state scope as the visible cloud history. */
-    fun downloadStateCounts():Map<String,Int> =
-        readableDatabase.rawQuery(
-            "SELECT state,COUNT(*) FROM remote_originals WHERE state!='CANCELLED' "+
-                "AND account_scope=? AND account_scope<>'' GROUP BY state",
-            arrayOf(scope())
+    /** The same derived receipt and mapping states drive full counters. */
+    fun downloadStateCounts():Map<String,Int>{
+        val scopes=visibleScopes()
+        if(scopes.isEmpty())return emptyMap()
+        return readableDatabase.rawQuery(
+            "SELECT ("+displayState+") AS display_state,COUNT(*) FROM remote_originals WHERE state!='CANCELLED' "+
+                "AND account_scope IN ("+scopes.joinToString(","){"?"}+") GROUP BY display_state",
+            scopes.toTypedArray()
         ).use{rows->buildMap{
             while(rows.moveToNext())put(rows.getString(0),rows.getInt(1))
         }}
-
-    /** Claim remains unique across all modules before any TeraBox import. */
-    fun pauseQueued(id:String):Boolean =
-        writableDatabase.update("remote_originals",
-            ContentValues().apply{
-                put("state","PAUSED");put("updated_at",System.currentTimeMillis())
-            },"id=? AND account_scope=? AND account_scope<>'' AND state='QUEUED'",arrayOf(id,scope()))>0
-    fun resume(id:String):Boolean =
-        writableDatabase.update("remote_originals",
+    }
+    fun pauseQueued(id:String):Boolean=pauseQueuedScoped(id,scope())
+    fun pauseQueuedScoped(id:String,account:String):Boolean =
+        account in visibleScopes() && writableDatabase.update("remote_originals",
+            ContentValues().apply{put("state","PAUSED");put("updated_at",System.currentTimeMillis())},
+            "id=? AND account_scope=? AND state='QUEUED' AND task_id IS NULL",arrayOf(id,account))>0
+    fun resume(id:String):Boolean=resumeScoped(id,scope())
+    fun resumeScoped(id:String,account:String):Boolean =
+        account in visibleScopes() && writableDatabase.update("remote_originals",
             ContentValues().apply{
                 put("state","QUEUED");put("retry_after",0L)
                 putNull("last_error");put("updated_at",System.currentTimeMillis())
-            },"id=? AND account_scope=? AND account_scope<>'' AND state IN ('PAUSED','ERROR') AND task_id IS NULL",arrayOf(id,scope()))>0
-    /** Already SUBMITTED remote tasks cannot honestly be cancelled here.
-     * Cancelling local queue rows would only hide ongoing cloud work.
-     */
-    fun cancelUnsubmitted(id:String):Boolean =
-        writableDatabase.update("remote_originals",
-            ContentValues().apply{
-                put("state","CANCELLED");put("updated_at",System.currentTimeMillis())
-            },"id=? AND account_scope=? AND account_scope<>'' AND state IN ('QUEUED','PAUSED','ERROR')",
-            arrayOf(id,scope()))>0
+            },"id=? AND account_scope=? AND state IN ('PAUSED','ERROR') AND task_id IS NULL",arrayOf(id,account))>0
+    /** Never cancel or resubmit a potentially accepted import. */
+    fun cancelUnsubmitted(id:String):Boolean=cancelUnsubmittedScoped(id,scope())
+    fun cancelUnsubmittedScoped(id:String,account:String):Boolean =
+        account in visibleScopes() && writableDatabase.update("remote_originals",
+            ContentValues().apply{put("state","CANCELLED");put("updated_at",System.currentTimeMillis())},
+            "id=? AND account_scope=? AND state IN ('QUEUED','PAUSED','ERROR') AND task_id IS NULL",
+            arrayOf(id,account))>0
     /** A changed mapping may wake only jobs which have never been submitted
      * and have no pinned destination. Never redirect an uncertain import. */
     internal fun retryUnroutedCategory(account:String,category:String){

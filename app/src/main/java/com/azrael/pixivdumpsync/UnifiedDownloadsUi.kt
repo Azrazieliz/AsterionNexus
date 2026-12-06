@@ -887,22 +887,33 @@ object UnifiedDownloadsUi {
         // second local-download list. Expose only safe filenames, counts
         // and real cloud proof states. Never expose an encrypted URL.
         TeraBoxRemoteQueue(a).use{cloudQueue->
-            val tracked=listOf(listOf("QUEUED","SUBMITTED"),listOf("PAUSED"),listOf("ERROR"),listOf("VERIFIED"))
-                .flatMap{states->cloudQueue.listForDownloads(states,60)}.distinctBy{it.id}
+            val nexus=a.packageName.startsWith("com.asterion.nexus")
+            val accounts=NduSettings.uploadAccounts(a).associateBy{it.scope}
+            val labels=com.openlocal.office.core.FgTeraboxClient.accounts(a).associate{it.scope to it.label}
+            val tracked=listOf(listOf("QUEUED","SUBMITTED"),listOf("PAUSED"),listOf("ERROR"),listOf("VERIFIED"),listOf("HELD"))
+                .flatMap{states->cloudQueue.listForDownloads(states,60)}
+                .distinctBy{it.accountScope to it.id}
             for(record in tracked){
                 val source=when(record.category){
                     "videos"->"Video";"kyora"->"Gallery"
                     "x"->"X";"kuroha"->"Pixiv"
                     "comics"->"Comic ZIP";"books"->"EPUB"
                     "assets","koikatsu"->"Assets"
-                    "games","torrents"->"Torrents"
-                    "creators"->"Creators"
-                    else->"Images"
+                    "games"->"Games";"torrents"->"Torrents"
+                    "audio"->"Audio";"creators"->"Creators"
+                    "images"->"Images";else->"Other files"
                 }
+                val account=accounts[record.accountScope]
+                val mappingNeeded=nexus&&record.state=="HELD"&&record.destination.isBlank()&&record.error!=null
+                val saved=if(nexus&&record.state=="VERIFIED"&&account!=null&&record.receiptPath!=null)
+                    com.openlocal.office.core.FgTeraboxDocumentsProvider.uriForAccount(account.browserScope,record.receiptPath,record.receiptSize).toString()
+                    else null
+                val mime=com.openlocal.office.core.FgTeraboxClient.mime(record.filename)
                 val state=when(record.state){
                     "VERIFIED"->State.DONE
                     "ERROR"->State.FAILED
                     "PAUSED"->State.PAUSED
+                    "HELD"->State.HELD
                     else->State.QUEUED
                 }
                 val info=when(record.state){
@@ -910,39 +921,42 @@ object UnifiedDownloadsUi {
                     "SUBMITTED"->"TeraBox remote import accepted; verification pending"
                     "ERROR"->record.error?:"Cloud import failed"
                     "PAUSED"->"Cloud request paused"
-                    else->"Queued for direct TeraBox import"
+                    "HELD"->if(mappingNeeded)record.error.orEmpty() else "Recorded completion lacks matching destination evidence"
+                    else->record.error?:"Queued for direct TeraBox import"
                 }
-                val actionText=when(record.state){
-                    "ERROR"->"RETRY"
-                    "PAUSED"->"RESUME"
-                    "QUEUED"->"PAUSE"
+                val actionText=when{
+                    saved!=null->"OPEN"
+                    mappingNeeded&&account!=null->"MAP DESTINATION"
+                    record.taskId!=null->null
+                    record.state=="ERROR"->"RETRY"
+                    record.state=="PAUSED"->"RESUME"
+                    record.state=="QUEUED"->"PAUSE"
                     else->null
                 }
-                // A remote verified receipt is NOT another local saved
-                // original. Preserve the category in detail but track the
-                // cloud queue under its own independent module.
-                rows+=Row("TeraBox",record.filename,
-                    "Remote "+source+" · "+info,state,null,
+                val detail="Remote "+source+" · "+info+
+                    (if(nexus&&account!=null)" · "+(labels[account.browserScope]?:"Download account") else "")+
+                    (if(nexus)" · "+(record.receiptPath?:record.destination.ifBlank{"Destination not mapped"}) else "")
+                rows+=Row(if(nexus)"TeraBox downloads" else "TeraBox",record.filename,
+                    detail,state,if(record.state=="VERIFIED")100 else null,
                     record.updatedAt,{
-                        when(record.state){
-                            "ERROR","PAUSED"->{
-                                TeraBoxRemoteQueue(a).use{it.resume(record.id)}
-                                NduCloudScheduler.requestImmediate(a)
+                        when(actionText){
+                            "OPEN"->if(saved!=null)open(a,saved,mime)
+                            "MAP DESTINATION"->if(account!=null)com.asterion.nexus.NexusPublicationFolders.showMappings(a,account.browserScope)
+                            "RETRY","RESUME"->{
+                                if(TeraBoxRemoteQueue(a).use{it.resumeScoped(record.id,record.accountScope)})
+                                    NduCloudScheduler.requestImmediate(a)
                             }
-                            "QUEUED"->TeraBoxRemoteQueue(a).use{
-                                it.pauseQueued(record.id)
-                            }
-                            else->{}
+                            "PAUSE"->TeraBoxRemoteQueue(a).use{it.pauseQueuedScoped(record.id,record.accountScope)}
                         }
-                    },actionText=actionText,
+                        DownloadStateSignals.changed(a)
+                    },saved=saved,mime=mime,actionText=actionText,
                     hasPrimaryAction=actionText!=null,
-                    onRemove=if(record.state in setOf(
-                        "QUEUED","PAUSED","ERROR"))({
-                        TeraBoxRemoteQueue(a).use{
-                            it.cancelUnsubmitted(record.id)
-                        }
+                    receivedBytes=if(record.state=="VERIFIED")record.receiptSize else 0L,
+                    onRemove=if(record.taskId==null&&record.state in setOf("QUEUED","PAUSED","ERROR"))({
+                        TeraBoxRemoteQueue(a).use{it.cancelUnsubmittedScoped(record.id,record.accountScope)}
+                        DownloadStateSignals.changed(a)
                     }) else null,
-                    key="terabox:"+record.id)
+                    key=if(nexus)"remote-acquisition:"+record.accountScope+":"+record.id else "terabox:"+record.id)
             }
         }
         val hidden=hiddenPrefs(a).getStringSet("keys",emptySet()).orEmpty()
@@ -1076,9 +1090,9 @@ object UnifiedDownloadsUi {
         // rows shown in Manage. Count submitted work as pending receipt,
         // never as a verified save.
         TeraBoxRemoteQueue(a).use{remote->
-            counts["TeraBox"]=aggregate(remote.downloadStateCounts(),
+            counts[if(a.packageName.startsWith("com.asterion.nexus"))"TeraBox downloads" else "TeraBox"]=aggregate(remote.downloadStateCounts(),
                 setOf("VERIFIED"),setOf("ERROR"),setOf("QUEUED","SUBMITTED"),
-                emptySet(),setOf("PAUSED"))
+                emptySet(),setOf("PAUSED"),setOf("HELD"))
         }
         // These engines have separate durable ledgers. Count their retained
         // records, not the UI's recent subset; an unverified OS success is
@@ -1227,22 +1241,26 @@ object UnifiedDownloadsUi {
             val complete=row.state=="VERIFIED"&&row.receiptValid
             val account=accounts[row.scope]
             val pendingCleanup=cleanup[android.net.Uri.parse(row.uri).lastPathSegment]
-            val held=row.state in setOf("PAUSED","CANCELLED")
+            val mappingNeeded=account!=null&&row.destination==null&&row.error?.startsWith("Download destination:")==true&&row.state in setOf("PENDING","VERIFY_PENDING")
+            val held=row.state in setOf("PAUSED","CANCELLED")||mappingNeeded
             val state=if(complete)"DONE" else if(account==null||held||row.error=="Waiting for source authorization")"HELD" else if(row.error!=null)"FAILED" else "QUEUED"
             val action=when{
                 account!=null&&pendingCleanup!=null->"Retry temporary cleanup"
                 complete||account==null||row.state=="CANCELLED"->null
                 row.state=="PAUSED"->"Resume publication"
+                mappingNeeded->"Map destination"
                 row.error!=null||row.state=="VERIFIED"->"Retry publication"
                 else->"Pause publication"
             }
             NexusQueueEntry("nexus-publication:"+row.scope+":"+row.uri+":"+row.obligationKey,"TeraBox · "+(account?.let{labels[it.browserScope]}?:"Account unavailable"),row.name,
-                if(complete&&pendingCleanup!=null)"Saved to TeraBox · temporary copy retained: "+pendingCleanup.error else if(complete)"Remote receipt verified" else if(account==null)"Original account authorization unavailable" else if(row.error=="Waiting for source authorization"&&row.obligationKey.startsWith("kuroha:"))"Waiting for Pixiv source authorization · restore its source settings or retry this work from Pixiv" else row.error?:"Original retained; TeraBox publication pending",
+                if(complete&&pendingCleanup!=null)"Saved to TeraBox · temporary copy retained: "+pendingCleanup.error else if(complete)"Remote receipt verified · "+row.path.orEmpty() else if(account==null)"Original account authorization unavailable" else if(row.error=="Waiting for source authorization"&&row.obligationKey.startsWith("kuroha:"))"Waiting for Pixiv source authorization · restore its source settings or retry this work from Pixiv" else (row.error?:"Original retained; TeraBox publication pending")+(row.destination?.let{" · "+it}?:" · Destination not mapped"),
                 state,if(complete)100 else null,if(complete)row.size else 0L,row.size,
                 action,if(account!=null&&pendingCleanup!=null)({
                     com.asterion.nexus.NexusRegistry(activity).retryCleanup(pendingCleanup.sha256)
                     NduCloudScheduler.requestImmediate(activity);Unit
-                }) else if(action==null)null else ({
+                }) else if(action==null)null else if(action=="Map destination"&&account!=null)({
+                    com.asterion.nexus.NexusPublicationFolders.showMappings(activity,account.browserScope)
+                }) else ({
                     NduCloudQueue(activity).use{queue->when(action){
                         "Pause publication"->queue.pausePublication(row.uri,row.scope,row.obligationKey)
                         "Resume publication"->queue.resumePublication(row.uri,row.scope,row.obligationKey)
