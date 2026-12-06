@@ -842,14 +842,13 @@ public final class FgTeraboxClient {
         if(rows==null)throw new IOException("TeraBox did not return a file list");
         if(!requestScope.isEmpty()){
             requireScope(requestScope);
-            rememberThumbnails(rows);
+            rememberThumbnails(requestScope,rows);
             requireScope(requestScope);
         }
         return rows;
     }
 
-    private void rememberThumbnails(JSONArray rows){
-        String scope=metadataScope();
+    private void rememberThumbnails(String scope,JSONArray rows){
         for(int i=0;i<rows.length();i++){
             JSONObject item=rows.optJSONObject(i);
             if(item==null||item.optInt("isdir",0)==1)continue;
@@ -899,7 +898,7 @@ public final class FgTeraboxClient {
             JSONArray rows=new JSONArray(out.toString("UTF-8"));
             requireScope(scope);
             if(fetchedAt<directoryEditedAt(scope,folder))return null;
-            rememberThumbnails(rows);
+            rememberThumbnails(scope,rows);
             cacheHotPage(key,rows,fetchedAt);
             return rows;
         }catch(org.json.JSONException|IOException unreadable){
@@ -1287,7 +1286,7 @@ public final class FgTeraboxClient {
             try{
                 JSONArray rows=cachedDirectoryPage(folder,page,true);
                 if(rows==null)rows=listPageCached(folder,page);
-                rememberThumbnails(rows);
+                rememberThumbnails(scope,rows);
             }catch(FgProviderRateGate.RateLimitedException throttle){throw throttle;}
             catch(InterruptedIOException interrupted){throw interrupted;}
             catch(Exception unavailable){requireScope(scope);}

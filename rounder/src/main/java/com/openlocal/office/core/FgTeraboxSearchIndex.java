@@ -195,9 +195,10 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
     private static void invalidateDirectory(SQLiteDatabase db,String scope,int generation,String path){
         if(generation<=0)return;
         db.execSQL("INSERT OR IGNORE INTO pending(scope,generation,path,page) VALUES(?,?,?,1)",new Object[]{scope,generation,path});
-        db.execSQL("UPDATE pending SET page=1,epoch=epoch+1 WHERE scope=? AND generation=? AND path=?",new Object[]{scope,generation,path});
+        db.execSQL("UPDATE pending SET page=1,epoch=epoch+1,retry_at=0,attempts=0,error=NULL WHERE scope=? AND generation=? AND path=?",new Object[]{scope,generation,path});
         db.execSQL("DELETE FROM scan_seen WHERE scope=? AND generation=? AND parent=?",new Object[]{scope,generation,path});
         db.execSQL("INSERT OR IGNORE INTO directory_checks(scope,path,checked_at) VALUES(?,?,0)",new Object[]{scope,path});
+        db.execSQL("UPDATE directory_checks SET checked_at=0 WHERE scope=? AND path=?",new Object[]{scope,path});
         db.execSQL("UPDATE accounts SET building=? WHERE scope=?",new Object[]{generation,scope});
     }
     private static String parentPath(String path){

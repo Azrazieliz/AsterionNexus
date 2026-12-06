@@ -343,6 +343,35 @@ internal object NexusArtworkCatalogSimulation {
                 check(source.currentGeneration()==gen)
             }
             status("CATALOGUE_STABLE_REVISION_OK restart skips unchanged records, new earlier-sorting record ingested once, confirmed deletion preserves history")
+            index(a).use { source ->
+                val db=source.writableDatabase
+                val gen=source.currentGeneration()
+                fun accountStats()=db.rawQuery("SELECT intake_revision,indexed,active FROM accounts WHERE scope=?",arrayOf(a)).use {
+                    check(it.moveToFirst()); Triple(it.getLong(0),it.getLong(1),it.getInt(2))
+                }
+                val incoming="/Art/new-incoming.webp"
+                val row=org.json.JSONObject().put("path",incoming).put("server_filename","new-incoming.webp")
+                    .put("isdir",0).put("size",1234L).put("server_mtime",1700000000L).put("fs_id",99001L).put("md5","c".repeat(32))
+                val listing=org.json.JSONArray().put(row)
+                val before=accountStats()
+                check(source.ingestIncoming("/Art",-1,listing)==1)
+                val inserted=accountStats()
+                check(inserted.first==before.first+1&&inserted.second==before.second+1&&inserted.third==gen)
+                check(source.ingestIncoming("/Art",-1,listing)==0&&accountStats()==inserted)
+                check(source.ingestIncoming("/Art",3,listing)==0)
+                check(source.ingestIncoming("/Art",-1,listing)==0&&accountStats()==inserted)
+                db.rawQuery("SELECT listing_page FROM objects WHERE scope=? AND generation=? AND path=?",arrayOf(a,gen.toString(),incoming)).use{
+                    check(it.moveToFirst()&&it.getInt(0)==3){"Incoming order overwrote folder page hint"}
+                }
+                source.noteMoved(a,incoming,"/Art/new-incoming.bin")
+                val removed=source.artworkMetadataChangesPage(gen,inserted.first,"\uFFFF",256)
+                check(removed.size==1&&removed.single().removed&&removed.single().path==incoming)
+                db.rawQuery("SELECT kind,fs_id FROM objects WHERE scope=? AND generation=? AND path=?",arrayOf(a,gen.toString(),"/Art/new-incoming.bin")).use{
+                    check(it.moveToFirst()&&it.getString(0)=="file"&&it.getLong(1)==99001L)
+                }
+                check(accountStats().second==inserted.second&&source.currentGeneration()==gen)
+            }
+            status("CATALOGUE_LIVE_INTAKE_OK fresh observations deduplicate, incoming page order isolated, changed file type retires old artwork location")
         } finally { core.close(); context.dispose() }
     }
 }

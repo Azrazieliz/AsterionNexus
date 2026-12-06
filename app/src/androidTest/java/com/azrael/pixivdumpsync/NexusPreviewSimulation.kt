@@ -36,7 +36,18 @@ internal object NexusPreviewSimulation {
         val after=com.openlocal.office.core.FgDerivedPreviewCache.statistics()
         check(after.getLong("disk_hits")==before.getLong("disk_hits")+1){"Fresh process did not read disk cache"}
         check(after.getLong("generation_elapsed_ms")==before.getLong("generation_elapsed_ms")){"Fresh process generated pixels from source"}
-        check(prefs.edit().remove("restart_key").remove("seed_pid").commit())
+        val upgradeKey=key+":upgrade"
+        val retryAt=prefs.getLong("upgrade_retry_at",0L)
+        check(retryAt>0L&&com.openlocal.office.core.FgDerivedPreviewCache.upgradeRetryAt(context,upgradeKey)==retryAt){"Preview upgrade checkpoint lost after process restart"}
+        check(com.openlocal.office.core.FgDerivedPreviewCache.upgradeRetryAt(context,upgradeKey+":new-revision")==0L)
+        com.openlocal.office.core.FgDerivedPreviewCache.clearUpgradeFailure(context,upgradeKey)
+        check(com.openlocal.office.core.FgDerivedPreviewCache.upgradeRetryAt(context,upgradeKey)==0L)
+        val header=ByteArray(12)
+        java.io.DataInputStream(checkNotNull(com.openlocal.office.core.FgDerivedPreviewCache.openCached(context,key))).use{it.readFully(header)}
+        check(String(header,0,4,Charsets.US_ASCII)=="RIFF"&&String(header,8,4,Charsets.US_ASCII)=="WEBP"){"Persisted preview stream is not WebP"}
+        check(com.openlocal.office.core.FgDerivedPreviewCache.openCached(context,key+":unseen")==null)
+        check(prefs.edit().remove("restart_key").remove("seed_pid").remove("upgrade_retry_at").commit())
+        status("PERSISTENT_PREVIEW_UPGRADE_CHECKPOINT_OK revision-isolated retry survives restart and cached stream is WebP")
         status("PERSISTENT_PREVIEW_PROCESS_RESTART_OK old_pid="+previous+" new_pid="+current+" decoded=1440x945 disk_hit_ms="+elapsed+" source_requests=0")
     }
     fun run(instrumentation: Instrumentation, status: (String) -> Unit) {
@@ -202,7 +213,14 @@ internal object NexusPreviewSimulation {
             }finally{concurrent.shutdownNow()}
             load(key+":account-b")
             check(generated.get()==3){"A different account or revision reused another identity"}
+            val upgradeKey=key+":upgrade"
+            com.openlocal.office.core.FgDerivedPreviewCache.clearUpgradeFailure(context,upgradeKey)
+            com.openlocal.office.core.FgDerivedPreviewCache.recordUpgradeFailure(context,upgradeKey,System.currentTimeMillis()+900000L)
+            val retryAt=com.openlocal.office.core.FgDerivedPreviewCache.upgradeRetryAt(context,upgradeKey)
+            check(retryAt>System.currentTimeMillis())
+            check(com.openlocal.office.core.FgDerivedPreviewCache.upgradeRetryAt(context,upgradeKey+":new-revision")==0L)
             check(context.getSharedPreferences(RESTART_PREFS,0).edit()
+                .putLong("upgrade_retry_at",retryAt)
                 .putString("restart_key",key).putInt("seed_pid",android.os.Process.myPid()).commit()){"Could not persist restart fixture receipt"}
             status("PERSISTENT_DERIVED_PREVIEW_OK memory/disk hits and single-flight; no original regeneration on warm access")
             status("BOUNDED_LARGE_PREVIEW_OK >16 MiB true-detail decode, shared viewer leases, bounded concurrency, byte exhaustion, interruption and slot recovery verified")
