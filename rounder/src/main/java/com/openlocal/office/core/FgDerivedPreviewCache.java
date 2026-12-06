@@ -25,6 +25,11 @@ import java.util.concurrent.locks.ReentrantLock;
 public final class FgDerivedPreviewCache {
     private static final int SHARDS=32, MAX_ENCODED=8*1024*1024;
     private static final long TEMPORARY_MS=5*60*1000L;
+    private static final long FREE_RESERVE=128L*1024*1024;
+    private static final AtomicLong storagePressure=new AtomicLong(), migrations=new AtomicLong();
+    public static final class StoragePressure extends IOException {
+        StoragePressure(){super("Persistent preview storage is low; existing previews retained");}
+    }
     private static final AtomicLong quickGenerations=new AtomicLong(), originalGenerations=new AtomicLong(),
         rateLimited=new AtomicLong(), invalidPayload=new AtomicLong(), unavailable=new AtomicLong(), cancelled=new AtomicLong(),
         encodeFailure=new AtomicLong();
@@ -106,8 +111,10 @@ public final class FgDerivedPreviewCache {
         return (long)Math.max(256,Math.min(2048,mib))*1024L*1024L/SHARDS;
     }
     private static boolean current(long expires){return expires==0||expires>System.currentTimeMillis();}
-    private static Entry find(File directory,String key)throws Exception{
-        File[] entries=directory.listFiles((d,n)->n.startsWith(key+".")&&n.endsWith(".preview"));
+    private static File webpDirectory(File directory,String key){return new File(directory,"webp-"+key.substring(2,4));}
+    private static File temporaryDirectory(File directory){return new File(directory,"temporary");}
+    private static Entry find(File directory,String key,String extension)throws Exception{
+        File[] entries=directory.listFiles((d,n)->n.startsWith(key+".")&&n.endsWith(extension));
         if(entries==null)return null;
         Arrays.sort(entries,Comparator.comparingLong(File::lastModified).reversed());
         for(File file:entries){
@@ -122,28 +129,91 @@ public final class FgDerivedPreviewCache {
                 BitmapFactory.decodeFile(file.getAbsolutePath(),bounds);
                 if(bounds.outWidth<=0||bounds.outHeight<=0||Math.max(bounds.outWidth,bounds.outHeight)>1440||
                     (long)bounds.outWidth*bounds.outHeight>1800000L)throw new IOException("Invalid derived dimensions");
-                file.setLastModified(System.currentTimeMillis());
+                if(".webp".equals(extension)&&!"image/webp".equals(bounds.outMimeType))throw new IOException("Invalid WebP payload");
+                if(expires!=0)file.setLastModified(System.currentTimeMillis());
                 return new Entry(file,expires);
             }catch(InterruptedIOException interrupted){throw interrupted;}
-            catch(Exception invalid){corrupt.incrementAndGet();file.delete();}
+            catch(Exception invalid){corrupt.incrementAndGet(); /* Retain unreadable legacy evidence; do not delete on transient I/O. */}
         }
         return null;
     }
-    private static void prune(Context context,File directory,File keep){
-        File[] files=directory.listFiles((d,n)->n.endsWith(".preview")||n.endsWith(".part"));
+    /** Only unverified, expiring representations are subject to a disk budget.
+     * Durable previews are never evicted by age, entry count or preferences. */
+    private static void pruneTemporary(Context context,File directory,File keep){
+        File[] files=directory.listFiles((d,n)->n.endsWith(".webp")||n.endsWith(".part"));
         if(files==null)return;
         Arrays.sort(files,Comparator.comparingLong(File::lastModified).reversed());
         long used=keep.length();int count=1;
         for(File f:files){
             if(f.equals(keep))continue;
-            if(f.getName().endsWith(".part")){
-                // This entire shard is locked. No other writer owns this partial.
-                f.delete();continue;
-            }
-            if(count>=1200||used+f.length()>budget(context)){
+            if(f.getName().endsWith(".part")){f.delete();continue;}
+            String[] parts=f.getName().split("\\.");
+            long expires;
+            try{expires=Long.parseLong(parts[1]);}catch(RuntimeException invalid){continue;}
+            if(expires==0)continue;
+            if(!current(expires)||count>=1200||used+f.length()>budget(context)){
                 if(f.delete())evictions.incrementAndGet();
             }else{used+=f.length();count++;}
         }
+    }
+    private static void requireCapacity(File directory)throws IOException{
+        if(directory.getUsableSpace()<FREE_RESERVE+MAX_ENCODED){
+            storagePressure.incrementAndGet();throw new StoragePressure();
+        }
+    }
+    private static Entry writeWebp(Context context,File directory,String key,Bitmap bitmap,long expires)throws Exception{
+        File targetDir=expires==0?webpDirectory(directory,key):temporaryDirectory(directory);
+        requireCapacity(directory);
+        if(!targetDir.isDirectory()&&!targetDir.mkdirs()&&!targetDir.isDirectory())
+            throw new IOException("Persistent preview directory unavailable");
+        File partial=File.createTempFile(key+".",".part",targetDir);
+        try{
+            try(FileOutputStream output=new FileOutputStream(partial)){
+                Bitmap.CompressFormat format=android.os.Build.VERSION.SDK_INT>=30
+                    ?(bitmap.hasAlpha()?Bitmap.CompressFormat.WEBP_LOSSLESS:Bitmap.CompressFormat.WEBP_LOSSY)
+                    :Bitmap.CompressFormat.WEBP;
+                int quality=bitmap.hasAlpha()?100:97;
+                if(!bitmap.compress(format,quality,output)){
+                    encodeFailure.incrementAndGet();throw new IOException("WebP preview encoding failed");
+                }
+                output.getFD().sync();
+            }
+            BitmapFactory.Options bounds=new BitmapFactory.Options();bounds.inJustDecodeBounds=true;
+            BitmapFactory.decodeFile(partial.getAbsolutePath(),bounds);
+            if(partial.length()<32||partial.length()>MAX_ENCODED||!"image/webp".equals(bounds.outMimeType)||
+                bounds.outWidth!=bitmap.getWidth()||bounds.outHeight!=bitmap.getHeight())
+                throw new IOException("WebP preview verification failed");
+            if(Thread.currentThread().isInterrupted())throw new InterruptedIOException("Preview cancelled");
+            File target=new File(targetDir,key+"."+expires+"."+checksum(partial)+".webp");
+            if(!partial.renameTo(target))throw new IOException("WebP preview atomic commit failed");
+            writes.incrementAndGet();encodedBytes.addAndGet(target.length());
+            if(expires!=0)pruneTemporary(context,targetDir,target);
+            return new Entry(target,expires);
+        }finally{if(partial.exists())partial.delete();}
+    }
+    /** Keep existing identities: migrate only an accessed legacy entry, using
+     * local pixels, and delete it only after the WebP is verified and committed. */
+    private static Entry findOrMigrate(Context context,File directory,String key)throws Exception{
+        Entry modern=find(webpDirectory(directory,key),key,".webp");
+        if(modern!=null)return modern;
+        Entry legacy=find(directory,key,".preview");
+        if(legacy!=null&&legacy.expires==0){
+            Bitmap bitmap=null;
+            try{
+                requireCapacity(directory);
+                bitmap=BitmapFactory.decodeFile(legacy.file.getAbsolutePath());
+                if(bitmap!=null){
+                    Entry migrated=writeWebp(context,directory,key,bitmap,0);
+                    migrations.incrementAndGet();legacy.file.delete();return migrated;
+                }
+            }catch(InterruptedIOException interrupted){throw interrupted;}
+            catch(Exception migrationFailed){/* Valid old preview stays usable. */}
+            catch(OutOfMemoryError memoryPressure){/* Retain old preview. */}
+            finally{if(bitmap!=null)bitmap.recycle();}
+            return legacy;
+        }
+        modern=find(temporaryDirectory(directory),key,".webp");
+        return modern!=null?modern:legacy;
     }
     private static Bitmap bounded(Bitmap bitmap){
         int w=bitmap.getWidth(),h=bitmap.getHeight();
@@ -166,9 +236,9 @@ public final class FgDerivedPreviewCache {
             }
         }finally{local.unlock();}
     }
-    private static <T> T readExisting(File directory,String key,Reader<T> reader)throws Exception{
+    private static <T> T readExisting(Context context,File directory,String key,Reader<T> reader)throws Exception{
         long started=android.os.SystemClock.elapsedRealtime();
-        Entry entry=find(directory,key);
+        Entry entry=findOrMigrate(context,directory,key);
         if(entry==null)return null;
         T result=reader.read(entry);
         diskHits.incrementAndGet();
@@ -180,7 +250,7 @@ public final class FgDerivedPreviewCache {
         int shard=shard(key);
         File directory=directory(context,shard);
         File shardFile=new File(directory,"cache.lock");
-        T cached=underFileLock(locks[shard],shardFile,()->readExisting(directory,key,reader));
+        T cached=underFileLock(locks[shard],shardFile,()->readExisting(context,directory,key,reader));
         if(cached!=null||generator==null)return cached;
 
         // Never hold the eviction/read lock while waiting for a provider,
@@ -190,8 +260,9 @@ public final class FgDerivedPreviewCache {
         ReentrantLock generationLock=generators.computeIfAbsent(generationFile.getAbsolutePath(),
             ignored->new ReentrantLock(true));
         return underFileLock(generationLock,generationFile,()->{
-            T raced=underFileLock(locks[shard],shardFile,()->readExisting(directory,key,reader));
+            T raced=underFileLock(locks[shard],shardFile,()->readExisting(context,directory,key,reader));
             if(raced!=null)return raced;
+            requireCapacity(directory);
             Semaphore admission=quick?thumbnailDecoders:decoders;
             admission.acquire();
             misses.incrementAndGet();
@@ -204,24 +275,8 @@ public final class FgDerivedPreviewCache {
                 try{
                     if(Thread.currentThread().isInterrupted())throw new InterruptedIOException("Preview cancelled");
                     return underFileLock(locks[shard],shardFile,()->{
-                        File partial=File.createTempFile(key+".",".part",directory);
-                        try{
-                            try(FileOutputStream output=new FileOutputStream(partial)){
-                                if(!bitmap.compress(bitmap.hasAlpha()?Bitmap.CompressFormat.PNG:Bitmap.CompressFormat.JPEG,94,output)){
-                                    encodeFailure.incrementAndGet();
-                                    throw new IOException("Derived preview encoding failed");
-                                }
-                                output.getFD().sync();
-                            }
-                            if(partial.length()<32||partial.length()>MAX_ENCODED)throw new IOException("Derived preview size invalid");
-                            long expires=produced.durable?0:System.currentTimeMillis()+TEMPORARY_MS;
-                            File target=new File(directory,key+"."+expires+"."+checksum(partial)+".preview");
-                            if(!partial.renameTo(target))throw new IOException("Derived preview atomic commit failed");
-                            writes.incrementAndGet();
-                            encodedBytes.addAndGet(target.length());
-                            prune(context,directory,target);
-                            return reader.read(new Entry(target,expires));
-                        }finally{if(partial.exists())partial.delete();}
+                        long expires=produced.durable?0:System.currentTimeMillis()+TEMPORARY_MS;
+                        return reader.read(writeWebp(context,directory,key,bitmap,expires));
                     });
                 }finally{bitmap.recycle();}
             }catch(Exception failure){recordPreviewFailure(failure);throw failure;}
@@ -269,10 +324,13 @@ public final class FgDerivedPreviewCache {
             String key=key(identity);String memoryKey=root(context).getAbsolutePath()+":"+key;
             Memory m=memory.get(memoryKey);
             if(m!=null&&current(m.expires)&&!m.image.isRecycled())return true;
-            File[] files=directory(context,shard(key)).listFiles((dir,name)->name.startsWith(key+".")&&name.endsWith(".preview"));
-            if(files==null)return false;
-            for(File file:files){String[] parts=file.getName().split("\\.");
-                if(parts.length==4&&current(Long.parseLong(parts[1]))&&file.length()>=32&&file.length()<=MAX_ENCODED)return true;}
+            File directory=directory(context,shard(key));
+            for(File location:new File[]{webpDirectory(directory,key),temporaryDirectory(directory),directory}){
+                File[] files=location.listFiles((dir,name)->name.startsWith(key+".")&&(name.endsWith(".webp")||name.endsWith(".preview")));
+                if(files==null)continue;
+                for(File file:files){String[] parts=file.getName().split("\\.");
+                    if(parts.length==4&&current(Long.parseLong(parts[1]))&&file.length()>=32&&file.length()<=MAX_ENCODED)return true;}
+            }
         }catch(Exception unavailable){}
         return false;
     }
@@ -291,7 +349,8 @@ public final class FgDerivedPreviewCache {
             .put("quick_generations",quickGenerations.get()).put("original_generations",originalGenerations.get())
             .put("rate_limited",rateLimited.get()).put("invalid_image_payload",invalidPayload.get())
             .put("generation_unavailable",unavailable.get()).put("generation_cancelled",cancelled.get())
-            .put("encode_failed",encodeFailure.get());}
+            .put("encode_failed",encodeFailure.get()).put("storage_pressure",storagePressure.get())
+            .put("legacy_migrations",migrations.get());}
         catch(org.json.JSONException impossible){throw new IllegalStateException(impossible);}
         return result;
     }
