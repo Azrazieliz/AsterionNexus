@@ -7,6 +7,7 @@ import android.database.sqlite.SQLiteOpenHelper;
 import android.database.sqlite.SQLiteStatement;
 import android.net.Uri;
 import android.os.SystemClock;
+import android.os.CancellationSignal;
 import org.json.JSONArray;
 import org.json.JSONObject;
 import java.util.ArrayList;
@@ -15,6 +16,7 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
@@ -39,6 +41,10 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
     private final Listener listener;
     private final ScheduledExecutorService scanner=Executors.newSingleThreadScheduledExecutor();
     private final ExecutorService queries=Executors.newSingleThreadExecutor();
+    // One listener owns one interactive search stream. Keep only the newest
+    // requested page/query and cancel obsolete native SQLite work.
+    private Future<?> pendingQuery;
+    private CancellationSignal pendingQueryCancellation;
     private final Set<String> running=ConcurrentHashMap.newKeySet();
     private final ConcurrentHashMap<String,Long> retryAfter=new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String,ScheduledFuture<?>> scheduledRetries=new ConcurrentHashMap<>();
@@ -168,8 +174,14 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
                     rateRetry=((FgProviderRateGate.RateLimitedException)e).retryAtMs;
                 retryAfter.put(scope,rateRetry>0?rateRetry:System.currentTimeMillis()+60000L);
                 try{
-                    getWritableDatabase().execSQL("UPDATE accounts SET error=? WHERE scope=?",
-                        new Object[]{String.valueOf(e.getMessage()),scope});
+                    SQLiteDatabase db=getWritableDatabase();
+                    String problem=e.getMessage()==null?e.getClass().getSimpleName():e.getMessage();
+                    // A failure before the first scan transaction must also
+                    // have a durable error state, not look like an empty library.
+                    db.execSQL("INSERT OR IGNORE INTO accounts(scope,error) VALUES(?,?)",
+                        new Object[]{scope,problem});
+                    db.execSQL("UPDATE accounts SET error=? WHERE scope=?",
+                        new Object[]{problem,scope});
                     progress(scope,true);
                 }catch(Exception ignored){}
             }finally{
@@ -367,19 +379,32 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
         if(n.matches(".*\\.(docx?|xlsx?|csv|txt|md|rtf|odt|ods|sdocx|pptx?)$"))return "document";
         return "file";
     }
+    private void cancelPendingQuery(){
+        if(pendingQueryCancellation!=null)pendingQueryCancellation.cancel();
+        if(pendingQuery!=null)pendingQuery.cancel(false);
+        pendingQueryCancellation=null;
+        pendingQuery=null;
+    }
     public synchronized void search(String text,String category,int offset,int request) {
         if(closed)return;
+        cancelPendingQuery();
+        final CancellationSignal cancellation=new CancellationSignal();
+        pendingQueryCancellation=cancellation;
         ensure(false);
         String scope=connectedScope();
-        queries.execute(()->{
-            if(closed)return;
+        pendingQuery=queries.submit(()->{
+            if(closed||cancellation.isCanceled())return;
             try{
+                cancellation.throwIfCanceled();
                 if(boundScope!=null)cloud.requireScope(boundScope);
                 State s=state(getReadableDatabase(),scope);
                 int gen=s.active>0?s.active:s.building;
+                // The initial scanner may have been queued but not yet
+                // created its first generation. Zero rows is not completion.
+                boolean indexing=s.building!=0||(gen<=0&&!scope.isEmpty()&&running.contains(scope));
                 JSONObject reply=new JSONObject()
                     .put("token",request).put("scope",scope)
-                    .put("building",s.building!=0).put("indexed",s.indexed).put("generation",gen)
+                    .put("building",indexing).put("indexed",s.indexed).put("generation",gen)
                     .put("error",s.error).put("offset",Math.max(0,offset));
                 JSONArray results=new JSONArray();
                 boolean more=false;
@@ -424,9 +449,10 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
                     params.add("%"+FgFilenameSearch.escapeLike(needle)+"%");
                     params.add(Integer.toString(LIMIT+1));
                     params.add(Integer.toString(Math.max(0,offset)));
-                    try(Cursor cursor=getReadableDatabase().rawQuery(sql,params.toArray(new String[0]))){
+                    try(Cursor cursor=getReadableDatabase().rawQuery(sql,params.toArray(new String[0]),cancellation)){
                         int added=0;
                         while(cursor.moveToNext()){
+                            cancellation.throwIfCanceled();
                             if(++added>LIMIT){more=true;break;}
                             String path=cursor.getString(0),name=cursor.getString(1);
                             JSONObject item=new JSONObject()
@@ -455,16 +481,17 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
                         }
                     }
                 }
+                cancellation.throwIfCanceled();
                 if(boundScope!=null)cloud.requireScope(boundScope);
-                if(!scope.equals(connectedScope()))return;
+                if(!scope.equals(connectedScope()))throw new java.io.IOException("Search account changed");
                 reply.put("items",results).put("hasMore",more);
-                if(listener!=null)listener.onSearch(reply.toString());
+                if(listener!=null&&!closed&&!cancellation.isCanceled())listener.onSearch(reply.toString());
             }catch(Exception e){
-                if(closed)return;
+                if(closed||cancellation.isCanceled())return;
                 android.util.Log.w("FG_CLOUD_SEARCH","Query rejected",e);
-                try{listener.onSearch(new JSONObject().put("token",request)
+                try{if(listener!=null)listener.onSearch(new JSONObject().put("token",request)
                     .put("scope",boundScope==null?scope:boundScope).put("items",new JSONArray())
-                    .put("error",String.valueOf(e.getMessage())).toString());}
+                    .put("error",e.getMessage()==null?e.getClass().getSimpleName():e.getMessage()).toString());}
                 catch(Exception ignored){}
             }
         });
@@ -830,6 +857,7 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
     }
     @Override public synchronized void close(){
         closed=true;
+        cancelPendingQuery();
         for(ScheduledFuture<?> task:scheduledRetries.values())task.cancel(false);
         scheduledRetries.clear();
         scanner.shutdownNow();queries.shutdownNow();
