@@ -175,6 +175,25 @@ object NexusCloudPublication {
         return scope
     }
 
+    /** Existing adaptive obligations were staged under kyora. Keep that
+     * durable source identity and destination on a retry; route only new originals. */
+    internal fun stageGalleryOriginal(context:Context,input:InputStream,name:String,mime:String,
+                                     category:String,source:String,length:Long,sha:String):NexusRegistry.Item {
+        val registry=NexusRegistry(context)
+        val existing=if(category!="kyora" && source.startsWith("adaptive:"))
+            registry.findSourceIdentity("downloader/kyora","device",source) else null
+        if(existing!=null){
+            check(existing.sha256.equals(sha,true)){"Provider original differs from its existing publication record"}
+            if(registry.localPresent(existing)){
+                enqueueIfConnected(context,existing)
+                return existing
+            }
+            // Restore a missing local original under the established identity.
+            return stage(context,input,name,mime,"kyora",source,length,sha)
+        }
+        return stage(context,input,name,mime,category,source,length,sha)
+    }
+
     internal fun stage(context:Context,input:InputStream,name:String,mime:String,category:String,
                        source:String,length:Long,sha:String?=null,requestedUploadScope:String?=null,
                        stop:()->Boolean={false},

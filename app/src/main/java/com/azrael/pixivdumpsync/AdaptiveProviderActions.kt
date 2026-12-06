@@ -11,6 +11,20 @@ import com.azrael.galleryflow.SourceId
 import com.azrael.galleryflow.SyncForegroundService
 import com.azrael.galleryflow.SyncMode
 
+/** Route only verified media kinds, not provider names or URL guesses. */
+internal object AdaptiveProviderRouting {
+    fun area(kind:MediaKind):String=when(kind){
+        MediaKind.VIDEO -> "VIDEOS"
+        MediaKind.IMAGE -> "ARTWORK"
+        else -> "CREATORS"
+    }
+    fun publicationCategory(kind:MediaKind):String=when(kind){
+        MediaKind.VIDEO -> "videos"
+        MediaKind.IMAGE -> "images"
+        else -> "originals"
+    }
+}
+
 internal object AdaptiveProviderActions {
     const val ADAPTER = "adaptive"
     private const val ALBUM = "provider_album"
@@ -45,7 +59,7 @@ internal object AdaptiveProviderActions {
         require(supports(address)) { "Use this website's existing Nexus module" }
         val catalog = AdaptiveGalleryAdapter(context.applicationContext).catalog(address, progress = progress)
         val entity = catalog.entity
-        val area = if (catalog.kind == MediaKind.VIDEO) "VIDEOS" else "COSPLAY"
+        val area = AdaptiveProviderRouting.area(catalog.kind)
         GalleryDb(context).use { it.addEntity(entity, liveByDefault = false) }
         val entries = index(context, catalog, area)
         return Enrollment(entries, catalog.version, catalog.samples, catalog.next)
@@ -56,30 +70,38 @@ internal object AdaptiveProviderActions {
             db.sources().firstOrNull { it.url == source && it.adapter == ADAPTER }
         } ?: error("The provider is no longer registered")
         val page = AdaptiveGalleryAdapter(context.applicationContext).catalog(site.url, address)
-        return Enrollment(index(context, page, site.area), page.version, page.samples, page.next)
+        return Enrollment(index(context, page, AdaptiveProviderRouting.area(page.kind)), page.version, page.samples, page.next)
     }
 
     fun scan(context: Context, source: IndexedSource, stop: () -> Boolean,
              manual: Boolean, previewOnly: Boolean) {
         val adapter = AdaptiveGalleryAdapter(context.applicationContext)
         val visited = linkedSetOf<String>()
-        var address: String? = source.url
-        var cursor = source.cursor
-        val scope = if (previewOnly) 1 else if (manual) 8 else 1
-        for (pageIndex in 0 until scope) {
-            if (address == null || stop() || Thread.currentThread().isInterrupted) return
-            if (!visited.add(address)) error("Provider catalog repeated its pagination cursor")
-            val page = adapter.catalog(source.url, address)
-            if (stop()) return
-            index(context, page, source.area)
-            address = if (pageIndex == 0) cursor ?: page.next else page.next
-            cursor = if (address == null || address in visited) null else address
-            if (!previewOnly) SourceIndexDb(context).use { db ->
-                val latest = db.sources().firstOrNull { it.url == source.url }
-                db.update(source.url, cursor, null, latest?.discovered ?: source.discovered,
-                    if (manual && cursor == null) true else null)
+        // A live refresh must not overwrite an unfinished history scan. An
+        // actual history slice starts at its durable cursor, even when limited to one page.
+        val history = !previewOnly && !source.historyComplete
+        var address: String? = if (history) source.cursor ?: source.url else source.url
+        val scope = if (!history) 1 else if (manual) 8 else 1
+        repeat(scope) {
+            val current = address ?: return
+            if (stop() || Thread.currentThread().isInterrupted || !AppPower.enabled(context)) return
+            check(visited.add(current)) { "Provider catalog repeated its pagination cursor" }
+            val page = adapter.catalog(source.url, current)
+            if (stop() || Thread.currentThread().isInterrupted) return
+            index(context, page, AdaptiveProviderRouting.area(page.kind))
+            val next = page.next
+            if (next != null) {
+                check(next !in visited && next != current) { "Provider catalog repeated its pagination cursor" }
+                check(AdaptiveProviderUrl.sameProvider(source.url,next)) { "Provider pagination left its registered origin" }
             }
-            if (cursor == null) break
+            if (history) SourceIndexDb(context).use { db ->
+                val latest = db.sources().firstOrNull { it.url == source.url } ?: return
+                // Do not advance over a newer scan or a user reset.
+                if (latest.historyComplete || (latest.cursor ?: latest.url) != current) return
+                db.update(source.url, next, null, latest.discovered, next == null)
+            }
+            if (next == null || !history) return
+            address = next
         }
     }
 
@@ -94,8 +116,8 @@ internal object AdaptiveProviderActions {
         SourceIndexDb(context).use { db ->
             db.add(provider, page.entity.displayName, area, ADAPTER)
             val registered = db.sources().firstOrNull { it.url == provider }
-            if (registered?.adapter == "generic") db.setAdapter(provider, ADAPTER)
             check(registered?.adapter in setOf(ADAPTER, "generic")) { "A native source already owns this provider" }
+            db.classifyAdaptiveProvider(provider,area)
             val fresh = items.count { db.upsert(it) }
             db.recordPreview(provider, fresh)
         }

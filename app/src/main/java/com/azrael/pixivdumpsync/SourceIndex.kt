@@ -269,6 +269,27 @@ class SourceIndexDb(context:Context):
         }finally{db.endTransaction()}
     }
 
+    /** Enrollment is allowed to promote only generic or already adaptive sources.
+     * Never touch the download ledger, receipt, selection or history state. */
+    internal fun classifyAdaptiveProvider(url:String,area:String){
+        require(area in setOf("ARTWORK","VIDEOS","CREATORS"))
+        val db=writableDatabase
+        db.beginTransactionNonExclusive()
+        try{
+            val changed=db.update("sources",ContentValues().apply{
+                put("area",area)
+                put("adapter",AdaptiveProviderActions.ADAPTER)
+            },"url=? AND adapter IN ('generic','adaptive')",arrayOf(url))
+            check(changed==1){"A native source already owns this provider"}
+            // Old adaptive entries were all labelled COSPLAY. Preserve their
+            // actual media kind and queued state while repairing the UI module.
+            db.execSQL("""UPDATE entries SET area=CASE kind
+                WHEN 'provider_video' THEN 'VIDEOS' ELSE ? END
+                WHERE source=? AND kind IN ('provider_album','provider_video')""",arrayOf(area,url))
+            db.setTransactionSuccessful()
+        }finally{db.endTransaction()}
+    }
+
     fun setAdapter(url:String,adapter:String){
         require(adapter in setOf("native","generic"))
         writableDatabase.update("sources",ContentValues().apply{

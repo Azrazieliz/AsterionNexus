@@ -49,9 +49,13 @@ class MediaStoreFiles(private val context: Context, private val http: HttpClient
     private data class StagedMember(val media:MediaRef,val staged:StagedFile)
 
     private fun stage(file:StagedFile,media:MediaRef):DownloadResult {
+        val source=media.source.wireName+":"+media.galleryStableId+":"+media.stableId
+        val category=if(media.source==SourceId.ADAPTIVE)
+            com.azrael.pixivdumpsync.AdaptiveProviderRouting.publicationCategory(media.kind)
+        else "kyora"
         val original=file.file.inputStream().use{input->
-            NexusCloudPublication.stage(context,input,file.name,file.mime,"kyora",
-                media.source.wireName+":"+media.galleryStableId+":"+media.stableId,file.bytes,file.sha256)
+            NexusCloudPublication.stageGalleryOriginal(context,input,file.name,file.mime,category,
+                source,file.bytes,file.sha256)
         }
         return DownloadResult(NexusLibraryProvider.uriFor(context,original.sha256).toString(),
             file.name,file.mime,file.bytes,file.sha256,file.averageHash)
