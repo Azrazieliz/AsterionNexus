@@ -52,8 +52,16 @@ object NexusCloudIdentity{
         }
     }
 
-    fun known(context:Context,uri:Uri):String?{
-        val remote=selected(context,uri,requireChecksum=false)
+    fun known(context:Context,uri:Uri):String?=
+        knownForSelected(context,uri,selected(context,uri,requireChecksum=false))
+
+    /** Reuse one live selection receipt. Do not repeat filemetas solely
+     * to discover a previously verified SHA. A local-content comparison
+     * still performs its existing independent final revision check. */
+    internal fun knownForSelected(context:Context,uri:Uri,remote:NexusCloudOperations.Remote):String?{
+        val file=FgTeraboxDocumentsProvider.scopedFile(uri)
+        check(file.scope==remote.account&&file.path==remote.path&&file.size==remote.bytes)
+        FgTeraboxClient.forScope(context,remote.account).requireScope(remote.account)
         if(remote.md5.isEmpty())return null
         val registry=NexusRegistry(context)
         val binding=registry.remote(remote.account,remote.fsId)?:return null

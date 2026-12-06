@@ -370,6 +370,27 @@ class NexusArtworkCatalogStore(private val database: LocalDatabase) {
                 row.getInt(4)==1 && row.getInt(5)==0)
         }
 
+    /** A local preference can be attached without reading the whole original
+     * only when a live provider receipt exactly matches this authorized
+     * canonical binding. Empty/legacy identity fields are never proof. */
+    fun matchesVerifiedBoundOriginal(imageId:Int, uri:String, account:String, path:String,
+        objectId:Long, bytes:Long, checksum:String):Boolean {
+        if(imageId<=0||objectId<=0||bytes<=0||!checksum.matches(Regex("[0-9a-f]{32}")))return false
+        if(scopedPath(uri)!=(account to path))return false
+        return database.readableDatabase.rawQuery(
+            """SELECT 1 FROM nexus_artwork_catalog_bindings b
+                JOIN images i ON i.image_id=b.image_id
+                JOIN nexus_artwork_catalog_accounts a ON a.account=b.account
+                WHERE b.image_id=? AND i.uri=? AND i.active=1 AND i.size_bytes=?
+                AND b.account=? AND b.path=? AND b.remote_id=?
+                AND lower(b.checksum)=? AND b.authorized=1 AND b.conflicted=0
+                AND a.authorized=1
+                AND NOT EXISTS(SELECT 1 FROM nexus_artwork_catalog_exclusions e WHERE e.image_id=i.image_id)
+                LIMIT 1""".trimIndent(),
+            arrayOf(imageId.toString(),uri,bytes.toString(),account,path,objectId.toString(),checksum)
+        ).use { it.moveToFirst() }
+    }
+
     fun hasSourceConflict(imageId: Int): Boolean = database.readableDatabase.rawQuery(
         "SELECT EXISTS(SELECT 1 FROM nexus_artwork_catalog_bindings WHERE image_id=? AND conflicted=1) " +
             "OR EXISTS(SELECT 1 FROM nexus_artwork_catalog_exclusions WHERE image_id=?)",

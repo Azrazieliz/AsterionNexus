@@ -4837,6 +4837,35 @@ object StandaloneRuntime {
         } finally { db.endTransaction() }
     }
 
+    /** Read the owner's explicit overall score without deriving automatic
+     * quality, reading image pixels, rebuilding features or writing a profile. */
+    fun manualArtworkRating(imageId:Int):Int {
+        ensureInitialized()
+        return database.readableDatabase.rawQuery(
+            "SELECT p.rating,p.metadata_json FROM fusion_image_profiles p JOIN images i ON i.image_id=p.image_id WHERE p.image_id=? AND i.active=1",
+            arrayOf(imageId.toString())
+        ).use { row ->
+            if(!row.moveToFirst())-1 else {
+                val json=runCatching { JSONObject(row.getString(1).orEmpty()) }.getOrNull()
+                row.getInt(0).takeIf { it in 0..100 && json?.optBoolean("precision_overall_set",false)==true }?:-1
+            }
+        }
+    }
+
+    /** A verified legacy original can be associated with an exact active
+     * Core URI only if its saved original fingerprint still matches. */
+    fun nexusArtworkFingerprintMatches(imageId:Int,uri:String,sha256:String):Boolean{
+        ensureInitialized()
+        if(!sha256.matches(Regex("[0-9a-f]{64}")))return false
+        return database.readableDatabase.rawQuery(
+            """SELECT 1 FROM images i JOIN fusion_image_fingerprints f ON f.image_id=i.image_id
+                WHERE i.image_id=? AND i.uri=? AND i.active=1 AND f.sha256=?
+                AND f.source_size_bytes=i.size_bytes AND i.size_bytes>0
+                AND NOT EXISTS(SELECT 1 FROM nexus_artwork_catalog_exclusions e WHERE e.image_id=i.image_id)
+                LIMIT 1""".trimIndent(),arrayOf(imageId.toString(),uri,sha256)
+        ).use { it.moveToFirst() } && !nexusArtworkCatalogStore().hasSourceConflict(imageId)
+    }
+
     /** High-precision quality score, never confused with RT classification. */
     fun artworkRating(imageId: Int): Map<String, Any> {
         ensureInitialized()
@@ -5062,7 +5091,22 @@ object StandaloneRuntime {
     }
 
     /** 0 is a real rating. -1 clears the manual overall override. */
-    fun setArtworkRating(imageId: Int, score: Int): Boolean {
+    fun setArtworkRating(imageId: Int, score: Int): Boolean =
+        setArtworkRatingChecked(imageId,score,null)
+
+    /** Check the bound provider identity again inside the same SQLite write
+     * transaction as the rating, so concurrent catalogue reconciliation
+     * cannot attach an owner's score to a replaced or disconnected original. */
+    fun setNexusBoundArtworkRating(imageId:Int,score:Int,uri:String,account:String,
+        path:String,objectId:Long,bytes:Long,checksum:String):Boolean =
+        setArtworkRatingChecked(imageId,score) {
+            nexusArtworkCatalogStore().matchesVerifiedBoundOriginal(imageId,uri,account,path,objectId,bytes,checksum)
+        }
+
+    fun setNexusFingerprintArtworkRating(imageId:Int,score:Int,uri:String,sha256:String):Boolean =
+        setArtworkRatingChecked(imageId,score) { nexusArtworkFingerprintMatches(imageId,uri,sha256) }
+
+    private fun setArtworkRatingChecked(imageId: Int, score: Int, sourceCheck:(()->Boolean)?): Boolean {
         ensureInitialized()
         if (imageId <= 0 || !ArtworkPrecisionRatingPolicy.validManual(score) ||
             !ensureArtworkRatingProfile(imageId)) return false
@@ -5081,6 +5125,7 @@ object StandaloneRuntime {
             else json.remove("precision_overall_score")
             db.beginTransaction()
             val ok = try {
+                if(sourceCheck!=null&&!sourceCheck())return@synchronized false
                 val a = db.update("images", ContentValues().apply {
                     put("rating", score.coerceAtLeast(0))
                 }, "image_id=?", arrayOf(imageId.toString())) == 1
