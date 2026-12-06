@@ -77,13 +77,25 @@ public final class NexusOriginalStore {
         } finally {Files.deleteIfExists(part.toPath());}
     }
     public static boolean matches(File file,long length,String sha) throws IOException {
+        return matches(file,length,sha,null);
+    }
+    public static boolean matches(File file,long length,String sha,java.util.function.LongConsumer progress) throws IOException {
         if(!Files.isRegularFile(file.toPath(),LinkOption.NOFOLLOW_LINKS)||length<=0||file.length()!=length)return false;
         MessageDigest md=digest();
+        long read=0,reported=0;
         try(FileInputStream in=new FileInputStream(file)){
             byte[] buffer=new byte[256*1024];
-            for(int n;(n=in.read(buffer))>=0;){if(n>0)md.update(buffer,0,n);}
+            while(true){
+                if(Thread.currentThread().isInterrupted())throw new InterruptedIOException("Original verification cancelled");
+                int n=in.read(buffer);if(n<0)break;if(n==0)continue;
+                if(n>length-read)return false;
+                md.update(buffer,0,n);read+=n;
+                if(progress!=null&&read-reported>=4L*1024*1024){progress.accept(read);reported=read;}
+            }
         }
-        return hex(md.digest()).equalsIgnoreCase(sha);
+        if(Thread.currentThread().isInterrupted())throw new InterruptedIOException("Original verification cancelled");
+        if(progress!=null)progress.accept(read);
+        return read==length&&file.length()==length&&hex(md.digest()).equalsIgnoreCase(sha);
     }
 
     /** A source/account-bound partial survives network failure and process

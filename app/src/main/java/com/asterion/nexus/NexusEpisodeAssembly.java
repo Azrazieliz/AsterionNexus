@@ -22,7 +22,9 @@ public final class NexusEpisodeAssembly {
         "pixel-aspect-ratio-width","pixel-aspect-ratio-height","aac-profile"};
     private NexusEpisodeAssembly(){}
     public interface ProgressListener {
-        void report(String stage, int episode, int total, long sampleTimeUs);
+        // For checking_bytes/staging_bytes the value is bytes; other
+        // stages report sample time in microseconds (or zero when unknown).
+        void report(String stage, int episode, int total, long value);
     }
     /** Input preflight incompatibility, not an integrity, storage or output
      * validation error. Only this condition may enter the transcode route. */
@@ -30,6 +32,21 @@ public final class NexusEpisodeAssembly {
         TranscodingRequiredException(String message,Throwable cause){super(message,cause);}
     }
 
+    private static final class RemuxIncompatible extends IOException {
+        RemuxIncompatible(String message){super(message);}
+    }
+    private static void requireRemux(boolean value,String reason)throws RemuxIncompatible{
+        if(!value)throw new RemuxIncompatible(reason);
+    }
+    private static void preserveOrCancel(Exception uncertain)throws InterruptedIOException{
+        if(uncertain instanceof InterruptedIOException){
+            InterruptedIOException stopped=(InterruptedIOException)uncertain;
+            if(Thread.currentThread().isInterrupted()||stopped.getMessage()!=null&&
+                stopped.getMessage().toLowerCase(java.util.Locale.ROOT).contains("cancel"))throw stopped;
+        }
+        if(uncertain instanceof InterruptedException||Thread.currentThread().isInterrupted())
+            throw new InterruptedIOException("Assembly interrupted");
+    }
     private static void checkpoint()throws InterruptedIOException{
         if(Thread.currentThread().isInterrupted())throw new InterruptedIOException("Assembly interrupted");
     }
@@ -45,7 +62,7 @@ public final class NexusEpisodeAssembly {
         String mime=format.getString(MediaFormat.KEY_MIME);
         if("video/avc".equals(mime))return 0;
         if("audio/mp4a-latm".equals(mime))return 1;
-        throw new IOException("Unsupported track "+mime+"; no source tracks will be discarded");
+        throw new RemuxIncompatible("Unsupported exact-packet track "+mime+"; no source tracks will be discarded");
     }
     private static String signature(MediaFormat f){
         StringBuilder b=new StringBuilder();
@@ -72,16 +89,16 @@ public final class NexusEpisodeAssembly {
         Layout l=new Layout();
         for(int i=0;i<extractor.getTrackCount();i++){
             MediaFormat f=extractor.getTrackFormat(i);int k=kind(f);
-            require(l.tracks[k]<0,"Multiple tracks of the same kind require explicit remapping");
+            requireRemux(l.tracks[k]<0,"Multiple tracks of the same kind require explicit remapping");
             l.tracks[k]=i;l.formats[k]=f;l.count++;
         }
         require(l.tracks[0]>=0,"Video track missing");return l;
     }
     private static void compatible(Layout expected,Layout actual)throws IOException{
-        require(expected.count==actual.count,"Track counts differ");
+        requireRemux(expected.count==actual.count,"Track counts differ");
         for(int k=0;k<2;k++){
-            require((expected.tracks[k]>=0)==(actual.tracks[k]>=0),"Track types differ");
-            if(expected.tracks[k]>=0)require(signature(expected.formats[k]).equals(signature(actual.formats[k])),
+            requireRemux((expected.tracks[k]>=0)==(actual.tracks[k]>=0),"Track types differ");
+            if(expected.tracks[k]>=0)requireRemux(signature(expected.formats[k]).equals(signature(actual.formats[k])),
                 "Codec configuration differs; transcoding is required");
         }
     }
@@ -131,10 +148,10 @@ public final class NexusEpisodeAssembly {
             int flags=extractor.getSampleFlags();
             require((flags&(MediaExtractor.SAMPLE_FLAG_ENCRYPTED|MediaExtractor.SAMPLE_FLAG_PARTIAL_FRAME))==0,
                 "Encrypted or partial samples require a different assembly engine");
-            require(time>=0&&time>last[k],"Non-monotonic timestamps require transcoding");
+            requireRemux(time>=0&&time>last[k],"Non-monotonic timestamps require transcoding");
             if(first[k]<0){
                 first[k]=time;
-                if(k==0)require((flags&MediaExtractor.SAMPLE_FLAG_SYNC)!=0,"Episode must start on a video keyframe");
+                if(k==0)requireRemux((flags&MediaExtractor.SAMPLE_FLAG_SYNC)!=0,"Episode must start on a video keyframe");
             }
             if(last[k]>=0)delta[k]=time-last[k];
             last[k]=time;
@@ -160,10 +177,10 @@ public final class NexusEpisodeAssembly {
             require(first[k]>=0&&delta[k]>0,"Insufficient track samples");
             long measured=Math.addExact(last[k],delta[k]);
             long declared=l.formats[k].containsKey(MediaFormat.KEY_DURATION)?l.formats[k].getLong(MediaFormat.KEY_DURATION):measured;
-            require(Math.abs(declared-measured)<=500000,"Unusual edit list or duration requires transcoding");
+            requireRemux(Math.abs(declared-measured)<=500000,"Unusual edit list or duration requires transcoding");
             end=Math.max(end,Math.max(declared,measured));
         }
-        if(l.tracks[1]>=0)require(Math.abs((last[0]+delta[0])-(last[1]+delta[1]))<=500000,
+        if(l.tracks[1]>=0)requireRemux(Math.abs((last[0]+delta[0])-(last[1]+delta[1]))<=500000,
             "Track durations differ excessively");
         if(keepFrom==0&&keepUntil==Long.MAX_VALUE)return end;
         long retainedEnd=0;
@@ -179,75 +196,113 @@ public final class NexusEpisodeAssembly {
         return Math.max(retainedEnd,Math.min(end,keepUntil))-keepFrom;
     }
 
-    private static NexusRepeatedEdges.Episode scanEdges(File file,Layout l)throws Exception{
-        long duration=0;
-        for(MediaFormat format:l.formats)if(format!=null&&format.containsKey(MediaFormat.KEY_DURATION))
-            duration=Math.max(duration,format.getLong(MediaFormat.KEY_DURATION));
-        // No audio means exact audio+video evidence cannot be established.
-        if(duration<=0||l.tracks[1]<0)return new NexusRepeatedEdges.Episode(Math.max(1,duration),Collections.emptyList());
-        long origin;
-        {
-            MediaExtractor both=open(file);
-            try{
-                for(int track:l.tracks)if(track>=0)both.selectTrack(track);
-                if(both.getSampleTrackIndex()<0)return new NexusRepeatedEdges.Episode(duration,Collections.emptyList());
-                origin=both.getSampleTime();
-            }
-            finally{both.release();}
-        }
-        ArrayList<Long> boundaries=new ArrayList<>();
+    /** Collect only sync points that could participate in an allowed edge
+     * cut. Interior samples are still checked by the actual remux/readback. */
+    private static boolean collectSyncWindow(File file,int track,long origin,long first,long until,
+            boolean seek,TreeSet<Long> points)throws Exception{
         MediaExtractor video=open(file);
         try{
-            video.selectTrack(l.tracks[0]);
+            video.selectTrack(track);
+            if(seek)video.seekTo(Math.max(0L,Math.addExact(origin,first)),MediaExtractor.SEEK_TO_PREVIOUS_SYNC);
+            long previous=Long.MIN_VALUE;
             while(video.getSampleTrackIndex()>=0){
-                long t=video.getSampleTime()-origin;
-                if(t>=0&&t<duration&&(video.getSampleFlags()&MediaExtractor.SAMPLE_FLAG_SYNC)!=0){
-                    if(boundaries.isEmpty()||t>boundaries.get(boundaries.size()-1))boundaries.add(t);
-                    if(boundaries.size()>20000)return new NexusRepeatedEdges.Episode(duration,Collections.emptyList());
+                checkpoint();
+                long time=video.getSampleTime()-origin;
+                if(time<previous)return false;
+                previous=time;
+                if(time>until)break;
+                if(time>=first&&(video.getSampleFlags()&MediaExtractor.SAMPLE_FLAG_SYNC)!=0){
+                    points.add(time);
+                    if(points.size()>20000)return false;
                 }
                 video.advance();
             }
+            return true;
         }finally{video.release();}
-        if(boundaries.isEmpty())return new NexusRepeatedEdges.Episode(duration,Collections.emptyList());
-        boundaries.add(duration);
-        int n=boundaries.size()-1;
-        MessageDigest[][] hash=new MessageDigest[2][n];
-        long[][] count=new long[2][n];
-        for(int i=0;i<n;i++)if(boundaries.get(i+1)<=NexusRepeatedEdges.MAX||
-                boundaries.get(i)>=duration-NexusRepeatedEdges.MAX){
-            for(int k=0;k<2;k++)hash[k][i]=MessageDigest.getInstance("SHA-256");
-        }
-        ByteBuffer sample=ByteBuffer.allocateDirect(1024*1024);
-        ByteBuffer meta=ByteBuffer.allocate(16);
-        for(int k=0;k<2;k++){
-            MediaExtractor ex=open(file);
-            try{
-                ex.selectTrack(l.tracks[k]);
-                int i=0;long last=-1;
-                while(ex.getSampleTrackIndex()>=0){
-                    long time=ex.getSampleTime()-origin;
-                    if(time<0||time<=last)return new NexusRepeatedEdges.Episode(duration,Collections.emptyList());
-                    last=time;
+    }
+
+    private static boolean hashEdgeWindow(File file,int track,int kind,long origin,long from,long until,
+            boolean seek,List<Long> boundaries,MessageDigest[][] hash,long[][] count)throws Exception{
+        MediaExtractor ex=open(file);
+        try{
+            ex.selectTrack(track);
+            if(seek){
+                ex.seekTo(Math.max(0L,Math.addExact(origin,from)),MediaExtractor.SEEK_TO_PREVIOUS_SYNC);
+                // Seeking must reach a sample at or before the first hashed
+                // boundary; otherwise omitted leading packets cannot be ruled out.
+                if(ex.getSampleTrackIndex()<0||ex.getSampleTime()-origin>from)return false;
+            }
+            int n=boundaries.size()-1,i=0;
+            long previous=Long.MIN_VALUE;
+            ByteBuffer sample=ByteBuffer.allocateDirect(1024*1024),meta=ByteBuffer.allocate(16);
+            while(ex.getSampleTrackIndex()>=0){
+                checkpoint();
+                long time=ex.getSampleTime()-origin;
+                if(time<0||time<=previous)return false;
+                previous=time;
+                if(time>=until)break;
+                if(time>=from){
                     while(i+1<n&&time>=boundaries.get(i+1))i++;
-                    MessageDigest digest=hash[k][i];
+                    MessageDigest digest=hash[kind][i];
                     if(digest!=null&&time>=boundaries.get(i)&&time<boundaries.get(i+1)){
                         long size=ex.getSampleSize();
                         int flags=ex.getSampleFlags();
-                        if(size<=0||size>MAX_SAMPLE||(flags&(MediaExtractor.SAMPLE_FLAG_ENCRYPTED|MediaExtractor.SAMPLE_FLAG_PARTIAL_FRAME))!=0)
-                            return new NexusRepeatedEdges.Episode(duration,Collections.emptyList());
+                        if(size<=0||size>MAX_SAMPLE||
+                            (flags&(MediaExtractor.SAMPLE_FLAG_ENCRYPTED|MediaExtractor.SAMPLE_FLAG_PARTIAL_FRAME))!=0)return false;
                         if(sample.capacity()<size)sample=ByteBuffer.allocateDirect((int)size);
-                        sample.clear();
-                        int read=ex.readSampleData(sample,0);
-                        if(read!=size)return new NexusRepeatedEdges.Episode(duration,Collections.emptyList());
+                        sample.clear();int read=ex.readSampleData(sample,0);
+                        if(read!=size)return false;
                         meta.clear();meta.putLong(time-boundaries.get(i)).putInt(read).putInt(flags);
-                        digest.update(meta.array());sample.position(0);sample.limit(read);digest.update(sample);count[k][i]++;
+                        digest.update(meta.array());sample.position(0);sample.limit(read);digest.update(sample);
+                        count[kind][i]++;
                     }
-                    ex.advance();
                 }
-            }finally{ex.release();}
+                ex.advance();
+            }
+            return true;
+        }finally{ex.release();}
+    }
+
+    private static NexusRepeatedEdges.Episode scanEdges(File file,Layout l)throws Exception{
+        checkpoint();
+        long duration=0;
+        for(MediaFormat format:l.formats)if(format!=null&&format.containsKey(MediaFormat.KEY_DURATION))
+            duration=Math.max(duration,format.getLong(MediaFormat.KEY_DURATION));
+        NexusRepeatedEdges.Episode uncertain=new NexusRepeatedEdges.Episode(Math.max(1,duration),Collections.emptyList());
+        long edge=Math.min(NexusRepeatedEdges.MAX,duration/4);
+        if(duration<=0||edge<NexusRepeatedEdges.MIN||l.tracks[1]<0)return uncertain;
+        long origin;
+        MediaExtractor both=open(file);
+        try{
+            for(int track:l.tracks)if(track>=0)both.selectTrack(track);
+            if(both.getSampleTrackIndex()<0)return uncertain;
+            origin=both.getSampleTime();
+        }finally{both.release();}
+        long tail=duration-edge;
+        TreeSet<Long> points=new TreeSet<>();
+        if(!collectSyncWindow(file,l.tracks[0],origin,0,edge,false,points)||
+           !collectSyncWindow(file,l.tracks[0],origin,tail,duration-1L,true,points))return uncertain;
+        if(points.isEmpty())return uncertain;
+        points.add(duration);
+        ArrayList<Long> boundaries=new ArrayList<>(points);
+        int n=boundaries.size()-1;
+        MessageDigest[][] hash=new MessageDigest[2][n];
+        long[][] count=new long[2][n];
+        long prefixEnd=0,suffixStart=duration;
+        for(int i=0;i<n;i++){
+            boolean prefix=boundaries.get(i+1)<=edge,suffix=boundaries.get(i)>=tail;
+            if(!prefix&&!suffix)continue; // one unproved interior gap
+            if(prefix)prefixEnd=Math.max(prefixEnd,boundaries.get(i+1));
+            if(suffix)suffixStart=Math.min(suffixStart,boundaries.get(i));
+            for(int k=0;k<2;k++)hash[k][i]=MessageDigest.getInstance("SHA-256");
+        }
+        for(int k=0;k<2;k++){
+            if(prefixEnd>0&&!hashEdgeWindow(file,l.tracks[k],k,origin,0,prefixEnd,false,boundaries,hash,count))return uncertain;
+            if(suffixStart<duration&&!hashEdgeWindow(file,l.tracks[k],k,origin,suffixStart,duration,true,boundaries,hash,count))return uncertain;
         }
         ArrayList<NexusRepeatedEdges.Span> spans=new ArrayList<>();
         for(int i=0;i<n;i++){
+            checkpoint();
             String fingerprint=null;
             if(hash[0][i]!=null&&hash[1][i]!=null&&count[0][i]>0&&count[1][i]>0){
                 MessageDigest digest=MessageDigest.getInstance("SHA-256");
@@ -267,6 +322,7 @@ public final class NexusEpisodeAssembly {
         ArrayList<NexusRepeatedEdges.Episode> edges=new ArrayList<>();
         ArrayList<File> files=new ArrayList<>();
         for(int i=0;i<ids.size();i++){
+            checkpoint();
             NexusRegistry.Item item=registry.find(ids.get(i));
             require(item!=null,"Episode unavailable");
             File file=NexusVideoInputs.file(context,item);files.add(file);
@@ -275,7 +331,7 @@ public final class NexusEpisodeAssembly {
                 MediaExtractor ex=open(file);Layout l;
                 try{l=layout(ex);}finally{ex.release();}
                 ep=scanEdges(file,l);
-            }catch(Exception uncertain){/* preserve complete footage */}
+            }catch(Exception uncertain){preserveOrCancel(uncertain);}
             edges.add(ep);
         }
         List<NexusRepeatedEdges.Cut> cuts=NexusRepeatedEdges.plan(edges);
@@ -292,7 +348,7 @@ public final class NexusEpisodeAssembly {
                     long proposedStart=cut.start/1000;
                     long proposedEnd=until==Long.MAX_VALUE?duration:Math.min(duration,(until+999)/1000);
                     if(proposedStart>=0&&proposedStart<proposedEnd){start=proposedStart;end=proposedEnd;}
-                }catch(Exception uncertain){/* preserve complete footage */}
+                }catch(Exception uncertain){preserveOrCancel(uncertain);}
             }
             result.add(new long[]{start,end});
         }
@@ -325,7 +381,7 @@ public final class NexusEpisodeAssembly {
                 NexusRegistry.Item existing=registry.find(previous.optString("output_sha256"));
                 if(existing!=null){
                     try{NexusCloudRetention.requireProcessingSource(app,existing);return existing;}
-                    catch(Exception unavailable){/* Rebuild only if neither verified location is readable. */}
+                    catch(Exception unavailable){preserveOrCancel(unavailable);/* Rebuild only if neither verified location is readable. */}
                 }
             }
         }
@@ -338,6 +394,7 @@ public final class NexusEpisodeAssembly {
         NexusVideoInputs.begin(app);
         try{
             Layout expected=null;
+            ArrayList<Layout> sourceLayouts=new ArrayList<>();
             ArrayList<NexusRepeatedEdges.Episode> episodeEdges=new ArrayList<>();
             for(int index=0;index<ids.size();index++){
                 checkpoint();
@@ -345,34 +402,49 @@ public final class NexusEpisodeAssembly {
                 String sha=ids.get(index);
                 NexusRegistry.Item item=registry.find(sha);
                 require(item!=null&&item.mime.startsWith("video/"),"Verified episode unavailable");
-                File original=NexusVideoInputs.file(app,item);
-                require(NexusOriginalStore.matches(original,item.length,item.sha256),"Source integrity verification failed");
+                final int episode=index+1;
+                // file() already verifies complete SHA-256 on disk; a second
+                // consecutive read of the same source adds latency, not proof.
+                File original=NexusVideoInputs.file(app,item,(stage,read)->progress.report(stage,episode,ids.size(),read));
                 bytes=Math.addExact(bytes,item.length);inputs.add(original);
                 MediaExtractor extractor=open(original);
                 Layout sourceLayout;
                 try{
                     sourceLayout=layout(extractor);
                     if(expected==null)expected=sourceLayout;
-                    else try{compatible(expected,sourceLayout);}
-                    catch(IOException mismatch){throw new TranscodingRequiredException(mismatch.getMessage(),mismatch);}
+                    else compatible(expected,sourceLayout);
+                }catch(RemuxIncompatible mismatch){
+                    throw new TranscodingRequiredException(mismatch.getMessage(),mismatch);
                 }finally{extractor.release();}
-                try{episodeEdges.add(scanEdges(original,sourceLayout));}
-                catch(Exception uncertain){episodeEdges.add(new NexusRepeatedEdges.Episode(1,Collections.emptyList()));}
+                sourceLayouts.add(sourceLayout);
                 checkpoint();
                 sources.put(new JSONObject().put("sha256",sha).put("name",item.displayName).put("bytes",item.length));
+            }
+            // Only scan repeated edges after every selected input has passed
+            // the format check. A mismatched final clip no longer wastes the
+            // preceding episodes' boundary scans.
+            for(int i=0;i<inputs.size();i++){
+                checkpoint();
+                progress.report("edge_scan",i+1,ids.size(),0);
+                try{episodeEdges.add(scanEdges(inputs.get(i),sourceLayouts.get(i)));}
+                catch(Exception uncertain){
+                    preserveOrCancel(uncertain);
+                    episodeEdges.add(new NexusRepeatedEdges.Episode(1,Collections.emptyList()));
+                }
             }
             List<NexusRepeatedEdges.Cut> cuts=NexusRepeatedEdges.plan(episodeEdges);
             // Reject the entire automatic cut plan if any boundary does not
             // preserve source A/V synchronization. Full assembly remains available.
             boolean cutsVerified=true;
-            progress.report("boundaries",0,ids.size(),0);
             for(int i=0;i<inputs.size();i++){
+                checkpoint();
                 NexusRepeatedEdges.Cut cut=cuts.get(i);
                 long until=cut.end==episodeEdges.get(i).duration?Long.MAX_VALUE:cut.end;
                 if(cut.start==0&&until==Long.MAX_VALUE)continue;
+                progress.report("boundaries",i+1,ids.size(),0);
                 MediaExtractor check=open(inputs.get(i));
                 try{transfer(check,layout(check),null,null,0,new Evidence(),cut.start,until);}
-                catch(Exception uncertain){cutsVerified=false;break;}
+                catch(Exception uncertain){preserveOrCancel(uncertain);cutsVerified=false;break;}
                 finally{check.release();}
             }
             if(!cutsVerified){
@@ -407,6 +479,11 @@ public final class NexusEpisodeAssembly {
                     offset=Math.addExact(offset,transfer(extractor,l,muxer,tracks,offset,evidence,from,until,
                         time->progress.report("assembling",episode,ids.size(),time)));
                     sources.getJSONObject(i).put("end_us",offset);
+                }catch(RemuxIncompatible mismatch){
+                    // The partially muxed output is discarded in finally.
+                    // Only input packet/layout incompatibility is eligible
+                    // for the existing verified full-episode transcode route.
+                    throw new TranscodingRequiredException(mismatch.getMessage(),mismatch);
                 }finally{extractor.release();}
             }
             muxer.stop();started=false;muxer.release();muxer=null;
@@ -415,7 +492,9 @@ public final class NexusEpisodeAssembly {
             MediaExtractor check=open(output);
             try{
                 Layout l=layout(check);compatible(expected,l);
-                Evidence actual=new Evidence();long duration=transfer(check,l,null,null,0,actual);
+                Evidence actual=new Evidence();
+                long duration=transfer(check,l,null,null,0,actual,0,Long.MAX_VALUE,
+                    time->progress.report("verifying",ids.size(),ids.size(),time));
                 evidence.verify(actual);require(Math.abs(duration-offset)<=1000000,"Output duration verification failed");
             }finally{check.release();}
             registry.job(identity,"VERIFIED",output.length(),null);
@@ -430,8 +509,13 @@ public final class NexusEpisodeAssembly {
             journal(manifest,project);registry.job(identity,"INDEXED",result.length,null);
             return result;
         }catch(Exception e){
-            project.put("state","FAILED").put("error",e.getMessage()==null?e.getClass().getSimpleName():e.getMessage());
-            journal(manifest,project);registry.job(identity,"FAILED",0,e.getClass().getSimpleName());throw e;
+            boolean cancelled=Thread.currentThread().isInterrupted()||e instanceof InterruptedIOException||e instanceof InterruptedException;
+            project.put("state",cancelled?"INTERRUPTED":e instanceof TranscodingRequiredException?"TRANSCODE_REQUIRED":"FAILED")
+                .put("error",e.getMessage()==null?e.getClass().getSimpleName():e.getMessage());
+            try{journal(manifest,project);registry.job(identity,"FAILED",0,
+                cancelled?"AssemblyInterrupted":e.getClass().getSimpleName());}
+            catch(Exception journalFailure){e.addSuppressed(journalFailure);}
+            throw e;
         }finally{
             if(muxer!=null){if(started)try{muxer.stop();}catch(Exception ignored){}try{muxer.release();}catch(Exception ignored){}}
             if(output!=null)output.delete();

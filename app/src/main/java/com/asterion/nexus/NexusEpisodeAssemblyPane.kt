@@ -272,6 +272,13 @@ private fun AssemblyStatus(job: WorkInfo, onStop: () -> Unit, onOpen: (String) -
                         modifier = Modifier.fillMaxWidth())
                     Text("${sampleSeconds / 60}m ${sampleSeconds % 60}s read from this episode",
                         style = MaterialTheme.typography.bodySmall)
+                } else if (stage in setOf("checking_bytes","staging_bytes") && total > 0) {
+                    LinearProgressIndicator(Modifier.fillMaxWidth())
+                    Text("${data.getLong("time_us",0)/1048576L} MiB "+if(stage=="checking_bytes")"verified from this original" else "received from this original",
+                        style=MaterialTheme.typography.bodySmall)
+                } else if (stage == "verifying" && sampleSeconds > 0) {
+                    LinearProgressIndicator(Modifier.fillMaxWidth())
+                    Text("${sampleSeconds/60}m ${sampleSeconds%60}s of output packets checked",style=MaterialTheme.typography.bodySmall)
                 } else if (stage == "transcoding" && percent >= 0) {
                     LinearProgressIndicator(progress = { (percent / 100f).coerceIn(0f,1f) },
                         modifier = Modifier.fillMaxWidth())
@@ -296,7 +303,10 @@ private fun AssemblyStatus(job: WorkInfo, onStop: () -> Unit, onOpen: (String) -
 
 internal fun assemblyStageLabel(stage: String?, episode: Int, total: Int): String = when (stage) {
     "checking" -> "Checking episode $episode of $total"
-    "boundaries" -> "Checking repeated opening and ending segments"
+    "checking_bytes" -> "Verifying episode $episode of $total"
+    "staging_bytes" -> "Reading cloud episode $episode of $total"
+    "edge_scan" -> "Checking opening and ending of episode $episode of $total"
+    "boundaries" -> "Validating proposed cut in episode $episode of $total"
     "transcode_preparing" -> "Preparing episode $episode of $total for transcoding"
     "transcoding" -> "Transcoding complete episodes"
     "assembling" -> "Assembling episode $episode of $total"

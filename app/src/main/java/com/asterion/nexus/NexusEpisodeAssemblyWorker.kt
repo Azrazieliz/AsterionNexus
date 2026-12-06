@@ -56,7 +56,11 @@ internal class NexusEpisodeAssemblyWorker(context: Context, params: WorkerParame
                             if (Thread.currentThread().isInterrupted) throw InterruptedIOException("Assembly cancelled")
                             setProgressAsync(workDataOf("stage" to "transcode_preparing", "episode" to index + 1,
                                 "total" to ids.size))
-                            NexusVideoExport.source(app, sha)
+                            try{NexusVideoExport.source(app, sha)}
+                            catch(failure:IllegalArgumentException){
+                                if(Thread.currentThread().isInterrupted)throw InterruptedIOException("Assembly cancelled")
+                                throw ProfileReviewRequired("Episode "+(index+1)+" requires track/layout review: "+failure.message.orEmpty().take(180))
+                            }
                         }
                         val profile = NexusVideoExport.automaticAssemblyProfile(sources)
                             ?: throw ProfileReviewRequired("Codec configurations differ. Review output resolution, quality and audio mapping to transcode without silently discarding tracks.")
@@ -69,8 +73,12 @@ internal class NexusEpisodeAssemblyWorker(context: Context, params: WorkerParame
                         setProgressAsync(workDataOf("stage" to "transcoding", "percent" to 0))
                         NexusVideoExport.export(app, title, clips, profile, AtomicBoolean(false),
                             onProgress = { percent ->
-                                setProgressAsync(workDataOf("stage" to "transcoding",
-                                    "percent" to percent.coerceIn(0, 100)))
+                                val now=SystemClock.elapsedRealtime()
+                                if(percent==100||now-lastUpdate>=750L){
+                                    lastUpdate=now
+                                    setProgressAsync(workDataOf("stage" to "transcoding",
+                                        "percent" to percent.coerceIn(0, 100)))
+                                }
                             })
                     }
                 } finally {
