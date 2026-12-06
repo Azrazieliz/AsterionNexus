@@ -2,12 +2,12 @@ package com.azrael.pixivdumpsync
 
 import android.app.Activity
 import android.graphics.Bitmap
-import android.graphics.BitmapFactory
+import android.graphics.ImageDecoder
 import android.util.LruCache
-import android.view.Gravity
 import android.widget.ImageView
 import java.net.URL
-import java.util.concurrent.Executors
+import java.net.HttpURLConnection
+import com.openlocal.office.core.FgDerivedPreviewCache
 
 /** A publisher returning an HTTP 5xx/429 for its poster page should
  * not be hammered by dozens of cards in the same render. Keep this
@@ -49,8 +49,10 @@ object VideoSearchPreviews {
     // DiscardOldestPolicy silently removed the FIRST cards before loading.
     // Keep a bounded first-visible-first queue without UI-thread network work.
     private val workers=PreviewLoadExecutor.create(3)
+    // Display-scaled pixels are bounded in RAM. The full verified poster
+    // remains in the persistent shared WebP store.
     private val memory=object:LruCache<String,Bitmap>(12*1024*1024){
-        override fun sizeOf(key:String,value:Bitmap):Int=value.byteCount
+        override fun sizeOf(key:String,value:Bitmap):Int=value.allocationByteCount
     }
     private val lock=Any()
     // Missing/blocked poster pages were fetched again on every card repaint,
@@ -85,26 +87,13 @@ object VideoSearchPreviews {
         val exactOnScreens=selectedPage?.takeIf{
             SiteControls.key(it)=="onscreens.me"
         }
-        val key=if(exactOnScreens!=null)
-            "onscreens:selected:"+exactOnScreens else validUrl?:selectedPage?:return
-        // Tag before consulting the memory cache. A recycled view with a
-        // cached new poster must reject an older in-flight image callback.
+        val source=selectedPage?:validUrl?:return
+        val key=FgDerivedPreviewCache.identity("selected-poster",source,validUrl.orEmpty(),referer.orEmpty())
+        val targetPx=RemotePreviewSize.bucket(maxOf(image.width,image.height,
+            image.layoutParams?.width?:0,image.layoutParams?.height?:0))
+        // Tag before any asynchronous work. Exact selection identity also
+        // prevents one shared listing poster from masquerading as another.
         image.tag=key
-        synchronized(lock){memory.get(key)}?.let{
-            image.scaleType=ImageView.ScaleType.CENTER_CROP
-            image.setImageBitmap(it)
-            image.contentDescription="Video thumbnail"
-            return
-        }
-        val skip=synchronized(lock){
-            val expiry=unavailableUntil[key]
-            if(expiry!=null && expiry>System.currentTimeMillis())true
-            else{
-                unavailableUntil.remove(key)
-                false
-            }
-        }
-        if(skip)return
         // Downloads re-renders lightweight temporary card trees to update
         // text/progress in place. Those throwaway image views must NOT enqueue
         // network reads or retain 2 MB response buffers in the poster pool.
@@ -126,9 +115,26 @@ object VideoSearchPreviews {
         val view=java.lang.ref.WeakReference(image)
         // Do not retain Activity/ImageView references in the unbounded
         // thumbnail network queue after the app enters the background.
-        workers.execute{
-            var bitmap:Bitmap?=null
+        try{workers.execute{
+            if(view.get()?.let{it.tag==key&&it.isAttachedToWindow}!=true)return@execute
+            val access=runCatching{AcquisitionPreviewCache.access(app,validUrl?:source,referer)}.getOrNull()
+                ?:return@execute
+            val identity=AcquisitionPreviewCache.identity("video-poster",key,referer,access)
+            val displayKey=identity+":"+targetPx
             var failure:String?=null
+            val full=runCatching{
+                synchronized(lock){memory.get(displayKey)}?:FgDerivedPreviewCache.loadCached(app,identity)
+            }.getOrNull()
+            val ready=if(full!=null)full else {
+                val skip=synchronized(lock){
+                    val expiry=unavailableUntil[identity]
+                    if(expiry!=null&&expiry>System.currentTimeMillis())true
+                    else{unavailableUntil.remove(identity);false}
+                }
+                if(skip)return@execute
+                runCatching{
+                    FgDerivedPreviewCache.load(app,identity,{
+                        var bitmap:Bitmap?=null
             // Fallback is lazy: existing verified poster URLs load first.
             // Only a failed/missing Rule34Video poster triggers an additional
             // selected-page request. All work remains off the UI thread.
@@ -173,73 +179,7 @@ object VideoSearchPreviews {
                 // worker with repeated 6s connection waits from many cards.
                 if(!PosterHostCooldown.allowed(candidateUrl))continue
                 bitmap=runCatching{
-                // Respect an explicitly configured poster/CDN route; otherwise
-                // inherit the selected publisher's existing route.
-                val proxy=if(!referer.isNullOrBlank())
-                    com.asterion.videoflow.NetworkRoute.javaProxyForSelected(
-                        app,referer,candidateUrl)
-                    else com.asterion.videoflow.NetworkRoute.javaProxy(
-                        app,candidateUrl)
-                val connection=(if(proxy!=null)URL(candidateUrl).openConnection(proxy)
-                    else URL(candidateUrl).openConnection()).apply{
-                    connectTimeout=6000
-                    readTimeout=8000
-                    setRequestProperty("User-Agent",
-                        com.asterion.videoflow.NativeMediaDownloader.USER_AGENT)
-                    setRequestProperty("Accept","image/avif,image/webp,image/apng,image/*,*/*;q=0.8")
-                    if(!referer.isNullOrBlank() && SearchRanking.validUrl(referer)) {
-                        // A poster CDN often accepts the exact publisher media
-                        // page as Referer, not the catalog's homepage.
-                        setRequestProperty("Referer",referer)
-                        val sameHost=runCatching{
-                            val poster=java.net.URI(candidateUrl).host.orEmpty().lowercase()
-                            val publisher=java.net.URI(referer).host.orEmpty().lowercase()
-                            poster==publisher
-                        }.getOrDefault(false)
-                        // Never expose browser cookies to third-party artwork
-                        // hosts or unrelated video player / advertising sites.
-                        if(sameHost)
-                            com.azrael.galleryflow.SiteSession.cookie(app,referer)
-                                ?.takeIf{it.isNotBlank()}
-                                ?.let{setRequestProperty("Cookie",it)}
-                    }
-                }
-                val status=(connection as? java.net.HttpURLConnection)?.responseCode
-                if(status!=null && status !in 200..299)
-                    throw java.io.IOException("poster_http_"+status)
-                val mime=connection.contentType.orEmpty().lowercase()
-                val bytes=connection.getInputStream().use{input->
-                    val buffer=java.io.ByteArrayOutputStream()
-                    val chunk=ByteArray(16384)
-                    ThumbnailPayloadLimit.copy(input,buffer,2_000_000L)
-                    buffer.toByteArray()
-                }
-                require(bytes.size in 200..2_000_000)
-                val jpeg=bytes[0]==0xff.toByte() && bytes[1]==0xd8.toByte()
-                val png=bytes[0]==0x89.toByte() && bytes[1]==0x50.toByte()
-                val webp=String(bytes,0,4)=="RIFF" &&
-                    String(bytes,8,4)=="WEBP"
-                require(mime.startsWith("image/") || jpeg || png || webp){
-                    "Publisher returned HTML/challenge instead of poster bytes"
-                }
-                // The current UI includes full-width media cards. Keep a
-                // useful display-sized decode of the publisher-supplied image,
-                // without altering its contents or access restrictions.
-                // The existing byte and memory-cache bounds still apply.
-                val bounds=BitmapFactory.Options().apply{inJustDecodeBounds=true}
-                BitmapFactory.decodeByteArray(bytes,0,bytes.size,bounds)
-                require(bounds.outWidth in 1..20_000 &&
-                    bounds.outHeight in 1..20_000){
-                    "Invalid or oversized image header"
-                }
-                var sample=1
-                while(maxOf(bounds.outWidth,bounds.outHeight)/sample>768)
-                    sample*=2
-                BitmapFactory.decodeByteArray(bytes,0,bytes.size,
-                    BitmapFactory.Options().apply{
-                        inSampleSize=sample
-                        inPreferredConfig=Bitmap.Config.RGB_565
-                    })
+                    downloadPoster(app,candidateUrl,referer)
                 }.onFailure{problem->
                     PosterHostCooldown.record(candidateUrl,problem)
                     failure=problem.javaClass.simpleName+": "+
@@ -247,37 +187,111 @@ object VideoSearchPreviews {
                 }.getOrNull()
                 if(bitmap!=null)break
             }
-            val ready=bitmap
-            // A missing first-party poster is a diagnosable search
-            // failure, even when no thumbnail URL was present in the
-            // third-party index. Previously only Rule34Video recorded it,
-            // leaving diagnostics incorrectly claiming zero failures.
-            if(ready==null && selectedPage!=null)
-                ThumbnailFailureJournal.record(app,selectedPage,
-                    failure?:"selected_page_did_not_publish_poster")
-            if(ready==null) synchronized(lock){
-                unavailableUntil[key]=System.currentTimeMillis()+
-                    POSTER_FAILURE_RECHECK_MS
-                while(unavailableUntil.size>400){
-                    val old=unavailableUntil.keys.iterator()
-                    if(old.hasNext()){old.next();old.remove()}else break
-                }
+                        val pixels=bitmap?:run{
+                            failure=failure?:"selected_page_did_not_publish_poster"
+                            throw java.io.IOException("No attributable publisher poster")
+                        }
+                        if(!AcquisitionPreviewCache.stillCurrent(app,validUrl?:source,referer,access)){
+                            pixels.recycle()
+                            throw java.io.IOException("Preview account changed")
+                        }
+                        FgDerivedPreviewCache.Produced(pixels,true)
+                    },true)
+                }.getOrNull()
             }
-            if(ready!=null){
-                synchronized(lock){
-                    unavailableUntil.remove(key)
-                    memory.put(key,ready)
-                }
-                view.get()?.post{
-                    val target=view.get()
-                    if(target!=null && target.tag==key &&
-                        target.isAttachedToWindow){
-                        target.scaleType=ImageView.ScaleType.CENTER_CROP
-                        target.setImageBitmap(ready)
-                        target.contentDescription="Video thumbnail"
+            if(!AcquisitionPreviewCache.stillCurrent(app,validUrl?:source,referer,access))
+                return@execute
+            if(ready==null){
+                // Storage pressure, account changes and cache failures are
+                // not publisher failures. Journal only an actual source miss.
+                if(failure!=null&&selectedPage!=null)
+                    ThumbnailFailureJournal.record(app,selectedPage,failure!!)
+                if(failure!=null)synchronized(lock){
+                    unavailableUntil[identity]=System.currentTimeMillis()+POSTER_FAILURE_RECHECK_MS
+                    while(unavailableUntil.size>400){
+                        val old=unavailableUntil.keys.iterator()
+                        if(old.hasNext()){old.next();old.remove()}else break
                     }
                 }
+                return@execute
             }
+            val (width,height)=RemotePreviewSize.fit(ready.width,ready.height,targetPx)
+            val display=if(width==ready.width&&height==ready.height)ready
+                else Bitmap.createScaledBitmap(ready,width,height,true)
+            synchronized(lock){
+                unavailableUntil.remove(identity)
+                memory.put(displayKey,display)
+            }
+            view.get()?.post{
+                val target=view.get()
+                if(target!=null&&target.tag==key&&target.isAttachedToWindow){
+                    target.scaleType=ImageView.ScaleType.CENTER_CROP
+                    target.setImageBitmap(display)
+                    target.contentDescription="Video thumbnail"
+                }
+            }
+        }}catch(_:java.util.concurrent.RejectedExecutionException){}
+    }
+
+    /** Fetch only the publisher-advertised poster. The source response is
+     * temporary; the shared cache publishes a verified high-quality WebP. */
+    private fun downloadPoster(app:android.content.Context,initial:String,referer:String?):Bitmap{
+        var address=initial
+        repeat(5){
+            if(Thread.currentThread().isInterrupted)throw java.io.InterruptedIOException("Preview cancelled")
+            val uri=java.net.URI(address)
+            require(SearchRanking.validUrl(address)&&uri.userInfo==null){"Invalid poster address"}
+            val proxy=if(!referer.isNullOrBlank())
+                com.asterion.videoflow.NetworkRoute.javaProxyForSelected(app,referer,address)
+                else com.asterion.videoflow.NetworkRoute.javaProxy(app,address)
+            val conn=(if(proxy!=null)URL(address).openConnection(proxy)
+                else URL(address).openConnection()) as HttpURLConnection
+            try{
+                conn.instanceFollowRedirects=false
+                conn.connectTimeout=6000
+                conn.readTimeout=8000
+                conn.setRequestProperty("User-Agent",com.asterion.videoflow.NativeMediaDownloader.USER_AGENT)
+                conn.setRequestProperty("Accept","image/avif,image/webp,image/apng,image/*,*/*;q=0.8")
+                conn.setRequestProperty("Accept-Encoding","identity")
+                if(!referer.isNullOrBlank()&&SearchRanking.validUrl(referer)){
+                    conn.setRequestProperty("Referer",referer)
+                    val publisher=java.net.URI(referer)
+                    if(uri.scheme.equals("https",true)&&uri.host.equals(publisher.host,true)&&uri.port==publisher.port)
+                        com.azrael.galleryflow.SiteSession.cookie(app,referer)
+                            ?.takeIf{it.isNotBlank()}?.let{conn.setRequestProperty("Cookie",it)}
+                }
+                val status=conn.responseCode
+                if(status in setOf(301,302,303,307,308)){
+                    val next=uri.resolve(conn.getHeaderField("Location")?:throw java.io.IOException("Poster redirect missing"))
+                    if(uri.scheme.equals("https",true)&&!next.scheme.equals("https",true))
+                        throw java.io.IOException("Insecure poster redirect")
+                    address=next.toString()
+                    return@repeat
+                }
+                if(status!=200)throw java.io.IOException("poster_http_"+status)
+                val limit=8L*1024*1024
+                if(conn.contentLengthLong>limit)throw java.io.IOException("Poster payload exceeds limit")
+                val bytes=conn.inputStream.use{input->
+                    val out=java.io.ByteArrayOutputStream()
+                    val received=ThumbnailPayloadLimit.copy(input,out,limit)
+                    ThumbnailPayloadLimit.requireComplete(status,conn.contentLengthLong,received)
+                    out.toByteArray()
+                }
+                val mime=conn.contentType.orEmpty().lowercase()
+                require(mime.startsWith("image/")||bytes.take(2)==listOf(0xff.toByte(),0xd8.toByte())||
+                    (bytes.size>=12&&String(bytes,0,4)=="RIFF"&&String(bytes,8,4)=="WEBP")||
+                    (bytes.size>=8&&bytes[0]==0x89.toByte()&&bytes[1]==0x50.toByte())){
+                    "Publisher returned non-image bytes"
+                }
+                return ImageDecoder.decodeBitmap(ImageDecoder.createSource(java.nio.ByteBuffer.wrap(bytes))){decoder,info,_->
+                    require(info.size.width in 1..20_000&&info.size.height in 1..20_000)
+                    val (width,height)=RemotePreviewSize.fit(info.size.width,info.size.height,1440)
+                    decoder.setTargetSize(width,height)
+                    decoder.allocator=ImageDecoder.ALLOCATOR_SOFTWARE
+                    decoder.setOnPartialImageListener{false}
+                }
+            }finally{conn.disconnect()}
         }
+        throw java.io.IOException("Too many poster redirects")
     }
 }

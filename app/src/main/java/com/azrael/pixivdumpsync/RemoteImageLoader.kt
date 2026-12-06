@@ -146,7 +146,7 @@ object RemoteImageLoader {
                         // Old cache keys did not carry an account scope.
                         // Import only exact URL bytes in an unbound public
                         // context; never attach ambiguous bytes to a login.
-                        val legacy=if(access.public && old.isFile)
+                        val legacy=if(access.isPublic && old.isFile)
                             decodeSampled(old,1440) else null
                         val pixels=legacy?:fetchPreview(app,url,referer,preserveOriginal)
                         if(!AcquisitionPreviewCache.stillCurrent(app,url,referer,access)){

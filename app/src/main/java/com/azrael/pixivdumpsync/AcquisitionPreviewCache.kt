@@ -12,7 +12,7 @@ import java.util.Locale
  * identity. Never persist raw cookies or use a cached login's pixels for
  * another connection. Compute access on the preview worker, not the UI. */
 internal object AcquisitionPreviewCache {
-    data class Access(val namespace:String,val public:Boolean)
+    data class Access(val namespace:String,val isPublic:Boolean)
 
     private fun origin(url:String):String=runCatching{
         val uri=URI(url)
@@ -56,7 +56,7 @@ internal object AcquisitionPreviewCache {
     }
 
     fun stillCurrent(context:Context,url:String,referer:String?,access:Access):Boolean=
-        runCatching{access(context,url,referer)==access}.getOrDefault(false)
+        runCatching{this.access(context,url,referer)==access}.getOrDefault(false)
 
     fun identity(kind:String,url:String,referer:String?,access:Access):String=
         FgDerivedPreviewCache.identity("acquisition",kind,origin(referer.orEmpty()),
