@@ -2879,7 +2879,10 @@ class AppViewModel : ViewModel() {
                 errorMessage = "Enter a valid two-letter canonical tag ID, e.g. HC001.")
             return
         }
+        if (_uiState.value.reviewActionBusy) return
+        _uiState.value = _uiState.value.copy(reviewActionBusy = true)
         runIoAction {
+            try {
             val ok = StandaloneRuntime.correctImageTag(imageId, canonicalId, include, subjectIndex)
             if (ok) refreshViewerDetails(imageId)
             val refreshed = if (ok) StandaloneRuntime.getReviewQueue() else emptyList()
@@ -2891,6 +2894,11 @@ class AppViewModel : ViewModel() {
                     } else "Select the correct character before editing its tags, or verify this canonical ID.",
                     errorMessage = if (ok) null else "Unable to correct tag $canonicalId.",
                 )
+            }
+            } finally {
+                withContext(Dispatchers.Main) {
+                    _uiState.value = _uiState.value.copy(reviewActionBusy = false)
+                }
             }
         }
     }

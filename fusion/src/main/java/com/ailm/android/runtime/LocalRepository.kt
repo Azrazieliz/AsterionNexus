@@ -903,17 +903,14 @@ class LocalRepository(
                 val missingArray = liveProfile.optJSONArray("canonical_missing_families")
                 val missingFamilies = (0 until (missingArray?.length() ?: 0))
                     .map { missingArray!!.optString(it) }.filter(String::isNotBlank)
-                val firstMissing = liveProfile.optString("canonical_first_missing_family", "")
-                // Stale first-pass errors must not obscure the actual next
+                 // Stale first-pass errors must not obscure the actual next
                 // required family after the user corrects an earlier field.
                 val originalReason = cursor.getString(5).orEmpty()
                 val visibleReason = if (cursor.getInt(17) == 1) {
                     "The provider identity at this path changed. Previous recognition is retained; the current file cannot be shown as that original."
                 } else if (cursor.getString(4) in setOf("character_resolution", "visual_observation_review") && missingFamilies.isNotEmpty()) {
-                    "Next required Fusion family: " +
-                        firstMissing.ifBlank { missingFamilies.first() } +
-                        ". Remaining: " + missingFamilies.joinToString(", ") +
-                        ". Review the affected subject to continue."
+                    "Recognition requires evidence for " + missingFamilies.size +
+                        " unresolved families. Existing observations are retained. Review the recorded evidence first."
                 } else originalReason
                 val currentUri=cursor.getString(1).orEmpty()
                 rows += mapOf(
@@ -954,6 +951,7 @@ class LocalRepository(
                     "family_coverage" to runCatching {
                         liveProfile.optJSONArray("taxonomy_family_coverage")?.toString() ?: "[]"
                     }.getOrDefault("[]"),
+                    "deferred_scored_tags" to (liveProfile.optJSONArray("taxonomy_deferred_tags")?.toString() ?: "[]"),
                     "subject_detection_status" to runCatching {
                         liveProfile.optString("native_subject_detection_status", "")
                     }.getOrDefault(""),
