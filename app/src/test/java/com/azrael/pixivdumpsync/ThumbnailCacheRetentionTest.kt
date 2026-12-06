@@ -6,7 +6,7 @@ import java.io.File
 import java.nio.file.Files
 
 class ThumbnailCacheRetentionTest {
-    @Test fun prunesOnlyOldHashedThumbnailFilesWithoutTouchingActiveOrUserFiles() {
+    @Test fun retainsCommittedThumbnailsEvenAboveFormerQuota() {
         val root=Files.createTempDirectory("asterion-preview-cap-test-").toFile()
         try {
             val now=System.currentTimeMillis()
@@ -24,9 +24,9 @@ class ThumbnailCacheRetentionTest {
             }
             val count=ThumbnailCacheRetention.prune(root,active,
                 maxBytes=22L,maxEntries=1,now=now)
-            assertEquals(2,count)
-            assertFalse(oldest.exists())
-            assertFalse(middle.exists())
+            assertEquals(0,count)
+            assertTrue(oldest.exists())
+            assertTrue(middle.exists())
             assertTrue(active.exists())
             assertTrue(original.exists())
         } finally { root.deleteRecursively() }
@@ -44,7 +44,7 @@ class ThumbnailCacheRetentionTest {
             }
             ThumbnailCacheRetention.prune(root,active,32,1,now)
             assertTrue(active.exists())
-            assertFalse(other.exists())
+            assertTrue(other.exists())
         } finally { root.deleteRecursively() }
     }
     @Test fun rejectsOversizedThumbnailWithoutWritingTheOverflowChunk() {

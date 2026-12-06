@@ -11,12 +11,6 @@ import java.net.URL
 import java.security.MessageDigest
 import java.util.concurrent.RejectedExecutionException
 
-/**
- * The cache contains re-fetchable *previews only*, never original downloaded
- * media. Prune by last use; files recently created by concurrent preview
- * requests are retained to avoid interfering with active writes. No other
- * application directory or resumable transfer is ever touched.
- */
 /** Refuse oversized preview payloads before they fill private storage.
  * Downloads are separate and are never subject to this thumbnail limit.
  */
@@ -44,7 +38,6 @@ internal object ThumbnailPayloadLimit {
 }
 
 internal object ThumbnailCacheRetention {
-    private val hashedName=Regex("^[a-f0-9]{64}$")
     private val pendingName=Regex("^[a-f0-9]{64}\\.part$")
     fun prune(dir:File,protected:File,maxBytes:Long=256L*1024*1024,
               maxEntries:Int=2500,now:Long=System.currentTimeMillis()):Int {
@@ -60,22 +53,8 @@ internal object ThumbnailCacheRetention {
                 now-entry.lastModified()>600_000L && entry.delete())
                 removed++
         }
-        val entries=files.filter{
-            it.isFile && hashedName.matches(it.name)
-        }.sortedWith(compareBy<File>{it.lastModified()}.thenBy{it.name})
-        var total=entries.sumOf{it.length().coerceAtLeast(0L)}
-        var count=entries.size
-        for(entry in entries){
-            if(total<=maxBytes && count<=maxEntries)break
-            if(entry.absolutePath==protected.absolutePath ||
-                now-entry.lastModified()<120_000L)continue
-            val size=entry.length().coerceAtLeast(0L)
-            if(entry.delete()){
-                total=(total-size).coerceAtLeast(0L)
-                count--
-                removed++
-            }
-        }
+        // The size/entry limits are retained for call compatibility only.
+        // Committed previews must not be deleted to meet an arbitrary quota.
         return removed
     }
 }
@@ -101,16 +80,6 @@ internal object RemotePreviewSize {
 enum class RemotePreviewState{LOADING,READY,UNAVAILABLE}
 
 object RemoteImageLoader {
-    private val trimLock=Any()
-    @Volatile private var lastTrimAt:Long=0L
-    private fun trimPreviewCache(dir:File,active:File){
-        val now=android.os.SystemClock.elapsedRealtime()
-        synchronized(trimLock){
-            if(lastTrimAt!=0L && now-lastTrimAt<90_000L)return
-            lastTrimAt=now
-            runCatching{ThumbnailCacheRetention.prune(dir,active)}
-        }
-    }
     // Creator/gallery screens also present more than 96 cards. Never evict
     // the earliest visible thumbnails merely because later rows are queued.
     private val executor = PreviewLoadExecutor.create(4).apply{
@@ -148,18 +117,13 @@ object RemoteImageLoader {
         val measured=maxOf(imageView.width,imageView.height,
             imageView.layoutParams?.width?:0,imageView.layoutParams?.height?:0)
         val targetPx=RemotePreviewSize.bucket(maxOf(requestedPx,measured),preserveOriginal)
-        val imageKey=(if(preserveOriginal)"original-card:" else "preview:")+targetPx+":"+url
+        val imageKey=(if(preserveOriginal)"original-card:" else "preview:")+targetPx+":"+referer+":"+url
         if (imageView.tag != null && imageView.tag != imageKey)
             imageView.setImageDrawable(null)
         imageView.tag = imageKey
         val app=context.applicationContext
         val target=java.lang.ref.WeakReference(imageView)
 
-        memory.get(imageKey)?.let {
-            imageView.setImageBitmap(it)
-            onState?.invoke(RemotePreviewState.READY)
-            return
-        }
         onState?.invoke(RemotePreviewState.LOADING)
 
         fun schedule(){
@@ -168,97 +132,37 @@ object RemoteImageLoader {
             // A list refresh can rebind this view to another artist while a
             // request waits in the executor. Never fetch or paint stale work.
             if (target.get()?.let{it.tag==imageKey&&it.isAttachedToWindow}!=true) return@execute
-            // The same thumbnail may occur on multiple cards in a refresh.
-            // Coalesce cache writes by URL without serializing all thumbnails.
-            // Both full-proportion and compact cards share the same disk file.
-            // Serialize by URL so they cannot race over its .part cache file.
-            val bitmap = FileSaveLockPolicy.forFilename("thumbnail:"+url) {
-                memory.get(imageKey) ?: runCatching {
-                val dir = File(app.cacheDir, "kuroha_images").apply { mkdirs() }
-                val file = File(dir, sha256(url))
-
-                if (!file.exists() || file.length() <= 0L) {
-                    NetworkCookies.install(app)
-                    val proxy=com.asterion.videoflow.NetworkRoute.javaProxy(
-                        app,referer)
-                        ?:com.asterion.videoflow.NetworkRoute.javaProxy(app,url)
-                    val conn=(if(proxy!=null)URL(url).openConnection(proxy)
-                        else URL(url).openConnection()) as HttpURLConnection
-                    try {
-                        conn.instanceFollowRedirects = true
-                        conn.connectTimeout = 8_000
-                        conn.readTimeout = 14_000
-                        val mediaHost=runCatching{URL(url).host.lowercase()}.getOrDefault("")
-                        conn.setRequestProperty("User-Agent",
-                            if(mediaHost.endsWith(".pximg.net")) PixivApi.USER_AGENT
-                            else "Mozilla/5.0 (Linux; Android 17; Mobile) AppleWebKit/537.36 Chrome/125.0.0.0 Mobile Safari/537.36")
-                        val resolvedReferer=when{
-                            mediaHost=="pbs.twimg.com" || mediaHost.endsWith(".twimg.com") ->
-                                "https://x.com/"
-                            mediaHost=="i.pximg.net" || mediaHost.endsWith(".pximg.net") ->
-                                "https://www.pixiv.net/"
-                            (mediaHost=="mitaku.net" ||
-                                mediaHost.endsWith(".mitaku.net")) &&
-                                SiteControls.key(referer)=="kiutaku.com" ->
-                                // Verified: image CDN returns HTTP 403 with
-                                // kiutaku.com Referer and HTTP 200 with its
-                                // own publishing host. Do not send unrelated
-                                // site cookies; only correct the public header.
-                                "https://mitaku.net/"
-                            else->referer
+            // The common verified WebP store coalesces disk and source work.
+            // One high-quality entry serves all viewport sizes. Session scope
+            // is evaluated on this worker before any memory or disk lookup.
+            val access=runCatching{AcquisitionPreviewCache.access(app,url,referer)}.getOrNull()
+            val bitmap=if(access==null)null else runCatching{
+                val identity=AcquisitionPreviewCache.identity("image",url,referer,access)
+                val displayKey=identity+":"+targetPx
+                val cached=memory.get(displayKey)
+                if(cached!=null)cached else {
+                    val full=com.openlocal.office.core.FgDerivedPreviewCache.load(app,identity,{
+                        val old=File(File(app.cacheDir,"kuroha_images"),sha256(url))
+                        // Old cache keys did not carry an account scope.
+                        // Import only exact URL bytes in an unbound public
+                        // context; never attach ambiguous bytes to a login.
+                        val legacy=if(access.public && old.isFile)
+                            decodeSampled(old,1440) else null
+                        val pixels=legacy?:fetchPreview(app,url,referer,preserveOriginal)
+                        if(!AcquisitionPreviewCache.stillCurrent(app,url,referer,access)){
+                            pixels.recycle()
+                            throw java.io.IOException("Preview account changed")
                         }
-                        conn.setRequestProperty("Referer", resolvedReferer)
-                        conn.setRequestProperty(
-                            "Accept",
-                            "image/avif,image/webp,image/apng,image/*,*/*;q=0.8"
-                        )
-
-                        conn.setRequestProperty("Accept-Encoding","identity")
-                        val code = conn.responseCode
-                        if (code != 200 ||
-                            !conn.contentType.orEmpty().startsWith("image/",true)) {
-                            return@runCatching null
-                        }
-
-                        // Cache only a bounded, fully received preview.
-                        // The old unbounded copyTo could cache a huge image or
-                        // leave a partial hashed file after a network failure.
-                        val maxPreviewBytes=if(preserveOriginal)
-                            64L*1024*1024 else 24L*1024*1024
-                        if(conn.contentLengthLong>maxPreviewBytes)
-                            return@runCatching null
-                        val temporary=File(dir,file.name+".part")
-                        try{
-                            val received=temporary.outputStream().buffered().use { output ->
-                                conn.inputStream.use { input ->
-                                    ThumbnailPayloadLimit.copy(input,output,maxPreviewBytes)
-                                }
-                            }
-                            ThumbnailPayloadLimit.requireComplete(code,conn.contentLengthLong,received)
-                            if(!temporary.renameTo(file)){
-                                throw java.io.IOException("Cannot commit preview cache")
-                            }
-                        }finally{
-                            temporary.delete()
-                        }
-                    } finally {
-                        runCatching { conn.disconnect() }
-                    }
+                        com.openlocal.office.core.FgDerivedPreviewCache.Produced(pixels,true)
+                    },true) ?: throw java.io.IOException("Preview not retained")
+                    val (width,height)=RemotePreviewSize.fit(full.width,full.height,targetPx)
+                    val display=if(width==full.width&&height==full.height)full
+                        else Bitmap.createScaledBitmap(full,width,height,true)
+                    memory.put(displayKey,display)
+                    display
                 }
-
-                decodeSampled(file,targetPx)
-                    .also { decoded ->
-                        if(decoded==null)file.delete()
-                        else{
-                            file.setLastModified(System.currentTimeMillis())
-                            trimPreviewCache(dir,file)
-                        }
-                    }
-                }.getOrNull().also { ready ->
-                    // Publish the successful bitmap before releasing the
-                    // per-URL lock so other cards never redownload it.
-                    if (ready != null) memory.put(imageKey, ready)
-                }
+            }.getOrNull()?.takeIf{
+                AcquisitionPreviewCache.stillCurrent(app,url,referer,access)
             }
 
             target.get()?.post{
@@ -284,6 +188,49 @@ object RemoteImageLoader {
             }
             override fun onViewDetachedFromWindow(v:android.view.View)=Unit
         })
+    }
+
+    private fun fetchPreview(app:Context,url:String,referer:String,preserveOriginal:Boolean):Bitmap {
+        val dir=File(app.cacheDir,"nexus_preview_staging")
+        if(!dir.isDirectory&&!dir.mkdirs()&&!dir.isDirectory)
+            throw java.io.IOException("Preview staging unavailable")
+        val temporary=File.createTempFile("image-", ".part",dir)
+        try{
+            NetworkCookies.install(app)
+            val proxy=com.asterion.videoflow.NetworkRoute.javaProxy(app,referer)
+                ?:com.asterion.videoflow.NetworkRoute.javaProxy(app,url)
+            val conn=(if(proxy!=null)URL(url).openConnection(proxy)
+                else URL(url).openConnection()) as HttpURLConnection
+            try{
+                conn.instanceFollowRedirects=true
+                conn.connectTimeout=8_000
+                conn.readTimeout=14_000
+                val mediaHost=runCatching{URL(url).host.lowercase()}.getOrDefault("")
+                conn.setRequestProperty("User-Agent",
+                    if(mediaHost.endsWith(".pximg.net"))PixivApi.USER_AGENT
+                    else "Mozilla/5.0 (Linux; Android) AppleWebKit/537.36 Chrome/125.0.0.0 Mobile Safari/537.36")
+                val resolvedReferer=when{
+                    mediaHost=="pbs.twimg.com"||mediaHost.endsWith(".twimg.com")->"https://x.com/"
+                    mediaHost=="i.pximg.net"||mediaHost.endsWith(".pximg.net")->"https://www.pixiv.net/"
+                    (mediaHost=="mitaku.net"||mediaHost.endsWith(".mitaku.net"))&&
+                        SiteControls.key(referer)=="kiutaku.com"->"https://mitaku.net/"
+                    else->referer
+                }
+                conn.setRequestProperty("Referer",resolvedReferer)
+                conn.setRequestProperty("Accept","image/avif,image/webp,image/apng,image/*,*/*;q=0.8")
+                conn.setRequestProperty("Accept-Encoding","identity")
+                val code=conn.responseCode
+                if(code!=200||!conn.contentType.orEmpty().startsWith("image/",true))
+                    throw java.io.IOException("Preview HTTP "+code)
+                val limit=if(preserveOriginal)64L*1024*1024 else 24L*1024*1024
+                if(conn.contentLengthLong>limit)throw java.io.IOException("Preview payload exceeds limit")
+                val received=temporary.outputStream().buffered().use{output->
+                    conn.inputStream.use{input->ThumbnailPayloadLimit.copy(input,output,limit)}
+                }
+                ThumbnailPayloadLimit.requireComplete(code,conn.contentLengthLong,received)
+            }finally{conn.disconnect()}
+            return decodeSampled(temporary,1440)?:throw java.io.IOException("Preview decode failed")
+        }finally{temporary.delete()}
     }
 
     private fun decodeSampled(file:File,targetPx:Int):Bitmap?=try{
