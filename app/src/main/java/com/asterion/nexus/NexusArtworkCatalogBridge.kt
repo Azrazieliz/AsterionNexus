@@ -69,13 +69,12 @@ object NexusArtworkCatalogBridge {
                         return@use
                     }
                     generation = snapshot.toLong()
-                    if(slice.complete&&store.accountAlreadyComplete(account,snapshot,slice.revision)&&
+                    if(slice.complete&&store.stableDeltaAlreadyComplete(account,snapshot,slice.revision)&&
                         index.artworkCatalogComplete(snapshot,slice.revision)){
                         completed++
                         return@use
                     }
-                    var cursor = if(slice.complete)store.beginAccount(account,snapshot,sourceRevision=slice.revision) else ""
-                    var delta = if(!slice.complete)store.beginDeltaAccount(account,snapshot) else null
+                    var delta = store.beginStableDeltaAccount(account,snapshot)
                     // Bound Core intake independently from provider scanning.
                     // A previously committed large catalogue cannot consume
                     // the entire automation worker before any inference.
@@ -85,8 +84,7 @@ object NexusArtworkCatalogBridge {
                     while (pages<16&&android.os.SystemClock.elapsedRealtime()<intakeDeadline) {
                         if (!allowed()) throw InterruptedIOException("Catalogue preparation interrupted or account disconnected")
                         if(slice.complete&&!index.artworkCatalogComplete(snapshot,slice.revision))break
-                        val page = if(delta!=null)index.artworkMetadataDeltaPage(snapshot,delta.revision,delta.path,256)
-                            else index.artworkMetadataPage(snapshot,cursor,256)
+                        val page = index.artworkMetadataChangesPage(snapshot,delta.revision,delta.path,256)
                         if (page.isEmpty()){exhausted=true;break}
                         val entries = page.map { item ->
                             NexusArtworkCatalogEntry(account, item.path, item.fsId,
@@ -94,11 +92,10 @@ object NexusArtworkCatalogBridge {
                                 FgTeraboxDocumentsProvider.folderUriForAccount(account, "/").toString(),
                                 FgTeraboxDocumentsProvider.folderUriForAccount(account, item.parent).toString(),
                                 item.name, FgTeraboxClient.mime(item.name), item.size, item.modified, item.checksum,
-                                NexusFolderPolicy.visible("Gallery", item.path, FgTeraboxClient.mime(item.name), false),item.revision)
+                                NexusFolderPolicy.visible("Gallery", item.path, FgTeraboxClient.mime(item.name), false),item.revision,item.removed)
                         }
-                        val result = if(delta!=null)store.importDeltaPage(account,snapshot,delta,entries,::allowed)
-                            else store.importPage(account,snapshot,cursor,entries,::allowed)
-                        if(delta!=null)delta=NexusArtworkCatalogStore.DeltaCursor.parse(result.cursor) else cursor=result.cursor
+                        val result = store.importDeltaPage(account,snapshot,delta,entries,::allowed)
+                        delta=NexusArtworkCatalogStore.DeltaCursor.parse(result.cursor)
                         pages++
                         registered += result.registered
                         changed += result.changed
@@ -110,7 +107,7 @@ object NexusArtworkCatalogBridge {
                     if (!allowed()) throw InterruptedIOException("Catalogue preparation interrupted or account disconnected")
                     if(slice.complete && exhausted && index.finalizeArtworkCatalog(snapshot,slice.revision) {
                             if(!allowed())throw InterruptedIOException("Catalogue preparation interrupted")
-                            store.finishAccount(account,snapshot,slice.revision)
+                            store.finishStableDeltaAccount(account,snapshot,slice.revision)
                         }){
                         completed++
                     }else{

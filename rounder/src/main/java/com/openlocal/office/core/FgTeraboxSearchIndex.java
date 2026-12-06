@@ -55,7 +55,7 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
         this(context,cloud,null,listener);
     }
     public FgTeraboxSearchIndex(Context context,FgTeraboxClient cloud,String scope,Listener listener) {
-        super(context.getApplicationContext(),"rounder-terabox-search-v1.db",null,10);
+        super(context.getApplicationContext(),"rounder-terabox-search-v1.db",null,11);
         this.cloud=cloud;
         this.context=context.getApplicationContext();
         this.boundScope=scope;
@@ -78,6 +78,12 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
         db.execSQL("CREATE INDEX objects_preview ON objects(scope,generation,kind,preview_missing)");
         db.execSQL("CREATE TABLE preview_marks (scope TEXT NOT NULL, path TEXT NOT NULL, marked INTEGER NOT NULL DEFAULT 1, PRIMARY KEY(scope,path))");
         createIncrementalTables(db);
+        createRemovalTable(db);
+    }
+    private static void createRemovalTable(SQLiteDatabase db){
+        db.execSQL("CREATE TABLE removed_objects(scope TEXT NOT NULL,generation INTEGER NOT NULL,path TEXT NOT NULL,name TEXT NOT NULL,parent TEXT NOT NULL,kind TEXT NOT NULL,size INTEGER,modified INTEGER,fs_id INTEGER NOT NULL,checksum TEXT,source_revision INTEGER NOT NULL,removal_revision INTEGER NOT NULL,marked INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(scope,generation,path,removal_revision))");
+        db.execSQL("CREATE INDEX removed_artwork_delta ON removed_objects(scope,generation,kind,removal_revision,path)");
+        db.execSQL("CREATE TABLE catalogue_removals(scope TEXT PRIMARY KEY,removed INTEGER NOT NULL DEFAULT 0)");
     }
     private static void createIncrementalTables(SQLiteDatabase db){
         db.execSQL("CREATE TABLE directory_checks(scope TEXT NOT NULL,path TEXT NOT NULL,checked_at INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(scope,path))");
@@ -147,6 +153,7 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
                 "SELECT o.scope,o.path,a.completed_at FROM objects o JOIN accounts a ON a.scope=o.scope AND a.active=o.generation WHERE o.folder=1");
             db.execSQL("UPDATE accounts SET next_probe_at=? WHERE active>0",new Object[]{System.currentTimeMillis()+DIRECTORY_PROBE_INTERVAL_MS});
         }
+        if(oldVersion<11)createRemovalTable(db);
     }
     private static final class State {
         int active,building;
@@ -688,10 +695,12 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
     public static final class ArtworkMetadata {
         public final String path,name,parent,checksum;
         public final long size,modified,fsId,revision;
+        public final boolean removed;
         ArtworkMetadata(Cursor row){
             path=row.getString(0);name=row.getString(1);parent=row.getString(2);
             size=row.getLong(3);modified=row.getLong(4);fsId=row.getLong(5);
             checksum=row.isNull(6)?"":row.getString(6);revision=row.getLong(7);
+            removed=row.getColumnCount()>8&&row.getInt(8)!=0;
         }
     }
     /** Full-catalogue keyset page, independent of the visible search-page cap.
@@ -739,6 +748,34 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
         cloud.requireScope(scope);
         if(!readableArtworkGeneration(scope,generation,true))
             throw new java.io.IOException("Catalogue snapshot changed; retry metadata preparation");
+        return result;
+    }
+
+    /** Revision-ordered upserts and confirmed removals. A missing listing
+     * entry never produces a removal event. This is the Core intake contract
+     * for the stable account catalogue, not a second media index. */
+    public java.util.List<ArtworkMetadata> artworkMetadataChangesPage(int generation,long afterRevision,String afterPath,int limit)throws java.io.IOException{
+        String scope=connectedScope();
+        if(scope.isEmpty())throw new java.io.IOException("Catalogue account unavailable");
+        cloud.requireScope(scope);
+        if(!readableArtworkGeneration(scope,generation,true))
+            throw new java.io.IOException("Catalogue identity changed; retry metadata preparation");
+        ArrayList<ArtworkMetadata> result=new ArrayList<>();
+        String seq=Long.toString(afterRevision),path=afterPath==null?"":afterPath,gen=Integer.toString(generation);
+        try(Cursor rows=getReadableDatabase().rawQuery(
+            "SELECT path,name,parent,size,modified,fs_id,checksum,intake_revision,0 AS removed FROM objects "+
+            "WHERE scope=? AND generation=? AND kind='image' AND folder=0 AND size>0 "+
+            "AND (intake_revision>? OR (intake_revision=? AND path>?)) "+
+            "UNION ALL SELECT path,name,parent,size,modified,fs_id,checksum,removal_revision AS intake_revision,1 AS removed FROM removed_objects "+
+            "WHERE scope=? AND generation=? AND kind='image' AND size>0 "+
+            "AND (removal_revision>? OR (removal_revision=? AND path>?)) "+
+            "ORDER BY intake_revision,path COLLATE BINARY LIMIT ?",
+            new String[]{scope,gen,seq,seq,path,scope,gen,seq,seq,path,Integer.toString(Math.max(1,Math.min(256,limit)))})){
+            while(rows.moveToNext())result.add(new ArtworkMetadata(rows));
+        }
+        cloud.requireScope(scope);
+        if(!readableArtworkGeneration(scope,generation,true))
+            throw new java.io.IOException("Catalogue identity changed; retry metadata preparation");
         return result;
     }
 
@@ -1241,18 +1278,30 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
         SQLiteDatabase db=getWritableDatabase();
         db.beginTransactionNonExclusive();
         try{
+            State latest=state(db,expectedScope);
+            int gen=latest.active>0?latest.active:latest.building;
+            if(gen<=0){db.setTransactionSuccessful();return;}
+            long revision=advanceRevision(db,expectedScope);
             String where="scope=? AND (path=? OR "+
                 "(substr(path,1,length(?))=? AND "+
                 "substr(path,length(?)+1,1)='/'))";
-            Object[] args=new Object[]{expectedScope,oldPath,oldPath,oldPath,oldPath};
-            db.execSQL("DELETE FROM objects WHERE "+where,args);
-            db.execSQL("DELETE FROM preview_marks WHERE "+where,args);
-            db.execSQL("DELETE FROM pending WHERE "+where,args);
-            State latest=state(db,expectedScope);
-            int gen=latest.active>0?latest.active:latest.building;
-            db.execSQL("DELETE FROM directory_checks WHERE "+where,args);
-            db.execSQL("DELETE FROM scan_seen WHERE "+where,args);
-            db.execSQL("UPDATE accounts SET indexed=(SELECT COUNT(*) FROM objects WHERE scope=? AND generation=?),intake_revision=intake_revision+1 WHERE scope=?",new Object[]{expectedScope,gen,expectedScope});
+            String[] args=new String[]{expectedScope,oldPath,oldPath,oldPath,oldPath};
+            String objectWhere=where+" AND generation=?";
+            String[] objectArgs=new String[]{expectedScope,oldPath,oldPath,oldPath,oldPath,Integer.toString(gen)};
+            // Keep historical identity and manual preview evidence; remove
+            // only the current catalogue location confirmed by the operation.
+            db.execSQL("INSERT OR REPLACE INTO removed_objects(scope,generation,path,name,parent,kind,size,modified,fs_id,checksum,source_revision,removal_revision,marked) "+
+                "SELECT scope,generation,path,name,parent,kind,size,modified,fs_id,checksum,intake_revision,?,COALESCE((SELECT marked FROM preview_marks m WHERE m.scope=objects.scope AND m.path=objects.path),0) "+
+                "FROM objects WHERE "+objectWhere,
+                new Object[]{revision,expectedScope,oldPath,oldPath,oldPath,oldPath,gen});
+            int removed=db.delete("objects",objectWhere,objectArgs);
+            db.delete("preview_marks",where,args);
+            db.delete("pending",where,args);
+            db.delete("directory_checks",where,args);
+            db.delete("scan_seen",where,args);
+            db.execSQL("UPDATE accounts SET indexed=MAX(0,indexed-?) WHERE scope=?",new Object[]{removed,expectedScope});
+            db.execSQL("INSERT OR IGNORE INTO catalogue_removals(scope) VALUES(?)",new Object[]{expectedScope});
+            db.execSQL("UPDATE catalogue_removals SET removed=removed+? WHERE scope=?",new Object[]{removed,expectedScope});
             invalidateDirectory(db,expectedScope,gen,parentPath(oldPath));
             db.setTransactionSuccessful();
         }finally{db.endTransaction();}
@@ -1273,22 +1322,23 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
             State latest=state(db,expectedScope);
             if(latest.active<=0&&latest.building<=0){db.setTransactionSuccessful();return;}
             long revision=advanceRevision(db,expectedScope);
+            int gen=latest.active>0?latest.active:latest.building;
             // SQL expressions use original row values; descendants first
             // avoids temporarily hiding them behind a renamed parent.
             db.execSQL("UPDATE objects SET "+
                 "path=? || substr(path,length(?)+1),"+
                 "parent=CASE WHEN parent=? THEN ? ELSE "+
-                "? || substr(parent,length(?)+1) END,intake_revision=? WHERE "+childWhere,
+                "? || substr(parent,length(?)+1) END,intake_revision=? WHERE "+childWhere+" AND generation=?",
                 new Object[]{newPath,oldPath,oldPath,newPath,
-                    newPath,oldPath,revision,expectedScope,oldPath,oldPath,oldPath});
+                    newPath,oldPath,revision,expectedScope,oldPath,oldPath,oldPath,gen});
             db.execSQL("UPDATE objects SET path=?,parent=?,name=?,needle=?,intake_revision=? "+
-                "WHERE scope=? AND path=?",
+                "WHERE scope=? AND path=? AND generation=?",
                 new Object[]{newPath,parent,name,name.toLowerCase(Locale.ROOT),revision,
-                    expectedScope,oldPath});
+                    expectedScope,oldPath,gen});
             // A rename can change a file extension. Preserve its provider
             // identity, but don't retain an obsolete media classification.
-            db.execSQL("UPDATE objects SET kind=CASE WHEN folder=1 THEN 'folder' ELSE ? END WHERE scope=? AND path=?",
-                new Object[]{category(name),expectedScope,newPath});
+            db.execSQL("UPDATE objects SET kind=CASE WHEN folder=1 THEN 'folder' ELSE ? END WHERE scope=? AND path=? AND generation=?",
+                new Object[]{category(name),expectedScope,newPath,gen});
             db.execSQL("UPDATE preview_marks SET "+
                 "path=? || substr(path,length(?)+1) WHERE "+childWhere,
                 new Object[]{newPath,oldPath,expectedScope,oldPath,oldPath,oldPath});
@@ -1306,7 +1356,6 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
                 new Object[]{expectedScope,oldPath,oldPath,oldPath});
             db.execSQL("UPDATE pending SET page=1,epoch=epoch+1 WHERE scope=? AND (path=? OR substr(path,1,length(?)+1)=? || '/')",
                 new Object[]{expectedScope,newPath,newPath,newPath});
-            int gen=latest.active>0?latest.active:latest.building;
             invalidateDirectory(db,expectedScope,gen,parentPath(oldPath));
             if(!parentPath(oldPath).equals(parent))invalidateDirectory(db,expectedScope,gen,parent);
             db.setTransactionSuccessful();

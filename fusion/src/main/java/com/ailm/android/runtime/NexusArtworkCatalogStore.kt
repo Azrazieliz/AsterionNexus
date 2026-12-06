@@ -23,6 +23,7 @@ data class NexusArtworkCatalogEntry(
     val checksum: String = "",
     val eligible: Boolean = true,
     val intakeRevision: Long = 0L,
+    val removed: Boolean = false,
 )
 
 /** Joins Nexus's existing catalogue to the retained Core image identities.
@@ -210,6 +211,66 @@ class NexusArtworkCatalogStore(private val database: LocalDatabase) {
     fun beginDeltaAccount(account:String,generation:Int):DeltaCursor =
         DeltaCursor.parse(beginAccountPolicy(account,generation,"partial-delta\n",true,true))
 
+    private fun stablePolicy() = "stable-delta\n"+disabledFolders().joinToString("\n")
+    // Every legal source path starts with '/'. This sentinel is strictly
+    // after every path at the completed revision, including Unicode names.
+    private fun watermark(revision:Long)=DeltaCursor(revision,"\uFFFF")
+    fun stableDeltaAlreadyComplete(account:String,generation:Int,revision:Long):Boolean =
+        database.readableDatabase.rawQuery(
+            "SELECT 1 FROM nexus_artwork_catalog_accounts WHERE account=? AND generation=? AND authorized=1 AND complete=1 AND policy=? AND cursor_path=?",
+            arrayOf(account,generation.toString(),stablePolicy(),watermark(revision).encoded())
+        ).use{it.moveToFirst()}
+
+    /** One revision cursor survives both partial and completed directory
+     * checks. Convert a proven legacy completion directly to a watermark;
+     * only an unknown legacy cursor or changed explicit scope needs replay. */
+    fun beginStableDeltaAccount(account:String,generation:Int):DeltaCursor {
+        require(accountPattern.matches(account)&&generation>0)
+        val policy=stablePolicy()
+        val roots=policy.substringAfter('\n')
+        val db=database.writableDatabase
+        db.beginTransactionNonExclusive()
+        try{
+            var saved=""
+            db.rawQuery("SELECT generation,cursor_path,complete,policy,authorized FROM nexus_artwork_catalog_accounts WHERE account=?",arrayOf(account)).use{row->
+                check(row.moveToFirst()&&row.getInt(4)==1){"Catalogue account is not authorized"}
+                if(row.getInt(0)==generation){
+                    val old=row.getString(3)
+                    if(old==policy||old=="partial-delta\n"+roots)saved=row.getString(1)
+                    else if(row.getInt(2)==1&&old.startsWith("complete\nsource_revision=")){
+                        val source=old.substringAfter("source_revision=").substringBefore('\n').toLongOrNull()
+                        if(source!=null&&source>=0&&old==completePrefix(source)+roots)saved=watermark(source).encoded()
+                    }
+                }
+            }
+            db.execSQL("UPDATE nexus_artwork_catalog_accounts SET generation=?,cursor_path=?,complete=0,policy=?,updated_at_ms=? WHERE account=?",
+                arrayOf(generation,saved,policy,System.currentTimeMillis(),account))
+            db.setTransactionSuccessful()
+            return DeltaCursor.parse(saved)
+        }finally{db.endTransaction()}
+    }
+
+    /** The caller holds the source catalogue revision lease. Absence of a
+     * row in this delta is not deletion evidence; only removal events revoke
+     * individual bindings. Retain all manual and recognition history. */
+    fun finishStableDeltaAccount(account:String,generation:Int,revision:Long){
+        require(revision>=0)
+        val policy=stablePolicy()
+        val db=database.writableDatabase
+        db.beginTransactionNonExclusive()
+        try{
+            val cursor=db.rawQuery("SELECT cursor_path FROM nexus_artwork_catalog_accounts WHERE account=? AND authorized=1 AND generation=? AND policy=? AND complete=0",
+                arrayOf(account,generation.toString(),policy)).use{row->
+                check(row.moveToFirst()){"Catalogue delta or authorization changed"}
+                DeltaCursor.parse(row.getString(0))
+            }
+            check(cursor.revision<=revision){"Catalogue revision regressed during intake"}
+            db.execSQL("UPDATE nexus_artwork_catalog_accounts SET cursor_path=?,complete=1,updated_at_ms=? WHERE account=? AND generation=? AND authorized=1",
+                arrayOf(watermark(revision).encoded(),System.currentTimeMillis(),account,generation))
+            db.setTransactionSuccessful()
+        }finally{db.endTransaction()}
+    }
+
     private fun completePrefix(revision:Long?) =
         "complete\n"+(revision?.let{"source_revision=$it\n"}?:"")
 
@@ -280,11 +341,12 @@ class NexusArtworkCatalogStore(private val database: LocalDatabase) {
                 arrayOf(account, generation.toString(), after),
             ).use { if (it.moveToFirst()) it.getString(0) else null }
             check(intakePolicy != null) { "Catalogue cursor or authorization changed" }
-            check(delta==intakePolicy.startsWith("partial-delta\n")){"Catalogue cursor kind changed"}
+            val stable=intakePolicy.startsWith("stable-delta\n")
+            check(delta==(stable||intakePolicy.startsWith("partial-delta\n"))){"Catalogue cursor kind changed"}
             val tail=intakePolicy.substringAfter('\n')
             val policyRoots=if(intakePolicy.startsWith("complete\nsource_revision="))tail.substringAfter('\n') else tail
             check(policyRoots==roots.joinToString("\n")){"Artwork scope policy changed during intake"}
-            val seenGeneration = if (intakePolicy.startsWith("complete\n")) generation else -generation
+            val seenGeneration = if (stable||intakePolicy.startsWith("complete\n")) generation else -generation
             for (entry in entries) {
                 if (!keepGoing() || Thread.currentThread().isInterrupted) throw InterruptedIOException("Catalogue preparation interrupted")
                 require(entry.bytes > 0 && entry.filename.isNotBlank() && entry.mime.startsWith("image/"))
@@ -294,6 +356,15 @@ class NexusArtworkCatalogStore(private val database: LocalDatabase) {
                 require(scopedPath(entry.uri) == (account to entry.path))
                 require(documentId(entry.uri)?.substringAfterLast('.')?.toLongOrNull() == entry.bytes)
                 require(scopedPath(entry.folderUri)?.first == account && scopedPath(entry.parentUri)?.first == account)
+                if(entry.removed){
+                    check(stable){"Confirmed removals require stable revision intake"}
+                    // Both identity and last location must match. A path
+                    // reused by another file or a moved original is not revoked.
+                    db.execSQL("UPDATE nexus_artwork_catalog_bindings SET authorized=0 WHERE account=? AND path=? AND remote_id=?",
+                        arrayOf(account,entry.path,entry.remoteId))
+                    excluded++
+                    continue
+                }
                 val denied = !entry.eligible || disabled(account, entry.path, entry.folderUri, roots)
                 val bindings = db.rawQuery(
                     "SELECT image_id,path,remote_id,checksum FROM nexus_artwork_catalog_bindings WHERE account=? AND (path=? OR (remote_id>0 AND remote_id=?)) LIMIT 2",
