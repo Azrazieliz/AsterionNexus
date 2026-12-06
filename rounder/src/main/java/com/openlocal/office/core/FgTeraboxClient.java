@@ -971,6 +971,31 @@ public final class FgTeraboxClient {
         if(details.optInt("errno",0)!=0)throw new IOException("TeraBox file is inaccessible");
         return details;
     }
+    /** Independent exact-location evidence for catalogue reconciliation.
+     * Undocumented provider codes and malformed responses are NOT absence. */
+    enum PathPresence { PRESENT, ABSENT, UNKNOWN }
+    PathPresence probePathPresence(String expectedScope,String path)throws Exception{
+        String safe=safePath(path);
+        requireScope(expectedScope);
+        Map<String,String> args=new LinkedHashMap<>();
+        args.put("target",new JSONArray().put(safe).toString());args.put("dlink","0");
+        JSONObject response;
+        try{response=api("/api/filemetas",args);}
+        catch(MetadataFailure rejected){
+            if(rejected.sessionExpired)throw rejected;
+            return PathPresence.UNKNOWN;
+        }
+        requireScope(expectedScope);
+        JSONArray rows=response.optJSONArray("info");
+        if(rows==null||response.optInt("errno",Integer.MIN_VALUE)!=0)return PathPresence.UNKNOWN;
+        if(rows.length()==0)return PathPresence.ABSENT;
+        if(rows.length()!=1)return PathPresence.UNKNOWN;
+        JSONObject row=rows.optJSONObject(0);
+        if(row==null||row.optInt("errno",0)!=0||!safe.equals(row.optString("path","")))
+            return PathPresence.UNKNOWN;
+        return PathPresence.PRESENT;
+    }
+
     /** A publication destination is a DIRECTORY, not a downloadable file.
      * Metadata-only filemetas avoids requesting a nonexistent directory
      * download link. Some provider responses reject directory filemetas;

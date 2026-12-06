@@ -55,7 +55,7 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
         this(context,cloud,null,listener);
     }
     public FgTeraboxSearchIndex(Context context,FgTeraboxClient cloud,String scope,Listener listener) {
-        super(context.getApplicationContext(),"rounder-terabox-search-v1.db",null,11);
+        super(context.getApplicationContext(),"rounder-terabox-search-v1.db",null,12);
         this.cloud=cloud;
         this.context=context.getApplicationContext();
         this.boundScope=scope;
@@ -79,6 +79,12 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
         db.execSQL("CREATE TABLE preview_marks (scope TEXT NOT NULL, path TEXT NOT NULL, marked INTEGER NOT NULL DEFAULT 1, PRIMARY KEY(scope,path))");
         createIncrementalTables(db);
         createRemovalTable(db);
+        createReconciliationTables(db);
+    }
+    private static void createReconciliationTables(SQLiteDatabase db){
+        db.execSQL("CREATE INDEX IF NOT EXISTS objects_parent ON objects(scope,generation,parent,path)");
+        db.execSQL("CREATE TABLE suspect_locations(scope TEXT NOT NULL,generation INTEGER NOT NULL,path TEXT NOT NULL,parent TEXT NOT NULL,source_revision INTEGER NOT NULL,first_missing_at INTEGER NOT NULL,retry_at INTEGER NOT NULL,attempts INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(scope,generation,path))");
+        db.execSQL("CREATE INDEX suspect_due ON suspect_locations(scope,generation,retry_at,path)");
     }
     private static void createRemovalTable(SQLiteDatabase db){
         db.execSQL("CREATE TABLE removed_objects(scope TEXT NOT NULL,generation INTEGER NOT NULL,path TEXT NOT NULL,name TEXT NOT NULL,parent TEXT NOT NULL,kind TEXT NOT NULL,size INTEGER,modified INTEGER,fs_id INTEGER NOT NULL,checksum TEXT,source_revision INTEGER NOT NULL,removal_revision INTEGER NOT NULL,marked INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(scope,generation,path,removal_revision))");
@@ -154,6 +160,7 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
             db.execSQL("UPDATE accounts SET next_probe_at=? WHERE active>0",new Object[]{System.currentTimeMillis()+DIRECTORY_PROBE_INTERVAL_MS});
         }
         if(oldVersion<11)createRemovalTable(db);
+        if(oldVersion<12)createReconciliationTables(db);
     }
     private static final class State {
         int active,building;
@@ -371,6 +378,10 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
         State s=state(db,scope);
         long now=System.currentTimeMillis();
         if(s.scanRetryAt>now){progress(scope,true);return false;}
+        if(s.active>0){
+            verifySuspectLocations(db,scoped,scope,s.active,keepGoing,deadline);
+            s=state(db,scope);
+        }
         int generation=s.building;
         if(generation==0){
             String directory=null;
@@ -516,6 +527,8 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
                     }
                     db.execSQL("INSERT OR IGNORE INTO scan_seen(scope,generation,parent,path,page) VALUES(?,?,?,?,?)",
                         new Object[]{scope,generation,parent,path,task.page});
+                    db.delete("suspect_locations","scope=? AND generation=? AND path=?",
+                        new String[]{scope,Integer.toString(generation),path});
                     String kind=folder?"folder":category(name);
                     String digest=raw.optString("md5","").toLowerCase(Locale.ROOT);
                     if(!digest.matches("[0-9a-f]{32}"))digest="";
@@ -572,6 +585,14 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
                 }
             }finally{put.close();queue.close();}
             if(rows.length()<FgTeraboxClient.pageSize()){
+                // A complete directory pass nominates absent children for
+                // independent verification. Never retire on a listing miss.
+                long checkedAt=System.currentTimeMillis();
+                db.execSQL("INSERT OR IGNORE INTO suspect_locations(scope,generation,path,parent,source_revision,first_missing_at,retry_at) "+
+                    "SELECT o.scope,o.generation,o.path,o.parent,o.intake_revision,?,? FROM objects o "+
+                    "WHERE o.scope=? AND o.generation=? AND o.parent=? AND NOT EXISTS("+
+                    "SELECT 1 FROM scan_seen s WHERE s.scope=o.scope AND s.generation=o.generation AND s.parent=o.parent AND s.path=o.path)",
+                    new Object[]{checkedAt,checkedAt+60_000L,scope,generation,task.path});
                 db.execSQL("DELETE FROM pending WHERE scope=? AND generation=? AND path=?",
                     new Object[]{scope,generation,task.path});
                 db.execSQL("INSERT OR REPLACE INTO directory_checks(scope,path,checked_at) VALUES(?,?,?)",
@@ -933,6 +954,9 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
                 .put("indexed",s.indexed).put("building",s.building!=0)
                 .put("active_generation",s.active).put("intake_revision",s.intakeRevision)
                 .put("pending_pages",pending.count).put("blocked_pages",pending.blocked)
+                .put("locations_awaiting_verification",android.database.DatabaseUtils.longForQuery(getReadableDatabase(),
+                    "SELECT COUNT(*) FROM suspect_locations WHERE scope=? AND generation=?",
+                    new String[]{scope,Integer.toString(s.active)}))
                 .put("retry_at_ms",pending.nextRetry)
                 .put("generation",s.active>0?s.active:s.building).put("error",s.error).toString());
         }catch(Exception ignored){}
@@ -1015,6 +1039,8 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
                         ".".equals(name)||"..".equals(name)||path.indexOf('\\')>=0||
                         path.chars().anyMatch(Character::isISOControl)||(!folder&&size<0)||!seen.add(path))
                         throw new IncompleteListing();
+                    db.delete("suspect_locations","scope=? AND generation=? AND path=?",
+                        new String[]{scope,Integer.toString(gen),path});
                     String kind=folder?"folder":category(name);
                     String digest=raw.optString("md5","").toLowerCase(Locale.ROOT);
                     if(!digest.matches("[0-9a-f]{32}"))digest="";
@@ -1324,7 +1350,82 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
         State state=state(getReadableDatabase(),scope);
         return state.active>0?state.active:state.building;
     }
-    /** Keep recursive search accurate when a user deletes a folder tree. */
+    private static final class Suspect {
+        final String path;final long sourceRevision;final int attempts;
+        Suspect(Cursor row){path=row.getString(0);sourceRevision=row.getLong(1);attempts=row.getInt(2);}
+    }
+    /** A listing miss by itself is not a deletion. Confirm exact absence
+     * separately and only then retire the catalogue location. A positive
+     * observation or concurrent revision change invalidates this evidence. */
+    private void verifySuspectLocations(SQLiteDatabase db,FgTeraboxClient scoped,String scope,int gen,
+            java.util.function.BooleanSupplier keepGoing,long deadline)throws Exception{
+        ArrayList<Suspect> candidates=new ArrayList<>();
+        try(Cursor rows=db.rawQuery("SELECT s.path,s.source_revision,s.attempts FROM suspect_locations s "+
+            "JOIN objects o ON o.scope=s.scope AND o.generation=s.generation AND o.path=s.path AND o.intake_revision=s.source_revision "+
+            "WHERE s.scope=? AND s.generation=? AND s.retry_at<=? ORDER BY s.retry_at,s.path LIMIT 4",
+            new String[]{scope,Integer.toString(gen),Long.toString(System.currentTimeMillis())})){
+            while(rows.moveToNext())candidates.add(new Suspect(rows));
+        }
+        for(Suspect candidate:candidates){
+            if(SystemClock.elapsedRealtime()>=deadline)return;
+            if(!keepGoing.getAsBoolean()||Thread.currentThread().isInterrupted())
+                throw new java.io.InterruptedIOException("Catalogue verification interrupted");
+            FgTeraboxClient.PathPresence presence=scoped.probePathPresence(scope,candidate.path);
+            scoped.requireScope(scope);
+            db.beginTransactionNonExclusive();
+            try{
+                if(state(db,scope).active!=gen){db.setTransactionSuccessful();return;}
+                String[] args={scope,Integer.toString(gen),candidate.path,Long.toString(candidate.sourceRevision)};
+                boolean current;
+                try(Cursor match=db.rawQuery("SELECT 1 FROM suspect_locations s JOIN objects o ON o.scope=s.scope AND o.generation=s.generation "+
+                    "AND o.path=s.path AND o.intake_revision=s.source_revision WHERE s.scope=? AND s.generation=? AND s.path=? AND s.source_revision=?",
+                    args)){current=match.moveToFirst();}
+                if(current){
+                    if(presence==FgTeraboxClient.PathPresence.ABSENT){
+                        // This changes only local metadata and emits a
+                        // history event. Never deletes a provider file.
+                        retireLocation(db,scope,gen,candidate.path);
+                    }else if(presence==FgTeraboxClient.PathPresence.PRESENT){
+                        db.delete("suspect_locations","scope=? AND generation=? AND path=? AND source_revision=?",args);
+                    }else{
+                        long delay=Math.min(24L*60*60*1000L,5L*60*1000L*(1L<<Math.min(candidate.attempts,8)));
+                        db.execSQL("UPDATE suspect_locations SET attempts=?,retry_at=? WHERE scope=? AND generation=? AND path=? AND source_revision=?",
+                            new Object[]{Math.min(candidate.attempts+1,30),System.currentTimeMillis()+delay,
+                                scope,gen,candidate.path,candidate.sourceRevision});
+                    }
+                }
+                db.setTransactionSuccessful();
+            }finally{db.endTransaction();}
+        }
+    }
+
+    /** Indexable binary path-prefix range; '/' is immediately before '0'. */
+    private static final String LOCATION_RANGE="(path=? OR (path>=? AND path<?))";
+    private static void archiveLocation(SQLiteDatabase db,String scope,int gen,String path,long revision){
+        db.execSQL("INSERT OR IGNORE INTO removed_objects(scope,generation,path,name,parent,kind,size,modified,fs_id,checksum,source_revision,removal_revision,marked) "+
+            "SELECT scope,generation,path,name,parent,kind,size,modified,fs_id,checksum,intake_revision,?,COALESCE((SELECT marked FROM preview_marks m WHERE m.scope=objects.scope AND m.path=objects.path),0) "+
+            "FROM objects WHERE scope=? AND generation=? AND "+LOCATION_RANGE,
+            new Object[]{revision,scope,gen,path,path+"/",path+"0"});
+    }
+    private static void retireLocation(SQLiteDatabase db,String scope,int gen,String path){
+        long revision=advanceRevision(db,scope);
+        archiveLocation(db,scope,gen,path,revision);
+        String[] scoped={scope,Integer.toString(gen),path,path+"/",path+"0"};
+        String[] unversioned={scope,path,path+"/",path+"0"};
+        String where="scope=? AND generation=? AND "+LOCATION_RANGE;
+        int removed=db.delete("objects",where,scoped);
+        db.delete("pending",where,scoped);
+        db.delete("suspect_locations",where,scoped);
+        db.delete("preview_marks","scope=? AND "+LOCATION_RANGE,unversioned);
+        db.delete("directory_checks","scope=? AND "+LOCATION_RANGE,unversioned);
+        db.delete("scan_seen","scope=? AND generation=? AND (parent=? OR (parent>=? AND parent<?))",scoped);
+        db.delete("scan_seen","scope=? AND generation=? AND parent=? AND path=?",
+            new String[]{scope,Integer.toString(gen),parentPath(path),path});
+        db.execSQL("UPDATE accounts SET indexed=MAX(0,indexed-?) WHERE scope=?",new Object[]{removed,scope});
+        db.execSQL("INSERT OR IGNORE INTO catalogue_removals(scope) VALUES(?)",new Object[]{scope});
+        db.execSQL("UPDATE catalogue_removals SET removed=removed+? WHERE scope=?",new Object[]{removed,scope});
+    }
+    /** Keep recursive search accurate after a confirmed owner operation. */
     public void noteDeleted(String expectedScope,String oldPath){
         if(expectedScope==null||!expectedScope.equals(connectedScope()))return;
         if(oldPath==null||"/".equals(oldPath)||!oldPath.startsWith("/"))return;
@@ -1333,29 +1434,10 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
         try{
             State latest=state(db,expectedScope);
             int gen=latest.active>0?latest.active:latest.building;
-            if(gen<=0){db.setTransactionSuccessful();return;}
-            long revision=advanceRevision(db,expectedScope);
-            String where="scope=? AND (path=? OR "+
-                "(substr(path,1,length(?))=? AND "+
-                "substr(path,length(?)+1,1)='/'))";
-            String[] args=new String[]{expectedScope,oldPath,oldPath,oldPath,oldPath};
-            String objectWhere=where+" AND generation=?";
-            String[] objectArgs=new String[]{expectedScope,oldPath,oldPath,oldPath,oldPath,Integer.toString(gen)};
-            // Keep historical identity and manual preview evidence; remove
-            // only the current catalogue location confirmed by the operation.
-            db.execSQL("INSERT OR REPLACE INTO removed_objects(scope,generation,path,name,parent,kind,size,modified,fs_id,checksum,source_revision,removal_revision,marked) "+
-                "SELECT scope,generation,path,name,parent,kind,size,modified,fs_id,checksum,intake_revision,?,COALESCE((SELECT marked FROM preview_marks m WHERE m.scope=objects.scope AND m.path=objects.path),0) "+
-                "FROM objects WHERE "+objectWhere,
-                new Object[]{revision,expectedScope,oldPath,oldPath,oldPath,oldPath,gen});
-            int removed=db.delete("objects",objectWhere,objectArgs);
-            db.delete("preview_marks",where,args);
-            db.delete("pending",where,args);
-            db.delete("directory_checks",where,args);
-            db.delete("scan_seen",where,args);
-            db.execSQL("UPDATE accounts SET indexed=MAX(0,indexed-?) WHERE scope=?",new Object[]{removed,expectedScope});
-            db.execSQL("INSERT OR IGNORE INTO catalogue_removals(scope) VALUES(?)",new Object[]{expectedScope});
-            db.execSQL("UPDATE catalogue_removals SET removed=removed+? WHERE scope=?",new Object[]{removed,expectedScope});
-            invalidateDirectory(db,expectedScope,gen,parentPath(oldPath));
+            if(gen>0){
+                retireLocation(db,expectedScope,gen,oldPath);
+                invalidateDirectory(db,expectedScope,gen,parentPath(oldPath));
+            }
             db.setTransactionSuccessful();
         }finally{db.endTransaction();}
     }
@@ -1374,8 +1456,28 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
         try{
             State latest=state(db,expectedScope);
             if(latest.active<=0&&latest.building<=0){db.setTransactionSuccessful();return;}
-            long revision=advanceRevision(db,expectedScope);
             int gen=latest.active>0?latest.active:latest.building;
+            if(oldPath.equals(newPath)||newPath.startsWith(oldPath+"/")||oldPath.startsWith(newPath+"/")){
+                db.setTransactionSuccessful();return;
+            }
+            // Fresh observations can already contain the target. Avoid
+            // UNIQUE violations or replacing unrelated recognition history.
+            boolean collision=android.database.DatabaseUtils.longForQuery(db,
+                "SELECT COUNT(*) FROM objects WHERE scope=? AND generation=? AND "+LOCATION_RANGE,
+                new String[]{expectedScope,Integer.toString(gen),newPath,newPath+"/",newPath+"0"})>0;
+            if(collision){
+                retireLocation(db,expectedScope,gen,oldPath);
+                invalidateDirectory(db,expectedScope,gen,parentPath(oldPath));
+                invalidateDirectory(db,expectedScope,gen,parent);
+                db.setTransactionSuccessful();
+                return;
+            }
+            long revision=advanceRevision(db,expectedScope);
+            // Old paths are no longer live, even when a rename changes an
+            // image extension or its legacy provider identity is unknown.
+            archiveLocation(db,expectedScope,gen,oldPath,revision);
+            db.delete("suspect_locations","scope=? AND generation=? AND "+LOCATION_RANGE,
+                new String[]{expectedScope,Integer.toString(gen),oldPath,oldPath+"/",oldPath+"0"});
             // SQL expressions use original row values; descendants first
             // avoids temporarily hiding them behind a renamed parent.
             db.execSQL("UPDATE objects SET "+
@@ -1392,19 +1494,22 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
             // identity, but don't retain an obsolete media classification.
             db.execSQL("UPDATE objects SET kind=CASE WHEN folder=1 THEN 'folder' ELSE ? END WHERE scope=? AND path=? AND generation=?",
                 new Object[]{category(name),expectedScope,newPath,gen});
-            db.execSQL("UPDATE preview_marks SET "+
-                "path=? || substr(path,length(?)+1) WHERE "+childWhere,
-                new Object[]{newPath,oldPath,expectedScope,oldPath,oldPath,oldPath});
-            db.execSQL("UPDATE preview_marks SET path=? WHERE scope=? AND path=?",
-                new Object[]{newPath,expectedScope,oldPath});
-            db.execSQL("UPDATE pending SET "+
-                "path=? || substr(path,length(?)+1) WHERE "+childWhere,
-                new Object[]{newPath,oldPath,expectedScope,oldPath,oldPath,oldPath});
-            db.execSQL("UPDATE pending SET path=? WHERE scope=? AND path=?",
-                new Object[]{newPath,expectedScope,oldPath});
-            db.execSQL("UPDATE directory_checks SET path=? || substr(path,length(?)+1) WHERE "+childWhere,
-                new Object[]{newPath,oldPath,expectedScope,oldPath,oldPath,oldPath});
-            db.execSQL("UPDATE directory_checks SET path=? WHERE scope=? AND path=?",new Object[]{newPath,expectedScope,oldPath});
+            db.execSQL("INSERT OR IGNORE INTO preview_marks(scope,path,marked) SELECT scope,? || substr(path,length(?)+1),marked "+
+                "FROM preview_marks WHERE scope=? AND "+LOCATION_RANGE,
+                new Object[]{newPath,oldPath,expectedScope,oldPath,oldPath+"/",oldPath+"0"});
+            db.delete("preview_marks","scope=? AND "+LOCATION_RANGE,
+                new String[]{expectedScope,oldPath,oldPath+"/",oldPath+"0"});
+            db.execSQL("INSERT OR IGNORE INTO pending(scope,generation,path,page,epoch) "+
+                "SELECT scope,generation,? || substr(path,length(?)+1),1,epoch+1 FROM pending "+
+                "WHERE scope=? AND generation=? AND "+LOCATION_RANGE,
+                new Object[]{newPath,oldPath,expectedScope,gen,oldPath,oldPath+"/",oldPath+"0"});
+            db.delete("pending","scope=? AND generation=? AND "+LOCATION_RANGE,
+                new String[]{expectedScope,Integer.toString(gen),oldPath,oldPath+"/",oldPath+"0"});
+            db.execSQL("INSERT OR IGNORE INTO directory_checks(scope,path,checked_at) "+
+                "SELECT scope,? || substr(path,length(?)+1),checked_at FROM directory_checks WHERE scope=? AND "+LOCATION_RANGE,
+                new Object[]{newPath,oldPath,expectedScope,oldPath,oldPath+"/",oldPath+"0"});
+            db.delete("directory_checks","scope=? AND "+LOCATION_RANGE,
+                new String[]{expectedScope,oldPath,oldPath+"/",oldPath+"0"});
             db.execSQL("DELETE FROM scan_seen WHERE scope=? AND (parent=? OR substr(parent,1,length(?)+1)=? || '/')",
                 new Object[]{expectedScope,oldPath,oldPath,oldPath});
             db.execSQL("UPDATE pending SET page=1,epoch=epoch+1 WHERE scope=? AND (path=? OR substr(path,1,length(?)+1)=? || '/')",
