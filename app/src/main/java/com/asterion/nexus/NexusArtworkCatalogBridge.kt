@@ -34,6 +34,7 @@ object NexusArtworkCatalogBridge {
         var completed = 0L
         var generation = 0L
         var lastSaved = 0L
+        val failures = mutableListOf<String>()
         fun save(status: String, force: Boolean = false, error: String = "") {
             val now = System.currentTimeMillis()
             if (!force && now - lastSaved < 1000L) return
@@ -54,6 +55,7 @@ object NexusArtworkCatalogBridge {
             save("preparing", true)
             for (account in accounts) {
                 if (!keepGoing()) throw InterruptedIOException("Catalogue preparation interrupted")
+                try {
                 val client = FgTeraboxClient.forScope(context, account)
                 fun allowed(): Boolean = keepGoing() && !Thread.currentThread().isInterrupted &&
                     runCatching { client.requireScope(account); true }.getOrDefault(false)
@@ -87,13 +89,26 @@ object NexusArtworkCatalogBridge {
                     completed++
                     save("preparing")
                 }
+                } catch (error: Exception) {
+                    if (!keepGoing() || Thread.currentThread().isInterrupted || error is InterruptedException) throw error
+                    // Preserve the account's committed cursor. Never call
+                    // finishAccount for a failed or incomplete enumeration.
+                    // Do not suppress processing of the other accounts.
+                    failures += error.javaClass.simpleName
+                    save("preparing", true, error.javaClass.simpleName)
+                }
             }
             if (!keepGoing()) throw InterruptedIOException("Catalogue preparation interrupted")
-            save("completed", true)
-            mapOf("ok" to true, "status" to "catalogue_prepared", "registered" to registered,
-                "changed" to changed, "excluded" to excluded, "conflicts" to conflicts, "accounts" to completed,
-                "message" to if (conflicts > 0) "$conflicts replaced or ambiguous original(s) excluded; previous recognition retained."
-                    else "Connected library metadata is ready.")
+            val complete = failures.isEmpty()
+            save(if (complete) "completed" else "partial", true, failures.distinct().joinToString(","))
+            mapOf("ok" to complete, "status" to if (complete) "catalogue_prepared" else "catalogue_partial",
+                "registered" to registered, "changed" to changed, "excluded" to excluded,
+                "conflicts" to conflicts, "accounts" to completed, "failed_accounts" to failures.size,
+                "message" to when {
+                    !complete -> "$completed account(s) prepared; ${failures.size} unavailable account(s) retained for retry (${failures.distinct().joinToString(",")})."
+                    conflicts > 0 -> "$conflicts replaced or ambiguous original(s) excluded; previous recognition retained."
+                    else -> "Connected library metadata is ready."
+                })
         } catch (error: Exception) {
             val interrupted = error is InterruptedException || error is InterruptedIOException || !keepGoing()
             runCatching { save(if (interrupted) "interrupted" else "failed", true, error.javaClass.simpleName) }

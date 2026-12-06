@@ -33,8 +33,27 @@ internal object AutomationStartPolicy {
         )
     }
 
-    fun exhaustedRecovery(status: String, failedOnly: Boolean): Boolean =
-        failedOnly && status in setOf("failed", "completed_with_errors")
+    data class BackgroundPlan(val resetCheckpoint: Boolean, val forceAll: Boolean, val failedOnly: Boolean)
+
+    /**
+     * A completed attempt is not a permanent stop: new originals and previously
+     * unavailable dependencies remain eligible on the next discovery pass.
+     * Only an explicit control action disables automatic admission. Legacy
+     * resource deferrals used "paused" without setting the owner-pause flag.
+     */
+    fun backgroundPlan(status: String, ownerPaused: Boolean, checkpoint: Map<String, Any>): BackgroundPlan? {
+        if (ownerPaused || status in setOf("pausing", "stopped")) return null
+        return when (status) {
+            "running", "queued", "paused" -> BackgroundPlan(
+                resetCheckpoint = checkpoint["checkpoint_present"] != true,
+                forceAll = checkpoint["force_all"] == true,
+                failedOnly = checkpoint["failed_only"] == true,
+            )
+            "idle", "no_work", "completed", "completed_with_errors", "failed", "interrupted" ->
+                BackgroundPlan(resetCheckpoint = true, forceAll = false, failedOnly = false)
+            else -> null
+        }
+    }
 
     fun decide(readiness: Map<String, Any>): Decision = when {
         readiness["ready"] == true -> Decision.RUN

@@ -11,6 +11,7 @@ import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkManager
 import com.ailm.android.runtime.StandaloneRuntime
 import com.ailm.android.workers.InitialSetupWorker
+import com.ailm.android.workers.LibraryAutomationWorker
 
 object AppBootstrap {
     private val initializationStarted = java.util.concurrent.atomic.AtomicBoolean(false)
@@ -153,6 +154,9 @@ object AppBootstrap {
                 ExistingWorkPolicy.KEEP,
                 initialSetupRequest,
             )
+            // Register durable discovery on process startup, without waiting
+            // for the owner to visit the Organising screen or press Start.
+            LibraryAutomationWorker.ensureAutomaticDiscovery(appContext)
             workersRegistered = true
         }
     }

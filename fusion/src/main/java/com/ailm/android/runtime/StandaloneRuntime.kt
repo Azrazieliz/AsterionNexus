@@ -121,6 +121,7 @@ object StandaloneRuntime {
     private const val AUTOMATION_CURSOR_IMAGE_KEY = "cursor_image_id"
     private const val AUTOMATION_PROBED_KEY = "probe_completed"
     private const val AUTOMATION_CATALOG_PREPARED_KEY = "catalog_prepared"
+    private const val AUTOMATION_CATALOG_ATTEMPTED_KEY = "catalog_attempted"
     private const val AUTOMATION_CATALOG_MESSAGE_KEY = "catalog_preparation_message"
     private const val AUTOMATION_FORCE_ALL_KEY = "force_all"
     private const val AUTOMATION_GENERATION_KEY = "run_generation"
@@ -3222,6 +3223,7 @@ object StandaloneRuntime {
                 .putInt(AUTOMATION_CURSOR_IMAGE_KEY, 0)
                 .putBoolean(AUTOMATION_PROBED_KEY, false)
                 .putBoolean(AUTOMATION_CATALOG_PREPARED_KEY, false)
+                .putBoolean(AUTOMATION_CATALOG_ATTEMPTED_KEY, false)
                 .remove(AUTOMATION_CATALOG_MESSAGE_KEY)
                 .putBoolean(AUTOMATION_FORCE_ALL_KEY, forceAll)
                 .putBoolean("failed_only", failedOnly)
@@ -3240,14 +3242,16 @@ object StandaloneRuntime {
         }
     }
 
-    /** Catalogue intake and its exact post-cursor count become reusable only
-     * after the host's idempotent metadata transaction has completed. Pause or
-     * Stop invalidates a late worker before it can publish this checkpoint. */
-    fun markAutomationCatalogPrepared(expectedGeneration: Long, total: Int, message: String): Boolean {
+    /** Record both an actual intake attempt and its verified completion.
+     * Partial intake permits independent eligible work without certifying the
+     * catalogue as complete. Pause/Stop still invalidate late publications. */
+    fun markAutomationCatalogPrepared(expectedGeneration: Long, total: Int, message: String,
+        prepared: Boolean = true): Boolean {
         ensureInitialized()
         return automationRuns.mutate(expectedGeneration) {
             check(appContext.getSharedPreferences(AUTOMATION_PREFS, Context.MODE_PRIVATE).edit()
-                .putBoolean(AUTOMATION_CATALOG_PREPARED_KEY, true)
+                .putBoolean(AUTOMATION_CATALOG_ATTEMPTED_KEY, true)
+                .putBoolean(AUTOMATION_CATALOG_PREPARED_KEY, prepared)
                 .putInt(AUTOMATION_TOTAL_KEY, total.coerceAtLeast(0))
                 .putString(AUTOMATION_CATALOG_MESSAGE_KEY, message)
                 .putLong(AUTOMATION_UPDATED_AT_KEY, System.currentTimeMillis()).commit()) {
@@ -3265,6 +3269,7 @@ object StandaloneRuntime {
             "cursor_id" to prefs.getInt(AUTOMATION_CURSOR_IMAGE_KEY, 0),
             "probed" to prefs.getBoolean(AUTOMATION_PROBED_KEY, false),
             "catalog_prepared" to prefs.getBoolean(AUTOMATION_CATALOG_PREPARED_KEY, false),
+            "catalog_attempted" to prefs.getBoolean(AUTOMATION_CATALOG_ATTEMPTED_KEY, false),
             "catalog_message" to prefs.getString(AUTOMATION_CATALOG_MESSAGE_KEY, "").orEmpty(),
             "force_all" to prefs.getBoolean(AUTOMATION_FORCE_ALL_KEY, false),
             "failed_only" to prefs.getBoolean("failed_only", false),
@@ -3579,6 +3584,7 @@ object StandaloneRuntime {
                 .putInt(AUTOMATION_CURSOR_IMAGE_KEY, 0)
                 .putBoolean(AUTOMATION_PROBED_KEY, false)
                 .putBoolean(AUTOMATION_CATALOG_PREPARED_KEY, false)
+                .putBoolean(AUTOMATION_CATALOG_ATTEMPTED_KEY, false)
                 .remove(AUTOMATION_CATALOG_MESSAGE_KEY)
                 .putBoolean(AUTOMATION_FORCE_ALL_KEY, forceAll)
                 .putBoolean("failed_only", failedOnly)

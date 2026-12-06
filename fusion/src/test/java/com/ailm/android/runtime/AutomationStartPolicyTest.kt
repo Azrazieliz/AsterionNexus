@@ -39,13 +39,20 @@ class AutomationStartPolicyTest {
         assertEquals(AutomationStartPolicy.ResumePlan(false, false, true, false), failedRetry)
     }
 
-    @org.junit.Test fun watchdogResumesInterruptedRetryButStopsAfterTerminalRetryFailure() {
-        for (status in listOf("running", "queued")) {
-            org.junit.Assert.assertFalse(AutomationStartPolicy.exhaustedRecovery(status, true))
+    @Test fun watchdogPreservesCheckpointAndExplicitOwnerScope() {
+        for (status in listOf("running", "queued", "paused")) {
+            assertEquals(AutomationStartPolicy.BackgroundPlan(false, true, false),
+                AutomationStartPolicy.backgroundPlan(status, false, saved(forceAll = true)))
+            assertEquals(null, AutomationStartPolicy.backgroundPlan(status, true, saved()))
         }
-        for (status in listOf("failed", "completed_with_errors")) {
-            org.junit.Assert.assertFalse(AutomationStartPolicy.exhaustedRecovery(status, false))
-            org.junit.Assert.assertTrue(AutomationStartPolicy.exhaustedRecovery(status, true))
+        assertEquals(null, AutomationStartPolicy.backgroundPlan("stopped", false, saved()))
+        assertEquals(null, AutomationStartPolicy.backgroundPlan("pausing", false, saved()))
+    }
+
+    @Test fun completedAndFailedPassesReturnToOrdinaryDiscovery() {
+        for (status in listOf("idle", "no_work", "completed", "failed", "completed_with_errors", "interrupted")) {
+            assertEquals(AutomationStartPolicy.BackgroundPlan(true, false, false),
+                AutomationStartPolicy.backgroundPlan(status, false, saved(forceAll = true, failedOnly = true)))
         }
     }
     @Test fun preparingKnowledgeDefersWithoutFailure() {

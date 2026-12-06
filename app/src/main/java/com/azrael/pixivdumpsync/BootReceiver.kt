@@ -71,6 +71,9 @@ class RestoreDownloadSchedulesJob:JobService() {
                         restore("pixiv"){Scheduler.ensure(app)}
                         restore("pixiv-resume"){Scheduler.runSoon(app)}
                     }
+                    restore("artwork-automation"){
+                        com.ailm.android.workers.LibraryAutomationWorker.ensureAutomaticDiscovery(app)
+                    }
                     restore("source-index"){SourceIndex.ensure(app)}
                     restore("creators"){CreatorArchiveScheduler.ensure(app)}
                     restore("koikatsu"){KoikatsuFollowing.ensure(app)}
