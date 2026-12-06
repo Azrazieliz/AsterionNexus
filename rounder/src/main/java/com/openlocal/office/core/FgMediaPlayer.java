@@ -587,8 +587,11 @@ public final class FgMediaPlayer implements AutoCloseable {
                     Player.PositionInfo newPosition,int reason){
                 if(closed)return;
                 if(reason==Player.DISCONTINUITY_REASON_SEEK){
-                    if(pendingPosition<0)beginFrameWait(Math.max(0,newPosition.positionMs),true);
-                    else seekAcknowledged=true;
+                    if(pendingPosition<0){
+                        if(Math.abs(oldPosition.positionMs-newPosition.positionMs)<120L)return;
+                        if(confirmedPosition>=0)confirmedPosition=Math.max(0L,oldPosition.positionMs);
+                        beginFrameWait(Math.max(0,newPosition.positionMs),true);
+                    }else seekAcknowledged=true;
                 }
             }
             @Override public void onRenderedFirstFrame(){
@@ -668,9 +671,8 @@ public final class FgMediaPlayer implements AutoCloseable {
     public View getView(){return root;}
     private void beginFrameWait(long position,boolean acknowledged){
         if(closed)return;
-        // Never replace a previously confirmed cursor with a seek position.
-        if(pendingPosition<0&&confirmedPosition>=0&&player.getPlaybackState()==Player.STATE_READY)
-            confirmedPosition=Math.max(0L,player.getCurrentPosition());
+        // Callers capture the previous cursor BEFORE issuing a seek.
+        // A discontinuity callback already sees the optimistic new position.
         pendingPosition=Math.max(0L,position);
         completed=false;frameArrived=false;seekAcknowledged=acknowledged;
         final int generation=++seekGeneration;
@@ -700,6 +702,7 @@ public final class FgMediaPlayer implements AutoCloseable {
         if(duration>0&&!player.isCommandAvailable(Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM))return;
         if(pendingPosition<0&&player.getPlaybackState()==Player.STATE_READY&&
             Math.abs(player.getCurrentPosition()-target)<120L)return;
+        checkpointPositionMs();
         beginFrameWait(target,player.getCurrentTimeline().isEmpty());
         player.seekTo(target);
     }

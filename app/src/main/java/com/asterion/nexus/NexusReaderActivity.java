@@ -20,6 +20,7 @@ import com.openlocal.office.core.RichDocxPreview;
 import org.json.JSONArray;
 import org.json.JSONObject;
 import java.io.*;
+import java.util.ArrayList;
 import java.util.concurrent.*;
 import java.security.*;
 
@@ -629,6 +630,12 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
     }
     private void display(int requested){
         if(!ready||count==0||requested<0||requested>=count||readerClosed||isDestroyed())return;
+        if(layoutMode==0&&current>=0&&requestedPage==current&&!renderFailed&&htmlGeneration==renderGeneration&&web.getVisibility()==View.VISIBLE){
+            // Preserve the last genuinely read offset if the next chapter
+            // fails or the activity closes while its content is still pending.
+            getPreferences(Context.MODE_PRIVATE).edit().putInt(sourceKey+":scroll-page",current)
+                .putInt(sourceKey+":scroll-layout",0).putFloat(sourceKey+":scroll-fraction",(float)fraction()).apply();
+        }
         requestedPage=requested;renderFailed=false;
         opening.setVisibility(View.VISIBLE);
         position.setText("Opening "+(mode==0?"chapter ":"page ")+(requested+1)+" / "+count+

@@ -274,7 +274,7 @@ private fun AssemblyStatus(job: WorkInfo, onStop: () -> Unit, onOpen: (String) -
                         style = MaterialTheme.typography.bodySmall)
                 } else if (stage in setOf("checking_bytes","staging_bytes") && total > 0) {
                     LinearProgressIndicator(Modifier.fillMaxWidth())
-                    Text("${data.getLong("time_us",0)/1048576L} MiB "+if(stage=="checking_bytes")"verified from this original" else "received from this original",
+                    Text("${data.getLong("time_us",0)/1048576L} MiB "+if(stage=="checking_bytes")"hashed from this original" else "received from this original",
                         style=MaterialTheme.typography.bodySmall)
                 } else if (stage == "verifying" && sampleSeconds > 0) {
                     LinearProgressIndicator(Modifier.fillMaxWidth())
