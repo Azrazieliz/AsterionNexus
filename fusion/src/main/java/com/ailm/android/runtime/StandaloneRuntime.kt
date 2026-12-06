@@ -5241,6 +5241,8 @@ object StandaloneRuntime {
         ensureInitialized()
         if (uri.isBlank()) return "invalid_uri"
         if (repository.durableThumbnailUri(uri) != null) return "cached"
+        if (!PersistentArtworkThumbnails.hasCapacity(appContext.filesDir)) return "storage_pressure"
+        val expectedVersion = repository.thumbnailSourceVersion(uri)
         val parsed = Uri.parse(uri)
         if (parsed.scheme != "content") return "unsupported_scheme"
         if (!thumbnailProviderSlots.tryAcquire(3L, TimeUnit.SECONDS)) return "provider_busy"
@@ -5289,7 +5291,7 @@ object StandaloneRuntime {
                     if(sample==null)null else storageProvider.openInputStream(uri)?.use{
                         BitmapFactory.decodeStream(it,null,BitmapFactory.Options().apply{
                             inSampleSize=sample
-                            inPreferredConfig=android.graphics.Bitmap.Config.RGB_565
+                            inPreferredConfig=android.graphics.Bitmap.Config.ARGB_8888
                         })
                     }
                 }catch(_:Exception){null}
@@ -5300,8 +5302,9 @@ object StandaloneRuntime {
                 else "source_thumbnail_unavailable"
             try {
                 val drawable = android.graphics.drawable.BitmapDrawable(appContext.resources, bitmap)
-                return if (PersistentArtworkThumbnails(appContext, repository).store(uri, drawable))
-                    "stored" else "write_failed"
+                return if (PersistentArtworkThumbnails(appContext, repository).store(uri, drawable, expectedVersion))
+                    "stored" else if (!PersistentArtworkThumbnails.hasCapacity(appContext.filesDir))
+                    "storage_pressure" else "write_failed"
             } finally {
                 bitmap.recycle()
             }
@@ -5312,7 +5315,8 @@ object StandaloneRuntime {
 
     fun scheduleArtworkPreviewWarmup(afterScan: Boolean = false) {
         ensureInitialized()
-        if (repository.outstandingArtworkPreviewCount() <= 0 || repository.thumbnailCacheUsageBytes()>=8L*1024L*1024L*1024L) return
+        // Schedule recovery even when the device is temporarily low on
+        // storage. WorkManager waits for its existing storage constraint.
         val constraints = androidx.work.Constraints.Builder()
             .setRequiresBatteryNotLow(true)
             .setRequiresStorageNotLow(true)
@@ -5325,6 +5329,7 @@ object StandaloneRuntime {
                 com.ailm.android.workers.ArtworkPreviewRecoveryWorker
             >(6L, TimeUnit.HOURS).setConstraints(constraints).build(),
         )
+        if (repository.outstandingArtworkPreviewCount() <= 0) return
         manager.enqueueUniqueWork(
             com.ailm.android.workers.ArtworkThumbnailWarmupWorker.UNIQUE_WORK_NAME,
             if (afterScan) ExistingWorkPolicy.APPEND_OR_REPLACE else ExistingWorkPolicy.KEEP,
@@ -5362,6 +5367,8 @@ object StandaloneRuntime {
             try {
                 val secondCheck = resolveArtworkThumbnail(uri)
                 if (secondCheck != uri) return@async secondCheck
+                if (!PersistentArtworkThumbnails.hasCapacity(appContext.filesDir)) return@async uri
+                val expectedVersion = repository.thumbnailSourceVersion(uri)
                 val bitmap = runCatching {
                     appContext.contentResolver.loadThumbnail(
                         parsed, repository.thumbnailPreferredSize(uri).let { (width, height) ->
@@ -5371,7 +5378,7 @@ object StandaloneRuntime {
                 }.getOrNull() ?: return@async uri
                 try {
                     val drawable = android.graphics.drawable.BitmapDrawable(appContext.resources, bitmap)
-                    val saved = PersistentArtworkThumbnails(appContext, repository).store(uri, drawable)
+                    val saved = PersistentArtworkThumbnails(appContext, repository).store(uri, drawable, expectedVersion)
                     if (saved) resolveArtworkThumbnail(uri) else uri
                 } finally {
                     bitmap.recycle()
@@ -5393,11 +5400,12 @@ object StandaloneRuntime {
         ensureInitialized()
         if (uri.isBlank() || uri.startsWith(appContext.filesDir.absolutePath)) return
         if (!thumbnailWritesInFlight.add(uri)) return
+        val expectedVersion = repository.thumbnailSourceVersion(uri)
         // Do not tie a successful preview's durable write to the lifecycle of
         // its LazyGrid tile: scrolling must not cancel thumbnail retention.
         runtimeScope.launch(Dispatchers.IO) {
             try {
-                PersistentArtworkThumbnails(appContext, repository).store(uri, drawable)
+                PersistentArtworkThumbnails(appContext, repository).store(uri, drawable, expectedVersion)
             } finally {
                 thumbnailWritesInFlight.remove(uri)
             }
@@ -7111,11 +7119,14 @@ object StandaloneRuntime {
             val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
             BitmapFactory.decodeFile(stageFile.absolutePath, bounds)
             if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return
-            var sample = 1
-            while (bounds.outWidth / sample > 512 || bounds.outHeight / sample > 512) sample *= 2
-            val preview = BitmapFactory.decodeFile(
-                stageFile.absolutePath, BitmapFactory.Options().apply { inSampleSize = sample },
-            ) ?: return
+            val (width,height) = DurablePreviewSizing.outputDimensions(bounds.outWidth,bounds.outHeight) ?: return
+            val preview = android.graphics.ImageDecoder.decodeBitmap(
+                android.graphics.ImageDecoder.createSource(stageFile)
+            ) { decoder,_,_ ->
+                decoder.setTargetSize(width,height)
+                decoder.allocator = android.graphics.ImageDecoder.ALLOCATOR_SOFTWARE
+                decoder.setOnPartialImageListener { false }
+            }
             try {
                 PersistentArtworkThumbnails(appContext, repository).store(
                     sourceUri, android.graphics.drawable.BitmapDrawable(appContext.resources, preview),

@@ -37,9 +37,6 @@ class ArtworkThumbnailWarmupWorker(
     override suspend fun doWork(): Result = withContext(Dispatchers.IO) {
         try {
             StandaloneRuntime.initialize(applicationContext)
-            // Keep storage bounded while regenerating thousands of previews.
-            // This deletes only old unreferenced app-owned WEBP files.
-            StandaloneRuntime.pruneObsoleteArtworkPreviewFiles()
             val afterOrder = inputData.getLong(CURSOR_ORDER_KEY, Long.MAX_VALUE)
             val afterId = inputData.getInt(CURSOR_ID_KEY, Int.MAX_VALUE)
             var cursorOrder = afterOrder
@@ -59,11 +56,11 @@ class ArtworkThumbnailWarmupWorker(
                 StandaloneRuntime.manageThumbnailCache()
             }
 
-            var cacheFull=false
+            var storagePressure=false
             while (!isStopped && attempted < MAX_PER_WORKER &&
                 SystemClock.elapsedRealtime() - start < SLICE_MS
             ) {
-                if(StandaloneRuntime.thumbnailCacheUsageBytes()>=CACHE_BUDGET){cacheFull=true;break}
+                if(applicationContext.filesDir.usableSpace < STORAGE_RESERVE){storagePressure=true;break}
                 if (isAutomationActive()) {
                     pausedForAutomation = true
                     break
@@ -78,7 +75,7 @@ class ArtworkThumbnailWarmupWorker(
                 // process death cannot permanently skip an image.
                 for (pair in candidates.chunked(2)) {
                     if (isStopped) break
-                    if(StandaloneRuntime.thumbnailCacheUsageBytes()>=CACHE_BUDGET){cacheFull=true;break}
+                    if(applicationContext.filesDir.usableSpace < STORAGE_RESERVE){storagePressure=true;break}
                     if (isAutomationActive()) {
                         pausedForAutomation = true
                         break
@@ -106,6 +103,7 @@ class ArtworkThumbnailWarmupWorker(
                                 }
                             }
                             "provider_busy" -> deferred++
+                            "storage_pressure" -> { deferred++; storagePressure=true }
                             else -> {
                                 StandaloneRuntime.markArtworkPreviewFailure(item.uri, outcome)
                                 deferred++
@@ -125,25 +123,26 @@ class ArtworkThumbnailWarmupWorker(
                     }
                     if (SystemClock.elapsedRealtime() - start >= SLICE_MS) break
                 }
-                if (pausedForAutomation||cacheFull) break
+                if (pausedForAutomation||storagePressure) break
             }
 
             if (isStopped) return@withContext Result.retry()
 
-            if(cacheFull)StandaloneRuntime.manageThumbnailCache()
-            val remaining = if(cacheFull)emptyList() else StandaloneRuntime.pendingArtworkPreviews(cursorOrder, cursorId, 1)
-            if (remaining.isNotEmpty() || pausedForAutomation) {
+            val remaining = StandaloneRuntime.pendingArtworkPreviews(cursorOrder, cursorId, 1)
+            if (remaining.isNotEmpty() || pausedForAutomation || storagePressure) {
                 val next = OneTimeWorkRequestBuilder<ArtworkThumbnailWarmupWorker>()
                     .setConstraints(Constraints.Builder()
                         .setRequiresBatteryNotLow(true)
                         .setRequiresStorageNotLow(true)
                         .build())
                     .setInputData(workDataOf(
-                        CURSOR_ORDER_KEY to cursorOrder,
-                        CURSOR_ID_KEY to cursorId,
+                        // A storage-pressure miss must remain eligible when
+                        // space returns; verified entries are excluded by SQL.
+                        CURSOR_ORDER_KEY to if(storagePressure) Long.MAX_VALUE else cursorOrder,
+                        CURSOR_ID_KEY to if(storagePressure) Int.MAX_VALUE else cursorId,
                     ))
                     .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 30, TimeUnit.SECONDS)
-                    .setInitialDelay(if (pausedForAutomation) 10L else 0L, TimeUnit.MINUTES)
+                    .setInitialDelay(if (storagePressure) 30L else if (pausedForAutomation) 10L else 0L, TimeUnit.MINUTES)
                     .build()
                 WorkManager.getInstance(applicationContext).enqueueUniqueWork(
                     UNIQUE_WORK_NAME, ExistingWorkPolicy.APPEND_OR_REPLACE, next,
@@ -165,7 +164,7 @@ class ArtworkThumbnailWarmupWorker(
         const val CURSOR_ORDER_KEY = "cursor_imported_order"
         const val CURSOR_ID_KEY = "cursor_image_id"
         private const val TAG = "AsterionPreviewWarmup"
-        private const val CACHE_BUDGET=8L*1024L*1024L*1024L
+        private const val STORAGE_RESERVE=144L*1024L*1024L
         private const val BATCH_SIZE = 16
         private const val MAX_PER_WORKER = 48
         private const val SLICE_MS = 3L * 60L * 1000L

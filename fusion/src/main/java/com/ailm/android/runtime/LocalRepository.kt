@@ -1420,7 +1420,6 @@ class LocalRepository(
             WHERE i.active = 1
               AND (i.imported_order < ? OR (i.imported_order = ? AND i.image_id < ?))
               AND cache.image_uri IS NULL
-              AND COALESCE(generation.state,'') != 'evicted'
               AND (generation.state IS NULL OR generation.state != 'failed'
                    OR generation.updated_at_ms < ?)
             ORDER BY i.imported_order DESC, i.image_id DESC
@@ -1460,7 +1459,7 @@ class LocalRepository(
             SELECT COUNT(*) FROM images i
             LEFT JOIN thumbnail_cache cache ON cache.image_uri = i.uri
             LEFT JOIN thumbnail_generation_state generation ON generation.image_uri=i.uri
-            WHERE i.active = 1 AND cache.image_uri IS NULL AND COALESCE(generation.state,'')!='evicted'
+            WHERE i.active = 1 AND cache.image_uri IS NULL
             """.trimIndent(), emptyArray(),
         ).use { cursor -> if (cursor.moveToFirst()) cursor.getInt(0) else 0 }
 
@@ -1507,39 +1506,45 @@ class LocalRepository(
             else "-1:-1"
         }
 
-    fun durableThumbnailUri(imageUri: String): String? =
-        database.readableDatabase.rawQuery(
+    fun durableThumbnailUri(imageUri: String): String? {
+        val record = database.readableDatabase.rawQuery(
             "SELECT cache_path, size_bytes FROM thumbnail_cache WHERE image_uri = ? LIMIT 1",
             arrayOf(imageUri),
         ).use { cursor ->
-            if (!cursor.moveToFirst()) return@use null
-            val file = File(cursor.getString(0))
-            val bytes = cursor.getLong(1)
-            if (!file.isFile || bytes <= 64L || file.length() != bytes) {
-                synchronized(verifiedPreviewLock) { verifiedPreviewCache.remove(imageUri) }
-                return@use null
-            }
-            val metadata = VerifiedPreview(file.absolutePath, bytes, file.lastModified())
-            val alreadyVerified = synchronized(verifiedPreviewLock) {
-                verifiedPreviewCache[imageUri] == metadata
-            }
-            if (alreadyVerified) return@use file.absolutePath
-
-            // Only the first access after a process restart or cache change
-            // needs a decode-bounds check. AtomicFile already validated the
-            // committed image before the SQLite reference was created.
-            val valid = runCatching {
-                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                BitmapFactory.decodeFile(file.absolutePath, bounds)
-                minOf(bounds.outWidth, bounds.outHeight) >=
-                    PersistentArtworkThumbnails.MIN_SHORT_SIDE_PX
-            }.getOrDefault(false)
-            synchronized(verifiedPreviewLock) {
-                if (valid) verifiedPreviewCache[imageUri] = metadata
-                else verifiedPreviewCache.remove(imageUri)
-            }
-            if (valid) file.absolutePath else null
+            if (cursor.moveToFirst()) cursor.getString(0) to cursor.getLong(1) else null
+        } ?: return null
+        val file = File(record.first)
+        val bytes = record.second
+        if (!file.isFile || bytes <= 64L || file.length() != bytes) {
+            forgetBrokenThumbnailReference(imageUri, record.first, bytes)
+            return null
         }
+        val metadata = VerifiedPreview(file.absolutePath, bytes, file.lastModified())
+        if (synchronized(verifiedPreviewLock) { verifiedPreviewCache[imageUri] == metadata })
+            return file.absolutePath
+        val valid = runCatching {
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFile(file.absolutePath, bounds)
+            bounds.outMimeType == "image/webp" &&
+                minOf(bounds.outWidth, bounds.outHeight) >= PersistentArtworkThumbnails.MIN_SHORT_SIDE_PX &&
+                maxOf(bounds.outWidth, bounds.outHeight) <= 3840
+        }.getOrDefault(false)
+        if (!valid) {
+            forgetBrokenThumbnailReference(imageUri, record.first, bytes)
+            return null
+        }
+        synchronized(verifiedPreviewLock) { verifiedPreviewCache[imageUri] = metadata }
+        return file.absolutePath
+    }
+
+    /** Invalidate an observed broken mapping only, never its on-disk bytes
+     * or a replacement written concurrently by another cache worker. */
+    private fun forgetBrokenThumbnailReference(uri: String, path: String, bytes: Long): Boolean {
+        val removed = database.writableDatabase.delete("thumbnail_cache",
+            "image_uri=? AND cache_path=? AND size_bytes=?", arrayOf(uri,path,bytes.toString())) > 0
+        synchronized(verifiedPreviewLock) { verifiedPreviewCache.remove(uri) }
+        return removed
+    }
 
     fun thumbnailStatistics(): Map<String, Any> {
         val total = database.readableDatabase.rawQuery(
@@ -1583,9 +1588,15 @@ class LocalRepository(
         }
 
     fun putThumbnailCache(imageUri: String, cachePath: String, sizeBytes: Long, lastAccessMs: Long) {
+        putThumbnailCacheIfCurrent(imageUri, cachePath, sizeBytes, lastAccessMs, thumbnailSourceVersion(imageUri))
+    }
+
+    fun putThumbnailCacheIfCurrent(imageUri: String, cachePath: String, sizeBytes: Long,
+                                   lastAccessMs: Long, expectedVersion: String): Boolean {
         val db = database.writableDatabase
         db.beginTransaction()
         try {
+            if (thumbnailSourceVersion(imageUri) != expectedVersion) return false
             val values = ContentValues().apply {
                 put("image_uri", imageUri)
                 put("cache_path", cachePath)
@@ -1604,95 +1615,40 @@ class LocalRepository(
             db.endTransaction()
         }
         synchronized(verifiedPreviewLock) { verifiedPreviewCache.remove(imageUri) }
+        return true
     }
 
-    /**
-     * Reclaim obsolete app-owned 144/384/512px thumbnail files after the v16
-     * cache migration. Only .webp files from the private preview directory
-     * are considered, and recently written files are never touched.
-     * Bounded work avoids blocking startup on 300K-image catalogs.
-     */
-    fun pruneOrphanArtworkPreviews(directory: File, maxDeletions: Int = 160): Int {
-        if (!directory.isDirectory) return 0
-        val root = directory.canonicalFile
-        val db = database.readableDatabase
-        val cutoff = System.currentTimeMillis() - 30L * 60L * 1000L
-        var examined = 0
-        var removed = 0
-        java.nio.file.Files.newDirectoryStream(root.toPath(), "*.webp").use { stream ->
-            for (entry in stream) {
-                if (examined++ >= 2048 || removed >= maxDeletions) break
-                val candidate = entry.toFile()
-                if (!candidate.isFile || candidate.lastModified() > cutoff ||
-                    candidate.parentFile?.canonicalFile != root) continue
-                val referenced = db.rawQuery(
-                    "SELECT EXISTS(SELECT 1 FROM thumbnail_cache WHERE cache_path=? LIMIT 1)",
-                    arrayOf(candidate.absolutePath),
-                ).use { cursor -> cursor.moveToFirst() && cursor.getInt(0) == 1 }
-                if (!referenced && candidate.delete()) removed++
-            }
-        }
-        return removed
-    }
+    /** Unreferenced previews may be recoverable after a process death or
+     * database migration. Do not delete them automatically. */
+    fun pruneOrphanArtworkPreviews(directory: File, maxDeletions: Int = 160): Int = 0
 
     fun thumbnailCacheUsageBytes():Long=database.readableDatabase.rawQuery("SELECT COALESCE(SUM(size_bytes),0) FROM thumbnail_cache",null).use{if(it.moveToFirst())it.getLong(0) else 0L}
 
+    /** Compatibility entry point for the existing maintenance UI and worker.
+     * The old maxBytes value no longer authorizes eviction. Audit a bounded,
+     * persistent keyset of references instead of enumerating 400k files on
+     * every launch. Leave all valid preview bytes and original files intact. */
+    @Synchronized
     fun pruneThumbnailCache(maxBytes: Long, cacheDir: File): Map<String, Any> {
         require(maxBytes>=0)
-        val root=cacheDir.canonicalFile
-        fun owned(file:File)=runCatching{file.canonicalFile.parentFile==root && file.name.endsWith(".webp") && !java.nio.file.Files.isSymbolicLink(file.toPath())}.getOrDefault(false)
-        var totalBytes = 0L
-        val entries = mutableListOf<Triple<String, String, Long>>()
-        database.readableDatabase.rawQuery(
-            "SELECT image_uri, cache_path, size_bytes FROM thumbnail_cache ORDER BY last_access_ms DESC",
-            emptyArray(),
-        ).use { cursor ->
-            while (cursor.moveToNext()) {
-                val uri = cursor.getString(0)
-                val path = cursor.getString(1)
-                val size = cursor.getLong(2)
-                totalBytes += size
-                entries += Triple(uri, path, size)
-            }
-        }
-
+        val key = "core.thumbnail_reference_audit_cursor.v1"
+        val after = getSetting(key)
+        val entries = database.readableDatabase.rawQuery(
+            "SELECT image_uri,cache_path,size_bytes FROM thumbnail_cache WHERE image_uri>? ORDER BY image_uri LIMIT 256",
+            arrayOf(after),
+        ).use { rows -> buildList {
+            while (rows.moveToNext()) add(Triple(rows.getString(0),rows.getString(1),rows.getLong(2)))
+        } }
         var removed = 0
-        if (totalBytes > maxBytes) {
-            for ((uri, path, size) in entries.asReversed()) {
-                if (totalBytes <= maxBytes) {
-                    break
-                }
-                val file = File(path)
-                // Never delete a catalog original, legacy external path or symlink.
-                if(owned(file) && file.exists() && !file.delete())continue
-                database.writableDatabase.delete("thumbnail_cache", "image_uri = ?", arrayOf(uri))
-                database.writableDatabase.insertWithOnConflict("thumbnail_generation_state",null,ContentValues().apply{
-                    put("image_uri",uri);put("state","evicted");put("updated_at_ms",System.currentTimeMillis());put("last_error","")
-                },SQLiteDatabase.CONFLICT_REPLACE)
-                totalBytes -= size
-                removed += 1
-            }
+        for ((uri,path,bytes) in entries) {
+            val file = File(path)
+            if ((!file.isFile || file.length()!=bytes || bytes<=64L) &&
+                forgetBrokenThumbnailReference(uri,path,bytes)) removed++
         }
-
-        // Remove records with missing files.
-        database.readableDatabase.rawQuery(
-            "SELECT image_uri, cache_path FROM thumbnail_cache",
-            emptyArray(),
-        ).use { cursor ->
-            while (cursor.moveToNext()) {
-                val uri = cursor.getString(0)
-                val path = cursor.getString(1)
-                if (!File(path).exists() || !owned(File(path))) {
-                    database.writableDatabase.delete("thumbnail_cache", "image_uri = ?", arrayOf(uri))
-                }
-            }
-        }
-
-        return mapOf(
-            "max_bytes" to maxBytes,
-            "current_bytes" to totalBytes,
-            "removed_entries" to removed,
-        )
+        setSetting(key, if (entries.size<256) "" else entries.last().first)
+        return mapOf("max_bytes" to maxBytes, "current_bytes" to thumbnailCacheUsageBytes(),
+            "removed_entries" to removed, "durable_eviction" to false,
+            "audit_examined" to entries.size, "storage_pressure" to !PersistentArtworkThumbnails.hasCapacity(cacheDir))
     }
 
     fun scanStatistics(limit: Int = 20): List<Map<String, Any>> {

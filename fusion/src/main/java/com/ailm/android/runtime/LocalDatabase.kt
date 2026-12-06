@@ -57,10 +57,8 @@ class LocalDatabase @JvmOverloads constructor(
         if (oldVersion < 14) migrateReviewsToV14(db)
         if (oldVersion < 15) createRelocationJournalArtifacts(db)
         if (oldVersion < 16) {
-            // Invalidate obsolete <=512px previews; all indexed files remain
-            // indexed and the existing recovery workers will backfill HD.
-            db.execSQL("DELETE FROM thumbnail_cache")
-            db.execSQL("DELETE FROM thumbnail_generation_state")
+            // Retain every existing reference. On access, verify its actual
+            // dimensions and repair only an unsuitable or missing preview.
             db.execSQL("CREATE INDEX IF NOT EXISTS idx_thumbnail_cache_path ON thumbnail_cache(cache_path)")
             // Preview regeneration is a derived-cache migration, never a
             // reason to overwrite the owner's manual artwork ratings. Prior
