@@ -267,11 +267,15 @@ private fun AutomationMetric(label:String,value:Int){
 @Composable
 fun NexusCoreArtworkMetadata(imageId:Int,revision:Int,onClose:()->Unit){
     val vm:AppViewModel=viewModel()
-    var ready by remember(imageId,revision){mutableStateOf(false)}
-    var error by remember(imageId,revision){mutableStateOf<String?>(null)}
-    var retry by remember{mutableIntStateOf(0)}
+    // Analysis and geometry updates refresh the same image, not a new
+    // viewer. Keep the existing controls mounted and avoid losing scroll
+    // and editing context while refreshing that selected artwork.
+    var ready by remember(imageId){mutableStateOf(false)}
+    var refreshing by remember(imageId){mutableStateOf(true)}
+    var error by remember(imageId){mutableStateOf<String?>(null)}
+    var retry by remember(imageId){mutableIntStateOf(0)}
     LaunchedEffect(imageId,revision,retry){
-        ready=false;error=null
+        refreshing=true;error=null
         try{
             val row=withContext(Dispatchers.IO){StandaloneRuntime.searchByImageId(imageId)}
                 ?:throw IllegalStateException("The selected artwork is not indexed")
@@ -280,9 +284,22 @@ fun NexusCoreArtworkMetadata(imageId:Int,revision:Int,onClose:()->Unit){
             ready=true
         }catch(cancelled:CancellationException){throw cancelled}
         catch(failure:Exception){error=failure.message?:"Artwork metadata unavailable"}
+        finally{refreshing=false}
     }
     if(ready){
-        ScreenScaffold(AppDestination.ImageViewer,{onClose()},vm,artworkMetadataOnly=true)
+        Column(Modifier.fillMaxSize()){
+            if(refreshing)LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp))
+            if(error!=null)Row(Modifier.fillMaxWidth().padding(horizontal=8.dp),
+                verticalAlignment=Alignment.CenterVertically){
+                Text("Metadata refresh failed · showing last loaded values",
+                    Modifier.weight(1f),style=MaterialTheme.typography.bodySmall,
+                    color=MaterialTheme.colorScheme.error)
+                TextButton(onClick={retry++}){Text("Retry")}
+            }
+            Box(Modifier.weight(1f).fillMaxWidth()){
+                ScreenScaffold(AppDestination.ImageViewer,{onClose()},vm,artworkMetadataOnly=true)
+            }
+        }
     }else Box(Modifier.fillMaxSize(),contentAlignment=Alignment.Center){
         if(error==null)CircularProgressIndicator()
         else Column(horizontalAlignment=Alignment.CenterHorizontally){
