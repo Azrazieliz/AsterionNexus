@@ -124,6 +124,8 @@ fun NexusEpisodeAssemblyPane(onRefresh: () -> Unit) {
             if (job != null && job.state.isFinished && !starting) item {
                 AssemblyStatus(job, onStop = {}, onOpen = { sha ->
                     NexusFileOpen.open(activity, NexusLibraryProvider.uriFor(activity, sha), "video/mp4", "Assembled episodes")
+                }, onReview = { episodes, reviewTitle ->
+                    NexusVideoEditActivity.open(activity, episodes, reviewTitle)
                 })
             }
             item {
@@ -246,12 +248,14 @@ fun NexusEpisodeAssemblyPane(onRefresh: () -> Unit) {
 }
 
 @Composable
-private fun AssemblyStatus(job: WorkInfo, onStop: () -> Unit, onOpen: (String) -> Unit) {
+private fun AssemblyStatus(job: WorkInfo, onStop: () -> Unit, onOpen: (String) -> Unit,
+                           onReview: ((List<String>, String) -> Unit)? = null) {
     val data = job.progress
     val stage = data.getString("stage")
     val episode = data.getInt("episode", 0)
     val total = data.getInt("total", 0)
     val sampleSeconds = data.getLong("time_us", 0) / 1_000_000L
+    val percent = data.getInt("percent", -1)
     val progress = when (job.state) {
         WorkInfo.State.SUCCEEDED -> "Assembly complete"
         WorkInfo.State.FAILED -> "Assembly needs attention"
@@ -268,10 +272,20 @@ private fun AssemblyStatus(job: WorkInfo, onStop: () -> Unit, onOpen: (String) -
                         modifier = Modifier.fillMaxWidth())
                     Text("${sampleSeconds / 60}m ${sampleSeconds % 60}s read from this episode",
                         style = MaterialTheme.typography.bodySmall)
+                } else if (stage == "transcoding" && percent >= 0) {
+                    LinearProgressIndicator(progress = { (percent / 100f).coerceIn(0f,1f) },
+                        modifier = Modifier.fillMaxWidth())
+                    Text("$percent% · originals retained; re-encoding compatible output",
+                        style = MaterialTheme.typography.bodySmall)
                 } else LinearProgressIndicator(Modifier.fillMaxWidth())
                 TextButton(onClick = onStop) { Text("Stop") }
             }
             job.outputData.getString("problem")?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+            val reviewEpisodes=job.outputData.getStringArray("review_episodes")
+            val reviewTitle=job.outputData.getString("review_title")
+            if(onReview!=null&&!reviewEpisodes.isNullOrEmpty()&&!reviewTitle.isNullOrBlank()){
+                TextButton(onClick={onReview(reviewEpisodes.toList(),reviewTitle)}){Text("Review transcode settings")}
+            }
             job.outputData.getString("publication")?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
             job.outputData.getString("original")?.let { sha ->
                 TextButton(onClick = { onOpen(sha) }) { Text("Open assembled video") }
@@ -283,6 +297,8 @@ private fun AssemblyStatus(job: WorkInfo, onStop: () -> Unit, onOpen: (String) -
 internal fun assemblyStageLabel(stage: String?, episode: Int, total: Int): String = when (stage) {
     "checking" -> "Checking episode $episode of $total"
     "boundaries" -> "Checking repeated opening and ending segments"
+    "transcode_preparing" -> "Preparing episode $episode of $total for transcoding"
+    "transcoding" -> "Transcoding complete episodes"
     "assembling" -> "Assembling episode $episode of $total"
     "verifying" -> "Verifying the completed output"
     "saving" -> "Saving the verified MP4"

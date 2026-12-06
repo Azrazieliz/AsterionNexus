@@ -26,7 +26,8 @@ import kotlin.math.abs
 object NexusVideoExport {
     private val draining=mutableSetOf<String>()
     data class Clip(val sha:String,val startMs:Long,val endMs:Long,val audioTrack:Int=-2)
-    data class Profile(val width:Int,val height:Int,val bitrate:Int,val hevc:Boolean,val mute:Boolean,val omitOtherTracks:Boolean=false)
+    data class Profile @JvmOverloads constructor(val width:Int,val height:Int,val bitrate:Int,val hevc:Boolean,
+        val mute:Boolean,val omitOtherTracks:Boolean=false,val requiredAudioChannels:Int=0,val requiredAudioRate:Int=0)
     data class AudioTrack(val index:Int,val language:String,val mime:String)
     data class Source(val item:NexusRegistry.Item,val file:File,val duration:Long,val videoTrack:Int,val audioTracks:List<AudioTrack>,val otherTracks:Int){val audio:Boolean get()=audioTracks.isNotEmpty()}
     fun source(context:Context,sha:String):Source {
@@ -56,6 +57,55 @@ object NexusVideoExport {
         require(video>=0&&duration>0){"One decodable video track required"}
         return Source(item,file,duration,video,audio,other)
     }
+    /** A conservative automatic fallback is allowed only when all originals
+     * have the same displayed geometry and unambiguous supported audio.
+     * Never silently choose a smaller canvas or discard alternate tracks. */
+    internal fun automaticAssemblyProfile(sources:List<Source>):Profile? {
+        if(sources.isEmpty()||sources.any{it.otherTracks!=0||it.audioTracks.size>1}||
+            sources.map{it.audio}.distinct().size!=1)return null
+        data class Layout(val width:Int,val height:Int,val bitrate:Long,
+                          val audioChannels:Int,val audioRate:Int)
+        val layouts=sources.map{source->
+            if(Thread.currentThread().isInterrupted)throw IOException("Assembly cancelled")
+            val extractor=MediaExtractor()
+            try{
+                extractor.setDataSource(source.file.absolutePath)
+                val video=extractor.getTrackFormat(source.videoTrack)
+                val width=video.getInteger("width")
+                val height=video.getInteger("height")
+                val rotation=if(video.containsKey("rotation-degrees"))video.getInteger("rotation-degrees") else 0
+                if(rotation%90!=0)return null
+                for((horizontal,vertical) in listOf("sar-width" to "sar-height",
+                    "pixel-aspect-ratio-width" to "pixel-aspect-ratio-height")){
+                    if(video.containsKey(horizontal)!=video.containsKey(vertical))return null
+                    if(video.containsKey(horizontal)&&video.getInteger(horizontal)!=video.getInteger(vertical))return null
+                }
+                val displayWidth=if(rotation%180==0)width else height
+                val displayHeight=if(rotation%180==0)height else width
+                if(displayWidth !in 320..3840||displayHeight !in 240..2160||
+                    displayWidth%2!=0||displayHeight%2!=0)return null
+                var bitrate=if(video.containsKey("bitrate"))video.getInteger("bitrate").toLong() else 0L
+                if(bitrate<=0){
+                    val retriever=MediaMetadataRetriever()
+                    try{
+                        retriever.setDataSource(source.file.absolutePath)
+                        bitrate=retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_BITRATE)?.toLongOrNull()?:0L
+                    }finally{retriever.release()}
+                }
+                if(bitrate<=0||bitrate>50_000_000L)return null
+                val audio=source.audioTracks.singleOrNull()?.let{extractor.getTrackFormat(it.index)}
+                val channels=audio?.let{if(it.containsKey("channel-count"))it.getInteger("channel-count")else -1}?:0
+                val rate=audio?.let{if(it.containsKey("sample-rate"))it.getInteger("sample-rate")else -1}?:0
+                if(audio!=null&&(channels !in 1..2||rate !in setOf(44100,48000)))return null
+                Layout(displayWidth,displayHeight,bitrate,channels,rate)
+            }finally{extractor.release()}
+        }
+        val first=layouts.first()
+        if(layouts.any{it.width!=first.width||it.height!=first.height||
+                it.audioChannels!=first.audioChannels||it.audioRate!=first.audioRate})return null
+        return Profile(first.width,first.height,layouts.maxOf{it.bitrate}.coerceAtLeast(500_000L).toInt(),
+            hevc=false,mute=false,requiredAudioChannels=first.audioChannels,requiredAudioRate=first.audioRate)
+    }
     private fun save(file:File,data:JSONObject){
         val atomic=AtomicFile(file);val stream=atomic.startWrite()
         try{stream.write(data.toString(2).toByteArray(Charsets.UTF_8));atomic.finishWrite(stream)}
@@ -81,6 +131,8 @@ object NexusVideoExport {
         val spec=JSONObject().put("version",2).put("title",title).put("clips",edl)
             .put("width",profile.width).put("height",profile.height).put("bitrate",profile.bitrate)
             .put("hevc",profile.hevc).put("mute",profile.mute).put("omit_other_tracks",profile.omitOtherTracks).put("duration_ms",duration)
+        if(profile.requiredAudioChannels>0)spec.put("required_audio_channels",profile.requiredAudioChannels)
+        if(profile.requiredAudioRate>0)spec.put("required_audio_rate",profile.requiredAudioRate)
         require(reviewEvidence.length<=128*1024){"Review log too large"}
         val review=JSONArray(reviewEvidence)
         if(review.length()>0)spec.put("review_evidence",review)
@@ -129,6 +181,9 @@ object NexusVideoExport {
         val error=AtomicReference<Throwable?>()
         val transformer=AtomicReference<Transformer?>()
         val abort=AtomicBoolean(false)
+        // The codec can outlive a cancelled UI/worker. Keep its temporary
+        // cloud sources leased until the actual codec thread has stopped.
+        NexusVideoInputs.begin(context)
         try{
             registry.job(identity,"QUEUED",0,null)
             save(receipt,spec.put("state","PROCESSING"))
@@ -198,8 +253,29 @@ object NexusVideoExport {
             abort.set(true)
             handler.post{runCatching{transformer.get()?.cancel()};worker.quitSafely()}
             // Never remove a file while codec cancellation may still write to it.
-            worker.join(10000)
-            if(!worker.isAlive){if(!preserveComplete)output.delete();stageDir.deleteRecursively()}else{val keep=preserveComplete;draining.add(identity);Thread{worker.join();synchronized(this@NexusVideoExport){if(!keep)output.delete();stageDir.deleteRecursively();draining.remove(identity)}}.start()}
+            var interrupted=Thread.interrupted()
+            try{worker.join(10000)}catch(_:InterruptedException){interrupted=true}
+            try{
+                if(!worker.isAlive){
+                    try{if(!preserveComplete)output.delete();stageDir.deleteRecursively()}
+                    finally{NexusVideoInputs.end(context)}
+                }else{
+                    val keep=preserveComplete
+                    draining.add(identity)
+                    Thread{
+                        while(worker.isAlive){
+                            try{worker.join()}catch(_:InterruptedException){/* wait for codec ownership to end */}
+                        }
+                        try{
+                            synchronized(this@NexusVideoExport){
+                                if(!keep)output.delete()
+                                stageDir.deleteRecursively()
+                                draining.remove(identity)
+                            }
+                        }finally{NexusVideoInputs.end(context)}
+                    }.start()
+                }
+            }finally{if(interrupted)Thread.currentThread().interrupt()}
         }
     }
     private fun validate(file:File,duration:Long,profile:Profile,mime:String,audio:Boolean){
@@ -216,7 +292,13 @@ object NexusVideoExport {
                     val rotation=if(f.containsKey("rotation-degrees"))f.getInteger("rotation-degrees") else 0
                     check(if(rotation%180==0)w==profile.width&&h==profile.height else h==profile.width&&w==profile.height){"Output dimensions differ"}
                     check(abs(f.getLong("durationUs")/1000-duration)<=maxOf(500L,duration/10000)){"Output duration mismatch"}
-                }else if(type.startsWith("audio/")){a++;check(type==MimeTypes.AUDIO_AAC){"Unexpected audio format"}}
+                }else if(type.startsWith("audio/")){
+                    a++;check(type==MimeTypes.AUDIO_AAC){"Unexpected audio format"}
+                    if(profile.requiredAudioChannels>0)
+                        check(f.containsKey("channel-count")&&f.getInteger("channel-count")==profile.requiredAudioChannels){"Output audio channel count differs"}
+                    if(profile.requiredAudioRate>0)
+                        check(f.containsKey("sample-rate")&&f.getInteger("sample-rate")==profile.requiredAudioRate){"Output audio sample rate differs"}
+                }
             }
             check(v==1&&a==(if(audio)1 else 0)){"Output track mismatch"}
         }finally{ex.release()}

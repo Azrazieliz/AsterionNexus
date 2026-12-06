@@ -24,6 +24,11 @@ public final class NexusEpisodeAssembly {
     public interface ProgressListener {
         void report(String stage, int episode, int total, long sampleTimeUs);
     }
+    /** Input preflight incompatibility, not an integrity, storage or output
+     * validation error. Only this condition may enter the transcode route. */
+    public static final class TranscodingRequiredException extends IOException {
+        TranscodingRequiredException(String message,Throwable cause){super(message,cause);}
+    }
 
     private static void checkpoint()throws InterruptedIOException{
         if(Thread.currentThread().isInterrupted())throw new InterruptedIOException("Assembly interrupted");
@@ -345,8 +350,12 @@ public final class NexusEpisodeAssembly {
                 bytes=Math.addExact(bytes,item.length);inputs.add(original);
                 MediaExtractor extractor=open(original);
                 Layout sourceLayout;
-                try{sourceLayout=layout(extractor);if(expected==null)expected=sourceLayout;else compatible(expected,sourceLayout);}
-                finally{extractor.release();}
+                try{
+                    sourceLayout=layout(extractor);
+                    if(expected==null)expected=sourceLayout;
+                    else try{compatible(expected,sourceLayout);}
+                    catch(IOException mismatch){throw new TranscodingRequiredException(mismatch.getMessage(),mismatch);}
+                }finally{extractor.release();}
                 try{episodeEdges.add(scanEdges(original,sourceLayout));}
                 catch(Exception uncertain){episodeEdges.add(new NexusRepeatedEdges.Episode(1,Collections.emptyList()));}
                 checkpoint();

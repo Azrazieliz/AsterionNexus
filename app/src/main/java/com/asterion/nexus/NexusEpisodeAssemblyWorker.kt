@@ -17,8 +17,11 @@ import androidx.work.workDataOf
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runInterruptible
+import java.io.InterruptedIOException
+import java.util.concurrent.atomic.AtomicBoolean
 
-/** Reuse the exact-packet assembler and keep its work alive across navigation. */
+/** Prefer exact-packet assembly; use the existing verified export engine
+ * for proven input-format incompatibility, without dropping source content. */
 internal class NexusEpisodeAssemblyWorker(context: Context, params: WorkerParameters) :
     CoroutineWorker(context, params) {
     override suspend fun doWork(): Result {
@@ -30,18 +33,48 @@ internal class NexusEpisodeAssemblyWorker(context: Context, params: WorkerParame
                 if (it is CancellationException) throw it
             }
             val result = runInterruptible(Dispatchers.IO) {
-                var previousStage = ""
-                var previousEpisode = -1
-                var lastUpdate = 0L
-                NexusEpisodeAssembly.assemble(app, title, ids) { stage, episode, total, time ->
-                    val now = SystemClock.elapsedRealtime()
-                    if (stage != previousStage || episode != previousEpisode || now - lastUpdate >= 750L) {
-                        previousStage = stage
-                        previousEpisode = episode
-                        lastUpdate = now
-                        setProgressAsync(workDataOf("stage" to stage, "episode" to episode,
-                            "total" to total, "time_us" to time))
+                // Hold staged sources across the exact-to-transcode decision.
+                NexusVideoInputs.begin(app)
+                try {
+                    var previousStage = ""
+                    var previousEpisode = -1
+                    var lastUpdate = 0L
+                    try {
+                        NexusEpisodeAssembly.assemble(app, title, ids) { stage, episode, total, time ->
+                            val now = SystemClock.elapsedRealtime()
+                            if (stage != previousStage || episode != previousEpisode || now - lastUpdate >= 750L) {
+                                previousStage = stage
+                                previousEpisode = episode
+                                lastUpdate = now
+                                setProgressAsync(workDataOf("stage" to stage, "episode" to episode,
+                                    "total" to total, "time_us" to time))
+                            }
+                        }
+                    } catch (mismatch: NexusEpisodeAssembly.TranscodingRequiredException) {
+                        if (Thread.currentThread().isInterrupted) throw InterruptedIOException("Assembly cancelled")
+                        val sources = ids.mapIndexed { index, sha ->
+                            if (Thread.currentThread().isInterrupted) throw InterruptedIOException("Assembly cancelled")
+                            setProgressAsync(workDataOf("stage" to "transcode_preparing", "episode" to index + 1,
+                                "total" to ids.size))
+                            NexusVideoExport.source(app, sha)
+                        }
+                        val profile = NexusVideoExport.automaticAssemblyProfile(sources)
+                            ?: throw ProfileReviewRequired("Codec configurations differ. Review output resolution, quality and audio mapping to transcode without silently discarding tracks.")
+                        // The fallback preserves every clip in full. Repeated
+                        // edge trimming remains a separate reviewed action.
+                        val clips = sources.map { source ->
+                            NexusVideoExport.Clip(source.item.sha256, 0, source.duration,
+                                source.audioTracks.singleOrNull()?.index ?: -1)
+                        }
+                        setProgressAsync(workDataOf("stage" to "transcoding", "percent" to 0))
+                        NexusVideoExport.export(app, title, clips, profile, AtomicBoolean(false),
+                            onProgress = { percent ->
+                                setProgressAsync(workDataOf("stage" to "transcoding",
+                                    "percent" to percent.coerceIn(0, 100)))
+                            })
                     }
+                } finally {
+                    NexusVideoInputs.end(app)
                 }
             }
             val publication = runInterruptible(Dispatchers.IO) {
@@ -54,11 +87,16 @@ internal class NexusEpisodeAssemblyWorker(context: Context, params: WorkerParame
                 "publication" to publication))
         } catch (e: CancellationException) {
             throw e
+        } catch (e: ProfileReviewRequired) {
+            return Result.failure(workDataOf("problem" to e.message.orEmpty(),
+                "review_episodes" to ids.toTypedArray(), "review_title" to title))
         } catch (e: Exception) {
             return Result.failure(workDataOf("problem" to
                 (e.message ?: "Assembly could not be completed").take(500)))
         }
     }
+
+    private class ProfileReviewRequired(message: String): Exception(message)
 
     private fun foreground(): ForegroundInfo {
         val manager = applicationContext.getSystemService(NotificationManager::class.java)
