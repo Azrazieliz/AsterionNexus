@@ -361,7 +361,10 @@ object UnifiedDownloadsUi {
             }
         }
         ChapterQueue(a).use{db->
-            for(item in db.list().take(180)){
+            val tracked=listOf(listOf("working"),listOf("queued","retry"),listOf("error"),listOf("paused"),listOf("done"))
+                .flatMap{states->db.listForDownloads(states,if(states==listOf("working"))100 else 60)}
+                .distinctBy{it.id}
+            for(item in tracked){
                 val present=readable(a,item.savedUri)
                 val state=when{
                     item.state=="done" && present->State.DONE
@@ -405,7 +408,11 @@ object UnifiedDownloadsUi {
             }
         }
         NovelEpubQueue(a).use{db->
-            for(item in db.list(120)){
+            val tracked=listOf(listOf("WORKING"),listOf("PENDING"),listOf("RETRY"),listOf("WAIT_LOGIN"),
+                listOf("ERROR"),listOf("PAUSED"),listOf("DONE"))
+                .flatMap{states->db.listForDownloads(states,if(states==listOf("WORKING"))100 else 60)}
+                .distinctBy{it.url}
+            for(item in tracked){
                 val zip=NovelEpubParser.readableZipSeries(item.url)
                 val mime=if(zip)"application/zip" else "application/epub+zip"
                 val present=readable(a,item.savedUri)
@@ -496,7 +503,11 @@ object UnifiedDownloadsUi {
         }
         XPhotoQueue(a).use{db->
             db.reconcilePublications()
-            for(item in db.recent(180)){
+            val tracked=listOf(listOf("running"),listOf("queued","retry_wait","publication_pending"),
+                listOf("error"),listOf("paused"),listOf("done"))
+                .flatMap{states->db.listForDownloads(states,if(states==listOf("running"))100 else 60)}
+                .distinctBy{it.id}
+            for(item in tracked){
                 val present=readable(a,item.saved)
                 val state=when{
                     item.state=="done" && present->State.DONE
@@ -545,12 +556,13 @@ object UnifiedDownloadsUi {
         // every record in GalleryDb and its retry subsystem.
         runCatching {
             com.azrael.galleryflow.GalleryDb(a.applicationContext).use { store ->
+                // Active and failed media get independent recent windows.
+                for((selection,limit) in listOf("state='downloading'" to "100",
+                    "state IN ('permanent_error','inaccessible')" to "80")){
                 store.readableDatabase.query("media",
                     arrayOf("source","media_id","filename","url","state",
                         "updated_at"),
-                    "state IN ('downloading',"+
-                        "'permanent_error','inaccessible')",
-                    null,null,null,"updated_at DESC","80").use { cursor ->
+                    selection,null,null,null,"updated_at DESC",limit).use { cursor ->
                     while(cursor.moveToNext()){
                         val publisher=cursor.getString(0).orEmpty()
                         val mediaId=cursor.getString(1).orEmpty()
@@ -588,6 +600,29 @@ object UnifiedDownloadsUi {
                             key="gallery:"+publisher+":"+mediaId)
                     }
                 }
+                }
+                // The native receipt may point to a retained or cloud-backed
+                // original outside the historical MediaStore folder names.
+                store.readableDatabase.query("media",
+                    arrayOf("source","media_id","filename","content_uri","mime_type","bytes","updated_at"),
+                    "state='complete' AND content_uri IS NOT NULL AND bytes>0",
+                    null,null,null,"updated_at DESC","100").use{cursor->
+                    while(cursor.moveToNext()){
+                        val publisher=cursor.getString(0).orEmpty()
+                        val id=cursor.getString(1).orEmpty()
+                        val saved=cursor.getString(3).orEmpty()
+                        val name=cursor.getString(2).orEmpty().ifBlank{"Saved artwork"}
+                        val mime=cursor.getString(4).orEmpty().ifBlank{"image/*"}
+                        val present=readable(a,saved)
+                        rows+=Row("Gallery",name,
+                            if(present)"Gallery · "+publisher+" · Original receipt" else "Saved receipt · original access unavailable",
+                            if(present)State.DONE else State.HELD,null,cursor.getLong(6),{
+                                if(present)open(a,saved,mime)
+                            },saved.takeIf{present},mime=mime,hasPrimaryAction=false,
+                            receivedBytes=if(present)cursor.getLong(5) else 0L,
+                            key="gallery:"+publisher+":"+id)
+                    }
+                }
             }
         }.onFailure { android.util.Log.w(
             "AsterionDownloads","Gallery job listing unavailable",it) }
@@ -600,7 +635,7 @@ object UnifiedDownloadsUi {
             android.provider.MediaStore.MediaColumns.SIZE,
             android.provider.MediaStore.MediaColumns.DATE_ADDED)
         val folders=listOf("Kuroha","PixiFlow","NocturnePixiv",
-            "GalleryFlow","NocturneGallery","AsterionDownloader")
+            "GalleryFlow","NocturneGallery")
         val where=folders.joinToString(" OR "){
             android.provider.MediaStore.MediaColumns.RELATIVE_PATH+" LIKE ?"
         }
@@ -625,6 +660,7 @@ object UnifiedDownloadsUi {
                         android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI,
                         c.getLong(0)).toString()
                     val source=if(path.contains("gallery",true))"Gallery" else "Pixiv"
+                    if(rows.any{it.saved==uri})continue
                     rows+=Row(source,name,source+" · Saved on device",
                         State.DONE,null,c.getLong(4)*1000L,{
                             open(a,uri,"image/*")
@@ -634,7 +670,7 @@ object UnifiedDownloadsUi {
             }
         }
         val dm=a.getSystemService(DownloadManager::class.java)
-        for(item in DirectDownloadTracker.states(a,180)){
+        for(item in DirectDownloadTracker.states(a,500)){
             val cachedReceipt=OriginalReceiptState.get(a,item.job.id)
             if(cachedReceipt in setOf("STAGED","DISMISSED"))continue
             val awaitingPublication=item.job.requiresPublication &&
@@ -667,6 +703,7 @@ object UnifiedDownloadsUi {
                 awaitingPublication -> State.QUEUED
                 item.status==DownloadManager.STATUS_SUCCESSFUL &&
                     validReceipt -> State.DONE
+                item.status==DownloadManager.STATUS_SUCCESSFUL&&present&&cachedReceipt!="INVALID"&&receipt==null -> State.HELD
                 item.status==DownloadManager.STATUS_SUCCESSFUL -> State.FAILED
                 item.status==DownloadManager.STATUS_RUNNING->State.ACTIVE
                 item.status==DownloadManager.STATUS_PAUSED->State.HELD
@@ -850,7 +887,9 @@ object UnifiedDownloadsUi {
         // second local-download list. Expose only safe filenames, counts
         // and real cloud proof states. Never expose an encrypted URL.
         TeraBoxRemoteQueue(a).use{cloudQueue->
-            for(record in cloudQueue.recent(200)){
+            val tracked=listOf(listOf("QUEUED","SUBMITTED"),listOf("PAUSED"),listOf("ERROR"),listOf("VERIFIED"))
+                .flatMap{states->cloudQueue.listForDownloads(states,60)}.distinctBy{it.id}
+            for(record in tracked){
                 val source=when(record.category){
                     "videos"->"Video";"kyora"->"Gallery"
                     "x"->"X";"kuroha"->"Pixiv"
@@ -925,19 +964,19 @@ object UnifiedDownloadsUi {
      */
     private data class Totals(val saved:Int=0,val failed:Int=0,
                               val queued:Int=0,val active:Int=0,
-                              val paused:Int=0) {
+                              val paused:Int=0,val held:Int=0) {
         operator fun plus(other:Totals)=Totals(
             saved+other.saved,failed+other.failed,
-            queued+other.queued,active+other.active,paused+other.paused)
+            queued+other.queued,active+other.active,paused+other.paused,held+other.held)
     }
     private fun exactModuleTotals(a:Activity):Map<String,Totals>{
         val counts=LinkedHashMap<String,Totals>()
         fun aggregate(count:Map<String,Int>, saved:Set<String>,
                       failed:Set<String>,queued:Set<String>,
-                      active:Set<String>,paused:Set<String>):Totals=
+                      active:Set<String>,paused:Set<String>,held:Set<String> = emptySet()):Totals=
             Totals(saved.sumOf{count[it]?:0},failed.sumOf{count[it]?:0},
                 queued.sumOf{count[it]?:0},active.sumOf{count[it]?:0},
-                paused.sumOf{count[it]?:0})
+                paused.sumOf{count[it]?:0},held.sumOf{count[it]?:0})
         fun query(db:android.database.sqlite.SQLiteDatabase,table:String,
                   column:String):Map<String,Int>{
             val items=LinkedHashMap<String,Int>()
@@ -951,7 +990,8 @@ object UnifiedDownloadsUi {
             val found=query(db.readableDatabase,"videos","state")
             val listed=aggregate(found,
                 setOf("done"),setOf("error"),
-                setOf("queued","publication_pending"),setOf("running"),setOf("paused"))
+                setOf("queued","publication_pending"),setOf("running"),setOf("paused"),
+                setOf("full_only_hold","retry_wait"))
             // Full persisted count, not the 50 newest video rows. A former
             // DONE without readable positive bytes is a missing original,
             // never both Saved and Failed or a silently successful job.
@@ -989,7 +1029,7 @@ object UnifiedDownloadsUi {
             for((kind,values) in byType){
                 counts[kind]=aggregate(values,setOf("DONE"),
                     setOf("ERROR"),setOf("PENDING","RETRY"),
-                    setOf("WORKING"),setOf("PAUSED"))
+                    setOf("WORKING"),setOf("PAUSED"),setOf("HELD","WAIT_LOGIN"))
             }
         }
         // Authoritative Pixiv page receipts and Kyora media ledger.
@@ -1036,33 +1076,9 @@ object UnifiedDownloadsUi {
         // rows shown in Manage. Count submitted work as pending receipt,
         // never as a verified save.
         TeraBoxRemoteQueue(a).use{remote->
-            remote.readableDatabase.rawQuery(
-                "SELECT category,state,COUNT(*) FROM remote_originals "+
-                    "WHERE state!='CANCELLED' GROUP BY category,state",
-                null).use{c->
-                while(c.moveToNext()){
-                    val category=c.getString(0).orEmpty()
-                    val state=c.getString(1).orEmpty()
-                    val number=c.getInt(2)
-                    val source=when(category){
-                        "videos"->"Video";"kyora"->"Gallery"
-                        "x"->"X";"kuroha"->"Pixiv"
-                        "comics"->"Comic ZIP";"books"->"EPUB"
-                        "assets","koikatsu"->"Assets"
-                        "games","torrents"->"Torrents"
-                        "creators"->"Creators"
-                        else->"Images"
-                    }
-                    val contribution=when(state){
-                        "VERIFIED"->Totals(saved=number)
-                        "ERROR"->Totals(failed=number)
-                        "PAUSED"->Totals(paused=number)
-                        "QUEUED","SUBMITTED"->Totals(queued=number)
-                        else->Totals()
-                    }
-                    counts["TeraBox"]=(counts["TeraBox"]?:Totals())+contribution
-                }
-            }
+            counts["TeraBox"]=aggregate(remote.downloadStateCounts(),
+                setOf("VERIFIED"),setOf("ERROR"),setOf("QUEUED","SUBMITTED"),
+                emptySet(),setOf("PAUSED"))
         }
         // These engines have separate durable ledgers. Count their retained
         // records, not the UI's recent subset; an unverified OS success is
@@ -1087,7 +1103,7 @@ object UnifiedDownloadsUi {
             }
         }.groupingBy{it}.eachCount()
         counts["Direct downloads (retained)"]=aggregate(directStates,setOf("DONE"),
-            setOf("FAILED"),setOf("QUEUED"),setOf("ACTIVE"),setOf("PAUSED"))
+            setOf("FAILED"),setOf("QUEUED"),setOf("ACTIVE"),setOf("PAUSED"),setOf("HELD"))
         val torrentStates=TorrentTransfers.allSnapshots(a).mapNotNull{item->
             when(item.stage){
                 "CANCELLED"->null
@@ -1100,7 +1116,7 @@ object UnifiedDownloadsUi {
             }
         }.groupingBy{it}.eachCount()
         counts["Torrents"]=aggregate(torrentStates,setOf("DONE"),
-            setOf("FAILED"),setOf("QUEUED"),setOf("ACTIVE"),setOf("PAUSED"))
+            setOf("FAILED"),setOf("QUEUED"),setOf("ACTIVE"),setOf("PAUSED"),setOf("HELD"))
         return counts
     }
 
@@ -1125,7 +1141,7 @@ object UnifiedDownloadsUi {
                 .append(stat.active).append(',')
                 .append(stat.queued).append(',')
                 .append(stat.failed).append(',')
-                .append(stat.paused)
+                .append(stat.paused).append(',').append(stat.held)
         }
     }
 
@@ -1284,14 +1300,14 @@ object UnifiedDownloadsUi {
     /** Preserve each state's recent records independently. A large saved
      * history or cloud publication queue must not hide failed/active jobs. */
     internal fun boundedNexusRows(rows:List<NexusQueueEntry>):List<NexusQueueEntry> =
-        NexusQueueRowLimiter.boundedByPhase(rows, { it.key }, { it.state })
+        NexusQueueRowLimiter.boundedByPhaseAndSource(rows, { it.key }, { it.state }, { it.source })
 
-    data class NexusQueueTotals(val saved:Int,val failed:Int,val queued:Int,val active:Int,val paused:Int)
+    data class NexusQueueTotals(val saved:Int,val failed:Int,val queued:Int,val active:Int,val paused:Int,val held:Int=0)
 
     /** Full source-ledger counters are independent of recent row limits.
      * They are NOT summed across local receipts and remote publications. */
     fun totalsForNexus(activity:Activity):Map<String,NexusQueueTotals> =
-        exactModuleTotals(activity).mapValues{(_,t)->NexusQueueTotals(t.saved,t.failed,t.queued,t.active,t.paused)}
+        exactModuleTotals(activity).mapValues{(_,t)->NexusQueueTotals(t.saved,t.failed,t.queued,t.active,t.paused,t.held)}
 
     fun render(a:Activity,parent:LinearLayout,refresh:()->Unit){
         val surface=LinearLayout(a).apply{orientation=LinearLayout.VERTICAL}
@@ -1550,12 +1566,13 @@ object UnifiedDownloadsUi {
             val items=grouped[source].orEmpty()
             Totals(
                 saved=items.count{it.state==State.DONE},
-                failed=items.count{it.state in setOf(State.FAILED,State.HELD)},
+                failed=items.count{it.state==State.FAILED},
                 queued=items.count{it.state==State.QUEUED},
                 active=items.count{it.state==State.ACTIVE},
-                paused=items.count{it.state==State.PAUSED})
+                paused=items.count{it.state==State.PAUSED},
+                held=items.count{it.state==State.HELD})
         }
-        fun nonEmpty(t:Totals)=t.saved+t.failed+t.queued+t.active+t.paused>0
+        fun nonEmpty(t:Totals)=t.saved+t.failed+t.queued+t.active+t.paused+t.held>0
         // Source rows are capped for performance. The overview MUST still
         // include modules whose full-database counters exceed that slice.
         val sources=(grouped.keys+exact.keys).distinct()
@@ -1584,7 +1601,7 @@ object UnifiedDownloadsUi {
         })
         parent.addView(metrics,ui.lp(a,5))
         val second=ui.row(a).apply{gravity=Gravity.TOP}
-        second.addView(metric(a,"Needs attention",all.failed,true),
+        second.addView(metric(a,"Needs attention",all.failed+all.held,true),
             LinearLayout.LayoutParams(0,-2,1f).apply{
                 rightMargin=ui.px(a,5)
             })
@@ -1782,6 +1799,7 @@ object UnifiedDownloadsUi {
             if(totals.queued>0)counts.add(totals.queued.toString()+" queued")
             if(totals.failed>0)counts.add(totals.failed.toString()+" failed")
             if(totals.paused>0)counts.add(totals.paused.toString()+" paused")
+            if(totals.held>0)counts.add(totals.held.toString()+" held")
             title.addView(ui.text(a,counts.joinToString(" · "),
                 11f,if(totals.failed>0)ui.danger else ui.secondary)
                 .apply{
@@ -1902,9 +1920,15 @@ object UnifiedDownloadsUi {
                 // One compact filter selector replaces six full-size
                 // horizontal chips while keeping every existing state.
                 val availableFilters=Filter.entries.filter{filter->
-                    filter==Filter.ALL || (if(filter==Filter.DONE)
-                        totals.saved>0 else
-                        (stateCounts[State.valueOf(filter.name)]?:0)>0)
+                    filter==chosenFilter || filter==Filter.ALL || when(filter){
+                        Filter.DONE->totals.saved>0
+                        Filter.FAILED->totals.failed>0
+                        Filter.HELD->totals.held>0
+                        Filter.ACTIVE->totals.active>0
+                        Filter.QUEUED->totals.queued>0
+                        Filter.PAUSED->totals.paused>0
+                        else->false
+                    } || (filter!=Filter.ALL&&(stateCounts[State.valueOf(filter.name)]?:0)>0)
                 }
                 card.addView(ui.action(a,
                     "SHOW: "+chosenFilter.label.uppercase(java.util.Locale.ROOT)+

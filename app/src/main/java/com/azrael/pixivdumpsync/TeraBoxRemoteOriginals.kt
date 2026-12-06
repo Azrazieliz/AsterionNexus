@@ -120,19 +120,32 @@ internal class TeraBoxRemoteQueue(ctx:Context):
                 "AND remote_path IS NOT NULL AND account_scope=? AND account_scope<>'' LIMIT 1",
             arrayOf(id,scope())).use{it.moveToFirst()}
     }
-    fun recent(limit:Int=100):List<Display>{
+    fun recent(limit:Int=100):List<Display> = listForDownloads(emptyList(),limit)
+
+    fun listForDownloads(states:List<String>,limit:Int):List<Display>{
         val found=ArrayList<Display>()
+        val where=if(states.isEmpty())"" else " AND state IN ("+states.joinToString(","){"?"}+")"
         readableDatabase.rawQuery(
             "SELECT id,category,filename,state,last_error,updated_at "+
-                "FROM remote_originals WHERE state!='CANCELLED' AND account_scope=? AND account_scope<>'' "+
-                "ORDER BY updated_at DESC LIMIT ?",
-            arrayOf(scope(),limit.coerceIn(1,300).toString())).use{c->
+                "FROM remote_originals WHERE state!='CANCELLED' AND account_scope=? AND account_scope<>''"+
+                where+" ORDER BY updated_at DESC,id LIMIT ?",
+            (listOf(scope())+states+limit.coerceIn(1,300).toString()).toTypedArray()).use{c->
             while(c.moveToNext())found.add(Display(c.getString(0),
                 c.getString(1),c.getString(2),c.getString(3),
                 c.getString(4),c.getLong(5)))
         }
         return found
     }
+    /** Same authorization and state scope as the visible cloud history. */
+    fun downloadStateCounts():Map<String,Int> =
+        readableDatabase.rawQuery(
+            "SELECT state,COUNT(*) FROM remote_originals WHERE state!='CANCELLED' "+
+                "AND account_scope=? AND account_scope<>'' GROUP BY state",
+            arrayOf(scope())
+        ).use{rows->buildMap{
+            while(rows.moveToNext())put(rows.getString(0),rows.getInt(1))
+        }}
+
     /** Claim remains unique across all modules before any TeraBox import. */
     fun pauseQueued(id:String):Boolean =
         writableDatabase.update("remote_originals",

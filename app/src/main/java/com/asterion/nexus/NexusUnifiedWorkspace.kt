@@ -1286,7 +1286,18 @@ private fun NexusUnifiedTransfers(){
         filter="Board"
     }
     val active=remember(entries){entries.filter{!it.isPublication&&it.state=="ACTIVE"}}
-    val activeCount=totals?.values?.sumOf{it.active}
+    // The local/acquisition cards and the separate remote publication
+    // history must use exactly the same scope as their counts.
+    val acquisitionTotals=totals?.filterKeys{it!="TeraBox"}?.values
+    val activeCount=acquisitionTotals?.sumOf{it.active}
+    val expectedCount=when(filter){
+        "Board","Active"->activeCount
+        "Downloaded"->acquisitionTotals?.sumOf{it.saved}
+        "Failed"->acquisitionTotals?.sumOf{it.failed}
+        "Queued"->acquisitionTotals?.sumOf{it.queued}
+        "Needs action"->acquisitionTotals?.sumOf{it.held+it.paused}
+        else->null
+    }
     var transferOptions by remember{mutableStateOf(false)}
     Box(Modifier.fillMaxSize()){
     Column(Modifier.fillMaxSize().padding(horizontal=12.dp)){
@@ -1311,7 +1322,7 @@ private fun NexusUnifiedTransfers(){
                     // These exact source-ledger counters are independent of
                     // bounded recent rows and exclude cloud publication to
                     // avoid counting a local download and its upload twice.
-                    val sourceCounts=totals?.values
+                    val sourceCounts=acquisitionTotals
                     val values=listOf(
                         Triple("Downloaded",sourceCounts?.sumOf{it.saved},Color(0xFF91C4AC)),
                         Triple("Failed",sourceCounts?.sumOf{it.failed},Color(0xFFE5A19A)),
@@ -1331,9 +1342,23 @@ private fun NexusUnifiedTransfers(){
                         }
                     }
                     Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
+                        val needsAction=sourceCounts?.sumOf{it.held+it.paused}
+                        TextButton(onClick={filter="Needs action"}){
+                            Text("Needs action"+(needsAction?.let{" · "+it}?:""))
+                        }
+                        Spacer(Modifier.weight(1f))
+                        TextButton(onClick={filter="Publication"}){Text("Cloud publication")}
+                    }
+                    Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
                         Text(if(filter=="Board")"Downloading now" else if(filter=="Publication")"Cloud publication" else filter,
                             color=C_TEXT,fontSize=17.sp,fontWeight=FontWeight.Medium,modifier=Modifier.weight(1f))
                         if(filter!="Board")TextButton(onClick={filter="Board"}){Text("Back to board")}
+                    }
+                    if(latestReadOk&&expectedCount!=null&&expectedCount!=visible.size){
+                        Text("Ledger: "+expectedCount+" · individual records shown: "+visible.size+
+                            if(filter=="Board")". Some source workers do not publish per-file records."
+                            else ". History is a bounded recent sample.",
+                            color=C_MUTED,fontSize=12.sp)
                     }
                     if(filter=="Board"&&latestReadOk&&(active.isNotEmpty()||(activeCount?:0)>0)){
                         val received=active.sumOf{it.transferred.coerceAtLeast(0L)}
@@ -1422,8 +1447,10 @@ private fun NexusUnifiedTransfers(){
             if(visible.isEmpty())item{
                 Text(if(!loaded&&refreshing)"Reading download records…"
                     else if(!latestReadOk)"Download records unavailable"
-                    else if(filter=="Board"&&(activeCount?:0)>0)"Waiting for active download details"
+                    else if(filter=="Board"&&(activeCount?:0)>0)"Source work is active; no individual file transfer is reported in this snapshot."
                     else if(filter=="Board")"No downloads in progress"
+                    else if((expectedCount?:0)>0)"The source ledger contains "+expectedCount+
+                        " records in this state, but none are available in the recent detail window."
                     else "No recent "+filter.lowercase()+" records",color=C_MUTED,fontSize=13.sp,
                     modifier=Modifier.fillMaxWidth().padding(top=22.dp))
             }
@@ -1469,7 +1496,7 @@ private fun NexusUnifiedTransfers(){
                     if(counts==null)Text("Counts unavailable")
                     else counts.toSortedMap().forEach{(source,count)->
                         Text(source,fontWeight=FontWeight.Medium)
-                        Text("Saved ${count.saved} · Failed ${count.failed} · Queued ${count.queued} · Active ${count.active} · Paused ${count.paused}",fontSize=12.sp)
+                        Text("Saved ${count.saved} · Failed ${count.failed} · Queued ${count.queued} · Active ${count.active} · Paused ${count.paused} · Held ${count.held}",fontSize=12.sp)
                     }
                 }
             },confirmButton={TextButton(onClick={showCounts=false}){Text("Close")}})

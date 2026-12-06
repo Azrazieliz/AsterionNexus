@@ -144,13 +144,16 @@ class NovelEpubQueue(context:Context):
             put("retry_after",0L);put("last_update",System.currentTimeMillis())
         },"url=? AND state NOT IN ('WORKING','DISMISSED')",
             arrayOf(url))>0
-    fun list(limit:Int=50):List<NovelArchiveStatus>{
+    fun list(limit:Int=50):List<NovelArchiveStatus> = listForDownloads(emptyList(),limit)
+
+    fun listForDownloads(states:List<String>,limit:Int):List<NovelArchiveStatus>{
         val results=ArrayList<NovelArchiveStatus>()
+        val where=if(states.isEmpty())"" else " AND state IN ("+states.joinToString(","){"?"}+")"
         readableDatabase.rawQuery(
             """SELECT url,title,state,attempts,last_error,saved_uri,last_update,
                       sync_enabled,last_check,retry_after
-               FROM novels WHERE state!='DISMISSED' ORDER BY last_update DESC
-               LIMIT ${limit.coerceIn(1,300)}""",null).use{cursor->
+               FROM novels WHERE state!='DISMISSED'"""+where+" ORDER BY last_update DESC,url LIMIT ?",
+            (states+limit.coerceIn(1,300).toString()).toTypedArray()).use{cursor->
             while(cursor.moveToNext()){
                 results+=NovelArchiveStatus(
                     cursor.getString(0),cursor.getString(1),cursor.getString(2),

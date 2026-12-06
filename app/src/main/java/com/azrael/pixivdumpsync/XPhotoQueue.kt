@@ -360,10 +360,14 @@ class XPhotoQueue(private val context:Context):SQLiteOpenHelper(context,"asterio
         }
         return map
     }
-    fun recent(limit:Int=100):List<XPhotoTask>{
+    fun recent(limit:Int=100):List<XPhotoTask> = listForDownloads(emptyList(),limit)
+
+    fun listForDownloads(states:List<String>,limit:Int):List<XPhotoTask>{
         val out=ArrayList<XPhotoTask>()
+        val where=if(states.isEmpty())"" else " AND status IN ("+states.joinToString(","){"?"}+")"
         readableDatabase.rawQuery("""SELECT id,source,photo_url,status,saved_uri,attempts,error,updated
-            FROM photos WHERE status!='dismissed' ORDER BY id DESC LIMIT ${limit.coerceIn(1,1000)}""",null).use{c->
+            FROM photos WHERE status!='dismissed'"""+where+" ORDER BY id DESC LIMIT ?",
+            (states+limit.coerceIn(1,1000).toString()).toTypedArray()).use{c->
             while(c.moveToNext()){
                 // Older database rows may have NULL / text timestamps. Android
                 // CursorWindow.getLong can throw here and crash the entire X screen.

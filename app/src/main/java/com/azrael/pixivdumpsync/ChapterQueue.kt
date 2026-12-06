@@ -64,11 +64,15 @@ class ChapterQueue(context:Context):SQLiteOpenHelper(context,"asterion_chapter_q
             put("updated",System.currentTimeMillis())
         },"id=? AND state NOT IN ('working','dismissed')",
             arrayOf(id.toString()))>0
-    fun list():List<ChapterTask>{
+    fun list():List<ChapterTask> = listForDownloads(emptyList(),1000)
+
+    fun listForDownloads(states:List<String>,limit:Int):List<ChapterTask>{
         val result=ArrayList<ChapterTask>()
+        val where=if(states.isEmpty())"" else " AND state IN ("+states.joinToString(","){"?"}+")"
         readableDatabase.rawQuery("""SELECT id,url,title,state,progress,error,saved_uri,attempts,updated,
                    sync_enabled,last_check,fingerprint
-            FROM tasks WHERE state!='dismissed' ORDER BY updated DESC LIMIT 1000""",null).use{c->
+            FROM tasks WHERE state!='dismissed'"""+where+" ORDER BY updated DESC,id DESC LIMIT ?",
+            (states+limit.coerceIn(1,1000).toString()).toTypedArray()).use{c->
             while(c.moveToNext()){
                 result.add(ChapterTask(c.getLong(0),c.getString(1),c.getString(2),
                     c.getString(3),c.getInt(4),c.getString(5),c.getString(6),
