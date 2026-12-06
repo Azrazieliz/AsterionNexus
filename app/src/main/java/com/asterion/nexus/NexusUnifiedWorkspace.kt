@@ -1478,6 +1478,12 @@ private fun NexusUnifiedTransfers(){
                         }
                     }
                 })
+                DropdownMenuItem(text={Text("Download destinations")},onClick={
+                    transferOptions=false
+                    val account=NexusCloudPublication.publicationScope(ctx)
+                    if(account.isBlank())actionError="Select a TeraBox download account in Library first."
+                    else NexusPublicationFolders.showMappings(ctx,account)
+                })
                 DropdownMenuItem(text={Text("Counts")},onClick={transferOptions=false;showCounts=true;refresh()})
                 DropdownMenuItem(text={Text("Refresh")},enabled=!refreshing,onClick={transferOptions=false;refresh()})
                 if(status.isNotBlank())DropdownMenuItem(text={Text(status)},enabled=false,onClick={})

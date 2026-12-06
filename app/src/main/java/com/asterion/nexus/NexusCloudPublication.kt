@@ -120,8 +120,11 @@ object NexusCloudPublication {
     }
     private fun category(item:NexusRegistry.Item):String=when{
         item.sourceKind.startsWith("downloader/")->item.sourceKind.substringAfter('/')
+        item.sourceKind=="nexus-comic"->"comics"
+        item.sourceKind=="nexus-novel"->"books"
         item.mime.startsWith("image/")->"images"
         item.mime.startsWith("video/")->"videos"
+        item.mime.startsWith("audio/")->"audio"
         item.mime.contains("comic")->"comics"
         item.mime.contains("epub")||item.mime.contains("pdf")||
             (item.sourceKind=="nexus-translation"&&NexusBookIndex.supported(item.mime))->"books"
@@ -157,7 +160,14 @@ object NexusCloudPublication {
                 verifiedArtworkFolders[key]=now
             }catch(failure:Exception){
                 verifiedArtworkFolders.remove(key)
-                throw ArtworkIngressDeferred("Artwork sync waiting for a verified existing TeraBox destination")
+                if(failure is InterruptedException||Thread.currentThread().isInterrupted)throw failure
+                val reason=when(failure){
+                    is com.openlocal.office.core.FgProviderRateGate.RateLimitedException->"provider cooldown; retry at "+java.text.DateFormat.getDateTimeInstance().format(java.util.Date(failure.retryAtMs))
+                    is DestinationMappingRequired,is DestinationMappingPending->failure.message.orEmpty()
+                    is com.openlocal.office.core.FgTeraboxClient.MetadataFailure->failure.message.orEmpty()
+                    else->"folder verification unavailable ("+failure.javaClass.simpleName+")"
+                }
+                throw ArtworkIngressDeferred("Artwork sync waiting for TeraBox destination: "+reason.take(180))
             }
         }
         if(uploadScope(context)!=scope||!NduSettings.stillAuthorized(context,account))

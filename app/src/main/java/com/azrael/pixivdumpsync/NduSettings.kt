@@ -51,7 +51,7 @@ object NduSettings {
 
     fun destination(ctx: Context, category: String): String {
         require(category in setOf("kuroha","kyora","x","comics","videos",
-            "books","games","assets","koikatsu","images","torrents","creators","originals"))
+            "books","games","assets","koikatsu","images","torrents","creators","audio","originals"))
         val key = when(category) {
             "kuroha"->KUROHA_DIR;"kyora"->KYORA_DIR
             else->category+"_dir"
@@ -62,7 +62,7 @@ object NduSettings {
             "videos"->"Videos";"books"->"Books";"games"->"Games"
             "assets"->"Assets";"koikatsu"->"Koikatsu"
             "images"->"Images";"torrents"->"Torrents"
-            "creators"->"Creators"
+            "creators"->"Creators";"audio"->"Audio"
             else->"Originals"
         }
         val fallback="/Nocturne/$folder"
@@ -82,13 +82,13 @@ object NduSettings {
             },path).apply()
     }
     fun validateDirectory(input: String): String {
-        val path = input.trim().trimEnd('/')
-        require(path.length in 2..180 && path.startsWith("/") &&
-            !path.contains("..") && !path.contains('\\') &&
-            !path.contains('?') && !path.contains('#') &&
-            !path.contains('\n') && !path.contains('\r') &&
-            path.split('/').drop(1).all { it.isNotBlank() && it != "." }) {
-            "Use a cloud folder like /Nocturne/Kyora"
+        // Preserve actual provider path spelling (including Unicode and
+        // dots within a name). Reject traversal segments, not harmless text.
+        val path = (if(input.startsWith("/"))input else input.trim()).trimEnd('/')
+        require(path.length>=2&&path.toByteArray(Charsets.UTF_8).size<=4096&&path.startsWith("/")&&
+            '\\' !in path && path.none(Char::isISOControl) &&
+            path.split('/').drop(1).all { it.isNotBlank() && it!="." && it!=".." }) {
+            "Choose a valid existing cloud folder"
         }
         return path
     }

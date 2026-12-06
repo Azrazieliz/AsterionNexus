@@ -15,6 +15,19 @@ class NexusPublicationFoldersTest {
         assertEquals("/Media/Films",NexusPublicationFolders.adaptiveCandidate("videos",
             listOf("/Media/Films","/Art/Artworks")))
     }
+    @Test fun autoMappingUsesObservedHierarchyAndSingularNames(){
+        assertEquals("/Art/Artworks",NexusPublicationFolders.adaptiveCandidate("images",
+            listOf("/Other/Artworks","/Art/Artworks")))
+        assertEquals("/Apps/Koikatsu",NexusPublicationFolders.adaptiveCandidate("koikatsu",
+            listOf("/Apps/Koikatsu","/Assets/Koikatsu")))
+        assertEquals("/Books/Light Novel",NexusPublicationFolders.adaptiveCandidate("books",
+            listOf("/Books/Light Novel","/Books/Manga")))
+        assertEquals("/Music",NexusPublicationFolders.adaptiveCandidate("audio",
+            listOf("/Music","/Art/Artworks")))
+        assertNull(NexusPublicationFolders.adaptiveCandidate("audio",listOf("/Media/Music","/Music")))
+        assertEquals("/Media/Foo..Bar",com.azrael.pixivdumpsync.NduSettings.validateDirectory("/Media/Foo..Bar"))
+        assertThrows(IllegalArgumentException::class.java){com.azrael.pixivdumpsync.NduSettings.validateDirectory("/Media/../Other")}
+    }
     @Test fun adaptiveFolderDoesNotGuessOrChooseProviderFolder(){
         assertNull(NexusPublicationFolders.adaptiveCandidate("videos",
             listOf("/A/Videos","/B/Videos")))

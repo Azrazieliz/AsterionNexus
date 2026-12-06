@@ -167,6 +167,15 @@ internal class TeraBoxRemoteQueue(ctx:Context):
                 put("state","CANCELLED");put("updated_at",System.currentTimeMillis())
             },"id=? AND account_scope=? AND account_scope<>'' AND state IN ('QUEUED','PAUSED','ERROR')",
             arrayOf(id,scope()))>0
+    /** A changed mapping may wake only jobs which have never been submitted
+     * and have no pinned destination. Never redirect an uncertain import. */
+    internal fun retryUnroutedCategory(account:String,category:String){
+        require(account.isNotBlank())
+        writableDatabase.execSQL("UPDATE remote_originals SET state='QUEUED',retry_after=0,last_error=NULL,updated_at=? "+
+            "WHERE account_scope=? AND category=? AND destination='' AND task_id IS NULL "+
+            "AND (state='QUEUED' OR (state='ERROR' AND (last_error LIKE 'Download destination:%' OR last_error LIKE 'Choose an existing TeraBox folder%')))",
+            arrayOf(System.currentTimeMillis(),account,category))
+    }
     fun nextDueDelayMs(now:Long=System.currentTimeMillis()):Long? {
         val accounts=if(app.packageName.startsWith("com.asterion.nexus"))
             NduSettings.uploadAccounts(app).map{it.scope} else listOf(scope()).filter{it.isNotBlank()}
@@ -214,7 +223,7 @@ internal class TeraBoxRemoteQueue(ctx:Context):
                               explicitName:String?=null):Boolean{
         require(category in setOf("kyora","x","comics","videos","books",
             "games","assets","koikatsu","images","torrents",
-            "creators","originals","kuroha")){"Unknown remote destination module"}
+            "creators","originals","kuroha","audio")){"Unknown remote destination module"}
         check(NduSettings.configured(ctx)){"Connect TeraBox before queuing cloud originals"}
         require(TeraBoxRemoteOriginals.verifiedPublicFileLink(url)){
             "This link is not a public original file; cloud-only transfer requires a resolved file URL"
@@ -325,9 +334,8 @@ internal class TeraBoxRemoteQueue(ctx:Context):
                 if(lease!=null)!NduSettings.stillAuthorized(ctx,lease) else scope()!=account
             val list=pending(limit,account)
             if(list.isEmpty()||cancelled())continue
-            val cloud=lease?.let{com.openlocal.office.core.FgTeraboxClient.forScope(ctx,it.browserScope)}
-            try{
-                if(lease!=null)cloud!!.requireScope(lease.browserScope)
+            val cloud=try{
+                lease?.let{com.openlocal.office.core.FgTeraboxClient.forScope(ctx,it.browserScope).also{client->client.requireScope(it.browserScope)}}
             }catch(_:Exception){continue}
             val client=NduTeraboxClient(lease?.token?:session!!.token,lease?.host?:NduSettings.domain(ctx))
             try{client.connect()}catch(_:Exception){continue}
@@ -416,7 +424,9 @@ internal class TeraBoxRemoteQueue(ctx:Context):
                     }
                 }catch(e:Exception){
                     val n=job.attempts+1
-                    val retry=minorNetwork(e) && n<=5
+                    val throttle=(e as? com.openlocal.office.core.FgProviderRateGate.RateLimitedException)?.retryAtMs
+                    val mappingPending=e is com.asterion.nexus.DestinationMappingPending
+                    val retry=throttle!=null||mappingPending||(minorNetwork(e) && n<=5)
                     val backoff=if(retry)(15_000L shl (n-1).coerceIn(0,4))
                         else 0L
                     // Keep potentially submitted work visible and query-only,
@@ -424,7 +434,8 @@ internal class TeraBoxRemoteQueue(ctx:Context):
                     update(account,job.id,if(submittedOrUncertain)"SUBMITTED" else if(retry)"QUEUED" else "ERROR",
                         job.taskId,error=if(submittedOrUncertain)"Awaiting remote task verification" else e.message?:e.javaClass.simpleName,
                         attempt=n,retryAfter=if(submittedOrUncertain)System.currentTimeMillis()+maxOf(backoff,120_000L)
-                            else if(retry)System.currentTimeMillis()+backoff else 0L)
+                            else if(retry)maxOf(System.currentTimeMillis()+backoff,throttle?:0L) else 0L)
+                    if(throttle!=null)break
                 }
             }
             }

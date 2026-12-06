@@ -174,8 +174,9 @@ object NduUploadEngine {
                             continue
                         }
                         error=t.message?.take(180)?:t.javaClass.simpleName
-                        queue.failed(job,error?:"Publication failed")
-                        if(!clients.containsKey(account.scope))failedAccounts.add(account.scope)
+                        val throttle=(t as? com.openlocal.office.core.FgProviderRateGate.RateLimitedException)?.retryAtMs
+                        queue.failed(job,error?:"Publication failed",throttle?:0L)
+                        if(throttle!=null||!clients.containsKey(account.scope))failedAccounts.add(account.scope)
                     }
                 }
                 if(!advanced)break

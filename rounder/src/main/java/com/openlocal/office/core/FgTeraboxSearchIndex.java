@@ -1119,6 +1119,38 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
         return result;
     }
 
+    /** Existing folder candidates only. A complete snapshot is useful for
+     * deep automatic mapping; partial results must not certify uniqueness.
+     * No original media is read, and only the authorized account is queried. */
+    public static final class DestinationFolders {
+        public final java.util.List<String> paths;
+        public final boolean complete;
+        DestinationFolders(java.util.List<String> paths,boolean complete){this.paths=paths;this.complete=complete;}
+    }
+    public DestinationFolders destinationFolders()throws java.io.IOException{
+        String scope=connectedScope();
+        if(scope.isEmpty())throw new java.io.IOException("Destination account disconnected");
+        cloud.requireScope(scope);
+        SQLiteDatabase db=getReadableDatabase();
+        State before=state(db,scope);
+        int gen=before.active>0?before.active:before.building;
+        ArrayList<String> paths=new ArrayList<>();
+        if(gen>0)try(Cursor c=db.rawQuery("SELECT path FROM objects WHERE scope=? AND generation=? AND kind='folder' AND folder=1 ORDER BY path LIMIT 50001",
+            new String[]{scope,Integer.toString(gen)})){
+            while(c.moveToNext()){
+                if(Thread.currentThread().isInterrupted())throw new java.io.InterruptedIOException("Destination lookup cancelled");
+                paths.add(c.getString(0));
+            }
+        }
+        cloud.requireScope(scope);
+        State after=state(db,scope);
+        long now=System.currentTimeMillis();
+        boolean complete=gen>0&&before.active==gen&&before.building==0&&before.error.isEmpty()&&
+            before.completedAt>0&&before.completedAt<=now&&now-before.completedAt<REFRESH_MS&&
+            after.active==gen&&after.building==0&&after.error.isEmpty()&&after.intakeRevision==before.intakeRevision&&paths.size()<=50000;
+        if(paths.size()>50000)paths.remove(paths.size()-1);
+        return new DestinationFolders(java.util.Collections.unmodifiableList(paths),complete);
+    }
     /** Metadata snapshot, never opens file contents. */
     public SQLiteDatabase metadata(){return getReadableDatabase();}
     public String currentScope(){return connectedScope();}

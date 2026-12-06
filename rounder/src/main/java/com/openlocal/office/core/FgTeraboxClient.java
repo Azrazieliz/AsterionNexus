@@ -880,6 +880,51 @@ public final class FgTeraboxClient {
         if(details.optInt("errno",0)!=0)throw new IOException("TeraBox file is inaccessible");
         return details;
     }
+    /** A publication destination is a DIRECTORY, not a downloadable file.
+     * Metadata-only filemetas avoids requesting a nonexistent directory
+     * download link. Some provider responses reject directory filemetas;
+     * confirm existence by enumerating the actual parent in that case.
+     * Only a successfully exhausted parent listing can prove absence. */
+    public boolean existingDirectory(String path)throws Exception{
+        String folder=safePath(path),scope=metadataScope();
+        requireScope(scope);
+        if("/".equals(folder))return true;
+        Map<String,String> args=new LinkedHashMap<>();
+        args.put("target",new JSONArray().put(folder).toString());args.put("dlink","0");
+        try{
+            JSONObject response=api("/api/filemetas",args);
+            JSONArray info=response.optJSONArray("info");
+            if(info!=null)for(int i=0;i<info.length();i++){
+                JSONObject row=info.optJSONObject(i);
+                if(row!=null&&row.optInt("errno",0)==0&&folder.equals(row.optString("path"))&&row.optInt("isdir",-1)==1){
+                    requireScope(scope);return true;
+                }
+            }
+        }catch(MetadataFailure rejected){
+            if(rejected.sessionExpired)throw rejected;
+            // Do not assign undocumented errno values a missing-file meaning.
+            // Transport, rate-limit and account failures are not swallowed.
+        }
+        String parent=folder.substring(0,folder.lastIndexOf('/'));
+        if(parent.isEmpty())parent="/";
+        Set<String> seen=new java.util.HashSet<>();
+        long editedAt=directoryEditedAt(scope,parent);
+        for(int page=1;page<=64;page++){
+            if(Thread.currentThread().isInterrupted())throw new java.io.InterruptedIOException("Directory verification cancelled");
+            requireScope(scope);
+            JSONArray rows=refreshDirectoryPage(parent,page);
+            if(directoryEditedAt(scope,parent)!=editedAt)throw new DirectoryChanged();
+            for(int i=0;i<rows.length();i++){
+                JSONObject row=rows.optJSONObject(i);
+                if(row==null)throw new IOException("Incomplete destination directory listing");
+                String listed=row.optString("path","");
+                if(listed.isEmpty()||!seen.add(listed))throw new IOException("Unstable destination directory pagination");
+                if(folder.equals(listed)&&row.optInt("isdir",-1)==1){requireScope(scope);return true;}
+            }
+            if(rows.length()<pageSize()){requireScope(scope);return false;}
+        }
+        throw new IOException("Destination parent enumeration incomplete");
+    }
     private static final class Link {
         final String url;
         final long timestamp;

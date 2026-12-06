@@ -68,7 +68,7 @@ class NduCloudQueue(context: Context) :
     }
     @Synchronized internal fun enqueueScoped(category:String,name:String,uri:Uri,scope:String) {
         require(category in setOf("kuroha","kyora","x","comics","videos",
-            "books","games","assets","koikatsu","images","torrents","creators","originals"))
+            "books","games","assets","koikatsu","images","torrents","creators","audio","originals"))
         NduTeraboxClient.safeFileName(name)
         require(uri.scheme=="content") { "Only locally owned files may be queued" }
         val destination=if(app.packageName.startsWith("com.asterion.nexus"))
@@ -162,12 +162,12 @@ class NduCloudQueue(context: Context) :
         },"category=? AND content_uri=? AND account_scope=? AND obligation_key=? AND state='VERIFY_PENDING'",
             arrayOf(job.category,job.uri,job.accountScope,job.obligationKey))
     }
-    @Synchronized fun failed(job:Job, reason:String) {
+    @JvmOverloads @Synchronized fun failed(job:Job, reason:String,providerRetryAt:Long=0L) {
         val backoff=minOf(6*60*60_000L,60_000L*(1L shl minOf(job.attempts,7)))
         writableDatabase.update("jobs",ContentValues().apply {
             put("state",if(job.state=="VERIFY_PENDING")"VERIFY_PENDING" else "PENDING")
             put("attempts",job.attempts+1)
-            put("retry_after",System.currentTimeMillis()+backoff)
+            put("retry_after",maxOf(System.currentTimeMillis()+backoff,providerRetryAt))
             put("last_error",reason.take(180))
         },"category=? AND content_uri=? AND account_scope=? AND obligation_key=? AND state IN ('PENDING','VERIFY_PENDING')",arrayOf(job.category,job.uri,job.accountScope,job.obligationKey))
     }
