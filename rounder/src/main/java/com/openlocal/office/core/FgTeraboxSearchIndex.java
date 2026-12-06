@@ -33,6 +33,7 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
     }
     private static final int LIMIT=96;
     private static final long REFRESH_MS=24L*60*60*1000L;
+    private static final long DIRECTORY_PROBE_INTERVAL_MS=5L*60*1000L;
     private static final ConcurrentHashMap<String,java.util.concurrent.locks.ReentrantLock> SCAN_LOCKS=new ConcurrentHashMap<>();
     private final FgTeraboxClient cloud;
     private final Context context;
@@ -54,7 +55,7 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
         this(context,cloud,null,listener);
     }
     public FgTeraboxSearchIndex(Context context,FgTeraboxClient cloud,String scope,Listener listener) {
-        super(context.getApplicationContext(),"rounder-terabox-search-v1.db",null,9);
+        super(context.getApplicationContext(),"rounder-terabox-search-v1.db",null,10);
         this.cloud=cloud;
         this.context=context.getApplicationContext();
         this.boundScope=scope;
@@ -62,7 +63,7 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
         setWriteAheadLoggingEnabled(true);
     }
     @Override public void onCreate(SQLiteDatabase db) {
-        db.execSQL("CREATE TABLE accounts (scope TEXT PRIMARY KEY, active INTEGER NOT NULL DEFAULT 0, building INTEGER NOT NULL DEFAULT 0, indexed INTEGER NOT NULL DEFAULT 0, error TEXT, completed_at INTEGER NOT NULL DEFAULT 0, intake_revision INTEGER NOT NULL DEFAULT 0, scan_retry_at INTEGER NOT NULL DEFAULT 0)");
+        db.execSQL("CREATE TABLE accounts (scope TEXT PRIMARY KEY, active INTEGER NOT NULL DEFAULT 0, building INTEGER NOT NULL DEFAULT 0, indexed INTEGER NOT NULL DEFAULT 0, error TEXT, completed_at INTEGER NOT NULL DEFAULT 0, intake_revision INTEGER NOT NULL DEFAULT 0, scan_retry_at INTEGER NOT NULL DEFAULT 0, next_probe_at INTEGER NOT NULL DEFAULT 0)");
         db.execSQL("CREATE TABLE objects (scope TEXT NOT NULL, generation INTEGER NOT NULL, path TEXT NOT NULL, name TEXT NOT NULL, needle TEXT NOT NULL, kind TEXT NOT NULL, folder INTEGER NOT NULL, size INTEGER, modified INTEGER, parent TEXT NOT NULL, checksum TEXT, listing_page INTEGER NOT NULL DEFAULT 1, preview_missing INTEGER NOT NULL DEFAULT 0, fs_id INTEGER NOT NULL DEFAULT 0, intake_revision INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(scope,generation,path))");
         db.execSQL("CREATE INDEX objects_lookup ON objects(scope,generation,needle)");
         db.execSQL("CREATE INDEX objects_type ON objects(scope,generation,kind)");
@@ -70,12 +71,19 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
         db.execSQL("CREATE INDEX objects_provider_identity ON objects(scope,generation,fs_id,path)");
         db.execSQL("CREATE INDEX objects_exact ON objects(scope,generation,checksum,size)");
         db.execSQL("CREATE INDEX objects_candidates ON objects(scope,generation,needle,size)");
-        db.execSQL("CREATE TABLE pending (scope TEXT NOT NULL, generation INTEGER NOT NULL, path TEXT NOT NULL, page INTEGER NOT NULL, attempts INTEGER NOT NULL DEFAULT 0, retry_at INTEGER NOT NULL DEFAULT 0, error TEXT, PRIMARY KEY(scope,generation,path))");
+        db.execSQL("CREATE TABLE pending (scope TEXT NOT NULL, generation INTEGER NOT NULL, path TEXT NOT NULL, page INTEGER NOT NULL, attempts INTEGER NOT NULL DEFAULT 0, retry_at INTEGER NOT NULL DEFAULT 0, error TEXT, epoch INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(scope,generation,path))");
         db.execSQL("CREATE INDEX pending_due ON pending(scope,generation,retry_at,path)");
         db.execSQL("CREATE INDEX pending_failed ON pending(scope,generation,retry_at,path) WHERE attempts>0");
         db.execSQL("CREATE INDEX objects_artwork_delta ON objects(scope,generation,kind,intake_revision,path)");
         db.execSQL("CREATE INDEX objects_preview ON objects(scope,generation,kind,preview_missing)");
         db.execSQL("CREATE TABLE preview_marks (scope TEXT NOT NULL, path TEXT NOT NULL, marked INTEGER NOT NULL DEFAULT 1, PRIMARY KEY(scope,path))");
+        createIncrementalTables(db);
+    }
+    private static void createIncrementalTables(SQLiteDatabase db){
+        db.execSQL("CREATE TABLE directory_checks(scope TEXT NOT NULL,path TEXT NOT NULL,checked_at INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(scope,path))");
+        db.execSQL("CREATE INDEX directory_due ON directory_checks(scope,checked_at,path)");
+        db.execSQL("CREATE TABLE scan_seen(scope TEXT NOT NULL,generation INTEGER NOT NULL,parent TEXT NOT NULL,path TEXT NOT NULL,page INTEGER NOT NULL,PRIMARY KEY(scope,generation,parent,path))");
+        db.execSQL("CREATE TABLE catalogue_metrics(scope TEXT PRIMARY KEY,inserted INTEGER NOT NULL DEFAULT 0,updated INTEGER NOT NULL DEFAULT 0,unchanged INTEGER NOT NULL DEFAULT 0,deferred INTEGER NOT NULL DEFAULT 0)");
     }
     @Override public void onUpgrade(SQLiteDatabase db,int oldVersion,int newVersion){
         if(oldVersion<2){
@@ -88,19 +96,13 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
             db.execSQL("ALTER TABLE objects ADD COLUMN preview_missing INTEGER NOT NULL DEFAULT 0");
             db.execSQL("CREATE INDEX objects_preview ON objects(scope,generation,kind,preview_missing)");
             db.execSQL("CREATE TABLE IF NOT EXISTS preview_marks (scope TEXT NOT NULL, path TEXT NOT NULL, marked INTEGER NOT NULL DEFAULT 1, PRIMARY KEY(scope,path))");
-            // Old indexed rows lack preview metadata: rebuild once from listing
-            // metadata only. No cloud files are opened or modified.
-            db.execSQL("DELETE FROM objects");
-            db.execSQL("DELETE FROM pending");
-            db.execSQL("UPDATE accounts SET active=0,building=0,indexed=0,error=NULL");
+            // Retain last-observed metadata; later directory checks fill missing fields.
         }
         // Keep the existing searchable generation during the first refresh.
         if(oldVersion<4)db.execSQL("ALTER TABLE accounts ADD COLUMN completed_at INTEGER NOT NULL DEFAULT 0");
         if(oldVersion<5){
             db.execSQL("ALTER TABLE objects ADD COLUMN fs_id INTEGER NOT NULL DEFAULT 0");
-            // Preserve the searchable snapshot, but refresh provider identities
-            // before registering it for native analysis. No original is read.
-            db.execSQL("UPDATE accounts SET completed_at=0");
+            // Missing historical provider IDs remain unknown until observed.
         }
         // Additive index: preserve every existing catalogue row and generation.
         if(oldVersion<6)db.execSQL("CREATE INDEX IF NOT EXISTS objects_home_recency ON objects(scope,generation,kind,modified DESC,path)");
@@ -118,6 +120,32 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
             db.execSQL("ALTER TABLE objects ADD COLUMN intake_revision INTEGER NOT NULL DEFAULT 0");
             db.execSQL("CREATE INDEX IF NOT EXISTS pending_failed ON pending(scope,generation,retry_at,path) WHERE attempts>0");
             db.execSQL("CREATE INDEX IF NOT EXISTS objects_artwork_delta ON objects(scope,generation,kind,intake_revision,path)");
+        }
+        if(oldVersion<10){
+            db.execSQL("ALTER TABLE accounts ADD COLUMN next_probe_at INTEGER NOT NULL DEFAULT 0");
+            db.execSQL("ALTER TABLE pending ADD COLUMN epoch INTEGER NOT NULL DEFAULT 0");
+            createIncrementalTables(db);
+            // Preserve in-flight page evidence before merging previous rows.
+            db.execSQL("INSERT OR IGNORE INTO scan_seen(scope,generation,parent,path,page) "+
+                "SELECT o.scope,o.generation,o.parent,o.path,o.listing_page FROM objects o JOIN pending p "+
+                "ON p.scope=o.scope AND p.generation=o.generation AND p.path=o.parent "+
+                "WHERE o.listing_page>0 AND o.listing_page<p.page");
+            // Merge unseen rows from a previous complete snapshot into the
+            // interrupted refresh. The latter's fresh observations win.
+            db.execSQL("UPDATE accounts SET intake_revision=intake_revision+1 WHERE active>0 AND building>0 AND active<>building");
+            db.execSQL("INSERT OR IGNORE INTO objects(scope,generation,path,name,needle,kind,folder,size,modified,parent,checksum,listing_page,preview_missing,fs_id,intake_revision) "+
+                "SELECT o.scope,a.building,o.path,o.name,o.needle,o.kind,o.folder,o.size,o.modified,o.parent,o.checksum,o.listing_page,o.preview_missing,o.fs_id,a.intake_revision "+
+                "FROM objects o JOIN accounts a ON a.scope=o.scope AND a.active=o.generation "+
+                "WHERE a.active>0 AND a.building>0 AND a.active<>a.building "+
+                "AND NOT EXISTS(SELECT 1 FROM objects n WHERE n.scope=o.scope AND n.generation=a.building AND n.path=o.path) "+
+                "AND (o.fs_id<=0 OR NOT EXISTS(SELECT 1 FROM objects n WHERE n.scope=o.scope AND n.generation=a.building AND n.fs_id=o.fs_id))");
+            db.execSQL("UPDATE accounts SET active=building WHERE building>0");
+            // Superseded snapshots are historical evidence, not live rows.
+            db.execSQL("UPDATE accounts SET indexed=(SELECT COUNT(*) FROM objects o WHERE o.scope=accounts.scope AND o.generation=accounts.active)");
+            db.execSQL("INSERT OR IGNORE INTO directory_checks(scope,path,checked_at) SELECT scope,'/',completed_at FROM accounts WHERE active>0");
+            db.execSQL("INSERT OR IGNORE INTO directory_checks(scope,path,checked_at) "+
+                "SELECT o.scope,o.path,a.completed_at FROM objects o JOIN accounts a ON a.scope=o.scope AND a.active=o.generation WHERE o.folder=1");
+            db.execSQL("UPDATE accounts SET next_probe_at=? WHERE active>0",new Object[]{System.currentTimeMillis()+DIRECTORY_PROBE_INTERVAL_MS});
         }
     }
     private static final class State {
@@ -144,6 +172,24 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
         db.execSQL("UPDATE accounts SET intake_revision=intake_revision+1 WHERE scope=?",new Object[]{scope});
         return android.database.DatabaseUtils.longForQuery(db,"SELECT intake_revision FROM accounts WHERE scope=?",new String[]{scope});
     }
+    private static void metrics(SQLiteDatabase db,String scope,long inserted,long updated,long unchanged,long deferred){
+        db.execSQL("INSERT OR IGNORE INTO catalogue_metrics(scope) VALUES(?)",new Object[]{scope});
+        db.execSQL("UPDATE catalogue_metrics SET inserted=inserted+?,updated=updated+?,unchanged=unchanged+?,deferred=deferred+? WHERE scope=?",
+            new Object[]{inserted,updated,unchanged,deferred,scope});
+    }
+    /** Restart only a changed directory's pending page cursor. */
+    private static void invalidateDirectory(SQLiteDatabase db,String scope,int generation,String path){
+        if(generation<=0)return;
+        db.execSQL("INSERT OR IGNORE INTO pending(scope,generation,path,page) VALUES(?,?,?,1)",new Object[]{scope,generation,path});
+        db.execSQL("UPDATE pending SET page=1,epoch=epoch+1 WHERE scope=? AND generation=? AND path=?",new Object[]{scope,generation,path});
+        db.execSQL("DELETE FROM scan_seen WHERE scope=? AND generation=? AND parent=?",new Object[]{scope,generation,path});
+        db.execSQL("INSERT OR IGNORE INTO directory_checks(scope,path,checked_at) VALUES(?,?,0)",new Object[]{scope,path});
+        db.execSQL("UPDATE accounts SET building=? WHERE scope=?",new Object[]{generation,scope});
+    }
+    private static String parentPath(String path){
+        int slash=path.lastIndexOf('/');
+        return slash<=0?"/":path.substring(0,slash);
+    }
     private static String deferredPageMessage(SQLiteDatabase db,String scope,int generation){
         String[] args={scope,Integer.toString(generation)};
         long count=android.database.DatabaseUtils.longForQuery(db,
@@ -158,12 +204,13 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
     private static final class Task {
         final String path;
         final int page,attempts;
-        Task(String path,int page,int attempts){this.path=path;this.page=page;this.attempts=attempts;}
+        final long epoch;
+        Task(String path,int page,int attempts,long epoch){this.path=path;this.page=page;this.attempts=attempts;this.epoch=epoch;}
     }
     private static Task next(SQLiteDatabase db,String scope,int generation){
-        try(Cursor c=db.rawQuery("SELECT path,page,attempts FROM pending WHERE scope=? AND generation=? AND retry_at<=? ORDER BY attempts,path LIMIT 1",
+        try(Cursor c=db.rawQuery("SELECT path,page,attempts,epoch FROM pending WHERE scope=? AND generation=? AND retry_at<=? ORDER BY attempts,path LIMIT 1",
                 new String[]{scope,Integer.toString(generation),Long.toString(System.currentTimeMillis())})){
-            return c.moveToFirst()?new Task(c.getString(0),c.getInt(1),c.getInt(2)):null;
+            return c.moveToFirst()?new Task(c.getString(0),c.getInt(1),c.getInt(2),c.getLong(3)):null;
         }
     }
     private static final class PendingStatus {
@@ -190,8 +237,8 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
             (pending.reason.isEmpty()?"":" · "+pending.reason);
     }
     private static boolean taskCurrent(SQLiteDatabase db,String scope,int generation,Task task){
-        try(Cursor c=db.rawQuery("SELECT 1 FROM pending p JOIN accounts a ON a.scope=p.scope AND a.building=p.generation WHERE p.scope=? AND p.generation=? AND p.path=? AND p.page=? AND p.attempts=? LIMIT 1",
-                new String[]{scope,Integer.toString(generation),task.path,Integer.toString(task.page),Integer.toString(task.attempts)})){
+        try(Cursor c=db.rawQuery("SELECT 1 FROM pending p JOIN accounts a ON a.scope=p.scope AND a.building=p.generation WHERE p.scope=? AND p.generation=? AND p.path=? AND p.page=? AND p.attempts=? AND p.epoch=? LIMIT 1",
+                new String[]{scope,Integer.toString(generation),task.path,Integer.toString(task.page),Integer.toString(task.attempts),Long.toString(task.epoch)})){
             return c.moveToFirst();
         }
     }
@@ -215,24 +262,17 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
         try{
             if(taskCurrent(db,scope,generation,task)){
                 if(error instanceof PaginationChanged||error instanceof FgTeraboxClient.DirectoryChanged){
-                    // Page offsets are no longer reliable after a confirmed
-                    // directory mutation or repeated cross-page entry. Restart
-                    // only this building subtree; the active generation and
-                    // all Core recognition/ratings remain untouched.
-                    String prefix=task.path.equals("/")?"/":task.path+"/";
-                    String descendants="scope=? AND generation=? AND substr(path,1,length(?))=?";
-                    Object[] args={scope,generation,prefix,prefix};
-                    db.execSQL("DELETE FROM objects WHERE "+descendants,args);
-                    db.execSQL("DELETE FROM pending WHERE "+descendants,args);
-                    db.execSQL("INSERT OR REPLACE INTO pending(scope,generation,path,page,attempts,retry_at,error) VALUES(?,?,?,1,?,?,?)",
-                        new Object[]{scope,generation,task.path,Math.min(30,task.attempts+1),now+delay,safeCatalogFailure(error)});
-                    advanceRevision(db,scope);
-                    db.execSQL("UPDATE accounts SET indexed=(SELECT COUNT(*) FROM objects WHERE scope=? AND generation=?) WHERE scope=?",
-                        new Object[]{scope,generation,scope});
+                    // Page offsets changed. Clear only this pass's seen
+                    // evidence, not committed rows or child tasks.
+                    db.execSQL("DELETE FROM scan_seen WHERE scope=? AND generation=? AND parent=?",
+                        new Object[]{scope,generation,task.path});
+                    db.execSQL("UPDATE pending SET page=1,attempts=?,retry_at=?,error=?,epoch=epoch+1 WHERE scope=? AND generation=? AND path=?",
+                        new Object[]{Math.min(30,task.attempts+1),now+delay,safeCatalogFailure(error),scope,generation,task.path});
                 }else db.execSQL("UPDATE pending SET attempts=?,retry_at=?,error=? WHERE scope=? AND generation=? AND path=? AND page=?",
                     new Object[]{Math.min(30,task.attempts+1),now+delay,safeCatalogFailure(error),scope,generation,task.path,task.page});
                 db.execSQL("UPDATE accounts SET error=? WHERE scope=? AND building=?",
                     new Object[]{deferredPageMessage(db,scope,generation),scope,generation});
+                metrics(db,scope,0,0,0,1);
             }
             db.setTransactionSuccessful();
         }finally{db.endTransaction();}
@@ -318,27 +358,36 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
         // Every query and write is scoped. Preserve sibling account indexes.
         State s=state(db,scope);
         long now=System.currentTimeMillis();
-        boolean fresh=s.completedAt>0&&s.completedAt<=now&&now-s.completedAt<REFRESH_MS;
         if(s.scanRetryAt>now){progress(scope,true);return false;}
-        if(s.building==0 && s.active>0 && !force && fresh){progress(scope,true);return true;}
         int generation=s.building;
-        // Resume an interrupted scan even when a view explicitly requests
-        // a refresh. Restarting it on every retry could starve large libraries.
-        if(generation==0) {
-            generation=Math.max(s.active,s.building)+1;
+        if(generation==0){
+            String directory=null;
+            if(s.active<=0||s.completedAt<=0||force)directory="/";
+            else{
+                long probeAt=android.database.DatabaseUtils.longForQuery(db,
+                    "SELECT next_probe_at FROM accounts WHERE scope=?",new String[]{scope});
+                if(now>=probeAt){
+                    // No provider change-feed is established. Check one due
+                    // directory, never a new account-wide generation.
+                    try(Cursor due=db.rawQuery("SELECT path FROM directory_checks WHERE scope=? AND checked_at<=? ORDER BY checked_at,path LIMIT 1",
+                            new String[]{scope,Long.toString(now-REFRESH_MS)})){
+                        if(due.moveToFirst())directory=due.getString(0);
+                    }
+                }
+            }
+            if(directory==null){progress(scope,true);return true;}
+            generation=s.active>0?s.active:1;
             db.beginTransactionNonExclusive();
             try{
-                // Retain the monotonic revision across generations.
                 State latest=state(db,scope);
                 if(latest.building>0||latest.active!=s.active){db.setTransactionSuccessful();return false;}
                 db.execSQL("INSERT OR IGNORE INTO accounts(scope) VALUES(?)",new Object[]{scope});
-                db.execSQL("UPDATE accounts SET active=?,building=?,indexed=0,error=NULL,completed_at=?,scan_retry_at=0 WHERE scope=?",
-                    new Object[]{s.active,generation,s.completedAt,scope});
-                advanceRevision(db,scope);
-                db.execSQL("DELETE FROM objects WHERE scope=? AND generation<>?",new Object[]{scope,s.active});
-                db.execSQL("DELETE FROM pending WHERE scope=?",new Object[]{scope});
-                db.execSQL("INSERT INTO pending(scope,generation,path,page) VALUES(?,?,?,?)",
-                    new Object[]{scope,generation,"/",1});
+                db.execSQL("UPDATE accounts SET active=?,building=?,error=NULL,scan_retry_at=0,next_probe_at=? WHERE scope=?",
+                    new Object[]{generation,generation,now+DIRECTORY_PROBE_INTERVAL_MS,scope});
+                db.execSQL("INSERT OR IGNORE INTO pending(scope,generation,path,page) VALUES(?,?,?,1)",
+                    new Object[]{scope,generation,directory});
+                db.execSQL("INSERT OR IGNORE INTO directory_checks(scope,path,checked_at) VALUES(?,?,0)",
+                    new Object[]{scope,directory});
                 db.setTransactionSuccessful();
             }finally{db.endTransaction();}
         }
@@ -399,18 +448,14 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
                 return false;
             }
             scoped.requireScope(scope);
-            long count=android.database.DatabaseUtils.longForQuery(db,
-                "SELECT COUNT(*) FROM objects WHERE scope=? AND generation=?",
-                new String[]{scope,Integer.toString(generation)});
-            db.execSQL("UPDATE accounts SET active=?,building=0,indexed=?,error=NULL,completed_at=?,scan_retry_at=0 WHERE scope=? AND building=?",
-                new Object[]{generation,count,System.currentTimeMillis(),scope,generation});
-            db.execSQL("DELETE FROM objects WHERE scope=? AND generation<>?",
-                new Object[]{scope,generation});
+            // A targeted directory check does not renew global freshness.
+            db.execSQL("UPDATE accounts SET building=0,error=NULL,completed_at=CASE WHEN completed_at=0 THEN ? ELSE completed_at END,scan_retry_at=0 WHERE scope=? AND building=?",
+                new Object[]{System.currentTimeMillis(),scope,generation});
             db.setTransactionSuccessful();
         }finally{db.endTransaction();}
         retryAfter.remove(scope);
         progress(scope,true);
-        android.util.Log.i("FG_CLOUD_SEARCH","Recursive cloud metadata scan complete");
+        android.util.Log.i("FG_CLOUD_SEARCH","Pending directory metadata checks complete");
         return true;
     }
     private void writePage(SQLiteDatabase db,String scope,int generation,Task task,JSONArray rows)
@@ -422,12 +467,12 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
             if(!taskCurrent(db,scope,generation,task)){db.setTransactionSuccessful();return;}
             if(rows.length()>FgTeraboxClient.pageSize())throw new IncompleteListing();
             Set<String> pagePaths=new java.util.HashSet<>();
-            long revision=advanceRevision(db,scope);
+            long revision=-1;
             SQLiteStatement put=db.compileStatement(
                 "INSERT OR REPLACE INTO objects(scope,generation,path,name,needle,kind,folder,size,modified,parent,checksum,listing_page,preview_missing,fs_id,intake_revision) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)");
             SQLiteStatement queue=db.compileStatement(
                 "INSERT OR IGNORE INTO pending(scope,generation,path,page) VALUES(?,?,?,1)");
-            int admitted=0;
+            int inserted=0,changed=0,unchanged=0;
             try{
                 for(int i=0;i<rows.length();i++){
                     JSONObject raw=rows.optJSONObject(i);
@@ -449,14 +494,48 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
                         !path.substring(prefix.length()).equals(name)||
                         path.chars().anyMatch(Character::isISOControl)||
                         (!folder&&row.optLong("size",-1)<0))throw new IncompleteListing();
-                    // Repeated entries across page boundaries are evidence
-                    // that provider pagination changed. Advancing would hide
-                    // potentially skipped files in a falsely complete scan.
-                    try(Cursor prior=db.rawQuery("SELECT listing_page FROM objects WHERE scope=? AND generation=? AND path=?",
-                            new String[]{scope,Integer.toString(generation),path})){
+                    // Compare page positions only within this directory pass.
+                    try(Cursor prior=db.rawQuery("SELECT page FROM scan_seen WHERE scope=? AND generation=? AND parent=? AND path=?",
+                            new String[]{scope,Integer.toString(generation),parent,path})){
                         if(prior.moveToFirst()&&prior.getInt(0)!=task.page)throw new PaginationChanged();
                     }
+                    db.execSQL("INSERT OR IGNORE INTO scan_seen(scope,generation,parent,path,page) VALUES(?,?,?,?,?)",
+                        new Object[]{scope,generation,parent,path,task.page});
                     String kind=folder?"folder":category(name);
+                    String digest=raw.optString("md5","").toLowerCase(Locale.ROOT);
+                    if(!digest.matches("[0-9a-f]{32}"))digest="";
+                    long remoteId=Math.max(0L,raw.optLong("fs_id",0L));
+                    long size=row.optLong("size",-1),modified=row.optLong("modified",0);
+                    int previewMissing=FgTeraboxClient.previewUnavailable(raw)?1:0;
+                    boolean exists=false,same=false;
+                    try(Cursor prior=db.rawQuery("SELECT name,kind,folder,size,modified,parent,COALESCE(checksum,''),fs_id,listing_page,preview_missing FROM objects WHERE scope=? AND generation=? AND path=?",
+                            new String[]{scope,Integer.toString(generation),path})){
+                        if(prior.moveToFirst()){
+                            exists=true;
+                            if(size==prior.getLong(3)&&modified==prior.getLong(4)&&modified>0&&
+                                (remoteId==0||remoteId==prior.getLong(7))){
+                                if(remoteId==0)remoteId=prior.getLong(7);
+                                if(digest.isEmpty())digest=prior.getString(6);
+                            }
+                            same=name.equals(prior.getString(0))&&kind.equals(prior.getString(1))&&
+                                (folder?1:0)==prior.getInt(2)&&size==prior.getLong(3)&&modified==prior.getLong(4)&&
+                                parent.equals(prior.getString(5))&&digest.equals(prior.getString(6))&&remoteId==prior.getLong(7);
+                            if(same&&(task.page!=prior.getInt(8)||previewMissing!=prior.getInt(9)))
+                                db.execSQL("UPDATE objects SET listing_page=?,preview_missing=? WHERE scope=? AND generation=? AND path=?",
+                                    new Object[]{task.page,previewMissing,scope,generation,path});
+                        }
+                    }
+                    if(folder){
+                        long known=android.database.DatabaseUtils.longForQuery(db,
+                            "SELECT COUNT(*) FROM directory_checks WHERE scope=? AND path=?",new String[]{scope,path});
+                        if(!same||known==0){
+                            queue.clearBindings();queue.bindString(1,scope);
+                            queue.bindLong(2,generation);queue.bindString(3,path);queue.executeInsert();
+                            db.execSQL("INSERT OR IGNORE INTO directory_checks(scope,path,checked_at) VALUES(?,?,0)",new Object[]{scope,path});
+                        }
+                    }
+                    if(same){unchanged++;continue;}
+                    if(revision<0)revision=advanceRevision(db,scope);
                     put.clearBindings();
                     put.bindString(1,scope);
                     put.bindLong(2,generation);
@@ -465,28 +544,24 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
                     put.bindString(5,name.toLowerCase(Locale.ROOT));
                     put.bindString(6,kind);
                     put.bindLong(7,folder?1:0);
-                    put.bindLong(8,row.optLong("size",-1));
-                    put.bindLong(9,row.optLong("modified",0));
+                    put.bindLong(8,size);
+                    put.bindLong(9,modified);
                     put.bindString(10,parent);
-                    // Use only syntactically valid provider-supplied whole-file MD5.
-                    String digest=raw.optString("md5","").toLowerCase(Locale.ROOT);
-                    if(digest.matches("[0-9a-f]{32}"))put.bindString(11,digest);
-                    else put.bindNull(11);
+                    if(digest.isEmpty())put.bindNull(11);else put.bindString(11,digest);
                     put.bindLong(12,task.page);
-                    put.bindLong(13,FgTeraboxClient.previewUnavailable(raw)?1:0);
-                    put.bindLong(14,Math.max(0L,raw.optLong("fs_id",0L)));
+                    put.bindLong(13,previewMissing);
+                    put.bindLong(14,remoteId);
                     put.bindLong(15,revision);
                     put.executeInsert();
-                    admitted++;
-                    if(folder){
-                        queue.clearBindings();queue.bindString(1,scope);
-                        queue.bindLong(2,generation);queue.bindString(3,path);
-                        queue.executeInsert();
-                    }
+                    if(exists)changed++;else inserted++;
                 }
             }finally{put.close();queue.close();}
             if(rows.length()<FgTeraboxClient.pageSize()){
                 db.execSQL("DELETE FROM pending WHERE scope=? AND generation=? AND path=?",
+                    new Object[]{scope,generation,task.path});
+                db.execSQL("INSERT OR REPLACE INTO directory_checks(scope,path,checked_at) VALUES(?,?,?)",
+                    new Object[]{scope,task.path,System.currentTimeMillis()});
+                db.execSQL("DELETE FROM scan_seen WHERE scope=? AND generation=? AND parent=?",
                     new Object[]{scope,generation,task.path});
             }else{
                 if(task.page>=100000)throw new IncompleteListing();
@@ -494,7 +569,8 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
                     new Object[]{task.page+1,scope,generation,task.path});
             }
             db.execSQL("UPDATE accounts SET indexed=indexed+?,error=? WHERE scope=? AND building=?",
-                new Object[]{admitted,deferredPageMessage(db,scope,generation),scope,generation});
+                new Object[]{inserted,deferredPageMessage(db,scope,generation),scope,generation});
+            metrics(db,scope,inserted,changed,unchanged,0);
             db.setTransactionSuccessful();
         }finally{db.endTransaction();}
     }
@@ -572,9 +648,7 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
                 throw new java.io.InterruptedIOException("Catalogue preparation interrupted");
             State current=state(getReadableDatabase(),scope);
             int generation=current.building>0?current.building:current.active;
-            long now=System.currentTimeMillis();
-            boolean fresh=current.completedAt>0&&current.completedAt<=now&&now-current.completedAt<REFRESH_MS;
-            boolean complete=(finished||fresh)&&current.active>0&&current.building==0&&current.error.isEmpty();
+            boolean complete=current.completedAt>0&&current.active>0&&current.building==0&&current.error.isEmpty();
             if(!complete&&!current.error.isEmpty())reason=current.error;
             return new ArtworkCatalogSlice(generation,complete,complete?"":reason,current.intakeRevision);
         }finally{if(acquired)lease.unlock();}
@@ -1174,7 +1248,12 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
             db.execSQL("DELETE FROM objects WHERE "+where,args);
             db.execSQL("DELETE FROM preview_marks WHERE "+where,args);
             db.execSQL("DELETE FROM pending WHERE "+where,args);
-            db.execSQL("UPDATE accounts SET completed_at=0,intake_revision=intake_revision+1 WHERE scope=?",new Object[]{expectedScope});
+            State latest=state(db,expectedScope);
+            int gen=latest.active>0?latest.active:latest.building;
+            db.execSQL("DELETE FROM directory_checks WHERE "+where,args);
+            db.execSQL("DELETE FROM scan_seen WHERE "+where,args);
+            db.execSQL("UPDATE accounts SET indexed=(SELECT COUNT(*) FROM objects WHERE scope=? AND generation=?),intake_revision=intake_revision+1 WHERE scope=?",new Object[]{expectedScope,gen,expectedScope});
+            invalidateDirectory(db,expectedScope,gen,parentPath(oldPath));
             db.setTransactionSuccessful();
         }finally{db.endTransaction();}
     }
@@ -1220,7 +1299,16 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
                 new Object[]{newPath,oldPath,expectedScope,oldPath,oldPath,oldPath});
             db.execSQL("UPDATE pending SET path=? WHERE scope=? AND path=?",
                 new Object[]{newPath,expectedScope,oldPath});
-            db.execSQL("UPDATE accounts SET completed_at=0 WHERE scope=?",new Object[]{expectedScope});
+            db.execSQL("UPDATE directory_checks SET path=? || substr(path,length(?)+1) WHERE "+childWhere,
+                new Object[]{newPath,oldPath,expectedScope,oldPath,oldPath,oldPath});
+            db.execSQL("UPDATE directory_checks SET path=? WHERE scope=? AND path=?",new Object[]{newPath,expectedScope,oldPath});
+            db.execSQL("DELETE FROM scan_seen WHERE scope=? AND (parent=? OR substr(parent,1,length(?)+1)=? || '/')",
+                new Object[]{expectedScope,oldPath,oldPath,oldPath});
+            db.execSQL("UPDATE pending SET page=1,epoch=epoch+1 WHERE scope=? AND (path=? OR substr(path,1,length(?)+1)=? || '/')",
+                new Object[]{expectedScope,newPath,newPath,newPath});
+            int gen=latest.active>0?latest.active:latest.building;
+            invalidateDirectory(db,expectedScope,gen,parentPath(oldPath));
+            if(!parentPath(oldPath).equals(parent))invalidateDirectory(db,expectedScope,gen,parent);
             db.setTransactionSuccessful();
         }finally{db.endTransaction();}
     }
@@ -1232,19 +1320,6 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
         scanner.shutdownNow();queries.shutdownNow();
         super.close();
     }
-    public void clear(){
-        try{
-            SQLiteDatabase db=getWritableDatabase();
-            String scope=connectedScope();if(scope.isEmpty())return;
-            db.beginTransactionNonExclusive();
-            try{
-                for(String table:new String[]{"objects","pending","preview_marks"})
-                    db.execSQL("DELETE FROM "+table+" WHERE scope=?",new Object[]{scope});
-                // Keep the generation serial/revision so old Core cursors
-                // can never accidentally apply to a rebuilt empty cache.
-                db.execSQL("UPDATE accounts SET active=MAX(active,building),building=0,indexed=0,error=NULL,completed_at=0,scan_retry_at=0,intake_revision=intake_revision+1 WHERE scope=?",new Object[]{scope});
-                db.setTransactionSuccessful();
-            }finally{db.endTransaction();}
-        }catch(Exception ignored){}
-    }
+    /** Refresh is not permission to discard durable metadata. */
+    public void clear(){ensure(true);}
 }
