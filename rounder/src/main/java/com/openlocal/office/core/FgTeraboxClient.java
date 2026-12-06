@@ -33,11 +33,31 @@ public final class FgTeraboxClient {
     private final String fixedScope;
     private static final String DEFAULT_PREFS="fg_terabox_secure";
     private static final String ACCOUNTS_PREFS="fg_terabox_account_slots";
-    private static final java.util.concurrent.atomic.AtomicInteger thumbnailWrites=
-        new java.util.concurrent.atomic.AtomicInteger();
-    private final Map<String,String> thumbUrls=Collections.synchronizedMap(
-        new LinkedHashMap<String,String>(1200,0.75f,true){
-            @Override protected boolean removeEldestEntry(Map.Entry<String,String> oldest){
+    private static final class ThumbnailHint {
+        final String scope,url,path,id;
+        final long size,modified;
+        ThumbnailHint(String scope,JSONObject row){
+            this.scope=scope;
+            path=row.optString("path","");
+            id=Long.toString(Math.max(0L,row.optLong("fs_id",0L)));
+            size=row.optLong("size",-1);
+            modified=FgCloudRevision.fromProviderSeconds(row.optLong("server_mtime",0));
+            url=bestThumbnail(row.optJSONObject("thumbs"));
+        }
+        boolean versioned(){return modified>0&&size>=0;}
+        String revision(){
+            return versioned()?FgDerivedPreviewCache.identity("0".equals(id)?"":id,
+                Long.toString(size),Long.toString(modified)):"";
+        }
+        boolean matches(String expected){
+            return expected==null||expected.isEmpty()||expected.equals(revision())||
+                (versioned()&&expected.equals(FgDerivedPreviewCache.identity("",
+                    Long.toString(size),Long.toString(modified))));
+        }
+    }
+    private final Map<String,ThumbnailHint> thumbUrls=Collections.synchronizedMap(
+        new LinkedHashMap<String,ThumbnailHint>(1200,0.75f,true){
+            @Override protected boolean removeEldestEntry(Map.Entry<String,ThumbnailHint> oldest){
                 return size()>1600;
             }
         });
@@ -648,6 +668,10 @@ public final class FgTeraboxClient {
         prefs.edit().putLong("directory_edit_"+cacheId(scope+"|"+folder),
             System.currentTimeMillis()).apply();
         synchronized(linkCache){linkCache.clear();}
+        synchronized(thumbUrls){
+            String prefixPath="/".equals(folder)?"/":folder+"/";
+            thumbUrls.keySet().removeIf(path->path.equals(folder)||path.startsWith(prefixPath));
+        }
     }
     private JSONObject manageCloudFile(String operation,JSONArray items)throws Exception{
         Map<String,String> query=new LinkedHashMap<>();
@@ -774,14 +798,16 @@ public final class FgTeraboxClient {
     }
 
     private void rememberThumbnails(JSONArray rows){
+        String scope=metadataScope();
         for(int i=0;i<rows.length();i++){
             JSONObject item=rows.optJSONObject(i);
             if(item==null||item.optInt("isdir",0)==1)continue;
-            JSONObject thumbs=item.optJSONObject("thumbs");
-            if(thumbs==null)continue;
-            String url=bestThumbnail(thumbs);
-            String cloudPath=item.optString("path","");
-            if(!cloudPath.isEmpty()&&url.startsWith("https://"))thumbUrls.put(cloudPath,url);
+            ThumbnailHint hint=new ThumbnailHint(scope,item);
+            if(!hint.path.isEmpty()){
+                // Do not retain a URL belonging to an older path revision.
+                if(hint.url.startsWith("https://"))thumbUrls.put(hint.path,hint);
+                else thumbUrls.remove(hint.path);
+            }
         }
     }
 
@@ -1121,27 +1147,7 @@ public final class FgTeraboxClient {
             return out.toString();
         }catch(Exception ex){return Integer.toHexString(value.hashCode());}
     }
-    private File coverDir() throws IOException{
-        File dir=new File(app.getFilesDir(),"terabox-thumbnails-v4");
-        if(!dir.isDirectory()&&!dir.mkdirs()&&!dir.isDirectory())throw new IOException("Private thumbnail cache unavailable");
-        return dir;
-    }
-    private void pruneCovers(File shard){
-        File[] files=shard.listFiles((d,name)->name.endsWith(".jpg"));
-        if(files==null)return;
-        // 256 independent hash shards keep each maintenance pass bounded
-        // even for 300,000+ private thumbnails. Leave most device space free.
-        long quota=Math.min(12L*1024*1024*1024,
-            Math.max(128L*1024*1024,shard.getUsableSpace()/4));
-        long shardBudget=Math.max(512L*1024,quota/256);
-        Arrays.sort(files,Comparator.comparingLong(File::lastModified).reversed());
-        long total=0;
-        for(int i=0;i<files.length;i++){
-            total+=files[i].length();
-            if(i>=2400||total>shardBudget)files[i].delete();
-        }
-    }
-    /** Persistent, private, size-bounded thumbnails. No full image downloads. */
+    /** Account-private, revision-scoped WebP previews. */
     public InputStream openThumbnail(String path) throws Exception{
         return openThumbnail(path,null,-1);
     }
@@ -1164,75 +1170,67 @@ public final class FgTeraboxClient {
         }
         return "";
     }
-    private static boolean validThumbnail(File file){
-        if(!file.isFile()||file.length()<=50||file.length()>16L*1024*1024)return false;
-        android.graphics.BitmapFactory.Options bounds=new android.graphics.BitmapFactory.Options();
-        bounds.inJustDecodeBounds=true;
-        android.graphics.BitmapFactory.decodeFile(file.getAbsolutePath(),bounds);
-        return bounds.outWidth>0&&bounds.outHeight>0&&bounds.outWidth<=20000&&bounds.outHeight<=20000;
+    private ThumbnailHint freshThumbnail(String scope,String path,String revision)throws Exception{
+        JSONObject row=fileDetails(path);
+        requireScope(scope);
+        ThumbnailHint hint=new ThumbnailHint(scope,row);
+        if(!path.equals(hint.path)||!hint.matches(revision))
+            throw new IOException("Thumbnail source revision changed");
+        if(hint.url.startsWith("https://"))thumbUrls.put(path,hint);
+        return hint;
     }
+
+    private ThumbnailHint thumbnailHint(String scope,String path,String folder,int page,
+                                       String revision)throws Exception{
+        // Without a source revision, obtain current metadata. Never trust a
+        // versionless signed URL from the lifetime of a previous file.
+        if(revision==null||revision.isEmpty())return freshThumbnail(scope,path,"");
+        ThumbnailHint hint=thumbUrls.get(path);
+        if(hint!=null&&scope.equals(hint.scope)&&hint.matches(revision)&&!hint.url.isEmpty())return hint;
+        if(folder!=null&&page>0){
+            try{
+                JSONArray rows=cachedDirectoryPage(folder,page,true);
+                if(rows==null)rows=listPageCached(folder,page);
+                rememberThumbnails(rows);
+            }catch(FgProviderRateGate.RateLimitedException throttle){throw throttle;}
+            catch(InterruptedIOException interrupted){throw interrupted;}
+            catch(Exception unavailable){requireScope(scope);}
+            hint=thumbUrls.get(path);
+            if(hint!=null&&scope.equals(hint.scope)&&hint.matches(revision)&&!hint.url.isEmpty())return hint;
+        }
+        return freshThumbnail(scope,path,revision);
+    }
+
     public void invalidateVersionedThumbnail(String path,String revision)throws Exception{
         String scope=metadataScope();requireScope(scope);
         String safe=safePath(path);
-        String key=cacheId(scope+":"+safe+(revision==null||revision.isEmpty()?"":":"+revision));
-        File file=new File(new File(coverDir(),key.substring(0,2)),key+".jpg");
-        if(file.isFile())file.delete();
+        FgProviderThumbnailStore.invalidate(app,cacheId(scope+":"+safe+":"+revision));
         thumbUrls.remove(safe);
         requireScope(scope);
     }
     public InputStream openVersionedThumbnail(String path,String folder,int page,String revision) throws Exception{
         final String safe=safePath(path);
-        String scope=metadataScope();requireScope(scope);
-        File dir=coverDir();
-        String key=cacheId(scope+":"+safe+(revision==null||revision.isEmpty()?"":":"+revision));
-        File shard=new File(dir,key.substring(0,2));
-        if(!shard.isDirectory()&&!shard.mkdirs()&&!shard.isDirectory())
-            throw new IOException("Private thumbnail shard unavailable");
-        File cached=new File(shard,key+".jpg");
-        // Migrate older cache entries on demand. Moving a cached preview
-        // preserves its bytes without downloading an original or thumbnail.
-        if(!cached.isFile()){
-            File oldFlat=new File(dir,key+".jpg");
-            File oldV3=new File(new File(app.getCacheDir(),
-                "terabox-thumbnails-v3"),key+".jpg");
-            for(File old:new File[]{oldFlat,oldV3}){
-                if(old.isFile()&&old.length()>50){
-                    if(old.renameTo(cached))break;
-                    try(InputStream in=new FileInputStream(old);
-                        OutputStream out=new FileOutputStream(cached)){
-                        byte[] bytes=new byte[16384];int n;
-                        while((n=in.read(bytes))!=-1)out.write(bytes,0,n);
-                        old.delete();
-                    }catch(IOException error){cached.delete();}
-                    if(cached.isFile()&&cached.length()>50)break;
-                }
-            }
-        }
-        if(cached.isFile()&&!validThumbnail(cached))cached.delete();
-        if(validThumbnail(cached)){
+        final String scope=metadataScope();requireScope(scope);
+        // Current versioned callers can hit disk without any provider
+        // metadata or original-file request. Unversioned callers must first
+        // learn a real revision or receive an ephemeral representation.
+        final String requested=revision==null?"":revision;
+        final ThumbnailHint known=requested.isEmpty()?thumbnailHint(scope,safe,folder,page,requested):null;
+        final String version=known==null?requested:known.revision();
+        final String key=cacheId(scope+":"+safe+":"+version);
+        final String oldKey=cacheId(scope+":"+safe+(version.isEmpty()?"":":"+version));
+        InputStream result=FgProviderThumbnailStore.open(app,key,oldKey,!version.isEmpty(),destination->{
+            ThumbnailHint hint=known!=null?known:thumbnailHint(scope,safe,folder,page,version);
+            if(hint.url.isEmpty())throw new IOException("No server thumbnail");
+            fetchThumbnail(scope,safe,version,hint.url,destination);
             requireScope(scope);
-            cached.setLastModified(System.currentTimeMillis());
-            return new FileInputStream(cached);
-        }
-        String thumb=thumbUrls.get(safe);
-        if((thumb==null||thumb.isEmpty())&&folder!=null&&page>0){
-            // Most pages are already on disk. Even an expired page costs
-            // one metadata request for ~100 files rather than one per image.
-            try{
-                JSONArray rows=cachedDirectoryPage(folder,page,true);
-                if(rows==null)rows=listPageCached(folder,page);
-                rememberThumbnails(rows);
-            }catch(FgProviderRateGate.RateLimitedException throttle){throw throttle;}catch(Exception metadataError){
-                android.util.Log.d("FG_TERA","Thumbnail page refresh unavailable");
-            }
-            thumb=thumbUrls.get(safe);
-        }
-        if(thumb==null||thumb.isEmpty()){
-            JSONObject details=fileDetails(safe);
-            JSONObject urls=details.optJSONObject("thumbs");
-            thumb=bestThumbnail(urls);
-        }
-        if(thumb==null||thumb.isEmpty())throw new IOException("No server thumbnail");
+        });
+        try{requireScope(scope);return result;}
+        catch(Exception changed){result.close();throw changed;}
+    }
+
+    /** Fetch a complete server representation into a private staging file. */
+    private void fetchThumbnail(String scope,String safe,String revision,String thumb,File destination)throws Exception{
         URL url=new URL(thumb);
         if(!"https".equalsIgnoreCase(url.getProtocol()))
             throw new IOException("Insecure thumbnail URL");
@@ -1248,6 +1246,7 @@ public final class FgTeraboxClient {
             request.setRequestProperty("User-Agent",
                 "Mozilla/5.0 (Linux; Android) AppleWebKit/537.36 Chrome/120.0 Mobile Safari/537.36");
             request.setRequestProperty("Referer","https://www.terabox.com/");
+            request.setRequestProperty("Accept-Encoding","identity");
             String host=url.getHost().toLowerCase(Locale.ROOT);
             if(host.equals("terabox.com")||host.endsWith(".terabox.com")||
                host.equals("dubox.com")||host.endsWith(".dubox.com")||
@@ -1258,17 +1257,15 @@ public final class FgTeraboxClient {
                 if((response==401||response==403||response==404)&&!refreshedSignedUrl){
                     refreshedSignedUrl=true;
                     try{
-                        JSONObject current=fileDetails(safe);
-                        JSONObject urls=current.optJSONObject("thumbs");
-                        String fresh=bestThumbnail(urls);
+                        ThumbnailHint current=freshThumbnail(scope,safe,revision);
+                        String fresh=current.url;
                         if(fresh.startsWith("https://")&&!fresh.equals(url.toString())){
-                            thumbUrls.put(safe,fresh);
                             url=new URL(fresh);
                             continue;
                         }
-                    }catch(FgProviderRateGate.RateLimitedException throttle){throw throttle;}catch(Exception staleMetadata){
-                        android.util.Log.i("FG_TERA","Signed image refresh unavailable");
-                    }
+                    }catch(FgProviderRateGate.RateLimitedException throttle){throw throttle;}
+                    catch(InterruptedIOException interrupted){throw interrupted;}
+                    catch(Exception staleMetadata){requireScope(scope);throw staleMetadata;}
                 }
                 if(response>=300&&response<400){
                     String redirect=request.getHeaderField("Location");
@@ -1279,31 +1276,28 @@ public final class FgTeraboxClient {
                     continue;
                 }
                 if(response==429)throw FgProviderRateGate.throttle(app,request.getHeaderField("Retry-After"));
-                if(response!=200&&response!=206)throw new IOException("Thumbnail HTTP "+response);
+                if(response!=200)throw new IOException("Incomplete thumbnail HTTP "+response);
                 String type=request.getContentType();
                 if(type!=null&&(type.toLowerCase(Locale.ROOT).contains("text/html")||type.toLowerCase(Locale.ROOT).contains("application/json")))
                     throw new IOException("Thumbnail response was not image media");
-                File tmp=new File(shard,cached.getName()+"."+java.util.UUID.randomUUID()+".part");
+                final long max=16L*1024*1024;
+                long length=request.getContentLengthLong(),total=0;
+                if(length>max)throw new IOException("Server thumbnail too large");
                 try(InputStream in=request.getInputStream();
-                    FileOutputStream out=new FileOutputStream(tmp)){
-                    byte[] buffer=new byte[16384];int n;long total=0;
+                    FileOutputStream out=new FileOutputStream(destination)){
+                    byte[] buffer=new byte[16384];int n;
                     while((n=in.read(buffer))!=-1){
+                        if(Thread.currentThread().isInterrupted())throw new InterruptedIOException("Thumbnail cancelled");
                         if(n==0)continue;
                         total+=n;
-                        if(total>16L*1024*1024)throw new IOException("Server thumbnail too large");
+                        if(total>max||length>=0&&total>length)throw new IOException("Server thumbnail length exceeded");
                         out.write(buffer,0,n);
                     }
-                }catch(Exception ex){tmp.delete();throw ex;}
-                if(!validThumbnail(tmp)){tmp.delete();throw new IOException("Server thumbnail decode bounds invalid");}
-                requireScope(scope);
-                if(!tmp.renameTo(cached)){
-                    if(!cached.isFile())throw new IOException("Cannot retain private thumbnail");
-                    tmp.delete();
+                    if(total<=0||length>=0&&total!=length)throw new IOException("Incomplete server thumbnail");
+                    out.getFD().sync();
                 }
-                // Enumeration+sorting on EVERY new thumbnail becomes quadratic
-                // for large libraries. Maintenance is amortized over 128 writes.
-                if((thumbnailWrites.incrementAndGet()&63)==0)pruneCovers(shard);
-                return new FileInputStream(cached);
+                requireScope(scope);
+                return;
             }finally{request.disconnect();}
         }
         throw new IOException("Too many thumbnail redirects");
