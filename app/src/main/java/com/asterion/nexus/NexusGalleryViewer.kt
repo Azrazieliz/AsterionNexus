@@ -133,6 +133,8 @@ internal fun NexusGalleryDialog(
                             onLongPress=activity?.let{owner->{NexusFileDetails.showRating(owner,item.uri,item.mime,item.title)}})
                     }else if(thumbnail!=null){
                         Image(thumbnail.asImageBitmap(),item.title,Modifier.fillMaxSize(),contentScale=ContentScale.Fit)
+                    }else{
+                        NexusPendingImage(item,Modifier.fillMaxSize())
                     }
                 }
             }else{
@@ -163,7 +165,7 @@ internal fun NexusGalleryDialog(
                             onLongPress=activity?.let{owner->{NexusFileDetails.showRating(owner,item.uri,item.mime,item.title)}})
                     }else if(thumbnail!=null){
                         Image(thumbnail.asImageBitmap(),item.title,dimensions.pointerInput(item.key){detectTapGestures(onTap={chrome=!chrome})},contentScale=ContentScale.Fit)
-                    }else Box(dimensions.background(NexusVisual.imageBackdrop))
+                    }else NexusPendingImage(item,dimensions)
                 }
                 if(horizontal)LazyRow(state=list,modifier=Modifier.fillMaxSize(),userScrollEnabled=zoomed==null){
                     items(items.size,key={items[it].key}){itemContent(it)}
@@ -215,6 +217,18 @@ internal fun NexusGalleryDialog(
                     }
                 }
             }
+        }
+    }
+}
+
+/** Adjacent pages are not yet original viewers. A missing preview must still
+ * identify the file, rather than looking like an empty or black image. */
+@Composable
+private fun NexusPendingImage(item:NexusGalleryItem,modifier:Modifier){
+    Box(modifier.background(NexusVisual.imageBackdrop),contentAlignment=Alignment.Center){
+        Column(Modifier.padding(12.dp),horizontalAlignment=Alignment.CenterHorizontally){
+            Text(item.title,color=NexusVisual.text,maxLines=2,overflow=TextOverflow.Ellipsis)
+            Text("Preview not ready",color=NexusVisual.muted,fontSize=12.sp)
         }
     }
 }
@@ -388,15 +402,44 @@ private fun NexusImageSurfaceContent(item:NexusGalleryItem,modifier:Modifier,vie
                     }
                 }
             }
-            opened is ImageOpen.Failed->Column(horizontalAlignment=Alignment.CenterHorizontally,modifier=Modifier.padding(24.dp)){
-                Text((opened as ImageOpen.Failed).message,color=NexusVisual.text,fontSize=14.sp)
-                TextButton(onClick={reload++}){Text("Retry")}
-                TextButton(onClick=onTap){Text("Viewer controls")}
+            opened is ImageOpen.Failed->Box(gestures,contentAlignment=Alignment.Center){
+                // Original retrieval failure must not discard an attributable
+                // preview or imply that thumbnail pixels are full resolution.
+                if(preview!=null)Image(preview.asImageBitmap(),item.title,imageModifier,contentScale=ContentScale.Fit)
+                Surface(
+                    modifier=Modifier.align(if(preview!=null)Alignment.BottomCenter else Alignment.Center)
+                        .navigationBarsPadding().padding(12.dp).widthIn(max=420.dp),
+                    color=NexusVisual.panel,
+                    shape=RoundedCornerShape(14.dp)
+                ){
+                    Column(Modifier.padding(12.dp),horizontalAlignment=Alignment.CenterHorizontally){
+                        Text(if(preview!=null)"Original unavailable · preview shown" else "Image unavailable",
+                            color=NexusVisual.text,style=MaterialTheme.typography.titleSmall)
+                        Text((opened as ImageOpen.Failed).message,color=NexusVisual.muted,fontSize=12.sp,
+                            maxLines=4,overflow=TextOverflow.Ellipsis)
+                        Row(horizontalArrangement=Arrangement.Center){
+                            TextButton(onClick={reload++}){Text("Retry original")}
+                            TextButton(onClick=onTap){Text("Viewer controls")}
+                        }
+                    }
+                }
             }
             else->Box(gestures,contentAlignment=Alignment.Center){
-                if(preview!=null)Image(preview.asImageBitmap(),item.title,imageModifier,contentScale=ContentScale.Fit)
-                CircularProgressIndicator(Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(20.dp).size(28.dp),
-                    color=NexusVisual.silver,strokeWidth=2.dp)
+                if(preview!=null){
+                    Image(preview.asImageBitmap(),item.title,imageModifier,contentScale=ContentScale.Fit)
+                    Surface(Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(12.dp),
+                        color=NexusVisual.panel,shape=RoundedCornerShape(20.dp)){
+                        Text("Preview shown · loading original",modifier=Modifier.padding(horizontal=12.dp,vertical=8.dp),
+                            color=NexusVisual.text,fontSize=12.sp)
+                    }
+                }else{
+                    Column(Modifier.padding(16.dp),horizontalAlignment=Alignment.CenterHorizontally,
+                        verticalArrangement=Arrangement.spacedBy(8.dp)){
+                        CircularProgressIndicator(Modifier.size(28.dp),color=NexusVisual.silver,strokeWidth=2.dp)
+                        Text("Opening original",color=NexusVisual.text,fontSize=14.sp)
+                        Text(item.title,color=NexusVisual.muted,fontSize=12.sp,maxLines=2,overflow=TextOverflow.Ellipsis)
+                    }
+                }
             }
         }
     }
