@@ -1278,8 +1278,13 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
      * No original media is read, and only the authorized account is queried. */
     public static final class DestinationFolders {
         public final java.util.List<String> paths;
-        public final boolean complete;
-        DestinationFolders(java.util.List<String> paths,boolean complete){this.paths=paths;this.complete=complete;}
+        /** Baseline coverage is historical enumeration evidence. Complete
+         * additionally means no currently pending directory work. Neither
+         * alone certifies that every folder is fresh at this moment. */
+        public final boolean complete,baseline,fresh;
+        DestinationFolders(java.util.List<String> paths,boolean complete,boolean baseline,boolean fresh){
+            this.paths=paths;this.complete=complete;this.baseline=baseline;this.fresh=fresh;
+        }
     }
     public DestinationFolders destinationFolders()throws java.io.IOException{
         String scope=connectedScope();
@@ -1299,11 +1304,16 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
         cloud.requireScope(scope);
         State after=state(db,scope);
         long now=System.currentTimeMillis();
-        boolean complete=gen>0&&before.active==gen&&before.building==0&&before.error.isEmpty()&&
-            before.completedAt>0&&before.completedAt<=now&&now-before.completedAt<REFRESH_MS&&
-            after.active==gen&&after.building==0&&after.error.isEmpty()&&after.intakeRevision==before.intakeRevision&&paths.size()<=50000;
+        boolean baseline=gen>0&&before.active==gen&&before.completedAt>0&&before.completedAt<=now&&
+            after.active==gen&&after.intakeRevision==before.intakeRevision&&paths.size()<=50000;
+        boolean complete=baseline&&before.building==0&&after.building==0&&before.error.isEmpty()&&after.error.isEmpty();
+        // Freshness is independently measured from directory checks, not
+        // an initial-completion timestamp that must never reset the index.
+        boolean fresh=complete&&android.database.DatabaseUtils.longForQuery(db,
+            "SELECT COUNT(*) FROM directory_checks WHERE scope=? AND (checked_at<? OR checked_at>?)",
+            new String[]{scope,Long.toString(now-REFRESH_MS),Long.toString(now)})==0;
         if(paths.size()>50000)paths.remove(paths.size()-1);
-        return new DestinationFolders(java.util.Collections.unmodifiableList(paths),complete);
+        return new DestinationFolders(java.util.Collections.unmodifiableList(paths),complete,baseline,fresh);
     }
     /** Metadata snapshot, never opens file contents. */
     public SQLiteDatabase metadata(){return getReadableDatabase();}

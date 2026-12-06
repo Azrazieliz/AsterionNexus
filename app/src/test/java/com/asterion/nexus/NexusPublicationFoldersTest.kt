@@ -28,6 +28,33 @@ class NexusPublicationFoldersTest {
         assertEquals("/Media/Foo..Bar",com.azrael.pixivdumpsync.NduSettings.validateDirectory("/Media/Foo..Bar"))
         assertThrows(IllegalArgumentException::class.java){com.azrael.pixivdumpsync.NduSettings.validateDirectory("/Media/../Other")}
     }
+    @Test fun removesOnlyConfirmedMissingCandidatesBeforeSelection(){
+        val observed=listOf("/Old/Videos","/Media/Videos")
+        assertEquals("/Media/Videos",NexusPublicationFolders.verifiedCandidate("videos",observed,true){
+            it=="/Media/Videos"
+        })
+        assertThrows(DestinationMappingRequired::class.java){
+            NexusPublicationFolders.verifiedCandidate("videos",observed,true){it in observed}
+        }
+    }
+    @Test fun knownOwnerFolderDoesNotRequireFullCatalogue(){
+        assertEquals("/Art/Artworks",NexusPublicationFolders.verifiedCandidate("images",emptyList(),false){
+            it=="/Art/Artworks"
+        })
+        assertEquals("/Videos",NexusPublicationFolders.verifiedCandidate("videos",emptyList(),false){
+            it=="/Videos"
+        })
+        assertThrows(DestinationMappingPending::class.java){
+            NexusPublicationFolders.verifiedCandidate("videos",listOf("/Unknown/Videos"),false){
+                it=="/Unknown/Videos"
+            }
+        }
+        assertThrows(java.io.IOException::class.java){
+            NexusPublicationFolders.verifiedCandidate("videos",listOf("/Videos"),true){
+                throw java.io.IOException("Unavailable")
+            }
+        }
+    }
     @Test fun adaptiveFolderDoesNotGuessOrChooseProviderFolder(){
         assertNull(NexusPublicationFolders.adaptiveCandidate("videos",
             listOf("/A/Videos","/B/Videos")))

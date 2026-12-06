@@ -33,7 +33,8 @@ internal object NexusPublicationFolders {
         require(scope.matches(Regex("[0-9a-f-]{36}"))&&category in labels)
         return scope+":"+category
     }
-    // Hints only; never probes guessed paths as if they were authorized.
+    // Conventional path hints may be checked through the authorized
+    // account's metadata endpoint. Never create or use an unverified path.
     internal fun knownCandidates(category:String):List<String> = when(category){
         "images","kuroha"->listOf("/Art/Artworks")
         "kyora"->listOf("/Art/Cosplay","/Cosplay")
@@ -75,15 +76,17 @@ internal object NexusPublicationFolders {
         "koikatsu"->"/Apps/Koikatsu"
         else->null
     }
-    internal fun adaptiveCandidate(category:String,folders:Collection<String>):String?{
+    internal fun matchingCandidates(category:String,folders:Collection<String>):List<String>{
         val names=categoryAliases[category].orEmpty()
-        if(names.isEmpty())return null
-        val candidates=folders.distinct().filter{path->
+        return folders.distinct().filter{path->
             runCatching{NduSettings.validateDirectory(path)==path}.getOrDefault(false)&&
                 normalized(path.substringAfterLast('/')) in names
         }
-        // The observed owner hierarchy takes priority only if that exact
-        // existing folder was actually returned by this account.
+    }
+
+    internal fun adaptiveCandidate(category:String,folders:Collection<String>):String?{
+        val candidates=matchingCandidates(category,folders)
+        // The observed owner hierarchy takes priority only when verified.
         ownerObserved(category)?.takeIf{it in candidates}?.let{return it}
         val general=when(category){
             "videos"->setOf("videos","video","vidéos","vidéo")
@@ -96,60 +99,102 @@ internal object NexusPublicationFolders {
         return (preferred.ifEmpty{candidates}).singleOrNull()
     }
 
+    /** Complete means the retained recursive catalogue has a baseline
+     * and no pending work, or all bounded collection containers were
+     * checked. It never certifies a candidate's current existence. */
     private data class Snapshot(val paths:List<String>,val complete:Boolean,val at:Long)
     private val snapshots=java.util.concurrent.ConcurrentHashMap<String,Snapshot>()
     private fun checkpoint(cloud:FgTeraboxClient,scope:String){
         if(Thread.currentThread().isInterrupted)throw InterruptedIOException("Destination mapping cancelled")
         cloud.requireScope(scope)
     }
-    /** Reuse a complete recursive metadata index. During a cold/incomplete
-     * index inspect the actual collection containers (including Apps) once.
-     * Do not enumerate 400K media files or probe every category separately. */
+    /** Read indexed folder names first, irrespective of catalogue age.
+     * Only a cold or explicit refresh inspects collection containers.
+     * No media bytes and no account-wide recursive scan for mapping. */
     private fun scanDestinations(context:Context,cloud:FgTeraboxClient,scope:String,force:Boolean=false):Snapshot{
         checkpoint(cloud,scope)
         val now=android.os.SystemClock.elapsedRealtime()
         if(!force)snapshots[scope]?.takeIf{now-it.at in 0L..60_000L}?.let{return it}
         val indexed=FgTeraboxSearchIndex(context,cloud,scope,null).use{it.destinationFolders()}
-        if(indexed.complete)return Snapshot(indexed.paths,true,now).also{snapshots[scope]=it}
-        val folders=linkedSetOf<String>()
+        if(indexed.complete&&!force)return Snapshot(indexed.paths,true,now).also{snapshots[scope]=it}
+        val folders=linkedSetOf<String>().apply{addAll(indexed.paths)}
         val pending=java.util.ArrayDeque<Pair<String,Int>>().apply{add("/" to 0)}
-        val seen=hashSetOf<String>()
+        val visited=hashSetOf<String>()
         val deadline=now+20_000L
-        var pages=0
-        var complete=true
+        var fetchedPages=0
+        var collectionComplete=true
         while(pending.isNotEmpty()){
             val (parent,depth)=pending.removeFirst()
-            if(!seen.add(parent))continue
+            if(!visited.add(parent))continue
             val entriesSeen=hashSetOf<String>()
+            val observedFolders=linkedSetOf<String>()
             var page=1
-            while(true){
+            var parentComplete=false
+            // A large Books/Assets container cannot starve the remaining
+            // collection roots. Reuse its saved metadata on later attempts.
+            val pageLimit=if(parent=="/")256 else 32
+            while(page<=pageLimit){
                 checkpoint(cloud,scope)
-                if(pages>=64||android.os.SystemClock.elapsedRealtime()>=deadline){complete=false;break}
-                val entries=cloud.refreshDirectoryPage(parent,page);pages++
+                if(android.os.SystemClock.elapsedRealtime()>=deadline)break
+                val cached=if(!force||page>1)cloud.cachedDirectoryPage(parent,page,false) else null
+                val entries=if(cached!=null)cached else{
+                    if(fetchedPages>=16)break
+                    fetchedPages++
+                    cloud.refreshDirectoryPage(parent,page)
+                }
                 for(i in 0 until entries.length()){
                     val row=entries.optJSONObject(i)?:throw DestinationMappingPending("Incomplete directory listing")
                     val path=row.optString("path")
                     if(!NexusFolderPolicy.directChild(parent,path)||!entriesSeen.add(path))
                         throw DestinationMappingPending("Directory pagination changed; retry mapping")
-                    if(row.optInt("isdir",0)==1){
-                        folders.add(path)
-                        if(depth<4&&normalized(path.substringAfterLast('/')) in collectionRoots)
-                            pending.add(path to depth+1)
-                    }
+                    if(row.optInt("isdir",0)==1)observedFolders.add(path)
                 }
-                if(entries.length()<FgTeraboxClient.pageSize())break
+                if(entries.length()<FgTeraboxClient.pageSize()){
+                    parentComplete=true
+                    break
+                }
                 page++
             }
-            if(!complete)break
+            // Replace only the direct folder evidence of an exhausted
+            // container. Keep deep retained candidates for live verification.
+            if(parentComplete)folders.removeAll{NexusFolderPolicy.directChild(parent,it)&&it !in observedFolders}
+            else collectionComplete=false
+            folders.addAll(observedFolders)
+            if(depth<3)observedFolders.filter{normalized(it.substringAfterLast('/')) in collectionRoots}
+                .forEach{pending.add(it to depth+1)}
+            else if(observedFolders.any{normalized(it.substringAfterLast('/')) in collectionRoots})
+                collectionComplete=false
+            if(android.os.SystemClock.elapsedRealtime()>=deadline){collectionComplete=false;break}
         }
         checkpoint(cloud,scope)
-        // The complete recursive snapshot can supply deep locations outside
-        // the collection-container scan. Refresh cannot erase its evidence.
-        if(indexed.complete){
-            folders.addAll(indexed.paths)
-        }
-        return Snapshot(folders.toList(),complete||indexed.complete,
+        return Snapshot(folders.toList(),indexed.complete||collectionComplete&&pending.isEmpty(),
             android.os.SystemClock.elapsedRealtime()).also{snapshots[scope]=it}
+    }
+
+    /** Filter stale names before resolving ambiguity. Missing candidates
+     * are excluded only after a successful metadata absence check. An
+     * unavailable provider throws and leaves the saved mapping intact. */
+    internal fun verifiedCandidate(category:String,observed:Collection<String>,
+                                   complete:Boolean,exists:(String)->Boolean):String?{
+        val owner=ownerObserved(category)
+        if(owner!=null&&exists(owner))return owner
+        val candidates=matchingCandidates(category,observed+knownCandidates(category))
+            .filter{it!=owner}
+        if(candidates.size>24)throw DestinationMappingRequired(labels.getValue(category)+
+            " has multiple candidate folders; choose an existing folder")
+        val verified=candidates.filter(exists)
+        val selected=adaptiveCandidate(category,verified)
+        if(selected==null){
+            if(verified.isNotEmpty())throw DestinationMappingRequired(labels.getValue(category)+
+                " has multiple existing candidate folders")
+            if(!complete)throw DestinationMappingPending(labels.getValue(category)+
+                " folder catalogue incomplete; retry or select an existing folder")
+            return null
+        }
+        if(!complete&&selected !in knownCandidates(category))
+            throw DestinationMappingPending(labels.getValue(category)+
+                " folder catalogue incomplete; retry or select an existing folder")
+        return selected
     }
     internal fun requireExisting(cloud:FgTeraboxClient,scope:String,path:String):String{
         val folder=NduSettings.validateDirectory(path)
@@ -195,6 +240,7 @@ internal object NexusPublicationFolders {
         val cloud=FgTeraboxClient.forScope(context,account.browserScope)
         job.destination?.let{return requireExisting(cloud,account.browserScope,it)}
         val selected=resolveForAccount(context,account,job.category)
+        check(NduSettings.stillAuthorized(context,account)){"Publication account changed"}
         val pinned=queue.pinDestination(job,selected)
         return if(pinned==selected)pinned else requireExisting(cloud,account.browserScope,pinned)
     }
@@ -216,18 +262,31 @@ internal object NexusPublicationFolders {
         if(!refresh){
             automatic(context,scope,category)?.let{cached->
                 // A failed network/session/rate check is not a missing path.
-                if(cloud.existingDirectory(cached))return cached
+                if(cloud.existingDirectory(cached)){
+                    checkpoint(cloud,scope)
+                    check(NduSettings.stillAuthorized(context,account)){"Publication account changed"}
+                    configured(context,scope,category)?.let{return requireExisting(cloud,scope,it)}
+                    return cached
+                }
                 check(prefs.edit().remove(automaticKey).commit()){"Stale destination could not be cleared"}
                 snapshots.remove(scope)
             }
         }
-        val snapshot=shared?:scanDestinations(context,cloud,scope,refresh)
-        val candidate=adaptiveCandidate(category,snapshot.paths)
-        if(!snapshot.complete&&(candidate==null||candidate!=ownerObserved(category)))
-            throw DestinationMappingPending(labels.getValue(category)+" folder catalogue incomplete; retry or select an existing folder")
-        if(candidate==null)throw DestinationMappingRequired(labels.getValue(category)+" has no unique existing folder; choose one in Library")
-        val selected=requireExisting(cloud,scope,candidate)
+        // An explicitly observed owner hierarchy needs no account-wide
+        // enumeration. Verify it directly on this authorized account.
+        val checked=hashMapOf<String,Boolean>()
+        fun exists(path:String):Boolean=checked.getOrPut(path){
+            checkpoint(cloud,scope)
+            cloud.existingDirectory(path).also{checkpoint(cloud,scope)}
+        }
+        val owner=ownerObserved(category)
+        val selected=if(owner!=null&&exists(owner))owner else{
+            val snapshot=shared?:scanDestinations(context,cloud,scope,refresh)
+            verifiedCandidate(category,snapshot.paths,snapshot.complete,::exists)
+                ?:throw DestinationMappingRequired(labels.getValue(category)+" has no unique existing folder; choose one in Library")
+        }
         check(NduSettings.stillAuthorized(context,account)){"Publication account changed"}
+        checkpoint(cloud,scope)
         // A manual choice made during automatic discovery wins without
         // redirecting any existing pinned publication obligation.
         configured(context,scope,category)?.let{return requireExisting(cloud,scope,it)}
