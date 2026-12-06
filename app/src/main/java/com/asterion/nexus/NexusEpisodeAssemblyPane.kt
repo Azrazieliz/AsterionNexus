@@ -9,7 +9,6 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.work.WorkInfo
@@ -19,7 +18,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runInterruptible
-import kotlinx.coroutines.withContext
 import java.util.concurrent.TimeUnit
 
 @Composable
@@ -32,6 +30,7 @@ fun NexusEpisodeAssemblyPane(onRefresh: () -> Unit) {
     }.collectAsState(initial = emptyList())
     val job = info.firstOrNull { !it.state.isFinished }
         ?: info.maxByOrNull { NexusEpisodeAssemblyWorker.submissionTime(it.tags) }
+    val activeJob = job?.takeUnless { it.state.isFinished }
     val scope = rememberCoroutineScope()
     var title by rememberSaveable { mutableStateOf("") }
     var query by rememberSaveable { mutableStateOf("") }
@@ -41,79 +40,186 @@ fun NexusEpisodeAssemblyPane(onRefresh: () -> Unit) {
     var editing by remember { mutableStateOf(false) }
     var libraryProblem by remember { mutableStateOf("") }
     var operationProblem by remember { mutableStateOf("") }
+    var selectionProblem by remember { mutableStateOf("") }
+    var libraryReload by remember { mutableIntStateOf(0) }
+    var selectionReload by remember { mutableIntStateOf(0) }
+    var loadingVideos by remember { mutableStateOf(true) }
+    var pageHasMore by remember { mutableStateOf(false) }
     var videos by remember { mutableStateOf<List<NexusRegistry.Item>>(emptyList()) }
-    var selected by remember { mutableStateOf<List<NexusRegistry.Item>>(emptyList()) }
-    val busy = starting || job?.state?.isFinished == false
-    LaunchedEffect(query, page) {
+    var selected by remember { mutableStateOf<Map<String, NexusRegistry.Item>>(emptyMap()) }
+    var checkedSelection by remember { mutableStateOf<Set<String>?>(null) }
+    var availableIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    val selectionIds = chosen.toSet()
+    val selectionReady = checkedSelection == selectionIds &&
+        availableIds.containsAll(selectionIds) && selectionProblem.isBlank()
+    val missingSelection = checkedSelection == selectionIds &&
+        !availableIds.containsAll(selectionIds)
+    val busy = starting || activeJob != null
+    val availableVideos = videos.filter { it.sha256 !in selectionIds }
+
+    LaunchedEffect(query, page, libraryReload) {
+        loadingVideos = true
+        libraryProblem = ""
+        videos = emptyList()
+        pageHasMore = false
         delay(180)
         try {
-            videos = withContext(Dispatchers.IO) {
-                NexusRegistry(app).searchPage(query.trim(), page * 50, 50, "Videos").distinctBy { it.sha256 }
+            val result = runInterruptible(Dispatchers.IO) {
+                NexusRegistry(app).searchPage(query.trim(), page * 50, 50, "Videos")
             }
-            libraryProblem = ""
+            videos = result.distinctBy { it.sha256 }
+            // Pagination is based on the unfiltered registry page, not the
+            // number of unique or currently unselected entries shown.
+            pageHasMore = result.size == 50
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             libraryProblem = e.message ?: "Episode list unavailable"
+        } finally {
+            loadingVideos = false
         }
     }
-    LaunchedEffect(chosen) {
-        selected = withContext(Dispatchers.IO) {
-            val registry = NexusRegistry(app)
-            chosen.mapNotNull { sha -> runCatching { registry.find(sha) }.getOrNull() }
+
+    // Reordering a selection does not invalidate its identities. Newly added
+    // entries retain their known names while the registry check runs.
+    LaunchedEffect(selectionIds, selectionReload) {
+        checkedSelection = null
+        selectionProblem = ""
+        try {
+            val resolved = runInterruptible(Dispatchers.IO) {
+                val registry = NexusRegistry(app)
+                selectionIds.mapNotNull { sha -> registry.find(sha)?.let { sha to it } }.toMap()
+            }
+            selected = selected.filterKeys { it in selectionIds } + resolved
+            availableIds = resolved.keys
+            checkedSelection = selectionIds
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            selectionProblem = e.message ?: "Could not verify the selected episodes"
         }
     }
     LaunchedEffect(job?.id, job?.state) {
         if (job?.state == WorkInfo.State.SUCCEEDED) onRefresh()
     }
-    LazyColumn(
-        Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(start=14.dp, end=14.dp, top=10.dp, bottom=80.dp),
+
+    // Keep active progress and cancellation outside the scrollable form. The
+    // bottom padding reserves the existing contextual navigation controls.
+    Column(
+        Modifier.fillMaxSize().padding(start = 14.dp, end = 14.dp, top = 10.dp, bottom = 80.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        if (job != null) item {
-            AssemblyStatus(job, onStop = { manager.cancelWorkById(job.id) }, onOpen = { sha ->
+        if (activeJob != null) {
+            AssemblyStatus(activeJob, onStop = { manager.cancelWorkById(activeJob.id) }, onOpen = { sha ->
                 NexusFileOpen.open(activity, NexusLibraryProvider.uriFor(activity, sha), "video/mp4", "Assembled episodes")
             })
+        } else if (starting) {
+            LinearProgressIndicator(Modifier.fillMaxWidth())
+            Text("Queuing assembly", style = MaterialTheme.typography.bodySmall)
         }
-        item {
-            OutlinedTextField(title, { title = it }, label = { Text("Series title") },
-                singleLine = true, modifier = Modifier.fillMaxWidth(), enabled = !busy)
-        }
-        if (chosen.isNotEmpty()) item {
-            Text("Playback order", style = MaterialTheme.typography.titleMedium)
-        }
-        items(chosen, key = { "selected:$it" }) { sha ->
-            val index = chosen.indexOf(sha)
-            ListItem(
-                headlineContent = { Text(selected.firstOrNull { it.sha256 == sha }?.displayName
-                    ?: "Episode unavailable", maxLines = 2, overflow = TextOverflow.Ellipsis) },
-                leadingContent = { Text("${index + 1}") },
-                trailingContent = {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        TextButton(enabled = !busy && index > 0, onClick = {
-                            chosen = ArrayList(chosen).apply { removeAt(index); add(index - 1, sha) }
-                        }) { Text("Move up") }
-                        TextButton(enabled = !busy, onClick = {
-                            chosen = ArrayList(chosen).apply { remove(sha) }
-                        }) { Text("Remove") }
+        LazyColumn(
+            Modifier.weight(1f).fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            if (job != null && job.state.isFinished && !starting) item {
+                AssemblyStatus(job, onStop = {}, onOpen = { sha ->
+                    NexusFileOpen.open(activity, NexusLibraryProvider.uriFor(activity, sha), "video/mp4", "Assembled episodes")
+                })
+            }
+            item {
+                OutlinedTextField(title, { title = it }, label = { Text("Series title") },
+                    singleLine = true, modifier = Modifier.fillMaxWidth(), enabled = !busy)
+            }
+            if (chosen.isNotEmpty()) item {
+                Text("Playback order · ${chosen.size} episodes", style = MaterialTheme.typography.titleMedium)
+            }
+            items(chosen, key = { "selected:$it" }) { sha ->
+                val index = chosen.indexOf(sha)
+                val entry = selected[sha]
+                val unavailable = checkedSelection == selectionIds && sha !in availableIds
+                Surface(shape = MaterialTheme.shapes.medium, color = MaterialTheme.colorScheme.surfaceVariant) {
+                    Column(Modifier.fillMaxWidth().padding(10.dp)) {
+                        Row(verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Text("${index + 1}", style = MaterialTheme.typography.titleMedium)
+                            Column(Modifier.weight(1f)) {
+                                // The episode number often occurs at the end of
+                                // the filename; do not ellipsize that identity.
+                                Text(entry?.displayName ?: if (unavailable) "Episode unavailable" else "Checking episode…")
+                                if (unavailable) Text("Original registry entry unavailable",
+                                    color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                                else if (checkedSelection != selectionIds && selectionProblem.isBlank())
+                                    Text("Checking availability", style = MaterialTheme.typography.bodySmall)
+                            }
+                        }
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                            TextButton(enabled = !busy && index > 0, onClick = {
+                                chosen = ArrayList(chosen).apply { removeAt(index); add(index - 1, sha) }
+                            }) { Text("Move up") }
+                            TextButton(enabled = !busy && index < chosen.lastIndex, onClick = {
+                                chosen = ArrayList(chosen).apply { removeAt(index); add(index + 1, sha) }
+                            }) { Text("Move down") }
+                            TextButton(enabled = !busy, onClick = {
+                                chosen = ArrayList(chosen).apply { remove(sha) }
+                                selected = selected - sha
+                            }) { Text("Remove") }
+                        }
                     }
                 }
-            )
+            }
+            if (selectionProblem.isNotBlank() || missingSelection) item {
+                Text(selectionProblem.ifBlank { "One or more selected episodes are unavailable." },
+                    color = MaterialTheme.colorScheme.error)
+                TextButton(enabled = !busy, onClick = { selectionReload++ }) { Text("Retry verification") }
+            }
+            item {
+                OutlinedTextField(query, { query = it; page = 0 }, label = { Text("Find episodes") },
+                    singleLine = true, modifier = Modifier.fillMaxWidth(), enabled = !busy)
+            }
+            if (loadingVideos) item {
+                LinearProgressIndicator(Modifier.fillMaxWidth())
+                Text("Searching episodes", style = MaterialTheme.typography.bodySmall)
+            } else if (libraryProblem.isNotBlank()) item {
+                Text(libraryProblem, color = MaterialTheme.colorScheme.error)
+                TextButton(enabled = !busy, onClick = { libraryReload++ }) { Text("Retry search") }
+            } else if (availableVideos.isEmpty()) item {
+                Text(if (videos.isNotEmpty()) "All episodes on this page are already selected"
+                    else if (query.isBlank()) "No episodes on this page" else "No episodes match this search",
+                    style = MaterialTheme.typography.bodySmall)
+            }
+            if (!loadingVideos && libraryProblem.isBlank()) {
+                items(availableVideos, key = { "video:${it.sha256}" }) { entry ->
+                    TextButton(enabled = !busy && chosen.size < 100,
+                        onClick = {
+                            if (entry.sha256 !in chosen) {
+                                selected = selected + (entry.sha256 to entry)
+                                chosen = ArrayList(chosen).apply { add(entry.sha256) }
+                            }
+                        }, modifier = Modifier.fillMaxWidth()) { Text(entry.displayName) }
+                }
+            }
+            if (page > 0 || pageHasMore) item {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    TextButton(enabled = page > 0 && !busy && !loadingVideos, onClick = { page-- }) { Text("Previous") }
+                    Text("Page ${page + 1}", style = MaterialTheme.typography.bodySmall)
+                    TextButton(enabled = pageHasMore && !busy && !loadingVideos, onClick = { page++ }) { Text("Next") }
+                }
+            }
         }
-        if (operationProblem.isNotBlank()) item {
+        if (operationProblem.isNotBlank()) {
             Text(operationProblem, color = MaterialTheme.colorScheme.error)
         }
-        item {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Button(enabled = !busy && title.isNotBlank() && chosen.size >= 2 && selected.size == chosen.size,
+        if (!busy) {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                Button(enabled = title.trim().length in 1..150 && chosen.size >= 2 && selectionReady,
                     onClick = {
                         operationProblem = ""
                         starting = true
+                        val requestedTitle = title
+                        val requestedOrder = chosen.toList()
                         scope.launch {
                             try {
                                 runInterruptible(Dispatchers.IO) {
-                                    NexusEpisodeAssemblyWorker.enqueue(app, title, chosen).result.get(10, TimeUnit.SECONDS)
+                                    NexusEpisodeAssemblyWorker.enqueue(app, requestedTitle, requestedOrder).result.get(10, TimeUnit.SECONDS)
                                 }
                             } catch (e: CancellationException) { throw e }
                             catch (e: Exception) { operationProblem = e.cause?.message ?: e.message ?: "Assembly could not be queued" }
@@ -121,7 +227,7 @@ fun NexusEpisodeAssemblyPane(onRefresh: () -> Unit) {
                         }
                     }) { Text("Assemble MP4") }
                 Box {
-                    TextButton(enabled = !busy && chosen.isNotEmpty() && selected.size == chosen.size,
+                    TextButton(enabled = chosen.isNotEmpty() && selectionReady,
                         onClick = { editing = true }) { Text("Edit timeline") }
                     DropdownMenu(expanded = editing, onDismissRequest = { editing = false }) {
                         DropdownMenuItem(text = { Text("Trim and reorder") }, onClick = {
@@ -134,24 +240,6 @@ fun NexusEpisodeAssemblyPane(onRefresh: () -> Unit) {
                         })
                     }
                 }
-            }
-        }
-        item {
-            OutlinedTextField(query, { query = it; page = 0 }, label = { Text("Find episodes") },
-                singleLine = true, modifier = Modifier.fillMaxWidth(), enabled = !busy)
-        }
-        if (libraryProblem.isNotBlank()) item {
-            Text(libraryProblem, color = MaterialTheme.colorScheme.error)
-        }
-        items(videos.filter { it.sha256 !in chosen }, key = { "video:${it.sha256}" }) { entry ->
-            TextButton(enabled = !busy && chosen.size < 100,
-                onClick = { chosen = ArrayList(chosen).apply { add(entry.sha256) } },
-                modifier = Modifier.fillMaxWidth()) { Text(entry.displayName, maxLines = 2, overflow = TextOverflow.Ellipsis) }
-        }
-        if (page > 0 || videos.size == 50) item {
-            Row {
-                TextButton(enabled = page > 0 && !busy, onClick = { page-- }) { Text("Previous") }
-                TextButton(enabled = videos.size == 50 && !busy, onClick = { page++ }) { Text("Next") }
             }
         }
     }
