@@ -25,6 +25,9 @@ import java.util.concurrent.locks.ReentrantLock;
 public final class FgDerivedPreviewCache {
     private static final int SHARDS=32, MAX_ENCODED=8*1024*1024;
     private static final long TEMPORARY_MS=5*60*1000L;
+    // Cloud paths cannot contain NUL. The suffix is a migration hint only,
+    // excluded from the canonical revision key used for both memory and disk.
+    private static final String LEGACY_ALIAS="\0nexus-legacy\0";
     private static final long FREE_RESERVE=128L*1024*1024;
     private static final AtomicLong storagePressure=new AtomicLong(), migrations=new AtomicLong();
     public static final class StoragePressure extends IOException {
@@ -81,7 +84,12 @@ public final class FgDerivedPreviewCache {
         // existing artwork/book cache entries and the source library.
         String versionedKind=FgRounderVideoPreviews.isVideo(path)&&
             ("visible".equals(kind)||"server-only".equals(kind))?kind+"-video-quality-v2":kind;
-        return identity("cloud",scope,path,objectId,Long.toString(size),Long.toString(FgCloudRevision.canonicalMillis(modified)),versionedKind);
+        long revision=FgCloudRevision.canonicalMillis(modified);
+        String legacy=identity("cloud",scope,path,objectId,Long.toString(size),Long.toString(revision),versionedKind);
+        if(scope==null||scope.isEmpty()||objectId==null||!objectId.matches("[1-9][0-9]*")||size<0||revision<=0)
+            return legacy;
+        return identity("cloud-object",scope,objectId,Long.toString(size),Long.toString(revision),versionedKind)
+            +LEGACY_ALIAS+legacy;
     }
     private static String hex(byte[] bytes){
         StringBuilder out=new StringBuilder(bytes.length*2);
@@ -89,7 +97,15 @@ public final class FgDerivedPreviewCache {
         return out.toString();
     }
     private static String key(String identity)throws Exception{
+        int split=identity.indexOf(LEGACY_ALIAS);
+        return hashIdentity(split<0?identity:identity.substring(0,split));
+    }
+    private static String hashIdentity(String identity)throws Exception{
         return hex(MessageDigest.getInstance("SHA-256").digest(identity.getBytes(StandardCharsets.UTF_8)));
+    }
+    private static String legacyKey(String identity)throws Exception{
+        int split=identity.indexOf(LEGACY_ALIAS);
+        return split<0?null:hashIdentity(identity.substring(split+LEGACY_ALIAS.length()));
     }
     private static String checksum(File file)throws Exception{
         MessageDigest digest=MessageDigest.getInstance("SHA-256");
@@ -236,9 +252,28 @@ public final class FgDerivedPreviewCache {
             }
         }finally{local.unlock();}
     }
-    private static <T> T readExisting(Context context,File directory,String key,Reader<T> reader)throws Exception{
+    private static Entry aliasEntry(Context context,File targetDir,String key,File oldDir,String alias)throws Exception{
+        Entry old=findOrMigrate(context,oldDir,alias);
+        if(old==null||old.expires!=0||!old.file.getName().endsWith(".webp"))return old;
+        // Already verified local WebP: move it into the canonical object
+        // bucket without decoding, re-encoding, or contacting the provider.
+        try{
+            File bucket=webpDirectory(targetDir,key);
+            if(!bucket.isDirectory()&&!bucket.mkdirs()&&!bucket.isDirectory())return old;
+            File target=new File(bucket,key+".0."+checksum(old.file)+".webp");
+            if(old.file.renameTo(target)){
+                migrations.incrementAndGet();
+                return new Entry(target,0);
+            }
+        }catch(InterruptedIOException interrupted){throw interrupted;}
+        catch(Exception unavailable){/* The legacy entry remains readable. */}
+        return old;
+    }
+    private static <T> T readExisting(Context context,File directory,String key,String alias,Reader<T> reader)throws Exception{
         long started=android.os.SystemClock.elapsedRealtime();
         Entry entry=findOrMigrate(context,directory,key);
+        if(entry==null&&alias!=null&&!alias.equals(key))
+            entry=aliasEntry(context,directory,key,directory(context,shard(alias)),alias);
         if(entry==null)return null;
         T result=reader.read(entry);
         diskHits.incrementAndGet();
@@ -246,11 +281,20 @@ public final class FgDerivedPreviewCache {
         diskHitMs.addAndGet(android.os.SystemClock.elapsedRealtime()-started);
         return result;
     }
-    private static <T> T resolve(Context context,String key,Generator generator,Reader<T> reader,boolean quick)throws Exception{
+    private static <T> T lookup(Context context,String key,String alias,Reader<T> reader)throws Exception{
+        int primary=shard(key),other=alias==null?primary:shard(alias);
+        int first=Math.min(primary,other),second=Math.max(primary,other);
+        Locked<T> action=()->readExisting(context,directory(context,primary),key,alias,reader);
+        // Keep a deterministic lock order across processes during migration.
+        return underFileLock(locks[first],new File(directory(context,first),"cache.lock"),
+            ()->first==second?action.run():underFileLock(locks[second],new File(directory(context,second),"cache.lock"),action));
+    }
+    private static <T> T resolve(Context context,String identity,Generator generator,Reader<T> reader,boolean quick)throws Exception{
+        String key=key(identity),alias=legacyKey(identity);
         int shard=shard(key);
         File directory=directory(context,shard);
         File shardFile=new File(directory,"cache.lock");
-        T cached=underFileLock(locks[shard],shardFile,()->readExisting(context,directory,key,reader));
+        T cached=lookup(context,key,alias,reader);
         if(cached!=null||generator==null)return cached;
 
         // Never hold the eviction/read lock while waiting for a provider,
@@ -260,7 +304,7 @@ public final class FgDerivedPreviewCache {
         ReentrantLock generationLock=generators.computeIfAbsent(generationFile.getAbsolutePath(),
             ignored->new ReentrantLock(true));
         return underFileLock(generationLock,generationFile,()->{
-            T raced=underFileLock(locks[shard],shardFile,()->readExisting(context,directory,key,reader));
+            T raced=lookup(context,key,alias,reader);
             if(raced!=null)return raced;
             requireCapacity(directory);
             Semaphore admission=quick?thumbnailDecoders:decoders;
@@ -304,7 +348,7 @@ public final class FgDerivedPreviewCache {
         String key=key(identity),memoryKey=root(context).getAbsolutePath()+":"+key;
         Memory hit=memory.get(memoryKey);
         if(hit!=null&&current(hit.expires)&&!hit.image.isRecycled()){memoryHits.incrementAndGet();return hit.image;}
-        return resolve(context,key,generator,entry->{
+        return resolve(context,identity,generator,entry->{
             Bitmap image=BitmapFactory.decodeFile(entry.file.getAbsolutePath());
             if(image==null)throw new IOException("Derived preview could not be decoded");
             memory.put(memoryKey,new Memory(image,entry.expires));
@@ -316,7 +360,7 @@ public final class FgDerivedPreviewCache {
         return load(context,identity,null,false);
     }
     public static InputStream open(Context context,String identity,Generator generator)throws Exception{
-        return resolve(context,key(identity),generator,entry->new FileInputStream(entry.file),false);
+        return resolve(context,identity,generator,entry->new FileInputStream(entry.file),false);
     }
     /** Existence hint only: load/open still verify the checksum under lock. */
     public static boolean hasCached(Context context,String identity){
@@ -324,12 +368,15 @@ public final class FgDerivedPreviewCache {
             String key=key(identity);String memoryKey=root(context).getAbsolutePath()+":"+key;
             Memory m=memory.get(memoryKey);
             if(m!=null&&current(m.expires)&&!m.image.isRecycled())return true;
-            File directory=directory(context,shard(key));
-            for(File location:new File[]{webpDirectory(directory,key),temporaryDirectory(directory),directory}){
-                File[] files=location.listFiles((dir,name)->name.startsWith(key+".")&&(name.endsWith(".webp")||name.endsWith(".preview")));
-                if(files==null)continue;
-                for(File file:files){String[] parts=file.getName().split("\\.");
-                    if(parts.length==4&&current(Long.parseLong(parts[1]))&&file.length()>=32&&file.length()<=MAX_ENCODED)return true;}
+            for(String candidate:new String[]{key,legacyKey(identity)}){
+                if(candidate==null)continue;
+                File directory=directory(context,shard(candidate));
+                for(File location:new File[]{webpDirectory(directory,candidate),temporaryDirectory(directory),directory}){
+                    File[] files=location.listFiles((dir,name)->name.startsWith(candidate+".")&&(name.endsWith(".webp")||name.endsWith(".preview")));
+                    if(files==null)continue;
+                    for(File file:files){String[] parts=file.getName().split("\\.");
+                        if(parts.length==4&&current(Long.parseLong(parts[1]))&&file.length()>=32&&file.length()<=MAX_ENCODED)return true;}
+                }
             }
         }catch(Exception unavailable){}
         return false;
