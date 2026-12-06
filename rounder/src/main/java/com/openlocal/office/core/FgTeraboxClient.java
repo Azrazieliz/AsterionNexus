@@ -907,10 +907,18 @@ public final class FgTeraboxClient {
      */
     public InputStream openRangeStream(String path,long offset) throws Exception {
         if(offset<0)throw new IllegalArgumentException("Negative media offset");
-        return originalStream(path,offset);
+        return originalStream(path,offset,-1L);
     }
 
-    private InputStream originalStream(String path,long offset)throws Exception{
+    /** The caller already has an authorized scoped source length. A ranged
+     * media response advertising a different original must not be decoded. */
+    public InputStream openRangeStream(String path,long offset,long expectedLength)throws Exception{
+        if(offset<0||expectedLength< -1L||(expectedLength>=0&&offset>=expectedLength))
+            throw new IllegalArgumentException("Invalid media range");
+        return originalStream(path,offset,expectedLength);
+    }
+
+    private InputStream originalStream(String path,long offset,long expectedLength)throws Exception{
         String safe=safePath(path);
         for(int attempt=0;attempt<2;attempt++){
             URL url=new URL(liveLink(safe));
@@ -950,10 +958,25 @@ public final class FgTeraboxClient {
                     }
                     if(!(status==206&&offset>=0)&&!(status==200&&offset<=0))
                         throw new IOException("TeraBox original stream HTTP "+status);
+                    String encoding=c.getHeaderField("Content-Encoding");
+                    if(encoding!=null&&!encoding.equalsIgnoreCase("identity"))
+                        throw new IOException("Encoded cloud original response rejected");
                     if(status==206){
                         String contentRange=c.getHeaderField("Content-Range");
-                        if(contentRange==null||!contentRange.startsWith("bytes "+offset+"-"))
-                            throw new IOException("Cloud media byte-range mismatch");
+                        java.util.regex.Matcher range=java.util.regex.Pattern
+                            .compile("^bytes ([0-9]+)-([0-9]+)/([0-9]+|\\*)$",java.util.regex.Pattern.CASE_INSENSITIVE)
+                            .matcher(contentRange==null?"":contentRange.trim());
+                        if(!range.matches())throw new IOException("Cloud media byte-range mismatch");
+                        long first=Long.parseLong(range.group(1)),last=Long.parseLong(range.group(2));
+                        long total=range.group(3).equals("*")?-1L:Long.parseLong(range.group(3));
+                        if(first!=offset||last<first||(total>=0&&last!=total-1L)||
+                           (expectedLength>=0&&total!=expectedLength))
+                            throw new IOException("Cloud media range does not match the selected original");
+                        long declared=c.getContentLengthLong();
+                        if(declared>=0&&declared!=last-first+1L)throw new IOException("Cloud media range length mismatch");
+                    }else if(expectedLength>=0&&c.getContentLengthLong()>=0&&
+                            c.getContentLengthLong()!=expectedLength){
+                        throw new IOException("Cloud original length changed");
                     }
                     final InputStream response=c.getInputStream();
                     final HttpURLConnection live=c;
@@ -1035,7 +1058,7 @@ public final class FgTeraboxClient {
         throw new IOException("TeraBox access denied or too many redirects");
     }
     public InputStream open(String path) throws Exception{
-        return originalStream(path,-1);
+        return originalStream(path,-1,-1L);
     }
     /**
      * Read a cloud-provided thumbnail without downloading a full image.

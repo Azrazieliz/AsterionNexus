@@ -77,11 +77,10 @@ public final class NexusRounderPlaybackActivity extends Activity {
         NexusFileOpen.PlaybackItem item = queue.get(index);
         lastSavedOffset = -1L;
         lastSavedDuration = -1L;
+        long offset = start >= 0 ? start : resumePosition(item);
         player = new FgMediaPlayer(this, item.uri(), item.name(), !item.mime().startsWith("audio/"),
             this::finish, queue.size() > 1 ? this::navigate : null,
-            () -> NexusFileDetails.show(this, item.uri(), item.mime(), item.name()));
-        long offset = start >= 0 ? start : resumePosition(item);
-        if (offset > 0) player.seekToPosition(offset);
+            () -> NexusFileDetails.show(this, item.uri(), item.mime(), item.name()),Math.max(0L,offset));
         setContentView(player.getView());
     }
 
@@ -127,9 +126,9 @@ public final class NexusRounderPlaybackActivity extends Activity {
 
     private void saveProgress() {
         if (player == null || queue.isEmpty()) return;
-        long duration = player.durationMs(), position = player.positionMs();
+        long duration = player.durationMs(), position = player.checkpointPositionMs();
         if (duration <= 0 || position < 0 || position > duration) return;
-        long offset = duration - position <= Math.min(3000L, duration / 20L) ? 0L : position;
+        long offset = player.completedPlayback() ? 0L : position;
         if (offset == lastSavedOffset && duration == lastSavedDuration) return;
         lastSavedOffset = offset;
         lastSavedDuration = duration;
@@ -166,7 +165,9 @@ public final class NexusRounderPlaybackActivity extends Activity {
     @Override public void onSaveInstanceState(Bundle state) {
         super.onSaveInstanceState(state);
         state.putInt("queue_position", index);
-        if (player != null) state.putLong("playback_position", player.positionMs());
+        // Rotation may preserve the in-flight request as transient session
+        // intent; the durable resume record above remains confirmed only.
+        if (player != null) state.putLong("playback_position", player.requestedPositionMs());
     }
 
     @Override public void onDestroy() {

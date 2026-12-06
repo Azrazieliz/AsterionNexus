@@ -59,6 +59,7 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
     private volatile BookArchive book;
     private volatile NexusRarBook rar;
     private volatile int count=0,current=-1,mode=0;
+    private int originalMode=0;
     private Uri source;
     private String sourceKey;
     private byte[] document;
@@ -114,6 +115,7 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
         else if(NexusSpreadsheet.supported(type,getIntent().getStringExtra("title")))mode=7;
         else if("text/plain".equals(type)||NexusOfficeDocuments.readable(type,getIntent().getStringExtra("title")))mode=4;
         else mode=0;
+        originalMode=mode;
         getWindow().setStatusBarColor(0xff0e1013);
         getWindow().setNavigationBarColor(0xff0e1013);
         view=new LinearLayout(this);view.setOrientation(LinearLayout.VERTICAL);
@@ -183,8 +185,11 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
                     index!=requestedPage||expectedHtmlUrl==null||!expectedHtmlUrl.equals(url))return;
                 w.postVisualStateCallback(generation,new WebView.VisualStateCallback(){
                     @Override public void onComplete(long id){
-                        if(readerClosed||isDestroyed()||generation!=renderGeneration||
+                        if(readerClosed||isDestroyed()||renderFailed||generation!=renderGeneration||
                             requestedPage!=index||layoutMode!=0)return;
+                        try{verifyPageScope();}catch(IOException unavailable){
+                            renderError(index,generation,"Source disconnected");return;
+                        }
                         if(restoreChapter==index&&restoreGeneration==generation&&restoreFraction>=0){
                             double height=w.getContentHeight()*(double)w.getScale();
                             int range=(int)Math.max(0,Math.min(Integer.MAX_VALUE,height-w.getHeight()));
@@ -230,7 +235,7 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
     private boolean rasterMode(){return mode==1||mode==2||mode==6;}
     private void startInitialization(){
         if(initializing||ready||readerClosed)return;
-        initializing=true;renderFailed=false;
+        initializing=true;renderFailed=false;mode=originalMode;
         position.setText("Opening original");opening.setVisibility(View.VISIBLE);
         work.submit(()->initialize());
     }

@@ -38,7 +38,12 @@ public final class FgTeraboxMediaDataSource implements DataSource {
             if(stream!=null){stream.close();stream=null;}
             closed=false;
             cloudPath=FgTeraboxDocumentsProvider.cloudPath(contentUri);
-            if(cloud==null){cloud=FgTeraboxDocumentsProvider.clientForUri(app,contentUri);openedScope=cloud.metadataScope();}
+            if(cloud==null){
+                FgTeraboxClient selected=FgTeraboxDocumentsProvider.clientForUri(app,contentUri);
+                String scope=selected.metadataScope();
+                selected.requireScope(scope);
+                cloud=selected;openedScope=scope;
+            }
             cloud.requireScope(openedScope);
             long position=spec.position;
             remaining=spec.length;
@@ -49,10 +54,14 @@ public final class FgTeraboxMediaDataSource implements DataSource {
                 remaining=remaining==C.LENGTH_UNSET?available:Math.min(remaining,available);
             }
             if(remaining==0)return 0;
-            stream=cloud.openRangeStream(cloudPath,position);
+            stream=cloud.openRangeStream(cloudPath,position,length);
             cloud.requireScope(openedScope);
             return remaining;
-        }catch(Exception e){throw new IOException("Cannot open TeraBox media",e);}
+        }catch(Exception e){
+            if(stream!=null)try{stream.close();}catch(IOException ignored){}
+            stream=null;remaining=C.LENGTH_UNSET;closed=true;
+            throw new IOException("Cannot open TeraBox media",e);
+        }
     }
     @Override public int read(byte[] destination,int offset,int length)throws IOException {
         if(closed)throw new IOException("Player stream not open");
