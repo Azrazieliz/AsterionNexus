@@ -52,8 +52,9 @@ internal object NexusArtworkAnalysis {
         }
         require(length > 0) { "The original file size is unavailable." }
         StandaloneRuntime.initialize(context)
+        val remote=if(cloud)NexusCloudIdentity.selected(context,uri,requireChecksum=false) else null
         val sha=when{
-            cloud->NexusCloudIdentity.known(context,uri)
+            remote!=null->NexusCloudIdentity.knownForSelected(context,uri,remote)
             uri.authority==activity.packageName+".library"->NexusRegistry(context).find(uri.lastPathSegment)?.sha256
             else->null
         }
@@ -68,8 +69,20 @@ internal object NexusArtworkAnalysis {
             val registry=NexusRegistry(context)
             val saved=registry.fileRating(sha)
             if(saved>=0){
-                val native=(StandaloneRuntime.artworkRating(id)["manual_score"] as? Number)?.toInt()?:-1
-                if(native<0&&StandaloneRuntime.setArtworkRating(id,saved))registry.setFileRating(sha,-1)
+                val native=StandaloneRuntime.manualArtworkRating(id)
+                if(native<0){
+                    val adopted=when{
+                        remote==null->StandaloneRuntime.setArtworkRating(id,saved)
+                        StandaloneRuntime.nexusArtworkCatalogStore().matchesVerifiedBoundOriginal(id,uri.toString(),
+                            remote.account,remote.path,remote.fsId,remote.bytes,remote.md5)->
+                            StandaloneRuntime.setNexusBoundArtworkRating(id,saved,uri.toString(),remote.account,
+                                remote.path,remote.fsId,remote.bytes,remote.md5)
+                        else->StandaloneRuntime.setNexusFingerprintArtworkRating(id,saved,uri.toString(),sha)
+                    }
+                    // If the original is not yet provably associated with Core,
+                    // retain the content rating until the catalogue reconciles it.
+                    if(adopted)registry.setFileRating(sha,-1)
+                }
             }
         }
         return id

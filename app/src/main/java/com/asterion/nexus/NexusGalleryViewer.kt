@@ -99,6 +99,7 @@ internal fun NexusGalleryDialog(
     var at by rememberSaveable(initialKey) { mutableIntStateOf(initial) }
     var zoomed by remember { mutableStateOf<String?>(null) }
     var showLayouts by remember { mutableStateOf(false) }
+    var scrolling by remember { mutableStateOf(false) }
     val activity=LocalContext.current.let{context->
         var owner=context
         while(owner is android.content.ContextWrapper&&owner !is Activity)owner=owner.baseContext
@@ -121,7 +122,10 @@ internal fun NexusGalleryDialog(
                 LaunchedEffect(pager){
                     snapshotFlow{pager.settledPage}.collect{at=it}
                 }
-                LaunchedEffect(pager.isScrollInProgress){if(pager.isScrollInProgress)chrome=false}
+                LaunchedEffect(pager.isScrollInProgress){
+                    scrolling=pager.isScrollInProgress
+                    if(scrolling)chrome=false
+                }
                 HorizontalPager(state=pager,modifier=Modifier.fillMaxSize(),
                     userScrollEnabled=zoomed==null,key={items[it].key}){index->
                     val item=items[index]
@@ -151,7 +155,19 @@ internal fun NexusGalleryDialog(
                         }?.index?:list.firstVisibleItemIndex
                     }.collect{at=it}
                 }
-                LaunchedEffect(list.isScrollInProgress){if(list.isScrollInProgress)chrome=false}
+                LaunchedEffect(list.isScrollInProgress){
+                    scrolling=list.isScrollInProgress
+                    if(scrolling)chrome=false
+                }
+                // During a continuous fling do not repeatedly open complete
+                // originals for every image that briefly crosses the viewport.
+                // Keep the existing selected source until the next item settles.
+                var loadedKey by remember(mode){mutableStateOf(items.getOrNull(at)?.key)}
+                LaunchedEffect(at,list.isScrollInProgress,mode,items.getOrNull(at)?.key){
+                    if(list.isScrollInProgress)return@LaunchedEffect
+                    delay(150L)
+                    loadedKey=items.getOrNull(at)?.key
+                }
                 val horizontal=mode=="Horizontal"
                 val itemContent:@Composable (Int)->Unit={index->
                     val item=items[index]
@@ -159,7 +175,7 @@ internal fun NexusGalleryDialog(
                     val ratio=thumbnail?.let{it.width.toFloat()/it.height}?.coerceIn(0.2f,5f)?:0.82f
                     val dimensions=if(horizontal)Modifier.fillMaxHeight().aspectRatio(ratio,matchHeightConstraintsFirst=true)
                         else Modifier.fillMaxWidth().aspectRatio(ratio)
-                    if(index==at||zoomed==item.key){
+                    if(loadedKey==item.key||zoomed==item.key){
                         NexusImageSurface(item,dimensions,preview=thumbnail,onTap={chrome=!chrome},
                             onZoom={value->if(value)zoomed=item.key else if(zoomed==item.key)zoomed=null},
                             onLongPress=activity?.let{owner->{NexusFileDetails.showRating(owner,item.uri,item.mime,item.title)}})
@@ -171,6 +187,31 @@ internal fun NexusGalleryDialog(
                     items(items.size,key={items[it].key}){itemContent(it)}
                 }else LazyColumn(state=list,modifier=Modifier.fillMaxSize(),userScrollEnabled=zoomed==null){
                     items(items.size,key={items[it].key}){itemContent(it)}
+                }
+            }
+            if((chrome||scrolling)&&items.size>1){
+                Surface(Modifier.align(Alignment.TopStart).statusBarsPadding().padding(start=8.dp,top=8.dp),
+                    color=NexusVisual.panel.copy(alpha=.90f),shape=RoundedCornerShape(18.dp)){
+                    Text("${(at+1).coerceIn(1,items.size)} / ${items.size}"+if(hasMore)"+" else "",
+                        Modifier.padding(horizontal=10.dp,vertical=5.dp),color=NexusVisual.text,fontSize=11.sp)
+                }
+                if(mode!="Pages"){
+                    val vertical=mode=="Vertical"
+                    val indicatorModifier=if(vertical)Modifier.align(Alignment.CenterEnd).padding(end=3.dp)
+                        .fillMaxHeight(.65f).width(4.dp)
+                    else Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom=6.dp)
+                        .fillMaxWidth(.65f).height(4.dp)
+                    Canvas(indicatorModifier){
+                        val fraction=at.coerceIn(0,items.lastIndex).toFloat()/items.lastIndex.coerceAtLeast(1)
+                        drawRoundRect(NexusVisual.panel.copy(alpha=.85f),cornerRadius=androidx.compose.ui.geometry.CornerRadius(3.dp.toPx()))
+                        val length=if(vertical)size.height else size.width
+                        val thumb=(length/items.size.coerceAtLeast(1)).coerceAtLeast(14.dp.toPx()).coerceAtMost(length)
+                        val offset=(length-thumb)*fraction
+                        drawRoundRect(NexusVisual.silver,
+                            topLeft=if(vertical)Offset(0f,offset) else Offset(offset,0f),
+                            size=if(vertical)androidx.compose.ui.geometry.Size(size.width,thumb) else androidx.compose.ui.geometry.Size(thumb,size.height),
+                            cornerRadius=androidx.compose.ui.geometry.CornerRadius(3.dp.toPx()))
+                    }
                 }
             }
             if(chrome&&current!=null){
@@ -475,6 +516,43 @@ internal object NexusOriginalImage {
     }
     private fun open(context:android.content.Context,uri:Uri,viewport:IntSize):Decoded{
         val source=ImageDecoder.createSource(context.contentResolver,uri)
+        // The selected scoped image normally needs all of its encoded bytes
+        // for full decode anyway. Stream it once into the EXISTING bounded
+        // temporary source slot, verify the provider digest, and reuse that
+        // exact source for native zoom crops instead of replaying remote ranges.
+        // Large originals retain the existing ranged path.
+        if(uri.authority==FgTeraboxDocumentsProvider.AUTHORITY){
+            val scoped=runCatching{FgTeraboxDocumentsProvider.scopedFile(uri)}.getOrNull()
+            if(scoped!=null&&scoped.size in 1L..com.openlocal.office.core.FgRounderOriginalPreviews.MAX_ORIGINAL_PREVIEW_BYTES){
+                val remote=NexusCloudIdentity.selected(context,uri,requireChecksum=false)
+                if(remote.md5.isNotEmpty()){
+                    val client=FgTeraboxClient.forScope(context,remote.account)
+                    client.requireScope(remote.account)
+                    val digest=java.security.MessageDigest.getInstance("MD5")
+                    val lease=client.openRangeStream(remote.path,0).use{input->
+                        val checked=object:java.io.FilterInputStream(input){
+                            override fun read(bytes:ByteArray,offset:Int,length:Int):Int{
+                                client.requireScope(remote.account)
+                                return super.read(bytes,offset,length)
+                            }
+                        }
+                        java.security.DigestInputStream(checked,digest).use{
+                            com.openlocal.office.core.FgRounderOriginalPreviews.stageOriginal(context,it,remote.bytes)
+                        }
+                    }
+                    try{
+                        val actual=digest.digest().joinToString(""){"%02x".format(it.toInt() and 255)}
+                        check(actual==remote.md5){"Original image checksum mismatch"}
+                        check(NexusCloudIdentity.selected(context,uri)==remote){"Original image changed during opening"}
+                        val decoded=decode(lease.source(),viewport)
+                        client.requireScope(remote.account)
+                        return Decoded(decoded.drawable,decoded.width,decoded.height,decoded.source,lease){
+                            client.requireScope(remote.account)
+                        }
+                    }catch(problem:Throwable){lease.close();throw problem}
+                }
+            }
+        }
         try{
             return decode(source,viewport)
         }catch(failure:IOException){

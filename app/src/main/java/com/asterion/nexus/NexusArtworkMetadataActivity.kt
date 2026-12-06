@@ -73,7 +73,6 @@ class NexusArtworkMetadataActivity:ComponentActivity(){
                                 ?:return@runInterruptible false
                             com.ailm.android.runtime.StandaloneRuntime.nexusRecordImageGeometry(
                                 registered,uri.toString(),geometry.first,geometry.second)
-                            true
                         }
                         if(recorded&&id==registered)revision++
                     }catch(cancelled:CancellationException){throw cancelled}
@@ -132,7 +131,12 @@ private fun MetadataArtworkPreview(uri:Uri,title:String,modifier:Modifier){
     var retry by remember(uri){mutableIntStateOf(0)}
     val preview by key(uri,retry){produceState(MetadataPreviewState(),uri,retry){
         try{
-            NexusMediaPreviews.progressive(app,uri,onPreview={value=MetadataPreviewState(bitmap=it)})
+            // The metadata pane only needs a small attributable image.
+            // Reuse a warm thumbnail before asking the existing bounded
+            // original-preview service to recover a missing thumbnail.
+            val thumbnail=NexusMediaPreviews.thumbnailOnly(app,uri)
+            if(thumbnail!=null)value=MetadataPreviewState(bitmap=thumbnail)
+            else NexusMediaPreviews.progressive(app,uri,onPreview={value=MetadataPreviewState(bitmap=it)})
             if(value.bitmap==null)value=MetadataPreviewState(unavailable=true)
         }catch(cancelled:CancellationException){throw cancelled}
         catch(_:Exception){if(value.bitmap==null)value=MetadataPreviewState(unavailable=true)}

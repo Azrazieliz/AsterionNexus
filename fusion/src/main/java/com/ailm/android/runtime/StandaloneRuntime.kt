@@ -4862,6 +4862,9 @@ object StandaloneRuntime {
                 WHERE i.image_id=? AND i.uri=? AND i.active=1 AND f.sha256=?
                 AND f.source_size_bytes=i.size_bytes AND i.size_bytes>0
                 AND NOT EXISTS(SELECT 1 FROM nexus_artwork_catalog_exclusions e WHERE e.image_id=i.image_id)
+                AND NOT EXISTS(SELECT 1 FROM nexus_artwork_catalog_bindings b
+                    LEFT JOIN nexus_artwork_catalog_accounts a ON a.account=b.account
+                    WHERE b.image_id=i.image_id AND (b.authorized=0 OR b.conflicted=1 OR COALESCE(a.authorized,0)=0))
                 LIMIT 1""".trimIndent(),arrayOf(imageId.toString(),uri,sha256)
         ).use { it.moveToFirst() } && !nexusArtworkCatalogStore().hasSourceConflict(imageId)
     }

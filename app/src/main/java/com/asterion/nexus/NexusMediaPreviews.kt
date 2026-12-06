@@ -76,6 +76,16 @@ internal object NexusMediaPreviews {
         }catch(_:Exception){null}
     }
 
+    /** A lightweight first image for a selected viewer that has no
+     * caller-provided thumbnail. Never start a second cloud-original read
+     * beside the viewer's original decoder. */
+    suspend fun thumbnailOnly(context:Context,uri:Uri):Bitmap? =
+        try{
+            runInterruptible(quickDispatcher){load(context,uri,allowOriginal=false)}
+        }catch(cancelled:CancellationException){throw cancelled}
+        catch(_:Exception){null}
+        catch(_:OutOfMemoryError){null}
+
     /** Deliver the first attributable thumbnail before scheduling a bounded
      * original-quality upgrade. The original viewer remains independent.
      * Cancellation does not discard pixels already delivered to the view. */
