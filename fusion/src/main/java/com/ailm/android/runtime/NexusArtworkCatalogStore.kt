@@ -190,11 +190,13 @@ class NexusArtworkCatalogStore(private val database: LocalDatabase) {
         }
     }
 
-    /** Resume only the identical complete provider snapshot and folder policy. */
-    fun beginAccount(account: String, generation: Int): String {
+    /** A growing provider generation can gain paths before its last cursor.
+     * Partial intake must restart and may never reconcile absent bindings.
+     * Prefix the policy so a later complete pass cannot reuse a partial cursor. */
+    fun beginAccount(account: String, generation: Int, partial: Boolean = false): String {
         require(accountPattern.matches(account) && generation > 0)
         val db = database.writableDatabase
-        val policy = disabledFolders().joinToString("\n")
+        val policy = (if(partial) "partial\n" else "complete\n") + disabledFolders().joinToString("\n")
         db.beginTransactionNonExclusive()
         try {
             val cursor = db.rawQuery(
@@ -202,7 +204,7 @@ class NexusArtworkCatalogStore(private val database: LocalDatabase) {
                 arrayOf(account),
             ).use { rows ->
                 check(rows.moveToFirst() && rows.getInt(4) == 1) { "Catalogue account is not authorized" }
-                if (rows.getInt(0) == generation && rows.getInt(2) == 0 && rows.getString(3) == policy)
+                if (!partial && rows.getInt(0) == generation && rows.getInt(2) == 0 && rows.getString(3) == policy)
                     rows.getString(1) else ""
             }
             if (cursor.isEmpty()) db.execSQL(
@@ -338,6 +340,9 @@ class NexusArtworkCatalogStore(private val database: LocalDatabase) {
         val db = database.writableDatabase
         db.beginTransactionNonExclusive()
         try {
+            val current=db.rawQuery("SELECT policy FROM nexus_artwork_catalog_accounts WHERE account=? AND authorized=1 AND generation=? AND complete=0",
+                arrayOf(account,generation.toString())).use{rows->rows.moveToFirst()&&rows.getString(0).startsWith("complete\n")}
+            check(current) { "Incomplete or superseded catalogue cannot reconcile missing artwork" }
             db.execSQL("UPDATE nexus_artwork_catalog_bindings SET authorized=0 WHERE account=? AND seen_generation<>?", arrayOf(account, generation))
             db.execSQL("UPDATE nexus_artwork_catalog_accounts SET complete=1,updated_at_ms=? WHERE account=? AND generation=? AND authorized=1",
                 arrayOf(System.currentTimeMillis(), account, generation))

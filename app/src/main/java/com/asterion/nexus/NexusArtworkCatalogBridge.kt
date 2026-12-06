@@ -60,12 +60,18 @@ object NexusArtworkCatalogBridge {
                 fun allowed(): Boolean = keepGoing() && !Thread.currentThread().isInterrupted &&
                     runCatching { client.requireScope(account); true }.getOrDefault(false)
                 FgTeraboxSearchIndex(context, client, account, null).use { index ->
-                    val snapshot = index.prepareArtworkCatalog { allowed() }
+                    val slice = index.prepareArtworkCatalogSlice { allowed() }
+                    val snapshot = slice.generation
+                    if(snapshot<=0){
+                        failures += slice.reason.ifBlank { "No committed cloud metadata yet" }
+                        save("preparing", true, failures.last())
+                        return@use
+                    }
                     generation = snapshot.toLong()
-                    var cursor = store.beginAccount(account, snapshot)
+                    var cursor = store.beginAccount(account, snapshot, partial = !slice.complete)
                     while (true) {
                         if (!allowed()) throw InterruptedIOException("Catalogue preparation interrupted or account disconnected")
-                        val page = index.artworkMetadataPage(snapshot, cursor, 256)
+                        val page = index.artworkMetadataPage(snapshot, cursor, 256, !slice.complete)
                         if (page.isEmpty()) break
                         val entries = page.map { item ->
                             NexusArtworkCatalogEntry(account, item.path, item.fsId,
@@ -85,8 +91,12 @@ object NexusArtworkCatalogBridge {
                         save("preparing")
                     }
                     if (!allowed()) throw InterruptedIOException("Catalogue preparation interrupted or account disconnected")
-                    store.finishAccount(account, snapshot)
-                    completed++
+                    if(slice.complete && index.artworkCatalogComplete(snapshot)){
+                        store.finishAccount(account, snapshot)
+                        completed++
+                    }else{
+                        failures += slice.reason.ifBlank { "Catalogue changed during intake; reconciliation pending" }
+                    }
                     save("preparing")
                 }
                 } catch (error: Exception) {
@@ -94,8 +104,13 @@ object NexusArtworkCatalogBridge {
                     // Preserve the account's committed cursor. Never call
                     // finishAccount for a failed or incomplete enumeration.
                     // Do not suppress processing of the other accounts.
-                    failures += error.javaClass.simpleName
-                    save("preparing", true, error.javaClass.simpleName)
+                    val problem=when(error){
+                        is FgTeraboxClient.MetadataFailure -> error.message.orEmpty()
+                        is com.openlocal.office.core.FgProviderRateGate.RateLimitedException -> error.message.orEmpty()
+                        else -> error.javaClass.simpleName
+                    }
+                    failures += problem
+                    save("preparing", true, problem)
                 }
             }
             if (!keepGoing()) throw InterruptedIOException("Catalogue preparation interrupted")
@@ -105,7 +120,7 @@ object NexusArtworkCatalogBridge {
                 "registered" to registered, "changed" to changed, "excluded" to excluded,
                 "conflicts" to conflicts, "accounts" to completed, "failed_accounts" to failures.size,
                 "message" to when {
-                    !complete -> "$completed account(s) prepared; ${failures.size} unavailable account(s) retained for retry (${failures.distinct().joinToString(",")})."
+                    !complete -> "$completed account(s) fully prepared; ${failures.size} incomplete account(s), $visited committed artwork rows inspected. ${failures.distinct().joinToString("; ")}. Remaining metadata will resume."
                     conflicts > 0 -> "$conflicts replaced or ambiguous original(s) excluded; previous recognition retained."
                     else -> "Connected library metadata is ready."
                 })

@@ -195,14 +195,20 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
         scan(scope,force,()->true);
     }
     private void scan(String scope,boolean force,java.util.function.BooleanSupplier keepGoing)throws Exception {
-        if(closed)return;
+        scan(scope,force,keepGoing,Integer.MAX_VALUE,Long.MAX_VALUE);
+    }
+    /** Only the automation caller uses a bounded slice. Interactive browsing
+     * and the existing full scan retain their original semantics. */
+    private boolean scan(String scope,boolean force,java.util.function.BooleanSupplier keepGoing,
+            int pageBudget,long deadline)throws Exception {
+        if(closed)return false;
         SQLiteDatabase db=getWritableDatabase();
         FgTeraboxClient scoped=FgTeraboxClient.forScope(context,scope);
         // Every query and write is scoped. Preserve sibling account indexes.
         State s=state(db,scope);
         long now=System.currentTimeMillis();
         boolean fresh=s.completedAt>0&&s.completedAt<=now&&now-s.completedAt<REFRESH_MS;
-        if(s.building==0 && s.active>0 && !force && fresh){progress(scope,true);return;}
+        if(s.building==0 && s.active>0 && !force && fresh){progress(scope,true);return true;}
         int generation=s.building;
         // Resume an interrupted scan even when a view explicitly requests
         // a refresh. Restarting it on every retry could starve large libraries.
@@ -220,8 +226,10 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
             }finally{db.endTransaction();}
         }
         progress(scope,true);
+        int processedPages=0;
         Task task;
         while((task=next(db,scope,generation))!=null) {
+            if(processedPages>=pageBudget||SystemClock.elapsedRealtime()>=deadline)return false;
             if(Thread.currentThread().isInterrupted()||!keepGoing.getAsBoolean())
                 throw new java.io.InterruptedIOException("Catalogue preparation interrupted");
             if(!scope.equals(connectedScope()))
@@ -234,6 +242,7 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
             if(!scope.equals(connectedScope()))throw new java.io.IOException("Cloud account changed");
             if(rows==null)throw new java.io.IOException("Cloud directory page is unavailable");
             writePage(db,scope,generation,task,rows);
+            processedPages++;
             progress(scope,false);
         }
         if(Thread.currentThread().isInterrupted()||!keepGoing.getAsBoolean())
@@ -249,6 +258,7 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
         retryAfter.remove(scope);
         progress(scope,true);
         android.util.Log.i("FG_CLOUD_SEARCH","Recursive cloud metadata scan complete");
+        return true;
     }
     private void writePage(SQLiteDatabase db,String scope,int generation,Task task,JSONArray rows)
             throws Exception {
@@ -337,6 +347,72 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
             return generation;
         }finally{lease.unlock();}
     }
+    /** Metadata already committed by a scanner can be consumed without
+     * waiting for every directory in the account. A partial slice must never
+     * authorize reconciliation of absent rows. */
+    public static final class ArtworkCatalogSlice {
+        public final int generation;
+        public final boolean complete;
+        public final String reason;
+        ArtworkCatalogSlice(int generation,boolean complete,String reason){
+            this.generation=generation;this.complete=complete;this.reason=reason;
+        }
+    }
+    private static String safeCatalogFailure(Exception error){
+        if(error instanceof FgTeraboxClient.MetadataFailure||
+                error instanceof FgProviderRateGate.RateLimitedException)
+            return error.getMessage();
+        if(error instanceof java.net.UnknownHostException)return "TeraBox hostname resolution failed";
+        if(error instanceof java.net.SocketTimeoutException)return "TeraBox metadata request timed out";
+        return "Metadata intake interrupted by "+error.getClass().getSimpleName();
+    }
+    public ArtworkCatalogSlice prepareArtworkCatalogSlice(java.util.function.BooleanSupplier keepGoing)throws Exception{
+        String scope=connectedScope();
+        if(scope.isEmpty())throw new java.io.IOException("Connected catalogue account required");
+        if(Thread.currentThread().isInterrupted()||!keepGoing.getAsBoolean())
+            throw new java.io.InterruptedIOException("Catalogue preparation interrupted");
+        java.util.concurrent.locks.ReentrantLock lease=SCAN_LOCKS.computeIfAbsent(scope,k->new java.util.concurrent.locks.ReentrantLock());
+        boolean acquired=lease.tryLock(200,TimeUnit.MILLISECONDS);
+        boolean finished=false;
+        String reason="Cloud catalogue scan is still in progress";
+        try{
+            cloud.requireScope(scope);
+            if(acquired){
+                try{
+                    // Avoid blocking automatic recognition on the complete
+                    // account scan. The provider cursor persists at each page.
+                    finished=scan(scope,false,keepGoing,24,SystemClock.elapsedRealtime()+12_000L);
+                }catch(Exception error){
+                    if(Thread.currentThread().isInterrupted()||!keepGoing.getAsBoolean()||
+                            error instanceof InterruptedException)throw error;
+                    cloud.requireScope(scope);
+                    reason=safeCatalogFailure(error);
+                    SQLiteDatabase db=getWritableDatabase();
+                    db.execSQL("INSERT OR IGNORE INTO accounts(scope,error) VALUES(?,?)",new Object[]{scope,reason});
+                    db.execSQL("UPDATE accounts SET error=? WHERE scope=?",new Object[]{reason,scope});
+                    // No failed page is advanced; all committed pages survive.
+                }
+            }
+            cloud.requireScope(scope);
+            if(Thread.currentThread().isInterrupted()||!keepGoing.getAsBoolean())
+                throw new java.io.InterruptedIOException("Catalogue preparation interrupted");
+            State current=state(getReadableDatabase(),scope);
+            int generation=current.building>0?current.building:current.active;
+            boolean complete=finished&&current.active>0&&current.building==0;
+            return new ArtworkCatalogSlice(generation,complete,complete?"":reason);
+        }finally{if(acquired)lease.unlock();}
+    }
+    public boolean artworkCatalogComplete(int generation)throws java.io.IOException{
+        String scope=connectedScope();
+        if(scope.isEmpty())return false;
+        cloud.requireScope(scope);
+        State s=state(getReadableDatabase(),scope);
+        return generation>0&&s.active==generation&&s.building==0;
+    }
+    private boolean readableArtworkGeneration(String scope,int generation,boolean partial){
+        State s=state(getReadableDatabase(),scope);
+        return generation>0&&(s.active==generation||(partial&&s.building==generation));
+    }
     public static final class ArtworkMetadata {
         public final String path,name,parent,checksum;
         public final long size,modified,fsId;
@@ -350,10 +426,13 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
      * A generation change requires a fresh cursor; partial snapshots cannot
      * masquerade as an empty completed library. */
     public java.util.List<ArtworkMetadata> artworkMetadataPage(int generation,String afterPath,int limit)throws java.io.IOException {
+        return artworkMetadataPage(generation,afterPath,limit,false);
+    }
+    public java.util.List<ArtworkMetadata> artworkMetadataPage(int generation,String afterPath,int limit,boolean partial)throws java.io.IOException {
         String scope=connectedScope();
         if(scope.isEmpty())throw new java.io.IOException("Catalogue account unavailable");
         cloud.requireScope(scope);
-        if(generation<=0||state(getReadableDatabase(),scope).active!=generation)
+        if(!readableArtworkGeneration(scope,generation,partial))
             throw new java.io.IOException("Catalogue snapshot changed; retry metadata preparation");
         ArrayList<ArtworkMetadata> result=new ArrayList<>();
         try(Cursor rows=getReadableDatabase().rawQuery(
@@ -362,7 +441,7 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
             while(rows.moveToNext())result.add(new ArtworkMetadata(rows));
         }
         cloud.requireScope(scope);
-        if(state(getReadableDatabase(),scope).active!=generation)
+        if(!readableArtworkGeneration(scope,generation,partial))
             throw new java.io.IOException("Catalogue snapshot changed; retry metadata preparation");
         return result;
     }

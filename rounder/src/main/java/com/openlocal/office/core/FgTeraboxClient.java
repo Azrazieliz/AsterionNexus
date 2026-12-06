@@ -254,6 +254,26 @@ public final class FgTeraboxClient {
         return typeFor(path).startsWith("image/");
     }
     public static String mime(String path){return typeFor(path);}
+    /** Preserve numeric provider evidence without logging the authenticated
+     * request URL, private folder path, cookie or raw response body. */
+    public static final class MetadataFailure extends IOException {
+        public final String operation;
+        public final int providerCode;
+        public final boolean sessionExpired;
+        MetadataFailure(String operation,int code){
+            super("TeraBox "+operation+" error code "+code+
+                ((code==-6||code==-9||code==2)?" (session may have expired)":""));
+            this.operation=operation;
+            this.providerCode=code;
+            this.sessionExpired=code==-6||code==-9||code==2;
+        }
+    }
+    private static String metadataOperation(String endpoint){
+        if("/api/list".equals(endpoint))return "directory listing";
+        if("/api/filemetas".equals(endpoint))return "file metadata";
+        if("/api/check/login".equals(endpoint))return "login";
+        return "metadata";
+    }
     private JSONObject api(String endpoint,Map<String,String> args) throws Exception{
         FgProviderRateGate.admit(app);
         Uri.Builder url=Uri.parse(API+endpoint).buildUpon();
@@ -278,14 +298,26 @@ public final class FgTeraboxClient {
                 ByteArrayOutputStream output=new ByteArrayOutputStream()){
                 byte[] buffer=new byte[32768];int n,total=0;
                 while((n=input.read(buffer))>=0){
+                    if(Thread.currentThread().isInterrupted())
+                        throw new java.io.InterruptedIOException("Metadata request cancelled");
                     total+=n;
                     if(total>5*1024*1024)throw new IOException("Cloud response exceeds metadata limit");
                     output.write(buffer,0,n);
                 }
                 JSONObject json=new JSONObject(output.toString("UTF-8"));
-                int error=json.optInt("errno",0);
-                if(error!=0)throw new IOException("TeraBox error code "+error+
-                    (error==2?" (session may have expired)":""));
+                if(json.has("errno")){
+                    Object raw=json.opt("errno");
+                    int error;
+                    try{
+                        if(raw==null||raw==JSONObject.NULL||
+                            !raw.toString().matches("-?[0-9]{1,10}"))
+                            throw new NumberFormatException();
+                        error=Integer.parseInt(raw.toString());
+                    }catch(NumberFormatException malformed){
+                        throw new IOException("TeraBox "+metadataOperation(endpoint)+" returned an invalid error code");
+                    }
+                    if(error!=0)throw new MetadataFailure(metadataOperation(endpoint),error);
+                }
                 return json;
             }
         }finally{connection.disconnect();}
