@@ -101,7 +101,7 @@ internal object NexusArtworkCatalogSimulation {
             fun entries(account: String, rows: List<FgTeraboxSearchIndex.ArtworkMetadata>) = rows.map {
                 NexusArtworkCatalogEntry(account, it.path, it.fsId, uri(account, it.path, it.size), root(account),
                     root(account, it.parent), it.name, "image/jpeg", it.size, it.modified, it.checksum,
-                    intakeRevision=it.revision)
+                    intakeRevision=it.revision, removed=it.removed)
             }
             index(a).use { source ->
                 val generation = source.prepareArtworkCatalog { true }
@@ -295,6 +295,54 @@ internal object NexusArtworkCatalogSimulation {
                 check(!source.finalizeArtworkCatalog(2,partial.revision){finalized=true}&&!finalized)
             }
             status("CATALOGUE_DELTA_RETRY_OK deferred page retained, prior generation searchable, earlier-sorting late row imported once, incomplete finalization rejected")
+            // The production stable-generation path must persist its high-water
+            // cursor even after a completed intake and a Core database reopen.
+            index(a).use { source ->
+                val gen=source.currentGeneration()
+                check(gen==1)
+                var cursor=store.beginStableDeltaAccount(a,gen)
+                while(true){
+                    val page=source.artworkMetadataChangesPage(gen,cursor.revision,cursor.path,256)
+                    if(page.isEmpty()) break
+                    cursor=NexusArtworkCatalogStore.DeltaCursor.parse(store.importDeltaPage(a,gen,cursor,entries(a,page)).cursor)
+                }
+                val db=source.writableDatabase
+                val revision=db.rawQuery("SELECT intake_revision FROM accounts WHERE scope=?",arrayOf(a)).use {
+                    check(it.moveToFirst()); it.getLong(0)
+                }
+                check(source.finalizeArtworkCatalog(gen,revision){store.finishStableDeltaAccount(a,gen,revision)})
+                core.close()
+                core=LocalDatabase(context,"catalogue-core.db")
+                store=NexusArtworkCatalogStore(core)
+                check(store.stableDeltaAlreadyComplete(a,gen,revision))
+                val after=store.beginStableDeltaAccount(a,gen)
+                check(source.artworkMetadataChangesPage(gen,after.revision,after.path,256).isEmpty()){
+                    "Unchanged catalogue replayed on reopen"
+                }
+                val added="/Art/0-new.jpg"
+                db.beginTransactionNonExclusive()
+                try{
+                    db.execSQL("UPDATE accounts SET intake_revision=?,indexed=indexed+1 WHERE scope=?",arrayOf(revision+1,a))
+                    db.execSQL("INSERT INTO objects(scope,generation,path,name,needle,kind,folder,size,modified,parent,checksum,fs_id,intake_revision) VALUES(?,? ,?,'0-new.jpg','0-new.jpg','image',0,1234,1000,'/Art',?,88001,?)",
+                        arrayOf(a,gen,added,"f".repeat(32),revision+1))
+                    db.setTransactionSuccessful()
+                }finally{db.endTransaction()}
+                val one=source.artworkMetadataChangesPage(gen,after.revision,after.path,256)
+                check(one.size==1&&one.single().path==added&&!one.single().removed)
+                val next=NexusArtworkCatalogStore.DeltaCursor.parse(store.importDeltaPage(a,gen,after,entries(a,one)).cursor)
+                val newId=imageId(a,added)
+                check(bindingAuthorized(newId))
+                // Simulate the confirmed deletion callback, not an absent or failed listing.
+                source.noteDeleted(a,added)
+                val removal=source.artworkMetadataChangesPage(gen,next.revision,next.path,256)
+                check(removal.size==1&&removal.single().removed&&removal.single().fsId==88001L)
+                store.importDeltaPage(a,gen,next,entries(a,removal))
+                check(!bindingAuthorized(newId))
+                check(LocalRepository(core).getImageRecordsByIds(listOf(newId)).size==1)
+                check(bindingAuthorized(imageId(a,"/Art/0001.jpg")))
+                check(source.currentGeneration()==gen)
+            }
+            status("CATALOGUE_STABLE_REVISION_OK restart skips unchanged records, new earlier-sorting record ingested once, confirmed deletion preserves history")
         } finally { core.close(); context.dispose() }
     }
 }
