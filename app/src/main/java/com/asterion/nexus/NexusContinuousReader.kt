@@ -18,6 +18,18 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.Column
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.unit.dp
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
@@ -61,6 +73,7 @@ internal class NexusContinuousReader(
     }
 
     private val slots = Semaphore(2)
+    private val displayedPages=mutableStateMapOf<Int,Boolean>()
     private val list = LazyListState(initial, initialOffset)
     private var target by mutableStateOf(initial to 0)
     val view = ComposeView(context).apply {
@@ -72,11 +85,11 @@ internal class NexusContinuousReader(
             LaunchedEffect(list) {
                 snapshotFlow {
                     val info=list.layoutInfo
-                    info.visibleItemsInfo.maxByOrNull{entry->
+                    info.visibleItemsInfo.filter{displayedPages[it.index]==true}.maxByOrNull{entry->
                         (minOf(entry.offset+entry.size,info.viewportEndOffset)-
                             maxOf(entry.offset,info.viewportStartOffset)).coerceAtLeast(0)
-                    }?.index?:list.firstVisibleItemIndex
-                }.collect { onPosition.changed(it) }
+                    }?.index
+                }.collect { if(it!=null)onPosition.changed(it) }
             }
             BoxWithConstraints(Modifier.fillMaxSize().background(NexusVisual.imageBackdrop)) {
                 val viewportPixels = with(LocalDensity.current) {
@@ -91,6 +104,18 @@ internal class NexusContinuousReader(
                         items(count) { index -> Page(index, viewportPixels, false, decoder, cached) }
                     }
                 }
+                if(list.isScrollInProgress&&count>1){
+                    val modifier=if(horizontal)Modifier.align(Alignment.BottomCenter).fillMaxWidth(.65f).height(4.dp)
+                        else Modifier.align(Alignment.CenterEnd).fillMaxHeight(.65f).width(4.dp)
+                    Canvas(modifier){
+                        val extent=if(horizontal)size.width else size.height
+                        val thumb=(extent/count).coerceAtLeast(12.dp.toPx()).coerceAtMost(extent)
+                        val at=(extent-thumb)*list.firstVisibleItemIndex.coerceIn(0,count-1)/(count-1)
+                        drawRoundRect(NexusVisual.panel,cornerRadius=CornerRadius(3.dp.toPx()))
+                        drawRoundRect(NexusVisual.silver,topLeft=if(horizontal)Offset(at,0f)else Offset(0f,at),
+                            size=if(horizontal)Size(thumb,size.height)else Size(size.width,thumb),cornerRadius=CornerRadius(3.dp.toPx()))
+                    }
+                }
             }
         }
     }
@@ -101,6 +126,7 @@ internal class NexusContinuousReader(
 
     fun scrollOffset() = list.firstVisibleItemScrollOffset
     fun scrollAnchor() = list.firstVisibleItemIndex
+    fun hasDisplayed(index:Int)=displayedPages[index]==true&&list.layoutInfo.visibleItemsInfo.any{it.index==index}
 
     @Composable
     private fun Page(index: Int, viewportPixels: Int, horizontal: Boolean, decoder: Decoder, cached: CachedPage) {
@@ -122,6 +148,8 @@ internal class NexusContinuousReader(
             }
         }}
         val bitmap = result?.getOrNull()
+        LaunchedEffect(index,bitmap){displayedPages[index]=bitmap!=null}
+        DisposableEffect(index){onDispose{displayedPages.remove(index)}}
         val ratio = bitmap?.let { it.width.toFloat() / it.height }
             ?: if (horizontal) 0.68f else 0.78f
         val dimensions = if (horizontal) Modifier.fillMaxHeight().aspectRatio(ratio, matchHeightConstraintsFirst = true)
@@ -133,7 +161,10 @@ internal class NexusContinuousReader(
                 result?.isFailure == true -> TextButton(onClick = { retries++ }) {
                     Text("Retry page ${index + 1}", color = NexusVisual.silver)
                 }
-                else -> Text("Page ${index + 1}", color = NexusVisual.muted)
+                else -> Column(horizontalAlignment=Alignment.CenterHorizontally){
+                    CircularProgressIndicator(Modifier.width(20.dp).height(20.dp),strokeWidth=2.dp,color=NexusVisual.silver)
+                    Text("Loading page ${index + 1}",color=NexusVisual.muted,modifier=Modifier.padding(6.dp))
+                }
             }
         }
     }

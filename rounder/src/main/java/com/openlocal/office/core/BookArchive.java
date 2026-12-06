@@ -32,6 +32,10 @@ public final class BookArchive implements Closeable {
     private final String token;
     private final ArrayList<Chapter> chapters = new ArrayList<>();
     private final LinkedHashMap<String,String> titles = new LinkedHashMap<>();
+    // Only package-declared passive resources may be served to EPUB WebView.
+    // Scripts, active HTML, arbitrary ZIP entries and external network remain denied.
+    private final Map<String,String> passiveResources = new HashMap<>();
+    private boolean fixedLayout = false;
     private String bookTitle = "";
     private String author = "";
     private String preferredCoverName = null;
@@ -44,7 +48,8 @@ public final class BookArchive implements Closeable {
     private static final class Chapter {
         final String name;
         final String title;
-        Chapter(String name,String title){this.name=name;this.title=title;}
+        final boolean fixed;
+        Chapter(String name,String title,boolean fixed){this.name=name;this.title=title;this.fixed=fixed;}
     }
 
     public BookArchive(Context ctx,Uri source,boolean epub) throws Exception {
@@ -68,7 +73,9 @@ public final class BookArchive implements Closeable {
             if(handle==null)throw new IOException("Cannot read this document provider");
             android.util.Log.i("FG_PERF","SIZE_QUERY_BEGIN");
             long sizeStart=android.os.SystemClock.elapsedRealtime();
-            long advertised=providerLength();
+            long hinted=FgTeraboxDocumentsProvider.AUTHORITY.equals(uri.getAuthority())?
+                FgTeraboxDocumentsProvider.sizeHint(uri):-1L;
+            long advertised=hinted>=0?hinted:providerLength();
             android.util.Log.i("FG_PERF","SIZE_QUERY_ms="+
                 (android.os.SystemClock.elapsedRealtime()-sizeStart));
             long physical=handle.getStatSize();
@@ -221,7 +228,19 @@ public final class BookArchive implements Closeable {
         byte[] data=readSmall(c.name,MAX_CHAPTER_BYTES);
         return new JSONObject()
             .put("index",index).put("title",c.title)
-            .put("base",assetUrl(c.name)).put("html",new String(data,StandardCharsets.UTF_8));
+            .put("base",assetUrl(c.name)).put("fixed_layout",c.fixed)
+            .put("html",new String(data,StandardCharsets.UTF_8));
+    }
+    public String chapterTitle(int index){
+        return index>=0&&index<chapters.size()?chapters.get(index).title:"";
+    }
+    public int chapterIndexForAsset(String requestedPath){
+        if(requestedPath==null)return -1;
+        String prefix="/book/"+token+"/";
+        if(!requestedPath.startsWith(prefix))return -1;
+        String path=decodePath(requestedPath.substring(prefix.length()));
+        for(int i=0;i<chapters.size();i++)if(chapters.get(i).name.equals(path))return i;
+        return -1;
     }
     public JSONArray images() throws Exception {
         JSONArray list=new JSONArray();
@@ -261,15 +280,18 @@ public final class BookArchive implements Closeable {
         // The URL contains an unguessable session token and a path that is
         // compared against actual ZipFile entries. Never fetch outside the EPUB.
         String prefix="/book/"+token+"/";
-        if(!requestedPath.startsWith(prefix))return null;
+        if(requestedPath==null||!requestedPath.startsWith(prefix))return null;
         String path=decodePath(requestedPath.substring(prefix.length()));
         if(path.startsWith("/")||path.contains("\\")||path.contains("\0")||
            path.contains("../")||path.equals(".."))return null;
         ZipEntry entry=zip.getEntry(path);
-        if(entry==null||entry.isDirectory()||!isImage(path))return null;
-        if(entry.getSize()>MAX_IMAGE_BYTES)throw new IOException("A single book image exceeds the 128 MiB decoding safety limit");
+        if(entry==null||entry.isDirectory())return null;
+        String type=isImage(path)?mime(path):passiveResources.get(path);
+        if(type==null)return null;
+        long limit=isImage(path)?MAX_IMAGE_BYTES:type.equals("text/css")?MAX_CHAPTER_BYTES:16L*1024*1024;
+        if(entry.getSize()>limit)throw new IOException("Book resource exceeds its decoding safety limit");
         InputStream stream=zip.getInputStream(entry);
-        return new WebResourceResponse(mime(path),null,new BoundedStream(stream,MAX_IMAGE_BYTES));
+        return new WebResourceResponse(type,type.equals("text/css")?"UTF-8":null,new BoundedStream(stream,limit));
     }
     /** Native sampled JPEG after an archive image fails to decode in WebView.
      * Bounded output and bounded pixel count prevent bitmap heap exhaustion.
@@ -371,6 +393,7 @@ public final class BookArchive implements Closeable {
             ByteArrayOutputStream output=new ByteArrayOutputStream();
             byte[] buffer=new byte[32768];int n;
             while((n=stream.read(buffer))!=-1){
+                if(Thread.currentThread().isInterrupted())throw new InterruptedIOException("Book read cancelled");
                 if(output.size()+n>max)throw new IOException("Book chapter exceeds bounded render buffer");
                 output.write(buffer,0,n);
             }
@@ -429,6 +452,12 @@ public final class BookArchive implements Closeable {
         org.w3c.dom.Document packageDoc=document(readSmall(opf,MAX_METADATA_BYTES));
         Element root=packageDoc.getDocumentElement();
         bookTitle=contents(root,"title");author=contents(root,"creator");
+        NodeList layoutMetadata=packageDoc.getElementsByTagNameNS("*","meta");
+        for(int i=0;i<layoutMetadata.getLength();i++){
+            Element item=element(layoutMetadata.item(i));
+            if("rendition:layout".equals(field(item,"property"))&&
+                "pre-paginated".equals(item.getTextContent().trim()))fixedLayout=true;
+        }
         String navPath=null;
         String ncxPath=null;
         Map<String,String> navTitles=new LinkedHashMap<>();
@@ -443,6 +472,13 @@ public final class BookArchive implements Closeable {
             if(!name.isBlank()){
                 byId.put(id,name);display.put(id,href);
                 String properties=field(item,"properties");
+                String media=field(item,"media-type").trim().toLowerCase(Locale.ROOT);
+                if(media.equals("text/css")||media.equals("font/ttf")||media.equals("font/otf")||
+                    media.equals("font/woff")||media.equals("font/woff2")||
+                    media.equals("application/font-woff")||media.equals("application/font-sfnt")||
+                    media.equals("application/vnd.ms-opentype")||media.equals("application/x-font-ttf")||
+                    media.equals("application/x-font-opentype"))
+                    passiveResources.put(name,media);
                 if(Arrays.asList(properties.split("\\s+")).contains("nav"))navPath=name;
                 if("application/x-dtbncx+xml".equalsIgnoreCase(field(item,"media-type")))
                     ncxPath=name;
@@ -509,7 +545,10 @@ public final class BookArchive implements Closeable {
             String id=field(item,"idref"),name=byId.get(id);
             if(name==null||!name.toLowerCase(Locale.ROOT).matches(".*\\.x?html?$"))continue;
             String title=navTitles.getOrDefault(name,"Chapter "+(chapters.size()+1));
-            chapters.add(new Chapter(name,title));
+            List<String> properties=Arrays.asList(field(item,"properties").split("\\s+"));
+            boolean fixed=properties.contains("rendition:layout-pre-paginated")||
+                (fixedLayout&&!properties.contains("rendition:layout-reflowable"));
+            chapters.add(new Chapter(name,title,fixed));
         }
         if(chapters.isEmpty())throw new IOException("EPUB contains no readable spine chapters");
     }
