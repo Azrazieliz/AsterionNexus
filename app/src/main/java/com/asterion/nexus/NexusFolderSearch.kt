@@ -86,6 +86,7 @@ private class ScopedFolderSearch(
         if (value != term) rows = emptyList()
         term = value
         next = 0
+        hasMore = false
         catalogueChanged = false
         emptyPages = 0
         refreshPending = false
@@ -120,7 +121,9 @@ private class ScopedFolderSearch(
         main.post {
             if (closed || result.optInt("token") != generation || result.optString("scope") != account.scope) return@post
             loading = false
-            building = result.optBoolean("building")
+            // A query exception is not evidence that the background scan
+            // finished. Preserve the last known catalogue state.
+            if (result.has("building")) building = result.optBoolean("building")
             observedCount = result.optLong("indexed", observedCount)
             unavailable = result.optString("error").isNotBlank()
             val items = result.optJSONArray("items") ?: JSONArray()
@@ -235,21 +238,28 @@ internal fun NexusFolderSearch(
         .sortedWith(compareBy<FolderMatch>{com.openlocal.office.core.FgFilenameSearch.rank(it.name,query)}
             .thenBy{it.name.lowercase(java.util.Locale.ROOT)}.thenBy{it.key})
     val building = searches.any { it.building }
+    val indexing = searches.any { it.building && !it.unavailable }
     val searching = searches.any { it.loading }
     val failed = searches.size != accounts.size || searches.any { it.unavailable }
     var options by remember { mutableStateOf(false) }
     Box(Modifier.fillMaxSize()){
     Column(Modifier.fillMaxSize().padding(horizontal = 4.dp)) {
-        if (building || searching) {
+        if (indexing || searching) {
             LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp))
-            Text(if(building)"Indexing cloud catalogue · results update as folders are scanned"
+            Text(if(indexing)"Searching available files · cloud catalogue still indexing"
                 else "Searching library",color=NexusVisual.muted,
                 style=MaterialTheme.typography.bodySmall,modifier=Modifier.padding(8.dp))
         }
         if(accounts.isEmpty())Text("No connected account in this search scope",
             color=NexusVisual.muted,modifier=Modifier.padding(12.dp))
-        if (failed) Text("Some accounts are unavailable", color = NexusVisual.muted,
-            style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(8.dp))
+        if (failed) Text(
+            if (results.isEmpty()) "Search coverage incomplete · some accounts are unavailable"
+            else "Showing available results · some accounts are unavailable",
+            color = NexusVisual.muted, style = MaterialTheme.typography.bodySmall,
+            modifier = Modifier.padding(8.dp))
+        if (failed && !searching) TextButton(onClick = {
+            searches.filter { it.unavailable }.forEach(ScopedFolderSearch::refreshCatalogue)
+        }, enabled = searches.any { it.unavailable }) { Text("Retry unavailable accounts") }
         if (accounts.isNotEmpty() && results.isEmpty() && !searching && !building && !failed && searches.none { it.hasMore }) {
             Text("No matching files", color = NexusVisual.muted, modifier = Modifier.padding(12.dp))
         }
@@ -291,16 +301,27 @@ internal fun NexusFolderSearch(
                     val preview=searchPreview(match)
                     Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp))
                         .background(NexusVisual.panel).clickable{open(match)}){
-                        if(preview!=null)Box(Modifier.fillMaxWidth().aspectRatio(
-                            if(match.book).70f else if(match.mime.startsWith("video/"))16f/9f else
-                                (preview.width.toFloat()/preview.height.coerceAtLeast(1)).coerceIn(.35f,3.8f)),
+                        // Reserve the same cover/video geometry before and
+                        // after asynchronous arrival. Do not resize a row
+                        // merely because a cover has become available.
+                        val fixedRatio=when {
+                            match.book -> .70f
+                            !match.directory&&match.mime.startsWith("video/") -> 16f/9f
+                            else -> null
+                        }
+                        val hasPreviewArea=fixedRatio!=null||preview!=null
+                        if(hasPreviewArea)Box(Modifier.fillMaxWidth().aspectRatio(
+                            fixedRatio ?: (preview!!.width.toFloat()/preview.height.coerceAtLeast(1)).coerceIn(.35f,3.8f)),
                             contentAlignment=Alignment.Center){
-                            Image(preview.asImageBitmap(),match.name,Modifier.fillMaxSize(),contentScale=ContentScale.Fit)
+                            if(preview!=null)Image(preview.asImageBitmap(),match.name,Modifier.fillMaxSize(),contentScale=ContentScale.Fit)
+                            else Text(if(match.book)"Cover not ready" else "Preview not ready",
+                                color=NexusVisual.muted,style=MaterialTheme.typography.bodySmall,
+                                modifier=Modifier.padding(8.dp))
                         }
                         Row(Modifier.fillMaxWidth().padding(10.dp),verticalAlignment=Alignment.CenterVertically){
-                            if(preview==null)NexusMediaGlyph(if(match.directory)"folder" else "file",
+                            if(!hasPreviewArea)NexusMediaGlyph(if(match.directory)"folder" else "file",
                                 NexusVisual.muted,Modifier.size(24.dp))
-                            Column(Modifier.weight(1f).padding(start=if(preview==null)8.dp else 0.dp)){
+                            Column(Modifier.weight(1f).padding(start=if(!hasPreviewArea)8.dp else 0.dp)){
                                 Text(match.name,color=NexusVisual.text,maxLines=2,overflow=TextOverflow.Ellipsis)
                                 Text(match.account.label,color=NexusVisual.muted,style=MaterialTheme.typography.labelSmall,
                                     maxLines=1,overflow=TextOverflow.Ellipsis)
@@ -320,7 +341,7 @@ internal fun NexusFolderSearch(
                 if(searches.any{it.catalogueChanged})androidx.compose.material3.DropdownMenuItem(
                     text={Text("Update results")},onClick={options=false;searches.forEach{it.search(query.trim())}})
                 androidx.compose.material3.DropdownMenuItem(text={Text(if(failed)"Retry" else "Refresh catalogue")},
-                    enabled=!building&&!searching,onClick={options=false;searches.forEach(ScopedFolderSearch::refreshCatalogue)})
+                    enabled=!searching&&(!building||failed),onClick={options=false;searches.forEach(ScopedFolderSearch::refreshCatalogue)})
             }
         }
     }
