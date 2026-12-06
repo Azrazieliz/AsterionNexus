@@ -162,6 +162,19 @@ class NexusPremiumHomeActivity : ComponentActivity() {
         if(uri!=null)importDocument(uri)
     }
 
+    // Opening an existing document is distinct from importing it into the library.
+    private val openExistingDocument=registerForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ){uri:Uri?->
+        if(uri!=null)runCatching{
+            runCatching{contentResolver.takePersistableUriPermission(uri,Intent.FLAG_GRANT_READ_URI_PERMISSION)}
+            val name=contentResolver.query(uri,arrayOf(android.provider.OpenableColumns.DISPLAY_NAME),null,null,null)?.use{cursor->
+                if(cursor.moveToFirst())cursor.getString(0) else null
+            }?:uri.lastPathSegment?.substringAfterLast('/')?:"Document"
+            NexusFileOpen.open(this,uri,contentResolver.getType(uri)?:"application/octet-stream",name)
+        }.onFailure{error="Cannot open file: "+it.javaClass.simpleName}
+    }
+
     override fun onCreate(savedInstanceState:Bundle?){
         super.onCreate(savedInstanceState)
         activeSection=savedInstanceState?.getString("nexus_section") ?:
@@ -225,6 +238,7 @@ class NexusPremiumHomeActivity : ComponentActivity() {
                     status=error,
                     onMore={loadPage(reset=false)},
                     onImport={openDocument.launch(arrayOf("*/*"))},
+                    onOpenFile={openExistingDocument.launch(arrayOf("*/*"))},
                     onAcquire={directDialog=true},
                     onOpen={item->
                         runCatching{
@@ -459,7 +473,7 @@ private fun NexusHome(
     category:String,onCategory:(String)->Unit,loading:Boolean,hasMore:Boolean,status:String,
     cloudMedia:Boolean,cloudAccountScope:String,onStorage:(Boolean,String)->Unit,
     showSearch:Boolean,onShowSearch:(Boolean)->Unit,
-    onMore:()->Unit,onImport:()->Unit,onAcquire:()->Unit,
+    onMore:()->Unit,onImport:()->Unit,onOpenFile:()->Unit,onAcquire:()->Unit,
     onOpen:(NexusRegistry.Item)->Unit,onRoute:(String)->Unit,onReturn:()->Boolean,
     previewEnabled:Boolean,onOpenAt:(NexusRegistry.Item,Long)->Unit,
     onLibraryRefresh:()->Unit,
@@ -782,14 +796,13 @@ private fun NexusHome(
                 if(destination=="Library")Box{
                     NexusFloatingAction("Cloud","Storage"){showMore=false;showTools=false;showStorage=true}
                     DropdownMenu(expanded=showStorage,onDismissRequest={showStorage=false}){
-                        DropdownMenuItem(text={Text("All TeraBox accounts")},onClick={
-                            showStorage=false;libraryContext="Folders";onStorage(true,"")
+                        if(!cloudMedia)DropdownMenuItem(text={Text("Cloud library")},onClick={
+                            showStorage=false;libraryContext="Folders";onStorage(true,cloudAccountScope)
                         })
-                        sourceAccounts.forEach{account->DropdownMenuItem(text={Text(account.label)},onClick={
-                            showStorage=false;libraryContext="Folders";onStorage(true,account.scope)
-                        })}
-                        DropdownMenuItem(text={Text("On device")},onClick={showStorage=false;libraryContext="Folders";onStorage(false,cloudAccountScope)})
-                        DropdownMenuItem(text={Text("Manage accounts")},onClick={showStorage=false;openSpecialist("CloudConnect")})
+                        if(cloudMedia)DropdownMenuItem(text={Text("On device")},onClick={
+                            showStorage=false;libraryContext="Folders";onStorage(false,cloudAccountScope)
+                        })
+                        DropdownMenuItem(text={Text("Open file")},onClick={showStorage=false;onOpenFile()})
                     }
                 }
                 if(destination=="Library"||destination=="Downloading"){
@@ -827,6 +840,17 @@ private fun NexusHome(
                             DropdownMenuItem(text={Text("Back")},onClick={toolGroup=""})
                         }
                         when(toolGroup){
+                            "storage"->{
+                                DropdownMenuItem(text={Text("All connected cloud libraries")},onClick={
+                                    done{libraryContext="Folders";onStorage(true,"")}
+                                })
+                                sourceAccounts.forEach{account->
+                                    DropdownMenuItem(text={Text(account.label)},onClick={
+                                        done{libraryContext="Folders";onStorage(true,account.scope)}
+                                    })
+                                }
+                                DropdownMenuItem(text={Text("Cloud account settings")},onClick={done{openSpecialist("CloudConnect")}})
+                            }
                             "filters"->{
                                 listOf("All","Images","Books","Videos","Audio","Assets","Other").forEach{kind->
                                     DropdownMenuItem(text={Text(if(kind=="All")"All files" else kind)},onClick={done{onCategory(kind)}})
@@ -867,6 +891,7 @@ private fun NexusHome(
                                 "Library"->{
                                     if(section=="Home")DropdownMenuItem(text={Text("Customize Home")},onClick={done{customizeHome=true}})
                                     if(section=="Library"&&!cloudMedia)DropdownMenuItem(text={Text("Filter / layout")},onClick={toolGroup="filters"})
+                                    DropdownMenuItem(text={Text("Cloud library settings")},onClick={toolGroup="storage"})
                                     DropdownMenuItem(text={Text("Import file")},onClick={done(onImport)})
                                     if(android.os.Process.is64Bit())DropdownMenuItem(text={Text("Asterion documents")},onClick={done{
                                         activity.startActivity(Intent(activity,NexusAsterionWorkspaceActivity::class.java))

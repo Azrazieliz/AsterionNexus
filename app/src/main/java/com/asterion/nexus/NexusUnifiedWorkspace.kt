@@ -310,7 +310,9 @@ private fun NexusCombinedReview(onCoreRoute:(String)->Unit,showFilesInitially:Bo
     val activity=LocalContext.current as Activity
     val registry=remember(activity){NexusRegistry(activity)}
     val scope=rememberCoroutineScope()
-    var files by rememberSaveable(showFilesInitially){mutableStateOf(showFilesInitially)}
+    // File organization exceptions are reached from their own contextual action.
+    // They are not a second artwork review tab.
+    val files=showFilesInitially
     var refresh by remember{mutableIntStateOf(0)}
     var offset by rememberSaveable{mutableIntStateOf(0)}
     var busy by remember{mutableStateOf(false)}
@@ -334,12 +336,8 @@ private fun NexusCombinedReview(onCoreRoute:(String)->Unit,showFilesInitially:Bo
         finally{busy=false}
     }
     Column(Modifier.fillMaxSize()){
-        SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth().padding(horizontal=14.dp,vertical=6.dp)){
-            SegmentedButton(selected=!files,onClick={files=false},
-                shape=SegmentedButtonDefaults.itemShape(0,2)){ Text("Artwork") }
-            SegmentedButton(selected=files,onClick={files=true;refresh++},
-                shape=SegmentedButtonDefaults.itemShape(1,2)){ Text("Cloud files") }
-        }
+        if(files)Text("Organization exceptions",modifier=Modifier.padding(horizontal=14.dp,vertical=10.dp),
+            color=C_TEXT,fontWeight=FontWeight.SemiBold,fontSize=18.sp)
         Box(Modifier.weight(1f).fillMaxWidth()){
         if(!files)Box(Modifier.fillMaxSize()){
             com.ailm.android.ui.screens.NexusCorePane("Review",onCoreRoute)
@@ -849,7 +847,7 @@ private fun NexusDonorModules(onRoute: (String) -> Unit){
     LazyVerticalGrid(columns=GridCells.Fixed(2),contentPadding=PaddingValues(start=14.dp,end=14.dp,top=12.dp,bottom=76.dp),
         horizontalArrangement=Arrangement.spacedBy(12.dp),verticalArrangement=Arrangement.spacedBy(12.dp)){
         items(AcquisitionModule.primary,key={it.name}){ module ->
-            Surface(modifier=Modifier.fillMaxWidth().heightIn(min=148.dp)
+            Surface(modifier=Modifier.fillMaxWidth().heightIn(min=104.dp)
                 .clip(RoundedCornerShape(18.dp)).clickable { onRoute(module.route) },
                 shape=RoundedCornerShape(18.dp),color=C_CARD,border=BorderStroke(.7.dp,NexusVisual.border)){
                 Column(Modifier.fillMaxWidth().padding(16.dp),
@@ -857,12 +855,9 @@ private fun NexusDonorModules(onRoute: (String) -> Unit){
                     Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
                         Icon(painterResource(module.symbol),contentDescription=null,
                             modifier=Modifier.size(32.dp),tint=C_SILVER)
-                        Spacer(Modifier.weight(1f))
-                        NexusActionMark("Chevron",C_SILVER,16)
                     }
                     Text(module.title,color=C_TEXT,fontWeight=FontWeight.SemiBold,fontSize=16.sp,
                         maxLines=2,overflow=TextOverflow.Ellipsis)
-                    Text(module.summary,color=C_MUTED,fontSize=12.sp,lineHeight=16.sp,maxLines=2,overflow=TextOverflow.Ellipsis)
                 }
             }
         }
