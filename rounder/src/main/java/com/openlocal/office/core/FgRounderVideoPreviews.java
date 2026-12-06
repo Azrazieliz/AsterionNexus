@@ -43,13 +43,65 @@ public final class FgRounderVideoPreviews {
             double ratio=Math.min(1.0,Math.min(1440.0/Math.max(width,height),Math.sqrt(1800000.0/((double)width*height))));
             targetWidth=Math.max(1,(int)Math.floor(width*ratio));targetHeight=Math.max(1,(int)Math.floor(height*ratio));
         }
-        Bitmap result=retriever.getScaledFrameAtTime(500000L,MediaMetadataRetriever.OPTION_CLOSEST_SYNC,targetWidth,targetHeight);
-        if(result==null)result=retriever.getScaledFrameAtTime(-1L,MediaMetadataRetriever.OPTION_CLOSEST_SYNC,targetWidth,targetHeight);
-        return result;
+        long durationUs=0L;
+        try{
+            long milliseconds=Long.parseLong(retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION));
+            if(milliseconds>0&&milliseconds<=Long.MAX_VALUE/1000L)durationUs=milliseconds*1000L;
+        }catch(RuntimeException ignored){}
+        // Opening titles and fades are common. Prefer a frame from within
+        // the actual video; never certify an all-black decode as a poster.
+        long[] times=durationUs>0?
+            new long[]{(long)(durationUs*.15), (long)(durationUs*.40),
+                (long)(durationUs*.65), (long)(durationUs*.85), -1L}:
+            new long[]{500000L, 2000000L, 5000000L, -1L};
+        Bitmap best=null;
+        double bestScore=-1;
+        try{
+            for(long time:times){
+                if(Thread.currentThread().isInterrupted())break;
+                Bitmap candidate=null;
+                try{
+                    candidate=retriever.getScaledFrameAtTime(time,
+                        MediaMetadataRetriever.OPTION_CLOSEST_SYNC,targetWidth,targetHeight);
+                    double score=quality(candidate);
+                    if(score>=0&&score>bestScore){
+                        if(best!=null)best.recycle();
+                        best=candidate;candidate=null;bestScore=score;
+                    }
+                    // Sufficient visible content: don't incur extra source
+                    // seeks just to marginally improve a valid poster.
+                    if(bestScore>=30.0)break;
+                }catch(RuntimeException unavailable){
+                    // The next bounded candidate may be readable even if
+                    // the decoder cannot seek to this sync frame.
+                }finally{if(candidate!=null)candidate.recycle();}
+            }
+            Bitmap result=best;best=null;
+            return result;
+        }finally{if(best!=null)best.recycle();}
+    }
+
+    /** Inspect at most 1024 pixels. Do not retain, modify or recycle the input. */
+    public static boolean usableFrame(Bitmap bitmap){return quality(bitmap)>=0.0;}
+    private static double quality(Bitmap bitmap){
+        if(bitmap==null||bitmap.isRecycled())return -1;
+        Bitmap small=null,readable=null;
+        try{
+            small=Bitmap.createScaledBitmap(bitmap,32,32,true);
+            readable=small.getConfig()==Bitmap.Config.HARDWARE?small.copy(Bitmap.Config.ARGB_8888,false):small;
+            if(readable==null)return -1;
+            int[] pixels=new int[1024];
+            readable.getPixels(pixels,0,32,0,0,32,32);
+            return FgVideoFrameQuality.score(pixels);
+        }catch(RuntimeException invalid){return -1;}
+        finally{
+            if(readable!=null&&readable!=small&&readable!=bitmap)readable.recycle();
+            if(small!=null&&small!=bitmap)small.recycle();
+        }
     }
     public static InputStream local(Context context,Uri uri,long size,long modified)throws Exception{
         if(uri==null)throw new IOException("No original video URI");
-        return FgDerivedPreviewCache.open(context,FgDerivedPreviewCache.identity("local-video",uri.toString(),Long.toString(size),Long.toString(modified)),()->{
+        return FgDerivedPreviewCache.open(context,FgDerivedPreviewCache.identity("local-video-quality-v2",uri.toString(),Long.toString(size),Long.toString(modified)),()->{
             MediaMetadataRetriever retriever=new MediaMetadataRetriever();
             try{
                 retriever.setDataSource(context,uri);

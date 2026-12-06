@@ -72,7 +72,11 @@ public final class FgDerivedPreviewCache {
         return out.toString();
     }
     public static String cloudIdentity(String scope,String path,String objectId,long size,long modified,String kind){
-        return identity("cloud",scope,path,objectId,Long.toString(size),Long.toString(FgCloudRevision.canonicalMillis(modified)),kind);
+        // Invalidate only the old video-poster identities, preserving all
+        // existing artwork/book cache entries and the source library.
+        String versionedKind=FgRounderVideoPreviews.isVideo(path)&&
+            ("visible".equals(kind)||"server-only".equals(kind))?kind+"-video-quality-v2":kind;
+        return identity("cloud",scope,path,objectId,Long.toString(size),Long.toString(FgCloudRevision.canonicalMillis(modified)),versionedKind);
     }
     private static String hex(byte[] bytes){
         StringBuilder out=new StringBuilder(bytes.length*2);

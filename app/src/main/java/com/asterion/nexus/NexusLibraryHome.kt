@@ -196,8 +196,8 @@ internal fun NexusLibraryHome(
             }
         }},confirmButton={TextButton(onClick=onCloseCustomization){Text("Close")}})
     LazyVerticalStaggeredGrid(modifier=modifier,columns=StaggeredGridCells.Fixed(2),
-        contentPadding=PaddingValues(start=10.dp,end=10.dp,top=12.dp,bottom=72.dp),horizontalArrangement=Arrangement.spacedBy(6.dp),
-        verticalItemSpacing=8.dp){
+        contentPadding=PaddingValues(start=3.dp,end=3.dp,top=8.dp,bottom=72.dp),horizontalArrangement=Arrangement.spacedBy(3.dp),
+        verticalItemSpacing=4.dp){
         // No permanent Library heading or redundant shortcut row on Home.
         // Real media and its own section actions provide the navigation.
         if (reading.isNotEmpty() || watching.isNotEmpty()) {
@@ -240,7 +240,13 @@ internal fun NexusLibraryHome(
             item(key=homeMediaKey(cloudArtwork.first()),span=StaggeredGridItemSpan.FullLine){
                 HomeCloudMediaTile(cloudArtwork.first(),onRead,prominent=true)
             }
-            staggeredItems(cloudArtwork.drop(1),key={homeMediaKey(it)}){entry->HomeCloudMediaTile(entry,onRead)}
+            val trailingWide=cloudArtwork.size%2==0
+            staggeredItems(cloudArtwork.drop(1).dropLast(if(trailingWide)1 else 0),key={homeMediaKey(it)}){
+                entry->HomeCloudMediaTile(entry,onRead)
+            }
+            if(trailingWide)item(key=homeMediaKey(cloudArtwork.last()),span=StaggeredGridItemSpan.FullLine){
+                HomeCloudMediaTile(cloudArtwork.last(),onRead,prominent=true)
+            }
         }else if(recentArtwork.isNotEmpty()){
             item(span=StaggeredGridItemSpan.FullLine){
                 Row(Modifier.fillMaxWidth().padding(horizontal=14.dp),verticalAlignment=Alignment.CenterVertically){
@@ -251,7 +257,13 @@ internal fun NexusLibraryHome(
             item(key="recent:"+recentArtwork.first().locationId,span=StaggeredGridItemSpan.FullLine){
                 HomeRegistryMediaTile(recentArtwork.first(),onRead,prominent=true)
             }
-            staggeredItems(recentArtwork.drop(1),key={"recent:"+it.locationId}){entry->HomeRegistryMediaTile(entry,onRead)}
+            val trailingWide=recentArtwork.size%2==0
+            staggeredItems(recentArtwork.drop(1).dropLast(if(trailingWide)1 else 0),key={"recent:"+it.locationId}){
+                entry->HomeRegistryMediaTile(entry,onRead)
+            }
+            if(trailingWide)item(key="recent:"+recentArtwork.last().locationId,span=StaggeredGridItemSpan.FullLine){
+                HomeRegistryMediaTile(recentArtwork.last(),onRead,prominent=true)
+            }
         }
         if(cloudVideos.isNotEmpty()||recentVideos.isNotEmpty()){
             item(span=StaggeredGridItemSpan.FullLine){
@@ -331,7 +343,9 @@ private fun HomeCloudMediaTile(entry:FgTeraboxSearchIndex.HomeMedia,onRead:(Uri,
         NexusMediaPreviews.cachedCloud(context,entry.scope,entry.path,entry.size,entry.modified,
             entry.objectId,entry.kind in setOf("book","comic","pdf"))
     }
+    var loading by remember(homeMediaKey(entry)){mutableStateOf(warm==null)}
     val preview by key(homeMediaKey(entry)){produceState<Bitmap?>(warm,homeMediaKey(entry)){
+        try {
         if(entry.kind in setOf("book","comic","pdf")){
             if(warm==null)value=try{
                 kotlinx.coroutines.runInterruptible(Dispatchers.IO){
@@ -341,22 +355,16 @@ private fun HomeCloudMediaTile(entry:FgTeraboxSearchIndex.HomeMedia,onRead:(Uri,
             catch(_:OutOfMemoryError){null}
         }else NexusMediaPreviews.progressive(context,uri,homeMediaKey(entry),entry.size,entry.modified,
             entry.parent,entry.page,entry.objectId,warm){value=it}
+        } finally { loading=false }
     }}
     val ratio=when(entry.kind){
         "video"->16f/9f
-        "image"->if(prominent)1.25f else .80f
+        "image"->if(prominent)16f/9f else .80f
         else->.70f
     }
     Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).clickable{onRead(uri,mime,entry.name,-1)}){
-        val size=Modifier.aspectRatio(ratio)
-        if(preview!=null){
-            Box(Modifier.fillMaxWidth().then(size).background(NexusVisual.imageBackdrop),contentAlignment=Alignment.Center){
-                Image(preview!!.asImageBitmap(),entry.name,Modifier.fillMaxSize(),contentScale=ContentScale.Fit)
-                if(entry.kind=="video")Text("▶",color=androidx.compose.ui.graphics.Color.White,fontSize=24.sp)
-            }
-        }else HomeFileRow(entry.name,entry.kind)
-        if(entry.kind!="image"&&preview!=null)Text(entry.name,Modifier.padding(horizontal=7.dp,vertical=5.dp),
-            color=NexusVisual.text,fontSize=12.sp,maxLines=2,overflow=TextOverflow.Ellipsis)
+        HomeMediaFrame(preview,entry.name,entry.kind,loading,Modifier.fillMaxWidth().aspectRatio(ratio))
+        if(entry.kind!="image")HomeMediaTitle(entry.name)
     }
 }
 
@@ -366,34 +374,54 @@ private fun HomeCloudMediaTile(entry:FgTeraboxSearchIndex.HomeMedia,onRead:(Uri,
 private fun HomeRegistryMediaTile(entry:NexusRegistry.Item,onRead:(Uri,String,String,Int)->Unit,
                                   prominent:Boolean=false){
     val context=LocalContext.current
+    var loading by remember(entry.locationId,entry.sha256){mutableStateOf(true)}
     val preview by key(entry.locationId,entry.sha256){produceState<Bitmap?>(null,entry.locationId,entry.sha256){
         value=try{kotlinx.coroutines.runInterruptible(Dispatchers.IO){NexusContentThumbnail.load(context,entry)}}
         catch(cancelled:CancellationException){throw cancelled}
         catch(_:Exception){null}
         catch(_:OutOfMemoryError){null}
+        finally{loading=false}
     }}
     val image=entry.mime.startsWith("image/")
     val video=entry.mime.startsWith("video/")
-    val ratio=if(video)16f/9f else if(image)if(prominent)1.25f else .80f else .70f
+    val ratio=if(video)16f/9f else if(image)if(prominent)16f/9f else .80f else .70f
     Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).clickable{
         onRead(NexusLibraryProvider.uriForItem(context,entry),entry.mime,entry.displayName,-1)
     }){
-        val sizing=Modifier.aspectRatio(ratio)
-        if(preview!=null)Box(Modifier.fillMaxWidth().then(sizing).background(NexusVisual.imageBackdrop)){
-            Image(preview!!.asImageBitmap(),entry.displayName,Modifier.fillMaxSize(),contentScale=ContentScale.Fit)
-        }else HomeFileRow(entry.displayName,if(video)"video" else if(image)"image" else "book")
-        if(preview!=null&&!image)Text(entry.displayName,Modifier.padding(horizontal=7.dp,vertical=5.dp),
-            color=NexusVisual.text,fontSize=12.sp,maxLines=2,overflow=TextOverflow.Ellipsis)
+        HomeMediaFrame(preview,entry.displayName,if(video)"video" else if(image)"image" else "book",
+            loading,Modifier.fillMaxWidth().aspectRatio(ratio))
+        if(!image)HomeMediaTitle(entry.displayName)
     }
 }
 
 @Composable
-private fun HomeFileRow(name:String,kind:String){
-    Row(Modifier.fillMaxWidth().background(NexusVisual.panel).padding(10.dp),
-        verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(7.dp)){
-        NexusMediaGlyph(kind,NexusVisual.muted,Modifier.size(18.dp))
-        Text(name, maxLines=2,overflow=TextOverflow.Ellipsis,
-            color=NexusVisual.text,fontSize=12.sp,modifier=Modifier.weight(1f))
+private fun HomeMediaTitle(name:String){
+    Text(name.substringBeforeLast('.',name).replace('_',' '),
+        Modifier.fillMaxWidth().height(42.dp).padding(horizontal=5.dp,vertical=4.dp),
+        color=NexusVisual.text,fontSize=12.sp,maxLines=2,overflow=TextOverflow.Ellipsis)
+}
+
+/** A stable media slot is reserved before the preview resolves. Missing
+ * pixels are never silently counted as a loaded image. Original viewers
+ * retain their own aspect-ratio/zoom policy; only Home posters are cropped. */
+@Composable
+private fun HomeMediaFrame(preview:Bitmap?,name:String,kind:String,loading:Boolean,modifier:Modifier){
+    Box(modifier.background(NexusVisual.imageBackdrop),contentAlignment=Alignment.Center){
+        if(preview!=null){
+            Image(preview.asImageBitmap(),name,Modifier.fillMaxSize(),
+                contentScale=if(kind in setOf("image","video"))ContentScale.Crop else ContentScale.Fit)
+            if(kind=="video")Text("▶",color=androidx.compose.ui.graphics.Color.White,fontSize=24.sp)
+        }else{
+            Column(Modifier.fillMaxWidth().padding(8.dp),horizontalAlignment=Alignment.CenterHorizontally,
+                verticalArrangement=Arrangement.spacedBy(6.dp)){
+                NexusMediaGlyph(kind,NexusVisual.muted,Modifier.size(26.dp))
+                if(kind=="image")Text(name.substringBeforeLast('.',name),color=NexusVisual.text,fontSize=12.sp,
+                    maxLines=2,overflow=TextOverflow.Ellipsis,textAlign=androidx.compose.ui.text.style.TextAlign.Center)
+                if(loading)LinearProgressIndicator(Modifier.width(38.dp).height(2.dp))
+                else Text(if(kind in setOf("book","comic","pdf"))"Cover unavailable" else "Preview unavailable",
+                    color=NexusVisual.muted,fontSize=10.sp)
+            }
+        }
     }
 }
 
@@ -403,8 +431,9 @@ private fun HomeFileRow(name:String,kind:String){
 private fun ContinuationPreview(entry:NexusRegistry.Continuation,video:Boolean,enabled:Boolean,onOpen:()->Unit){
     val context=LocalContext.current
     val activity=context as Activity
+    var loading by remember(entry.identity(),entry.uri()){mutableStateOf(true)}
     val preview by key(entry.identity(),entry.uri()){produceState<Bitmap?>(null,entry.identity(),entry.uri()){
-        value=withContext(Dispatchers.IO){
+        try { value=withContext(Dispatchers.IO){
             runCatching{
                 val uri=entry.uri()
                 if(uri.authority==FgTeraboxDocumentsProvider.AUTHORITY){
@@ -429,20 +458,15 @@ private fun ContinuationPreview(entry:NexusRegistry.Continuation,video:Boolean,e
                     item?.let{NexusContentThumbnail.load(context,it)}
                 }
             }.getOrNull()
-        }
+        } } finally { loading=false }
     }}
-    Column(Modifier.width(if(video)252.dp else 168.dp).clip(RoundedCornerShape(3.dp))
+    Column(Modifier.width(if(video)256.dp else 112.dp).clip(RoundedCornerShape(6.dp))
         .combinedClickable(enabled=enabled,onClick=onOpen,onLongClick={
             NexusFileDetails.show(activity,entry.uri(),entry.mime(),entry.name())
         })){
-        val previewSize=Modifier.aspectRatio(if(video)16f/9f else .70f)
-        if(preview!=null)Box(Modifier.fillMaxWidth().then(previewSize)
-            .background(NexusVisual.imageBackdrop),contentAlignment=Alignment.Center){
-            Image(preview!!.asImageBitmap(),entry.name(),Modifier.fillMaxSize(),contentScale=ContentScale.Fit)
-            if(video)Text("▶",Modifier.align(Alignment.Center),color=androidx.compose.ui.graphics.Color.White,fontSize=26.sp)
-        }else HomeFileRow(entry.name(),if(video)"video" else "book")
-        if(preview!=null)Text(entry.name(),Modifier.padding(horizontal=6.dp,vertical=5.dp),
-            color=NexusVisual.text,maxLines=2,overflow=TextOverflow.Ellipsis,fontSize=12.sp)
+        HomeMediaFrame(preview,entry.name(),if(video)"video" else "book",loading,
+            Modifier.fillMaxWidth().height(156.dp))
+        HomeMediaTitle(entry.name())
         val progress=(entry.position().toDouble()/entry.total().coerceAtLeast(1L)).coerceIn(0.0,1.0).toFloat()
         if(entry.total()>0)LinearProgressIndicator(progress={progress},modifier=Modifier.fillMaxWidth().height(2.dp),
             color=NexusVisual.silver,trackColor=NexusVisual.panel)

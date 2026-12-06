@@ -191,6 +191,12 @@ public final class FgRounderOriginalPreviews {
             for(int attempt=0;attempt<2;attempt++){
                 try(InputStream thumbnail=cloud.openVersionedThumbnail(path,parent,page,revision)){
                     quick=decodePreview(thumbnail);
+                    if(video&&!FgRounderVideoPreviews.usableFrame(quick)){
+                        quick.recycle();quick=null;
+                        cloud.invalidateVersionedThumbnail(path,revision);
+                        // Do not download the same unusable server poster
+                        // twice. A bounded original frame is the fallback.
+                    }
                     break;
                 }catch(InterruptedIOException interrupted){throw interrupted;}
                 catch(FgProviderRateGate.RateLimitedException throttle){throw throttle;}

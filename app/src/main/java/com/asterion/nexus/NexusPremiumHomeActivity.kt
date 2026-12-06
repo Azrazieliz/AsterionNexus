@@ -1209,7 +1209,8 @@ internal object NexusContentThumbnail {
         }
     }
     internal fun identity(item:NexusRegistry.Item)=com.openlocal.office.core.FgDerivedPreviewCache.identity(
-        "registry-location-v1",item.accountKey,item.locationId.toString(),item.sha256,item.mime)
+        if(item.mime.startsWith("video/"))"registry-location-video-quality-v2" else "registry-location-v1",
+        item.accountKey,item.locationId.toString(),item.sha256,item.mime)
 
     fun load(context:android.content.Context,item:NexusRegistry.Item):Bitmap?{
         if(!item.mime.startsWith("image/")&&!item.mime.startsWith("video/")&&!item.mime.startsWith("audio/")&&
