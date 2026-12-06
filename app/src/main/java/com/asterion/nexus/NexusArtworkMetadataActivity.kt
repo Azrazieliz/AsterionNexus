@@ -4,19 +4,26 @@ import android.app.Activity
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
+import android.graphics.Bitmap
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.ailm.android.ui.screens.NexusCoreArtworkMetadata
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.withContext
 
 /** Contextual metadata of the exact selected artwork. The Gallery stays in its
@@ -48,19 +55,33 @@ class NexusArtworkMetadataActivity:ComponentActivity(){
                 LaunchedEffect(retry){
                     id=0;error=null
                     try{
-                        id=withContext(Dispatchers.IO){
-                            val host=this@NexusArtworkMetadataActivity
-                            val registered=NexusArtworkAnalysis.register(host,uri,mime,title)
-                            NexusFileDetails.readImageGeometry(host,uri)?.let{(width,height)->
-                                com.ailm.android.runtime.StandaloneRuntime.nexusRecordImageGeometry(
-                                    registered,uri.toString(),width,height)
-                            }
-                            registered
+                        id=runInterruptible(Dispatchers.IO){
+                            NexusArtworkAnalysis.register(this@NexusArtworkMetadataActivity,uri,mime,title)
                         }
                     }catch(cancelled:CancellationException){throw cancelled}
                     catch(failure:Exception){error=failure.message?:"Artwork metadata unavailable"}
                 }
-                Column(Modifier.fillMaxSize()){
+                // Original dimension inspection can require a remote read.
+                // Present the registered metadata independently of that read.
+                LaunchedEffect(id){
+                    val registered=id
+                    if(registered<=0)return@LaunchedEffect
+                    try{
+                        val recorded=runInterruptible(Dispatchers.IO){
+                            val host=this@NexusArtworkMetadataActivity
+                            val geometry=NexusFileDetails.readImageGeometry(host,uri)
+                                ?:return@runInterruptible false
+                            com.ailm.android.runtime.StandaloneRuntime.nexusRecordImageGeometry(
+                                registered,uri.toString(),geometry.first,geometry.second)
+                            true
+                        }
+                        if(recorded&&id==registered)revision++
+                    }catch(cancelled:CancellationException){throw cancelled}
+                    catch(_:Exception){/* Keep unverified geometry unknown. */}
+                }
+                BoxWithConstraints(Modifier.fillMaxSize().safeDrawingPadding()){
+                    val previewHeight=maxHeight*.30f
+                    Column(Modifier.fillMaxSize()){
                     Row(Modifier.fillMaxWidth().padding(horizontal=6.dp),verticalAlignment=Alignment.CenterVertically){
                         TextButton(onClick={finish()}){NexusActionMark("Back",NexusVisual.silver,22,"Return to artwork")}
                         Text(title,Modifier.weight(1f),maxLines=1,overflow=TextOverflow.Ellipsis)
@@ -76,20 +97,55 @@ class NexusArtworkMetadataActivity:ComponentActivity(){
                             }
                         }){Text("Analyse")}
                     }
+                    // Keep the selected artwork visible with its metadata,
+                    // including while Core registration/analysis is pending.
+                    MetadataArtworkPreview(uri,title,Modifier.fillMaxWidth().height(previewHeight))
                     if(analysing)LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp))
                     if(status.isNotBlank())Text(status,Modifier.padding(horizontal=12.dp,vertical=5.dp),
                         style=MaterialTheme.typography.bodySmall)
                     Box(Modifier.weight(1f).fillMaxWidth()){
                         if(id>0)NexusCoreArtworkMetadata(id,revision){finish()}
                         else Column(Modifier.align(Alignment.Center),horizontalAlignment=Alignment.CenterHorizontally){
-                            if(error==null)CircularProgressIndicator()
-                            else{
+                            if(error==null){
+                                CircularProgressIndicator()
+                                Text("Opening artwork metadata",Modifier.padding(12.dp),
+                                    style=MaterialTheme.typography.bodySmall)
+                            }else{
                                 Text(error.orEmpty(),Modifier.padding(16.dp))
-                                TextButton(onClick={retry++}){Text("Retry")}
+                                TextButton(onClick={retry++}){Text("Retry metadata")}
                             }
                         }
                     }
                 }
+                }
+            }
+        }
+    }
+}
+
+private data class MetadataPreviewState(val bitmap:Bitmap?=null,val unavailable:Boolean=false)
+
+/** Use the same account-scoped, revision-checked preview pipeline as browsing. */
+@Composable
+private fun MetadataArtworkPreview(uri:Uri,title:String,modifier:Modifier){
+    val app=LocalContext.current.applicationContext
+    var retry by remember(uri){mutableIntStateOf(0)}
+    val preview by key(uri,retry){produceState(MetadataPreviewState(),uri,retry){
+        try{
+            NexusMediaPreviews.progressive(app,uri,onPreview={value=MetadataPreviewState(bitmap=it)})
+            if(value.bitmap==null)value=MetadataPreviewState(unavailable=true)
+        }catch(cancelled:CancellationException){throw cancelled}
+        catch(_:Exception){if(value.bitmap==null)value=MetadataPreviewState(unavailable=true)}
+        catch(_:OutOfMemoryError){if(value.bitmap==null)value=MetadataPreviewState(unavailable=true)}
+    }}
+    Box(modifier.background(NexusVisual.imageBackdrop),contentAlignment=Alignment.Center){
+        val bitmap=preview.bitmap
+        when{
+            bitmap!=null->Image(bitmap.asImageBitmap(),title,Modifier.fillMaxSize(),contentScale=ContentScale.Fit)
+            preview.unavailable->TextButton(onClick={retry++}){Text("Retry artwork preview")}
+            else->Column(horizontalAlignment=Alignment.CenterHorizontally){
+                CircularProgressIndicator(Modifier.size(24.dp),strokeWidth=2.dp)
+                Text("Loading artwork",style=MaterialTheme.typography.bodySmall,modifier=Modifier.padding(6.dp))
             }
         }
     }
