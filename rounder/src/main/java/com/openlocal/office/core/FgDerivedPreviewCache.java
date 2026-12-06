@@ -360,7 +360,60 @@ public final class FgDerivedPreviewCache {
         return load(context,identity,null,false);
     }
     public static InputStream open(Context context,String identity,Generator generator)throws Exception{
-        return resolve(context,identity,generator,entry->new FileInputStream(entry.file),false);
+        return open(context,identity,generator,false);
+    }
+    public static InputStream open(Context context,String identity,Generator generator,boolean quick)throws Exception{
+        return resolve(context,identity,generator,entry->new FileInputStream(entry.file),quick);
+    }
+    public static InputStream openCached(Context context,String identity)throws Exception{
+        return open(context,identity,null,false);
+    }
+
+    /** Persist only upgrade scheduling evidence, never URLs, error strings
+     * or credentials. A failed original read must not be repeated on every
+     * restart merely because a usable server thumbnail is smaller than HD. */
+    private static File upgradeFile(File dir,String key){return new File(webpDirectory(dir,key),key+".upgrade");}
+    private static long[] readUpgrade(File file){
+        if(!file.isFile())return new long[]{0L,0L};
+        try(DataInputStream input=new DataInputStream(new FileInputStream(file))){
+            if(input.readInt()!=1)return new long[]{0L,0L};
+            long time=input.readLong();int attempts=input.readInt();
+            return attempts>=1&&attempts<=20&&time>0?new long[]{time,attempts}:new long[]{0L,0L};
+        }catch(IOException invalid){return new long[]{0L,0L};}
+    }
+    public static long upgradeRetryAt(Context context,String identity)throws Exception{
+        String key=key(identity);int shard=shard(key);File dir=directory(context,shard);
+        return underFileLock(locks[shard],new File(dir,"cache.lock"),
+            ()->readUpgrade(upgradeFile(dir,key))[0]);
+    }
+    public static void recordUpgradeFailure(Context context,String identity,long providerRetryAt)throws Exception{
+        String key=key(identity);int shard=shard(key);File dir=directory(context,shard);
+        underFileLock(locks[shard],new File(dir,"cache.lock"),()->{
+            File target=upgradeFile(dir,key),bucket=target.getParentFile();
+            if(!bucket.isDirectory()&&!bucket.mkdirs()&&!bucket.isDirectory())return null;
+            long[] previous=readUpgrade(target);
+            int attempts=(int)Math.min(20,previous[1]+1);
+            long delay=Math.min(24L*60*60*1000L,5L*60*1000L*(1L<<Math.min(8,attempts-1)));
+            long retryAt=Math.max(System.currentTimeMillis()+delay,providerRetryAt);
+            File stage=File.createTempFile(key+".",".retry-part",bucket);
+            try{
+                try(FileOutputStream file=new FileOutputStream(stage);
+                    DataOutputStream out=new DataOutputStream(file)){
+                    out.writeInt(1);out.writeLong(retryAt);out.writeInt(attempts);
+                    out.flush();file.getFD().sync();
+                }
+                if(!stage.renameTo(target))throw new IOException("Cannot retain preview upgrade checkpoint");
+            }finally{stage.delete();}
+            return null;
+        });
+    }
+    public static void clearUpgradeFailure(Context context,String identity)throws Exception{
+        String key=key(identity);int shard=shard(key);File dir=directory(context,shard);
+        underFileLock(locks[shard],new File(dir,"cache.lock"),()->{
+            File file=upgradeFile(dir,key);
+            if(file.exists()&&!file.delete())throw new IOException("Cannot clear preview upgrade checkpoint");
+            return null;
+        });
     }
     /** Existence hint only: load/open still verify the checksum under lock. */
     public static boolean hasCached(Context context,String identity){

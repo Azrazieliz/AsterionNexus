@@ -830,6 +830,8 @@ public final class FgTeraboxClient {
         return rows;
     }
     public JSONArray listPage(String path,int page) throws Exception{
+        final String requestScope=metadataScope();
+        if(!requestScope.isEmpty())requireScope(requestScope);
         if(page<1||page>100000)throw new IllegalArgumentException("Page out of range");
         Map<String,String> args=new LinkedHashMap<>();
         args.put("dir",safePath(path));args.put("page",Integer.toString(page));
@@ -838,7 +840,11 @@ public final class FgTeraboxClient {
         JSONObject result=api("/api/list",args);
         JSONArray rows=result.optJSONArray("list");
         if(rows==null)throw new IOException("TeraBox did not return a file list");
-        rememberThumbnails(rows);
+        if(!requestScope.isEmpty()){
+            requireScope(requestScope);
+            rememberThumbnails(rows);
+            requireScope(requestScope);
+        }
         return rows;
     }
 
@@ -1294,7 +1300,12 @@ public final class FgTeraboxClient {
     public void invalidateVersionedThumbnail(String path,String revision)throws Exception{
         String scope=metadataScope();requireScope(scope);
         String safe=safePath(path);
-        FgProviderThumbnailStore.invalidate(app,cacheId(scope+":"+safe+":"+revision));
+        String version=revision==null?"":revision;
+        if(version.isEmpty()){
+            ThumbnailHint hint=thumbUrls.get(safe);
+            if(hint!=null&&scope.equals(hint.scope))version=hint.revision();
+        }
+        FgProviderThumbnailStore.invalidate(app,cacheId(scope+":"+safe+":"+version));
         thumbUrls.remove(safe);
         requireScope(scope);
     }

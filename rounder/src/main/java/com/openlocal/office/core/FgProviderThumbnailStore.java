@@ -56,10 +56,12 @@ final class FgProviderThumbnailStore {
                 boolean keep=false;
                 try{
                     try(FileOutputStream output=new FileOutputStream(stage)){
+                        // This intermediate representation is decoded by
+                        // the final shared preview encoder. Do not incur a
+                        // second lossy generation before that final encode.
                         Bitmap.CompressFormat format=android.os.Build.VERSION.SDK_INT>=30?
-                            (bitmap.hasAlpha()?Bitmap.CompressFormat.WEBP_LOSSLESS:Bitmap.CompressFormat.WEBP_LOSSY):
-                            Bitmap.CompressFormat.WEBP;
-                        if(!bitmap.compress(format,bitmap.hasAlpha()?100:97,output))
+                            Bitmap.CompressFormat.WEBP_LOSSLESS:Bitmap.CompressFormat.WEBP;
+                        if(!bitmap.compress(format,100,output))
                             throw new IOException("Provider WebP encoding failed");
                         output.getFD().sync();
                     }
@@ -74,7 +76,7 @@ final class FgProviderThumbnailStore {
         return locked(context,key,bucket->{
             File target=new File(bucket,key+".webp");
             if(durable&&valid(target,true))return new FileInputStream(target);
-            if(durable){
+            if(durable&&!new File(bucket,key+".reject-legacy").exists()){
                 File v4=new File(context.getFilesDir(),"terabox-thumbnails-v4");
                 File v3=new File(context.getCacheDir(),"terabox-thumbnails-v3");
                 for(File old:new File[]{new File(new File(v4,oldKey.substring(0,2)),oldKey+".jpg"),
@@ -85,6 +87,9 @@ final class FgProviderThumbnailStore {
                         stage=encode(old,bucket,key);
                         if(!stage.renameTo(target))throw new IOException("Provider preview migration failed");
                         if(!valid(target,true))throw new IOException("Migrated preview invalid");
+                        // The replacement is now complete and local. Reclaim
+                        // only the exact old cache file, not any other entry.
+                        old.delete();
                         return new FileInputStream(target);
                     }catch(InterruptedIOException interrupted){throw interrupted;}
                     catch(InterruptedException interrupted){Thread.currentThread().interrupt();throw interrupted;}
@@ -119,6 +124,12 @@ final class FgProviderThumbnailStore {
     static void invalidate(Context context,String key)throws Exception{
         locked(context,key,bucket->{
             File target=new File(bucket,key+".webp");
+            // Do not immediately resurrect the rejected representation
+            // from its pre-WebP migration alias on the next attempt.
+            File marker=new File(bucket,key+".reject-legacy");
+            if(!marker.exists()){
+                try(FileOutputStream out=new FileOutputStream(marker)){out.write(1);out.getFD().sync();}
+            }
             if(target.exists()&&!target.delete())throw new IOException("Invalid preview could not be removed");
             return null;
         });

@@ -189,6 +189,9 @@ public final class FgRounderOriginalPreviews {
             FgDerivedPreviewCache.identity("0".equals(objectId)?"":objectId,Long.toString(size),
                 Long.toString(FgCloudRevision.canonicalMillis(modified))):"";
         Bitmap quick=null;
+        boolean versioned=modified>0&&size>=0;
+        String upgradeIdentity=previewIdentity(scope,path,objectId,size,modified,true);
+        long retryAt=0L;
         try{
             for(int attempt=0;attempt<2;attempt++){
                 try(InputStream thumbnail=cloud.openVersionedThumbnail(path,parent,page,revision)){
@@ -213,6 +216,7 @@ public final class FgRounderOriginalPreviews {
                 }
             }
             if(quick!=null&&Math.max(quick.getWidth(),quick.getHeight())>=1080){
+                if(allowOriginal&&versioned)clearUpgrade(upgradeIdentity);
                 Bitmap result=quick;quick=null;
                 return new FgDerivedPreviewCache.Produced(result,modified>0&&size>=0);
             }
@@ -221,12 +225,20 @@ public final class FgRounderOriginalPreviews {
                     Bitmap result=still?original(path,size):FgRounderVideoPreviews.cloudFrame(cloud,path,size);
                     if(result!=null){
                         try{cloud.requireScope(scope);}catch(Exception changed){result.recycle();throw changed;}
-                        return new FgDerivedPreviewCache.Produced(result,modified>0&&size>=0);
+                        if(versioned)clearUpgrade(upgradeIdentity);
+                        return new FgDerivedPreviewCache.Produced(result,versioned);
                     }
                 }catch(InterruptedIOException interrupted){throw interrupted;}
                 catch(InterruptedException interrupted){Thread.currentThread().interrupt();throw interrupted;}
-                catch(FgProviderRateGate.RateLimitedException throttle){if(quick==null)throw throttle;}
+                catch(FgProviderRateGate.RateLimitedException throttle){
+                    retryAt=throttle.retryAtMs;
+                    if(quick==null){
+                        if(versioned)recordUpgrade(upgradeIdentity,retryAt);
+                        throw throttle;
+                    }
+                }
                 catch(Exception unavailable){cloud.requireScope(scope);FgDerivedPreviewCache.recordPreviewFailure(unavailable);}
+                if(versioned)recordUpgrade(upgradeIdentity,retryAt);
             }
             if(quick==null)throw new IOException("Original and provider preview unavailable");
             Bitmap result=quick;quick=null;
@@ -237,18 +249,37 @@ public final class FgRounderOriginalPreviews {
     private String previewIdentity(String scope,String path,String objectId,long size,long modified,boolean allowOriginal){
         return FgDerivedPreviewCache.cloudIdentity(scope,path,objectId,size,modified,allowOriginal?"visible":"server-only");
     }
+    private void recordUpgrade(String identity,long retryAt){
+        try{FgDerivedPreviewCache.recordUpgradeFailure(context,identity,retryAt);}
+        catch(Exception unavailable){android.util.Log.d("NexusPreview","Upgrade checkpoint unavailable");}
+    }
+    private void clearUpgrade(String identity){
+        try{FgDerivedPreviewCache.clearUpgradeFailure(context,identity);}
+        catch(Exception unavailable){android.util.Log.d("NexusPreview","Upgrade checkpoint cleanup deferred");}
+    }
+    private boolean upgradeDeferred(String identity){
+        try{return FgDerivedPreviewCache.upgradeRetryAt(context,identity)>System.currentTimeMillis();}
+        catch(Exception unavailable){return false;}
+    }
+    private static boolean hd(Bitmap image){return image!=null&&Math.max(image.getWidth(),image.getHeight())>=1080;}
+
     public Bitmap loadPreview(String path,long size,long modified,String objectId,String parent,int page,boolean allowOriginal)throws Exception{
         String scope=cloud.metadataScope();cloud.requireScope(scope);
         String fullIdentity=previewIdentity(scope,path,objectId,size,modified,true);
-        Bitmap result;
-        if(!allowOriginal){
-            // A previous full-quality generation may be the only persisted
-            // preview. A fresh process must be able to display it offline.
-            result=FgDerivedPreviewCache.loadCached(context,fullIdentity);
-            if(result!=null){cloud.requireScope(scope);return result;}
+        String quickIdentity=previewIdentity(scope,path,objectId,size,modified,false);
+        // Prefer a previously committed original-quality representation on
+        // either lane, even when the device is offline or storage is low.
+        Bitmap result=FgDerivedPreviewCache.loadCached(context,fullIdentity);
+        if(result==null){
+            Bitmap quick=FgDerivedPreviewCache.loadCached(context,quickIdentity);
+            boolean onlyQuick=!allowOriginal||hd(quick)||upgradeDeferred(fullIdentity);
+            if(onlyQuick&&quick!=null)result=quick;
+            else{
+                boolean sourceAllowed=!onlyQuick;
+                result=FgDerivedPreviewCache.load(context,sourceAllowed?fullIdentity:quickIdentity,
+                    ()->produce(path,size,modified,objectId,parent,page,sourceAllowed),!sourceAllowed);
+            }
         }
-        result=FgDerivedPreviewCache.load(context,previewIdentity(scope,path,objectId,size,modified,allowOriginal),
-            ()->produce(path,size,modified,objectId,parent,page,allowOriginal),!allowOriginal);
         cloud.requireScope(scope);return result;
     }
     public InputStream openPreview(String path,long size,long modified,String parent,int page,boolean allowOriginal)throws Exception{
@@ -256,8 +287,15 @@ public final class FgRounderOriginalPreviews {
     }
     public InputStream openPreview(String path,long size,long modified,String objectId,String parent,int page,boolean allowOriginal)throws Exception{
         String scope=cloud.metadataScope();cloud.requireScope(scope);
-        InputStream result=FgDerivedPreviewCache.open(context,previewIdentity(scope,path,objectId,size,modified,allowOriginal),
-            ()->produce(path,size,modified,objectId,parent,page,allowOriginal));
+        String fullIdentity=previewIdentity(scope,path,objectId,size,modified,true);
+        String quickIdentity=previewIdentity(scope,path,objectId,size,modified,false);
+        InputStream result=FgDerivedPreviewCache.openCached(context,fullIdentity);
+        if(result==null){
+            Bitmap quick=allowOriginal?FgDerivedPreviewCache.loadCached(context,quickIdentity):null;
+            boolean sourceAllowed=allowOriginal&&!hd(quick)&&!upgradeDeferred(fullIdentity);
+            result=FgDerivedPreviewCache.open(context,sourceAllowed?fullIdentity:quickIdentity,
+                ()->produce(path,size,modified,objectId,parent,page,sourceAllowed),!sourceAllowed);
+        }
         try{cloud.requireScope(scope);return result;}catch(Exception changed){result.close();throw changed;}
     }
 }
