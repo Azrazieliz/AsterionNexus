@@ -207,10 +207,18 @@ class NexusArtworkCatalogStore(private val database: LocalDatabase) {
                 if (!partial && rows.getInt(0) == generation && rows.getInt(2) == 0 && rows.getString(3) == policy)
                     rows.getString(1) else ""
             }
-            if (cursor.isEmpty()) db.execSQL(
-                "UPDATE nexus_artwork_catalog_accounts SET generation=?,cursor_path='',complete=0,rows_seen=0,policy=?,updated_at_ms=? WHERE account=?",
-                arrayOf(generation, policy, System.currentTimeMillis(), account),
-            )
+            if (cursor.isEmpty()) {
+                // A fresh complete pass must prove every surviving binding again,
+                // even if an earlier partial pass used this same generation.
+                if (!partial) db.execSQL(
+                    "UPDATE nexus_artwork_catalog_bindings SET seen_generation=0 WHERE account=?",
+                    arrayOf(account),
+                )
+                db.execSQL(
+                    "UPDATE nexus_artwork_catalog_accounts SET generation=?,cursor_path='',complete=0,rows_seen=0,policy=?,updated_at_ms=? WHERE account=?",
+                    arrayOf(generation, policy, System.currentTimeMillis(), account),
+                )
+            }
             db.setTransactionSuccessful()
             return cursor
         } finally { db.endTransaction() }
@@ -232,11 +240,12 @@ class NexusArtworkCatalogStore(private val database: LocalDatabase) {
         var conflicts = 0
         db.beginTransactionNonExclusive()
         try {
-            val current = db.rawQuery(
-                "SELECT 1 FROM nexus_artwork_catalog_accounts WHERE account=? AND authorized=1 AND generation=? AND cursor_path=? AND complete=0",
+            val intakePolicy = db.rawQuery(
+                "SELECT policy FROM nexus_artwork_catalog_accounts WHERE account=? AND authorized=1 AND generation=? AND cursor_path=? AND complete=0",
                 arrayOf(account, generation.toString(), after),
-            ).use { it.moveToFirst() }
-            check(current) { "Catalogue cursor or authorization changed" }
+            ).use { if (it.moveToFirst()) it.getString(0) else null }
+            check(intakePolicy != null) { "Catalogue cursor or authorization changed" }
+            val seenGeneration = if (intakePolicy.startsWith("complete\n")) generation else -generation
             for (entry in entries) {
                 if (!keepGoing() || Thread.currentThread().isInterrupted) throw InterruptedIOException("Catalogue preparation interrupted")
                 require(entry.bytes > 0 && entry.filename.isNotBlank() && entry.mime.startsWith("image/"))
@@ -261,7 +270,7 @@ class NexusArtworkCatalogStore(private val database: LocalDatabase) {
                     excluded++
                     for (conflict in bindings) db.execSQL(
                         "UPDATE nexus_artwork_catalog_bindings SET authorized=0,conflicted=1,seen_generation=? WHERE image_id=?",
-                        arrayOf(generation, conflict.id),
+                        arrayOf(seenGeneration, conflict.id),
                     )
                     db.execSQL("INSERT OR REPLACE INTO nexus_artwork_catalog_conflicts(account,path,remote_id,reason,updated_at_ms) VALUES(?,?,?,?,?)",
                         arrayOf(account, entry.path, entry.remoteId, "Provider identity changed; previous recognition retained", timestamp))
@@ -275,7 +284,7 @@ class NexusArtworkCatalogStore(private val database: LocalDatabase) {
                     excluded++
                     if (binding != null) db.execSQL(
                         "UPDATE nexus_artwork_catalog_bindings SET authorized=0,seen_generation=? WHERE image_id=?",
-                        arrayOf(generation, binding.id),
+                        arrayOf(seenGeneration, binding.id),
                     )
                     continue
                 }
@@ -310,7 +319,7 @@ class NexusArtworkCatalogStore(private val database: LocalDatabase) {
                 val values = ContentValues().apply {
                     put("image_id", result.imageId); put("account", account); put("path", entry.path)
                     put("remote_id", entry.remoteId.takeIf { it > 0 } ?: binding?.remoteId ?: 0L)
-                    put("checksum", entry.checksum); put("seen_generation", generation); put("authorized", 1); put("conflicted", 0)
+                    put("checksum", entry.checksum); put("seen_generation", seenGeneration); put("authorized", 1); put("conflicted", 0)
                 }
                 check(db.insertWithOnConflict("nexus_artwork_catalog_bindings", null, values, SQLiteDatabase.CONFLICT_REPLACE) > 0) {
                     "Catalogue binding could not be saved"
