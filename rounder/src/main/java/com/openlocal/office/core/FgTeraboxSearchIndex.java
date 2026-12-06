@@ -54,7 +54,7 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
         this(context,cloud,null,listener);
     }
     public FgTeraboxSearchIndex(Context context,FgTeraboxClient cloud,String scope,Listener listener) {
-        super(context.getApplicationContext(),"rounder-terabox-search-v1.db",null,8);
+        super(context.getApplicationContext(),"rounder-terabox-search-v1.db",null,9);
         this.cloud=cloud;
         this.context=context.getApplicationContext();
         this.boundScope=scope;
@@ -62,8 +62,8 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
         setWriteAheadLoggingEnabled(true);
     }
     @Override public void onCreate(SQLiteDatabase db) {
-        db.execSQL("CREATE TABLE accounts (scope TEXT PRIMARY KEY, active INTEGER NOT NULL DEFAULT 0, building INTEGER NOT NULL DEFAULT 0, indexed INTEGER NOT NULL DEFAULT 0, error TEXT, completed_at INTEGER NOT NULL DEFAULT 0)");
-        db.execSQL("CREATE TABLE objects (scope TEXT NOT NULL, generation INTEGER NOT NULL, path TEXT NOT NULL, name TEXT NOT NULL, needle TEXT NOT NULL, kind TEXT NOT NULL, folder INTEGER NOT NULL, size INTEGER, modified INTEGER, parent TEXT NOT NULL, checksum TEXT, listing_page INTEGER NOT NULL DEFAULT 1, preview_missing INTEGER NOT NULL DEFAULT 0, fs_id INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(scope,generation,path))");
+        db.execSQL("CREATE TABLE accounts (scope TEXT PRIMARY KEY, active INTEGER NOT NULL DEFAULT 0, building INTEGER NOT NULL DEFAULT 0, indexed INTEGER NOT NULL DEFAULT 0, error TEXT, completed_at INTEGER NOT NULL DEFAULT 0, intake_revision INTEGER NOT NULL DEFAULT 0, scan_retry_at INTEGER NOT NULL DEFAULT 0)");
+        db.execSQL("CREATE TABLE objects (scope TEXT NOT NULL, generation INTEGER NOT NULL, path TEXT NOT NULL, name TEXT NOT NULL, needle TEXT NOT NULL, kind TEXT NOT NULL, folder INTEGER NOT NULL, size INTEGER, modified INTEGER, parent TEXT NOT NULL, checksum TEXT, listing_page INTEGER NOT NULL DEFAULT 1, preview_missing INTEGER NOT NULL DEFAULT 0, fs_id INTEGER NOT NULL DEFAULT 0, intake_revision INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(scope,generation,path))");
         db.execSQL("CREATE INDEX objects_lookup ON objects(scope,generation,needle)");
         db.execSQL("CREATE INDEX objects_type ON objects(scope,generation,kind)");
         db.execSQL("CREATE INDEX objects_home_recency ON objects(scope,generation,kind,modified DESC,path)");
@@ -72,6 +72,8 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
         db.execSQL("CREATE INDEX objects_candidates ON objects(scope,generation,needle,size)");
         db.execSQL("CREATE TABLE pending (scope TEXT NOT NULL, generation INTEGER NOT NULL, path TEXT NOT NULL, page INTEGER NOT NULL, attempts INTEGER NOT NULL DEFAULT 0, retry_at INTEGER NOT NULL DEFAULT 0, error TEXT, PRIMARY KEY(scope,generation,path))");
         db.execSQL("CREATE INDEX pending_due ON pending(scope,generation,retry_at,path)");
+        db.execSQL("CREATE INDEX pending_failed ON pending(scope,generation,retry_at,path) WHERE attempts>0");
+        db.execSQL("CREATE INDEX objects_artwork_delta ON objects(scope,generation,kind,intake_revision,path)");
         db.execSQL("CREATE INDEX objects_preview ON objects(scope,generation,kind,preview_missing)");
         db.execSQL("CREATE TABLE preview_marks (scope TEXT NOT NULL, path TEXT NOT NULL, marked INTEGER NOT NULL DEFAULT 1, PRIMARY KEY(scope,path))");
     }
@@ -110,22 +112,48 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
             db.execSQL("ALTER TABLE pending ADD COLUMN error TEXT");
             db.execSQL("CREATE INDEX IF NOT EXISTS pending_due ON pending(scope,generation,retry_at,path)");
         }
+        if(oldVersion<9){
+            db.execSQL("ALTER TABLE accounts ADD COLUMN intake_revision INTEGER NOT NULL DEFAULT 0");
+            db.execSQL("ALTER TABLE accounts ADD COLUMN scan_retry_at INTEGER NOT NULL DEFAULT 0");
+            db.execSQL("ALTER TABLE objects ADD COLUMN intake_revision INTEGER NOT NULL DEFAULT 0");
+            db.execSQL("CREATE INDEX IF NOT EXISTS pending_failed ON pending(scope,generation,retry_at,path) WHERE attempts>0");
+            db.execSQL("CREATE INDEX IF NOT EXISTS objects_artwork_delta ON objects(scope,generation,kind,intake_revision,path)");
+        }
     }
     private static final class State {
         int active,building;
-        long indexed,completedAt;
+        long indexed,completedAt,intakeRevision,scanRetryAt;
         String error="";
     }
     private static State state(SQLiteDatabase db,String scope) {
         State s=new State();
-        try(Cursor c=db.rawQuery("SELECT active,building,indexed,error,completed_at FROM accounts WHERE scope=?",
+        try(Cursor c=db.rawQuery("SELECT active,building,indexed,error,completed_at,intake_revision,scan_retry_at FROM accounts WHERE scope=?",
                 new String[]{scope})){
             if(c.moveToFirst()){
                 s.active=c.getInt(0);s.building=c.getInt(1);
                 s.indexed=c.getLong(2);s.error=c.isNull(3)?"":c.getString(3);s.completedAt=c.getLong(4);
+                s.intakeRevision=c.getLong(5);s.scanRetryAt=c.getLong(6);
             }
         }
         return s;
+    }
+    /** Account-local monotonic intake revision. Commit it with the metadata
+     * mutation, not with network request dispatch. Never infer sequence from
+     * filename ordering or a wall clock that can move backwards. */
+    private static long advanceRevision(SQLiteDatabase db,String scope){
+        db.execSQL("UPDATE accounts SET intake_revision=intake_revision+1 WHERE scope=?",new Object[]{scope});
+        return android.database.DatabaseUtils.longForQuery(db,"SELECT intake_revision FROM accounts WHERE scope=?",new String[]{scope});
+    }
+    private static String deferredPageMessage(SQLiteDatabase db,String scope,int generation){
+        String[] args={scope,Integer.toString(generation)};
+        long count=android.database.DatabaseUtils.longForQuery(db,
+            "SELECT COUNT(*) FROM pending WHERE scope=? AND generation=? AND attempts>0",args);
+        if(count==0)return "";
+        String reason="";
+        try(Cursor row=db.rawQuery("SELECT error FROM pending WHERE scope=? AND generation=? AND attempts>0 ORDER BY retry_at,path LIMIT 1",args)){
+            if(row.moveToFirst()&&!row.isNull(0))reason=row.getString(0);
+        }
+        return count+" folder page(s) awaiting retry"+(reason.isEmpty()?"":" · "+reason);
     }
     private static final class Task {
         final String path;
@@ -186,7 +214,7 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
                 db.execSQL("UPDATE pending SET attempts=?,retry_at=?,error=? WHERE scope=? AND generation=? AND path=? AND page=?",
                     new Object[]{Math.min(30,task.attempts+1),now+delay,safeCatalogFailure(error),scope,generation,task.path,task.page});
                 db.execSQL("UPDATE accounts SET error=? WHERE scope=? AND building=?",
-                    new Object[]{pendingMessage(pendingStatus(db,scope,generation)),scope,generation});
+                    new Object[]{deferredPageMessage(db,scope,generation),scope,generation});
             }
             db.setTransactionSuccessful();
         }finally{db.endTransaction();}
@@ -228,7 +256,7 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
                 if(!closed&&!scan(scope,force,()->true,Integer.MAX_VALUE,Long.MAX_VALUE)){
                     State snapshot=state(getReadableDatabase(),scope);
                     PendingStatus pending=pendingStatus(getReadableDatabase(),scope,snapshot.building);
-                    if(pending.count>0)rateRetry=Math.max(System.currentTimeMillis()+1000L,pending.nextRetry);
+                    if(pending.count>0)rateRetry=Math.max(Math.max(System.currentTimeMillis()+1000L,pending.nextRetry),snapshot.scanRetryAt);
                 }
             }
             catch(Exception e){
@@ -273,6 +301,7 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
         State s=state(db,scope);
         long now=System.currentTimeMillis();
         boolean fresh=s.completedAt>0&&s.completedAt<=now&&now-s.completedAt<REFRESH_MS;
+        if(s.scanRetryAt>now){progress(scope,true);return false;}
         if(s.building==0 && s.active>0 && !force && fresh){progress(scope,true);return true;}
         int generation=s.building;
         // Resume an interrupted scan even when a view explicitly requests
@@ -281,8 +310,13 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
             generation=Math.max(s.active,s.building)+1;
             db.beginTransactionNonExclusive();
             try{
-                db.execSQL("INSERT OR REPLACE INTO accounts(scope,active,building,indexed,error,completed_at) VALUES(?,?,?,?,NULL,?)",
-                    new Object[]{scope,s.active,generation,0,s.completedAt});
+                // Retain the monotonic revision across generations.
+                State latest=state(db,scope);
+                if(latest.building>0||latest.active!=s.active){db.setTransactionSuccessful();return false;}
+                db.execSQL("INSERT OR IGNORE INTO accounts(scope) VALUES(?)",new Object[]{scope});
+                db.execSQL("UPDATE accounts SET active=?,building=?,indexed=0,error=NULL,completed_at=?,scan_retry_at=0 WHERE scope=?",
+                    new Object[]{s.active,generation,s.completedAt,scope});
+                advanceRevision(db,scope);
                 db.execSQL("DELETE FROM objects WHERE scope=? AND generation<>?",new Object[]{scope,s.active});
                 db.execSQL("DELETE FROM pending WHERE scope=?",new Object[]{scope});
                 db.execSQL("INSERT INTO pending(scope,generation,path,page) VALUES(?,?,?,?)",
@@ -319,7 +353,11 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
                 deferPage(db,scope,generation,task,failure);
                 // Avoid hammering the provider if an apparently folder-local
                 // error is in fact an account-wide outage.
-                if(++consecutiveFailures>=4){progress(scope,true);return false;}
+                if(++consecutiveFailures>=4){
+                    db.execSQL("UPDATE accounts SET scan_retry_at=? WHERE scope=? AND building=?",
+                        new Object[]{System.currentTimeMillis()+60_000L,scope,generation});
+                    progress(scope,true);return false;
+                }
             }
             processedPages++;
             progress(scope,false);
@@ -344,7 +382,7 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
             long count=android.database.DatabaseUtils.longForQuery(db,
                 "SELECT COUNT(*) FROM objects WHERE scope=? AND generation=?",
                 new String[]{scope,Integer.toString(generation)});
-            db.execSQL("UPDATE accounts SET active=?,building=0,indexed=?,error=NULL,completed_at=? WHERE scope=? AND building=?",
+            db.execSQL("UPDATE accounts SET active=?,building=0,indexed=?,error=NULL,completed_at=?,scan_retry_at=0 WHERE scope=? AND building=?",
                 new Object[]{generation,count,System.currentTimeMillis(),scope,generation});
             db.execSQL("DELETE FROM objects WHERE scope=? AND generation<>?",
                 new Object[]{scope,generation});
@@ -364,8 +402,9 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
             if(!taskCurrent(db,scope,generation,task)){db.setTransactionSuccessful();return;}
             if(rows.length()>FgTeraboxClient.pageSize())throw new IncompleteListing();
             Set<String> pagePaths=new java.util.HashSet<>();
+            long revision=advanceRevision(db,scope);
             SQLiteStatement put=db.compileStatement(
-                "INSERT OR REPLACE INTO objects(scope,generation,path,name,needle,kind,folder,size,modified,parent,checksum,listing_page,preview_missing,fs_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)");
+                "INSERT OR REPLACE INTO objects(scope,generation,path,name,needle,kind,folder,size,modified,parent,checksum,listing_page,preview_missing,fs_id,intake_revision) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)");
             SQLiteStatement queue=db.compileStatement(
                 "INSERT OR IGNORE INTO pending(scope,generation,path,page) VALUES(?,?,?,1)");
             int admitted=0;
@@ -409,6 +448,7 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
                     put.bindLong(12,task.page);
                     put.bindLong(13,FgTeraboxClient.previewUnavailable(raw)?1:0);
                     put.bindLong(14,Math.max(0L,raw.optLong("fs_id",0L)));
+                    put.bindLong(15,revision);
                     put.executeInsert();
                     admitted++;
                     if(folder){
@@ -427,7 +467,7 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
                     new Object[]{task.page+1,scope,generation,task.path});
             }
             db.execSQL("UPDATE accounts SET indexed=indexed+?,error=? WHERE scope=? AND building=?",
-                new Object[]{admitted,pendingMessage(pendingStatus(db,scope,generation)),scope,generation});
+                new Object[]{admitted,deferredPageMessage(db,scope,generation),scope,generation});
             db.setTransactionSuccessful();
         }finally{db.endTransaction();}
     }
@@ -459,8 +499,9 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
         public final int generation;
         public final boolean complete;
         public final String reason;
-        ArtworkCatalogSlice(int generation,boolean complete,String reason){
-            this.generation=generation;this.complete=complete;this.reason=reason;
+        public final long revision;
+        ArtworkCatalogSlice(int generation,boolean complete,String reason,long revision){
+            this.generation=generation;this.complete=complete;this.reason=reason;this.revision=revision;
         }
     }
     private static String safeCatalogFailure(Exception error){
@@ -504,17 +545,40 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
                 throw new java.io.InterruptedIOException("Catalogue preparation interrupted");
             State current=state(getReadableDatabase(),scope);
             int generation=current.building>0?current.building:current.active;
-            boolean complete=finished&&current.active>0&&current.building==0;
+            long now=System.currentTimeMillis();
+            boolean fresh=current.completedAt>0&&current.completedAt<=now&&now-current.completedAt<REFRESH_MS;
+            boolean complete=(finished||fresh)&&current.active>0&&current.building==0&&current.error.isEmpty();
             if(!complete&&!current.error.isEmpty())reason=current.error;
-            return new ArtworkCatalogSlice(generation,complete,complete?"":reason);
+            return new ArtworkCatalogSlice(generation,complete,complete?"":reason,current.intakeRevision);
         }finally{if(acquired)lease.unlock();}
     }
     public boolean artworkCatalogComplete(int generation)throws java.io.IOException{
+        return artworkCatalogComplete(generation,-1L);
+    }
+    public boolean artworkCatalogComplete(int generation,long revision)throws java.io.IOException{
         String scope=connectedScope();
         if(scope.isEmpty())return false;
         cloud.requireScope(scope);
         State s=state(getReadableDatabase(),scope);
-        return generation>0&&s.active==generation&&s.building==0;
+        return generation>0&&s.active==generation&&s.building==0&&s.completedAt>0&&
+            s.error.isEmpty()&&(revision<0||s.intakeRevision==revision);
+    }
+    /** The absence reconciliation must not race a live catalogue mutation.
+     * Hold the existing SQLite writer lease only for the short Core commit;
+     * never hold it over provider I/O or image processing. */
+    public boolean finalizeArtworkCatalog(int generation,long revision,Runnable commit)throws java.io.IOException{
+        String scope=connectedScope();if(scope.isEmpty())return false;
+        cloud.requireScope(scope);
+        SQLiteDatabase db=getWritableDatabase();db.beginTransactionNonExclusive();
+        try{
+            State s=state(db,scope);
+            if(generation<=0||s.active!=generation||s.building!=0||s.completedAt<=0||
+                !s.error.isEmpty()||s.intakeRevision!=revision)return false;
+            cloud.requireScope(scope);
+            commit.run();
+            db.setTransactionSuccessful();
+            return true;
+        }finally{db.endTransaction();}
     }
     private boolean readableArtworkGeneration(String scope,int generation,boolean partial){
         State s=state(getReadableDatabase(),scope);
@@ -522,11 +586,11 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
     }
     public static final class ArtworkMetadata {
         public final String path,name,parent,checksum;
-        public final long size,modified,fsId;
+        public final long size,modified,fsId,revision;
         ArtworkMetadata(Cursor row){
             path=row.getString(0);name=row.getString(1);parent=row.getString(2);
             size=row.getLong(3);modified=row.getLong(4);fsId=row.getLong(5);
-            checksum=row.isNull(6)?"":row.getString(6);
+            checksum=row.isNull(6)?"":row.getString(6);revision=row.getLong(7);
         }
     }
     /** Full-catalogue keyset page, independent of the visible search-page cap.
@@ -543,7 +607,7 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
             throw new java.io.IOException("Catalogue snapshot changed; retry metadata preparation");
         ArrayList<ArtworkMetadata> result=new ArrayList<>();
         try(Cursor rows=getReadableDatabase().rawQuery(
-                "SELECT path,name,parent,size,modified,fs_id,checksum FROM objects WHERE scope=? AND generation=? AND kind='image' AND folder=0 AND size>0 AND path>? ORDER BY path COLLATE BINARY LIMIT ?",
+                "SELECT path,name,parent,size,modified,fs_id,checksum,intake_revision FROM objects WHERE scope=? AND generation=? AND kind='image' AND folder=0 AND size>0 AND path>? ORDER BY path COLLATE BINARY LIMIT ?",
                 new String[]{scope,Integer.toString(generation),afterPath==null?"":afterPath,Integer.toString(Math.max(1,Math.min(256,limit)))})){
             while(rows.moveToNext())result.add(new ArtworkMetadata(rows));
         }
@@ -552,6 +616,31 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
             throw new java.io.IOException("Catalogue snapshot changed; retry metadata preparation");
         return result;
     }
+    /** Growing catalogues are ordered by committed mutation revision first.
+     * A later page may contain a name that sorts before all earlier paths. */
+    public java.util.List<ArtworkMetadata> artworkMetadataDeltaPage(int generation,long afterRevision,String afterPath,int limit)throws java.io.IOException{
+        String scope=connectedScope();
+        if(scope.isEmpty())throw new java.io.IOException("Catalogue account unavailable");
+        cloud.requireScope(scope);
+        if(!readableArtworkGeneration(scope,generation,true))
+            throw new java.io.IOException("Catalogue snapshot changed; retry metadata preparation");
+        ArrayList<ArtworkMetadata> result=new ArrayList<>();
+        String seq=Long.toString(afterRevision);
+        try(Cursor rows=getReadableDatabase().rawQuery(
+                "SELECT path,name,parent,size,modified,fs_id,checksum,intake_revision FROM objects "+
+                "WHERE scope=? AND generation=? AND kind='image' AND folder=0 AND size>0 "+
+                "AND (intake_revision>? OR (intake_revision=? AND path>?)) "+
+                "ORDER BY intake_revision,path COLLATE BINARY LIMIT ?",
+                new String[]{scope,Integer.toString(generation),seq,seq,afterPath==null?"":afterPath,
+                    Integer.toString(Math.max(1,Math.min(256,limit)))})){
+            while(rows.moveToNext())result.add(new ArtworkMetadata(rows));
+        }
+        cloud.requireScope(scope);
+        if(!readableArtworkGeneration(scope,generation,true))
+            throw new java.io.IOException("Catalogue snapshot changed; retry metadata preparation");
+        return result;
+    }
+
     private static String category(String name) {
         String n=name.toLowerCase(Locale.ROOT);
         if(n.matches(".*\\.(cbz|cbr)$"))return "comic";
@@ -742,8 +831,11 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
         int touched=0;
         db.beginTransactionNonExclusive();
         try{
+            State latest=state(db,scope);
+            if(gen!=(latest.active>0?latest.active:latest.building)){db.setTransactionSuccessful();return 0;}
+            long revision=-1L;
             SQLiteStatement put=db.compileStatement(
-                "INSERT OR REPLACE INTO objects(scope,generation,path,name,needle,kind,folder,size,modified,parent,checksum,listing_page,preview_missing,fs_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)");
+                "INSERT OR REPLACE INTO objects(scope,generation,path,name,needle,kind,folder,size,modified,parent,checksum,listing_page,preview_missing,fs_id,intake_revision) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)");
             try{
                 for(int i=0;i<listing.length();i++){
                     JSONObject raw=listing.optJSONObject(i);
@@ -770,7 +862,20 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
                     else put.bindNull(11);
                     put.bindLong(12,page);
                     put.bindLong(13,FgTeraboxClient.previewUnavailable(raw)?1:0);
-                    put.bindLong(14,Math.max(0L,raw.optLong("fs_id",0L)));
+                    long remoteId=Math.max(0L,raw.optLong("fs_id",0L));
+                    put.bindLong(14,remoteId);
+                    // Repeated browsing of an identical page must not
+                    // invalidate a complete intake or enqueue unchanged rows.
+                    long existing=-1L;
+                    try(Cursor match=db.rawQuery("SELECT intake_revision FROM objects WHERE scope=? AND generation=? AND path=? "+
+                        "AND name=? AND kind=? AND folder=? AND size=? AND modified=? AND parent=? AND COALESCE(checksum,'')=? AND fs_id=?",
+                        new String[]{scope,Integer.toString(gen),path,name,isFolder?"folder":category(name),
+                            isFolder?"1":"0",Long.toString(row.optLong("size",-1)),Long.toString(row.optLong("modified",0)),
+                            directory,checksum.matches("[0-9a-f]{32}")?checksum:"",Long.toString(remoteId)})){
+                        if(match.moveToFirst())existing=match.getLong(0);
+                    }
+                    if(existing<0&&revision<0)revision=advanceRevision(db,scope);
+                    put.bindLong(15,existing>=0?existing:revision);
                     put.executeInsert();
                     touched++;
                 }
@@ -1006,6 +1111,7 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
             db.execSQL("DELETE FROM objects WHERE "+where,args);
             db.execSQL("DELETE FROM preview_marks WHERE "+where,args);
             db.execSQL("DELETE FROM pending WHERE "+where,args);
+            db.execSQL("UPDATE accounts SET completed_at=0,intake_revision=intake_revision+1 WHERE scope=?",new Object[]{expectedScope});
             db.setTransactionSuccessful();
         }finally{db.endTransaction();}
     }
@@ -1022,17 +1128,18 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
             "substr(path,length(?)+1,1)='/'";
         db.beginTransactionNonExclusive();
         try{
+            long revision=advanceRevision(db,expectedScope);
             // SQL expressions use original row values; descendants first
             // avoids temporarily hiding them behind a renamed parent.
             db.execSQL("UPDATE objects SET "+
                 "path=? || substr(path,length(?)+1),"+
                 "parent=CASE WHEN parent=? THEN ? ELSE "+
-                "? || substr(parent,length(?)+1) END WHERE "+childWhere,
+                "? || substr(parent,length(?)+1) END,intake_revision=? WHERE "+childWhere,
                 new Object[]{newPath,oldPath,oldPath,newPath,
-                    newPath,oldPath,expectedScope,oldPath,oldPath,oldPath});
-            db.execSQL("UPDATE objects SET path=?,parent=?,name=?,needle=? "+
+                    newPath,oldPath,revision,expectedScope,oldPath,oldPath,oldPath});
+            db.execSQL("UPDATE objects SET path=?,parent=?,name=?,needle=?,intake_revision=? "+
                 "WHERE scope=? AND path=?",
-                new Object[]{newPath,parent,name,name.toLowerCase(Locale.ROOT),
+                new Object[]{newPath,parent,name,name.toLowerCase(Locale.ROOT),revision,
                     expectedScope,oldPath});
             db.execSQL("UPDATE preview_marks SET "+
                 "path=? || substr(path,length(?)+1) WHERE "+childWhere,
@@ -1044,6 +1151,7 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
                 new Object[]{newPath,oldPath,expectedScope,oldPath,oldPath,oldPath});
             db.execSQL("UPDATE pending SET path=? WHERE scope=? AND path=?",
                 new Object[]{newPath,expectedScope,oldPath});
+            db.execSQL("UPDATE accounts SET completed_at=0 WHERE scope=?",new Object[]{expectedScope});
             db.setTransactionSuccessful();
         }finally{db.endTransaction();}
     }
@@ -1059,8 +1167,15 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
         try{
             SQLiteDatabase db=getWritableDatabase();
             String scope=connectedScope();if(scope.isEmpty())return;
-            for(String table:new String[]{"objects","pending","accounts","preview_marks"})
-                db.execSQL("DELETE FROM "+table+" WHERE scope=?",new Object[]{scope});
+            db.beginTransactionNonExclusive();
+            try{
+                for(String table:new String[]{"objects","pending","preview_marks"})
+                    db.execSQL("DELETE FROM "+table+" WHERE scope=?",new Object[]{scope});
+                // Keep the generation serial/revision so old Core cursors
+                // can never accidentally apply to a rebuilt empty cache.
+                db.execSQL("UPDATE accounts SET active=MAX(active,building),building=0,indexed=0,error=NULL,completed_at=0,scan_retry_at=0,intake_revision=intake_revision+1 WHERE scope=?",new Object[]{scope});
+                db.setTransactionSuccessful();
+            }finally{db.endTransaction();}
         }catch(Exception ignored){}
     }
 }

@@ -2,6 +2,7 @@ package com.asterion.nexus
 
 import android.content.Context
 import com.ailm.android.runtime.NexusArtworkCatalogEntry
+import com.ailm.android.runtime.NexusArtworkCatalogStore
 import com.ailm.android.runtime.StandaloneRuntime
 import com.openlocal.office.core.FgTeraboxClient
 import com.openlocal.office.core.FgTeraboxDocumentsProvider
@@ -68,21 +69,37 @@ object NexusArtworkCatalogBridge {
                         return@use
                     }
                     generation = snapshot.toLong()
-                    var cursor = store.beginAccount(account, snapshot, partial = !slice.complete)
-                    while (true) {
+                    if(slice.complete&&store.accountAlreadyComplete(account,snapshot,slice.revision)&&
+                        index.artworkCatalogComplete(snapshot,slice.revision)){
+                        completed++
+                        return@use
+                    }
+                    var cursor = if(slice.complete)store.beginAccount(account,snapshot,sourceRevision=slice.revision) else ""
+                    var delta = if(!slice.complete)store.beginDeltaAccount(account,snapshot) else null
+                    // Bound Core intake independently from provider scanning.
+                    // A previously committed large catalogue cannot consume
+                    // the entire automation worker before any inference.
+                    val intakeDeadline=android.os.SystemClock.elapsedRealtime()+12_000L
+                    var pages=0
+                    var exhausted=false
+                    while (pages<16&&android.os.SystemClock.elapsedRealtime()<intakeDeadline) {
                         if (!allowed()) throw InterruptedIOException("Catalogue preparation interrupted or account disconnected")
-                        val page = index.artworkMetadataPage(snapshot, cursor, 256, !slice.complete)
-                        if (page.isEmpty()) break
+                        if(slice.complete&&!index.artworkCatalogComplete(snapshot,slice.revision))break
+                        val page = if(delta!=null)index.artworkMetadataDeltaPage(snapshot,delta.revision,delta.path,256)
+                            else index.artworkMetadataPage(snapshot,cursor,256)
+                        if (page.isEmpty()){exhausted=true;break}
                         val entries = page.map { item ->
                             NexusArtworkCatalogEntry(account, item.path, item.fsId,
                                 FgTeraboxDocumentsProvider.uriForAccount(account, item.path, item.size).toString(),
                                 FgTeraboxDocumentsProvider.folderUriForAccount(account, "/").toString(),
                                 FgTeraboxDocumentsProvider.folderUriForAccount(account, item.parent).toString(),
                                 item.name, FgTeraboxClient.mime(item.name), item.size, item.modified, item.checksum,
-                                NexusFolderPolicy.visible("Gallery", item.path, FgTeraboxClient.mime(item.name), false))
+                                NexusFolderPolicy.visible("Gallery", item.path, FgTeraboxClient.mime(item.name), false),item.revision)
                         }
-                        val result = store.importPage(account, snapshot, cursor, entries, ::allowed)
-                        cursor = result.cursor
+                        val result = if(delta!=null)store.importDeltaPage(account,snapshot,delta,entries,::allowed)
+                            else store.importPage(account,snapshot,cursor,entries,::allowed)
+                        if(delta!=null)delta=NexusArtworkCatalogStore.DeltaCursor.parse(result.cursor) else cursor=result.cursor
+                        pages++
                         registered += result.registered
                         changed += result.changed
                         excluded += result.excluded
@@ -91,11 +108,16 @@ object NexusArtworkCatalogBridge {
                         save("preparing")
                     }
                     if (!allowed()) throw InterruptedIOException("Catalogue preparation interrupted or account disconnected")
-                    if(slice.complete && index.artworkCatalogComplete(snapshot)){
-                        store.finishAccount(account, snapshot)
+                    if(slice.complete && exhausted && index.finalizeArtworkCatalog(snapshot,slice.revision) {
+                            if(!allowed())throw InterruptedIOException("Catalogue preparation interrupted")
+                            store.finishAccount(account,snapshot,slice.revision)
+                        }){
                         completed++
                     }else{
-                        failures += slice.reason.ifBlank { "Catalogue changed during intake; reconciliation pending" }
+                        failures += slice.reason.ifBlank {
+                            if(!exhausted&&pages>0)"Committed artwork metadata intake checkpoint retained; more rows remain"
+                            else "Catalogue changed during intake; reconciliation pending"
+                        }
                     }
                     save("preparing")
                 }

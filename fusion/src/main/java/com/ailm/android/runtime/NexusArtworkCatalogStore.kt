@@ -22,6 +22,7 @@ data class NexusArtworkCatalogEntry(
     val modifiedAtMs: Long,
     val checksum: String = "",
     val eligible: Boolean = true,
+    val intakeRevision: Long = 0L,
 )
 
 /** Joins Nexus's existing catalogue to the retained Core image identities.
@@ -193,10 +194,28 @@ class NexusArtworkCatalogStore(private val database: LocalDatabase) {
     /** A growing provider generation can gain paths before its last cursor.
      * Partial intake must restart and may never reconcile absent bindings.
      * Prefix the policy so a later complete pass cannot reuse a partial cursor. */
-    fun beginAccount(account: String, generation: Int, partial: Boolean = false): String {
+    fun beginAccount(account: String, generation: Int, partial: Boolean = false, sourceRevision: Long? = null): String =
+        beginAccountPolicy(account,generation,if(partial)"partial\n" else completePrefix(sourceRevision),partial,false)
+
+    /** Partial delta cursors are ordered by the source's committed revision;
+     * they cannot be reused by an absence reconciliation. */
+    data class DeltaCursor(val revision:Long,val path:String){
+        fun encoded()=if(revision<0)"" else "$revision:$path"
+        companion object{
+            fun parse(value:String):DeltaCursor=if(value.isEmpty())DeltaCursor(-1L,"")
+                else DeltaCursor(value.substringBefore(':').toLong(),value.substringAfter(':'))
+        }
+    }
+    fun beginDeltaAccount(account:String,generation:Int):DeltaCursor =
+        DeltaCursor.parse(beginAccountPolicy(account,generation,"partial-delta\n",true,true))
+
+    private fun completePrefix(revision:Long?) =
+        "complete\n"+(revision?.let{"source_revision=$it\n"}?:"")
+
+    private fun beginAccountPolicy(account:String,generation:Int,prefix:String,partial:Boolean,resumePartial:Boolean):String {
         require(accountPattern.matches(account) && generation > 0)
         val db = database.writableDatabase
-        val policy = (if(partial) "partial\n" else "complete\n") + disabledFolders().joinToString("\n")
+        val policy = prefix + disabledFolders().joinToString("\n")
         db.beginTransactionNonExclusive()
         try {
             val cursor = db.rawQuery(
@@ -204,7 +223,7 @@ class NexusArtworkCatalogStore(private val database: LocalDatabase) {
                 arrayOf(account),
             ).use { rows ->
                 check(rows.moveToFirst() && rows.getInt(4) == 1) { "Catalogue account is not authorized" }
-                if (!partial && rows.getInt(0) == generation && rows.getInt(2) == 0 && rows.getString(3) == policy)
+                if ((!partial||resumePartial) && rows.getInt(0) == generation && rows.getInt(2) == 0 && rows.getString(3) == policy)
                     rows.getString(1) else ""
             }
             if (cursor.isEmpty()) {
@@ -227,10 +246,25 @@ class NexusArtworkCatalogStore(private val database: LocalDatabase) {
     data class PageResult(val registered: Int, val changed: Int, val excluded: Int, val conflicts: Int, val cursor: String)
 
     fun importPage(account: String, generation: Int, after: String, entries: List<NexusArtworkCatalogEntry>,
-        keepGoing: () -> Boolean = { true }): PageResult {
+        keepGoing: () -> Boolean = { true }): PageResult = importOrderedPage(account,generation,after,entries,false,keepGoing)
+
+    fun importDeltaPage(account:String,generation:Int,after:DeltaCursor,entries:List<NexusArtworkCatalogEntry>,
+        keepGoing:()->Boolean={true}):PageResult = importOrderedPage(account,generation,after.encoded(),entries,true,keepGoing)
+
+    private fun importOrderedPage(account:String,generation:Int,after:String,entries:List<NexusArtworkCatalogEntry>,
+        delta:Boolean,keepGoing:()->Boolean):PageResult {
         require(entries.size in 1..256 && accountPattern.matches(account) && generation > 0)
-        require(entries.all { it.account == account } && entries.zipWithNext().all { (a, b) -> comparePaths(a.path, b.path) < 0 })
-        require(comparePaths(entries.first().path, after) > 0)
+        require(entries.all { it.account == account })
+        if(delta){
+            val cursor=DeltaCursor.parse(after)
+            fun afterCursor(entry:NexusArtworkCatalogEntry,revision:Long,path:String)=
+                entry.intakeRevision>revision||(entry.intakeRevision==revision&&comparePaths(entry.path,path)>0)
+            require(entries.all{it.intakeRevision>=0}&&afterCursor(entries.first(),cursor.revision,cursor.path))
+            require(entries.zipWithNext().all{(a,b)->afterCursor(b,a.intakeRevision,a.path)})
+        }else{
+            require(entries.zipWithNext().all { (a,b) -> comparePaths(a.path,b.path)<0 })
+            require(comparePaths(entries.first().path,after)>0)
+        }
         val roots = disabledFolders()
         val timestamp = System.currentTimeMillis()
         val db = database.writableDatabase
@@ -245,6 +279,10 @@ class NexusArtworkCatalogStore(private val database: LocalDatabase) {
                 arrayOf(account, generation.toString(), after),
             ).use { if (it.moveToFirst()) it.getString(0) else null }
             check(intakePolicy != null) { "Catalogue cursor or authorization changed" }
+            check(delta==intakePolicy.startsWith("partial-delta\n")){"Catalogue cursor kind changed"}
+            val tail=intakePolicy.substringAfter('\n')
+            val policyRoots=if(intakePolicy.startsWith("complete\nsource_revision="))tail.substringAfter('\n') else tail
+            check(policyRoots==roots.joinToString("\n")){"Artwork scope policy changed during intake"}
             val seenGeneration = if (intakePolicy.startsWith("complete\n")) generation else -generation
             for (entry in entries) {
                 if (!keepGoing() || Thread.currentThread().isInterrupted) throw InterruptedIOException("Catalogue preparation interrupted")
@@ -327,7 +365,7 @@ class NexusArtworkCatalogStore(private val database: LocalDatabase) {
                 db.delete("nexus_artwork_catalog_conflicts", "account=? AND path=?", arrayOf(account, entry.path))
             }
             if (!keepGoing() || Thread.currentThread().isInterrupted) throw InterruptedIOException("Catalogue preparation interrupted")
-            val cursor = entries.last().path
+            val cursor = entries.last().let{if(delta)DeltaCursor(it.intakeRevision,it.path).encoded() else it.path}
             db.execSQL("UPDATE nexus_artwork_catalog_accounts SET cursor_path=?,rows_seen=rows_seen+?,updated_at_ms=? WHERE account=? AND generation=?",
                 arrayOf(cursor, entries.size, timestamp, account, generation))
             db.setTransactionSuccessful()
@@ -345,12 +383,27 @@ class NexusArtworkCatalogStore(private val database: LocalDatabase) {
         ).use { rows -> if (rows.moveToFirst()) rows.getInt(0) else null }
     }
 
-    fun finishAccount(account: String, generation: Int) {
+    /** Only an unchanged, fully consumed source revision and unchanged
+     * exclusion policy can skip the full reconciliation pass. Re-enabled or
+     * newly adopted records force reconsideration rather than being hidden. */
+    fun accountAlreadyComplete(account:String,generation:Int,sourceRevision:Long):Boolean{
+        val policy=completePrefix(sourceRevision)+disabledFolders().joinToString("\n")
+        return database.readableDatabase.rawQuery(
+            """SELECT 1 FROM nexus_artwork_catalog_accounts a
+                WHERE a.account=? AND a.generation=? AND a.authorized=1 AND a.complete=1 AND a.policy=?
+                AND NOT EXISTS(SELECT 1 FROM nexus_artwork_catalog_bindings b JOIN images i ON i.image_id=b.image_id
+                    WHERE b.account=a.account AND ((b.authorized=1 AND b.seen_generation<>a.generation)
+                    OR (b.authorized=0 AND b.conflicted=0 AND b.seen_generation=a.generation AND i.active=1))) LIMIT 1""".trimIndent(),
+            arrayOf(account,generation.toString(),policy)).use{it.moveToFirst()}
+    }
+
+    fun finishAccount(account: String, generation: Int, sourceRevision:Long?=null) {
         val db = database.writableDatabase
         db.beginTransactionNonExclusive()
         try {
+            val policy=completePrefix(sourceRevision)+disabledFolders().joinToString("\n")
             val current=db.rawQuery("SELECT policy FROM nexus_artwork_catalog_accounts WHERE account=? AND authorized=1 AND generation=? AND complete=0",
-                arrayOf(account,generation.toString())).use{rows->rows.moveToFirst()&&rows.getString(0).startsWith("complete\n")}
+                arrayOf(account,generation.toString())).use{rows->rows.moveToFirst()&&rows.getString(0)==policy}
             check(current) { "Incomplete or superseded catalogue cannot reconcile missing artwork" }
             db.execSQL("UPDATE nexus_artwork_catalog_bindings SET authorized=0 WHERE account=? AND seen_generation<>?", arrayOf(account, generation))
             db.execSQL("UPDATE nexus_artwork_catalog_accounts SET complete=1,updated_at_ms=? WHERE account=? AND generation=? AND authorized=1",

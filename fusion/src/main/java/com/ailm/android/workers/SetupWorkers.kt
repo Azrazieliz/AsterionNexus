@@ -436,7 +436,10 @@ class LibraryAutomationWorker(
             // and cannot be mistaken for an analysed image or empty library.
             // The host importer resumes its own provider and Core cursors.
             val beforeCatalog = StandaloneRuntime.automationCheckpoint()
-            if (beforeCatalog["catalog_prepared"] != true && beforeCatalog["catalog_attempted"] != true) {
+            // Each bounded continuation can advance an incomplete source
+            // catalogue while the already indexed image work keeps running.
+            // Provider/page and Core delta cursors prevent repeated prefix work.
+            if (beforeCatalog["catalog_prepared"] != true) {
                 val current = StandaloneRuntime.automationStatus()
                 fun catalogStatus(message: String): Boolean = StandaloneRuntime.updateAutomationStatus(
                     expectedGeneration = generation, status = "queued",
