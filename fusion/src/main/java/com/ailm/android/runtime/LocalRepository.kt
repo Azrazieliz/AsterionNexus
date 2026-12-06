@@ -867,7 +867,7 @@ class LocalRepository(
     fun reviewQueue(limit: Int = 250, beforeTime: Long = Long.MAX_VALUE, beforeId: Long = Long.MAX_VALUE): List<Map<String, Any>> {
         val rows = mutableListOf<Map<String, Any>>()
         val sql = """
-            SELECT r.review_id, CASE WHEN i.image_id IS NOT NULL THEN CASE WHEN i.active=1 AND NOT EXISTS (SELECT 1 FROM nexus_artwork_catalog_bindings nb WHERE nb.image_id=i.image_id AND nb.conflicted=1) AND NOT EXISTS (SELECT 1 FROM nexus_artwork_catalog_exclusions ne WHERE ne.image_id=i.image_id) THEN COALESCE(i.uri,'') ELSE '' END WHEN COALESCE(r.image_id,0)=0 THEN COALESCE(r.image_uri,'') ELSE '' END, COALESCE(r.image_id, 0), r.status, r.review_type,
+            SELECT r.review_id, CASE WHEN i.image_id IS NOT NULL THEN CASE WHEN i.active=1 AND ${NexusArtworkCatalogStore.ELIGIBLE_SCOPE} THEN COALESCE(i.uri,'') ELSE '' END WHEN COALESCE(r.image_id,0)=0 THEN COALESCE(r.image_uri,'') ELSE '' END, COALESCE(r.image_id, 0), r.status, r.review_type,
                    COALESCE(r.reason, ''), r.payload_json, r.correction_json, r.last_updated_ms,
                    COALESCE(i.filename, ''), COALESCE(i.folder_uri, ''),
                    COALESCE(s.state, 'unknown'), COALESCE(s.pipeline_complete, 0),
@@ -908,6 +908,8 @@ class LocalRepository(
                 val originalReason = cursor.getString(5).orEmpty()
                 val visibleReason = if (cursor.getInt(17) == 1) {
                     "The provider identity at this path changed. Previous recognition is retained; the current file cannot be shown as that original."
+                } else if (cursor.getInt(2)>0 && cursor.getString(1).orEmpty().isBlank()) {
+                    "Original currently unavailable in the authorized library scope. Existing recognition and review evidence are retained."
                 } else if (cursor.getString(4) in setOf("character_resolution", "visual_observation_review") && missingFamilies.isNotEmpty()) {
                     "Recognition requires evidence for " + missingFamilies.size +
                         " unresolved families. Existing observations are retained. Review the recorded evidence first."
@@ -964,7 +966,41 @@ class LocalRepository(
                 )
             }
         }
-        return rows
+        // A review payload is a historical inference snapshot, not the current
+        // canonical record. Batch-load persisted subject and tag evidence for
+        // just this page so correction never depends on an obsolete payload.
+        val subjectRows=mutableMapOf<Int,org.json.JSONArray>()
+        val tagRows=mutableMapOf<Int,org.json.JSONArray>()
+        rows.mapNotNull{(it["image_id"] as? Number)?.toInt()?.takeIf{n->n>0}}.distinct().chunked(200).forEach{ids->
+            val args=ids.map(Int::toString).toTypedArray()
+            val placeholders=ids.joinToString(","){"?"}
+            database.readableDatabase.rawQuery(
+                "SELECT image_id,subject_index,observations_json,resolved_character_id,resolution_confidence,status "+
+                    "FROM fusion_image_subjects WHERE image_id IN ("+placeholders+") ORDER BY image_id,subject_index",args
+            ).use{c->
+                while(c.moveToNext()){
+                    val observations=runCatching{org.json.JSONObject(c.getString(2).orEmpty())}.getOrDefault(org.json.JSONObject())
+                    subjectRows.getOrPut(c.getInt(0)){org.json.JSONArray()}.put(org.json.JSONObject()
+                        .put("subject_index",c.getInt(1)).put("observations",observations)
+                        .put("character_id",c.getString(3).orEmpty()).put("confidence",if(c.isNull(4))org.json.JSONObject.NULL else c.getDouble(4))
+                        .put("status",c.getString(5).orEmpty()))
+                }
+            }
+            database.readableDatabase.rawQuery(
+                "SELECT t.image_id,t.tag_id,COALESCE(f.canonical_name,t.tag_name),t.tag_scope,t.confidence,t.source "+
+                    "FROM fusion_image_canonical_tags t LEFT JOIN fusion_tags f ON f.tag_id=t.tag_id "+
+                    "WHERE t.image_id IN ("+placeholders+") ORDER BY t.image_id,t.tag_scope,t.tag_id,t.source",args
+            ).use{c->
+                while(c.moveToNext())tagRows.getOrPut(c.getInt(0)){org.json.JSONArray()}.put(org.json.JSONObject()
+                    .put("id",c.getString(1)).put("name",c.getString(2).orEmpty()).put("scope",c.getString(3))
+                    .put("confidence",if(c.isNull(4))org.json.JSONObject.NULL else c.getDouble(4)).put("source",c.getString(5).orEmpty()))
+            }
+        }
+        return rows.map{row->
+            val imageId=(row["image_id"] as? Number)?.toInt()?:0
+            row+mapOf("live_subjects_json" to (subjectRows[imageId]?.toString()?:"[]"),
+                "live_canonical_tags_json" to (tagRows[imageId]?.toString()?:"[]"))
+        }
     }
 
     /** Persist a review explanation without resolving or moving the image. */

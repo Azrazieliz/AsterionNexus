@@ -3549,8 +3549,8 @@ private fun ReviewQueueScreen(
                     val canCorrect = !busy && sourceAvailable
                     ReviewSourcePreview(item = item, onOpenOriginal = {
                         openImageError = ""
-                        if(currentImageId>0)onOpenImageById(currentImageId)
-                        else openImageError="Original identity is not yet linked. Preview retained."
+                        if(sourceAvailable)onOpenImageById(currentImageId)
+                        else openImageError="Original is unavailable in the current library scope. Recorded evidence retained."
                     })
                     if (openImageError.isNotBlank()) Text(openImageError, color = MaterialTheme.colorScheme.error)
                     if (referencedId > 0) TextButton(onClick = {
@@ -3578,15 +3578,52 @@ private fun ReviewQueueScreen(
                             }
                         }
                     }
-                    val subjectIndices = remember(id, item["payload_json"]) {
-                        runCatching {
-                            val subjects = org.json.JSONObject(
-                                item["payload_json"]?.toString().orEmpty()
-                            ).optJSONArray("subjects") ?: org.json.JSONArray()
-                            (0 until subjects.length()).mapNotNull { index ->
-                                subjects.optJSONObject(index)?.optInt("subject_index", -1)?.takeIf { it >= 0 }
-                            }.distinct().sorted()
-                        }.getOrDefault(emptyList())
+                    val currentSubjects = remember(id,item["live_subjects_json"]) {
+                        runCatching { org.json.JSONArray(item["live_subjects_json"]?.toString()?:"[]") }
+                            .getOrDefault(org.json.JSONArray())
+                    }
+                    val currentEvidence = remember(id,item["live_canonical_tags_json"]) {
+                        runCatching { org.json.JSONArray(item["live_canonical_tags_json"]?.toString()?:"[]") }
+                            .getOrDefault(org.json.JSONArray())
+                    }
+                    val subjectIndices = remember(currentSubjects) {
+                        (0 until currentSubjects.length()).mapNotNull { index ->
+                            currentSubjects.optJSONObject(index)?.optInt("subject_index",-1)?.takeIf{it>=0}
+                        }.distinct().sorted()
+                    }
+                    var showCanonicalEvidence by rememberSaveable(id){mutableStateOf(false)}
+                    TextButton(onClick={showCanonicalEvidence=!showCanonicalEvidence}){
+                        Text(if(showCanonicalEvidence)"Hide current canonical recognition" else "View current canonical recognition")
+                    }
+                    if(showCanonicalEvidence){
+                        val names=(0 until currentEvidence.length()).mapNotNull{currentEvidence.optJSONObject(it)}
+                            .associate{it.optString("id") to it.optString("name")}
+                        if(currentSubjects.length()==0&&currentEvidence.length()==0)
+                            Text("No persisted canonical evidence yet.",style=MaterialTheme.typography.bodySmall)
+                        for(index in 0 until currentSubjects.length()){
+                            val subject=currentSubjects.optJSONObject(index)?:continue
+                            val number=subject.optInt("subject_index",index)
+                            Text("Character "+(number+1)+" · "+subject.optString("character_id").ifBlank{"Identity unresolved"}+
+                                " · "+subject.optString("status"),style=MaterialTheme.typography.titleSmall)
+                            val observed=subject.optJSONObject("observations")?:org.json.JSONObject()
+                            for(code in observed.keys().asSequence().sorted().toList()){
+                                Text(code+" · "+(names[code]?:code),style=MaterialTheme.typography.bodySmall)
+                            }
+                        }
+                        val scene=(0 until currentEvidence.length()).mapNotNull{currentEvidence.optJSONObject(it)}
+                        for((scope,observations) in scene.groupBy{it.optString("scope")}){
+                            Text(when(scope){
+                                "character_reference"->"Character reference knowledge"
+                                "character_observed"->"Observed character tag index"
+                                "illustration"->"Image-wide observations"
+                                "content_rating"->"Recorded image classification"
+                                else->scope
+                            },style=MaterialTheme.typography.titleSmall)
+                            for(tag in observations){
+                                Text(tag.optString("id")+" · "+tag.optString("name")+" · "+tag.optString("source"),
+                                    style=MaterialTheme.typography.bodySmall)
+                            }
+                        }
                     }
                     var selectedSubjectIndex by rememberSaveable(id) {
                         mutableStateOf<Int?>(null)
@@ -3834,15 +3871,20 @@ private fun ReviewQueueScreen(
                         val currentTags = item["canonical_tags"]?.toString().orEmpty()
                             .split('|').map(String::trim).filter(String::isNotBlank)
                             .distinctBy { it.substringBefore(':').trim().uppercase() }
-                        val selectedTagIds = reviewSubjectTagIds(
-                            item["payload_json"]?.toString().orEmpty(),
-                            selectedSubjectIndex,
-                        )
-                        val displayedTags = if (selectedTagIds == null) currentTags
-                            else currentTags.filter {
-                                it.substringBefore(':').trim().uppercase() in selectedTagIds
-                            }
-                        Text("Existing tags",style=MaterialTheme.typography.titleSmall)
+                        val selectedObservations=(0 until currentSubjects.length())
+                            .mapNotNull{currentSubjects.optJSONObject(it)}
+                            .firstOrNull{it.optInt("subject_index",-1)==selectedSubjectIndex}
+                            ?.optJSONObject("observations")
+                        val selectedTagIds=selectedObservations?.keys()?.asSequence()?.map{it.uppercase()}?.toSet().orEmpty()
+                        val sceneTags=(0 until currentEvidence.length()).mapNotNull{currentEvidence.optJSONObject(it)}
+                            .filter{it.optString("scope") in setOf("illustration","content_rating")}
+                            .map{it.optString("id").uppercase()}.toSet()
+                        val displayedTags=if(subjectIndices.isEmpty())currentTags else if(selectedSubjectIndex!=null)
+                            currentTags.filter{it.substringBefore(':').trim().uppercase() in selectedTagIds}
+                        else emptyList()
+                        Text(if(selectedSubjectIndex!=null)"Current character tags" else "Current tags",style=MaterialTheme.typography.titleSmall)
+                        if(subjectIndices.isNotEmpty()&&selectedSubjectIndex==null)
+                            Text("Select a character to edit its observations.",style=MaterialTheme.typography.bodySmall)
                         displayedTags.forEach { record ->
                             val tagId = record.substringBefore(':').trim().uppercase()
                             if (Regex("[A-Z]{2}[0-9]{2,}(?:-[0-9]+)*").matches(tagId)) {
@@ -3853,6 +3895,18 @@ private fun ReviewQueueScreen(
                                     TextButton(enabled=canCorrect && (subjectIndices.size <= 1 || selectedSubjectIndex != null), onClick = {
                                         onReviewTagChange(currentImageId, tagId, false, selectedSubjectIndex)
                                     }) { Text("Reject") }
+                                }
+                            }
+                        }
+                        if(subjectIndices.isNotEmpty()&&sceneTags.isNotEmpty()){
+                            Text("Image-wide tags",style=MaterialTheme.typography.titleSmall)
+                            currentTags.filter{it.substringBefore(':').trim().uppercase() in sceneTags}.forEach{record->
+                                val tagId=record.substringBefore(':').trim().uppercase()
+                                Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
+                                    Text(record,modifier=Modifier.weight(1f),style=MaterialTheme.typography.bodySmall)
+                                    TextButton(enabled=canCorrect,onClick={onReviewTagChange(currentImageId,tagId,false,null)}){
+                                        Text("Reject")
+                                    }
                                 }
                             }
                         }

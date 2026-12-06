@@ -1057,6 +1057,11 @@ internal class AiWorkflowCoordinator(
         val db = database.writableDatabase
         db.beginTransactionNonExclusive()
         try {
+            val available=db.rawQuery(
+                "SELECT 1 FROM images i WHERE i.image_id=? AND i.active=1 AND "+NexusArtworkCatalogStore.ELIGIBLE_SCOPE,
+                arrayOf(imageId.toString())
+            ).use{it.moveToFirst()}
+            if(!available)return null
             val result = applyManualTag(imageId, requestedId, include, subjectIndex) ?: return null
             db.setTransactionSuccessful()
             return result
