@@ -225,6 +225,38 @@ internal object NexusArtworkCatalogSimulation {
             store.connectedAccounts(accounts)
             NexusCatalogueEligibilityFixture.verify(core)
             status("CATALOGUE_CORE_INTAKE_OK 605 scoped originals; full Unicode keyset paging; atomic cancellation/restart; selected-image adoption; disabled/disconnected exclusion; replacement isolation; current Review URI")
+            // Partial and complete intake may observe the same provider
+            // generation. A vanished row from the partial pass cannot count
+            // as proof of presence in the later completed snapshot.
+            val vanishedId = imageId(b, "/Art/0002.jpg")
+            fun bindingAuthorized(id: Int) = core.readableDatabase.rawQuery(
+                "SELECT authorized FROM nexus_artwork_catalog_bindings WHERE image_id=?", arrayOf(id.toString()),
+            ).use { check(it.moveToFirst()); it.getInt(0) == 1 }
+            index(b).use { source ->
+                val generation = source.prepareArtworkCatalog { true }
+                val partialCursor = store.beginAccount(b, generation, partial = true)
+                check(partialCursor.isEmpty())
+                val page = entries(b, source.artworkMetadataPage(generation, partialCursor, 256))
+                check(page.size == 3)
+                store.importPage(b, generation, partialCursor, page)
+                check(runCatching { store.finishAccount(b, generation) }.isFailure) {
+                    "A partial generation was allowed to finalize reconciliation"
+                }
+                check(bindingAuthorized(vanishedId))
+                source.writableDatabase.execSQL("DELETE FROM objects WHERE scope=? AND generation=? AND path='/Art/0002.jpg'",
+                    arrayOf(b, generation))
+                val completeCursor = store.beginAccount(b, generation)
+                check(completeCursor.isEmpty()) { "Complete intake reused the partial cursor" }
+                check(bindingAuthorized(vanishedId)) { "Beginning complete intake prematurely revoked an unseen binding" }
+                val remaining = entries(b, source.artworkMetadataPage(generation, completeCursor, 256))
+                check(remaining.size == 2)
+                store.importPage(b, generation, completeCursor, remaining)
+                store.finishAccount(b, generation)
+            }
+            check(!bindingAuthorized(vanishedId)) { "Partial evidence falsely survived complete reconciliation" }
+            check(bindingAuthorized(imageId(b, "/Art/0000.jpg")) && bindingAuthorized(imageId(b, "/Art/0001.jpg")))
+            check(repository.getImageRecordsByIds(listOf(vanishedId)).size == 1) { "Reconciliation deleted the prior original record" }
+            status("CATALOGUE_PARTIAL_RECONCILIATION_OK partial completion refused, absent original revoked only after complete intake, historical identity preserved")
         } finally { core.close(); context.dispose() }
     }
 }
