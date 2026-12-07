@@ -15,6 +15,13 @@ public class NexusReaderPagePolicyTest {
         assertTrue((long)(6000/sample)*(10000/sample)<=6_000_000L);
         assertTrue(10000/sample<=4096);
     }
+    @Test public void proseBoundaryRequiresCorrectAxisAndActualEdge(){
+        assertEquals(1,NexusReaderPagePolicy.boundaryDelta(true,-100,4,64,false,true));
+        assertEquals(-1,NexusReaderPagePolicy.boundaryDelta(false,4,100,64,true,false));
+        assertEquals(0,NexusReaderPagePolicy.boundaryDelta(false,-100,4,64,false,true));
+        assertEquals(0,NexusReaderPagePolicy.boundaryDelta(true,-100,4,64,false,false));
+        assertEquals(0,NexusReaderPagePolicy.boundaryDelta(true,-30,4,64,false,true));
+    }
     @Test public void decodedWorkingSetRemainsBounded(){
         assertEquals(24*1024*1024,NexusReaderPagePolicy.cacheBytes(128L*1024*1024));
         assertEquals(112*1024*1024,NexusReaderPagePolicy.cacheBytes(2L*1024*1024*1024));

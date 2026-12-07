@@ -49,13 +49,16 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
         new java.util.concurrent.locks.ReentrantLock(true);
     private Future<?> renderTask,prefetchTask;
     private volatile boolean readerClosed;
-    private WebView web;
+    private ReaderWebView web;
     private NexusContinuousReader continuous;
     private NexusReaderImageView image;
     private LinearLayout view,readerChrome;
     private PopupMenu activeReaderMenu;
     private int restoredPage=-1,restoredLayout=-1;
     private boolean restoredSession;
+    private double restoredTextFraction=-1;
+    private boolean boundaryGesture,boundaryStart,boundaryEnd;
+    private float boundaryX,boundaryY;
     private TextView heading,position,readerMenu;
     private android.widget.ProgressBar opening;
     private int requestedPage=-1;
@@ -81,11 +84,27 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
     private int restoreGeneration=-1;
     private String canonicalSha;
     private boolean scopedCloud;
+    private static final class ReaderWebView extends WebView{
+        ReaderWebView(Context context){super(context);}
+        int extent(boolean horizontal){
+            return Math.max(1,horizontal?computeHorizontalScrollRange():computeVerticalScrollRange());
+        }
+        double fraction(boolean horizontal){
+            return Math.max(0,Math.min(1,(horizontal?getScrollX():getScrollY())/(double)extent(horizontal)));
+        }
+        void restore(boolean horizontal,double fraction){
+            int maximum=Math.max(0,extent(horizontal)-(horizontal?getWidth():getHeight()));
+            int offset=(int)Math.min(maximum,Math.max(0,extent(horizontal)*fraction));
+            scrollTo(horizontal?offset:0,horizontal?0:offset);
+        }
+    }
+    private boolean rasterContinuous(){return rasterMode()&&layoutMode!=0;}
+    private boolean proseContinuous(){return mode==0&&layoutMode!=0;}
+    private boolean proseHorizontal(){return proseContinuous()&&layoutMode==2&&!fixedChapter;}
     private double fraction(){
-        if(web==null||web.getVisibility()!=View.VISIBLE||layoutMode!=0)return 0;
+        if(web==null||web.getVisibility()!=View.VISIBLE||rasterContinuous())return 0;
         if(current<0||current!=requestedPage||htmlGeneration!=renderGeneration)return 0;
-        double height=web.getContentHeight()*(double)web.getScale();
-        return height<=0?0:Math.max(0,Math.min(1,web.getScrollY()/height));
+        return web.fraction(proseHorizontal());
     }
     private int dp(int size){return (int)(getResources().getDisplayMetrics().density*size+.5f);}
     private static String safeHtml(String s){
@@ -111,6 +130,7 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
         if(saved!=null){
             restoredPage=saved.getInt("displayed-page",-1);
             restoredLayout=saved.getInt("reader-layout",-1);
+            restoredTextFraction=saved.getDouble("text-fraction",-1);
         }
         source=getIntent().getData();
         if(source==null){finish();return;}
@@ -174,7 +194,7 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
         root.addView(opening,new FrameLayout.LayoutParams(-1,dp(2),Gravity.BOTTOM));
         textScale=getPreferences(Context.MODE_PRIVATE).getInt(sourceKey+":text-scale",100);
         textScale=Math.max(80,Math.min(180,textScale));
-        web=new WebView(this);
+        web=new ReaderWebView(this);
         web.setBackgroundColor(Color.rgb(244,242,237));
         web.getSettings().setJavaScriptEnabled(false);
         web.getSettings().setAllowFileAccess(false);
@@ -201,19 +221,17 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
             }
             @Override public void onPageFinished(WebView w,String url){
                 final int generation=htmlGeneration,index=htmlIndex;
-                if(readerClosed||layoutMode!=0||generation!=renderGeneration||
+                if(readerClosed||rasterContinuous()||generation!=renderGeneration||
                     index!=requestedPage||expectedHtmlUrl==null||!expectedHtmlUrl.equals(url))return;
                 w.postVisualStateCallback(generation,new WebView.VisualStateCallback(){
                     @Override public void onComplete(long id){
                         if(readerClosed||isDestroyed()||renderFailed||generation!=renderGeneration||
-                            requestedPage!=index||layoutMode!=0)return;
+                            requestedPage!=index||rasterContinuous())return;
                         try{verifyPageScope();}catch(IOException unavailable){
                             renderError(index,generation,"Source disconnected");return;
                         }
                         if(restoreChapter==index&&restoreGeneration==generation&&restoreFraction>=0){
-                            double height=w.getContentHeight()*(double)w.getScale();
-                            int range=(int)Math.max(0,Math.min(Integer.MAX_VALUE,height-w.getHeight()));
-                            w.scrollTo(0,(int)Math.min(range,Math.max(0,height*restoreFraction)));
+                            web.restore(proseHorizontal(),restoreFraction);
                             restoreFraction=-1;restoreChapter=-1;restoreGeneration=-1;
                         }else w.scrollTo(0,0);
                         markDisplayed(index);
@@ -255,11 +273,40 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
                     WebView.HitTestResult hit=web.getHitTestResult();
                     if(hit!=null&&hit.getType()!=WebView.HitTestResult.UNKNOWN_TYPE)return false;
                     int delta=NexusReaderPagePolicy.tapDelta(event.getX(),web.getWidth());
-                    if(delta==0)toggleReaderChrome();else pageBy(delta);
+                    if(delta==0||proseContinuous())toggleReaderChrome();else pageBy(delta);
                     return true;
                 }
             });
-        web.setOnTouchListener((v,event)->{webGestures.onTouchEvent(event);return false;});
+        web.setOnTouchListener((v,event)->{
+            int action=event.getActionMasked();
+            if(action==android.view.MotionEvent.ACTION_DOWN){
+                boundaryGesture=proseContinuous()&&ready&&!renderFailed&&current==requestedPage&&
+                    htmlGeneration==renderGeneration;
+                boundaryX=event.getX();boundaryY=event.getY();
+                boolean horizontal=proseHorizontal();
+                boundaryStart=horizontal?!web.canScrollHorizontally(-1):!web.canScrollVertically(-1);
+                boundaryEnd=horizontal?!web.canScrollHorizontally(1):!web.canScrollVertically(1);
+            }else if(action==android.view.MotionEvent.ACTION_POINTER_DOWN||
+                    action==android.view.MotionEvent.ACTION_CANCEL)boundaryGesture=false;
+            else if(action==android.view.MotionEvent.ACTION_UP&&boundaryGesture){
+                boundaryGesture=false;
+                int delta=NexusReaderPagePolicy.boundaryDelta(proseHorizontal(),event.getX()-boundaryX,
+                    event.getY()-boundaryY,dp(64),boundaryStart,boundaryEnd);
+                int target=current+delta;
+                if(delta!=0&&target>=0&&target<count&&current==requestedPage){
+                    // Ordinary in-chapter scrolling stays native. Only a
+                    // deliberate outward gesture from the actual chapter edge
+                    // crosses the spine boundary, retaining exact reading state.
+                    android.view.MotionEvent cancel=android.view.MotionEvent.obtain(event);
+                    cancel.setAction(android.view.MotionEvent.ACTION_CANCEL);
+                    webGestures.onTouchEvent(cancel);web.onTouchEvent(cancel);cancel.recycle();
+                    restoreChapter=target;restoreFraction=delta<0?1:0;
+                    setReaderChrome(false);display(target);
+                    return true;
+                }
+            }
+            webGestures.onTouchEvent(event);return false;
+        });
         image=new NexusReaderImageView(this,delta->{pageBy(delta);return kotlin.Unit.INSTANCE;});
         image.setBackgroundColor(0xff15181d);
         image.setOnClickListener(v->toggleReaderChrome());
@@ -270,6 +317,7 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
     }
 
     private boolean rasterMode(){return mode==1||mode==2||mode==6;}
+    private boolean supportsContinuous(){return rasterMode()||mode==0;}
     private boolean landscape(){return getResources().getConfiguration().orientation==Configuration.ORIENTATION_LANDSCAPE;}
     private void setReaderChrome(boolean visible){
         if(readerChrome==null)return;
@@ -288,6 +336,8 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
         super.onSaveInstanceState(state);
         state.putInt("displayed-page",current);
         state.putInt("reader-layout",layoutMode);
+        if(web!=null&&web.getVisibility()==View.VISIBLE&&current==requestedPage)
+            state.putDouble("text-fraction",fraction());
     }
     private void startInitialization(){
         if(initializing||ready||readerClosed)return;
@@ -357,7 +407,7 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
             .setOnMenuItemClickListener(item->{if(ready)display(Math.max(0,requestedPage));else startInitialization();return true;});
         if(ready){
             menu.getMenu().add(mode==0?"Contents":"Go to page").setOnMenuItemClickListener(item->{showContents();return true;});
-            if(rasterMode()){
+            if(supportsContinuous()){
                 final int continuousLayout=NexusReaderPagePolicy.restoreLayout(1,landscape());
                 menu.getMenu().add("Pages"+(layoutMode==0?" (current)":""))
                     .setOnMenuItemClickListener(item->{switchLayout(0);return true;});
@@ -448,18 +498,20 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
             runOnUiThread(()->{
                 if(readerClosed||isDestroyed())return;
                 initializing=false;ready=true;
-                int savedLayout=!rasterMode()?0:restoredLayout>=0?restoredLayout:
+                int savedLayout=!supportsContinuous()?0:restoredLayout>=0?restoredLayout:
                     getPreferences(Context.MODE_PRIVATE).getInt(sourceKey+":layout",0);
                 layoutMode=NexusReaderPagePolicy.restoreLayout(savedLayout,landscape());
                 var preferences=getPreferences(Context.MODE_PRIVATE);
                 boolean samePosition=initial==preferences.getInt(sourceKey+":scroll-page",-1)&&
-                    layoutMode==preferences.getInt(sourceKey+":scroll-layout",-1);
-                if(useBookmark){restoreChapter=initial;restoreFraction=initialBookmark.fraction;}
-                else if(layoutMode==0&&samePosition){
+                    (mode==0||layoutMode==preferences.getInt(sourceKey+":scroll-layout",-1));
+                if(restoredSession&&restoredPage==initial&&restoredTextFraction>=0&&!rasterMode()){
+                    restoreChapter=initial;restoreFraction=restoredTextFraction;
+                }else if(useBookmark){restoreChapter=initial;restoreFraction=initialBookmark.fraction;}
+                else if(!rasterContinuous()&&samePosition){
                     restoreChapter=initial;restoreFraction=preferences.getFloat(sourceKey+":scroll-fraction",0f);
                 }
                 updateLayoutControls();
-                if(layoutMode!=0){
+                if(rasterContinuous()){
                     requestedPage=initial;position.setText("Opening page "+(initial+1)+" / "+count);
                     int anchor=samePosition?preferences.getInt(sourceKey+":scroll-anchor",initial):initial;
                     openContinuous(samePosition?preferences.getInt(sourceKey+":scroll-offset",0):0,
@@ -685,29 +737,33 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
     }
 
     private void switchLayout(int chosen){
-        if(!ready||count<=0||!rasterMode()||chosen<0||chosen>2||chosen==layoutMode)return;
+        if(!ready||count<=0||!supportsContinuous()||chosen<0||chosen>2||chosen==layoutMode)return;
         int target=Math.max(0,current>=0?current:requestedPage);
+        double textOffset=mode==0?fraction():0;
         layoutMode=chosen;renderGeneration++;
         if(renderTask!=null)renderTask.cancel(true);
         if(prefetchTask!=null)prefetchTask.cancel(true);
         updateLayoutControls();
+        if(mode==0){
+            closeContinuous();restoreChapter=target;restoreFraction=textOffset;display(target);return;
+        }
         if(layoutMode==0){closeContinuous();display(target);return;}
         requestedPage=target;
         openContinuous(0,target);
     }
     private void display(int requested){
         if(!ready||count==0||requested<0||requested>=count||readerClosed||isDestroyed())return;
-        if(layoutMode==0&&current>=0&&requestedPage==current&&!renderFailed&&htmlGeneration==renderGeneration&&web.getVisibility()==View.VISIBLE){
+        if(!rasterContinuous()&&current>=0&&requestedPage==current&&!renderFailed&&htmlGeneration==renderGeneration&&web.getVisibility()==View.VISIBLE){
             // Preserve the last genuinely read offset if the next chapter
             // fails or the activity closes while its content is still pending.
             getPreferences(Context.MODE_PRIVATE).edit().putInt(sourceKey+":scroll-page",current)
-                .putInt(sourceKey+":scroll-layout",0).putFloat(sourceKey+":scroll-fraction",(float)fraction()).apply();
+                .putInt(sourceKey+":scroll-layout",layoutMode).putFloat(sourceKey+":scroll-fraction",(float)fraction()).apply();
         }
         requestedPage=requested;renderFailed=false;
         opening.setVisibility(View.VISIBLE);
         position.setText("Opening "+(mode==0?"chapter ":"page ")+(requested+1)+" / "+count+
             (current>=0&&current!=requested?" · showing "+(current+1):""));
-        if(layoutMode!=0){
+        if(rasterContinuous()){
             if(continuous!=null)continuous.jump(requested);
             return;
         }
@@ -715,6 +771,7 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
         if(restoreChapter==requested&&restoreFraction>=0)restoreGeneration=generation;
         else{restoreChapter=-1;restoreFraction=-1;restoreGeneration=-1;}
         final int index=requested;
+        final boolean horizontalProse=mode==0&&layoutMode==2;
         if(renderTask!=null)renderTask.cancel(true);
         if(prefetchTask!=null)prefetchTask.cancel(true);
         final int viewport=Math.max(1,view.getWidth()>0?view.getWidth()-view.getPaddingLeft()-view.getPaddingRight():
@@ -761,7 +818,7 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
                     JSONObject chapter=book.chapter(index);
                     String base=chapter.optString("base","https://fg-assets.invalid/");
                     boolean fixed=chapter.optBoolean("fixed_layout",false);
-                    showHtml(epubReadingHtml(chapter.optString("html",""),base,fixed),base,index,generation,fixed);
+                    showHtml(epubReadingHtml(chapter.optString("html",""),base,fixed,horizontalProse),base,index,generation,fixed);
                 }
             }catch(Exception|OutOfMemoryError e){
                 if(Thread.currentThread().isInterrupted()||readerClosed)return;
@@ -791,7 +848,7 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
             });
         }
     }
-    private static String epubReadingHtml(String raw,String base,boolean fixed){
+    private static String epubReadingHtml(String raw,String base,boolean fixed,boolean horizontal){
         org.jsoup.nodes.Document html=org.jsoup.Jsoup.parse(raw,base);
         html.select("script,iframe,frame,frameset,object,embed,base,meta[http-equiv=refresh]").remove();
         // Keep the publication's markup and package styles, but prevent
@@ -812,6 +869,15 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
                 "img,svg,video{max-width:100%!important;height:auto!important;object-fit:contain}"+
                 "pre,table{max-width:100%;overflow:auto}"+
                 "p,li,blockquote{max-width:100%;overflow-wrap:break-word}");
+            if(horizontal)html.head().appendElement("style").append(
+                "html{width:100%!important;height:100%!important;overflow-x:auto!important;overflow-y:hidden!important}"+
+                "body{width:100vw!important;height:100vh!important;max-width:none!important;"+
+                "max-height:100vh!important;padding:1em!important;overflow:visible!important;"+
+                "column-count:auto!important;column-width:calc(100vw - 2em)!important;"+
+                "column-gap:2em!important;column-fill:auto!important}"+
+                "img,svg,video{max-width:100%!important;max-height:calc(100vh - 2em)!important;"+
+                "height:auto!important;object-fit:contain;break-inside:avoid}"+
+                "h1,h2,h3{break-after:avoid-column}");
         }
         return html.outerHtml();
     }
@@ -820,9 +886,11 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
     }
     private void showHtml(String html,String base,int index,int generation,boolean fixed){
         runOnUiThread(()->{
-            if(readerClosed||isDestroyed()||requestedPage!=index||renderGeneration!=generation||layoutMode!=0)return;
+            if(readerClosed||isDestroyed()||requestedPage!=index||renderGeneration!=generation||rasterContinuous())return;
             image.setVisibility(View.GONE);web.setVisibility(View.VISIBLE);
             fixedChapter=fixed;
+            web.getSettings().setSupportZoom(fixed||!proseContinuous());
+            web.getSettings().setBuiltInZoomControls(fixed||!proseContinuous());
             web.getSettings().setLoadWithOverviewMode(fixed);
             web.getSettings().setTextZoom(fixed?100:textScale);
             htmlIndex=index;htmlGeneration=generation;

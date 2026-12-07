@@ -25,5 +25,13 @@ final class NexusReaderPagePolicy {
         return fraction<0.25f?-1:fraction>0.75f?1:0;
     }
     static int restoreLayout(int stored,boolean landscape){return stored==1||stored==2?(landscape?2:1):0;}
+    static int boundaryDelta(boolean horizontal,float dx,float dy,float threshold,boolean atStart,boolean atEnd){
+        if(!Float.isFinite(dx)||!Float.isFinite(dy)||threshold<=0)return 0;
+        float along=horizontal?dx:dy,cross=horizontal?dy:dx;
+        if(Math.abs(along)<threshold||Math.abs(along)<=Math.abs(cross)*1.5f)return 0;
+        if(along<0&&atEnd)return 1;
+        if(along>0&&atStart)return -1;
+        return 0;
+    }
     private NexusReaderPagePolicy(){}
 }
