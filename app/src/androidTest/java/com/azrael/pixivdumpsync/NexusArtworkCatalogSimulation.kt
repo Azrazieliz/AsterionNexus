@@ -85,6 +85,31 @@ internal object NexusArtworkCatalogSimulation {
             check(homeB.all{it.scope==b&&it.uri()==FgTeraboxDocumentsProvider.uriForAccount(b,it.path,it.size)})
             check(FgTeraboxSearchIndex.cachedHomeMedia(context,FgTeraboxClient.forScope(context,b),"video",4).isEmpty()){"Home invented missing videos"}
             status("HOME_CATALOGUE_SCOPE_OK bounded real metadata selection, exact account URI and no invented media")
+            // Full folder browsing must use its saved keyset rather than
+            // issuing provider requests for every expired page.
+            index(a).use{fixture->
+                check(fixture.retainedDirectoryPage("/Art","",100,0)==null)
+                fixture.writableDatabase.execSQL("INSERT INTO directory_checks(scope,path,checked_at) VALUES(?,?,?)",
+                    arrayOf(a,"/Art",System.currentTimeMillis()))
+            }
+            val retainedPaths=mutableListOf<String>()
+            var retainedAfter=""
+            var retainedGeneration=0
+            do{
+                val page=index(a).use{fixture->
+                    checkNotNull(fixture.retainedDirectoryPage("/Art",retainedAfter,100,retainedGeneration))
+                }
+                check(page.rows.all{it.scope==a&&it.parent=="/Art"})
+                retainedPaths+=page.rows.map{it.path}
+                retainedGeneration=page.generation
+                retainedAfter=page.nextAfter?:""
+            }while(retainedAfter.isNotEmpty())
+            check(retainedPaths.size==602&&retainedPaths.distinct().size==602)
+            check(retainedPaths.takeLast(2)==listOf("/Art/\uE000.jpg","/Art/😀.jpg"))
+            index(b).use{fixture->
+                check(fixture.retainedDirectoryPage("/Art","",100,0)==null)
+            }
+            status("DIRECTORY_RETAINED_KEYSET_OK 602 saved folder entries across reopened databases")
             val initialRepository = LocalRepository(core)
             initialRepository.registerFolder(root(a, "/Hidden"), false)
             val oldDirect = android.net.Uri.parse(uri(a, "/Art/0000.jpg", 1000))

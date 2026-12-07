@@ -94,6 +94,10 @@ private class CloudDirectory(private val category: String) {
     val files = mutableStateListOf<CloudMedia>()
     val next = mutableStateMapOf<String, Int>()
     val errors = mutableStateMapOf<String, Int>()
+    val refreshErrors = mutableStateMapOf<String, Int>()
+    data class IndexedCursor(val generation:Int,val after:String?)
+    val indexed = mutableMapOf<String,IndexedCursor>()
+    fun hasPage(account:String,page:Int)=pages.containsKey(account to page)
     var busy by mutableStateOf(false)
     val cachedRows get() = folders.size + files.size
 
@@ -110,6 +114,20 @@ private class CloudDirectory(private val category: String) {
                     child, path, size, com.openlocal.office.core.FgCloudRevision.fromProviderSeconds(entry.optLong("server_mtime")), page, directory, entry.optString("fs_id")))
             }
         }
+        updateRecords(account,page,records,raw.length()>=FgTeraboxClient.pageSize(),refresh)
+    }
+
+    fun updateIndexed(account:String,page:Int,
+        retained:com.openlocal.office.core.FgTeraboxSearchIndex.RetainedDirectoryPage,refresh:Boolean=false){
+        val records=retained.rows.map{row->
+            CloudMedia(account,row.name,row.path,row.parent,row.size,row.modified,row.page,
+                row.kind=="folder",row.objectId)
+        }
+        indexed[account]=IndexedCursor(retained.generation,retained.nextAfter)
+        updateRecords(account,page,records,retained.nextAfter!=null,refresh)
+    }
+
+    private fun updateRecords(account:String,page:Int,records:List<CloudMedia>,more:Boolean,refresh:Boolean){
         if (refresh && page == 1) pages.keys.removeAll { it.first == account && it.second > 1 }
         val replaced = pages.put(account to page, records)
         if (replaced == null && !refresh) append(records)
@@ -119,7 +137,7 @@ private class CloudDirectory(private val category: String) {
             files.clear()
             pages.values.forEach(::append)
         }
-        next[account] = if (raw.length() >= FgTeraboxClient.pageSize()) page + 1 else 0
+        next[account] = if (more) page + 1 else 0
     }
 
     private fun append(records: List<CloudMedia>) {
@@ -249,7 +267,7 @@ internal fun NexusCloudMediaPane(
                     val id = account.scope
                     val page = when {
                         initial -> directory.errors[id] ?: if(id !in directory.next)1 else 0
-                        refresh -> directory.errors[id] ?: 1
+                        refresh -> directory.errors[id] ?: directory.refreshErrors[id] ?: 1
                         id in directory.errors -> 0
                         else -> directory.next[id] ?: 0
                     }
@@ -259,19 +277,45 @@ internal fun NexusCloudMediaPane(
                             val client = runInterruptible(listingDispatcher) {
                                 clients.computeIfAbsent(id) { FgTeraboxClient.forScope(context, id) }
                             }
-                            if (initial && page==1 && id !in directory.next) {
-                                val cached = runInterruptible(listingDispatcher) { client.cachedDirectoryPage(path, page, true) }
-                                if (cached != null) directory.update(id, path, page, cached)
+                            val savedCursor=directory.indexed[id]
+                            // Fully indexed directories browse their retained
+                            // SQLite catalogue, including pages never opened
+                            // in this UI. Do not mix local keysets and remote
+                            // offsets, which have different ordering.
+                            val retained=if(savedCursor!=null || page==1&&!refresh)
+                                runInterruptible(listingDispatcher){
+                                    if(savedCursor!=null&&refresh&&page==1)
+                                        client.refreshDirectoryPage(path,1)
+                                    val after=if(page==1)"" else savedCursor?.after
+                                        ?:throw java.io.IOException("Missing retained directory cursor")
+                                    com.openlocal.office.core.FgTeraboxSearchIndex(context,client,id,null).use{index->
+                                        index.retainedDirectoryPage(path,after,FgTeraboxClient.pageSize(),savedCursor?.generation?:0)
+                                    }
+                                } else null
+                            if(retained!=null){
+                                directory.updateIndexed(id,page,retained,refresh)
+                            }else{
+                                if(savedCursor!=null)throw java.io.IOException("Retained directory unavailable")
+                                // A partially indexed directory can still
+                                // reopen every persisted provider page offline.
+                                // Expiration alone must not trigger refetching
+                                // a library that was already enumerated.
+                                val result=runInterruptible(listingDispatcher){
+                                    if(refresh)client.refreshDirectoryPage(path,page)
+                                    else client.cachedDirectoryPage(path,page,true)
+                                        ?:client.refreshDirectoryPage(path,page)
+                                }
+                                directory.update(id,path,page,result,refresh)
                             }
-                            val result = runInterruptible(listingDispatcher) {
-                                if (refresh) client.refreshDirectoryPage(path, page) else client.listPageCached(path, page)
-                            }
-                            directory.update(id, path, page, result, refresh)
                             directory.errors.remove(id)
+                            directory.refreshErrors.remove(id)
                         } catch (cancelled: CancellationException) {
                             throw cancelled
                         } catch (_: Exception) {
-                            directory.errors[id] = page
+                            // Failed refresh is separate from failed paging.
+                            // Previously retained pages remain navigable.
+                            if(refresh&&directory.hasPage(id,page))directory.refreshErrors[id]=page
+                            else directory.errors[id]=page
                         }
                     }
                 }
@@ -295,7 +339,7 @@ internal fun NexusCloudMediaPane(
     val bookShelf=if(bookLayout&&NexusFolderPolicy.bookLocation(path))folders+rows else rows
     val folderHasContent = directory.folders.isNotEmpty() || directory.files.isNotEmpty()
     val hasMore = directory.next.any { (id, page) -> page > 0 && id !in directory.errors }
-    val failed = directory.errors.isNotEmpty()
+    val failed = directory.errors.isNotEmpty() || directory.refreshErrors.isNotEmpty()
     val busy = directory.busy
     var lastAutoPageFrom by remember(directory, query) { mutableStateOf<Map<String, Int>>(emptyMap()) }
     fun requestMore(refresh: Boolean = false) {

@@ -1208,6 +1208,69 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
         }
         public Uri uri(){return FgTeraboxDocumentsProvider.uriForAccount(scope,path,size);}
     }
+    /** A local directory page from the retained, previously enumerated
+     * account catalogue. Keyset paging never consumes provider offsets.
+     * The listing-page hint in each row still belongs to the provider.
+     * An initial page requires a completed directory baseline; a continuation
+     * may keep reading it during incremental reconciliation. */
+    public static final class RetainedDirectoryPage {
+        public final java.util.List<HomeMedia> rows;
+        public final String nextAfter;
+        public final int generation;
+        RetainedDirectoryPage(java.util.List<HomeMedia> rows,String nextAfter,int generation){
+            this.rows=java.util.Collections.unmodifiableList(rows);
+            this.nextAfter=nextAfter;this.generation=generation;
+        }
+    }
+    public RetainedDirectoryPage retainedDirectoryPage(String directory,String after,int limit,
+                                                        int expectedGeneration)throws java.io.IOException{
+        if(directory==null||!directory.startsWith("/")||
+            directory.length()>4096||directory.indexOf('\\')>=0||
+            directory.chars().anyMatch(Character::isISOControl)||
+            (!directory.equals("/")&&(directory.endsWith("/")||directory.contains("//")))||
+            java.util.Arrays.asList(directory.split("/")).contains("..")||
+            java.util.Arrays.asList(directory.split("/")).contains("."))
+            throw new IllegalArgumentException("Invalid directory");
+        String prefix=directory.equals("/")?"/":directory+"/";
+        String cursor=after==null?"":after;
+        if(!cursor.isEmpty()&&(!cursor.startsWith(prefix)||cursor.length()<=prefix.length()||
+            cursor.substring(prefix.length()).contains("/")))
+            throw new IllegalArgumentException("Directory cursor outside folder");
+        if(limit<1||limit>256||expectedGeneration<0)
+            throw new IllegalArgumentException("Invalid directory page");
+        String scope=connectedScope();
+        if(scope.isEmpty())throw new java.io.IOException("Directory account disconnected");
+        cloud.requireScope(scope);
+        SQLiteDatabase db=getReadableDatabase();
+        State before=state(db,scope);
+        int gen=before.active>0?before.active:before.building;
+        if(expectedGeneration>0&&gen!=expectedGeneration)
+            throw new java.io.IOException("Directory catalogue generation changed");
+        if(gen<=0)return null;
+        if(expectedGeneration==0){
+            try(Cursor baseline=db.rawQuery("SELECT 1 FROM directory_checks WHERE scope=? AND path=? AND checked_at>0 AND checked_at<=?",
+                    new String[]{scope,directory,Long.toString(System.currentTimeMillis())})){
+                if(!baseline.moveToFirst())return null;
+            }
+        }
+        ArrayList<HomeMedia> rows=new ArrayList<>(limit);
+        boolean more=false;
+        try(Cursor c=db.rawQuery("SELECT path,name,kind,size,modified,fs_id,parent,listing_page FROM objects "+
+            "WHERE scope=? AND generation=? AND parent=? AND path>? ORDER BY path LIMIT ?",
+            new String[]{scope,Integer.toString(gen),directory,cursor,Integer.toString(limit+1)})){
+            while(c.moveToNext()){
+                if(Thread.currentThread().isInterrupted())
+                    throw new java.io.InterruptedIOException("Directory read cancelled");
+                if(rows.size()==limit){more=true;break;}
+                rows.add(new HomeMedia(scope,c));
+            }
+        }
+        cloud.requireScope(scope);
+        State latest=state(db,scope);
+        if((latest.active>0?latest.active:latest.building)!=gen)
+            throw new java.io.IOException("Directory catalogue generation changed");
+        return new RetainedDirectoryPage(rows,more?rows.get(rows.size()-1).path:null,gen);
+    }
     public static java.util.List<HomeMedia> cachedHomeMedia(Context context,FgTeraboxClient client,String kind,int limit)throws java.io.IOException{
         String scope=client.metadataScope();client.requireScope(scope);
         if(!java.util.Arrays.asList("image","video","book","comic","pdf").contains(kind))
