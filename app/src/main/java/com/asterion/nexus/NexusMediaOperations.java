@@ -80,6 +80,19 @@ public final class NexusMediaOperations {
                 .put("decoded_height",bitmap.getHeight()).put("alpha",bitmap.hasAlpha());}
             finally{bitmap.recycle();}
             report.put("image",image);
+            if("image/png".equals(item.mime)){
+                com.openlocal.office.core.KoikatsuCards.CardInfo card=
+                    com.openlocal.office.core.KoikatsuCards.inspectFile(file,true);
+                if(card!=null){
+                    JSONArray blocks=new JSONArray();
+                    for(var block:card.blocks())blocks.put(new JSONObject().put("name",block.name())
+                        .put("version",block.version()).put("offset",block.offset()).put("bytes",block.length()));
+                    report.put("koikatsu_card",new JSONObject().put("edition",card.edition()).put("version",card.version())
+                        .put("product",card.product()).put("preview_bytes",card.previewBytes()).put("face_bytes",card.faceBytes())
+                        .put("data_bytes",card.dataBytes()).put("trailing_bytes",card.trailingBytes()).put("blocks",blocks)
+                        .put("game_load_verified",false));
+                }
+            }
         }else if(item.mime.startsWith("video/")||item.mime.startsWith("audio/")){
             JSONArray tracks=new JSONArray();
             MediaExtractor ex=extractor(file);

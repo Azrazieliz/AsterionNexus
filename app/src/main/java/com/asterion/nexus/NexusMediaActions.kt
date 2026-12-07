@@ -75,6 +75,12 @@ object NexusMediaActions {
                             .append("\n").append(image.optString("color_space","Color space unspecified"))
                             .append("\nRepresentative decode passed")
                     }
+                    report.optJSONObject("koikatsu_card")?.let{card->
+                        summary.append("\n\n").append(card.optString("edition")).append(" card · ")
+                            .append(card.optString("version")).append("\n")
+                            .append(card.optJSONArray("blocks")?.length()?:0).append(" indexed character/mod blocks")
+                            .append("\nPNG checksums and card extents verified. Game compatibility requires the specialist runtime.")
+                    }
                     val tracks=report.optJSONArray("tracks")
                     if(tracks!=null)for(i in 0 until tracks.length()){
                         val track=tracks.getJSONObject(i)

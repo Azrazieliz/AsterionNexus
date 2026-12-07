@@ -120,25 +120,46 @@ object KoikatsuCards {
         conn.readTimeout=40000
         conn.instanceFollowRedirects=false
         conn.setRequestProperty("User-Agent","Mozilla/5.0 (Android 17)")
+        conn.setRequestProperty("Accept-Encoding","identity")
         SiteSession.cookie(url)?.let{conn.setRequestProperty("Cookie",it)}
+        val context=a.applicationContext
+        var temporary:java.io.File?=null
         try{
             require(conn.responseCode==200){"HTTP "+conn.responseCode}
+            val limit=com.openlocal.office.core.KoikatsuCards.MAX_CARD_BYTES
+            val expected=conn.contentLengthLong
+            require(expected<=limit){"Card exceeds supported original size"}
             val name=title.replace(Regex("[^A-Za-z0-9_. -]"),"_").take(65)
                 .ifBlank{"Koikatsu"}+".png"
+            val file=java.io.File.createTempFile("koikatsu-original-",".png",context.cacheDir)
+            temporary=file
+            val digest=java.security.MessageDigest.getInstance("SHA-256")
+            var size=0L
             conn.inputStream.buffered(65536).use{input->
-                input.mark(257)
-                val header=input.readNBytes(257)
-                require(header.size==257&&header.copyOf(8).contentEquals(
-                    byteArrayOf(-119,80,78,71,13,10,26,10))){
-                    "Response is not a complete PNG card"
+                file.outputStream().use{output->
+                    val buffer=ByteArray(128*1024)
+                    while(true){
+                        if(Thread.currentThread().isInterrupted)throw java.io.InterruptedIOException("Card acquisition cancelled")
+                        val count=input.read(buffer)
+                        if(count<0)break
+                        if(count==0)continue
+                        if(count>limit-size||file.parentFile!!.usableSpace<64L*1024*1024)
+                            throw java.io.IOException("Insufficient bounded card storage")
+                        output.write(buffer,0,count);digest.update(buffer,0,count);size+=count
+                    }
                 }
-                input.reset()
-                val original=com.asterion.nexus.NexusCloudPublication.stage(
-                    a.applicationContext,input,name,"image/png","koikatsu",url,
-                    conn.contentLengthLong.coerceAtLeast(-1L))
-                return com.asterion.nexus.NexusLibraryProvider.uriFor(a,original.sha256).toString()
             }
-        }finally{conn.disconnect()}
+            require(expected<0||expected==size){"Original card response was truncated"}
+            requireNotNull(com.openlocal.office.core.KoikatsuCards.inspectFile(file,true)){
+                "Source returned an ordinary PNG, not a serialized Koikatsu card"
+            }
+            val sha=digest.digest().joinToString(""){"%02x".format(it.toInt() and 255)}
+            val original=file.inputStream().use{input->
+                com.asterion.nexus.NexusCloudPublication.stage(context,input,name,"image/png","koikatsu",url,size,sha,
+                    stop={Thread.currentThread().isInterrupted})
+            }
+            return com.asterion.nexus.NexusLibraryProvider.uriFor(a,original.sha256).toString()
+        }finally{temporary?.delete();conn.disconnect()}
     }
 }
 
