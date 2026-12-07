@@ -31,14 +31,14 @@ import kotlin.concurrent.thread
 
 data class IndexedSource(val url:String,val name:String,val area:String,val enabled:Boolean,
     val cursor:String?,val lastCheck:Long,val error:String?,val discovered:Int,
-    val adapter:String,val historyComplete:Boolean=false)
+    val adapter:String,val historyComplete:Boolean=false,val historyEpoch:Long=0L)
 data class IndexedItem(val url:String,val title:String,val preview:String?,val source:String,
     val area:String,val kind:String,val discoveredAt:Long,val queued:Boolean,
     val filename:String?=null,val referer:String?=null,val providerName:String?=null,
     val discoveryQuery:String?=null,val creators:List<String> = emptyList())
 
 class SourceIndexDb(context:Context):
-    SQLiteOpenHelper(context.applicationContext,"asterion_source_index.sqlite",null,7) {
+    SQLiteOpenHelper(context.applicationContext,"asterion_source_index.sqlite",null,8) {
     private val signalContext=context.applicationContext
     override fun onCreate(db:SQLiteDatabase){
         db.execSQL("""CREATE TABLE sources(
@@ -46,7 +46,8 @@ class SourceIndexDb(context:Context):
             enabled INTEGER NOT NULL DEFAULT 1,cursor TEXT,last_check INTEGER NOT NULL DEFAULT 0,
             error TEXT,discovered INTEGER NOT NULL DEFAULT 0,
             adapter TEXT NOT NULL DEFAULT 'generic',
-            history_complete INTEGER NOT NULL DEFAULT 0)""")
+            history_complete INTEGER NOT NULL DEFAULT 0,
+            history_epoch INTEGER NOT NULL DEFAULT 0)""")
         db.execSQL("""CREATE TABLE entries(
             url TEXT PRIMARY KEY,source TEXT NOT NULL,title TEXT NOT NULL,preview TEXT,
             area TEXT NOT NULL,kind TEXT NOT NULL,discovered_at INTEGER NOT NULL,
@@ -62,6 +63,7 @@ class SourceIndexDb(context:Context):
             discovery_filename TEXT,discovery_referer TEXT,discovery_provider TEXT,
             discovery_query TEXT,discovery_creators TEXT)""")
         createDiscoverySeeds(db)
+        createAdaptiveHistory(db)
         db.execSQL("CREATE INDEX entries_source ON entries(source,discovered_at)")
         db.execSQL("CREATE INDEX entries_area ON entries(area,discovered_at)")
         db.execSQL("CREATE INDEX entries_detail_queue ON entries(detail_checked,detail_retry_after,discovered_at)")
@@ -91,6 +93,22 @@ class SourceIndexDb(context:Context):
                 db.execSQL("ALTER TABLE entries ADD COLUMN "+column+" TEXT")
             createDiscoverySeeds(db)
         }
+        if(a<8){
+            db.execSQL("ALTER TABLE sources ADD COLUMN history_epoch INTEGER NOT NULL DEFAULT 0")
+            createAdaptiveHistory(db)
+            // Preserve all existing checkpoints. A non-root saved cursor
+            // proves the initial page was already passed; earlier unseen
+            // intermediate cursors will be learned on subsequent slices.
+            db.execSQL("""INSERT OR IGNORE INTO adaptive_history_pages(source,page)
+                SELECT url,url FROM sources
+                WHERE adapter='adaptive' AND history_complete=0
+                  AND cursor IS NOT NULL AND cursor<>url""")
+        }
+    }
+
+    private fun createAdaptiveHistory(db:SQLiteDatabase){
+        db.execSQL("""CREATE TABLE IF NOT EXISTS adaptive_history_pages(
+            source TEXT NOT NULL,page TEXT NOT NULL,PRIMARY KEY(source,page))""")
     }
 
     private fun createDiscoverySeeds(db:SQLiteDatabase){
@@ -301,7 +319,109 @@ class SourceIndexDb(context:Context):
         writableDatabase.update("sources",v,"url=?",arrayOf(url))
     }
     fun reset(url:String){
-        writableDatabase.execSQL("UPDATE sources SET cursor=NULL,error=NULL,history_complete=0 WHERE url=?",arrayOf(url))
+        val db=writableDatabase
+        db.beginTransactionNonExclusive()
+        try{
+            db.execSQL("""UPDATE sources SET cursor=NULL,error=NULL,history_complete=0,
+                history_epoch=history_epoch+1 WHERE url=?""",arrayOf(url))
+            db.delete("adaptive_history_pages","source=?",arrayOf(url))
+            db.setTransactionSuccessful()
+        }finally{db.endTransaction()}
+        DownloadStateSignals.catalogChanged(signalContext)
+    }
+
+    internal data class AdaptiveHistoryStep(val epoch:Long,val current:String,val next:String?)
+
+    /** All accepted rows, the durable visited-page ledger and the cursor
+     * commit together. A killed worker cannot advance over unsaved entries;
+     * a reset or concurrent worker invalidates an in-flight history slice. */
+    internal fun commitAdaptivePage(
+        url:String,name:String,area:String,items:List<IndexedItem>,
+        register:Boolean=false,history:AdaptiveHistoryStep?=null
+    ):Boolean{
+        require(area in setOf("ARTWORK","VIDEOS","CREATORS"))
+        require(items.all{it.source==url && it.area==area &&
+            it.kind in setOf("provider_album","provider_video")})
+        if(ProviderRetirement.isRetired(url))return false
+        val db=writableDatabase
+        db.beginTransactionNonExclusive()
+        try{
+            if(register){
+                db.insertWithOnConflict("sources",null,ContentValues().apply{
+                    put("url",url);put("name",name);put("area",area)
+                    put("adapter",AdaptiveProviderActions.ADAPTER)
+                },SQLiteDatabase.CONFLICT_IGNORE)
+            }
+            data class State(val adapter:String,val area:String,val cursor:String?,
+                val complete:Boolean,val epoch:Long,val enabled:Boolean)
+            val state=db.rawQuery("""SELECT adapter,area,cursor,history_complete,history_epoch,enabled
+                FROM sources WHERE url=?""",arrayOf(url)).use{c->
+                if(c.moveToFirst())State(c.getString(0),c.getString(1),c.getString(2),
+                    c.getInt(3)==1,c.getLong(4),c.getInt(5)==1)else null
+            }?:return false
+            if(state.adapter!=AdaptiveProviderActions.ADAPTER){
+                check(register && state.adapter=="generic"){"A native source already owns this provider"}
+            }
+            if(history!=null){
+                if(!state.enabled || state.complete || state.epoch!=history.epoch ||
+                    (state.cursor?:url)!=history.current)return false
+                fun visited(page:String):Boolean=db.rawQuery(
+                    "SELECT 1 FROM adaptive_history_pages WHERE source=? AND page=?",
+                    arrayOf(url,page)).use{it.moveToFirst()}
+                check(!visited(history.current) && (history.next==null ||
+                    history.next!=history.current && !visited(history.next))){
+                    "Provider catalogue repeated a previously committed pagination cursor"
+                }
+            }
+            if(state.area!=area || state.adapter!=AdaptiveProviderActions.ADAPTER){
+                db.execSQL("""UPDATE sources SET area=?,adapter='adaptive' WHERE url=?""",arrayOf(area,url))
+                db.execSQL("""UPDATE entries SET area=CASE kind WHEN 'provider_video' THEN 'VIDEOS' ELSE ? END
+                    WHERE source=? AND kind IN ('provider_album','provider_video')""",arrayOf(area,url))
+            }
+            var fresh=0
+            for(item in items){
+                val row=ContentValues().apply{
+                    put("url",item.url);put("source",url);put("title",item.title.take(220))
+                    put("area",area);put("kind",item.kind);put("discovered_at",item.discoveredAt)
+                    item.preview?.takeIf{it.isNotBlank()}?.let{put("preview",it)}
+                }
+                if(db.insertWithOnConflict("entries",null,row,SQLiteDatabase.CONFLICT_IGNORE)!=-1L){
+                    fresh++
+                }else{
+                    val route=ContentValues().apply{
+                        put("source",url);put("area",area);put("kind",item.kind)
+                        put("title",item.title.take(220));put("discovery_only",0)
+                        item.preview?.takeIf{it.isNotBlank()}?.let{put("preview",it)}
+                    }
+                    val promoted=db.update("entries",route,"url=? AND discovery_only=1",arrayOf(item.url))
+                    if(promoted>0)fresh+=promoted
+                    else{
+                        // Never steal an existing native or other source's
+                        // canonical route. Retain its queued/retry receipts.
+                        route.remove("source");route.remove("discovery_only")
+                        db.update("entries",route,
+                            "url=? AND source=? AND kind IN ('provider_album','provider_video')",
+                            arrayOf(item.url,url))
+                    }
+                }
+            }
+            db.execSQL("UPDATE sources SET discovered=discovered+?,last_check=? WHERE url=?",
+                arrayOf(fresh,System.currentTimeMillis(),url))
+            if(history!=null){
+                db.insertOrThrow("adaptive_history_pages",null,ContentValues().apply{
+                    put("source",url);put("page",history.current)
+                })
+                db.update("sources",ContentValues().apply{
+                    if(history.next==null)putNull("cursor")else put("cursor",history.next)
+                    put("history_complete",if(history.next==null)1 else 0)
+                    putNull("error")
+                },"url=?",arrayOf(url))
+            }
+            db.setTransactionSuccessful()
+        }finally{db.endTransaction()}
+        DownloadStateSignals.changed(signalContext)
+        DownloadStateSignals.catalogChanged(signalContext)
+        return true
     }
     fun update(url:String,cursor:String?,error:String?,count:Int,
                historyComplete:Boolean?=null){
@@ -347,10 +467,10 @@ class SourceIndexDb(context:Context):
     fun sources():List<IndexedSource>{
         val out=ArrayList<IndexedSource>()
         readableDatabase.rawQuery("""SELECT url,name,area,enabled,cursor,last_check,error,
-                discovered,adapter,history_complete FROM sources ORDER BY area,name COLLATE NOCASE""",null).use{c->
+                discovered,adapter,history_complete,history_epoch FROM sources ORDER BY area,name COLLATE NOCASE""",null).use{c->
             while(c.moveToNext())out+=IndexedSource(c.getString(0),c.getString(1),
                 c.getString(2),c.getInt(3)==1,c.getString(4),c.getLong(5),
-                c.getString(6),c.getInt(7),c.getString(8),c.getInt(9)==1)
+                c.getString(6),c.getInt(7),c.getString(8),c.getInt(9)==1,c.getLong(10))
         }
         return out
     }

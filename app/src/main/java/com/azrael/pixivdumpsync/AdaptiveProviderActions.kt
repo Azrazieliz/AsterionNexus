@@ -61,7 +61,8 @@ internal object AdaptiveProviderActions {
         val entity = catalog.entity
         val area = AdaptiveProviderRouting.area(catalog.kind)
         GalleryDb(context).use { it.addEntity(entity, liveByDefault = false) }
-        val entries = index(context, catalog, area)
+        val entries = index(context, catalog, area, register = true)
+            ?: error("The provider registration was not saved")
         return Enrollment(entries, catalog.version, catalog.samples, catalog.next)
     }
 
@@ -70,7 +71,9 @@ internal object AdaptiveProviderActions {
             db.sources().firstOrNull { it.url == source && it.adapter == ADAPTER }
         } ?: error("The provider is no longer registered")
         val page = AdaptiveGalleryAdapter(context.applicationContext).catalog(site.url, address)
-        return Enrollment(index(context, page, AdaptiveProviderRouting.area(page.kind)), page.version, page.samples, page.next)
+        val entries = index(context, page, AdaptiveProviderRouting.area(page.kind))
+            ?: error("The provider is no longer registered")
+        return Enrollment(entries, page.version, page.samples, page.next)
     }
 
     fun scan(context: Context, source: IndexedSource, stop: () -> Boolean,
@@ -88,40 +91,31 @@ internal object AdaptiveProviderActions {
             check(visited.add(current)) { "Provider catalog repeated its pagination cursor" }
             val page = adapter.catalog(source.url, current)
             if (stop() || Thread.currentThread().isInterrupted) return
-            index(context, page, AdaptiveProviderRouting.area(page.kind))
             val next = page.next
             if (next != null) {
                 check(next !in visited && next != current) { "Provider catalog repeated its pagination cursor" }
                 check(AdaptiveProviderUrl.sameProvider(source.url,next)) { "Provider pagination left its registered origin" }
             }
-            if (history) SourceIndexDb(context).use { db ->
-                val latest = db.sources().firstOrNull { it.url == source.url } ?: return
-                // Do not advance over a newer scan or a user reset.
-                if (latest.historyComplete || (latest.cursor ?: latest.url) != current) return
-                db.update(source.url, next, null, latest.discovered, next == null)
-            }
+            val step = if(history) SourceIndexDb.AdaptiveHistoryStep(source.historyEpoch,current,next) else null
+            if(index(context,page,AdaptiveProviderRouting.area(page.kind),history=step)==null)return
             if (next == null || !history) return
             address = next
         }
     }
 
     private fun index(context: Context, page: AdaptiveGalleryAdapter.IndexedCatalog,
-                      area: String): List<IndexedItem> {
+                      area: String, register:Boolean=false,
+                      history:SourceIndexDb.AdaptiveHistoryStep?=null): List<IndexedItem>? {
         val provider = page.entity.canonicalUrl
         val stamp = System.currentTimeMillis()
         val items = page.entries.map { item ->
             IndexedItem(item.url, item.title, null, provider, area,
                 if (page.kind == MediaKind.VIDEO) VIDEO else ALBUM, stamp, false)
         }
-        SourceIndexDb(context).use { db ->
-            db.add(provider, page.entity.displayName, area, ADAPTER)
-            val registered = db.sources().firstOrNull { it.url == provider }
-            check(registered?.adapter in setOf(ADAPTER, "generic")) { "A native source already owns this provider" }
-            db.classifyAdaptiveProvider(provider,area)
-            val fresh = items.count { db.upsert(it) }
-            db.recordPreview(provider, fresh)
+        val committed=SourceIndexDb(context).use { db ->
+            db.commitAdaptivePage(provider,page.entity.displayName,area,items,register,history)
         }
-        return items
+        return items.takeIf { committed }
     }
 
     fun acquire(context: Context, source: String, target: String, title: String): String =

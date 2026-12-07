@@ -52,6 +52,52 @@ internal object NexusAdaptiveProviderSimulation {
         status("ADAPTIVE_PUBLIC_ORIGINAL_REOPENED_OK")
     }
 
+    private fun durableHistory(context:Context){
+        val seed="https://adaptive-history-fixture.example/"+java.util.UUID.randomUUID()+"/"
+        val second=seed+"?page=2"
+        val third=seed+"?page=3"
+        fun row(n:Int)=IndexedItem(seed+"item/$n","Fixture $n",null,seed,
+            "ARTWORK","provider_album",System.currentTimeMillis(),false)
+        fun step(epoch:Long,current:String,next:String?)=SourceIndexDb.AdaptiveHistoryStep(epoch,current,next)
+        fun state()=SourceIndexDb(context).use{db->db.sources().single{it.url==seed}}
+        try{
+            SourceIndexDb(context).use{db->
+                check(db.commitAdaptivePage(seed,"History fixture","ARTWORK",listOf(row(1)),register=true))
+                val epoch=state().historyEpoch
+                check(db.commitAdaptivePage(seed,"History fixture","ARTWORK",listOf(row(1)),history=step(epoch,seed,second)))
+            }
+            val saved=state()
+            check(saved.cursor==second && saved.discovered==1 && !saved.historyComplete)
+            SourceIndexDb(context).use{db->
+                val repeated=runCatching{
+                    db.commitAdaptivePage(seed,"History fixture","ARTWORK",listOf(row(2)),
+                        history=step(saved.historyEpoch,second,seed))
+                }
+                check(repeated.isFailure)
+                check(state().discovered==1 && state().cursor==second)
+                check(db.commitAdaptivePage(seed,"History fixture","ARTWORK",listOf(row(2)),
+                    history=step(saved.historyEpoch,second,third)))
+                check(state().discovered==2 && state().cursor==third)
+                db.reset(seed)
+                check(!db.commitAdaptivePage(seed,"History fixture","ARTWORK",listOf(row(3)),
+                    history=step(saved.historyEpoch,third,null)))
+            }
+            val reset=state()
+            check(reset.cursor==null && reset.discovered==2 && reset.historyEpoch>saved.historyEpoch)
+            SourceIndexDb(context).use{db->
+                check(db.commitAdaptivePage(seed,"History fixture","ARTWORK",listOf(row(1),row(2)),
+                    history=step(reset.historyEpoch,seed,null)))
+            }
+            check(state().historyComplete && state().discovered==2)
+        }finally{
+            SourceIndexDb(context).use{db->
+                db.writableDatabase.delete("adaptive_history_pages","source=?",arrayOf(seed))
+                db.writableDatabase.delete("entries","source=?",arrayOf(seed))
+                db.writableDatabase.delete("sources","url=?",arrayOf(seed))
+            }
+        }
+    }
+
     fun run(context: Context, status: (String) -> Unit) {
         val seed = "https://nexus-test-gallery.example/fixture/"
         val item = seed + "album"
@@ -107,6 +153,7 @@ internal object NexusAdaptiveProviderSimulation {
             val rolledBack = AdaptiveRecipeHistory.verified(context, id, seed, installed,
                 recovered.recipe, recovered.samples)
             check(rolledBack.current == initial.recipe && rolledBack.previous == replacement.recipe)
+            durableHistory(context)
             status("ADAPTIVE_PROVIDER_RECIPE_AND_ORIGINAL_OK")
         } finally {
             prefs.edit().remove(id).commit()
