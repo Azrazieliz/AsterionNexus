@@ -6,7 +6,6 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.*
-import kotlinx.coroutines.delay
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.unit.dp
@@ -20,6 +19,16 @@ internal object NexusGalleryRows {
     fun known(key:String,fallback:Float):Float=observed.get(key)?:fallback
     fun remember(key:String,ratio:Float){observed.put(key,ratio)}
     data class Row(val start:Int,val end:Int,val sum:Float)
+    data class Layout(val keys:List<String>,val proportions:List<Float>,val rows:List<Row>,val density:Int)
+    /** An append cannot repack already-visible rows. Apply newly learned geometry
+     * at the next explicit density change or catalogue replacement. */
+    fun layout(previous:Layout?,keys:List<String>,measured:List<Float>,density:Int):Layout{
+        val prefix=previous?.takeIf{it.density==density&&keys.size>=it.keys.size&&keys.subList(0,it.keys.size)==it.keys}
+        val start=prefix?.keys?.size?:0
+        val tail=measured.drop(start).map(::ratio)
+        return Layout(keys,(prefix?.proportions?:emptyList())+tail,
+            (prefix?.rows?:emptyList())+plan(tail,density).map{Row(it.start+start,it.end+start,it.sum)},density)
+    }
     fun ratio(value:Float):Float=if(value.isFinite()&&value>0f)value.coerceIn(.18f,8f) else 1f
     fun plan(values:List<Float>,density:Int):List<Row>{
         val target=density.coerceIn(2,5)*.76f
@@ -59,30 +68,19 @@ internal fun <T> NexusAdaptiveGallery(
     contentPadding:PaddingValues=PaddingValues(0.dp),
     cell:@Composable (T,Modifier,(Float)->Unit)->Unit
 ){
-    val ratios=remember{mutableStateMapOf<String,Float>()}
-    val keys=remember(entries){entries.map(keyOf)}
-    val seedRatios=remember(keys){entries.map{NexusGalleryRows.known(keyOf(it),initialRatio(it))}}
-    // Keep measurements only for this catalogue. Versioned keys invalidate
-    // replaced originals; new metadata pages do not reset known proportions.
-    LaunchedEffect(keys){
-        val current=keys.toHashSet()
-        ratios.keys.toList().filterNot{it in current}.forEach{ratios.remove(it)}
+    val keys=entries.map(keyOf)
+    // Keep row identity and geometry through late thumbnails and paging.
+    // Preview dimensions are learned without triggering a layout invalidation.
+    val previous=remember{arrayOfNulls<NexusGalleryRows.Layout>(1)}
+    val layout=remember(keys,density){
+        NexusGalleryRows.layout(previous[0],keys,entries.map{
+            NexusGalleryRows.known(keyOf(it),initialRatio(it))
+        },density)
     }
-    val proportions=keys.mapIndexed{i,id->NexusGalleryRows.ratio(ratios[id]?:seedRatios[i])}
-    val rows=remember(proportions,density){NexusGalleryRows.plan(proportions,density)}
+    SideEffect{previous[0]=layout}
+    val proportions=layout.proportions
+    val rows=layout.rows
     val list=rememberLazyListState()
-    val pending=remember{mutableMapOf<String,Float>()}
-    var measurementEpoch by remember{mutableIntStateOf(0)}
-    // Batch asynchronous measurements after scrolling stops. A completed
-    // preview may update pixels immediately but must not move touched rows.
-    LaunchedEffect(measurementEpoch,list.isScrollInProgress,keys){
-        if(!list.isScrollInProgress&&pending.isNotEmpty()){
-            delay(100L)
-            val visibleKeys=keys.toHashSet()
-            val batch=pending.toMap();pending.clear()
-            batch.forEach{(id,value)->if(id in visibleKeys)ratios[id]=value}
-        }
-    }
     val onVisibleCurrent by rememberUpdatedState(onVisible)
     val updateDensity by rememberUpdatedState(onDensity)
     val currentDensity by rememberUpdatedState(density)
@@ -134,8 +132,7 @@ internal fun <T> NexusAdaptiveGallery(
                 // An incomplete portrait row must not stretch to screen height.
                 // A single landscape can use the entire width.
                 val cap=if(count==1&&row.sum>=1.45f)width*.72f else width/density.coerceIn(2,5)*1.45f
-                val height=if(index<rows.lastIndex)naturalHeight.coerceAtMost(width*1.35f)
-                    else naturalHeight.coerceAtMost(cap.coerceAtLeast(width*.44f))
+                val height=naturalHeight.coerceAtMost(cap.coerceAtLeast(width*.44f))
                 Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(1.dp,androidx.compose.ui.Alignment.CenterHorizontally)){
                     for(i in row.start until row.end){
                         val item=entries[i]
@@ -144,10 +141,7 @@ internal fun <T> NexusAdaptiveGallery(
                             cell(item,Modifier.width((height*proportions[i]).coerceAtLeast(1.dp)).height(height)){measured->
                                 val value=NexusGalleryRows.ratio(measured)
                                 NexusGalleryRows.remember(id,value)
-                                if(abs((pending[id]?:ratios[id]?:seedRatios[i])-value)>.015f){
-                                    pending[id]=value
-                                    measurementEpoch++
-                                }
+
                             }
                         }
                     }

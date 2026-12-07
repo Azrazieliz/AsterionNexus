@@ -32,6 +32,10 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import android.graphics.Rect
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.semantics
 import kotlin.math.roundToInt
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
@@ -100,6 +104,9 @@ internal fun NexusGalleryDialog(
     var zoomed by remember { mutableStateOf<String?>(null) }
     var showLayouts by remember { mutableStateOf(false) }
     var scrolling by remember { mutableStateOf(false) }
+    var metadataKey by remember { mutableStateOf<String?>(null) }
+    val horizontalContinuous=LocalConfiguration.current.orientation==android.content.res.Configuration.ORIENTATION_LANDSCAPE
+    val navigationScope=rememberCoroutineScope()
     val activity=LocalContext.current.let{context->
         var owner=context
         while(owner is android.content.ContextWrapper&&owner !is Activity)owner=owner.baseContext
@@ -109,14 +116,17 @@ internal fun NexusGalleryDialog(
     LaunchedEffect(at,items.size,hasMore,loading,failed){
         if(!loading&&!failed&&hasMore&&at>=items.lastIndex-3)onMore()
     }
-    Dialog(onDismissRequest=onClose,properties=DialogProperties(usePlatformDefaultWidth=false,decorFitsSystemWindows=false)){
+    Dialog(onDismissRequest={if(metadataKey!=null)metadataKey=null else onClose()},properties=DialogProperties(usePlatformDefaultWidth=false,decorFitsSystemWindows=false)){
         val view=LocalView.current
         val viewerWindow=(view.parent as? DialogWindowProvider)?.window
         DisposableEffect(viewerWindow){
             viewerWindow?.let(::configureNexusViewerWindow)
             onDispose{}
         }
-        Box(Modifier.fillMaxSize().background(Color.Black)){
+        Box(Modifier.fillMaxSize().background(Color.Black)
+            .nexusMetadataGesture(mode=="Pages"||horizontalContinuous,zoomed==null&&metadataKey==null&&current!=null){
+                metadataKey=current?.key;chrome=false
+            }){
             if(mode=="Pages"){
                 val pager=rememberPagerState(initialPage=at.coerceIn(items.indices),pageCount={items.size})
                 LaunchedEffect(pager){
@@ -127,12 +137,19 @@ internal fun NexusGalleryDialog(
                     if(scrolling)chrome=false
                 }
                 HorizontalPager(state=pager,modifier=Modifier.fillMaxSize(),
-                    userScrollEnabled=zoomed==null,key={items[it].key}){index->
+                    userScrollEnabled=false,key={items[it].key}){index->
                     val item=items[index]
                     val thumbnail=preview(item)
                     if(index==pager.settledPage)key(item.key){
                         NexusImageSurface(item,Modifier.fillMaxSize(),preview=thumbnail,
                             onTap={chrome=!chrome},
+                            onPageTap={fraction->
+                                val delta=NexusReaderPagePolicy.tapDelta(fraction,1f)
+                                if(delta==0)chrome=!chrome else {
+                                    chrome=false;metadataKey=null
+                                    navigationScope.launch{pager.scrollToPage((pager.currentPage+delta).coerceIn(items.indices))}
+                                }
+                            },
                             onZoom={value->if(value)zoomed=item.key else if(zoomed==item.key)zoomed=null},
                             onLongPress=activity?.let{owner->{NexusFileDetails.showRating(owner,item.uri,item.mime,item.title)}})
                     }else if(thumbnail!=null){
@@ -168,7 +185,7 @@ internal fun NexusGalleryDialog(
                     delay(150L)
                     loadedKey=items.getOrNull(at)?.key
                 }
-                val horizontal=mode=="Horizontal"
+                val horizontal=horizontalContinuous
                 val itemContent:@Composable (Int)->Unit={index->
                     val item=items[index]
                     val thumbnail=preview(item)
@@ -196,7 +213,7 @@ internal fun NexusGalleryDialog(
                         Modifier.padding(horizontal=10.dp,vertical=5.dp),color=NexusVisual.text,fontSize=11.sp)
                 }
                 if(mode!="Pages"){
-                    val vertical=mode=="Vertical"
+                    val vertical=!horizontalContinuous
                     val indicatorModifier=if(vertical)Modifier.align(Alignment.CenterEnd).padding(end=3.dp)
                         .fillMaxHeight(.65f).width(4.dp)
                     else Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom=6.dp)
@@ -220,7 +237,7 @@ internal fun NexusGalleryDialog(
                     Box{
                         NexusFloatingAction("Filter","Viewing mode"){showLayouts=true}
                         DropdownMenu(expanded=showLayouts,onDismissRequest={showLayouts=false}){
-                            listOf("Pages","Vertical","Horizontal").forEach{layout->
+                            listOf("Pages","Continuous").forEach{layout->
                                 DropdownMenuItem(text={Text(layout)},onClick={
                                     mode=layout;zoomed=null;showLayouts=false
                                 })
@@ -229,7 +246,7 @@ internal fun NexusGalleryDialog(
                     }
                     if(activity!=null){
                         NexusFloatingAction("Info","File information and rating"){
-                            NexusFileDetails.show(activity,current.uri,current.mime,current.title)
+                            metadataKey=current.key;chrome=false
                         }
                         Box{
                             var actions by remember{mutableStateOf(false)}
@@ -248,6 +265,11 @@ internal fun NexusGalleryDialog(
                     }
                 }
             }
+            val metadataItem=items.firstOrNull{it.key==metadataKey}
+            if(metadataItem!=null&&activity!=null){
+                val horizontal=mode=="Pages"||horizontalContinuous
+                NexusViewerMetadata(activity,metadataItem,Modifier.align(if(horizontal)Alignment.BottomCenter else Alignment.CenterEnd),horizontal){metadataKey=null}
+            }
             if(chrome&&(loading||failed)&&at>=items.lastIndex-1){
                 Surface(modifier=Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(12.dp),
                     color=NexusVisual.panel,shape=RoundedCornerShape(20.dp)){
@@ -258,6 +280,54 @@ internal fun NexusGalleryDialog(
                     }
                 }
             }
+        }
+    }
+}
+
+/** A single-pointer cross-axis gesture reveals metadata without taking the
+ * reading-axis scroll or a zoom gesture. System gesture edges remain free. */
+internal fun Modifier.nexusMetadataGesture(horizontalBrowsing:Boolean,enabled:Boolean,onReveal:()->Unit):Modifier {
+    if(!enabled)return this
+    return this.semantics{customActions=listOf(CustomAccessibilityAction("Show file metadata"){onReveal();true})}
+        .pointerInput(horizontalBrowsing,onReveal){
+            awaitEachGesture{
+                val down=awaitFirstDown(requireUnconsumed=false,pass=PointerEventPass.Initial)
+                val edge=24.dp.toPx()
+                if(down.position.x<edge||down.position.x>size.width-edge||
+                    down.position.y<edge||down.position.y>size.height-edge)return@awaitEachGesture
+                do{
+                    val event=awaitPointerEvent(PointerEventPass.Initial)
+                    if(event.changes.count{it.pressed}>1)break
+                    val change=event.changes.firstOrNull{it.id==down.id}?:break
+                    val offset=change.position-down.position
+                    val cross=kotlin.math.abs(if(horizontalBrowsing)offset.y else offset.x)
+                    val along=kotlin.math.abs(if(horizontalBrowsing)offset.x else offset.y)
+                    if(along>24.dp.toPx()&&along>=cross)break
+                    if(cross>64.dp.toPx()&&cross>along*1.5f&&change.pressed){
+                        change.consume();onReveal();break
+                    }
+                }while(event.changes.any{it.pressed})
+            }
+        }
+}
+
+@Composable
+internal fun NexusViewerMetadata(activity:Activity,item:NexusGalleryItem,modifier:Modifier,horizontalBrowsing:Boolean,onClose:()->Unit){
+    val description by key(item.key,item.uri){produceState<String?>(null,item.uri,item.mime){
+        value=try{runInterruptible(Dispatchers.IO){NexusFileDetails.describe(activity,item.uri,item.mime)}}
+        catch(cancelled:CancellationException){throw cancelled}
+        catch(_:Exception){ "Metadata unavailable" }
+    }}
+    val extent=if(horizontalBrowsing)Modifier.fillMaxWidth().navigationBarsPadding()
+        else Modifier.widthIn(max=320.dp).fillMaxHeight().statusBarsPadding().navigationBarsPadding()
+    Surface(modifier.then(extent).padding(10.dp),color=NexusVisual.panel.copy(alpha=.97f),shape=RoundedCornerShape(16.dp)){
+        Column(Modifier.padding(16.dp)){
+            Row(verticalAlignment=Alignment.CenterVertically){
+                Text(item.title,Modifier.weight(1f),color=NexusVisual.text,maxLines=2,overflow=TextOverflow.Ellipsis)
+                TextButton(onClick=onClose){Text("Close")}
+            }
+            Text(description?:"Reading source metadata…",color=NexusVisual.muted,fontSize=13.sp)
+            TextButton(onClick={NexusFileDetails.show(activity,item.uri,item.mime,item.title)}){Text("File actions and rating")}
         }
     }
 }
@@ -306,17 +376,17 @@ internal fun NexusImageActions(item:NexusGalleryItem,modifier:Modifier=Modifier)
 
 @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
-internal fun NexusImageSurface(item:NexusGalleryItem,modifier:Modifier=Modifier,preview:Bitmap?=null,onTap:()->Unit,onZoom:(Boolean)->Unit={},onLongPress:(()->Unit)?=null){
+internal fun NexusImageSurface(item:NexusGalleryItem,modifier:Modifier=Modifier,preview:Bitmap?=null,onTap:()->Unit,onZoom:(Boolean)->Unit={},onLongPress:(()->Unit)?=null,onPageTap:((Float)->Unit)?=null){
     BoxWithConstraints(modifier.clipToBounds().background(Color.Black)){
         val viewport=IntSize(constraints.maxWidth.coerceAtLeast(1),constraints.maxHeight.coerceAtLeast(1))
-        NexusImageSurfaceContent(item,Modifier.fillMaxSize(),viewport,preview,onTap,onZoom,onLongPress)
+        NexusImageSurfaceContent(item,Modifier.fillMaxSize(),viewport,preview,onTap,onZoom,onLongPress,onPageTap)
     }
 }
 
 @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
 private fun NexusImageSurfaceContent(item:NexusGalleryItem,modifier:Modifier,viewport:IntSize,
-    preview:Bitmap?,onTap:()->Unit,onZoom:(Boolean)->Unit,onLongPress:(()->Unit)?){
+    preview:Bitmap?,onTap:()->Unit,onZoom:(Boolean)->Unit,onLongPress:(()->Unit)?,onPageTap:((Float)->Unit)?){
     val context=LocalContext.current.applicationContext
     val lifecycle=LocalLifecycleOwner.current.lifecycle
     var reload by remember(item.key){mutableIntStateOf(0)}
@@ -373,6 +443,7 @@ private fun NexusImageSurfaceContent(item:NexusGalleryItem,modifier:Modifier,vie
             pan=Offset(next.x,next.y)
         })
         val latestTap by rememberUpdatedState(onTap)
+        val latestPageTap by rememberUpdatedState(onPageTap)
         val latestLongPress by rememberUpdatedState(onLongPress)
         val gestures=Modifier.fillMaxSize()
             .pointerInput(item.key){
@@ -392,7 +463,10 @@ private fun NexusImageSurfaceContent(item:NexusGalleryItem,modifier:Modifier,vie
                     }while(event.changes.any{it.pressed})
                 }
             }
-            .pointerInput(item.key){detectTapGestures(onTap={latestTap()},
+            .pointerInput(item.key){detectTapGestures(onTap={point->
+                val pageTap=latestPageTap
+                if(scale<=1.01f&&pageTap!=null)pageTap(point.x/size.width.coerceAtLeast(1)) else latestTap()
+            },
                 onLongPress=if(onLongPress!=null){{latestLongPress?.invoke()}}else null,
                 onDoubleTap={anchor->
                 applyTransform(if(scale>1.1f)1f/scale else 2f,Offset.Zero,anchor)

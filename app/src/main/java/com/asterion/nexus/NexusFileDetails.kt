@@ -190,7 +190,7 @@ object NexusFileDetails {
         if(bounds.outWidth<=0||bounds.outHeight<=0)null else bounds.outWidth to bounds.outHeight
     }.getOrNull()
 
-    private fun describe(activity:Activity,uri:Uri,type:String):String {
+    internal fun describe(activity:Activity,uri:Uri,type:String):String {
         val resolver=activity.contentResolver
         val size=runCatching {
             if(uri.authority==FgTeraboxDocumentsProvider.AUTHORITY){

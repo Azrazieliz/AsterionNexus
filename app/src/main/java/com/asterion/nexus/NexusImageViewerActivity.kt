@@ -22,13 +22,18 @@ class NexusImageViewerActivity : ComponentActivity() {
         setContent{
             NexusSkin{
                 var chrome by rememberSaveable{mutableStateOf(false)}
+                var metadata by rememberSaveable{mutableStateOf(false)}
+                var zoomed by remember{mutableStateOf(false)}
+                androidx.activity.compose.BackHandler(metadata){metadata=false}
                 val thumbnail by produceState<android.graphics.Bitmap?>(null,item.key){
                     value=NexusMediaPreviews.thumbnailOnly(this@NexusImageViewerActivity.applicationContext,item.uri)
                 }
-                Box(Modifier.fillMaxSize().background(Color.Black)){
-                    NexusImageSurface(item,Modifier.fillMaxSize(),preview=thumbnail,onTap={chrome=!chrome},
+                Box(Modifier.fillMaxSize().background(Color.Black)
+                    .nexusMetadataGesture(true,!zoomed&&!metadata){metadata=true;chrome=false}){
+                    NexusImageSurface(item,Modifier.fillMaxSize(),preview=thumbnail,onTap={chrome=!chrome},onZoom={zoomed=it},
                         onLongPress={NexusFileDetails.showRating(this@NexusImageViewerActivity,item.uri,item.mime,item.title)})
-                    if(chrome){
+                    if(metadata)NexusViewerMetadata(this@NexusImageViewerActivity,item,Modifier.align(Alignment.BottomCenter),true){metadata=false}
+                    if(chrome&&!metadata){
                         NexusImageChrome(item,1,1,false,Modifier.align(Alignment.TopCenter).statusBarsPadding()){finish()}
                         NexusImageActions(item,Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom=12.dp))
                     }

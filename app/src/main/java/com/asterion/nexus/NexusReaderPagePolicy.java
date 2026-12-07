@@ -19,5 +19,11 @@ final class NexusReaderPagePolicy {
                 (long)(width/sample)*(height/sample)>6_000_000L))sample*=2;
         return sample;
     }
+    static int tapDelta(float x,float width){
+        if(!Float.isFinite(x)||!Float.isFinite(width)||width<=0)return 0;
+        float fraction=x/width;
+        return fraction<0.25f?-1:fraction>0.75f?1:0;
+    }
+    static int restoreLayout(int stored,boolean landscape){return stored==1||stored==2?(landscape?2:1):0;}
     private NexusReaderPagePolicy(){}
 }
