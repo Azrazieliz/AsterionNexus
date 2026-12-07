@@ -45,7 +45,7 @@ def check():
     assert 'NavigationBar(' not in shell and 'NexusSectionRail(' not in shell, "No permanently reserved navigation bar or tab rail"
     assert 'activeSection by mutableStateOf("Home")' in shell
     assert '"Library" to listOf("Home","Folders")' in shell, "Media filters belong to the folder view"
-    assert '"Downloading" to listOf("Modules","Suggestions","Search","Creators","Transfers")' in shell
+    assert '"Downloading" to listOf("Modules","Suggestions","Search","Transfers")' in shell, "Following must not be a separate global module"
     assert 'onSaveInstanceState(outState:Bundle)' in shell
     assert 'GridCells.Fixed(2)' in workspace and 'StaggeredGridCells.Fixed(2)' in workspace
     assert 'routeHistory.removeAt(routeHistory.lastIndex)' in shell and 'onReturn=::returnToPrevious' in shell

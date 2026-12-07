@@ -174,6 +174,8 @@ internal fun NexusCloudMediaPane(
     accountScope: String,
     onOpen: (Uri, String, String, Int) -> Unit,
     onCategory: (String) -> Unit,
+    requestedFolder:NexusFolderTarget?=null,
+    onFolderRequestConsumed:()->Unit={},
     onClearQuery: () -> Unit,
     onManageSources: () -> Unit
 ) {
@@ -234,9 +236,18 @@ internal fun NexusCloudMediaPane(
     DisposableEffect(directory) { onDispose { paging?.cancel() } }
 
     fun navigate(target: String, owner: String) {
+        val changed=folder!=target||folderScope!=owner
         folder = target
         folderScope = owner
         preferences.edit().putString(folderKey, target).putString(ownerKey, owner).apply()
+        if(changed&&owner in accountIds)NexusFolderVisits.record(context,NexusFolderTarget(owner,target))
+    }
+    LaunchedEffect(requestedFolder,accountIds,accountScope){
+        val target=requestedFolder?:return@LaunchedEffect
+        if(target.scope in accountIds&&(accountScope.isEmpty()||accountScope==target.scope)&&NexusFolderVisits.valid(target)){
+            navigate(target.path,target.scope)
+        }else android.widget.Toast.makeText(context,"Folder connection unavailable",android.widget.Toast.LENGTH_SHORT).show()
+        onFolderRequestConsumed()
     }
 
     fun up() {

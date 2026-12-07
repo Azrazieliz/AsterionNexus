@@ -485,7 +485,7 @@ private fun NexusHome(
     val contexts=mapOf(
         "Library" to listOf("Home","Folders"),
         "Organising" to listOf("Activity","Review"),
-        "Downloading" to listOf("Modules","Suggestions","Search","Creators","Transfers")
+        "Downloading" to listOf("Modules","Suggestions","Search","Transfers")
     )
     val navigationPrefs=remember(activity){activity.getSharedPreferences("nexus_library_navigation",Context.MODE_PRIVATE)}
     var libraryContext by rememberSaveable { mutableStateOf(
@@ -503,7 +503,8 @@ private fun NexusHome(
             "Library","CoreGallery" -> libraryContext="Folders"
             "Activity","Review" -> organisingContext=section
             "Review:files" -> organisingContext="Review"
-            "Modules","Suggestions","Search","Creators","Transfers" -> downloadingContext=section
+            "Modules","Suggestions","Search","Transfers" -> downloadingContext=section
+            "Creators" -> downloadingContext="Modules" // Legacy route only; following belongs to its module.
         }
     }
     LaunchedEffect(libraryContext,organisingContext,downloadingContext){
@@ -518,6 +519,7 @@ private fun NexusHome(
     var toolGroup by remember{mutableStateOf("")}
     var chromeVisible by remember{mutableStateOf(true)}
     var customizeHome by rememberSaveable { mutableStateOf(false) }
+    var requestedFolder by remember { mutableStateOf<NexusFolderTarget?>(null) }
     var showMigration by remember { mutableStateOf(false) }
     var knowledgeImport by remember { mutableStateOf<String?>(null) }
     var importingKnowledge by remember { mutableStateOf(false) }
@@ -675,11 +677,17 @@ private fun NexusHome(
                             "Review"->select("Organising","Review")
                             else->onRoute(route)
                         }
-                    },onRead=onWorkspaceOpen,customization=customizeHome,onCloseCustomization={customizeHome=false})
+                    },onRead=onWorkspaceOpen,onOpenFolder={target->
+                        requestedFolder=target
+                        libraryContext="Folders"
+                        onStorage(true,target.scope)
+                    },onOpenFile=onOpenFile,onLibraryRefresh=onLibraryRefresh,
+                    customization=customizeHome,onCloseCustomization={customizeHome=false})
             }else if(cloudContent){
                 Box(Modifier.weight(1f).fillMaxWidth()){
                     NexusCloudMediaPane(category,query,previewEnabled,effectiveCloudScope,onWorkspaceOpen,
-                        onCategory=onCategory,
+                        onCategory=onCategory,requestedFolder=requestedFolder,
+                        onFolderRequestConsumed={requestedFolder=null},
                         onClearQuery={focus.clearFocus();onShowSearch(false);onQuery("")}){onRoute("CloudConnect")}
                 }
             }else if(section=="Library"){
