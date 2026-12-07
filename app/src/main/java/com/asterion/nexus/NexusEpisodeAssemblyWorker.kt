@@ -29,9 +29,8 @@ internal class NexusEpisodeAssemblyWorker(context: Context, params: WorkerParame
         val ids = inputData.getStringArray("episodes")?.toList() ?: return Result.failure()
         val app = applicationContext
         try {
-            runCatching { setForeground(foreground()) }.onFailure {
-                if (it is CancellationException) throw it
-            }
+            // Do not start a long assembly if Android denies foreground execution.
+            setForeground(foreground())
             val result = runInterruptible(Dispatchers.IO) {
                 // Hold staged sources across the exact-to-transcode decision.
                 NexusVideoInputs.begin(app)

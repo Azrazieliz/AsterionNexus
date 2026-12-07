@@ -155,9 +155,13 @@ public final class NexusArchiveOperation {
                         throw new IOException("Registered member readback failed");
                     registry.linkDerivative(result.sha256,original.sha256,"extracted_from",job+":"+file.entry.path);
                     registered++;bytes+=result.length;
-                    entries.getJSONObject(registered-1).put("registered",true);
-                    // On interruption the existing canonical origin identity makes retry idempotent.
+                    JSONObject member=entries.getJSONObject(registered-1);
+                    member.put("registered",true);
+                    // Keep each verified member recoverable even if extraction is interrupted.
                     journal.put("registered",registered);write(receipt,journal);
+                    boolean queued=NexusCloudPublication.INSTANCE.enqueueIfConnected(app,result);
+                    member.put("publication_queued",queued);
+                    write(receipt,journal);
                     final int completed=registered;
                     activity.runOnUiThread(()->{
                         if(progress.isShowing())progress.setMessage(completed+" / "+files.size()+" files verified and registered");
@@ -166,17 +170,16 @@ public final class NexusArchiveOperation {
                 }
                 journal.put("state","INDEXED");write(receipt,journal);
                 registry.job(job,"INDEXED",bytes,null);
-                for(NexusZipExtraction.Verified file:files){
-                    NexusRegistry.Item output=registry.find(file.sha256);
-                    if(output!=null)NexusCloudPublication.INSTANCE.enqueueIfConnected(app,output);
-                }
+                // The normal recovery scheduler handles retained members whose
+                // publication destination was unavailable during registration.
                 final int count=registered;
                 activity.runOnUiThread(()->{if(progress.isShowing())progress.dismiss();});
                 notify(activity,"Extraction complete",count+" files verified. Check activity for TeraBox publication.");
             }catch(Exception error){
-                try{registry.job(job,"FAILED",bytes,error.getClass().getSimpleName());}catch(Exception ignored){}
+                boolean stopped=cancelled.get()||error instanceof InterruptedIOException||Thread.currentThread().isInterrupted();
+                try{registry.job(job,"FAILED",bytes,stopped?"ExtractionInterrupted":error.getClass().getSimpleName());}catch(Exception ignored){}
                 if(receipt!=null)try{
-                    journal.put("state","INCOMPLETE").put("registered",registered)
+                    journal.put("state",stopped?"INTERRUPTED":"INCOMPLETE").put("registered",registered)
                         .put("error",error.getClass().getSimpleName());write(receipt,journal);
                 }catch(Exception ignored){}
                 activity.runOnUiThread(()->{if(progress.isShowing())progress.dismiss();});

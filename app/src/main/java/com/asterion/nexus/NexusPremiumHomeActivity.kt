@@ -1060,7 +1060,7 @@ private fun NexusVideoFeed(
                     onReset=null,update={})
             }
             Box(Modifier.fillMaxSize().clickable{
-                val position=runCatching{preview?.currentPosition?.toLong()?:0L}.getOrDefault(0L)
+                val position=if(ready&&!failed)runCatching{preview?.currentPosition?.toLong()?:-1L}.getOrDefault(-1L) else -1L
                 preview?.pause()
                 onOpen(item,position)
             }.semantics{contentDescription="Play "+item.displayName})

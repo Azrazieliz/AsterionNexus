@@ -464,14 +464,14 @@ internal fun NexusCloudMediaPane(
     fun toggle(item:CloudMedia){
         selectedKeys=if(item.key in selectedKeys)selectedKeys-item.key else selectedKeys+item.key
     }
-    fun open(item: CloudMedia,position:Long=0L) {
+    fun open(item: CloudMedia,position:Long=-1L) {
         if(selectedKeys.isNotEmpty()){
             toggle(item)
         }else if(item.mime.startsWith("image/")){
             gallerySelection=item.key
         }else if(item.mime.startsWith("video/")||item.mime.startsWith("audio/")){
             val queue=rows.filter{it.scope==item.scope&&it.mime.substringBefore('/')==item.mime.substringBefore('/')}
-            NexusFileOpen.openPlaybackQueue(activity,queue.map{it.playbackItem()},queue.indexOf(item),position.coerceAtLeast(0L))
+            NexusFileOpen.openPlaybackQueue(activity,queue.map{it.playbackItem()},queue.indexOf(item),position)
         }else onOpen(item.uri,item.mime,item.name,-1)
     }
     fun details(item: CloudMedia) { NexusFileDetails.show(activity, item.uri, item.mime, item.name) }
@@ -682,9 +682,7 @@ internal fun NexusCloudMediaPane(
                     val active = NexusInlinePreviewAllowed(previewEnabled) &&
                         !pager.isScrollInProgress && index == pager.settledPage
                     CloudVideo(item, cloudPreview(item, clients, previewDispatcher, book = false), active, onDetails = { details(item) }) { position ->
-                        val start = (index - 24).coerceAtLeast(0)
-                        val end = (index + 25).coerceAtMost(rows.size)
-                        val queue = rows.subList(start, end).filter { it.scope == item.scope }
+                        val queue = rows.filter { it.scope == item.scope && it.mime.startsWith("video/") }
                         NexusFileOpen.openPlaybackQueue(activity, queue.map { it.playbackItem() }, queue.indexOf(item), position)
                     }
                 }
@@ -951,7 +949,7 @@ private fun CloudVideo(item: CloudMedia, poster: Bitmap?, active: Boolean, onDet
         }
         BoxWithConstraints(Modifier.fillMaxSize().background(NexusVisual.imageBackdrop)
             .combinedClickable(onLongClick = onDetails, onClick = {
-                val position = preview?.positionMs() ?: 0L
+                val position = if (ready) preview?.positionMs() ?: -1L else -1L
                 preview?.pause()
                 onOpen(position)
             }), contentAlignment = Alignment.Center) {

@@ -12,7 +12,7 @@ public final class NexusFileOpen {
     public record PlaybackItem(Uri uri, String mime, String name, String identity) {}
     private NexusFileOpen(){}
     public static void open(Activity activity,Uri uri,String mime,String title){
-        openAt(activity,uri,mime,title,0L);
+        openAt(activity,uri,mime,title,-1L);
     }
     private static String resolveMime(String mime,String title){
         String resolved=mime==null||mime.isBlank()||mime.equals("application/octet-stream")?
@@ -43,23 +43,18 @@ public final class NexusFileOpen {
         Intent intent=new Intent(activity,handler).setDataAndType(uri,resolved);
         intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
         intent.putExtra("title",title);
-        if(positionMs>0)intent.putExtra("nexus_position_ms",positionMs);
+        if(positionMs>=0)intent.putExtra("nexus_position_ms",positionMs);
         activity.startActivity(intent);
         return true;
     }
     public static void openAt(Activity activity,Uri uri,String mime,String title,long positionMs){
         if(openNative(activity,uri,mime,title,positionMs))return;
         String resolved=resolveMime(mime,title);
-        final Intent external=new Intent(Intent.ACTION_VIEW).setDataAndType(uri,resolved);
-        external.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
-        try{activity.startActivity(external);}
-        catch(android.content.ActivityNotFoundException unavailable){
-            android.widget.Toast.makeText(activity,"No compatible viewer installed",android.widget.Toast.LENGTH_SHORT).show();
-            NexusFileDetails.show(activity,uri,resolved,title);
-        }
+        android.widget.Toast.makeText(activity,"Native viewer unavailable for this format",android.widget.Toast.LENGTH_SHORT).show();
+        NexusFileDetails.show(activity,uri,resolved,title);
     }
 
-    /** Carry only the already loaded neighbours around the opened original. */
+    /** Preserve the loaded selection without putting an unbounded queue in Binder. */
     public static void openPlaybackQueue(Activity activity, List<PlaybackItem> files, int index, long positionMs) {
         if (index < 0 || index >= files.size()) throw new IllegalArgumentException("Playback selection missing");
         int start = Math.max(0, index - 24);
@@ -84,6 +79,14 @@ public final class NexusFileOpen {
             .putStringArrayListExtra("playback_mimes", types)
             .putStringArrayListExtra("playback_names", names)
             .putStringArrayListExtra("playback_ids", identities);
-        activity.startActivity(intent);
+        List<PlaybackItem> snapshot=List.copyOf(files);
+        NexusPlaybackQueueStore.persist(activity.getApplicationContext(),snapshot,index,token->{
+            if(activity.isFinishing()||activity.isDestroyed())return;
+            if(token!=null)intent.putExtra("playback_queue_token",token);
+            else if(snapshot.size()>49)android.widget.Toast.makeText(activity,
+                "Full queue unavailable; opening nearby items",android.widget.Toast.LENGTH_SHORT).show();
+            intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            activity.startActivity(intent);
+        });
     }
 }

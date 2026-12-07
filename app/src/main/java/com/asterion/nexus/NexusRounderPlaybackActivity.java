@@ -44,13 +44,25 @@ public final class NexusRounderPlaybackActivity extends Activity {
         String type = intent.getType();
         NexusFileOpen.PlaybackItem single = new NexusFileOpen.PlaybackItem(
             uri, type == null ? "video/*" : type, label == null ? "Media" : label, uri.toString());
-        queue = readQueue(intent, single);
-        int first = intent.getIntExtra("playback_queue_index", 0);
-        index = state == null ? first : state.getInt("queue_position", first);
-        index = Math.max(0, Math.min(index, queue.size() - 1));
-        long position = state == null ? intent.getLongExtra("nexus_position_ms", -1L)
-            : state.getLong("playback_position", -1L);
-        open(position > 0L || state != null ? position : -1L);
+        NexusPlaybackQueueStore.Snapshot snapshot=NexusPlaybackQueueStore.read(this,
+            intent.getStringExtra("playback_queue_token"),single);
+        queue=snapshot!=null?snapshot.items():readQueue(intent,single);
+        int first=snapshot!=null?snapshot.index():intent.getIntExtra("playback_queue_index",0);
+        index=Math.max(0,Math.min(first,queue.size()-1));
+        boolean restored=false;
+        if(state!=null){
+            String identity=state.getString("queue_identity");
+            if(identity!=null){
+                for(int i=0;i<queue.size();i++)if(identity.equals(queue.get(i).identity())){
+                    index=i;restored=true;break;
+                }
+            }else{
+                int saved=state.getInt("queue_position",first);
+                if(saved>=0&&saved<queue.size()){index=saved;restored=true;}
+            }
+        }
+        long position=restored?state.getLong("playback_position",-1L):intent.getLongExtra("nexus_position_ms",-1L);
+        open(position);
     }
 
     private static List<NexusFileOpen.PlaybackItem> readQueue(Intent intent, NexusFileOpen.PlaybackItem single) {
@@ -139,14 +151,13 @@ public final class NexusRounderPlaybackActivity extends Activity {
         if (duration <= 0 || position < 0 || position > duration) return;
         long offset = player.completedPlayback() ? 0L : position;
         if (offset == lastSavedOffset && duration == lastSavedDuration) return;
-        lastSavedOffset = offset;
-        lastSavedDuration = duration;
         NexusFileOpen.PlaybackItem item = queue.get(index);
         String sha = retainedSha(item.uri());
         try {
             NexusRegistry registry = new NexusRegistry(this);
             if (sha != null) {
                 registry.notePlaybackProgress(sha, offset, duration);
+                lastSavedOffset=offset;lastSavedDuration=duration;
                 return;
             }
             if (FgTeraboxDocumentsProvider.AUTHORITY.equals(item.uri().getAuthority()))
@@ -156,6 +167,7 @@ public final class NexusRounderPlaybackActivity extends Activity {
         }
         getSharedPreferences("nexus_reader_playback", MODE_PRIVATE).edit()
             .putLong(NexusOriginalStore.sourceKey(item.identity()), offset).apply();
+        lastSavedOffset=offset;lastSavedDuration=duration;
     }
 
     @Override public void onResume() {
@@ -176,6 +188,7 @@ public final class NexusRounderPlaybackActivity extends Activity {
     @Override public void onSaveInstanceState(Bundle state) {
         super.onSaveInstanceState(state);
         state.putInt("queue_position", index);
+        if(!queue.isEmpty())state.putString("queue_identity",queue.get(index).identity());
         // Rotation may preserve the in-flight request as transient session
         // intent; the durable resume record above remains confirmed only.
         if (player != null) state.putLong("playback_position", player.requestedPositionMs());
