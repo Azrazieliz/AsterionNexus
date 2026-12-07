@@ -20,6 +20,7 @@ import java.util.function.Consumer;
 final class NexusPlaybackQueueStore {
     private static final long MAX_BYTES=16L*1024*1024;
     private static final long RETENTION_MS=14L*24*60*60*1000;
+    private static final long TOTAL_BYTES=64L*1024*1024;
     private static final ExecutorService IO=Executors.newSingleThreadExecutor();
     record Snapshot(List<NexusFileOpen.PlaybackItem> items,int index){}
     private static File directory(Context context){return new File(context.getCacheDir(),"nexus-playback-queues");}
@@ -53,6 +54,17 @@ final class NexusPlaybackQueueStore {
         byte[] bytes=new JSONObject().put("version",1).put("index",index).put("items",rows)
             .toString().getBytes(StandardCharsets.UTF_8);
         if(bytes.length>MAX_BYTES)throw new IOException("Queue snapshot exceeds cache limit");
+        File[] retained=dir.listFiles(file->file.isFile()&&file.getName().endsWith(".json"));
+        if(retained!=null){
+            java.util.Arrays.sort(retained,java.util.Comparator.comparingLong(File::lastModified));
+            long total=0L;
+            for(File file:retained)total+=file.length();
+            for(File file:retained){
+                if(total+bytes.length<=TOTAL_BYTES)break;
+                long length=file.length();if(file.delete())total-=length;
+            }
+            if(total+bytes.length>TOTAL_BYTES)throw new IOException("Queue cache capacity unavailable");
+        }
         String token=UUID.randomUUID().toString();
         AtomicFile target=new AtomicFile(new File(dir,token+".json"));
         FileOutputStream out=null;

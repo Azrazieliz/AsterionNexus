@@ -84,6 +84,11 @@ public final class FgMediaPlayer implements AutoCloseable {
     public FgMediaPlayer(Activity activity,Uri original,String filename,
                          boolean video,Runnable onExit,MediaNavigator mediaNavigator,Runnable onDetails,long initialPosition,
                          MediaNavigator completionNavigator){
+        this(activity,original,filename,video,onExit,mediaNavigator,onDetails,initialPosition,completionNavigator,true);
+    }
+    public FgMediaPlayer(Activity activity,Uri original,String filename,
+                         boolean video,Runnable onExit,MediaNavigator mediaNavigator,Runnable onDetails,long initialPosition,
+                         MediaNavigator completionNavigator,boolean initiallyPlaying){
         this.activity=activity;this.original=original;this.filename=filename;
         this.completionNavigator=completionNavigator;
         playbackMode=Math.max(0,Math.min(2,activity.getSharedPreferences("nexus_playback_mode",Activity.MODE_PRIVATE).getInt("mode",0)));
@@ -643,8 +648,8 @@ public final class FgMediaPlayer implements AutoCloseable {
         // TeraBox supports seekable native ranges. Other selected Android
         // documents use their granted file URI; progressive fallback is
         // activated only if the media decoder reports an actual failure.
-        if(teraboxDirect)playTeraboxRanges(Math.max(0L,initialPosition),true);
-        else play(original,Math.max(0L,initialPosition),true);
+        if(teraboxDirect)playTeraboxRanges(Math.max(0L,initialPosition),initiallyPlaying);
+        else play(original,Math.max(0L,initialPosition),initiallyPlaying);
     }
 
     static ProgressiveMediaSource cloudMediaSource(android.content.Context context, Uri uri) {
@@ -742,7 +747,9 @@ public final class FgMediaPlayer implements AutoCloseable {
     public long positionMs(){return Math.max(0L,checkpointPositionMs());}
     public boolean completedPlayback(){return !closed&&completed;}
     public long durationMs(){return closed?0L:Math.max(0L,player.getDuration());}
+    public boolean playbackRequested(){return !closed&&!completed&&player.getPlayWhenReady();}
     public void pausePlayback(){if(!closed)player.pause();}
+    public void resumePlayback(){if(!closed&&!completed)player.play();}
     private static final class VideoTransport extends View{
         private final int role;
         private final float dp;
@@ -882,7 +889,9 @@ public final class FgMediaPlayer implements AutoCloseable {
         showMessage("Connecting to video streamâ€¦");
         io.execute(()->{
             FgGrowingMediaDataSource.Progress progress=null;
+            File scratch=null;
             try{
+                if(closed||version!=session)return;
                 File cacheDir=new File(activity.getExternalCacheDir()!=null?
                     activity.getExternalCacheDir():activity.getCacheDir(),"fg-media-session-v3");
                 if(!cacheDir.exists()&&!cacheDir.mkdirs())
@@ -897,8 +906,10 @@ public final class FgMediaPlayer implements AutoCloseable {
                 // remote movie as a cache in subsequent sessions.
                 File ready=new File(cacheDir,"session-"+
                     java.util.UUID.randomUUID()+extension);
-                transientMediaFile=ready;
+                scratch=ready;
                 if(!ready.createNewFile())throw new IOException("Cannot create session media stream");
+                transientMediaFile=ready;
+                if(closed||version!=session)throw new IOException("Playback cancelled");
                 progress=new FgGrowingMediaDataSource.Progress(ready);
                 growing=progress;
                 final FgGrowingMediaDataSource.Progress state=progress;
@@ -959,6 +970,10 @@ public final class FgMediaPlayer implements AutoCloseable {
                 }
                 if(!closed&&version==session)
                     showMessage("Video stream failed: "+e.getMessage());
+            }finally{
+                // Closing during scratch creation must not leave a full or
+                // partial original in the temporary session directory.
+                if((closed||version!=session)&&scratch!=null)scratch.delete();
             }
         });
     }

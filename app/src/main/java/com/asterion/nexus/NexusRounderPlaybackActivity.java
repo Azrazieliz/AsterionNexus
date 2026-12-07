@@ -20,6 +20,7 @@ public final class NexusRounderPlaybackActivity extends Activity {
     private List<NexusFileOpen.PlaybackItem> queue = List.of();
     private int index;
     private boolean resumed;
+    private boolean resumeAfterPause;
     private long lastSavedOffset = -1L;
     private long lastSavedDuration = -1L;
     private final Handler handler = new Handler(Looper.getMainLooper());
@@ -62,7 +63,7 @@ public final class NexusRounderPlaybackActivity extends Activity {
             }
         }
         long position=restored?state.getLong("playback_position",-1L):intent.getLongExtra("nexus_position_ms",-1L);
-        open(position);
+        open(position, !restored || state.getBoolean("playback_requested",true));
     }
 
     private static List<NexusFileOpen.PlaybackItem> readQueue(Intent intent, NexusFileOpen.PlaybackItem single) {
@@ -86,7 +87,8 @@ public final class NexusRounderPlaybackActivity extends Activity {
         return entries;
     }
 
-    private void open(long start) {
+    private void open(long start) { open(start,true); }
+    private void open(long start,boolean initiallyPlaying) {
         NexusFileOpen.PlaybackItem item = queue.get(index);
         lastSavedOffset = -1L;
         lastSavedDuration = -1L;
@@ -94,7 +96,7 @@ public final class NexusRounderPlaybackActivity extends Activity {
         player = new FgMediaPlayer(this, item.uri(), item.name(), !item.mime().startsWith("audio/"),
             this::finish, queue.size() > 1 ? this::navigate : null,
             () -> NexusFileDetails.show(this, item.uri(), item.mime(), item.name()),Math.max(0L,offset),
-            queue.size()>1?this::continueAfterEnd:null);
+            queue.size()>1?this::continueAfterEnd:null,initiallyPlaying);
         setContentView(player.getView());
     }
 
@@ -173,12 +175,15 @@ public final class NexusRounderPlaybackActivity extends Activity {
     @Override public void onResume() {
         super.onResume();
         resumed=true;
+        if(resumeAfterPause&&player!=null)player.resumePlayback();
+        resumeAfterPause=false;
         handler.removeCallbacks(checkpoint);
         handler.postDelayed(checkpoint, 15000L);
     }
 
     @Override public void onPause() {
         resumed=false;
+        resumeAfterPause=player!=null&&player.playbackRequested();
         handler.removeCallbacks(checkpoint);
         saveProgress();
         if (player != null) player.pausePlayback();
@@ -191,7 +196,10 @@ public final class NexusRounderPlaybackActivity extends Activity {
         if(!queue.isEmpty())state.putString("queue_identity",queue.get(index).identity());
         // Rotation may preserve the in-flight request as transient session
         // intent; the durable resume record above remains confirmed only.
-        if (player != null) state.putLong("playback_position", player.requestedPositionMs());
+        if(player!=null){
+            state.putLong("playback_position",player.completedPlayback()?0L:player.requestedPositionMs());
+            state.putBoolean("playback_requested",resumed?player.playbackRequested():resumeAfterPause);
+        }
     }
 
     @Override public void onDestroy() {
