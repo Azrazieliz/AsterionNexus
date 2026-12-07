@@ -22,6 +22,7 @@ internal fun NexusCorpusConsentDialog(partner:NexusPartnerBridge.Partner,onClose
     var scopes by remember{mutableStateOf<List<NexusCorpusConsent.Scope>>(emptyList())}
     var accounts by remember{mutableStateOf<List<Pair<String,String>>>(emptyList())}
     var collections by remember{mutableStateOf<List<String>>(emptyList())}
+    var deviceTrees by remember{mutableStateOf<List<String>>(emptyList())}
     var kind by remember{mutableStateOf("registry-collection")}
     var account by remember{mutableStateOf("")}
     var root by remember{mutableStateOf("")}
@@ -37,6 +38,7 @@ internal fun NexusCorpusConsentDialog(partner:NexusPartnerBridge.Partner,onClose
                 NexusRegistry(c).corpusCollectionIds())
         }
         scopes=data.first;accounts=data.second;collections=data.third
+        deviceTrees=withContext(Dispatchers.IO){NexusCorpusDevice.trees(c).map{it.toString()}}
     }
     fun execute(block:()->Unit){job.launch{
         busy=true;message=""
@@ -63,12 +65,20 @@ internal fun NexusCorpusConsentDialog(partner:NexusPartnerBridge.Partner,onClose
                     FilterChip(selected=kind=="registry-collection",onClick={kind="registry-collection";root="";account="";confirmed=false},label={Text("Nexus")})
                     Spacer(Modifier.width(6.dp))
                     FilterChip(selected=kind=="terabox",onClick={kind="terabox";root="";account="";confirmed=false},label={Text("TeraBox")})
+                    Spacer(Modifier.width(6.dp))
+                    FilterChip(selected=kind=="device-tree",onClick={kind="device-tree";root="";account="";confirmed=false},label={Text("Device")})
                 }}
                 if(kind=="registry-collection"){
                     if(collections.isEmpty())item{Text("No existing registry collections found.")}
                     items(collections){id->Row{
                         RadioButton(selected=root==id,onClick={root=id;confirmed=false})
                         Text(id,Modifier.padding(top=12.dp))
+                    }}
+                }else if(kind=="device-tree"){
+                    if(deviceTrees.isEmpty())item{Text("Connect a device folder in the existing Nexus Library first.")}
+                    items(deviceTrees){id->Row{
+                        RadioButton(selected=root==id,onClick={root=id;confirmed=false})
+                        Text(android.provider.DocumentsContract.getTreeDocumentId(android.net.Uri.parse(id)),Modifier.padding(top=12.dp))
                     }}
                 }else{
                     if(accounts.isEmpty())item{Text("No connected TeraBox accounts.")}

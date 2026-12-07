@@ -97,6 +97,19 @@ class NexusCorpusProvider:ContentProvider(){
         }
         return item!!
     }
+    private fun checkDevice(g:OpenGrant){
+        val c=app();val s=g.source;val scope=live(g).scope
+        P.require(scope.kind=="device-tree"&&scope.root==s.account,"PERMISSION","Device original is outside approved source")
+        val modified=s.asset.getJSONObject("metadata").getLong("sourceModifiedEpochMs")
+        val exact=NexusRegistry(c).corpusReadHelper().use{h->
+            h.readableDatabase.rawQuery("SELECT 1 FROM device_content_proofs WHERE tree_uri=? AND document_id=? AND sha256=? AND bytes=? AND modified=?",
+                arrayOf(s.account,s.path,s.asset.getString("originalSha256"),s.asset.getLong("originalBytes").toString(),modified.toString())).use{it.moveToFirst()}
+        }
+        P.require(exact,"STALE","Device verification receipt changed")
+        val actual=NexusCorpusDevice.stat(c,s.account,s.path)
+        P.require(actual.bytes==s.asset.getLong("originalBytes")&&actual.modified==modified&&actual.mime==s.asset.getString("mime"),
+            "STALE","Device original revision changed")
+    }
     private fun checkCloud(g:OpenGrant):FgTeraboxClient{
         val c=app();val source=g.source;val scope=live(g).scope
         P.require(scope.kind=="terabox"&&scope.account==source.account&&P.inside(scope.root,source.path),
@@ -127,9 +140,13 @@ class NexusCorpusProvider:ContentProvider(){
             signal?.throwIfCanceled()
             val extent=grant.source.asset.getLong("originalBytes")
             val cloud=grant.source.kind=="terabox"
+            val device=grant.source.kind=="device-tree"
             if(cloud)checkCloud(grant) else{
-                val item=checkLocal(grant)
-                val opened=ParcelFileDescriptor.open(NexusRegistry(app()).original(item),ParcelFileDescriptor.MODE_READ_ONLY)
+                val opened=if(device){
+                    checkDevice(grant)
+                    NexusCorpusDevice.open(app(),grant.source.account,grant.source.path,extent,
+                        grant.source.asset.getJSONObject("metadata").getLong("sourceModifiedEpochMs"),grant.source.asset.getString("mime"),signal)
+                }else ParcelFileDescriptor.open(NexusRegistry(app()).original(checkLocal(grant)),ParcelFileDescriptor.MODE_READ_ONLY)
                 local=opened
                 // Hash the *opened inode*, not a pathname that could be
                 // replaced between verification and descriptor admission.
@@ -143,6 +160,7 @@ class NexusCorpusProvider:ContentProvider(){
                 }
                 P.require(Os.pread(opened.fileDescriptor,block,0,1,extent)==0&&
                     P.hex(md.digest())==grant.source.asset.getString("originalSha256"),"INTEGRITY","Local original digest differs")
+                if(device)checkDevice(grant)
             }
             val retained=local
             val storage=app().getSystemService(StorageManager::class.java)
@@ -159,7 +177,7 @@ class NexusCorpusProvider:ContentProvider(){
                         if(size==0||offset>=extent)return 0
                         val n=minOf(size.toLong(),extent-offset).toInt()
                         if(!cloud){
-                            checkLocal(grant)
+                            if(device)checkDevice(grant) else checkLocal(grant)
                             val count=Os.pread(retained!!.fileDescriptor,data,0,n,offset)
                             P.require(count==n,"INTEGRITY","Local original range incomplete")
                             live(grant);return count

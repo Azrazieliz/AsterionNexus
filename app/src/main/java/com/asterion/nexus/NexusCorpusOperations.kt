@@ -25,7 +25,7 @@ internal object NexusCorpusOperations{
                     .put("canonicalMode","single-authority").put("canonicalAuthority",P.AUTHORITY)
                     .put("authorityEpoch",NexusCorpusConsent.epoch(c))
                     .put("immutableSnapshots",true).put("idempotentCanonicalTransactions",false)
-                    .put("coverage","registered-verified-originals")
+                    .put("coverage","registered-verified-originals-and-device-proof-receipts")
                     .put("maximumPageRows",P.MAX_PAGE).put("maximumReplyBytes",256*1024)
                     .put("endpoint","content://"+c.packageName+".corpus")
             }

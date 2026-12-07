@@ -19,7 +19,7 @@ public final class NexusRegistry {
     private static final String DB_NAME="nexus_registry_v1.sqlite";
 
     private static final class Database extends SQLiteOpenHelper {
-        Database(Context app){super(app,DB_NAME,null,14);setWriteAheadLoggingEnabled(true);}
+        Database(Context app){super(app,DB_NAME,null,15);setWriteAheadLoggingEnabled(true);}
         @Override public void onConfigure(SQLiteDatabase db){
             super.onConfigure(db);db.setForeignKeyConstraintsEnabled(true);
         }
@@ -29,7 +29,7 @@ public final class NexusRegistry {
             db.execSQL("CREATE INDEX idx_nexus_library_names ON locations(display_name COLLATE NOCASE)");
             db.execSQL("CREATE INDEX idx_nexus_library_sources ON locations(source_kind,account_key)");
             db.execSQL("CREATE TABLE jobs(job_key TEXT PRIMARY KEY,stage TEXT NOT NULL,received INTEGER NOT NULL DEFAULT 0,created_at INTEGER NOT NULL,updated_at INTEGER NOT NULL,error_code TEXT)");
-            createFileRatings(db);createRemoteLocations(db);createCollections(db);createEvictions(db);createPlayback(db);createBookmarks(db);createCloudProofs(db);createPublicationStaging(db);createCloudProgress(db);createOrganizationReview(db);createCleanupAttempts(db);createGalleryRoutes(db);createDeviceProgress(db);
+            createFileRatings(db);createRemoteLocations(db);createCollections(db);createEvictions(db);createPlayback(db);createBookmarks(db);createCloudProofs(db);createPublicationStaging(db);createCloudProgress(db);createOrganizationReview(db);createCleanupAttempts(db);createGalleryRoutes(db);createDeviceProgress(db);createDeviceContentProofs(db);
         }
         private void createOrganizationReview(SQLiteDatabase db){
             db.execSQL("CREATE TABLE IF NOT EXISTS organization_review(account TEXT NOT NULL,path TEXT NOT NULL,fs_id INTEGER NOT NULL,bytes INTEGER NOT NULL,reason TEXT NOT NULL,proposed_folder TEXT NOT NULL,state TEXT NOT NULL DEFAULT 'pending',updated_at INTEGER NOT NULL,PRIMARY KEY(account,path))");
@@ -58,11 +58,16 @@ public final class NexusRegistry {
             db.execSQL("CREATE TABLE IF NOT EXISTS local_evictions(sha256 TEXT PRIMARY KEY REFERENCES originals(sha256),account TEXT NOT NULL,fs_id INTEGER NOT NULL,remote_md5 TEXT NOT NULL,bytes INTEGER NOT NULL,verified_at INTEGER NOT NULL,state TEXT NOT NULL CHECK(state IN ('PREPARED','EVICTED')))");
         }
         @Override public void onUpgrade(SQLiteDatabase db,int old,int current){
-            if(old<1||current!=14||old>=current)throw new IllegalStateException("Unsupported Nexus registry migration");
+            if(old<1||current!=15||old>=current)throw new IllegalStateException("Unsupported Nexus registry migration");
             if(old==1)createFileRatings(db);
             if(old<3)createRemoteLocations(db);
             if(old<4)createCollections(db);
-            createEvictions(db);createPlayback(db);createBookmarks(db);createCloudProofs(db);createPublicationStaging(db);createCloudProgress(db);createOrganizationReview(db);createCleanupAttempts(db);createGalleryRoutes(db);createDeviceProgress(db);
+            createEvictions(db);createPlayback(db);createBookmarks(db);createCloudProofs(db);createPublicationStaging(db);createCloudProgress(db);createOrganizationReview(db);createCleanupAttempts(db);createGalleryRoutes(db);createDeviceProgress(db);createDeviceContentProofs(db);
+        }
+        private void createDeviceContentProofs(SQLiteDatabase db){
+            // Source receipts only: no location row pretending a SAF document is a copied local original.
+            db.execSQL("CREATE TABLE IF NOT EXISTS device_content_proofs(tree_uri TEXT NOT NULL,document_id TEXT NOT NULL,sha256 TEXT NOT NULL,bytes INTEGER NOT NULL CHECK(bytes>0),modified INTEGER NOT NULL CHECK(modified>0),mime TEXT NOT NULL,display_name TEXT NOT NULL,verified_at INTEGER NOT NULL,PRIMARY KEY(tree_uri,document_id))");
+            db.execSQL("CREATE INDEX IF NOT EXISTS idx_device_content_sha ON device_content_proofs(sha256)");
         }
         private void createDeviceProgress(SQLiteDatabase db){
             db.execSQL("CREATE TABLE IF NOT EXISTS device_progress(uri TEXT NOT NULL,kind TEXT NOT NULL,identity TEXT NOT NULL,mime TEXT NOT NULL,name TEXT NOT NULL,position INTEGER NOT NULL,total INTEGER NOT NULL,updated_at INTEGER NOT NULL,PRIMARY KEY(uri,kind),CHECK(position>=0 AND position<total))");
@@ -119,6 +124,29 @@ public final class NexusRegistry {
             List<String> ids=new ArrayList<>();
             while(c.moveToNext())ids.add(c.getString(0));
             return ids;
+        }finally{helper.close();}
+    }
+
+    /** Only the completed scoped streaming verifier may register this proof.
+     * Original bytes remain in the granted Android document provider. */
+    void registerVerifiedDevice(String tree,String document,String sha,long bytes,long modified,String mime,String name){
+        requireRatingIdentity(sha);
+        if(tree==null||tree.length()>4096||document==null||document.isEmpty()||document.length()>4096||bytes<=0||modified<=0)
+            throw new IllegalArgumentException("Invalid device source receipt");
+        Database helper=new Database(app);
+        try{
+            SQLiteDatabase db=helper.getWritableDatabase();
+            db.beginTransaction();
+            try{
+                ContentValues row=new ContentValues();
+                row.put("tree_uri",tree);row.put("document_id",document);row.put("sha256",sha);
+                row.put("bytes",bytes);row.put("modified",modified);
+                row.put("mime",canonicalComicMime(name,mime));row.put("display_name",label(name,"Document"));
+                row.put("verified_at",System.currentTimeMillis());
+                if(db.insertWithOnConflict("device_content_proofs",null,row,SQLiteDatabase.CONFLICT_REPLACE)<0)
+                    throw new IllegalStateException("Device receipt was not stored");
+                db.setTransactionSuccessful();
+            }finally{db.endTransaction();}
         }finally{helper.close();}
     }
 

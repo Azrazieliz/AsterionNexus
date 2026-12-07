@@ -196,7 +196,7 @@
         <!-- Collection-level protocol: all methods and descriptor opens authenticate Binder UID and owner scope. -->
         <provider android:name="com.asterion.nexus.NexusCorpusProvider"
             android:authorities="${applicationId}.corpus"
-            android:exported="true" android:grantUriPermissions="false"/>
+            android:exported="false" android:grantUriPermissions="false"/>
         <service android:name="com.asterion.nexus.NexusCorpusSnapshotJob"
             android:exported="true" android:permission="android.permission.BIND_JOB_SERVICE"/>
         <service android:name="com.asterion.nexus.NexusCorpusInventoryJob" android:permission="android.permission.BIND_JOB_SERVICE" android:exported="false" />

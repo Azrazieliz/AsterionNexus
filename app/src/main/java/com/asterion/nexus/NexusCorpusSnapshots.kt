@@ -310,6 +310,9 @@ internal object NexusCorpusSnapshots {
                         "LEFT JOIN file_ratings f ON f.sha256=r.sha256 "+
                         "WHERE r.account=? AND (r.path=? OR substr(r.path,1,length(?)+1)=?||'/') ORDER BY r.fs_id",
                     arrayOf(scope.account,scope.root,scope.root,scope.root))
+                else if(scope.kind=="device-tree")reg.rawQuery(
+                    "SELECT 0,d.document_id,d.display_name,d.sha256,d.bytes,d.mime,d.verified_at,f.score,f.updated_at,d.modified "+
+                        "FROM device_content_proofs d LEFT JOIN file_ratings f ON f.sha256=d.sha256 WHERE d.tree_uri=? ORDER BY d.document_id",arrayOf(scope.root))
                 else reg.rawQuery(
                     "SELECT l.id,l.display_name,l.source_kind,o.sha256,o.byte_length,o.mime,o.verified_at,f.score,f.updated_at "+
                         "FROM collection_members m JOIN originals o ON o.sha256=m.sha256 "+
@@ -322,12 +325,13 @@ internal object NexusCorpusSnapshots {
                     while(cursor.moveToNext()){
                         if((scanned++%64L)==0L)stopIfNeeded(c,state,stop)
                         val cloud=scope.kind=="terabox"
-                        val location=if(cloud)0L else cursor.getLong(0)
+                        val device=scope.kind=="device-tree"
+                        val location=if(cloud||device)0L else cursor.getLong(0)
                         val fsId=if(cloud)cursor.getLong(0) else 0L
-                        val path=if(cloud)cursor.getString(1) else ""
+                        val path=if(cloud||device)cursor.getString(1) else ""
                         val md5=if(cloud)cursor.getString(2) else ""
                         val sha=cursor.getString(3);val bytes=cursor.getLong(4)
-                        val label=if(cloud)path.substringAfterLast('/') else cursor.getString(1)
+                        val label=if(cloud)path.substringAfterLast('/') else if(device)cursor.getString(2) else cursor.getString(1)
                         val mime=NexusRegistry.canonicalComicMime(label,cursor.getString(5))
                         P.require(P.sha.matches(sha)&&bytes>0&&mime.matches(Regex("^[a-zA-Z0-9.+-]+/[a-zA-Z0-9.+-]+$")),
                             "INTEGRITY","Registered original metadata is invalid")
@@ -339,19 +343,20 @@ internal object NexusCorpusSnapshots {
                         val rating=if(cursor.isNull(7))null else cursor.getInt(7)
                         if(query.has("minimumRating")&&(rating==null||rating<query.getInt("minimumRating")))continue
                         if(query.has("maximumRating")&&(rating==null||rating>query.getInt("maximumRating")))continue
-                        val assetId=if(cloud)"terabox:"+P.digest(scope.account)+":"+fsId else "registry-location:"+location
-                        val revision=P.digest(assetId+":"+sha+":"+bytes+":"+md5)
-                        val meta=JSONObject().put("displayName",label).put("sourceKind",if(cloud)"terabox" else cursor.getString(2))
+                        val assetId=if(cloud)"terabox:"+P.digest(scope.account)+":"+fsId else if(device)NexusCorpusDevice.assetId(scope.root,path) else "registry-location:"+location
+                        val revision=P.digest(assetId+":"+sha+":"+bytes+":"+md5+if(device)":"+cursor.getLong(9) else "")
+                        val meta=JSONObject().put("displayName",label).put("sourceKind",if(cloud)"terabox" else if(device)"device-tree" else cursor.getString(2))
                             .put("verifiedAtEpochMs",cursor.getLong(6)).put("verificationStatus","registered-byte-verified")
                             .put("ratingStatus",if(rating==null)"unrated" else "owner-rated")
-                            .put("locationIdentity",if(cloud)fsId.toString() else location.toString())
+                            .put("locationIdentity",if(cloud)fsId.toString() else if(device)path else location.toString())
+                        if(device)meta.put("sourceModifiedEpochMs",cursor.getLong(9))
                         if(cloud)meta.put("relativePath",path.removePrefix(scope.root).trimStart('/'))
                         val ratings=JSONArray()
                         if(rating!=null)ratings.put(JSONObject().put("score",rating).put("source","NexusRegistry.file_ratings")
                             .put("kind","owner").put("updatedAtEpochMs",cursor.getLong(8)))
                         val evidence=if(knowledge!=null&&mime.startsWith("image/"))knowledge.imageEvidence(
                             if(cloud)scope.account else "",fsId,path,md5,
-                            if(cloud)"" else NexusLibraryProvider.uriFor(c,sha).buildUpon()
+                            if(cloud)"" else if(device)NexusCorpusDevice.document(c,scope.root,path).toString() else NexusLibraryProvider.uriFor(c,sha).buildUpon()
                                 .appendQueryParameter("location",location.toString()).build().toString(),sha,bytes)
                             else JSONObject().put("knowledgeStatus",if(knowledge==null)"not-authorized" else "not-image-indexed")
                                 .put("canonicalAssociations",JSONArray()).put("observations",JSONArray()).put("corrections",JSONArray())
@@ -371,7 +376,7 @@ internal object NexusCorpusSnapshots {
                         asset.put("metadataRevision",P.digest(asset))
                         val encoded=P.canonical(asset);charge(encoded);feed(assetDigest,encoded)
                         out.execSQL("INSERT INTO assets VALUES(?,?,?,?,?,?,?,?,?)",arrayOf(assetCount,assetId,encoded,
-                            scope.kind,if(cloud)scope.account else "",fsId,path,md5,location))
+                            scope.kind,if(cloud)scope.account else if(device)scope.root else "",fsId,path,md5,location))
                         assetCount++
                     }
                 }

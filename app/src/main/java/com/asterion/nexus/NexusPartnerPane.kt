@@ -80,7 +80,6 @@ internal fun NexusPartnerPane(){
                                 busy=false
                             }},enabled=!busy){Text("Capabilities")}
                         }
-                        if(p.approved)TextButton(onClick={corpusPartner=p},enabled=!busy){Text("Collection permissions")}
                         capabilities[p.pkg]?.takeIf{p.approved}?.let{actions->
                             if(actions.isEmpty())Text("No supported capabilities advertised.")
                             actions.forEach{Text(it.name+" · "+if(it.assetContract)"Scoped asset action" else it.intent)}

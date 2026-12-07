@@ -89,13 +89,8 @@ object NexusPartnerBridge {
         }else approved(c,p.pkg,p.signer)
     }
     internal fun corpusCaller(c:Context,uid:Int):Partner{
-        if(uid==android.os.Process.myUid())return embeddedOwner(c)
-        val packages=c.packageManager.getPackagesForUid(uid).orEmpty()
-        check(packages.size==1){"Unambiguous Binder caller required"}
-        val pkg=packages.single()
-        val sig=requireProvider(c,pkg)
-        approved(c,pkg,sig)
-        return Partner(pkg,pkg,sig,true)
+        check(uid==android.os.Process.myUid()){"Corpus access belongs to the embedded Nexus runtime"}
+        return embeddedOwner(c)
     }
     private fun call(c:Context,pkg:String,sig:String,method:String,args:Bundle,seconds:Long):JSONObject{
         approved(c,pkg,sig)

@@ -45,6 +45,7 @@ internal object NexusCorpusConsent {
         val s=parse(raw!!)
         NexusCorpusProtocol.require(s.pkg==p.pkg&&s.signer==p.signer&&p.approved&&
             s.expires>System.currentTimeMillis(),"REVOKED","Collection permission expired or changed")
+        if(s.kind=="device-tree")NexusCorpusDevice.requireTree(c,s.root)
         if(s.kind=="terabox") {
             NexusCorpusProtocol.require(FgTeraboxClient.accounts(c).any{it.scope==s.account},
                 "UNAVAILABLE","Authorized provider account is not connected")
@@ -55,12 +56,17 @@ internal object NexusCorpusConsent {
     @Synchronized fun authorize(c:Context,p:NexusPartnerBridge.Partner,kind:String,account:String,root:String,
                                 purposes:List<String>,canonicalRead:Boolean):Scope{
         NexusPartnerBridge.requireCorpusApproval(c,p)
+        NexusCorpusProtocol.require(p.pkg==c.packageName,"PERMISSION","Collection grants belong to the embedded runtime")
         NexusCorpusProtocol.purposes(JSONArray(purposes))
         when(kind){
             "terabox" -> {
                 NexusCorpusProtocol.root(root)
                 NexusCorpusProtocol.require(FgTeraboxClient.accounts(c).any{it.scope==account},
                     "PERMISSION","Select an existing connected TeraBox account")
+            }
+            "device-tree" -> {
+                NexusCorpusProtocol.require(account.isEmpty(),"SCHEMA","Device scope has no cloud account")
+                NexusCorpusDevice.requireTree(c,root)
             }
             "registry-collection" -> {
                 NexusCorpusProtocol.require(account.isEmpty()&&NexusRegistry(c).corpusCollectionIds().contains(root),
