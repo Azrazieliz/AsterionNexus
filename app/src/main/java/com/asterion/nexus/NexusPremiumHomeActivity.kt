@@ -28,6 +28,8 @@ import androidx.compose.foundation.lazy.staggeredgrid.items as staggeredItems
 import androidx.compose.foundation.lazy.staggeredgrid.StaggeredGridItemSpan
 import androidx.compose.foundation.lazy.staggeredgrid.rememberLazyStaggeredGridState
 import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items as listItems
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.selection.selectable
@@ -705,6 +707,9 @@ private fun NexusHome(
                     NexusFileDetails.show(activity,NexusLibraryProvider.uriForItem(activity,item),item.mime,item.displayName)
                 }
                 val visible=records.filter{categoryMatch(it.mime,category)}
+                val compact=NexusFolderPolicy.compactFiles(category,visible.count{
+                    NexusFolderPolicy.technicalFile(it.displayName,it.mime)
+                },visible.size)
                 LaunchedEffect(lastVisible,visible.size,hasMore,loading,category){
                     if(lastVisible>=0&&lastVisible>=visible.lastIndex-5&&hasMore&&!loading&&(!(category=="Videos"&&localVideoFeed)&&!(category=="Books"&&localBookDeck)))onMore()
                 }
@@ -729,7 +734,28 @@ private fun NexusHome(
                             onOpenAt={position->if(selected.isNotEmpty())choose(item)else onOpenAt(item,position)})
                     }
                 }else Box(Modifier.fillMaxSize()){
-                    NexusAdaptiveGallery(visible,columns,{columns=it},Modifier.fillMaxSize(),
+                    if(compact){
+                        val list=rememberLazyListState()
+                        LaunchedEffect(list){
+                            snapshotFlow{list.layoutInfo.visibleItemsInfo.lastOrNull()?.index?:-1}
+                                .collect{lastVisible=it}
+                        }
+                        LazyColumn(state=list,modifier=Modifier.fillMaxSize(),
+                            contentPadding=PaddingValues(start=8.dp,end=8.dp,top=6.dp,bottom=84.dp)){
+                            listItems(visible,key={it.locationId.toString()+":"+it.sha256}){item->
+                                NexusCompactFileRow(item.displayName,item.mime,item.length,0L,
+                                    selected=item.locationId in selected,
+                                    onOpen={if(selected.isNotEmpty())choose(item)else onOpen(item)},
+                                    onSelect={choose(item)},onDetails={details(item)})
+                            }
+                            if(visible.isEmpty()&&!loading)item{Text("No matching indexed files",fontSize=13.sp,
+                                color=MutedColor,modifier=Modifier.padding(12.dp))}
+                            if(loading)item{LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp))}
+                            if(hasMore&&!loading)item{TextButton(onClick=onMore,modifier=Modifier.fillMaxWidth()){
+                                Text("More files")
+                            }}
+                        }
+                    }else NexusAdaptiveGallery(visible,columns,{columns=it},Modifier.fillMaxSize(),
                         keyOf={it.locationId.toString()+":"+it.sha256},
                         initialRatio={item->if(item.mime.startsWith("video/"))16f/9f else if(item.mime.startsWith("image/"))1f else 3.8f},
                         onVisible={lastVisible=it},footer={

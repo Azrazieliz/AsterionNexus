@@ -18,6 +18,7 @@ import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
@@ -375,6 +376,9 @@ internal fun NexusCloudMediaPane(
     val bookCount=rows.count{NexusFolderPolicy.visible("Books",it.path,it.mime,false)}
     val bookLayout=(coverView?:true)&&NexusFolderPolicy.useBookDeck(category,path,rows.size,bookCount,folders.size)
     val bookShelf=if(bookLayout&&NexusFolderPolicy.bookLocation(path))folders+rows else rows
+    val compact=NexusFolderPolicy.compactFiles(category,rows.count{
+        NexusFolderPolicy.technicalFile(it.path,it.mime)
+    },rows.size)&&!bookLayout
     val folderHasContent = directory.folders.isNotEmpty() || directory.files.isNotEmpty()
     val hasMore = directory.next.any { (id, page) -> page > 0 && id !in directory.errors }
     val failed = directory.errors.isNotEmpty() || directory.refreshErrors.isNotEmpty()
@@ -436,7 +440,7 @@ internal fun NexusCloudMediaPane(
         // Actual folder controls and file content stay outside Android's
         // status/navigation insets. Only the small contextual pill floats.
         Column(Modifier.fillMaxSize().safeDrawingPadding()){
-            if (folders.isNotEmpty() && rows.isNotEmpty() && !(bookLayout&&NexusFolderPolicy.bookLocation(path))) {
+            if (!compact&&folders.isNotEmpty() && rows.isNotEmpty() && !(bookLayout&&NexusFolderPolicy.bookLocation(path))) {
                 val rail = rememberLazyListState()
                 val last by remember { derivedStateOf { rail.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1 } }
                 LaunchedEffect(last, folders.size, hasMore, busy) {
@@ -454,7 +458,28 @@ internal fun NexusCloudMediaPane(
                     }
                 }
             }
-            if (bookLayout&&bookShelf.isNotEmpty()) {
+            if(compact&&(folders.isNotEmpty()||rows.isNotEmpty())){
+                val list=rememberLazyListState()
+                val files=folders+rows
+                val last by remember{derivedStateOf{list.layoutInfo.visibleItemsInfo.lastOrNull()?.index?:-1}}
+                LaunchedEffect(last,files.size,hasMore,busy){prefetch(last,files.size,8)}
+                LazyColumn(state=list,modifier=Modifier.weight(1f).fillMaxWidth(),
+                    contentPadding=PaddingValues(start=8.dp,end=8.dp,top=6.dp,bottom=84.dp)){
+                    rowItems(files,key={it.version}){item->
+                        NexusCompactFileRow(item.name,item.mime,item.size,item.modified,
+                            folder=item.folder,account=labels[item.scope].takeIf{selected.size>1},
+                            selected=item.key in selectedKeys,
+                            onOpen={if(item.folder)navigate(item.path,item.scope)
+                                else if(selectedKeys.isNotEmpty())toggle(item) else open(item)},
+                            onSelect=if(item.folder)null else ({toggle(item)}),
+                            onDetails=if(item.folder)null else ({details(item)}))
+                    }
+                    if(busy)item{LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp))}
+                    if(hasMore&&!busy)item{TextButton(onClick=::more,modifier=Modifier.fillMaxWidth()){
+                        Text("More files")
+                    }}
+                }
+            }else if (bookLayout&&bookShelf.isNotEmpty()) {
                 val pager = rememberPagerState(pageCount = { bookShelf.size })
                 LaunchedEffect(pager.settledPage, bookShelf.size, hasMore, busy) {
                     prefetch(pager.settledPage,bookShelf.size,3)

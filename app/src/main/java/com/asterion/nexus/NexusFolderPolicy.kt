@@ -51,6 +51,17 @@ internal object NexusFolderPolicy {
         return folderCount>0&&bookLocation(path)
     }
 
+    /** Technical files are operations-first, not image placeholders. A
+     * media shelf retains its own gallery/reader/video presentation. */
+    fun technicalFile(path:String,mime:String):Boolean{
+        val ext=path.substringAfterLast('.',"").lowercase(Locale.ROOT)
+        return !mime.startsWith("image/")&&!mime.startsWith("video/")&&
+            !mime.startsWith("audio/")&&ext !in bookExt&&ext !in setOf("pdf","cbz","cbr")
+    }
+    fun compactFiles(category:String,technicalCount:Int,total:Int):Boolean=
+        category in setOf("Assets","Assets/Files","Audio")||
+            category=="All"&&total>0&&technicalCount==total
+
     fun preferredFolder(category: String, path: String): Boolean {
         val folder = normalized(path.substringAfterLast('/'))
         return when (category) {
