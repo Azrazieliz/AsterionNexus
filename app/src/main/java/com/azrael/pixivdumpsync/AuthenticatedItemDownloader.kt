@@ -89,22 +89,19 @@ object AuthenticatedItemDownloader {
                 if(a.isDestroyed||a.isFinishing)return@runOnUiThread
                 found.onSuccess{file->
                     preferences(a).edit().remove(PENDING).apply()
-                    val folder=when{
-                        file.kind=="video"->"Videos"
-                        file.kind=="epub"->"Books"
-                        file.kind=="model"->"Assets"
-                        file.kind=="archive"&&item.area=="COMICS"->"Comics"
-                        file.kind=="archive"&&item.area=="GAMES"->"Games"
-                        file.kind=="archive"->"Assets"
-                        file.kind=="apk"||file.kind=="game"->"Games"
-                        else->"Images"
+                    val area=SelectedOriginalDestination.areaForName(file.filename,item.area)
+                        ?:item.area.takeIf{it in ModuleOriginalAgents.MODULES}
+                    if(area==null){
+                        Toast.makeText(a,"Original destination could not be verified",Toast.LENGTH_LONG).show()
+                        return@onSuccess
                     }
+                    val folder=ModuleOriginalAgents.folder(area)
                     if(file.kind=="video"){
                         val wasNew=VideoDb(a).use{it.addVideo(file.url,item.title)}
                         if(wasNew)VideoEngine.launch(a,false)
                         Toast.makeText(a,if(wasNew)"Video queued" else
                             "Already in downloads",Toast.LENGTH_SHORT).show()
-                    }else if(file.kind=="game"){
+                    }else if(file.filename.endsWith(".torrent",true)){
                         ResourceDownloads.route(a,file.url,folder)
                     }else{
                         ResourceDownloads.downloadFile(a,file.url,folder,

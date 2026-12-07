@@ -21,6 +21,18 @@ class NexusProviderDispatchTest {
         assertEquals(NexusProviderDispatch.Route.AUTHORIZED_ITEM,
             NexusProviderDispatch.route(url+"&token=secret","BOOKS","epub","Example.epub",false))
     }
+    @Test fun selectedFileUsesContentDestinationRatherThanCurrentScreen(){
+        val routing=com.azrael.pixivdumpsync.SelectedOriginalDestination
+        val book="https://example.org/book.epub?access_token=example"
+        assertEquals("BOOKS",routing.areaForUrl(book,"VIDEOS"))
+        assertEquals(NexusProviderDispatch.Route.PUBLIC_FILE,
+            NexusProviderDispatch.route(book,"VIDEOS","video",null,false))
+        assertEquals("AUDIO",routing.areaForUrl("https://example.org/song.flac","ARTWORK"))
+        assertEquals("ASSETS",routing.areaForUrl("https://example.org/model.blend","BOOKS"))
+        assertNull(routing.areaForUrl("https://example.org/unknown.zip",""))
+        assertEquals("CREATORS",routing.areaForUrl("https://example.org/unknown.zip","CREATORS"))
+        assertEquals("MMD",routing.areaForUrl("https://example.org/motion.vmd",""))
+    }
     @Test fun nonHttpsIsRejected(){
         assertThrows(IllegalArgumentException::class.java){NexusProviderDispatch.route("http://example.org/file.zip","ASSETS","",null,false)}
     }

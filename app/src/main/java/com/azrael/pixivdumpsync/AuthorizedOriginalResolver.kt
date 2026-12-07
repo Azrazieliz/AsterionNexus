@@ -21,11 +21,13 @@ class OriginalAccessException(val reason:OriginalAccessCause,message:String):
 object AuthorizedOriginalResolver {
     private val extensions=mapOf(
         "epub" to setOf("epub"),
-        "video" to setOf("mp4","webm","m4v","mov"),
+        "pdf" to setOf("pdf"),
+        "audio" to setOf("mp3","flac","wav","ogg","opus","m4a"),
+        "video" to setOf("mp4","webm","m4v","mov","mkv","avi"),
         "image" to setOf("jpg","jpeg","png","webp","gif","avif"),
-        "model" to setOf("blend","fbx","obj","glb","gltf","stl","unitypackage",
+        "model" to setOf("blend","fbx","obj","glb","gltf","stl","unitypackage","pmx","pmd","vmd","vpd","vrm","moc3",
             "gguf","safetensors","onnx","qnn","tflite","pte","ckpt","pt","pth"),
-        "archive" to setOf("zip","7z","rar"),
+        "archive" to setOf("zip","7z","rar","cbz"),
         "game" to setOf("apk","torrent","zip","7z","rar")
     )
     internal fun mediaType(url:String):String {
@@ -33,15 +35,16 @@ object AuthorizedOriginalResolver {
         val ext=path.substringAfterLast('.',missingDelimiterValue="")
         return extensions.entries.firstOrNull{ext in it.value}?.key.orEmpty()
     }
-    private fun kindAccepts(hint:String,kind:String):Boolean{
+    internal fun kindAccepts(hint:String,kind:String):Boolean{
         val type=hint.lowercase(Locale.ROOT)
         return when(type){
             "books","epub"->kind=="epub"
             "video","videos"->kind=="video"
             "adult","hentai"->kind in setOf("video","image","archive")
             "cosplay","artwork","images"->kind=="image"
-            "assets","model"->kind in setOf("model","archive")
-            "games","torrent"->kind in setOf("game","archive")
+            "assets","model","koikatsu","studio","mmd","live2d","animation"->kind in setOf("model","archive")
+            "audio","music","voice"->kind in setOf("audio","archive")
+            "games","torrent","mods"->kind in setOf("game","archive")
             "comics"->kind=="archive"
             else->kind.isNotBlank()
         }
@@ -54,11 +57,10 @@ object AuthorizedOriginalResolver {
             val normalized=runCatching{URI(page).resolve(raw.trim()).toString()}.getOrNull()
                 ?:return
             if(!SearchRanking.validUrl(normalized))return
-            val type=mediaType(normalized).ifBlank{
-                // A signed download URL may omit the extension; trust only a
-                // download filename explicitly supplied by the page.
-                mediaType(nameHint)
-            }
+            val fromUrl=mediaType(normalized)
+            val fromName=mediaType(nameHint)
+            if(fromUrl.isNotBlank()&&fromName.isNotBlank()&&fromUrl!=fromName)return
+            val type=fromUrl.ifBlank{fromName}
             if(!kindAccepts(hint,type))return
             val path=URI(normalized).path.lowercase(Locale.ROOT)
             if(listOf("trailer","sample","preview","thumbnail","sprite","avatar","poster")

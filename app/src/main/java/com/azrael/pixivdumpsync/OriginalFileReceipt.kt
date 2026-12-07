@@ -83,7 +83,9 @@ internal object OriginalFileReceipt {
             "pmx" -> ascii(head,0,"PMX ")
             "pmd" -> ascii(head,0,"Pmd")
             "vrm" -> ascii(head,0,"glTF")
-            "json","gltf","obj","stl","vmd","vpd","moc3","kra","clip",
+            "gltf","obj","stl" -> com.azrael.galleryflow.AdaptiveFileFormat.fromName(filename)
+                ?.matchesPrefix(head)==true
+            "json","vmd","vpd","moc3","kra","clip",
             "rpa","rpy","pak","xp3","bin","torrent","model3.json",
             "motion3.json","physics3.json" -> !prefix.startsWith("<")
             else -> !prefix.startsWith("<") && total>=1024L
@@ -104,8 +106,25 @@ internal object OriginalFileReceipt {
                filename:String,expectedBytes:Long=-1L):Check {
         val uri=runCatching{manager.getUriForDownloadedFile(id)}.getOrNull()
             ?:return failed("DownloadManager returned no saved original")
-        val receipt=verifyUri(context,uri,filename)
-        return expectedSize(receipt,expectedBytes)
+        val receipt=expectedSize(verifyUri(context,uri,filename),expectedBytes)
+        if(!receipt.valid)return receipt
+        val format=com.azrael.galleryflow.AdaptiveFileFormat.fromName(filename)?:return receipt
+        if(DirectRetryVault.find(context,id)?.staged!=true)return receipt
+        // New specialist originals acquired by Android's resumable downloader
+        // must pass the same structural checks as GalleryFlow before the
+        // durable cloud outbox sees them. The file is already privately
+        // staged; never make a second huge temporary copy.
+        return runCatching{
+            context.contentResolver.openFileDescriptor(uri,"r")?.use{descriptor->
+                val file=java.io.File("/proc/self/fd/"+descriptor.fd)
+                check(descriptor.statSize==receipt.bytes&&file.length()==receipt.bytes){
+                    "Staged original length changed"
+                }
+                format.verifyFile(file)
+                receipt
+            }?:failed("Staged specialist original unavailable",receipt.bytes)
+        }.getOrElse{failed("Invalid specialist original: "+
+            (it.message?:it.javaClass.simpleName).take(160),receipt.bytes)}
     }
     /** Also validate already-persisted MediaStore originals before passing
      * them to Rounder. No queued request or cloud-upload receipt is implied.
@@ -117,7 +136,9 @@ internal object OriginalFileReceipt {
                 val length=descriptor.statSize
                 if(length<64L)return@use failed("Missing or unreadable saved bytes",length)
                 FileInputStream(descriptor.fileDescriptor).use{input->
-                    val head=ByteArray(minOf(512L,length).toInt())
+                    val probe=if(com.azrael.galleryflow.AdaptiveFileFormat.fromName(filename)!=null)
+                        192L*1024 else 512L
+                    val head=ByteArray(minOf(probe,length).toInt())
                     var got=0
                     while(got<head.size){
                         val n=input.read(head,got,head.size-got)

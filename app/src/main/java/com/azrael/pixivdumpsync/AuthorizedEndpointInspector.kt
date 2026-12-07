@@ -24,31 +24,44 @@ internal object AuthorizedEndpointInspector {
             .replace(Regex("[^\\p{L}\\p{N}._-]"),"_").take(100)
             .ifBlank{"original"}
     }
-    internal fun mediaType(contentType:String?,filename:String):String {
+    private fun extensionForMime(contentType:String?):String?{
         val mime=contentType.orEmpty().substringBefore(';').lowercase(Locale.ROOT).trim()
-        val byFile=AuthorizedOriginalResolver.mediaType(filename)
-        if(byFile.isNotBlank())return byFile
-        return when(mime){
-            "application/epub+zip"->"epub"
-            "video/mp4","video/webm","video/quicktime"->"video"
-            "image/png","image/jpeg","image/webp","image/gif"->"image"
-            "model/gltf-binary","model/gltf+json"->"model"
-            "application/vnd.android.package-archive"->"game"
-            "application/x-bittorrent"->"game"
-            "application/zip","application/x-7z-compressed"->"archive"
-            else->""
+        return com.azrael.galleryflow.AdaptiveFileFormat.fromMime(mime)?.extension?:when(mime){
+            "image/png"->"png";"image/jpeg"->"jpg";"image/webp"->"webp"
+            "image/gif"->"gif";"image/avif"->"avif"
+            "video/mp4"->"mp4";"video/webm"->"webm";"video/quicktime"->"mov"
+            "video/x-matroska"->"mkv";"video/x-msvideo"->"avi"
+            "application/x-bittorrent"->"torrent"
+            "application/zip","application/x-zip-compressed"->"zip"
+            "application/x-7z-compressed"->"7z"
+            "application/vnd.rar","application/x-rar-compressed"->"rar"
+            else->null
         }
     }
-    private fun accepts(hint:String,type:String):Boolean=when(hint.uppercase(Locale.ROOT)){
-        "BOOKS"->type=="epub"
-        "COMICS"->type=="archive"
-        "ASSETS"->type in setOf("model","archive")
-        "GAMES"->type in setOf("game","archive")
-        "VIDEOS"->type=="video"
-        "ADULT","HENTAI","CREATORS"->type in setOf("video","image","archive")
-        "COSPLAY","ARTWORK"->type=="image"
-        else->type.isNotBlank()
+
+    /** Header evidence is provisional; preserve the real extension for the
+     * post-download receipt instead of inventing one for an opaque URL. */
+    internal fun resolvedFilename(contentType:String?,filename:String):String?{
+        val mime=contentType.orEmpty().substringBefore(';').lowercase(Locale.ROOT).trim()
+        if(mime.contains("html")||mime.contains("xml"))return null
+        val named=AuthorizedOriginalResolver.mediaType(filename)
+        val extension=extensionForMime(mime)
+        val typed=extension?.let{AuthorizedOriginalResolver.mediaType("file."+it)}.orEmpty()
+        if(named.isNotBlank()){
+            if(typed.isNotBlank()&&typed!=named&&
+                !(extension=="zip"&&filename.endsWith(".epub",true))&&
+                !(extension=="zip"&&filename.endsWith(".apk",true)))return null
+            if(mime.startsWith("text/")&&
+                !(named=="model"&&mime in setOf("text/plain","text/x-wavefront-obj")))return null
+            if(mime.contains("json")&&!filename.endsWith(".gltf",true))return null
+            return filename
+        }
+        if(extension==null)return null
+        return filename.trimEnd('.').take(90).ifBlank{"original"}+"."+extension
     }
+    internal fun mediaType(contentType:String?,filename:String):String =
+        resolvedFilename(contentType,filename)?.let(AuthorizedOriginalResolver::mediaType).orEmpty()
+
     fun inspect(url:String,hint:String):AccessibleOriginal? {
         if(!SourceIndexParser.safe(url))return null
         val connection=(URL(url).openConnection() as HttpURLConnection).apply{
@@ -66,14 +79,11 @@ internal object AuthorizedEndpointInspector {
                 // Do not infer account access from these provisional responses.
                 401,402,403,404,405,410,429->null
                 in 200..299->{
-                    val name=filename(connection.getHeaderField("Content-Disposition"),url)
-                    val type=mediaType(connection.contentType,name)
-                    if(!accepts(hint,type))return null
-                    AccessibleOriginal(url,if(name.contains('.'))name else name+"."+
-                        when(type){
-                            "epub"->"epub";"video"->"mp4";"image"->"png"
-                            "archive"->"zip";"game"->"apk";else->"glb"
-                        },type,url)
+                    val name=resolvedFilename(connection.contentType,
+                        filename(connection.getHeaderField("Content-Disposition"),url))?:return null
+                    val type=AuthorizedOriginalResolver.mediaType(name)
+                    if(!AuthorizedOriginalResolver.kindAccepts(hint,type))return null
+                    AccessibleOriginal(url,name,type,url)
                 }
                 else->null
             }

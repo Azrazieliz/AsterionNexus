@@ -17,6 +17,15 @@ class AuthorizedOriginalResolverTest {
             "video/mp4","file"))
     }
 
+    @Test fun opaqueEndpointsPreserveSpecificMimeAndRejectAccessPages(){
+        assertEquals("original.jpg",AuthorizedEndpointInspector.resolvedFilename("image/jpeg","original"))
+        assertEquals("original.flac",AuthorizedEndpointInspector.resolvedFilename("audio/flac","original"))
+        assertEquals("original.gltf",AuthorizedEndpointInspector.resolvedFilename("model/gltf+json","original"))
+        assertEquals("original.7z",AuthorizedEndpointInspector.resolvedFilename("application/x-7z-compressed","original"))
+        assertNull(AuthorizedEndpointInspector.resolvedFilename("text/html","selected.epub"))
+        assertNull(AuthorizedEndpointInspector.resolvedFilename("application/octet-stream","original"))
+        assertNull(AuthorizedEndpointInspector.resolvedFilename("image/jpeg","selected.glb"))
+    }
     @Test fun authenticatedAdultGalleryImageIsSelectable(){
         val page="<main><a download href='/file/full.jpg'>Photo original</a></main>"
         val result=AuthorizedOriginalResolver.parse(page,

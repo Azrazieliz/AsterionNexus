@@ -30,7 +30,7 @@ internal object ModuleOriginalAgents {
     val MODULES=setOf(
         "ADULT","HENTAI","VIDEOS","CREATORS","COSPLAY","ARTWORK",
         "BOOKS","COMICS","GAMES","ASSETS","STUDIO","MMD",
-        "LIVE2D","ANIMATION","MODS","VOICE","PIXIV","X","REFERENCE","STUDY"
+        "LIVE2D","ANIMATION","MODS","VOICE","AUDIO","PIXIV","X","REFERENCE","STUDY"
     )
     private class Lane(area:String){
         val requested=AtomicBoolean(false)
@@ -100,7 +100,7 @@ internal object ModuleOriginalAgents {
         "CREATORS"->"Creators";"COSPLAY"->"Cosplay";"ARTWORK"->"Artwork"
         "STUDIO"->"Assets/Koikatsu Studio";"MMD"->"Assets/MMD"
         "LIVE2D"->"Assets/Live2D";"ANIMATION"->"Assets/Animation"
-        "MODS"->"Games/Mods";"VOICE"->"Audio/Doujin Voice"
+        "MODS"->"Games/Mods";"VOICE"->"Audio/Doujin Voice";"AUDIO"->"Audio"
         "ADULT"->"Porn";"HENTAI"->"Hentai";"VIDEOS"->"Videos"
         "PIXIV"->"Pixiv";"X"->"X";"REFERENCE"->"Reference"
         "STUDY"->"Study";else->"Assets"

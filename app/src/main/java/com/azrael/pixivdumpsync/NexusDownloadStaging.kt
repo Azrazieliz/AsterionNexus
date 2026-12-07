@@ -59,7 +59,8 @@ internal object NexusDownloadStaging {
         val uri = manager.getUriForDownloadedFile(request.id)
             ?: throw IOException("Verified temporary download unavailable")
         val extension = request.name.substringAfterLast('.', "").lowercase(java.util.Locale.ROOT)
-        val mime = MimeTypeMap.getSingleton().getMimeTypeFromExtension(extension) ?: "application/octet-stream"
+        val mime = com.azrael.galleryflow.AdaptiveFileFormat.fromName(request.name)?.mime
+            ?:MimeTypeMap.getSingleton().getMimeTypeFromExtension(extension) ?: "application/octet-stream"
         context.contentResolver.openInputStream(uri)?.use { input ->
             NexusCloudPublication.stage(
                 context, input, request.name, mime, CloudOriginalRouting.category(request.folder),

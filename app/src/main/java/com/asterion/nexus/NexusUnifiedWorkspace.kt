@@ -785,7 +785,9 @@ internal suspend fun acquireNexusEntry(activity:Activity,item:NexusUnifiedEntry)
     val url=requireNotNull(item.web){"No original source selected"}
     require(url.startsWith("https://")||url.startsWith("magnet:?",true)){"Only HTTPS or supported torrent originals"}
     check(com.azrael.pixivdumpsync.AppPower.enabled(activity)){"Resume downloads first"}
-    val area=item.area.uppercase(java.util.Locale.ROOT)
+    val requestedArea=item.area.uppercase(java.util.Locale.ROOT)
+    val area=com.azrael.pixivdumpsync.SelectedOriginalDestination.areaForUrl(url,requestedArea)
+        ?:requestedArea
     val source=item.origin.takeIf{SourceIndexParser.safe(it)}?:url
     if (AdaptiveProviderActions.isItem(item.kind))
         return AdaptiveProviderActions.acquire(activity, source, url, item.title)
@@ -830,8 +832,10 @@ internal suspend fun acquireNexusEntry(activity:Activity,item:NexusUnifiedEntry)
             val name=if(plan==NexusProviderDispatch.Route.MODEL_ORIGINAL)
                 com.azrael.pixivdumpsync.ModelOriginalPayloadFormat.filename(activity.applicationContext,url,item.title,suggested)
                 else suggested
+            val destination=com.azrael.pixivdumpsync.SelectedOriginalDestination.areaForName(name,area)
+                ?:area
             val accepted=com.azrael.pixivdumpsync.NexusDownloadStaging.enqueue(
-                activity.applicationContext,url,area,name,source.takeIf{it.isNotBlank()})
+                activity.applicationContext,url,destination,name,source.takeIf{it.isNotBlank()})
             return if(accepted!=null) "Acquisition queued for TeraBox" else "This original is already tracked"
         }
         NexusProviderDispatch.Route.AUTHORIZED_ITEM->{

@@ -30,15 +30,24 @@ internal object NexusProviderDispatch {
             // The donor's metadata resolver opens the actual selection flow.
             return Route.TORRENT
         }
-        if(area=="COSPLAY")return Route.GALLERY
-        if(area=="BOOKS"&&NovelEpubParser.supportedSeries(url))return Route.BOOK_SERIES
-        if(area=="BOOKS"&&kind.equals("epub",true)&&wikiEpub(uri,filename))return Route.PUBLIC_FILE
-        if(area=="COMICS"&&!TeraBoxRemoteOriginals.verifiedPublicFileLink(url))return Route.COMIC_SERIES
-        if(area=="ASSETS"&&kind=="model"&&!filename.isNullOrBlank())return Route.MODEL_ORIGINAL
-        if(SelectedVideoRouter.isSelectedVideo(area,url,kind))return Route.NATIVE_VIDEO
-        if(kind=="video"||area=="VIDEOS")return Route.WEB_VIDEO
-        if(TeraBoxRemoteOriginals.verifiedPublicFileLink(url))return Route.PUBLIC_FILE
-        require(area in setOf("ARTWORK","BOOKS","COMICS","GAMES","ASSETS","CREATORS","X","KOIKATSU","PIXIV","GALLERY","VIDEO","VIDEOS")){"No supported acquisition category"}
+        val exact=SelectedOriginalDestination.exactFilename(url)
+        val actual=if(exact==null)area else SelectedOriginalDestination.areaForName(exact,area)
+            ?:error("Choose a specialist category for this original archive")
+        if(actual=="COSPLAY")return Route.GALLERY
+        if(exact!=null){
+            // A signed URL with a known file suffix is still a file, even
+            // when the public server-side URL-import policy rejects its token.
+            if(actual in setOf("VIDEOS","ADULT","HENTAI"))return Route.WEB_VIDEO
+            if(actual=="ASSETS"&&kind=="model"&&!filename.isNullOrBlank())return Route.MODEL_ORIGINAL
+            return Route.PUBLIC_FILE
+        }
+        if(actual=="BOOKS"&&NovelEpubParser.supportedSeries(url))return Route.BOOK_SERIES
+        if(actual=="BOOKS"&&kind.equals("epub",true)&&wikiEpub(uri,filename))return Route.PUBLIC_FILE
+        if(actual=="COMICS")return Route.COMIC_SERIES
+        if(actual=="ASSETS"&&kind=="model"&&!filename.isNullOrBlank())return Route.MODEL_ORIGINAL
+        if(SelectedVideoRouter.isSelectedVideo(actual,url,kind))return Route.NATIVE_VIDEO
+        if(kind=="video"||actual=="VIDEOS")return Route.WEB_VIDEO
+        require(actual in ModuleOriginalAgents.MODULES||actual in setOf("KOIKATSU","GALLERY","VIDEO")){"No supported acquisition category"}
         return Route.AUTHORIZED_ITEM
     }
 }

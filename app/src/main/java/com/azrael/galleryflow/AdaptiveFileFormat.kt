@@ -117,7 +117,9 @@ internal enum class AdaptiveFileFormat(val extension:String,val mime:String,val 
                 if(this==WAV)check(littleInt(bytes,4)+8==file.length()){"WAV declared length mismatch"}
                 val info=android.media.MediaMetadataRetriever()
                 try{
-                    info.setDataSource(file.path)
+                    // Passing a descriptor also works for the OS-owned
+                    // private staging file; no media-service path guessing.
+                    file.inputStream().use{info.setDataSource(it.fd)}
                     check((info.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_DURATION)
                         ?.toLongOrNull()?:0)>0&&
                         info.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_HAS_AUDIO)=="yes"&&
@@ -204,7 +206,7 @@ internal enum class AdaptiveFileFormat(val extension:String,val mime:String,val 
             for(i in 0 until records.length()){
                 val row=records.getJSONObject(i)
                 val uri=row.optString("uri")
-                check(uri.isBlank()||uri.startsWith("data:",true)){
+                check(uri.startsWith("data:",true)||(name=="images"&&uri.isBlank()&&row.has("bufferView"))){
                     "GLTF requires external dependencies; select the complete asset package"
                 }
             }
@@ -281,8 +283,8 @@ internal enum class AdaptiveFileFormat(val extension:String,val mime:String,val 
                 "audio/x-flac"->FLAC
                 "audio/x-m4a","audio/m4a"->M4A
                 "application/x-fbx"->FBX
-                "application/sla","application/vnd.ms-pki.stl"->STL
-                "application/x-tgif","text/x-wavefront-obj"->OBJ
+                "application/sla"->STL
+                "text/x-wavefront-obj"->OBJ
                 else->null
             }
         }
@@ -305,7 +307,8 @@ internal enum class AdaptiveFileFormat(val extension:String,val mime:String,val 
                 // unambiguous magic. Require a publisher declaration.
                 it !in setOf(EPUB,CBZ,APK,GLTF,OBJ,STL,M4A,OGG)&&it.matchesPrefix(prefix)
             }.singleOrNull()?:if(declared.isEmpty()&&OGG.matchesPrefix(prefix))OGG else return null
-            if(mime.startsWith("text/")&&!(mime=="text/plain"&&selected in setOf(OBJ,STL,GLTF)))return null
+            if(mime.startsWith("text/")&&!(mime in setOf("text/plain","text/x-wavefront-obj")&&
+                    selected in setOf(OBJ,STL,GLTF)))return null
             if(mime.contains("json")&&selected!=GLTF)return null
             if(mime.contains("xml")||mime.startsWith("image/"))return null
             if(mime.startsWith("video/")&&selected!=M4A)return null

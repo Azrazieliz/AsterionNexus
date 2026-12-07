@@ -324,29 +324,15 @@ object AsterionSmartAdd {
                     }.setNegativeButton("Cancel",null).show()
                 return
             }
-            val mediaFile=runCatching{
-                com.azrael.galleryflow.AdaptiveProviderUrl.parse(url)?.let{
-                    TeraBoxRemoteOriginals.hasKnownFileExtension(it.pathSegments.lastOrNull().orEmpty())
-                }==true
-            }.getOrDefault(false)
-            if(mediaFile && !AdaptiveProviderActions.isMediaDescription(url)){
-                val format=com.azrael.galleryflow.AdaptiveFileFormat.fromUrl(url)
-                val path=URI(url).path.lowercase(java.util.Locale.ROOT)
-                val folder=when{
-                    format!=null->format.category
-                    path.endsWith(".torrent")->"Games"
-                    SourceIndexParser.kind(url,"")=="video"->"Videos"
-                    SourceIndexParser.kind(url,"")=="image"->"Artwork"
-                    SourceIndexParser.kind(url,"")=="audio"->"Audio"
-                    SourceIndexParser.kind(url,"") in setOf("model","creative")->"Assets"
-                    SourceIndexParser.kind(url,"")=="mod"->"Games"
-                    else->null
-                }
-                if(folder==null){
+            val filename=SelectedOriginalDestination.exactFilename(url)
+            if(filename!=null){
+                val area=SelectedOriginalDestination.areaForName(filename,"")
+                if(area==null){
                     report("Select the original's existing module; generic archives have no unique content type")
                     return
                 }
-                ResourceDownloads.route(a,url,folder.replaceFirstChar{it.uppercase()})
+                val folder=ModuleOriginalAgents.folder(area)
+                ResourceDownloads.route(a,url,folder)
                 report("File transfer requested in "+folder+" · see Downloads for results")
                 return
             }
