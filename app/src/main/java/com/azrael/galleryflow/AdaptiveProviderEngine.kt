@@ -7,7 +7,7 @@ import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
 import java.net.URI
 
-internal data class AdaptiveCard(val url: String, val title: String)
+internal data class AdaptiveCard(val url: String, val title: String, val preview: String? = null)
 internal data class AdaptiveCandidate(
     val url: String,
     val page: String,
@@ -376,7 +376,14 @@ internal class AdaptiveProviderEngine(
         val title = anchor.text().ifBlank { anchor.attr("title") }
             .ifBlank { anchor.selectFirst("img[alt]")?.attr("alt").orEmpty() }
             .trim().take(180)
-        return if (title.isBlank()) null else AdaptiveCard(url, title)
+        // A listing image is evidence only for presentation, never an original.
+        val preview = anchor.selectFirst("img")?.let { image ->
+            sequenceOf("data-src", "data-lazy-src", "data-original", "src")
+                .map { image.attr(it) }
+                .mapNotNull { AdaptiveProviderUrl.resolve(page, it) }
+                .firstOrNull()
+        }
+        return if (title.isBlank()) null else AdaptiveCard(url, title, preview)
     }
 
     private fun originals(page: Document, rule: AdaptiveRecipe): List<AdaptiveCandidate> {

@@ -122,6 +122,24 @@ internal class AdaptiveProviderTransport(
         return source.readString(body.contentType()?.charset() ?: Charsets.UTF_8)
     }
 
+    /** Preview transport uses the exact same public-DNS, HTTPS, redirect,
+     * session and network-route checks as inspection. Never publish these
+     * derived bytes as an acquired original. */
+    fun copyPreview(address: String, referer: String, destination: File) {
+        request(address, referer).use { response ->
+            val body = response.body ?: throw AdapterException("Preview has no body")
+            val limit = 24L * 1024L * 1024L
+            if (response.code != 200 || !response.header("Content-Type").orEmpty().startsWith("image/", true) ||
+                body.contentLength() > limit) throw AdapterException("Invalid or oversized preview response")
+            val received = destination.outputStream().buffered().use { output ->
+                body.byteStream().use { input ->
+                    com.azrael.pixivdumpsync.ThumbnailPayloadLimit.copy(input, output, limit)
+                }
+            }
+            com.azrael.pixivdumpsync.ThumbnailPayloadLimit.requireComplete(response.code, body.contentLength(), received)
+        }
+    }
+
     override fun verify(candidate: AdaptiveCandidate): AdaptiveOriginal? =
         request(candidate.url, candidate.page, range = true).use { response ->
             val body = response.body ?: return null

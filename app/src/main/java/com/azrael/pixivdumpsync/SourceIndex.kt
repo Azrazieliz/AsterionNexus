@@ -514,12 +514,17 @@ class SourceIndexDb(context:Context):
         }
         return urls.distinct().mapNotNull{byUrl[it]}
     }
-    internal fun adaptiveBrowsePage(source:String,area:String,offset:Int,limit:Int):List<IndexedItem>{
+    internal fun adaptiveBrowsePage(source:String,area:String,offset:Int,limit:Int,query:String=""):List<IndexedItem>{
         val rows=mutableListOf<IndexedItem>()
+        val literal=query.trim().take(240).replace("!","!!").replace("%","!%").replace("_","!_")
+        val where=if(literal.isEmpty())"" else "AND title LIKE ? ESCAPE '!' "
+        val args=mutableListOf(source,area)
+        if(literal.isNotEmpty())args.add("%"+literal+"%")
+        args.add(limit.coerceIn(1,100).toString())
+        args.add(offset.coerceAtLeast(0).toString())
         readableDatabase.rawQuery("SELECT "+discoveryColumns+" FROM entries WHERE source=? AND area=? "+
-            "AND discovery_only=0 AND kind IN ('provider_album','provider_video','provider_file') "+
-            "ORDER BY discovered_at DESC,url ASC LIMIT ? OFFSET ?",
-            arrayOf(source,area,limit.coerceIn(1,100).toString(),offset.coerceAtLeast(0).toString())).use{c->
+            "AND discovery_only=0 AND kind IN ('provider_album','provider_video','provider_file') "+where+
+            "ORDER BY discovered_at DESC,url ASC LIMIT ? OFFSET ?",args.toTypedArray()).use{c->
             while(c.moveToNext())rows+=discoveryItem(c)
         }
         return rows

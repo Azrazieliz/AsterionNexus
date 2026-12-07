@@ -155,7 +155,7 @@ internal object NexusAdaptiveProviderSimulation {
         val foreign=seed+"foreign"
         val native=seed+"native"
         val stamp=System.currentTimeMillis()
-        fun item(url:String,area:String="BOOKS")=IndexedItem(url,"Fixture",null,seed,area,"provider_file",stamp,false)
+        fun item(url:String,area:String="BOOKS",title:String="Fixture")=IndexedItem(url,title,null,seed,area,"provider_file",stamp,false)
         SourceIndexDb(context).use{db->
             try{
                 db.add(native,"Existing native","ARTWORK","native")
@@ -173,10 +173,16 @@ internal object NexusAdaptiveProviderSimulation {
                 check(db.adaptiveBrowsePage(seed,"BOOKS",0,25).single().url==first)
                 check(db.adaptiveBrowsePage(seed,"ARTWORK",0,25).isEmpty())
                 val nextBook=seed+"next-book"
-                check(db.commitAdaptivePage(seed,"Book provider","BOOKS",listOf(item(nextBook)),
+                check(db.commitAdaptivePage(seed,"Book provider","BOOKS",listOf(item(nextBook,title="100% edition")),
                     history=SourceIndexDb.AdaptiveHistoryStep(registered.historyEpoch,next,null)))
                 check(db.sources().single{it.url==seed}.let{it.area=="BOOKS"&&it.historyComplete})
                 check(db.sourcesForArea("ASSETS").none{it.url==seed})
+                check(db.adaptiveBrowsePage(seed,"BOOKS",0,25,"100%").single().url==nextBook)
+                check(db.adaptiveBrowsePage(seed,"BOOKS",0,25,"%").single().url==nextBook)
+                check(db.adaptiveBrowsePage(seed,"BOOKS",0,25,"_").isEmpty())
+                check(db.adaptiveBrowsePage(seed,"BOOKS",0,25,"fIxTuRe").single().url==first)
+                check(db.adaptiveBrowsePage(seed,"ARTWORK",0,25,"Fixture").isEmpty())
+                check(db.adaptiveBrowsePage(seed,"BOOKS",0,25,"Native original").isEmpty())
                 val work=db.pendingAdaptiveAcquisition(seed,10)
                 check(work.map{it.url}==listOf(first,nextBook))
                 check(db.acknowledgeAdaptiveAcquisition(seed,work.first()))

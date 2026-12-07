@@ -29,7 +29,12 @@ object SourceIndexPanel {
      * second generic provider directory. Each saved source has its own
      * exact catalogue cursor and acquisition actions. */
     internal fun renderAdaptive(a:Activity,parent:LinearLayout,areas:List<String>){
-        val open=mutableMapOf<String,Int>()
+        var selectedSite:String?=null
+        val pages=mutableMapOf<String,Int>()
+        val drafts=mutableMapOf<String,String>()
+        val queries=mutableMapOf<String,String>()
+        val continuing=mutableSetOf<String>()
+        val continuationErrors=mutableMapOf<String,String>()
         val heading=ui.row(a)
         heading.addView(ui.text(a,"Websites",18f,ui.white,true),LinearLayout.LayoutParams(0,-2,1f))
         val add=ui.action(a,"Add website",false){}
@@ -71,18 +76,22 @@ object SourceIndexPanel {
                 surface.addView(ui.text(a,"No added websites in this module",12f,ui.secondary),ui.lp(a,4))
                 return@renderLive
             }
-            for(site in sources){
+            val site=sources.firstOrNull{it.url==selectedSite}?:sources.first()
+            selectedSite=site.url
+            if(sources.size>1)surface.addView(ui.action(a,site.name+" · Select website",false){
+                AlertDialog.Builder(a).setTitle("Website catalogue")
+                    .setItems(sources.map{it.name+" · "+it.area}.toTypedArray()){_,which->
+                        selectedSite=sources[which].url;refresh()
+                    }.setNegativeButton("Cancel",null).show()
+            },ui.lp(a,6))
+            run{
                 val card=ui.card(a)
                 card.addView(ui.text(a,site.name,15f,ui.white,true))
                 card.addView(ui.text(a,site.area+" · "+site.discovered+" indexed · "+
                     (site.error?:if(site.historyComplete)"History indexed" else "History pending"),
                     12f,ui.secondary),ui.lp(a,4))
                 val commands=ui.row(a)
-                val page=open[site.url]
-                commands.addView(ui.action(a,if(page==null)"Browse originals" else "Hide originals",false){
-                    if(page==null)open[site.url]=0 else open.remove(site.url)
-                    refresh()
-                },LinearLayout.LayoutParams(0,-2,1f))
+                val page=pages[site.url]?:0
                 commands.addView(ui.action(a,"Backfill site",false){
                     thread(name="nexus-registered-provider"){
                         val result=runCatching{AdaptiveProviderActions.backfill(a.applicationContext,site.url)}
@@ -106,20 +115,91 @@ object SourceIndexPanel {
                     }
                 }
                 card.addView(sync,ui.lp(a,4))
-                if(page!=null){
-                    val rows=SourceIndexDb(a).use{it.adaptiveBrowsePage(site.url,site.area,page*24,25)}
-                    for(item in rows.take(24))
-                        card.addView(ui.action(a,item.title.take(100),false){details(a,item)},ui.lp(a,5))
-                    if(rows.isEmpty())card.addView(ui.text(a,"No further registered originals",12f,ui.secondary),ui.lp(a,5))
-                    val navigation=ui.row(a)
-                    if(page>0)navigation.addView(ui.action(a,"Previous",false){
-                        open[site.url]=page-1;refresh()
-                    },LinearLayout.LayoutParams(0,-2,1f))
-                    if(rows.size>24)navigation.addView(ui.action(a,"Next",false){
-                        open[site.url]=page+1;refresh()
-                    },LinearLayout.LayoutParams(0,-2,1f))
-                    if(navigation.childCount>0)card.addView(navigation,ui.lp(a,5))
+                val search=ui.row(a)
+                val field=EditText(a).apply{
+                    hint="Search indexed website titles";setSingleLine(true);textSize=13f
+                    setText(drafts[site.url]?:queries[site.url].orEmpty())
+                    addTextChangedListener(object:android.text.TextWatcher{
+                        override fun beforeTextChanged(s:CharSequence?,start:Int,count:Int,after:Int){}
+                        override fun onTextChanged(s:CharSequence?,start:Int,before:Int,count:Int){
+                            drafts[site.url]=s?.toString().orEmpty().take(240)
+                        }
+                        override fun afterTextChanged(s:android.text.Editable?){}
+                    })
                 }
+                fun searchNow(){
+                    queries[site.url]=field.text.toString().trim().take(240)
+                    drafts[site.url]=queries[site.url].orEmpty();pages[site.url]=0;refresh()
+                }
+                search.addView(field,LinearLayout.LayoutParams(0,-2,1f))
+                search.addView(ui.action(a,"Search",false){searchNow()},LinearLayout.LayoutParams(-2,-2))
+                field.imeOptions=android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH
+                field.setOnEditorActionListener{_,action,_->
+                    if(action==android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH){searchNow();true}else false
+                }
+                card.addView(search,ui.lp(a,6))
+                val query=queries[site.url].orEmpty()
+                if(query.isNotEmpty())card.addView(ui.action(a,"Clear search",false){
+                    queries.remove(site.url);drafts.remove(site.url);pages[site.url]=0;refresh()
+                },ui.lp(a,4))
+                val rows=SourceIndexDb(a).use{it.adaptiveBrowsePage(site.url,site.area,page*24,25,query)}
+                for(item in rows.take(24)){
+                    val row=ui.row(a)
+                    val title=ui.action(a,item.title,false){details(a,item)}
+                    if(!item.preview.isNullOrBlank()){
+                        val image=ImageView(a).apply{
+                            scaleType=ImageView.ScaleType.CENTER_INSIDE
+                            setBackgroundColor(ui.raised)
+                            contentDescription=item.title
+                            setOnClickListener{details(a,item)}
+                        }
+                        row.addView(image,LinearLayout.LayoutParams(ui.px(a,85),ui.px(a,85)))
+                        val labels=LinearLayout(a).apply{orientation=LinearLayout.VERTICAL}
+                        labels.addView(title,ui.lp(a,4))
+                        val state=ui.text(a,"Loading preview",11f,ui.secondary)
+                        labels.addView(state,ui.lp(a,2))
+                        row.addView(labels,LinearLayout.LayoutParams(0,-2,1f))
+                        RemoteImageLoader.loadAdaptive(a,image,item.preview,site.url,item.url,
+                            requestedPx=ui.px(a,85)){status->
+                            state.text=when(status){
+                                RemotePreviewState.LOADING->"Loading preview"
+                                RemotePreviewState.READY->""
+                                RemotePreviewState.UNAVAILABLE->"Preview unavailable"
+                            }
+                        }
+                    }else row.addView(title,LinearLayout.LayoutParams(0,-2,1f))
+                    card.addView(row,ui.lp(a,5))
+                }
+                if(rows.isEmpty())card.addView(ui.text(a,if(query.isEmpty())"No indexed items on this page"
+                    else "No indexed titles match this search",12f,ui.secondary),ui.lp(a,5))
+                val navigation=ui.row(a)
+                if(page>0)navigation.addView(ui.action(a,"Previous results",false){
+                    pages[site.url]=page-1;refresh()
+                },LinearLayout.LayoutParams(0,-2,1f))
+                if(rows.size>24)navigation.addView(ui.action(a,"Next results",false){
+                    pages[site.url]=page+1;refresh()
+                },LinearLayout.LayoutParams(0,-2,1f))
+                if(navigation.childCount>0)card.addView(navigation,ui.lp(a,5))
+                if(!site.historyComplete){
+                    card.addView(ui.text(a,"Catalogue coverage is incomplete. Search covers only indexed titles.",
+                        12f,ui.secondary),ui.lp(a,4))
+                    val more=ui.action(a,if(site.url in continuing)"Indexing next page…" else "Index next website page",false){
+                        if(continuing.add(site.url)){
+                            continuationErrors.remove(site.url);refresh()
+                            thread(name="nexus-catalogue-continuation"){
+                                val result=runCatching{AdaptiveProviderActions.continueCatalogue(a.applicationContext,site.url)}
+                                a.runOnUiThread{
+                                    continuing.remove(site.url)
+                                    result.exceptionOrNull()?.let{continuationErrors[site.url]=it.message?:"Catalogue continuation failed"}
+                                    if(!a.isFinishing&&!a.isDestroyed)refresh()
+                                }
+                            }
+                        }
+                    }
+                    more.isEnabled=site.url !in continuing
+                    card.addView(more,ui.lp(a,5))
+                }
+                continuationErrors[site.url]?.let{card.addView(ui.text(a,it,12f,ui.secondary),ui.lp(a,4))}
                 surface.addView(card,ui.lp(a,7))
             }
         }

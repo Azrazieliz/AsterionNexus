@@ -152,6 +152,14 @@ internal object AdaptiveProviderActions {
         return Enrollment(entries, catalog.version, catalog.samples, catalog.next,area)
     }
 
+    fun continueCatalogue(context:Context,source:String):Enrollment {
+        val site=SourceIndexDb(context).use{db->
+            db.sources().firstOrNull{it.url==source&&it.adapter==ADAPTER}
+        } ?: error("The provider is no longer registered")
+        check(!site.historyComplete){"The discovered catalogue has already been indexed"}
+        return next(context,site.url,site.cursor?:site.url)
+    }
+
     fun next(context: Context, source: String, address: String): Enrollment {
         val site = SourceIndexDb(context).use { db ->
             db.sources().firstOrNull { it.url == source && it.adapter == ADAPTER }
@@ -207,7 +215,7 @@ internal object AdaptiveProviderActions {
             check(AdaptiveProviderRouting.accepts(area,recipe.kind,recipe.fileArea)){
                 "Provider selection does not match the registered module"
             }
-            IndexedItem(item.url,item.title,null,provider,area,
+            IndexedItem(item.url,item.title,item.preview,provider,area,
                 AdaptiveProviderRouting.itemKind(recipe.kind),stamp,false)
         }
         return SourceIndexDb(context).use { db ->

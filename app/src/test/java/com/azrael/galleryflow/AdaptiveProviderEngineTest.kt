@@ -37,6 +37,22 @@ class AdaptiveProviderEngineTest {
         assertEquals(initial.recipe, rolledBack.recipe)
     }
 
+    @Test fun cataloguePreservesRealPreviewWithoutPromotingItToOriginal() {
+        evidence.layout("grid", "shots", "/originals")
+        evidence.pages[root] = """
+            <main id=grid>
+            <a href="$first"><img data-src="/covers/first.jpg" src="data:image/gif;base64,AA">First</a>
+            <a href="$second"><img src="http://127.0.0.1/preview.jpg">Second</a>
+            </main>
+        """
+        val result=engine.catalog(root,emptyList())
+        assertEquals("${root}covers/first.jpg",result.entries.single{it.url==first}.preview)
+        assertNull(result.entries.single{it.url==second}.preview)
+        assertFalse(evidence.probed.any{it.contains("/covers/")||it.contains("127.0.0.1")})
+        assertEquals("${root}originals/first.jpg",
+            engine.album(root,first,listOf(result.recipe)).originals.single().candidate.url)
+    }
+
     @Test fun albumPaginationRetainsItsIdentityAndRequiresDeclaredCount() {
         evidence.layout("grid", "shots", "/originals")
         val recipe = engine.catalog(root, emptyList()).recipe

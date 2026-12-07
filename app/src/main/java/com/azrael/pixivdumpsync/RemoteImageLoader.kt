@@ -104,7 +104,15 @@ object RemoteImageLoader {
         preserveOriginal: Boolean = false,
         requestedPx:Int=0,
         onState:((RemotePreviewState)->Unit)?=null
-    ) {
+    ) = loadInternal(context,imageView,url,referer,preserveOriginal,requestedPx,null,onState)
+
+    internal fun loadAdaptive(context:Context,imageView:ImageView,url:String?,provider:String,referer:String,
+                              requestedPx:Int=0,onState:((RemotePreviewState)->Unit)?=null) =
+        loadInternal(context,imageView,url,referer,false,requestedPx,provider,onState)
+
+    private fun loadInternal(context:Context,imageView:ImageView,url:String?,referer:String,
+                             preserveOriginal:Boolean,requestedPx:Int,adaptiveProvider:String?,
+                             onState:((RemotePreviewState)->Unit)?) {
         if (url.isNullOrBlank()) {
             // Reused artist cards must never retain a previous artist's image.
             if (imageView.tag != null) {
@@ -117,7 +125,8 @@ object RemoteImageLoader {
         val measured=maxOf(imageView.width,imageView.height,
             imageView.layoutParams?.width?:0,imageView.layoutParams?.height?:0)
         val targetPx=RemotePreviewSize.bucket(maxOf(requestedPx,measured),preserveOriginal)
-        val imageKey=(if(preserveOriginal)"original-card:" else "preview:")+targetPx+":"+referer+":"+url
+        val imageKey=(adaptiveProvider?.let{"adaptive:"+it+":"}
+            ?:if(preserveOriginal)"original-card:" else "preview:")+targetPx+":"+referer+":"+url
         if (imageView.tag != null && imageView.tag != imageKey)
             imageView.setImageDrawable(null)
         imageView.tag = imageKey
@@ -137,7 +146,8 @@ object RemoteImageLoader {
             // is evaluated on this worker before any memory or disk lookup.
             val access=runCatching{AcquisitionPreviewCache.access(app,url,referer)}.getOrNull()
             val bitmap=if(access==null)null else runCatching{
-                val identity=AcquisitionPreviewCache.identity("image",url,referer,access)
+                val identity=AcquisitionPreviewCache.identity(
+                    adaptiveProvider?.let{"adaptive-image:"+it}?:"image",url,referer,access)
                 val displayKey=identity+":"+targetPx
                 val cached=memory.get(displayKey)
                 if(cached!=null)cached else {
@@ -146,9 +156,12 @@ object RemoteImageLoader {
                         // Old cache keys did not carry an account scope.
                         // Import only exact URL bytes in an unbound public
                         // context; never attach ambiguous bytes to a login.
-                        val legacy=if(access.isPublic && old.isFile)
+                        val legacy=if(adaptiveProvider==null && access.isPublic && old.isFile)
                             decodeSampled(old,1440) else null
-                        val pixels=legacy?:fetchPreview(app,url,referer,preserveOriginal)
+                        val pixels=legacy?:if(adaptiveProvider==null)fetchPreview(app,url,referer,preserveOriginal)
+                            else fetchAdaptivePreview(app,url,adaptiveProvider,referer){
+                                target.get()?.let{it.tag==imageKey&&it.isAttachedToWindow}==true
+                            }
                         if(!AcquisitionPreviewCache.stillCurrent(app,url,referer,access)){
                             pixels.recycle()
                             throw java.io.IOException("Preview account changed")
@@ -188,6 +201,19 @@ object RemoteImageLoader {
             }
             override fun onViewDetachedFromWindow(v:android.view.View)=Unit
         })
+    }
+
+    private fun fetchAdaptivePreview(app:Context,url:String,provider:String,referer:String,
+                                     current:()->Boolean):Bitmap {
+        val dir=File(app.cacheDir,"nexus_preview_staging")
+        if(!dir.isDirectory&&!dir.mkdirs()&&!dir.isDirectory)
+            throw java.io.IOException("Preview staging unavailable")
+        val temporary=File.createTempFile("adaptive-image-", ".part",dir)
+        try{
+            com.azrael.galleryflow.AdaptiveProviderTransport(app,provider,current)
+                .copyPreview(url,referer,temporary)
+            return decodeSampled(temporary,1440)?:throw java.io.IOException("Preview decode failed")
+        }finally{temporary.delete()}
     }
 
     private fun fetchPreview(app:Context,url:String,referer:String,preserveOriginal:Boolean):Bitmap {
