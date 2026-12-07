@@ -87,7 +87,7 @@ object NexusFileDetails {
             body.addView(panel,design.lp(activity))
         }
         group("Organise",setOf("Add to collection","Move or rename","Confirm cosplay identity","Confirm model identity"))
-        group("Media tools",setOf("Extract archive","Media inspection","Inspect Koikatsu card","Extract audio track","Extract video frame","Resize or convert","Edit cloud video / transcode","Edit video / transcode"))
+        group("Media tools",setOf("Extract archive","Media inspection","Extract audio track","Extract video frame","Resize or convert","Edit cloud video / transcode","Edit video / transcode"))
         group("Book tools",setOf("Offline translation","Offline translation & book tools","Series lore & terminology","Book index"))
         group("Related files and integrations",setOf("Send to specialist","Related editions and outputs","Find similar artwork"))
         group("Storage and integrity",setOf("Verify cloud identity","Pin offline","Local storage and cloud copy","Verify or recover original"))
@@ -245,11 +245,6 @@ object NexusFileDetails {
             text="Extract archive"
             setOnClickListener{dialog.dismiss();NexusArchiveOperation.show(activity,uri,title?:"Archive",type)}
         })
-        if(type=="image/png"||title.orEmpty().endsWith(".png",ignoreCase=true))
-            body.addView(android.widget.Button(activity).apply{
-                text="Inspect Koikatsu card"
-                setOnClickListener{dialog.dismiss();NexusKoikatsuActions.show(activity,uri,title?:"PNG original",type)}
-            })
         if(type.startsWith("image/"))body.addView(android.widget.Button(activity).apply{
             text="Artwork metadata"
             setOnClickListener{dialog.dismiss();NexusArtworkMetadataActivity.open(activity,uri,type,title?:"Artwork")}
