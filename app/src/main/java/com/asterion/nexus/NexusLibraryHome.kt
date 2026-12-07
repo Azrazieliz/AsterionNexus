@@ -115,6 +115,14 @@ internal fun NexusLibraryHome(
             }
         }catch(cancelled:CancellationException){throw cancelled}catch(_:Exception){emptyList()}
     }
+    val assembly by produceState<androidx.work.WorkInfo?>(null,activity){
+        androidx.work.WorkManager.getInstance(activity.applicationContext)
+            .getWorkInfosForUniqueWorkFlow(NexusEpisodeAssemblyWorker.WORK).collect{jobs->
+                value=jobs.firstOrNull{!it.state.isFinished}
+                    ?:jobs.maxByOrNull{NexusEpisodeAssemblyWorker.submissionTime(it.tags)}
+                        ?.takeIf{it.state==androidx.work.WorkInfo.State.FAILED}
+            }
+    }
     val downloadActivity by produceState<Map<String,com.azrael.pixivdumpsync.UnifiedDownloadsUi.NexusQueueTotals>>(emptyMap(),refresh,resumeEpoch){
         // Coalesce the existing cross-process invalidation signal rather than
         // rebuild Home at every transfer byte checkpoint.
@@ -281,9 +289,13 @@ internal fun NexusLibraryHome(
         verticalArrangement=Arrangement.spacedBy(12.dp)){
         item(key="locations"){
             Column{
-                HomeShelfHeader(if(locations.isEmpty())"Library folders" else "Frequently opened","Browse"){onRoute("Folders")}
-                if(locations.isEmpty())TextButton(onClick=onOpenFile){Text("Open file")}
-                else LazyRow(horizontalArrangement=Arrangement.spacedBy(8.dp)){
+                Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
+                    Text(if(locations.isEmpty())"Library" else "Frequently opened",Modifier.weight(1f),
+                        color=NexusVisual.text,fontSize=19.sp,fontWeight=FontWeight.SemiBold)
+                    TextButton(onClick=onOpenFile){Text("Open file")}
+                    TextButton(onClick={onRoute("Folders")}){Text("Browse")}
+                }
+                if(locations.isNotEmpty())LazyRow(horizontalArrangement=Arrangement.spacedBy(8.dp)){
                     items(locations,key={it.target.scope+":"+it.target.path}){entry->
                         Surface(Modifier.width(150.dp).clickable{onOpenFolder(entry.target)},
                             color=NexusVisual.panel,shape=RoundedCornerShape(10.dp)){
@@ -312,6 +324,27 @@ internal fun NexusLibraryHome(
                             "$paused paused or held".takeIf{paused>0}).joinToString(" · "),color=NexusVisual.muted,fontSize=12.sp)
                     }
                     Text("Open",color=NexusVisual.silver,fontSize=12.sp)
+                }
+            }
+        }
+        assembly?.let{work->
+            item(key="assembly-activity"){
+                Surface(Modifier.fillMaxWidth().clickable{onRoute("EpisodeAssembly")},color=NexusVisual.panel,
+                    shape=RoundedCornerShape(10.dp)){
+                    Row(Modifier.padding(12.dp),verticalAlignment=Alignment.CenterVertically){
+                        Column(Modifier.weight(1f)){
+                            Text("Episode assembly",fontWeight=FontWeight.Medium)
+                            val progress=work.progress
+                            val description=when(work.state){
+                                androidx.work.WorkInfo.State.RUNNING->assemblyStageLabel(progress.getString("stage"),
+                                    progress.getInt("episode",0),progress.getInt("total",0))
+                                androidx.work.WorkInfo.State.FAILED->work.outputData.getString("problem")?:"Assembly needs attention"
+                                else->"Assembly queued"
+                            }
+                            Text(description,color=NexusVisual.muted,fontSize=12.sp,maxLines=2,overflow=TextOverflow.Ellipsis)
+                        }
+                        Text("Open",color=NexusVisual.silver,fontSize=12.sp)
+                    }
                 }
             }
         }

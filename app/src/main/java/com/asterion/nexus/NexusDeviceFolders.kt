@@ -141,6 +141,30 @@ internal fun NexusDeviceFolders(
     }
     Box(modifier.fillMaxSize()){
     Column(Modifier.fillMaxSize().safeDrawingPadding()){
+    if(LocalNexusChromeVisible.current)Row(Modifier.fillMaxWidth().padding(horizontal=8.dp),verticalAlignment=Alignment.CenterVertically){
+        Text(names.lastOrNull()?:"Device folders",Modifier.weight(1f),maxLines=1,overflow=TextOverflow.Ellipsis)
+        Box{
+            NexusFloatingAction("Folder","Device folders and path"){menu=true}
+            DropdownMenu(expanded=menu,onDismissRequest={menu=false}){
+                DropdownMenuItem(text={Text("Connect folder")},onClick={menu=false;picker.launch(null)})
+                if(tree!=null&&history.isNotEmpty()){
+                    DropdownMenuItem(text={Text("Parent folder")},onClick={menu=false;up()})
+                    names.forEachIndexed{index,name->
+                        DropdownMenuItem(text={Text(name)},onClick={
+                            menu=false;history=history.take(index+1);names=names.take(index+1)
+                        })
+                    }
+                    DropdownMenuItem(text={Text("Refresh folder")},onClick={menu=false;refresh++})
+                    DropdownMenuItem(text={Text("Disconnect folder")},onClick={
+                        menu=false;registry.remove(tree)
+                        roots=registry.roots().filter{it.authority!=FgTeraboxDocumentsProvider.AUTHORITY}
+                        treeText="";history=emptyList();names=emptyList()
+                    })
+                }
+                roots.forEach{uri->DropdownMenuItem(text={Text(rootName(uri))},onClick={menu=false;select(uri)})}
+            }
+        }
+    }
         if(tree==null||history.isEmpty()){
             if(roots.isNotEmpty())LazyRow(contentPadding=PaddingValues(horizontal=10.dp,vertical=4.dp),
                 horizontalArrangement=Arrangement.spacedBy(8.dp)){
@@ -179,8 +203,7 @@ internal fun NexusDeviceFolders(
                 catch(e:Exception){problem=e.message?:"Could not read folder";next=false}
                 finally{busy=false}
             }
-            val shown=rows.filter{it.folder||NexusFolderPolicy.visible(category,it.name,it.mime,false)}
-                .filter{query.isBlank()||it.name.contains(query.trim(),ignoreCase=true)}
+            val shown=rows.filter{query.isBlank()||it.name.contains(query.trim(),ignoreCase=true)}
             LaunchedEffect(last,shown.size,busy,next){
                 if(!busy&&next&&rows.isNotEmpty()&&(shown.isEmpty()||last>=shown.lastIndex-3))offset+=96
             }
@@ -191,13 +214,22 @@ internal fun NexusDeviceFolders(
                 Text(problem,Modifier.weight(1f).padding(10.dp),fontSize=12.sp)
                 TextButton(onClick={refresh++}){Text("Retry")}
             }
+            if(selected.isNotEmpty())Row(Modifier.fillMaxWidth().padding(horizontal=8.dp),verticalAlignment=Alignment.CenterVertically){
+                Text("${selected.size} selected",Modifier.weight(1f))
+                NexusFloatingAction("Close","Clear selection"){selected=emptyList()}
+                NexusFloatingAction("Review","Select all loaded files"){selected=shown.filterNot{it.folder}.map{it.id}}
+                val item=shown.singleOrNull{selected.size==1&&it.id==selected.first()}
+                if(item!=null&&!item.folder)NexusFloatingAction("More","File actions"){
+                    NexusFileDetails.show(activity,item.uri,item.mime,item.name)
+                }
+            }
             Box(Modifier.weight(1f).fillMaxWidth()){
             key(treeText,id){
             NexusAdaptiveGallery(shown,columns,{columns=it},Modifier.fillMaxSize(),
                 keyOf={it.uri.toString()+":"+it.modified+":"+it.size},
                 initialRatio={if(it.folder)1.3f else if(it.mime.startsWith("video/"))16f/9f else if(it.mime.startsWith("image/"))1f else 3.8f},
                 onVisible={last=it},
-                contentPadding=PaddingValues(bottom=64.dp),
+                contentPadding=PaddingValues(bottom=8.dp),
                 footer={
                     if(shown.isEmpty()&&!busy&&!next&&problem.isBlank())Text("No matching files",color=NexusVisual.muted,modifier=Modifier.padding(12.dp))
                     if(next&&!busy)TextButton(onClick={offset+=96},modifier=Modifier.fillMaxWidth()){Text("More files")}
@@ -209,40 +241,11 @@ internal fun NexusDeviceFolders(
                     })
                 }
             }
-            if(selected.isNotEmpty())NexusFloatingPill(Modifier.align(Alignment.BottomStart).padding(start=8.dp,bottom=60.dp)){
-                NexusFloatingAction("Close","Clear selection"){selected=emptyList()}
-                NexusFloatingAction("Review","Select all loaded files"){selected=shown.filterNot{it.folder}.map{it.id}}
-                val item=shown.singleOrNull{selected.size==1&&it.id==selected.first()}
-                if(item!=null&&!item.folder)NexusFloatingAction("More","File actions"){
-                    NexusFileDetails.show(activity,item.uri,item.mime,item.name)
-                }
-            }
+
             }
         }
     }
-    if(LocalNexusChromeVisible.current)NexusFloatingPill(Modifier.align(Alignment.BottomStart).navigationBarsPadding().padding(start=6.dp,bottom=10.dp)){
-        Box{
-            NexusFloatingAction("Folder","Device folders and path"){menu=true}
-            DropdownMenu(expanded=menu,onDismissRequest={menu=false}){
-                DropdownMenuItem(text={Text("Connect folder")},onClick={menu=false;picker.launch(null)})
-                if(tree!=null&&history.isNotEmpty()){
-                    DropdownMenuItem(text={Text("Parent folder")},onClick={menu=false;up()})
-                    names.forEachIndexed{index,name->
-                        DropdownMenuItem(text={Text(name)},onClick={
-                            menu=false;history=history.take(index+1);names=names.take(index+1)
-                        })
-                    }
-                    DropdownMenuItem(text={Text("Refresh folder")},onClick={menu=false;refresh++})
-                    DropdownMenuItem(text={Text("Disconnect folder")},onClick={
-                        menu=false;registry.remove(tree)
-                        roots=registry.roots().filter{it.authority!=FgTeraboxDocumentsProvider.AUTHORITY}
-                        treeText="";history=emptyList();names=emptyList()
-                    })
-                }
-                roots.forEach{uri->DropdownMenuItem(text={Text(rootName(uri))},onClick={menu=false;select(uri)})}
-            }
-        }
-    }
+
     }
 }
 
