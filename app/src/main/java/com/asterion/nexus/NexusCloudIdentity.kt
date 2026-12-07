@@ -88,7 +88,15 @@ object NexusCloudIdentity{
 
     /** Automatic rating verification must bind to the exact object the owner selected. */
     internal fun verifySelected(context:Context,uri:Uri,title:String,mime:String,
-        expected:NexusCloudOperations.Remote?,stop:()->Boolean,progress:(Long,Long)->Unit):NexusRegistry.Item{
+        expected:NexusCloudOperations.Remote?,stop:()->Boolean,progress:(Long,Long)->Unit):NexusRegistry.Item=
+        verifySelectedTo(context,uri,title,mime,expected,null,stop,progress)
+
+    // An editor already needs these exact verified bytes. Retain them in
+    // its private temporary working file during the same integrity pass.
+    // Other callers continue to verify without retaining the original.
+    internal fun verifySelectedTo(context:Context,uri:Uri,title:String,mime:String,
+        expected:NexusCloudOperations.Remote?,destination:java.io.OutputStream?,
+        stop:()->Boolean,progress:(Long,Long)->Unit):NexusRegistry.Item{
         val remote=selected(context,uri)
         check(expected==null||expected==remote){"Selected cloud file changed; reopen its details"}
         val client=FgTeraboxClient.forScope(context,remote.account)
@@ -106,6 +114,7 @@ object NexusCloudIdentity{
                     if(stop()||Thread.currentThread().isInterrupted)throw InterruptedIOException("Verification stopped")
                     val n=input.read(buffer);if(n<0)break;if(n==0)continue
                     if(n>remote.bytes-count)throw IOException("Cloud stream exceeded selected size")
+                    destination?.write(buffer,0,n)
                     count+=n;sha.update(buffer,0,n);md5.update(buffer,0,n)
                     if(count-last>=4L*1024*1024){client.requireScope(remote.account);progress(count,remote.bytes);last=count}
                 }

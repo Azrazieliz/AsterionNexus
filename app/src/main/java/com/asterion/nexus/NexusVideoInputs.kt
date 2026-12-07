@@ -1,60 +1,149 @@
 package com.asterion.nexus
 
 import android.content.Context
-import android.os.ParcelFileDescriptor
+import android.net.Uri
 import java.io.File
+import java.io.FileOutputStream
 import java.io.IOException
 import java.io.InterruptedIOException
+import java.security.MessageDigest
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.locks.ReentrantLock
 
-/** Bounded session staging for verified cloud-only media; never pins or deletes originals. */
+/** Reuse the same verified temporary source throughout an active editing or
+ * assembly session. No additional permanent local original is created. */
 object NexusVideoInputs{
+    // Retained for older caller compatibility only. Available working space,
+    // not this historical ceiling, determines whether a source can be read.
     const val LIMIT=8L*1024*1024*1024
-    private var leases=0
+    @Volatile private var leases=0
+    private val staging=ReentrantLock(true)
+    private data class Proof(val length:Long,val modified:Long)
+    private val prepared=ConcurrentHashMap<String,Proof>()
     private fun dir(context:Context)=File(context.cacheDir,"nexus-video-inputs")
-    @JvmStatic @Synchronized fun begin(context:Context){if(leases==0)dir(context).deleteRecursively();leases++}
-    @JvmStatic @Synchronized fun end(context:Context){if(leases>0)leases--;if(leases==0)dir(context).deleteRecursively()}
+    @JvmStatic @Synchronized fun begin(context:Context){
+        if(leases==0){prepared.clear();dir(context).deleteRecursively()}
+        leases++
+    }
+    @JvmStatic @Synchronized fun end(context:Context){
+        if(leases>0)leases--
+        if(leases==0){prepared.clear();dir(context).deleteRecursively()}
+    }
     fun interface InputProgress{fun report(stage:String,bytes:Long)}
-    @JvmStatic @JvmOverloads @Synchronized fun file(context:Context,item:NexusRegistry.Item,progress:InputProgress?=null):File{
-        if(Thread.currentThread().isInterrupted)throw InterruptedIOException("Staging cancelled")
+    private fun <T> locked(action:()->T):T{
+        staging.lockInterruptibly()
+        try{return action()}finally{staging.unlock()}
+    }
+    private fun folder(context:Context):File{
+        check(leases>0){"Cloud media requires an active editor session"}
+        return dir(context).apply{check(isDirectory||mkdirs()||isDirectory){"Temporary staging unavailable"}}
+    }
+    private fun room(folder:File,length:Long){
+        require(length>0){"Empty original"}
+        val free=folder.usableSpace
+        check(length<=free&&free-length>=256L*1024*1024){"Insufficient working space for selected original"}
+    }
+    private fun cancelled(){if(Thread.currentThread().isInterrupted)throw InterruptedIOException("Staging cancelled")}
+    private fun digest(bytes:ByteArray)=bytes.joinToString(""){"%02x".format(it.toInt() and 255)}
+    private fun remember(target:File,sha:String,length:Long):File{
+        check(target.isFile&&target.length()==length){"Temporary source extent changed"}
+        prepared[sha]=Proof(length,target.lastModified())
+        return target
+    }
+    private fun retained(target:File,item:NexusRegistry.Item,progress:InputProgress?):File?{
+        if(!target.isFile)return null
+        val proof=prepared[item.sha256]
+        if(proof!=null&&proof.length==item.length&&target.length()==item.length&&
+            target.lastModified()==proof.modified)return target
+        val report=java.util.function.LongConsumer{bytes->progress?.report("checking_bytes",bytes)}
+        if(NexusOriginalStore.matches(target,item.length,item.sha256,report))
+            return remember(target,item.sha256,item.length)
+        prepared.remove(item.sha256)
+        check(target.delete()){"Damaged temporary source could not be removed"}
+        return null
+    }
+    /** Intake the selected cloud revision directly into the editor working
+     * session. The former verify/discard/download/hash sequence read every
+     * episode twice over the network and then again from storage. */
+    internal fun prepareCloud(context:Context,uri:Uri,title:String,mime:String,identity:String,
+        stop:()->Boolean,progress:(Long,Long)->Unit):NexusRegistry.Item=locked{
+        cancelled()
+        check(!stop()&&mime.startsWith("video/")){"Video preparation cancelled"}
+        val remote=NexusCloudIdentity.selected(context,uri)
+        val fields=identity.split(':')
+        if(fields.size==4&&fields[0]==remote.account){
+            check(fields[1]==remote.fsId.toString()&&fields[2].toLongOrNull()==remote.bytes){"Selected episode changed; reopen the folder"}
+        }
+        val registry=NexusRegistry(context)
+        val folder=folder(context)
+        val previous=registry.findSourceIdentity("cloud-verified",remote.account,"terabox:"+remote.account+":"+remote.fsId)
+        if(previous!=null&&registry.exactVerifiedCloudLocation(previous)?.let{
+            it.account==remote.account&&it.fsId==remote.fsId&&it.path==remote.path&&it.length==remote.bytes&&it.md5==remote.md5
+        }==true){
+            val target=File(folder,previous.sha256+".media")
+            if(retained(target,previous,InputProgress{_,bytes->progress(bytes,remote.bytes)})!=null){
+                check(!stop()&&NexusCloudIdentity.selected(context,uri)==remote){"Selected episode changed"}
+                progress(remote.bytes,remote.bytes);return@locked previous
+            }
+        }
+        room(folder,remote.bytes)
+        val part=File.createTempFile("source-",".part",folder)
+        try{
+            progress(0,remote.bytes)
+            val item=FileOutputStream(part).use{output->
+                NexusCloudIdentity.verifySelectedTo(context,uri,title,mime,remote,output,stop,progress)
+                    .also{output.fd.sync()}
+            }
+            cancelled();check(!stop()){"Video preparation cancelled"}
+            check(part.length()==item.length){"Incomplete temporary original"}
+            val target=File(folder,item.sha256+".media")
+            if(retained(target,item,null)==null){
+                check(part.renameTo(target)){"Temporary original could not be committed"}
+                remember(target,item.sha256,item.length)
+            }
+            item
+        }finally{part.delete()}
+    }
+
+    @JvmStatic @JvmOverloads fun file(context:Context,item:NexusRegistry.Item,progress:InputProgress?=null):File=locked{
+        cancelled()
         val registry=NexusRegistry(context)
         val hashProgress=java.util.function.LongConsumer{bytes->progress?.report("checking_bytes",bytes)}
+        if(leases>0){
+            val target=File(dir(context),item.sha256+".media")
+            retained(target,item,progress)?.let{return@locked it}
+        }
         if(registry.localPresent(item)&&!registry.isPublicationStaging(item.sha256)){
             val original=registry.original(item)
             check(NexusOriginalStore.matches(original,item.length,item.sha256,hashProgress)){"Local original failed verification"}
-            return original
+            return@locked original
         }
-        check(leases>0){"Cloud media requires an active editor session"}
-        require(item.length in 1..LIMIT&&item.sha256.matches(Regex("[0-9a-f]{64}"))){"Cloud video exceeds temporary staging limit"}
-        val folder=dir(context);check(folder.isDirectory||folder.mkdirs()){"Temporary staging unavailable"}
+        require(item.sha256.matches(Regex("[0-9a-f]{64}"))){"Original identity unavailable"}
+        val folder=folder(context);room(folder,item.length)
         val target=File(folder,item.sha256+".media")
-        if(target.exists()){
-            if(NexusOriginalStore.matches(target,item.length,item.sha256,hashProgress))return target
-            check(target.delete()){"Invalid temporary file could not be removed"}
-        }
-        val used=folder.listFiles().orEmpty().filter{it.isFile}.sumOf{it.length()}
-        check(item.length<=LIMIT-used&&folder.usableSpace>=item.length+256L*1024*1024){"Insufficient temporary storage for selected cloud videos (8 GiB session limit)"}
         val part=File.createTempFile("source-",".part",folder)
         try{
-            val original=NexusLibraryProvider.uriFor(context,item.sha256)
+            val original=NexusLibraryProvider.uriForItem(context,item)
+            val sha=MessageDigest.getInstance("SHA-256")
             (context.contentResolver.openInputStream(original)?:throw IOException("Verified video source unavailable")).use{input->
-                part.outputStream().use{output->
+                FileOutputStream(part).use{output->
                     val bytes=ByteArray(262144);var count=0L;var reported=0L
                     progress?.report("staging_bytes",0)
                     while(true){
-                        if(Thread.currentThread().isInterrupted)throw InterruptedIOException("Staging cancelled")
+                        cancelled()
                         val n=input.read(bytes);if(n<0)break;if(n==0)continue
                         if(n>item.length-count)throw IOException("Cloud stream exceeded expected size")
-                        output.write(bytes,0,n);count+=n
+                        output.write(bytes,0,n);sha.update(bytes,0,n);count+=n
                         if(count-reported>=4L*1024*1024){progress?.report("staging_bytes",count);reported=count}
                     }
-                    check(count==item.length){"Incomplete cloud input"}
+                    check(count==item.length&&digest(sha.digest())==item.sha256){"Cloud original failed integrity verification"}
+                    output.fd.sync()
                     progress?.report("staging_bytes",count)
                 }
             }
-            progress?.report("checking_bytes",0)
-            check(NexusOriginalStore.matches(part,item.length,item.sha256,hashProgress)){"Cloud input hash mismatch"}
-            check(part.renameTo(target)){"Temporary publication failed"}
-            return target
+            cancelled()
+            check(part.renameTo(target)){"Temporary original could not be committed"}
+            remember(target,item.sha256,item.length)
         }finally{part.delete()}
     }
 }

@@ -18,6 +18,15 @@ class NexusVideoEditActivity:Activity(){
             context.startActivity(Intent(context,NexusVideoEditActivity::class.java)
                 .putStringArrayListExtra("sources",ArrayList(ids)).putExtra("title",title).putExtra("automatic",automatic).putExtra("auto_export",autoExport))
         }
+        internal fun openCloud(context:Context,files:List<NexusFileOpen.PlaybackItem>,title:String,
+                               automatic:Boolean,autoExport:Boolean){
+            context.startActivity(Intent(context,NexusVideoEditActivity::class.java)
+                .putStringArrayListExtra("cloud_uris",ArrayList(files.map{it.uri().toString()}))
+                .putStringArrayListExtra("cloud_names",ArrayList(files.map{it.name()}))
+                .putStringArrayListExtra("cloud_types",ArrayList(files.map{it.mime()}))
+                .putStringArrayListExtra("cloud_identities",ArrayList(files.map{it.identity()}))
+                .putExtra("title",title).putExtra("automatic",automatic).putExtra("auto_export",autoExport))
+        }
     }
     private val worker=Executors.newSingleThreadExecutor()
     private val cancel=AtomicBoolean(false)
@@ -78,10 +87,19 @@ class NexusVideoEditActivity:Activity(){
     private lateinit var highlightButton:Button
     override fun onCreate(state:Bundle?){
         super.onCreate(state)
-        val ids=intent.getStringArrayListExtra("sources").orEmpty()
-        if(ids.isEmpty()||ids.size>100){finish();return}
+        val registeredIds=intent.getStringArrayListExtra("sources").orEmpty()
+        val cloudUris=intent.getStringArrayListExtra("cloud_uris").orEmpty()
+        val cloudNames=intent.getStringArrayListExtra("cloud_names").orEmpty()
+        val cloudTypes=intent.getStringArrayListExtra("cloud_types").orEmpty()
+        val cloudIdentities=intent.getStringArrayListExtra("cloud_identities").orEmpty()
+        val cloud=cloudUris.isNotEmpty()
+        if(cloud){
+            if(cloudUris.size>100||cloudNames.size!=cloudUris.size||
+                cloudTypes.size!=cloudUris.size||cloudIdentities.size!=cloudUris.size||
+                cloudUris.any{android.net.Uri.parse(it).authority!=com.openlocal.office.core.FgTeraboxDocumentsProvider.AUTHORITY}||
+                cloudTypes.any{!it.startsWith("video/")}){finish();return}
+        }else if(registeredIds.isEmpty()||registeredIds.size>100){finish();return}
         NexusVideoInputs.begin(applicationContext);lease=true
-        draftKey=NexusOriginalStore.sourceKey(ids.joinToString(":")+":"+intent.getBooleanExtra("automatic",false))
         val layout=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL;setPadding(16,16,16,16);setBackgroundColor(0xff101216.toInt())}
         fun heading(s:String)=TextView(this).apply{text=s;setTextColor(-1);textSize=16f}
         fun choices(values:List<String>)=Spinner(this).apply{adapter=ArrayAdapter(this@NexusVideoEditActivity,android.R.layout.simple_spinner_dropdown_item,values)}
@@ -124,12 +142,35 @@ class NexusVideoEditActivity:Activity(){
         }
         setContentView(root)
         androidx.core.view.ViewCompat.requestApplyInsets(root)
-        val autoExport=intent.getBooleanExtra("auto_export",false)&&state==null&&
-            !getSharedPreferences("nexus-video-drafts",MODE_PRIVATE).contains(draftKey)
         cancelButton.isEnabled=true
-        if(autoExport)status.text="Preparing automatic assembly…"
         val initialTitle=titleField.text.toString()
         initialTask=worker.submit{
+            fun report(message:String){
+                runOnUiThread{if(!isDestroyed&&!isFinishing&&!cancel.get())status.text=message}
+            }
+            val resolved=runCatching{
+                if(cloud)cloudUris.indices.map{index->
+                    val stopped={cancel.get()||Thread.currentThread().isInterrupted}
+                    if(stopped())throw java.io.InterruptedIOException("Preparation cancelled")
+                    report("Reading episode "+(index+1)+" of "+cloudUris.size+" · "+cloudNames[index])
+                    NexusVideoInputs.prepareCloud(applicationContext,android.net.Uri.parse(cloudUris[index]),
+                        cloudNames[index],cloudTypes[index],cloudIdentities[index],stopped){read,total->
+                        report("Reading episode "+(index+1)+" of "+cloudUris.size+" · "+read/1048576+" / "+total/1048576+" MiB")
+                    }.sha256
+                }else registeredIds
+            }
+            if(resolved.isFailure){
+                val problem=resolved.exceptionOrNull()?.message?:"Original unavailable"
+                runOnUiThread{if(!isDestroyed&&!isFinishing&&!cancel.get()){
+                    cancelButton.isEnabled=false;status.text=problem
+                }}
+                return@submit
+            }
+            if(cancel.get()||Thread.currentThread().isInterrupted)return@submit
+            val ids=resolved.getOrThrow()
+            draftKey=NexusOriginalStore.sourceKey(ids.joinToString(":")+":"+intent.getBooleanExtra("automatic",false))
+            val autoExport=intent.getBooleanExtra("auto_export",false)&&state==null&&
+                !getSharedPreferences("nexus-video-drafts",MODE_PRIVATE).contains(draftKey)
             // Prefer a byte-preserving remux. Only a format/track mismatch
             // may fall through to the existing verified transcoding pipeline.
             if(autoExport&&!cancel.get()){
@@ -138,27 +179,47 @@ class NexusVideoEditActivity:Activity(){
                         val label=assemblyStageLabel(stage,episode,total)
                         runOnUiThread {
                             if(!isDestroyed&&!isFinishing&&!cancel.get()) {
-                                status.text=if(stage=="assembling"&&time>0)"$label · ${time/1_000_000L}s" else label
+                                status.text=when{
+                                    stage=="checking_bytes"||stage=="staging_bytes"->"$label · ${time/1048576L} MiB"
+                                    (stage=="assembling"||stage=="verifying")&&time>0->"$label · ${time/1_000_000L}s"
+                                    else->label
+                                }
                             }
                         }
                     }
                 }
                 if(assembled.isSuccess&&!cancel.get()){
                     val item=assembled.getOrThrow()
-                    NexusCloudPublication.enqueueIfConnected(applicationContext,item)
+                    val publication=runCatching{
+                        NexusCloudPublication.enqueueIfConnected(applicationContext,item)
+                        NexusCloudPublication.status(applicationContext,item)
+                    }.getOrElse{"Assembly saved; "+(it.message?:"publication status unavailable")}
                     runOnUiThread{
                         if(!isDestroyed&&!isFinishing){
                             cancelButton.isEnabled=false
-                            status.text=NexusCloudPublication.status(applicationContext,item)
+                            status.text=publication
                             showOutput(item)
                         }
                     }
                     return@submit
                 }
                 if(cancel.get()||Thread.currentThread().isInterrupted)return@submit
+                val failure=assembled.exceptionOrNull()
+                if(failure !is NexusEpisodeAssembly.TranscodingRequiredException){
+                    runOnUiThread{if(!isDestroyed&&!isFinishing){
+                        cancelButton.isEnabled=false
+                        status.text=failure?.message?:"Assembly unavailable"
+                    }}
+                    return@submit
+                }
             }
             val result=runCatching{
-                val sources=ids.map{NexusVideoExport.source(applicationContext,it)}
+                val sources=ids.mapIndexed{index,id->
+                    report("Opening episode "+(index+1)+" of "+ids.size)
+                    NexusVideoExport.source(applicationContext,id,NexusVideoInputs.InputProgress{stage,bytes->
+                        report(assemblyStageLabel(stage,index+1,ids.size)+" · "+bytes/1048576L+" MiB")
+                    })
+                }
                 if(intent.getBooleanExtra("automatic",false)&&sources.size>=2){
                     val plan=NexusEpisodeAssembly.transcodePlan(applicationContext,ids,sources.map{it.duration})
                     sources.zip(plan).map{(source,range)->Row(source,range[0].toString(),range[1].toString())}
