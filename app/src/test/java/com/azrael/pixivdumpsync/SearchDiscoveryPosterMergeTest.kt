@@ -13,6 +13,7 @@ class SearchDiscoveryPosterMergeTest {
         assertEquals(a.url,merged.url)
         assertEquals(a.score,merged.score)
         assertEquals(b.thumbnail,merged.thumbnail)
+        assertEquals(listOf("Index A","Index B"),merged.sources)
     }
     @Test fun unrelatedResultCannotDonatePoster(){
         assertThrows(IllegalArgumentException::class.java){

@@ -66,6 +66,9 @@ import com.ailm.android.runtime.FusionDatabaseRepository
 import com.azrael.pixivdumpsync.AsterionSearchHub
 import com.azrael.pixivdumpsync.AsterionSmartAdd
 import com.azrael.pixivdumpsync.AdaptiveProviderActions
+import com.azrael.pixivdumpsync.AdaptiveProviderRouting
+import com.azrael.pixivdumpsync.SearchRoutePage
+import com.azrael.pixivdumpsync.SearchPageCoverage
 import com.azrael.pixivdumpsync.AdultGalleryActions
 import com.azrael.pixivdumpsync.UnifiedDownloadsUi
 import com.azrael.pixivdumpsync.DownloadStateSignals
@@ -132,7 +135,8 @@ data class NexusUnifiedEntry(
     val filename:String?=null,
     val account:String="",
     val queued:Boolean=false,
-    val creators:List<String> = emptyList()
+    val creators:List<String> = emptyList(),
+    val sources:List<String> = listOf(source)
 )
 @Composable private fun UnifiedField(value:String,change:(String)->Unit,hint:String,secret:Boolean=false){
     OutlinedTextField(value=value,onValueChange=change,label={Text(hint)},singleLine=true,
@@ -421,6 +425,8 @@ private fun NexusUnifiedSearch(
     var providerErrors by remember{mutableStateOf<List<String>>(emptyList())}
     var providerCount by remember{mutableIntStateOf(0)}
     var coverageByPage by remember{mutableStateOf<Map<Int,List<String>>>(emptyMap())}
+    var routePages by remember{mutableStateOf<Map<Int,List<SearchRoutePage>>>(emptyMap())}
+    var autoContinue by remember{mutableStateOf(false)}
     var searchPage by remember{mutableIntStateOf(-1)}
     var completedQuery by remember{mutableStateOf("")}
     var completedMode by remember{mutableIntStateOf(-1)}
@@ -447,7 +453,9 @@ private fun NexusUnifiedSearch(
                 } else AdaptiveProviderActions.next(ctx, requireNotNull(provider), requireNotNull(cursor))
             }
             if (token != generation.get()) return
+            val before=hits.size
             hits = (hits + discovery.entries.map { it.nexusEntry() }).distinctBy { it.web }
+            autoContinue=hits.size>before
             providerCursor = discovery.next
             providerCount = 1
             moreOnline = discovery.next != null
@@ -467,19 +475,35 @@ private fun NexusUnifiedSearch(
             failures.map{"Page "+(number+1)+": "+it}
         }
         providerCount=maxOf(providerCount,responded)
+        val routes=response.optJSONArray("route_pages")?:JSONArray()
+        val observed=(0 until routes.length()).mapNotNull{i->
+            val row=routes.optJSONObject(i)?:return@mapNotNull null
+            val id=row.optString("id")
+            val fingerprint=row.optString("fingerprint")
+            if(id.isBlank()||fingerprint.isBlank())return@mapNotNull null
+            SearchRoutePage(id,row.optBoolean("paged"),row.optInt("count"),fingerprint)
+        }
+        // A retry can recover a missing route on this page. Keep all earlier
+        // successful observations, but replace a route's own retried result.
+        routePages=routePages+(page to (routePages[page].orEmpty()+observed)
+            .associateBy{it.id}.values.toList())
         val a=response.optJSONArray("items")?:JSONArray()
         val incoming=(0 until a.length()).mapNotNull{i->
             val j=a.optJSONObject(i)?:return@mapNotNull null
             val url=j.optString("url")
             if(!url.startsWith("https://")&&!url.startsWith("magnet:"))return@mapNotNull null
             val creators=j.optJSONArray("creators")?:JSONArray()
+            val sources=j.optJSONArray("sources")?:JSONArray()
             NexusUnifiedEntry(j.optString("title",url),j.optString("detail",""),
                 j.optString("source","Web"),web=url,preview=j.optString("thumbnail").takeIf{it.isNotBlank()},
-                area=when(mode){3->"GAMES";4->"BOOKS";AsterionSearchHub.COMICS->"COMICS";AsterionSearchHub.MODELS->"ASSETS";else->"VIDEOS"},
+                area=when(mode){1->"ADULT";2->"HENTAI";3->"GAMES";4->"BOOKS";
+                    AsterionSearchHub.COMICS->"COMICS";AsterionSearchHub.MODELS->"ASSETS";else->"VIDEOS"},
                 kind=j.optString("kind").ifBlank{if(mode==0)"video" else ""},
                 origin=j.optString("referer"),
                 filename=j.optString("filename").takeIf{it.isNotBlank()},
-                creators=(0 until creators.length()).map{creators.optString(it)}.filter{it.isNotBlank()})
+                creators=(0 until creators.length()).map{creators.optString(it)}.filter{it.isNotBlank()},
+                sources=(0 until sources.length()).map{sources.optString(it)}.filter{it.isNotBlank()}
+                    .ifEmpty{listOf(j.optString("source","Web"))})
         }
         if(responded==0 && incoming.isEmpty()) throw java.io.IOException("No provider responded on page "+(page+1))
         val previous=hits.size
@@ -489,19 +513,23 @@ private fun NexusUnifiedSearch(
             val prior=indexed[key]
             indexed[key]=prior?.copy(
                 preview=prior.preview?:result.preview,
-                creators=(prior.creators+result.creators).distinct()
+                creators=(prior.creators+result.creators).distinct(),
+                sources=(prior.sources+result.sources+prior.source+result.source).distinct()
             )?:result
         }
         hits=indexed.values.toList()
-        // A provider with an actual cursor can have an empty filtered page.
-        // Video indexes which ignore their offset end at a duplicate-only page.
+        // A filtered or duplicate-only page can still advance an independent
+        // publisher route. End it only on actual empty/repeated route evidence.
+        // Do not automatically spin through empty pages; the next action stays usable.
         val added=hits.size-previous
-        moreOnline=response.optBoolean("has_more") && (mode>=3||added>0)
         searchPage=maxOf(searchPage,page)
+        if(mode<=2)moreOnline=SearchPageCoverage.hasMore(routePages,searchPage)
+        else if(page==searchPage)moreOnline=response.optBoolean("has_more")
+        autoContinue=added>0
         completedQuery=query;completedMode=mode
     }
     fun resultStatus():String{
-        val sources=hits.map{it.source}.distinct().size
+        val sources=hits.flatMap{it.sources}.distinct().size
         val count=hits.size.toString()+" matches · "+sources+" contributing sources"
         return when{
             providerCount==0->"Search unavailable"
@@ -543,7 +571,7 @@ private fun NexusUnifiedSearch(
         val token=generation.incrementAndGet()
         activeSearch?.cancel()
         providerCursor = null
-        loading=true;hits=emptyList();providerErrors=emptyList();coverageByPage=emptyMap();providerCount=0;searchPage=-1;moreOnline=false;nextPageFailed=false;providerFilter="";creatorFilter="";completedQuery="";completedMode=-1;status=if(providerUrl)"Discovering provider" else "Searching external providers"
+        loading=true;hits=emptyList();providerErrors=emptyList();coverageByPage=emptyMap();routePages=emptyMap();autoContinue=false;providerCount=0;searchPage=-1;moreOnline=false;nextPageFailed=false;providerFilter="";creatorFilter="";completedQuery="";completedMode=-1;status=if(providerUrl)"Discovering provider" else "Searching external providers"
         if(directAddress && !providerUrl){
             loading=false
             val https=com.azrael.galleryflow.AdaptiveProviderUrl.parse(query)
@@ -611,14 +639,15 @@ private fun NexusUnifiedSearch(
                 }
                 if(token==generation.get()){
                     searchPage=maxOf(originalPage,searchPage)
-                    moreOnline=originalMore||moreOnline
+                    moreOnline=if(requestedMode<=2)SearchPageCoverage.hasMore(routePages,searchPage)
+                        else originalMore||moreOnline
                     status=resultStatus()
                 }
             }finally{if(token==generation.get())loading=false}
         }
     }
     fun invalidateSearch(){
-        generation.incrementAndGet();activeSearch?.cancel();loading=false;hits=emptyList();providerErrors=emptyList();coverageByPage=emptyMap();providerCount=0
+        generation.incrementAndGet();activeSearch?.cancel();loading=false;hits=emptyList();providerErrors=emptyList();coverageByPage=emptyMap();routePages=emptyMap();autoContinue=false;providerCount=0
         providerCursor = null
         moreOnline=false;nextPageFailed=false;providerFilter="";creatorFilter="";completedQuery="";completedMode=-1;status=""
     }
@@ -628,10 +657,10 @@ private fun NexusUnifiedSearch(
     var diagnostics by remember{mutableStateOf(false)}
     val modes=listOf(0 to "Videos",1 to "Adult videos",2 to "Adult animation",3 to "Games",4 to "Books",
         AsterionSearchHub.COMICS to "Comics",AsterionSearchHub.MODELS to "3D assets")
-    val providers=hits.map{it.source}.distinct().sorted()
+    val providers=hits.flatMap{it.sources}.distinct().sorted()
     val creators=hits.flatMap{it.creators}.distinct().sorted()
     val shown=hits.filter{
-        (providerFilter.isBlank()||it.source==providerFilter) &&
+        (providerFilter.isBlank()||providerFilter in it.sources) &&
             (creatorFilter.isBlank()||creatorFilter in it.creators)
     }
     Column(Modifier.fillMaxSize()){
@@ -678,8 +707,8 @@ private fun NexusUnifiedSearch(
         }
         val resultGrid=rememberLazyStaggeredGridState()
         val lastResult by remember{derivedStateOf{resultGrid.layoutInfo.visibleItemsInfo.lastOrNull()?.index?:-1}}
-        LaunchedEffect(lastResult,shown.size,loading,moreOnline,nextPageFailed){
-            if(lastResult>=0&&lastResult>=shown.lastIndex-3&&moreOnline&&!loading&&!nextPageFailed)nextPage()
+        LaunchedEffect(lastResult,shown.size,loading,moreOnline,nextPageFailed,autoContinue){
+            if(autoContinue&&lastResult>=0&&lastResult>=shown.lastIndex-3&&moreOnline&&!loading&&!nextPageFailed)nextPage()
         }
         LazyVerticalStaggeredGrid(state=resultGrid,columns=StaggeredGridCells.Fixed(2),modifier=Modifier.weight(1f).fillMaxWidth(),
             horizontalArrangement=Arrangement.spacedBy(4.dp),verticalItemSpacing=4.dp,
@@ -709,7 +738,7 @@ private fun NexusUnifiedSearch(
     if(diagnostics)AlertDialog(onDismissRequest={diagnostics=false},title={Text("Search sources")},
         text={Column(Modifier.heightIn(max=420.dp).verticalScroll(rememberScrollState())){
             Text("Up to $providerCount search routes responded per page")
-            Text("${hits.map{it.source}.distinct().size} sources contributed visible matches")
+            Text("${hits.flatMap{it.sources}.distinct().size} sources contributed visible matches")
             if(providerErrors.isNotEmpty())Text("Results are incomplete",color=MaterialTheme.colorScheme.error)
             providerErrors.forEach{Text(it,color=C_MUTED,modifier=Modifier.padding(top=8.dp))}
         }},confirmButton={
@@ -725,7 +754,7 @@ private fun NexusUnifiedSearch(
 @Composable
 internal fun NexusSearchTile(entry:NexusUnifiedEntry,onDismissRecommendation:(()->Unit)?=null,action:()->Unit){
     val activity=LocalContext.current as Activity
-    val video=entry.area=="VIDEOS"||entry.kind=="video"
+    val video=entry.area in setOf("VIDEOS","ADULT","HENTAI")||entry.kind=="video"||entry.kind=="provider_video"
     val cover=entry.area in setOf("BOOKS","COMICS")
     var menu by remember(entry.web){mutableStateOf(false)}
     var details by remember(entry.web){mutableStateOf(false)}
@@ -773,7 +802,10 @@ internal fun NexusSearchTile(entry:NexusUnifiedEntry,onDismissRecommendation:(()
     }
     if(details)AlertDialog(onDismissRequest={details=false},title={Text(entry.title,maxLines=2)},
         text={Column(verticalArrangement=Arrangement.spacedBy(8.dp)){
-            Text(entry.source,color=C_TEXT)
+            entry.web?.let{address->
+                runCatching{Uri.parse(address).host}.getOrNull()?.let{Text(it,color=C_TEXT)}
+            }
+            Text("Found through: "+entry.sources.joinToString(", "),color=C_MUTED)
             if(entry.creators.isNotEmpty())Text(entry.creators.joinToString(", "),color=C_MUTED)
             entry.filename?.let{Text(it,color=C_MUTED)}
             if(entry.detail.isNotBlank())Text(entry.detail,color=C_MUTED)

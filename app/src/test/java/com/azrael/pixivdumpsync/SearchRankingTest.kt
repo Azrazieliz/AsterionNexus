@@ -13,6 +13,33 @@ class SearchRankingTest {
         assertEquals(0,SearchRanking.relevance("C++ tutorial","Python tutorial",""))
     }
 
+    @Test fun referencePagesCannotBecomeVideoResultsByMatchingTheQuery(){
+        for(url in listOf("https://en.wikipedia.org/wiki/Tina",
+            "https://dictionary.cambridge.org/dictionary/english/tina",
+            "https://unknown.example/glossary/tina")){
+            assertFalse(SearchRanking.videoDiscoveryCandidate(RankedHit("Tina video",url,"index",
+                "A reference article",videoEvidence=true)))
+        }
+        assertFalse(SearchRanking.videoDiscoveryCandidate(RankedHit("Rare title",
+            "https://unknown.example/articles/rare-title","index","Discussion of the subject")))
+        assertTrue(SearchRanking.videoDiscoveryCandidate(RankedHit("Rare title",
+            "https://unknown.example/article/123","index",videoEvidence=true)))
+        assertTrue(SearchRanking.videoDiscoveryCandidate(RankedHit("Rare title",
+            "https://unknown.example/episodes/rare-title","index")))
+    }
+
+    @Test fun deduplicationPreservesContentSelectingParametersAndFragments(){
+        val base="https://publisher.example/watch"
+        assertNotEquals(SearchRanking.canonicalKey(base+"?source=one"),
+            SearchRanking.canonicalKey(base+"?source=two"))
+        assertNotEquals(SearchRanking.canonicalKey(base+"?ref=one"),
+            SearchRanking.canonicalKey(base+"?ref=two"))
+        assertNotEquals(SearchRanking.canonicalKey(base+"#episode-one"),
+            SearchRanking.canonicalKey(base+"#episode-two"))
+        assertEquals(SearchRanking.canonicalKey(base+"?id=one&utm_source=a"),
+            SearchRanking.canonicalKey(base+"?id=one&utm_source=b"))
+    }
+
     @Test fun configuredProviderList() {
         val list=SearchRanking.parseProviders(
             "searxng|https://search.example|General\n"+

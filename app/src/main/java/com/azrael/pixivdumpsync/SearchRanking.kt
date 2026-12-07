@@ -10,12 +10,45 @@ import com.asterion.videoflow.VideoSiteProfiles
 enum class SearchProviderKind { SEARXNG, HTML }
 data class SearchProvider(val kind:SearchProviderKind,val url:String,val label:String)
 data class RankedHit(val title:String,val url:String,val source:String,
-    val description:String="",val score:Int=0,val thumbnail:String?=null)
+    val description:String="",val score:Int=0,val thumbnail:String?=null,
+    val videoEvidence:Boolean=false,val sources:List<String> = listOf(source))
 data class SearchOutcome(val hits:List<RankedHit>,val checked:Int,val failures:List<String>,
-    val successful:Int=checked)
+    val successful:Int=checked,val routePages:List<SearchRoutePage> = emptyList())
+
+/** Record raw publisher candidates before relevance filtering or merging results.
+ * An empty/repeated route is not the same as a failed route or a filtered page. */
+data class SearchRoutePage(val id:String,val paged:Boolean,val count:Int,val fingerprint:String){
+    companion object{
+        fun observed(id:String,paged:Boolean,urls:List<String>):SearchRoutePage{
+            val keys=urls.map(SearchRanking::canonicalKey).distinct().sorted()
+            val hash=java.security.MessageDigest.getInstance("SHA-256")
+                .digest(keys.joinToString("\n").toByteArray(Charsets.UTF_8))
+                .joinToString(""){ "%02x".format(it) }
+            return SearchRoutePage(id,paged,keys.size,hash)
+        }
+    }
+}
+
+object SearchPageCoverage{
+    /** A route must have provided a new nonempty raw page. Other routes
+     * returning the same page cannot end an independently advancing route.
+     * Failed routes have no observation and remain separately retryable. */
+    fun hasMore(history:Map<Int,List<SearchRoutePage>>,page:Int):Boolean{
+        val current=history[page].orEmpty()
+        return current.any{route->
+            route.paged && route.count>0 && history.entries.none{(number,older)->
+                number<page && older.any{it.id==route.id&&it.fingerprint==route.fingerprint}
+            }
+        }
+    }
+}
 
 object SearchRanking {
-    private val tracking=setOf("fbclid","gclid","ref","ref_src","source","mc_cid","mc_eid")
+    private val tracking=setOf("fbclid","gclid","mc_cid","mc_eid")
+    private val referenceHosts=setOf("reverso.net","reverso.com","wiktionary.org","wikipedia.org",
+        "wordreference.com","dictionary.com","linguee.com","deepl.com","thesaurus.com",
+        "merriam-webster.com","britannica.com","dictionary.cambridge.org","collinsdictionary.com",
+        "thefreedictionary.com","vocabulary.com","oxfordlearnersdictionaries.com")
     fun validUrl(value:String):Boolean { return try {
         val uri=URI(value.trim())
         val host=uri.host?.lowercase(Locale.ROOT)?:return false
@@ -61,8 +94,11 @@ object SearchRanking {
             val key=it.substringBefore('=').lowercase(Locale.ROOT)
             key.startsWith("utm_")||key in tracking
         }.sorted().joinToString("&")
-        "${uri.scheme?.lowercase(Locale.ROOT)}://$host$path"+
-            if(filtered.isNotBlank())"?$filtered" else ""
+        val port=uri.port.takeIf{it>=0&&!(it==443&&uri.scheme=="https")&&
+            !(it==80&&uri.scheme=="http")}?.let{":$it"}.orEmpty()
+        "${uri.scheme?.lowercase(Locale.ROOT)}://$host$port$path"+
+            (if(filtered.isNotBlank())"?$filtered" else "")+
+            (uri.rawFragment?.takeIf{it.isNotBlank()}?.let{"#$it"}.orEmpty())
     }catch(_:Exception){raw.trim()} }
     /** Search results are video pages, not browser searches, profiles or categories. */
     fun isVideoUrl(url:String):Boolean {
@@ -74,9 +110,7 @@ object SearchRanking {
         val host=uri.host.orEmpty().lowercase(Locale.ROOT)
         val query=uri.query.orEmpty().lowercase(Locale.ROOT)
         if(isIndexPage(url))return false // Torrent detail pages are not video files.
-        if(listOf("reverso.net","reverso.com","wiktionary.org","wordreference.com",
-                "dictionary.com","linguee.com","deepl.com","thesaurus.com")
-                .any{host==it||host.endsWith("."+it)})return false
+        if(isReferencePage(url))return false
         if(path.matches(Regex("(?i).*/(?:search|category|categories|tag|tags|user|users|channel|channels|playlist|playlists)(?:/.*)?$")))return false
         if(host=="hanime.tv" &&
             (path.startsWith("/hentai-videos/") || path.startsWith("/hentai/")))return true
@@ -106,6 +140,28 @@ object SearchRanking {
      * of the known /video/ patterns. Keep such candidates for human review;
      * a later original resolver must still verify actual media bytes.
      */
+    fun isReferencePage(url:String):Boolean{
+        val uri=runCatching{URI(url)}.getOrNull()?:return true
+        val host=uri.host.orEmpty().lowercase(Locale.ROOT)
+        if(referenceHosts.any{host==it||host.endsWith("."+it)})return true
+        val path=uri.path.orEmpty().lowercase(Locale.ROOT)
+        return Regex("""(?:^|/)(?:dictionary|glossary|encyclopedia|encyclopaedia|definitions?|translations?)(?:/|$)""")
+            .containsMatchIn(path)
+    }
+
+    /** Organic web articles are candidates, not automatically videos. A
+     * publisher can use opaque article URLs if the index returned explicit
+     * video evidence; standard selected episode/recording URLs also qualify.
+     * Do not turn unrelated reference definitions into media by title alone. */
+    fun videoDiscoveryCandidate(hit:RankedHit):Boolean{
+        if(!isDiscoverablePage(hit.url)||isReferencePage(hit.url))return false
+        if(hit.videoEvidence||isVideoUrl(hit.url))return true
+        val path=runCatching{URI(hit.url).path.orEmpty().lowercase(Locale.ROOT)}.getOrDefault("")
+        return Regex("""(?:^|/)(?:episodes?|recordings?|players?)/[^/]+""").containsMatchIn(path) ||
+            Regex("""(?i)\b(?:watch\s+(?:the\s+)?(?:full\s+)?(?:video|episode|film)|(?:full|complete)\s+(?:video|episode|film)|video\s+(?:player|duration)|stream\s+(?:the\s+)?(?:full\s+)?(?:video|episode|film))\b""")
+                .containsMatchIn(hit.title+" "+hit.description)
+    }
+
     fun isDiscoverablePage(url:String):Boolean {
         if(!validUrl(url) || ProviderRetirement.isRetired(url) || isIndexPage(url))return false
         val uri=runCatching{URI(url)}.getOrNull()?:return false
@@ -145,7 +201,9 @@ object SearchRanking {
         val other=if(winner===previous)candidate else previous
         val poster=winner.thumbnail?.takeIf{validUrl(it)}
             ?:other.thumbnail?.takeIf{validUrl(it)}
-        return winner.copy(thumbnail=poster)
+        return winner.copy(thumbnail=poster,videoEvidence=previous.videoEvidence||candidate.videoEvidence,
+            sources=(previous.sources+candidate.sources+previous.source+candidate.source)
+                .filter{it.isNotBlank()}.distinct())
     }
 
     /** Torrent-index detail pages can be discovered, but cannot be queued as videos. */

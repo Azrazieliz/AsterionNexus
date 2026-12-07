@@ -181,7 +181,12 @@ object KeywordSources {
                 !SearchRanking.isDiscoverablePage(url))continue
             val title=row.optString("title",url).take(220)
             val snippet=row.optString("content").take(500)
-            results.add(RankedHit(title,url,provider.label,snippet))
+            val thumbnail=sequenceOf("thumbnail","img_src","thumbnail_src")
+                .map{row.optString(it)}.firstOrNull{SearchRanking.validUrl(it)}
+            val videoEvidence=row.optString("category").equals("videos",true) ||
+                row.optString("template").equals("videos.html",true)
+            results.add(RankedHit(title,url,provider.label,snippet,
+                thumbnail=thumbnail,videoEvidence=videoEvidence))
         }
         return results
     }
@@ -425,7 +430,13 @@ object KeywordSources {
             val snippet=parent?.selectFirst(
                 ".compText,.compText p,.b_caption p")
                 ?.text().orEmpty().take(400)
-            hits+=RankedHit(title,url,label,snippet)
+            val video=parent?.selectFirst("[itemtype*=VideoObject],video[src],video[poster],[itemprop=duration]")
+            val poster=video?.let{node->
+                sequenceOf(node.attr("poster"),node.selectFirst("[itemprop=thumbnailUrl]")?.attr("content").orEmpty(),
+                    parent?.selectFirst("img[src]")?.absUrl("src").orEmpty())
+                    .firstOrNull{SearchRanking.validUrl(it)}
+            }
+            hits+=RankedHit(title,url,label,snippet,thumbnail=poster,videoEvidence=video!=null)
         }
         return hits.distinctBy{SearchRanking.canonicalKey(it.url)}
     }
@@ -518,55 +529,66 @@ object KeywordSources {
             externalOnly&&provider.kind==SearchProviderKind.HTML&&
                 NexusSourceScope.covered(registered,provider.url.replace("{query}","sample").replace("{name}","sample"))
         }
-        val tasks=ArrayList<Pair<String,()->List<RankedHit>>>()
+        data class RouteTask(val id:String,val label:String,val paged:Boolean,val fetch:()->List<RankedHit>)
+        val tasks=ArrayList<RouteTask>()
+        fun routeId(address:String):String=area.name+":"+java.util.UUID.nameUUIDFromBytes(
+            address.toByteArray(Charsets.UTF_8)).toString()
         // Internet indexes are PRIMARY. Individual provider adapters are
         // optional enrichment, never an allowlist or a prerequisite for search.
-        tasks+="Bing Web" to {broadWebIndex(context,keyword,area,indexPage)}
+        tasks+=RouteTask(routeId("Bing Web"),"Bing Web",true){
+            broadWebIndex(context,keyword,area,indexPage)
+        }
         // An independent configured index is a paged route, not a
         // first-page-only enrichment. Direct publisher searches are unchanged.
         for(provider in providers){
             if(indexPage>0 && provider.kind!=SearchProviderKind.SEARXNG)continue
-            tasks+=provider.label to {
+            tasks+=RouteTask(routeId(provider.kind.name+"|"+provider.url),provider.label,
+                provider.kind==SearchProviderKind.SEARXNG){
                 when(provider.kind){
                     SearchProviderKind.SEARXNG->index(context,provider,keyword.trim(),indexPage)
                     SearchProviderKind.HTML->html(context,provider,keyword.trim(),area)
                 }
             }
         }
-        val scheduled=prioritizedTasks(tasks)
+        val scheduled=prioritizedTasks(tasks.map{it.label to it}).map{it.second}
         val pool=java.util.concurrent.Executors.newFixedThreadPool(
             minOf(12,scheduled.size))
         val completion=java.util.concurrent.ExecutorCompletionService<
             Triple<String,List<RankedHit>,String?>>(pool)
         val collected=ArrayList<RankedHit>()
         val errors=ArrayList<String>()
+        val routePages=ArrayList<SearchRoutePage>()
         var finished=0
         var successful=0
         // Future identity is kept independently of the provider display name:
         // two configured sources may share a label.
-        val outstanding=linkedMapOf<java.util.concurrent.Future<Triple<String,List<RankedHit>,String?>>,String>()
+        val outstanding=linkedMapOf<java.util.concurrent.Future<Triple<String,List<RankedHit>,String?>>,RouteTask>()
         fun consume(future:java.util.concurrent.Future<Triple<String,List<RankedHit>,String?>>){
-            val label=outstanding.remove(future)?:return
+            val route=outstanding.remove(future)?:return
+            val label=route.label
             finished++
             try{
                 val (_,hits,error)=future.get()
                 collected.addAll(hits)
                 if(error!=null)errors.add(label+": "+error)
-                else successful++
+                else{
+                    successful++
+                    routePages+=SearchRoutePage.observed(route.id,route.paged,hits.map{it.url})
+                }
             }catch(interrupted:InterruptedException){throw interrupted}
             catch(error:Exception){errors.add(label+": "+(error.cause?.message?:error.message?:error.javaClass.simpleName))}
         }
         try {
-            for((label,task) in scheduled){
+            for(route in scheduled){
                 val future=completion.submit(java.util.concurrent.Callable {
                     try {
-                        Triple(label,task(),null)
+                        Triple(route.label,route.fetch(),null)
                     }catch(t:Exception){
-                        Triple(label,emptyList<RankedHit>(),
+                        Triple(route.label,emptyList<RankedHit>(),
                             t.message?:t.javaClass.simpleName)
                     }
                 })
-                outstanding[future]=label
+                outstanding[future]=route
             }
             // Search engines and direct publishers run in parallel. Results
             // are only source-page candidates until original resolution.
@@ -584,8 +606,8 @@ object KeywordSources {
             for(future in outstanding.keys.toList()){
                 if(future.isDone&&!future.isCancelled)consume(future)
             }
-            outstanding.forEach{(future,label)->
-                errors.add(label+": search deadline exceeded")
+            outstanding.forEach{(future,route)->
+                errors.add(route.label+": search deadline exceeded")
                 future.cancel(true)
             }
         }finally{pool.shutdownNow()}
@@ -595,7 +617,7 @@ object KeywordSources {
                     eligibleDiscoveryUrl(it.url)})
             else SearchRanking.deduplicateDiscovery(keyword,collected.filter{
                 eligibleDiscoveryUrl(it.url)}),
-            finished,errors,successful)
+            finished,errors,successful,routePages)
     }
     /** Search one explicitly supplied site, including HTML sites with unusual page URLs. */
     fun searchCustom(context:Context,keyword:String,address:String):SearchOutcome {

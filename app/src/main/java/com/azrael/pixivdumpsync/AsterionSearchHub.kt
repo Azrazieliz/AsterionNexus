@@ -46,9 +46,11 @@ object AsterionSearchHub {
     internal fun isDirectAddress(value:String):Boolean=addressPrefix.containsMatchIn(value.trim())
     internal data class Found(val title:String,val url:String,val source:String,
                              val thumbnail:String="",val filename:String="",val detail:String="",val kind:String="",
-                             val referer:String="",val creators:List<String> = emptyList())
+                             val referer:String="",val creators:List<String> = emptyList(),
+                             val sources:List<String> = listOf(source),val videoEvidence:Boolean=false)
     private data class Reply(val results:List<Found>,val errors:List<String>,val searched:Int,
-                             val hasMore:Boolean=results.isNotEmpty())
+                             val hasMore:Boolean=results.isNotEmpty(),
+                             val routePages:List<SearchRoutePage> = emptyList())
     private fun preferences(a:Activity)=a.getSharedPreferences("asterion_unified_search",0)
     private fun stored(a:Activity,mode:Int):List<Found> = runCatching{
         val prefs=preferences(a)
@@ -64,7 +66,9 @@ object AsterionSearchHub {
             if(mode<=2 && persistedTerm.isNotBlank() &&
                 !SearchExactness.mediaMatches(persistedTerm,x.optString("title")))
                 return@mapNotNull null
-            restoreResult(x)
+            val hit=restoreResult(x)
+            if(mode<=2&&!videoCandidate(hit))return@mapNotNull null
+            hit
         }
     }.getOrDefault(emptyList())
     private fun save(a:Activity,mode:Int,term:String,results:List<Found>){
@@ -78,15 +82,25 @@ object AsterionSearchHub {
         put("title",hit.title);put("url",hit.url);put("source",hit.source)
         put("thumbnail",hit.thumbnail);put("filename",hit.filename);put("detail",hit.detail);put("kind",hit.kind)
         put("referer",hit.referer);put("creators",JSONArray(hit.creators))
+        put("sources",JSONArray(hit.sources));put("video_evidence",hit.videoEvidence)
     }
     internal fun restoreResult(row:JSONObject):Found{
         val creators=row.optJSONArray("creators")
         val names=if(creators==null)emptyList() else (0 until minOf(creators.length(),100))
             .map{creators.optString(it)}.filter{it.isNotBlank()}.distinct()
-        return Found(row.optString("title"),row.optString("url"),row.optString("source"),
+        val source=row.optString("source")
+        val evidence=row.optJSONArray("sources")
+        val sources=if(evidence==null)listOf(source) else (0 until minOf(evidence.length(),100))
+            .map{evidence.optString(it)}.filter{it.isNotBlank()}.distinct()
+        return Found(row.optString("title"),row.optString("url"),source,
             row.optString("thumbnail"),row.optString("filename"),row.optString("detail"),
-            row.optString("kind"),row.optString("referer"),names)
+            row.optString("kind"),row.optString("referer"),names,sources,row.optBoolean("video_evidence"))
     }
+    private fun videoCandidate(hit:Found):Boolean =
+        PeerTubeResultPolicy.isVideoWatch(hit.url)&&hit.source=="PeerTube" ||
+            SearchRanking.videoDiscoveryCandidate(RankedHit(hit.title,hit.url,hit.source,
+                hit.detail,thumbnail=hit.thumbnail,videoEvidence=hit.videoEvidence))
+
     private fun peertube(term:String,page:Int):List<Found> {
         val url=PeerTubeResultPolicy.peerTubeSearchUrl(term,page)
         val json=JSONObject(Jsoup.connect(url).ignoreContentType(true).timeout(18000)
@@ -95,7 +109,8 @@ object AsterionSearchHub {
             val hit=json.optJSONObject(i)?:return@mapNotNull null
             val link=hit.optString("url")
             if(!PeerTubeResultPolicy.isVideoWatch(link))return@mapNotNull null
-            Found(hit.optString("name"),link,"PeerTube",hit.optString("thumbnailUrl"))
+            Found(hit.optString("name"),link,"PeerTube",hit.optString("thumbnailUrl"),
+                videoEvidence=true)
         }
     }
     private fun search(context:Context,term:String,mode:Int,indexPage:Int=0,pagedCatalog:Boolean=false,saveManualHistory:Boolean=true,externalOnly:Boolean=false):Reply {
@@ -135,6 +150,7 @@ object AsterionSearchHub {
                 VideoSearchArea.PORN,VideoSearchArea.HENTAI)
         }
         val errors=ArrayList<String>();val items=ArrayList<RankedHit>()
+        val routePages=ArrayList<SearchRoutePage>()
         var checked=0
         // PeerTube is a separate general-web source. Never add its possible
         // 18-second socket wait AFTER the main 32-second search deadline.
@@ -173,6 +189,7 @@ object AsterionSearchHub {
                     items+=outcome.hits
                     errors+=outcome.failures
                     checked+=outcome.successful
+                    routePages+=outcome.routePages
                 }
                 if(error!=null)errors+=area.name+": "+error
             }
@@ -186,6 +203,7 @@ object AsterionSearchHub {
                     peerResults=future.get(remaining,
                         java.util.concurrent.TimeUnit.NANOSECONDS)
                     peerCompleted=1
+                    routePages+=SearchRoutePage.observed("PeerTube",true,peerResults.map{it.url})
                 }catch(ex:java.util.concurrent.TimeoutException){
                     errors+="PeerTube exceeded the shared web deadline"
                 }catch(ex:Exception){
@@ -201,24 +219,36 @@ object AsterionSearchHub {
             workers.shutdownNow()
         }
         val ranked=SearchRanking.deduplicateDiscovery(term,items).map{
-            Found(it.title,it.url,it.source,it.thumbnail.orEmpty(),"",it.description)
+            Found(it.title,it.url,it.source,it.thumbnail.orEmpty(),"",it.description,
+                sources=it.sources,videoEvidence=it.videoEvidence)
         }
         val all=ranked+peerResults
         // Names are ordered identities: "Bella Alice" must not include
         // "Barbara Bella and Alice Marshall" merely because both tokens
         // appeared in unrelated parts of a title. Descriptive torrent/game
         // searches keep their existing broader word matching elsewhere.
-        val unique=all.filter{
-            SearchExactness.mediaMatches(term,it.title) &&
+        val unique=linkedMapOf<String,Found>()
+        all.filter{
+            videoCandidate(it) && SearchExactness.mediaMatches(term,it.title) &&
                 !IndexedMediaQuality.navigationTitle(it.title)
-        }.distinctBy{SearchRanking.canonicalKey(it.url)}
-         .sortedWith(compareByDescending<Found>{
-             SearchExactness.matchesPhrase(term,it.title)
-         })
-        if(indexPage==0&&saveManualHistory)SearchResultsDb(ctx).use{db->
-            db.save("SEARCH:"+mode+":"+term,items)
+        }.forEach{hit->
+            val key=SearchRanking.canonicalKey(hit.url)
+            val previous=unique[key]
+            unique[key]=if(previous==null)hit else previous.copy(
+                thumbnail=previous.thumbnail.ifBlank{hit.thumbnail},
+                creators=(previous.creators+hit.creators).distinct(),
+                sources=(previous.sources+hit.sources+previous.source+hit.source).distinct(),
+                videoEvidence=previous.videoEvidence||hit.videoEvidence)
         }
-        return Reply(unique,errors,checked+peerCompleted)
+        val ordered=unique.values.sortedWith(compareByDescending<Found>{
+            SearchExactness.matchesPhrase(term,it.title)
+        }.thenByDescending{SearchRanking.relevance(term,it.title,it.detail)})
+        if(indexPage==0&&saveManualHistory)SearchResultsDb(ctx).use{db->
+            db.save("SEARCH:"+mode+":"+term,items.filter(SearchRanking::videoDiscoveryCandidate)
+                .filter{SearchExactness.mediaMatches(term,it.title)})
+        }
+        return Reply(ordered,errors,checked+peerCompleted,
+            routePages.any{it.paged&&it.count>0},routePages)
     }
     private val publicDiscoveryBusy=java.util.concurrent.atomic.AtomicBoolean(false)
     private fun modeArea(mode:Int)=when(mode){
@@ -301,7 +331,8 @@ object AsterionSearchHub {
                 .put("url",hit.url).put("source",hit.source)
                 .put("thumbnail",hit.thumbnail).put("filename",hit.filename)
                 .put("detail",hit.detail).put("kind",hit.kind)
-                .put("referer",hit.referer).put("creators",JSONArray(hit.creators)))
+                .put("referer",hit.referer).put("creators",JSONArray(hit.creators))
+                .put("sources",JSONArray(hit.sources)))
         }
         val errors=JSONArray()
         for(error in answer.errors)errors.put(error)
@@ -310,6 +341,10 @@ object AsterionSearchHub {
             .put("items",rows).put("errors",errors)
             .put("searched",answer.searched)
             .put("has_more",answer.hasMore)
+            .put("route_pages",JSONArray(answer.routePages.map{route->
+                JSONObject().put("id",route.id).put("paged",route.paged)
+                    .put("count",route.count).put("fingerprint",route.fingerprint)
+            }))
             .put("provenance","public_provider_index")
     }
 
