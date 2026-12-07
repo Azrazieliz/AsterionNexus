@@ -122,8 +122,10 @@ class NexusPremiumHomeActivity : ComponentActivity() {
         activeSection=target.section
         category=target.category
         query=target.query
-        cloudMedia=target.cloud
-        cloudAccountScope=target.account
+        // Restore the owner's single cloud library, not the obsolete local
+        // library destination retained by historical navigation snapshots.
+        cloudMedia=true
+        cloudAccountScope=if(target.cloud)target.account else ""
         showSearch=target.search
         if(refresh){queryTask?.let(queryHandler::removeCallbacks);loadPage(reset=true)}
         persistNavigation()
@@ -134,7 +136,7 @@ class NexusPremiumHomeActivity : ComponentActivity() {
         restore(frame().copy(section=route,query="",search=false))
     }
     private fun changeStorage(cloud:Boolean,account:String){
-        val target=frame().copy(section="Library",cloud=cloud,account=account,query="",search=false)
+        val target=frame().copy(section="Library",cloud=true,account=account,query="",search=false)
         if(target==frame())return
         recordFrame();restore(target)
     }
@@ -184,8 +186,11 @@ class NexusPremiumHomeActivity : ComponentActivity() {
             navigation.getString("section","Home").orEmpty().ifBlank{"Home"}
         routeHistory.addAll(savedInstanceState?.getStringArrayList("nexus_route_history")?.mapNotNull(NexusNavigationFrame.Companion::decode)
             ?: NexusNavigationFrame.decodeTrail(navigation.getString("route_history","[]").orEmpty()))
-        cloudMedia=savedInstanceState?.getBoolean("nexus_cloud",true) ?: navigation.getBoolean("cloud_media",true)
-        cloudAccountScope=savedInstanceState?.getString("nexus_account") ?: navigation.getString("cloud_account_scope","").orEmpty()
+        val previousCloud=savedInstanceState?.getBoolean("nexus_cloud",true) ?: navigation.getBoolean("cloud_media",true)
+        cloudMedia=true
+        cloudAccountScope=if(previousCloud)
+            savedInstanceState?.getString("nexus_account") ?: navigation.getString("cloud_account_scope","").orEmpty()
+            else ""
         category=savedInstanceState?.getString("nexus_category") ?:
             navigation.getString("category","All").orEmpty().ifBlank{"All"}
         query=savedInstanceState?.getString("nexus_query") ?: navigation.getString("query","").orEmpty()
@@ -349,6 +354,9 @@ class NexusPremiumHomeActivity : ComponentActivity() {
         query=value
         queryTask?.let(queryHandler::removeCallbacks)
         generation.incrementAndGet() // stale async search cannot overwrite newer text
+        // The cloud catalogue owns Library search; a second local index
+        // query on every keystroke is unrelated work and can replace its UI state.
+        if(cloudMedia){loading=false;return}
         loading=true
         val task=Runnable{loadPage(reset=true)}
         queryTask=task
@@ -357,6 +365,7 @@ class NexusPremiumHomeActivity : ComponentActivity() {
 
     private fun loadPage(reset:Boolean){
         val version=generation.incrementAndGet()
+        if(cloudMedia){loading=false;hasMore=false;return}
         val needle=query
         val chosenCategory=category
         val offset=if(reset)0 else records.size
@@ -515,8 +524,7 @@ private fun NexusHome(
     }
     val workspaceStates=rememberSaveableStateHolder()
     var showMore by rememberSaveable { mutableStateOf(false) }
-    var showStorage by remember{mutableStateOf(false)}
-    var showTools by remember{mutableStateOf(false)}
+     var showTools by remember{mutableStateOf(false)}
     var toolGroup by remember{mutableStateOf("")}
     var chromeVisible by remember{mutableStateOf(true)}
     var customizeHome by rememberSaveable { mutableStateOf(false) }
@@ -562,8 +570,7 @@ private fun NexusHome(
     var localBookDeck by rememberSaveable{mutableStateOf(false)}
     val focus=LocalFocusManager.current
     val searchFocus=remember{FocusRequester()}
-    val sourceAccounts=remember(section,previewEnabled,showStorage){com.openlocal.office.core.FgTeraboxClient.accounts(activity)}
-    // A disconnected explicit account never silently expands into all accounts.
+     // A disconnected explicit account never silently expands into all accounts.
     val effectiveCloudScope=cloudAccountScope
     val coreContext=section.startsWith("Core:")
     val cloudContext=section=="Cloud"||section=="CloudConnect"
@@ -616,8 +623,7 @@ private fun NexusHome(
     androidx.activity.compose.BackHandler{
         when{
             showMore->showMore=false
-            showStorage->showStorage=false
-            showTools->{showTools=false;toolGroup=""}
+             showTools->{showTools=false;toolGroup=""}
             showSearch->{focus.clearFocus();onShowSearch(false);onQuery("")}
             else->if(!onReturn()){chromeVisible=true;showMore=false}
         }
@@ -627,7 +633,7 @@ private fun NexusHome(
         object:NestedScrollConnection{
             override fun onPreScroll(available:Offset,source:NestedScrollSource):Offset{
                 if(kotlin.math.abs(available.y)>1f||kotlin.math.abs(available.x)>1f){
-                    chromeVisible=false;showMore=false;showStorage=false;showTools=false;toolGroup=""
+                    chromeVisible=false;showMore=false;showTools=false;toolGroup=""
                 }
                 return Offset.Zero
             }
@@ -637,18 +643,15 @@ private fun NexusHome(
             }
         }
     }
-    LaunchedEffect(section){chromeVisible=true;showMore=false;showStorage=false;showTools=false;toolGroup=""}
+    LaunchedEffect(section){chromeVisible=true;showMore=false;showTools=false;toolGroup=""}
     @Composable fun ContextActions(){
         Surface(Modifier.fillMaxWidth(),color=NexusVisual.panel){
             Row(Modifier.fillMaxWidth().padding(horizontal=8.dp),
                 horizontalArrangement=Arrangement.End,verticalAlignment=Alignment.CenterVertically){
-                if(destination=="Library")Box{
-                    NexusFloatingAction("Cloud","Storage"){showMore=false;showTools=false;showStorage=true}
-                    DropdownMenu(expanded=showStorage,onDismissRequest={showStorage=false}){
-                        if(!cloudMedia)DropdownMenuItem(text={Text("Cloud library")},onClick={
-                            showStorage=false;libraryContext="Folders";onStorage(true,cloudAccountScope)
-                        })
-                        DropdownMenuItem(text={Text("Open file")},onClick={showStorage=false;onOpenFile()})
+                // Direct local file opening is not a storage/account mode.
+                if(destination=="Library"&&section!="Home"){
+                    TextButton(onClick={showMore=false;showTools=false;onOpenFile()}){
+                        Text("Open file")
                     }
                 }
                 if(destination=="Library"||destination=="Downloading"&&section!="Search"){
@@ -660,17 +663,14 @@ private fun NexusHome(
                     }
                 }
                 Box{
-                    NexusFloatingAction("More","Current view options"){showStorage=false;showMore=false;toolGroup="";showTools=true}
+                    NexusFloatingAction("More","Current view options"){showMore=false;toolGroup="";showTools=true}
                     DropdownMenu(expanded=showTools,onDismissRequest={showTools=false;toolGroup=""}){
                         fun done(action:()->Unit){showTools=false;toolGroup="";action()}
                         if(toolGroup.isNotEmpty()){
                             DropdownMenuItem(text={Text("Back")},onClick={toolGroup=""})
                         }
                         when(toolGroup){
-                            "storage"->{
-                                DropdownMenuItem(text={Text("Cloud account settings")},onClick={done{openSpecialist("CloudConnect")}})
-                            }
-                            "filters"->{
+                             "filters"->{
                                 if(category=="Books"||category=="Videos")DropdownMenuItem(
                                     text={Text(if(category=="Books") {if(localBookDeck)"Files" else "Covers"} else {if(localVideoFeed)"Grid" else "Playback feed"})},
                                     onClick={done{if(category=="Books")localBookDeck=!localBookDeck else localVideoFeed=!localVideoFeed}})
@@ -707,9 +707,7 @@ private fun NexusHome(
                                 "Library"->{
                                     if(section=="Home")DropdownMenuItem(text={Text("Customize Home")},onClick={done{customizeHome=true}})
                                     if(section=="Library"&&!cloudMedia&&category in setOf("Books","Videos"))DropdownMenuItem(text={Text("View layout")},onClick={toolGroup="filters"})
-                                    DropdownMenuItem(text={Text("Cloud library settings")},onClick={toolGroup="storage"})
-                                    DropdownMenuItem(text={Text("Import file")},onClick={done(onImport)})
-                                    if(android.os.Process.is64Bit())DropdownMenuItem(text={Text("Asterion documents")},onClick={done{
+                                     if(android.os.Process.is64Bit())DropdownMenuItem(text={Text("Asterion documents")},onClick={done{
                                         activity.startActivity(Intent(activity,NexusAsterionWorkspaceActivity::class.java))
                                     }})
                                     DropdownMenuItem(text={Text("Collections")},onClick={done{onRoute("Collections")}})
@@ -743,7 +741,7 @@ private fun NexusHome(
                     listOf("Library","Organising","Downloading").forEach{target->
                         Box(Modifier.weight(1f),contentAlignment=Alignment.Center){
                             TextButton(onClick={
-                                showStorage=false;showTools=false;toolGroup=""
+                                showTools=false;toolGroup=""
                                 if(target==destination)showMore=!showMore
                                 else{
                                     showMore=false
@@ -818,7 +816,9 @@ private fun NexusHome(
                     },onRead=onWorkspaceOpen,onOpenFolder={target->
                         requestedFolder=target
                         libraryContext="Folders"
-                        onStorage(true,target.scope)
+                        // Folder identity already includes the real scope;
+                        // do not switch to a different navigation state key.
+                        onStorage(true,effectiveCloudScope)
                     },onOpenFile=onOpenFile,onLibraryRefresh=onLibraryRefresh,
                     customization=customizeHome,onCloseCustomization={customizeHome=false})
             }else if(cloudContent){

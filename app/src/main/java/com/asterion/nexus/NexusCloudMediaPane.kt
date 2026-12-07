@@ -284,7 +284,9 @@ internal fun NexusCloudMediaPane(
 
     fun up() {
         val parent = path.substringBeforeLast('/').ifBlank { "/" }
-        navigate(parent, if (parent == "/") "" else activeAccount)
+        // Back walks one physical parent and keeps the connected account
+        // instead of returning to a synthetic aggregate root.
+        navigate(parent,activeAccount.ifBlank{selectedIds.singleOrNull().orEmpty()})
     }
 
     // A nested directory always owns Back before the outer workspace;
@@ -547,7 +549,9 @@ internal fun NexusCloudMediaPane(
                         NexusFloatingAction("Folder","Folder path and actions"){folderMenu=true}
                         DropdownMenu(expanded=folderMenu,onDismissRequest={folderMenu=false}){
                             if(path!="/")DropdownMenuItem(text={Text("Parent folder")},onClick={folderMenu=false;up()})
-                            DropdownMenuItem(text={Text("Root")},onClick={folderMenu=false;navigate("/","")})
+                            DropdownMenuItem(text={Text("Root")},onClick={
+                                folderMenu=false;navigate("/",activeAccount.ifBlank{selectedIds.singleOrNull().orEmpty()})
+                            })
                             val parts=path.split('/').filter(String::isNotBlank)
                             parts.forEachIndexed{index,part->
                                 DropdownMenuItem(text={Text(part)},onClick={
@@ -667,10 +671,14 @@ internal fun NexusCloudMediaPane(
                         accounts.isEmpty() -> TextButton(onClick = onManageSources) { Text("Connect TeraBox") }
                         selected.isEmpty() -> Column(horizontalAlignment=Alignment.CenterHorizontally){
                             Text("Selected cloud account is unavailable",color=NexusVisual.muted)
-                            TextButton(onClick=onManageSources){Text("Manage accounts")}
+                            TextButton(onClick=onManageSources){Text("Reconnect TeraBox")}
                         }
                         busy || !failed && directory.next.isEmpty() -> CircularProgressIndicator(color = NexusVisual.silver)
-                        failed -> Text("Folder unavailable. Check the account connection.", color = NexusVisual.muted)
+                        failed -> Column(horizontalAlignment=Alignment.CenterHorizontally){
+                            Text("Folder unavailable. Check the TeraBox connection.",color=NexusVisual.muted)
+                            TextButton(onClick={requestMore(refresh=true)}){Text("Retry")}
+                            TextButton(onClick=onManageSources){Text("Reconnect TeraBox")}
+                        }
                         else -> Column(horizontalAlignment = Alignment.CenterHorizontally) {
                             Text(if (query.isBlank()) "No files in this folder" else "No matches in this folder",
                                 color = NexusVisual.muted)

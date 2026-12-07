@@ -30,7 +30,7 @@ object NexusVideoExport {
         val mute:Boolean,val omitOtherTracks:Boolean=false,val requiredAudioChannels:Int=0,val requiredAudioRate:Int=0)
     data class AudioTrack(val index:Int,val language:String,val mime:String)
     data class Source(val item:NexusRegistry.Item,val file:File,val duration:Long,val videoTrack:Int,val audioTracks:List<AudioTrack>,val otherTracks:Int){val audio:Boolean get()=audioTracks.isNotEmpty()}
-    fun source(context:Context,sha:String,progress:NexusVideoInputs.InputProgress?=null):Source {
+    @JvmOverloads fun source(context:Context,sha:String,progress:NexusVideoInputs.InputProgress?=null):Source {
         val registry=NexusRegistry(context)
         val item=registry.find(sha)?:error("Original unavailable")
         require(item.mime.startsWith("video/")){"Video required"}
