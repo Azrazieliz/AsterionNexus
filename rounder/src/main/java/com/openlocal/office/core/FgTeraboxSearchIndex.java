@@ -1303,11 +1303,30 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
         catch(java.io.IOException failure){throw failure;}
         catch(Exception failure){throw new java.io.IOException("Home catalogue unavailable",failure);}
     }
-    /** On first use populate existing directory metadata a page at a time,
-     * stopping at the first shelf. This is independent of recursive indexing. */
+    /** Populate real Home shelves independently; one book must not stop
+     * artwork or video lookup. Never trigger a recursive library scan here. */
+    private static String homeShelf(String kind){
+        if("image".equals(kind))return "image";
+        if("video".equals(kind))return "video";
+        return "reading";
+    }
+    private static int homeFolderPriority(String path,java.util.Set<String> missing){
+        String name=path.substring(path.lastIndexOf('/')+1).toLowerCase(java.util.Locale.ROOT);
+        if(missing.contains("image")&&java.util.Arrays.asList("art","artwork","artworks","images","illustrations","cosplay").contains(name))return 0;
+        if(missing.contains("video")&&java.util.Arrays.asList("videos","video","films","anime","movies","animation","vidéos").contains(name))return 0;
+        if(missing.contains("reading")&&java.util.Arrays.asList("books","book","manga","manhwa","comics","novels","livres").contains(name))return 0;
+        return path.equals("/")?0:1;
+    }
     public static java.util.List<HomeMedia> homeDirectoryMedia(FgTeraboxClient client,
             java.util.List<String> rememberedFolders,boolean firstVisit)throws Exception{
+        return homeDirectoryMedia(client,rememberedFolders,firstVisit,
+            new java.util.HashSet<>(java.util.Arrays.asList("image","video","reading")));
+    }
+    public static java.util.List<HomeMedia> homeDirectoryMedia(FgTeraboxClient client,
+            java.util.List<String> rememberedFolders,boolean firstVisit,java.util.Set<String> requestedShelves)throws Exception{
         String scope=client.metadataScope();client.requireScope(scope);
+        java.util.HashSet<String> missing=new java.util.HashSet<>(requestedShelves);
+        missing.retainAll(java.util.Arrays.asList("image","video","reading"));
         java.util.ArrayDeque<String> pending=new java.util.ArrayDeque<>();
         if(rememberedFolders!=null)for(String folder:rememberedFolders){
             if(folder!=null&&folder.startsWith("/")&&folder.length()<=4096&&pending.size()<8)
@@ -1317,10 +1336,14 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
         java.util.HashSet<String> visited=new java.util.HashSet<>();
         java.util.LinkedHashMap<String,HomeMedia> matches=new java.util.LinkedHashMap<>();
         int reads=0;
-        int budget=firstVisit?8:24;
-        while(!pending.isEmpty()&&reads<budget&&(!firstVisit||matches.isEmpty())){
+        int budget=firstVisit?12:24;
+        while(!pending.isEmpty()&&reads<budget&&(!firstVisit||!missing.isEmpty())){
             if(Thread.currentThread().isInterrupted())throw new java.io.InterruptedIOException("Home metadata cancelled");
-            String folder=pending.removeFirst();
+            // Prefer a known, actually enumerated directory for a missing
+            // shelf. Do not waste the bounded network budget on other types.
+            String folder=pending.stream().min(java.util.Comparator.comparingInt(
+                path->homeFolderPriority(path,missing))).orElseThrow(IllegalStateException::new);
+            pending.remove(folder);
             if(!visited.add(folder))continue;
             String prefix=folder.equals("/")?"/":folder+"/";
             for(int page=1;page<=(firstVisit?1:2)&&reads<budget;page++){
@@ -1346,6 +1369,7 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
                     long id=row.optLong("fs_id",0);
                     if(size<=0||modified<=0||id<=0)continue;
                     matches.put(path,new HomeMedia(scope,path,name,kind,size,modified,Long.toString(id),folder,page));
+                    missing.remove(homeShelf(kind));
                 }
                 if(rows.length()<FgTeraboxClient.pageSize())break;
             }

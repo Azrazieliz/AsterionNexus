@@ -30,11 +30,47 @@ object SourceIndexPanel {
      * exact catalogue cursor and acquisition actions. */
     internal fun renderAdaptive(a:Activity,parent:LinearLayout,areas:List<String>){
         val open=mutableMapOf<String,Int>()
+        val heading=ui.row(a)
+        heading.addView(ui.text(a,"Websites",18f,ui.white,true),LinearLayout.LayoutParams(0,-2,1f))
+        val add=ui.action(a,"Add website",false){}
+        heading.addView(add,LinearLayout.LayoutParams(-2,-2))
+        parent.addView(heading,ui.lp(a,10))
+        fun enter(area:String){
+            val field=EditText(a).apply{hint="HTTPS website URL";setSingleLine(true)}
+            val dialog=AlertDialog.Builder(a).setTitle("Add to "+(AdaptiveProviderRouting.modules[area]?:area))
+                .setView(field).setPositiveButton("Add",null).setNegativeButton("Cancel",null).create()
+            dialog.setOnShowListener{
+                dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener{
+                    val url=field.text.toString().trim()
+                    if(!AdaptiveProviderActions.supports(url)){field.error="Enter a new supported HTTPS website";return@setOnClickListener}
+                    dialog.dismiss();add.isEnabled=false
+                    thread(name="nexus-module-enrollment"){
+                        val result=runCatching{AdaptiveProviderActions.enroll(a.applicationContext,url,area)}
+                        a.runOnUiThread{
+                            if(!a.isFinishing&&!a.isDestroyed&&heading.isAttachedToWindow){
+                                add.isEnabled=true
+                                Toast.makeText(a,result.fold({it.entries.size.toString()+" originals indexed"},
+                                    {it.message?:"Original route unavailable"}),Toast.LENGTH_LONG).show()
+                            }
+                        }
+                    }
+                }
+            }
+            dialog.show()
+        }
+        add.setOnClickListener{
+            if(areas.size==1)enter(areas.first())
+            else AlertDialog.Builder(a).setTitle("Select module")
+                .setItems(areas.map{AdaptiveProviderRouting.modules[it]?:it}.toTypedArray()){_,which->enter(areas[which])}
+                .setNegativeButton("Cancel",null).show()
+        }
         renderLive(a,parent){surface,refresh->
             val sources=areas.flatMap{SourceIndex.status(a,it)}
                 .filter{it.adapter==AdaptiveProviderActions.ADAPTER}.distinctBy{it.url}
-            if(sources.isEmpty())return@renderLive
-            surface.addView(ui.text(a,"Registered websites",18f,ui.white,true),ui.lp(a,10))
+            if(sources.isEmpty()){
+                surface.addView(ui.text(a,"No added websites in this module",12f,ui.secondary),ui.lp(a,4))
+                return@renderLive
+            }
             for(site in sources){
                 val card=ui.card(a)
                 card.addView(ui.text(a,site.name,15f,ui.white,true))

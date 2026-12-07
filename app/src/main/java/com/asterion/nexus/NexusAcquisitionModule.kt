@@ -76,9 +76,7 @@ internal enum class AcquisitionModule(val title:String, val symbol:Int) {
             else->null
         }
         fun visible(adaptiveAreas:Set<String>):List<AcquisitionModule> =
-            primary+listOf(Video,Creators,Artwork,Audio).filter{module->
-                adaptiveAreas.any{forAdaptiveArea(it)==module}
-            }
+            primary+listOf(Video,Creators,Artwork,Audio)
     }
 }
 
