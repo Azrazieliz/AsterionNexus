@@ -24,6 +24,15 @@ object NexusCorpusInteropSimulation{
         check(P.same(JSONObject("{\"b\":2,\"a\":1}"),JSONObject("{\"a\":1,\"b\":2}")))
         check(P.inside("/Authorized","/Authorized/a.png"))
         check(!P.inside("/Authorized","/AuthorizedOther/a.png"))
+        check(P.inside("/","/direct.png"))
+        check(P.inside("/","/Folder/nested.png"))
+        check(!P.inside("/","relative"))
+        val automatic=NexusCorpusConsent.Scope("fixture","nexus","signer","terabox","fixture","/",
+            listOf("library_read"),true,Long.MAX_VALUE,true)
+        check(automatic.allowsPurpose("recognition")&&automatic.allowsPurpose("train_owned_candidate"))
+        check(automatic.allowsCanonicalRead())
+        check(NexusCorpusConsent.inheritedId("terabox","a","/")==NexusCorpusConsent.inheritedId("terabox","a","/"))
+        check(NexusCorpusConsent.inheritedId("terabox","a","/")!=NexusCorpusConsent.inheritedId("terabox","b","/"))
         check(runCatching{P.root("/")}.isFailure)
         check(runCatching{P.root("/Authorized/../Other")}.isFailure)
         status("NEXUS_CORPUS_CURSOR_SCOPE_OK")
@@ -44,6 +53,19 @@ object NexusCorpusInteropSimulation{
                 check(NexusCorpusCanonicalTags(h).status("fixture-epoch","fixture-caller","unknown",P.digest("unknown")).getString("state")=="pending")
                 check(db.rawQuery("SELECT COUNT(*) FROM fusion_tags",null).use{it.moveToFirst();it.getInt(0)}==1)
                 check(!db.rawQuery("SELECT 1 FROM sqlite_master WHERE name='nexus_canonical_receipts'",null).use{it.moveToFirst()})
+                val uri="content://fixture/artwork"
+                val sha=P.digest("fixture-original")
+                db.execSQL("INSERT INTO images(image_id,uri,filename,folder_uri,size_bytes,width,height,imported_order,scanned_at_ms) VALUES(1,?,?,?,?,?,?,?,?)",
+                    arrayOf(uri,"artwork.png","content://fixture/folder",32,4,8,1,now))
+                db.execSQL("INSERT OR REPLACE INTO fusion_image_fingerprints(image_id,sha256,source_size_bytes,updated_at_ms) VALUES(1,?,?,?)",
+                    arrayOf(sha,32,now))
+                db.execSQL("INSERT OR REPLACE INTO fusion_image_profiles(image_id,source_uri,rating,metadata_json,updated_at_ms) VALUES(1,?,0,'{}',?)",arrayOf(uri,now))
+                check(projection.imageEvidence("",0,"","",uri,sha,32).optJSONObject("ownerRating")==null)
+                db.execSQL("UPDATE fusion_image_profiles SET metadata_json=? WHERE image_id=1",
+                    arrayOf(JSONObject().put("precision_overall_set",true).put("precision_overall_updated_at_ms",now).toString()))
+                val rated=projection.imageEvidence("",0,"","",uri,sha,32)
+                check(rated.optJSONObject("ownerRating")?.getInt("score")==0)
+                check(projection.imageEvidence("",0,"","","content://fixture/other",sha,32).optJSONObject("ownerRating")==null)
             }
         }finally{check(c.deleteDatabase(dbName))}
         status("NEXUS_CORPUS_LEGACY_READ_ONLY_SQLITE_OK")

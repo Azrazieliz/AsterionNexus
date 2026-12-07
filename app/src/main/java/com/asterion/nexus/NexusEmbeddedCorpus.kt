@@ -23,6 +23,18 @@ internal class NexusEmbeddedCorpus(context:Context){
         P.require(P.utf8(response.toString()).size<=256*1024,"RESOURCE","Host metadata reply exceeds admitted extent")
         return response
     }
+    /** Direct ordinary library read operations do not require a snapshot. */
+    fun libraryChildren(collectionId:String,folderToken:String?,cursor:String?,limit:Int=100):JSONObject=
+        call("libraryChildren",JSONObject().put("collectionId",collectionId)
+            .put("folderToken",folderToken?:JSONObject.NULL).put("cursor",cursor?:JSONObject.NULL).put("limit",limit))
+    fun libraryMetadata(assetToken:String,resolveContentRating:Boolean=false):JSONObject=
+        call("libraryMetadata",JSONObject().put("assetToken",assetToken).put("resolveContentRating",resolveContentRating))
+    fun openLibraryOriginal(assetToken:String,signal:CancellationSignal):android.os.ParcelFileDescriptor{
+        val original=call("libraryOriginal",JSONObject().put("assetToken",assetToken)).getJSONObject("original")
+        signal.throwIfCanceled()
+        return c.contentResolver.openFileDescriptor(Uri.parse(original.getString("uri")),"r",signal)
+            ?:throw NexusCorpusProtocol.Denied("UNAVAILABLE","Original content unavailable")
+    }
     /** Trusted same-app host access: actual content is available without
      * a prior registered SHA or an owner prompt. The descriptor may be a
      * sequential stream if the real device provider cannot seek. */

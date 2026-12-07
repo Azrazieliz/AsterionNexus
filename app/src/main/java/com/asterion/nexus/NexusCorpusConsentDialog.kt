@@ -1,106 +1,15 @@
 package com.asterion.nexus
 
-import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
-import androidx.compose.material3.*
-import androidx.compose.runtime.*
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.unit.dp
-import com.openlocal.office.core.FgTeraboxClient
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
 
-/** Collection authorization is an independent, foreground owner decision.
- * The remote caller cannot open this dialog or silently widen its permissions. */
+/** Compatibility route for older saved UI state; no per-collection grant
+ * creation or revocation is required for embedded Asterion library reads. */
 @Composable
 internal fun NexusCorpusConsentDialog(partner:NexusPartnerBridge.Partner,onClose:()->Unit){
-    val c=LocalContext.current.applicationContext
-    val job=rememberCoroutineScope()
-    var scopes by remember{mutableStateOf<List<NexusCorpusConsent.Scope>>(emptyList())}
-    var accounts by remember{mutableStateOf<List<Pair<String,String>>>(emptyList())}
-    var collections by remember{mutableStateOf<List<String>>(emptyList())}
-    var deviceTrees by remember{mutableStateOf<List<String>>(emptyList())}
-    var kind by remember{mutableStateOf("registry-collection")}
-    var account by remember{mutableStateOf("")}
-    var root by remember{mutableStateOf("")}
-    var purposes by remember{mutableStateOf("train_owned_candidate")}
-    var knowledge by remember{mutableStateOf(false)}
-    var confirmed by remember{mutableStateOf(false)}
-    var busy by remember{mutableStateOf(false)}
-    var message by remember{mutableStateOf("")}
-    suspend fun reload(){
-        val data=withContext(Dispatchers.IO){
-            Triple(NexusCorpusConsent.scopes(c,partner),
-                FgTeraboxClient.accounts(c).map{it.scope to it.label},
-                NexusRegistry(c).corpusCollectionIds())
-        }
-        scopes=data.first;accounts=data.second;collections=data.third
-        deviceTrees=withContext(Dispatchers.IO){NexusCorpusDevice.trees(c).map{it.toString()}}
-    }
-    fun execute(block:()->Unit){job.launch{
-        busy=true;message=""
-        runCatching{withContext(Dispatchers.IO){block()};reload()}
-            .onFailure{message=it.message?:"Collection permission operation failed"}
-        busy=false
-    }}
-    LaunchedEffect(partner.pkg){busy=true;runCatching{reload()}.onFailure{message=it.message?:"Unable to load collections"};busy=false}
-    AlertDialog(onDismissRequest={if(!busy)onClose()},title={Text("Authorized collections")},
-        text={
-            LazyColumn(Modifier.heightIn(max=520.dp),verticalArrangement=Arrangement.spacedBy(8.dp)){
-                item{Text(partner.label+" · "+partner.pkg,style=MaterialTheme.typography.titleSmall)}
-                item{Text("Grant read-only access to a specific collection for up to 30 days. Original leases are renewable while approval remains valid. Legacy Fusion knowledge is a separate read permission for migration. New canonical intelligence and taxonomy edits belong to native Asterion files.")}
-                items(scopes,key={it.id}){s->
-                    Card{Column(Modifier.padding(8.dp)){
-                        Text(s.kind+" · "+s.root)
-                        Text(s.purposes.joinToString()+if(s.canonicalRead)" · canonical read" else "")
-                        Text(java.text.DateFormat.getDateTimeInstance().format(java.util.Date(s.expires)))
-                        TextButton(onClick={execute{NexusCorpusConsent.revoke(c,partner,s.id)}},enabled=!busy){Text("Revoke")}
-                    }}
-                }
-                item{HorizontalDivider();Text("New collection permission",style=MaterialTheme.typography.titleSmall)}
-                item{Row{
-                    FilterChip(selected=kind=="registry-collection",onClick={kind="registry-collection";root="";account="";confirmed=false},label={Text("Nexus")})
-                    Spacer(Modifier.width(6.dp))
-                    FilterChip(selected=kind=="terabox",onClick={kind="terabox";root="";account="";confirmed=false},label={Text("TeraBox")})
-                    Spacer(Modifier.width(6.dp))
-                    FilterChip(selected=kind=="device-tree",onClick={kind="device-tree";root="";account="";confirmed=false},label={Text("Device")})
-                }}
-                if(kind=="registry-collection"){
-                    if(collections.isEmpty())item{Text("No existing registry collections found.")}
-                    items(collections){id->Row{
-                        RadioButton(selected=root==id,onClick={root=id;confirmed=false})
-                        Text(id,Modifier.padding(top=12.dp))
-                    }}
-                }else if(kind=="device-tree"){
-                    if(deviceTrees.isEmpty())item{Text("Connect a device folder in the existing Nexus Library first.")}
-                    items(deviceTrees){id->Row{
-                        RadioButton(selected=root==id,onClick={root=id;confirmed=false})
-                        Text(android.provider.DocumentsContract.getTreeDocumentId(android.net.Uri.parse(id)),Modifier.padding(top=12.dp))
-                    }}
-                }else{
-                    if(accounts.isEmpty())item{Text("No connected TeraBox accounts.")}
-                    items(accounts){a->Row{
-                        RadioButton(selected=account==a.first,onClick={account=a.first;confirmed=false})
-                        Text(a.second,Modifier.padding(top=12.dp))
-                    }}
-                    item{OutlinedTextField(value=root,onValueChange={root=it;confirmed=false},label={Text("Exact folder path")},placeholder={Text("/SelectedFolder")},singleLine=true)}
-                }
-                item{OutlinedTextField(value=purposes,onValueChange={purposes=it;confirmed=false},label={Text("Allowed purposes (comma-separated)")})}
-                item{Row{Checkbox(checked=knowledge,onCheckedChange={knowledge=it;confirmed=false});Text("Allow reading existing Fusion knowledge for migration",Modifier.padding(top=12.dp))}}
-                item{Row{Checkbox(checked=confirmed,onCheckedChange={confirmed=it});Text("Approve access to the selected scope",Modifier.padding(top=12.dp))}}
-                if(busy)item{LinearProgressIndicator(Modifier.fillMaxWidth())}
-                if(message.isNotEmpty())item{Text(message,color=MaterialTheme.colorScheme.error)}
-            }
-        },
-        confirmButton={TextButton(enabled=!busy&&confirmed&&root.isNotBlank()&&(kind!="terabox"||account.isNotBlank()),
-            onClick={
-                val selectedKind=kind;val selectedAccount=account;val selectedRoot=root
-                val selectedPurposes=purposes.split(',').map{it.trim()}.filter{it.isNotEmpty()}
-                val selectedKnowledge=knowledge;confirmed=false
-                execute{NexusCorpusConsent.authorize(c,partner,selectedKind,selectedAccount,selectedRoot,selectedPurposes,selectedKnowledge)}
-            }){Text("Authorize")}},
-        dismissButton={TextButton(enabled=!busy,onClick=onClose){Text("Done")}})
+    AlertDialog(onDismissRequest=onClose,title={Text("Library read access")},
+        text={Text("Embedded Asterion automatically reads every connected Nexus Library source. Manage actual storage connections in Library; file writes and external transfers have separate authorization.")},
+        confirmButton={TextButton(onClick=onClose){Text("Done")}})
 }

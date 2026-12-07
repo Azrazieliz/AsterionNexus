@@ -382,17 +382,23 @@ internal object NexusCorpusSnapshots {
                         val evidence=if(knowledge!=null&&mime.startsWith("image/"))knowledge.imageEvidence(
                             if(cloud)scope.account else "",fsId,path,md5,
                             if(cloud)"" else if(device)NexusCorpusDevice.document(c,scope.root,path).toString() else NexusLibraryProvider.uriFor(c,sha).buildUpon()
-                                .appendQueryParameter("location",location.toString()).build().toString(),sha,bytes)
+                                .appendQueryParameter("location",location.toString()).build().toString(),sha,bytes).let{found->
+                                // Older registered artwork uses the exact
+                                // content-addressed URI without a location
+                                // query. No arbitrary equal-hash substitution.
+                                if(!cloud&&!device&&found.optString("knowledgeStatus")=="unindexed-or-unverified-binding")
+                                    knowledge.imageEvidence("",0,"","",NexusLibraryProvider.uriFor(c,sha).toString(),sha,bytes)
+                                else found
+                            }
                             else JSONObject().put("knowledgeStatus",if(knowledge==null)"not-authorized" else "not-image-indexed")
                                 .put("canonicalAssociations",JSONArray()).put("observations",JSONArray()).put("corrections",JSONArray())
                         val coreRating=evidence.optJSONObject("ownerRating")
                         // Match the opened-file UI: explicitly recorded Core
                         // rating wins for exact artwork, including real zero.
                         // Preserve any pending generic score separately.
-                        if(coreRating!=null){
-                            if(ratings.length()>0)ratings.getJSONObject(0).put("kind","saved-content-rating")
-                            ratings.put(coreRating)
-                        }
+                        if(evidence.optBoolean("artworkRatingAuthority")&&ratings.length()>0)
+                            ratings.getJSONObject(0).put("kind","saved-content-rating")
+                        if(coreRating!=null)ratings.put(coreRating)
                         val effective=if(evidence.optBoolean("artworkRatingAuthority"))coreRating?.getInt("score") else rating
                         meta.put("ratingStatus",when{effective!=null->"owner-rated";evidence.optBoolean("artworkRatingAuthority")->"unrated";knowledge==null&&mime.startsWith("image/")->"legacy-rating-unavailable";else->"unrated"})
                         meta.put("effectiveOwnerRating",effective?:JSONObject.NULL)

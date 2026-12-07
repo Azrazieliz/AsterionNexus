@@ -103,8 +103,11 @@ internal object NexusObservedLibrary{
         val dbFile=c.getDatabasePath("ailm_android.sqlite")
         if(item.mime.startsWith("image/")&&dbFile.isFile){
             SQLiteDatabase.openDatabase(dbFile.path,null,SQLiteDatabase.OPEN_READONLY or SQLiteDatabase.NO_LOCALIZED_COLLATORS).use{db->
-                evidence=NexusCorpusFusion(db).imageEvidence("",0,"","",
-                    NexusLibraryProvider.uriForItem(c,item).toString(),sha,item.length)
+                val projection=NexusCorpusFusion(db)
+                val exact=projection.imageEvidence("",0,"","",NexusLibraryProvider.uriForItem(c,item).toString(),sha,item.length)
+                evidence=if(exact.optString("knowledgeStatus")=="unindexed-or-unverified-binding")
+                    projection.imageEvidence("",0,"","",NexusLibraryProvider.uriFor(c,sha).toString(),sha,item.length)
+                else exact
             }
         }
         val artwork=evidence?.optBoolean("artworkRatingAuthority")==true
@@ -128,7 +131,8 @@ internal object NexusObservedLibrary{
         var sha=knownDigest(c,selected,source)
         val file=c.getDatabasePath("ailm_android.sqlite")
         var evidence:JSONObject?=null
-        if(sha==null&&resolveContentRating)sha=digest(c,selected,source)
+        val hashedNow=sha==null&&resolveContentRating
+        if(hashedNow)sha=digest(c,selected,source)
         if(file.isFile&&e.mime.startsWith("image/")){
             SQLiteDatabase.openDatabase(file.path,null,SQLiteDatabase.OPEN_READONLY or SQLiteDatabase.NO_LOCALIZED_COLLATORS).use{db->
                 val projection=NexusCorpusFusion(db)
@@ -153,7 +157,7 @@ internal object NexusObservedLibrary{
         val effective=if(artwork)core?.getInt("score") else generic?.getInt("score")
         val out=NexusCorpusInventory.asset(e,s)
             .put("originalSha256",sha?:JSONObject.NULL)
-            .put("verificationStatus",if(sha==null)"observed-not-byte-verified" else if(resolveContentRating)"content-identity-resolved" else "retained-source-bound-digest")
+            .put("verificationStatus",if(sha==null)"observed-not-byte-verified" else if(hashedNow)"content-identity-resolved" else "retained-source-bound-digest")
             .put("ratings",ratings).put("effectiveOwnerRating",effective?:JSONObject.NULL)
             .put("ratingStatus",when{effective!=null->"owner-rated";sha==null->"content-identity-unresolved";artwork||!e.mime.startsWith("image/")->"unrated";!file.isFile->"legacy-rating-unavailable";else->"no-bound-artwork-rating"})
             .put("canonicalAssociations",evidence?.optJSONArray("canonicalAssociations")?:JSONArray())

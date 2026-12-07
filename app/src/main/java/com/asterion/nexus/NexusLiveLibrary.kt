@@ -15,7 +15,7 @@ import java.util.UUID
  * to change files. The existing Nexus library grant is always re-evaluated. */
 internal object NexusLiveLibrary{
     private val P=NexusCorpusProtocol
-    private const val FLAGS=Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING
+    private val FLAGS=Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING
     @Synchronized private fun secret(c:Context):String{
         val prefs=c.getSharedPreferences("nexus_live_library_v1",Context.MODE_PRIVATE)
         prefs.getString("secret",null)?.let{return it}

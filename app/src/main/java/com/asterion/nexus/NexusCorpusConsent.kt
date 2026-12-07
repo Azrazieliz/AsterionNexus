@@ -6,7 +6,8 @@ import org.json.JSONObject
 import java.util.UUID
 import com.openlocal.office.core.FgTeraboxClient
 
-/** Local owner control only. No exported call can create or widen a grant. */
+/** Embedded read scope follows the existing Nexus Library sources.
+ * Historic explicit scopes are recognized only for retained legacy jobs. */
 internal object NexusCorpusConsent {
     data class Scope(val id:String,val pkg:String,val signer:String,val kind:String,
                      val account:String,val root:String,val purposes:List<String>,
@@ -72,40 +73,6 @@ internal object NexusCorpusConsent {
             else->false
         },"REVOKED","Historical source no longer belongs to Nexus")
         return s
-    }
-    /** The caller is the foreground Nexus UI, not the partner. */
-    @Synchronized fun authorize(c:Context,p:NexusPartnerBridge.Partner,kind:String,account:String,root:String,
-                                purposes:List<String>,canonicalRead:Boolean):Scope{
-        NexusPartnerBridge.requireCorpusApproval(c,p)
-        NexusCorpusProtocol.require(p.pkg==c.packageName,"PERMISSION","Collection grants belong to the embedded runtime")
-        NexusCorpusProtocol.purposes(JSONArray(purposes))
-        when(kind){
-            "terabox" -> {
-                NexusCorpusProtocol.root(root)
-                NexusCorpusProtocol.require(FgTeraboxClient.accounts(c).any{it.scope==account},
-                    "PERMISSION","Select an existing connected TeraBox account")
-            }
-            "device-tree" -> {
-                NexusCorpusProtocol.require(account.isEmpty(),"SCHEMA","Device scope has no cloud account")
-                NexusCorpusDevice.requireTree(c,root)
-            }
-            "registry-collection" -> {
-                NexusCorpusProtocol.require(account.isEmpty()&&NexusRegistry(c).corpusCollectionIds().contains(root),
-                    "PERMISSION","Select an existing registry collection")
-            }
-            else -> throw NexusCorpusProtocol.Denied("UNSUPPORTED","Unsupported collection kind")
-        }
-        NexusCorpusProtocol.require(scopes(c,p).size<32,"RESOURCE","Revoke an older collection permission first")
-        val scope=Scope(UUID.randomUUID().toString(),p.pkg,p.signer,kind,account,root,purposes,
-            canonicalRead,System.currentTimeMillis()+NexusCorpusProtocol.MAX_SCOPE_AGE)
-        check(prefs(c).edit().putString("scope:"+scope.id,scope.json().toString()).commit()){"Permission was not saved"}
-        return scope
-    }
-    @Synchronized fun revoke(c:Context,p:NexusPartnerBridge.Partner,id:String){
-        val raw=prefs(c).getString("scope:"+id,null)?:return
-        val s=parse(raw)
-        check(s.pkg==p.pkg&&s.signer==p.signer)
-        check(prefs(c).edit().remove("scope:"+id).commit()){"Permission could not be revoked"}
     }
     @Synchronized fun revokePartner(c:Context,pkg:String){
         val edit=prefs(c).edit().remove("canonical-write:"+pkg)
