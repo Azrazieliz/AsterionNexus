@@ -517,7 +517,6 @@ private fun NexusHome(
     var showTools by remember{mutableStateOf(false)}
     var toolGroup by remember{mutableStateOf("")}
     var chromeVisible by remember{mutableStateOf(true)}
-    var scrollEpoch by remember{mutableIntStateOf(0)}
     var customizeHome by rememberSaveable { mutableStateOf(false) }
     var showMigration by remember { mutableStateOf(false) }
     var knowledgeImport by remember { mutableStateOf<String?>(null) }
@@ -618,26 +617,25 @@ private fun NexusHome(
             showStorage->showStorage=false
             showTools->{showTools=false;toolGroup=""}
             showSearch->{focus.clearFocus();onShowSearch(false);onQuery("")}
-            else->if(!onReturn()){chromeVisible=true;showMore=true}
+            else->if(!onReturn()){chromeVisible=true;showMore=false}
         }
     }
-    val openNavigation by rememberUpdatedState(newValue={chromeVisible=true;showMore=true})
+    val openNavigation by rememberUpdatedState(newValue={chromeVisible=true;showMore=false})
     val scrollObserver=remember{
         object:NestedScrollConnection{
             override fun onPreScroll(available:Offset,source:NestedScrollSource):Offset{
                 if(kotlin.math.abs(available.y)>1f||kotlin.math.abs(available.x)>1f){
-                    chromeVisible=false;scrollEpoch++
+                    chromeVisible=false;showMore=false;showStorage=false;showTools=false;toolGroup=""
                 }
                 return Offset.Zero
             }
         }
     }
-    LaunchedEffect(scrollEpoch){if(scrollEpoch>0){kotlinx.coroutines.delay(750L);chromeVisible=true}}
     LaunchedEffect(section){chromeVisible=true;showMore=false;showStorage=false;showTools=false;toolGroup=""}
     val mediaWorkspace=section in setOf("Home","Library","CoreGallery","Collections")
-    CompositionLocalProvider(LocalNexusChromeVisible provides (!showSearch&&(chromeVisible||showMore||showTools||showStorage))){
+    CompositionLocalProvider(LocalNexusChromeVisible provides (!showSearch&&chromeVisible)){
     Box(Modifier.fillMaxSize().background(CanvasColor).imePadding().nestedScroll(scrollObserver)
-        .semantics{customActions=listOf(CustomAccessibilityAction("Open navigation"){chromeVisible=true;showMore=true;true})}
+        .semantics{customActions=listOf(CustomAccessibilityAction("Open navigation"){chromeVisible=true;showMore=false;true})}
         .pointerInput(Unit){
             awaitEachGesture{
                 val down=awaitFirstDown(requireUnconsumed=false,pass=androidx.compose.ui.input.pointer.PointerEventPass.Initial)
@@ -655,8 +653,7 @@ private fun NexusHome(
                 }
             }
         }){
-        Column(Modifier.fillMaxSize().then(if(!mediaWorkspace||showSearch)Modifier.systemBarsPadding() else Modifier)
-            .then(if(!mediaWorkspace)Modifier.padding(bottom=52.dp) else Modifier)){
+        Column(Modifier.fillMaxSize().then(if(!mediaWorkspace||showSearch)Modifier.systemBarsPadding() else Modifier)){
             if(librarySearch&&showSearch){
                 LaunchedEffect(Unit){searchFocus.requestFocus()}
                 OutlinedTextField(value=query,onValueChange=onQuery,singleLine=true,
@@ -669,7 +666,7 @@ private fun NexusHome(
             }
             workspaceStates.SaveableStateProvider(section+":"+cloudMedia+":"+effectiveCloudScope){
             if(section=="Home"){
-                NexusLibraryHome(Modifier.weight(1f).fillMaxWidth().statusBarsPadding().navigationBarsPadding().padding(bottom=60.dp),previewEnabled,
+                NexusLibraryHome(Modifier.weight(1f).fillMaxWidth().statusBarsPadding().navigationBarsPadding(),previewEnabled,
                     onRoute={route->
                         when(route){
                             "Folders"->select("Library","Folders")
@@ -767,7 +764,7 @@ private fun NexusHome(
                                 if(selected.isNotEmpty())choose(item) else onOpen(item)
                             }
                     }
-                    if(selected.isNotEmpty())NexusFloatingPill(Modifier.align(Alignment.BottomStart).navigationBarsPadding().padding(8.dp)){
+                    if(selected.isNotEmpty()&&chromeVisible&&!showSearch)NexusFloatingPill(Modifier.align(Alignment.TopEnd).statusBarsPadding().padding(8.dp)){
                         val chosen=visible.filter{it.locationId in selected}
                         NexusFloatingAction("Close","Clear selection"){selected=emptyList()}
                         NexusFloatingAction("Review","Select all loaded files"){selected=visible.map{it.locationId}}
@@ -814,10 +811,11 @@ private fun NexusHome(
                 .background(Brush.verticalGradient(listOf(Color.Transparent,Color.Black.copy(alpha=.72f)))))
         }
         // Only small, independently anchored menus; no permanent reserved
-        // toolbar or modal command board. Controls are restored after scrolling.
+        // toolbar or modal command board. Scrolling dismisses all chrome until explicitly revealed.
         val controlsModifier=Modifier.align(Alignment.BottomEnd).navigationBarsPadding().padding(end=12.dp,bottom=10.dp)
-        AnimatedVisibility(visible=(!librarySearch||!showSearch)&&(chromeVisible||showMore||showTools||showStorage),
+        AnimatedVisibility(visible=!showSearch&&chromeVisible,
             modifier=controlsModifier,enter=fadeIn(tween(100)),exit=fadeOut(tween(120))){
+            Column(horizontalAlignment=Alignment.End,verticalArrangement=Arrangement.spacedBy(4.dp)){
             NexusFloatingPill{
                 if(destination=="Library")Box{
                     NexusFloatingAction("Cloud","Storage"){showMore=false;showTools=false;showStorage=true}
@@ -837,37 +835,6 @@ private fun NexusHome(
                             if(!librarySearch)select("Library","Folders")
                             onShowSearch(true)
                         }else select("Downloading","Search")
-                    }
-                }
-                Box{
-                    NexusFloatingAction("Menu","Switch workspace"){showStorage=false;showTools=false;showMore=true}
-                    DropdownMenu(expanded=showMore,onDismissRequest={showMore=false},
-                        modifier=Modifier.width(220.dp).heightIn(max=530.dp)){
-                        Text(if(destination=="Downloading")"Acquisition" else destination,
-                            Modifier.padding(start=16.dp,top=6.dp,bottom=2.dp),
-                            color=NexusVisual.muted,style=MaterialTheme.typography.labelMedium)
-                        contexts.getValue(destination).forEach{choice->
-                            val current=choice==context
-                            val label=when(choice){"Transfers"->"Downloads";"Activity"->"Automation";else->choice}
-                            DropdownMenuItem(text={Text(label,fontWeight=if(current)FontWeight.SemiBold else FontWeight.Normal)},
-                                trailingIcon=if(current){{NexusActionMark("Review",NexusVisual.silver,18)}}else null,
-                                onClick={showMore=false;select(destination,choice)})
-                        }
-                        HorizontalDivider()
-                        if(destination!="Library")DropdownMenuItem(text={Text("Library")},onClick={
-                            showMore=false;select("Library",libraryContext)
-                        })
-                        if(destination!="Downloading"){
-                            DropdownMenuItem(text={Text("Acquisition")},onClick={
-                                showMore=false;select("Downloading",downloadingContext)
-                            })
-                            DropdownMenuItem(text={Text("Downloads")},onClick={
-                                showMore=false;select("Downloading","Transfers")
-                            })
-                        }
-                        if(destination!="Organising")DropdownMenuItem(text={Text("Organising")},onClick={
-                            showMore=false;select("Organising",organisingContext)
-                        })
                     }
                 }
                 Box{
@@ -954,6 +921,42 @@ private fun NexusHome(
                         }
                     }
                 }
+            }
+            // Direct workspace switches restore each workspace's last context.
+            // Only the active destination exposes its own contextual choices.
+            Surface(shape=RoundedCornerShape(12.dp),color=NexusVisual.panel,
+                border=BorderStroke(.6.dp,NexusVisual.border)){
+                Row(verticalAlignment=Alignment.CenterVertically){
+                    listOf("Library","Organising","Downloading").forEach{target->
+                        Box{
+                            TextButton(onClick={
+                                showStorage=false;showTools=false;toolGroup=""
+                                if(target==destination)showMore=!showMore
+                                else{
+                                    showMore=false
+                                    select(target,when(target){
+                                        "Library"->libraryContext
+                                        "Organising"->organisingContext
+                                        else->downloadingContext
+                                    })
+                                }
+                            },contentPadding=PaddingValues(horizontal=10.dp,vertical=6.dp)){
+                                Text(target,color=if(target==destination)NexusVisual.silver else NexusVisual.muted,
+                                    fontSize=12.sp,fontWeight=if(target==destination)FontWeight.SemiBold else FontWeight.Normal)
+                            }
+                            if(target==destination)DropdownMenu(expanded=showMore,onDismissRequest={showMore=false}){
+                                contexts.getValue(target).forEach{choice->
+                                    val current=choice==context
+                                    val label=when(choice){"Transfers"->"Downloads";"Activity"->"Automation";else->choice}
+                                    DropdownMenuItem(text={Text(label,fontWeight=if(current)FontWeight.SemiBold else FontWeight.Normal)},
+                                        trailingIcon=if(current){{NexusActionMark("Review",NexusVisual.silver,18)}}else null,
+                                        onClick={showMore=false;select(target,choice)})
+                                }
+                            }
+                        }
+                    }
+                }
+            }
             }
         }
     }
