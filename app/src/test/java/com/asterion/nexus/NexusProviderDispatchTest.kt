@@ -33,6 +33,15 @@ class NexusProviderDispatchTest {
         assertEquals("CREATORS",routing.areaForUrl("https://example.org/unknown.zip","CREATORS"))
         assertEquals("MMD",routing.areaForUrl("https://example.org/motion.vmd",""))
     }
+    @Test fun nestedNativeFolderLabelsRetainTheirConfiguredPublicationCategory(){
+        val routing=com.azrael.pixivdumpsync.CloudOriginalRouting
+        for(area in listOf("MMD","LIVE2D","STUDIO","ANIMATION")){
+            assertEquals("assets",routing.category(com.azrael.pixivdumpsync.ModuleOriginalAgents.folder(area)))
+        }
+        assertEquals("audio",routing.category(com.azrael.pixivdumpsync.ModuleOriginalAgents.folder("VOICE")))
+        assertEquals("games",routing.category(com.azrael.pixivdumpsync.ModuleOriginalAgents.folder("MODS")))
+        assertEquals("koikatsu",routing.category(com.azrael.pixivdumpsync.ModuleOriginalAgents.folder("KOIKATSU")))
+    }
     @Test fun nonHttpsIsRejected(){
         assertThrows(IllegalArgumentException::class.java){NexusProviderDispatch.route("http://example.org/file.zip","ASSETS","",null,false)}
     }

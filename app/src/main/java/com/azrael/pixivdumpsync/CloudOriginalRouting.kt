@@ -11,20 +11,24 @@ import android.content.Context
  * separate cloud-capable resolver; they must not be mislabeled as saved.
  */
 internal object CloudOriginalRouting {
-    fun category(module:String):String=when(module.uppercase()){
+    // Older native acquisition paths persist folder labels rather than
+    // module IDs. Normalize those exact known labels before resolving the
+    // account's existing configured destination category.
+    fun category(module:String):String=when(module.trim().uppercase(java.util.Locale.ROOT).trim('/')){
         "VIDEO","VIDEOS","ADULT","HENTAI","PORN"->"videos"
         "COSPLAY","KYORA","GALLERY","GALLERYFLOW"->"kyora"
         "PIXIV","KUROHA"->"kuroha"
         "X"->"x"
         "COMICS","COMIC","MANGA","DOUJIN"->"comics"
         "BOOKS","BOOK","EPUB","NOVELS","NOVEL","LIGHT NOVELS"->"books"
-        "GAMES","GAME","MODS"->"games"
+        "GAMES","GAME","MODS","GAMES/MODS"->"games"
         "TORRENT","TORRENTS"->"torrents"
-        "AUDIO","MUSIC","SOUND"->"audio"
+        "AUDIO","MUSIC","SOUND","VOICE","AUDIO/DOUJIN VOICE"->"audio"
         "IMAGE","IMAGES","ART","ARTWORK","ARTWORKS","ILLUSTRATIONS"->"images"
         "KOIKATSU"->"koikatsu"
         "CREATORS","CREATOR"->"creators"
-        "ASSETS","3D","STUDIO","MMD","LIVE2D","ANIMATION"->"assets"
+        "ASSETS","3D","STUDIO","MMD","LIVE2D","ANIMATION",
+        "ASSETS/KOIKATSU STUDIO","ASSETS/MMD","ASSETS/LIVE2D","ASSETS/ANIMATION"->"assets"
         else->"originals"
     }
     fun enqueue(context:Context,url:String,module:String,

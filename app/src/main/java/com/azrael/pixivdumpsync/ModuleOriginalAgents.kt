@@ -97,7 +97,7 @@ internal object ModuleOriginalAgents {
      */
     internal fun folder(area:String):String=when(area){
         "BOOKS"->"Books";"COMICS"->"Comics";"GAMES"->"Games"
-        "CREATORS"->"Creators";"COSPLAY"->"Cosplay";"ARTWORK"->"Artwork"
+        "CREATORS"->"Creators";"COSPLAY"->"Cosplay";"ARTWORK"->"Artwork";"KOIKATSU"->"Koikatsu"
         "STUDIO"->"Assets/Koikatsu Studio";"MMD"->"Assets/MMD"
         "LIVE2D"->"Assets/Live2D";"ANIMATION"->"Assets/Animation"
         "MODS"->"Games/Mods";"VOICE"->"Audio/Doujin Voice";"AUDIO"->"Audio"
