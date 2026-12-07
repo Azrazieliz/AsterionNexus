@@ -288,7 +288,7 @@ internal class AdaptiveProviderEngine(
     }
 
     private fun sample(cards: List<AdaptiveCard>): List<AdaptiveCard> =
-        if (cards.size <= 2) cards else listOf(cards.first(), cards[cards.size / 2], cards.last())
+        if(cards.size<=16)cards else listOf(cards.first(),cards[cards.size/2],cards.last())
 
     private fun findVerified(page: Document, rule: AdaptiveRecipe): AdaptiveOriginal? {
         val candidates=originals(page,rule)

@@ -38,7 +38,7 @@ data class IndexedItem(val url:String,val title:String,val preview:String?,val s
     val discoveryQuery:String?=null,val creators:List<String> = emptyList())
 
 class SourceIndexDb(context:Context):
-    SQLiteOpenHelper(context.applicationContext,"asterion_source_index.sqlite",null,8) {
+    SQLiteOpenHelper(context.applicationContext,"asterion_source_index.sqlite",null,9) {
     private val signalContext=context.applicationContext
     override fun onCreate(db:SQLiteDatabase){
         db.execSQL("""CREATE TABLE sources(
@@ -64,6 +64,7 @@ class SourceIndexDb(context:Context):
             discovery_query TEXT,discovery_creators TEXT)""")
         createDiscoverySeeds(db)
         createAdaptiveHistory(db)
+        createAdaptiveAcquisition(db)
         db.execSQL("CREATE INDEX entries_source ON entries(source,discovered_at)")
         db.execSQL("CREATE INDEX entries_area ON entries(area,discovered_at)")
         db.execSQL("CREATE INDEX entries_detail_queue ON entries(detail_checked,detail_retry_after,discovered_at)")
@@ -104,6 +105,27 @@ class SourceIndexDb(context:Context):
                 WHERE adapter='adaptive' AND history_complete=0
                   AND cursor IS NOT NULL AND cursor<>url""")
         }
+        if(a<9){
+            createAdaptiveAcquisition(db)
+            // An old positional offset cannot prove which URLs were already
+            // attempted when publisher pagination has changed. Reconcile
+            // the registered URLs once, using existing GalleryFlow receipts
+            // rather than guessing that the first N belong to that offset.
+            db.execSQL("""INSERT OR IGNORE INTO adaptive_acquisition(source,url)
+                SELECT e.source,e.url FROM entries e JOIN sources s ON s.url=e.source
+                WHERE s.adapter='adaptive' AND e.discovery_only=0
+                  AND e.kind IN ('provider_album','provider_video','provider_file')
+                ORDER BY e.discovered_at,e.url""")
+        }
+    }
+
+    private fun createAdaptiveAcquisition(db:SQLiteDatabase){
+        db.execSQL("""CREATE TABLE IF NOT EXISTS adaptive_acquisition(
+            position INTEGER PRIMARY KEY AUTOINCREMENT,source TEXT NOT NULL,url TEXT NOT NULL,
+            attempted INTEGER NOT NULL DEFAULT 0,UNIQUE(source,url))""")
+        db.execSQL("CREATE INDEX IF NOT EXISTS adaptive_acquisition_pending ON adaptive_acquisition(source,attempted,position)")
+        db.execSQL("""CREATE INDEX IF NOT EXISTS entries_adaptive_membership ON entries(source,area)
+            WHERE discovery_only=0 AND kind IN ('provider_album','provider_video','provider_file')""")
     }
 
     private fun createAdaptiveHistory(db:SQLiteDatabase){
@@ -339,7 +361,7 @@ class SourceIndexDb(context:Context):
         url:String,name:String,area:String,items:List<IndexedItem>,
         register:Boolean=false,history:AdaptiveHistoryStep?=null,
         rootObserved:Boolean=false,firstNext:String?=null,
-        allowAdditionalAreas:Boolean=false
+        allowAdditionalAreas:Boolean=false,allowDisabledHistory:Boolean=false
     ):Boolean{
         require(area in AdaptiveProviderRouting.areas)
         require(!rootObserved||register&&history==null)
@@ -380,7 +402,7 @@ class SourceIndexDb(context:Context):
                 db.delete("adaptive_history_pages","source=?",arrayOf(url))
             }
             if(history!=null){
-                if(!state.enabled || state.complete || state.epoch!=history.epoch ||
+                if((!state.enabled&&!allowDisabledHistory) || state.complete || state.epoch!=history.epoch ||
                     (state.cursor?:url)!=history.current)return false
                 fun visited(page:String):Boolean=db.rawQuery(
                     "SELECT 1 FROM adaptive_history_pages WHERE source=? AND page=?",
@@ -420,6 +442,13 @@ class SourceIndexDb(context:Context):
                         db.update("entries",route,existingFilter,arrayOf(item.url,url))
                     }
                 }
+                // A stable insertion sequence is independent of publisher
+                // sort order, page count, new head records and DB rowid.
+                // Only admit canonical adaptive ownership, never a conflicting
+                // native entry. History and acquisition work commit together.
+                db.execSQL("""INSERT OR IGNORE INTO adaptive_acquisition(source,url)
+                    SELECT source,url FROM entries WHERE source=? AND url=? AND discovery_only=0
+                      AND kind IN ('provider_album','provider_video','provider_file')""",arrayOf(url,item.url))
             }
             db.execSQL("UPDATE sources SET discovered=discovered+?,last_check=? WHERE url=?",
                 arrayOf(fresh,System.currentTimeMillis(),url))
@@ -478,6 +507,28 @@ class SourceIndexDb(context:Context):
         }
         return rows
     }
+    internal data class AdaptiveAcquisitionRow(val position:Long,val url:String,val title:String)
+    internal fun pendingAdaptiveAcquisition(source:String,limit:Int):List<AdaptiveAcquisitionRow>{
+        val rows=mutableListOf<AdaptiveAcquisitionRow>()
+        readableDatabase.rawQuery("""SELECT q.position,e.url,e.title FROM adaptive_acquisition q
+            JOIN entries e ON e.source=q.source AND e.url=q.url
+            JOIN sources s ON s.url=q.source AND s.adapter='adaptive'
+            WHERE q.source=? AND q.attempted=0 AND e.discovery_only=0
+              AND e.kind IN ('provider_album','provider_video','provider_file')
+            ORDER BY q.position LIMIT ?""",arrayOf(source,limit.coerceIn(1,100).toString())).use{c->
+            while(c.moveToNext())rows+=AdaptiveAcquisitionRow(c.getLong(0),c.getString(1),c.getString(2))
+        }
+        return rows
+    }
+
+    /** Advance only after the native gallery ledger has either committed
+     * verified receipts or saved a durable retry. If the process dies before
+     * this write, replaying the same URL is safe and receipt-deduplicated. */
+    internal fun acknowledgeAdaptiveAcquisition(source:String,row:AdaptiveAcquisitionRow):Boolean=
+        writableDatabase.update("adaptive_acquisition",ContentValues().apply{put("attempted",1)},
+            "source=? AND url=? AND position=? AND attempted=0",
+            arrayOf(source,row.url,row.position.toString()))==1
+
     /** A provider may have multiple verified module memberships, but
      * scheduling always consumes one physical source and one cursor. */
     internal fun adaptiveModuleCounts():Map<String,Map<String,Int>>{

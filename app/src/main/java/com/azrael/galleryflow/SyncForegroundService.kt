@@ -23,7 +23,8 @@ internal object GalleryCompletionPolicy {
             return result.galleriesCompleted>0
         if(result.entities<=0)return false
         return if(job.mode==SyncMode.BACKFILL)
-            result.galleriesSeen>0 else true
+            result.galleriesSeen>0||(job.siteSource=="adaptive"&&result.adaptiveBackfillComplete)
+            else true
     }
 }
 
@@ -165,7 +166,12 @@ class SyncForegroundService : Service() {
                     if(result.interrupted)break
                     next=synchronized(pending){
                         if(token!=workerGeneration)null
-                        else (if(pending.isEmpty())null else pending.removeFirst()).also{activeRequest=it}
+                        else {
+                            if(job.siteSource=="adaptive"&&job.mode==SyncMode.BACKFILL&&
+                                job.albumUrl==null&&result.adaptiveContinuation&&result.errors==0&&
+                                pending.none{it.signature()==job.signature()})pending.addLast(job)
+                            (if(pending.isEmpty())null else pending.removeFirst()).also{activeRequest=it}
+                        }
                     }
                 }
             }finally{

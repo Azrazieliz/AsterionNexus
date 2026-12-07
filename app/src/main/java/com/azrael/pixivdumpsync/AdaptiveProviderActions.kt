@@ -87,21 +87,24 @@ internal object AdaptiveProviderActions {
             db.sources().firstOrNull { it.url == source && it.adapter == ADAPTER }
         } ?: error("The provider is no longer registered")
         val page = AdaptiveGalleryAdapter(context.applicationContext).catalog(site.url, address)
-        val entries = index(context, page, AdaptiveProviderRouting.area(page.kind,page.fileArea))
-            ?: error("The provider is no longer registered")
+        val step=if(!site.historyComplete&&(site.cursor?:site.url)==address)
+            SourceIndexDb.AdaptiveHistoryStep(site.historyEpoch,address,page.next) else null
+        val entries = index(context,page,AdaptiveProviderRouting.area(page.kind,page.fileArea),
+            history=step,allowDisabledHistory=true)
+            ?: error("The provider changed during pagination; reopen the catalogue")
         return Enrollment(entries,page.version,page.samples,page.next,
             entries.firstOrNull()?.area?:site.area)
     }
 
     fun scan(context: Context, source: IndexedSource, stop: () -> Boolean,
-             manual: Boolean, previewOnly: Boolean) {
+             manual: Boolean, previewOnly: Boolean,maxPages:Int=if(manual)8 else 1) {
         val adapter = AdaptiveGalleryAdapter(context.applicationContext)
         val visited = linkedSetOf<String>()
         // A live refresh must not overwrite an unfinished history scan. An
         // actual history slice starts at its durable cursor, even when limited to one page.
         val history = !previewOnly && !source.historyComplete
         var address: String? = if (history) source.cursor ?: source.url else source.url
-        val scope = if (!history) 1 else if (manual) 8 else 1
+        val scope = if(!history)1 else maxPages.coerceIn(1,8)
         repeat(scope) {
             val current = address ?: return
             if (stop() || Thread.currentThread().isInterrupted || !AppPower.enabled(context)) return
@@ -114,7 +117,8 @@ internal object AdaptiveProviderActions {
                 check(AdaptiveProviderUrl.sameProvider(source.url,next)) { "Provider pagination left its registered origin" }
             }
             val step = if(history) SourceIndexDb.AdaptiveHistoryStep(source.historyEpoch,current,next) else null
-            if(index(context,page,AdaptiveProviderRouting.area(page.kind,page.fileArea),history=step)==null)return
+            if(index(context,page,AdaptiveProviderRouting.area(page.kind,page.fileArea),history=step,
+                    allowDisabledHistory=manual)==null)return
             if (next == null || !history) return
             address = next
         }
@@ -122,7 +126,8 @@ internal object AdaptiveProviderActions {
 
     private fun index(context: Context, page: AdaptiveGalleryAdapter.IndexedCatalog,
                       area: String, register:Boolean=false,
-                      history:SourceIndexDb.AdaptiveHistoryStep?=null): List<IndexedItem>? {
+                      history:SourceIndexDb.AdaptiveHistoryStep?=null,
+                      allowDisabledHistory:Boolean=false): List<IndexedItem>? {
         val provider = page.entity.canonicalUrl
         val stamp = System.currentTimeMillis()
         val items=page.entries.map{item->
@@ -134,7 +139,7 @@ internal object AdaptiveProviderActions {
         return SourceIndexDb(context).use { db ->
             if(!db.commitAdaptivePage(provider,page.entity.displayName,area,items,register,history,
                     rootObserved=register,firstNext=page.next.takeIf{register},
-                    allowAdditionalAreas=true))null
+                    allowAdditionalAreas=true,allowDisabledHistory=allowDisabledHistory))null
             else db.admittedAdaptiveItems(provider,items.map{it.url})
         }
     }

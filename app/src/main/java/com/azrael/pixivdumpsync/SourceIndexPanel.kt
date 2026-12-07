@@ -47,7 +47,7 @@ object SourceIndexPanel {
                     if(page==null)open[site.url]=0 else open.remove(site.url)
                     refresh()
                 },LinearLayout.LayoutParams(0,-2,1f))
-                commands.addView(ui.action(a,"Backfill",false){
+                commands.addView(ui.action(a,"Backfill site",false){
                     thread(name="nexus-registered-provider"){
                         val result=runCatching{AdaptiveProviderActions.backfill(a.applicationContext,site.url)}
                             .getOrElse{it.message?:"Provider backfill unavailable"}

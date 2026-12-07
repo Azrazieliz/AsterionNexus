@@ -163,7 +163,7 @@ internal object AdaptiveRecipeHistory {
     ):Snapshot{
         val latest=read(context,id)
         if(latest!=null&&latest.revision!=expected?.revision)return latest
-        val previous=if(latest?.current==recipe)latest.previous else latest?.current
+        val previous=if(latest?.current==recipe)latest?.previous else latest?.current
         // Bound rollback history per family, not globally: a later audio
         // page must not evict the only working book or asset procedure.
         val bank=(listOf(recipe)+observed+latest.candidates()).distinct()

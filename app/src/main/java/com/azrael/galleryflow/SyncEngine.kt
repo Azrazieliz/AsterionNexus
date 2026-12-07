@@ -87,7 +87,9 @@ class SyncEngine(private val context: Context) {
         var galleriesSkippedTags: Int = 0,
         var errors: Int = 0,
         var incompleteGalleries: Int = 0,
-        var interrupted: Boolean = false
+        var interrupted: Boolean = false,
+        var adaptiveContinuation:Boolean=false,
+        var adaptiveBackfillComplete:Boolean=false
     )
 
     private val http = HttpClient(context)
@@ -364,6 +366,10 @@ class SyncEngine(private val context: Context) {
             SyncControl.updateMessage(prefix)
             progress(prefix)
             try {
+                if(entity.source==SourceId.ADAPTIVE){
+                    runAdaptiveBackfill(entity,adapter,db,files,flow,stats,progress,targeted)
+                    continue
+                }
                 // A per-source continuation offset bounds the NATIVE
                 // enumeration to four NEW albums per invocation. Without
                 // this, one broken provider could create tens of thousands
@@ -455,6 +461,97 @@ class SyncEngine(private val context: Context) {
                 SyncControl.updateMessage(reason)
                 progress(reason)
             }
+        }
+    }
+
+    /**
+     * Adaptive catalogues already have an atomic page ledger. Consume its
+     * stable URL worklist instead of enumerating from the homepage and
+     * dropping a mutable offset on EVERY four-file transfer slice.
+     */
+    private fun runAdaptiveBackfill(
+        entity:EntityRecord,adapter:SourceAdapter,db:GalleryDb,files:MediaStoreFiles,
+        flow:FlowLinkEmitter,stats:Stats,progress:(String)->Unit,targeted:Boolean
+    ){
+        val source=entity.canonicalUrl
+        fun registration()=com.azrael.pixivdumpsync.SourceIndexDb(context).use{index->
+            index.sources().singleOrNull{it.url==source&&it.adapter==
+                com.azrael.pixivdumpsync.AdaptiveProviderActions.ADAPTER}
+        }?:throw AdapterException("Adaptive provider is not registered")
+        fun pending(limit:Int)=com.azrael.pixivdumpsync.SourceIndexDb(context).use{
+            it.pendingAdaptiveAcquisition(source,limit)
+        }
+        fun allowed()=SyncControl.checkpoint()&&(targeted||
+            com.azrael.pixivdumpsync.SiteControls.backfill(context,source))
+        var state=registration()
+        var failed=false
+        var progressed=false
+        var attempted=0
+        val visited=hashSetOf<String>()
+        // Existing retry obligations remain in their original ledger.
+        for(retry in db.pendingRetries(entity,GalleryBackfillBudget.PRIOR_RETRIES)){
+            if(!allowed())return
+            visited+=retry.stableId
+            val completed=processGallery(entity,retry,adapter,db,files,flow,stats,progress)
+            if(!SyncControl.checkpoint())return
+            if(completed)db.clearRetry(retry) else {
+                db.queueRetry(retry,"Original retry remains incomplete")
+                failed=true
+            }
+        }
+        var batch=pending(GalleryBackfillBudget.NEW_GALLERIES_PER_PASS)
+        if(batch.isEmpty()&&!state.historyComplete&&!failed){
+            if(!allowed())return
+            val prior=state
+            // One provider page per transfer slice; the catalogue cursor
+            // advances atomically with the registered URLs.
+            com.azrael.pixivdumpsync.AdaptiveProviderActions.scan(context,state,
+                stop={!SyncControl.checkpoint()},manual=targeted,previewOnly=false,maxPages=1)
+            if(!SyncControl.checkpoint())return
+            state=registration()
+            progressed=state.historyComplete||state.cursor!=prior.cursor
+            if(!progressed)throw AdapterException("Provider history cursor did not advance")
+            batch=pending(GalleryBackfillBudget.NEW_GALLERIES_PER_PASS)
+        }
+        for(row in batch){
+            if(!allowed())return
+            if(GalleryBackfillBudget.hasMore(attempted,failed))break
+            val ref=GalleryRef(SourceId.ADAPTIVE,
+                KyoraSelectedGalleryIdentity.galleryId(SourceId.ADAPTIVE,row.url),
+                entity.entityId,row.url,row.title)
+            if(!visited.add(ref.stableId))continue
+            val completed=processGallery(entity,ref,adapter,db,files,flow,stats,progress)
+            if(!SyncControl.checkpoint())return
+            if(completed)db.clearRetry(ref) else {
+                // Retry MUST be durable before acknowledging the worklist.
+                db.queueRetry(ref,"Selected originals remain incomplete")
+                failed=true
+            }
+            check(com.azrael.pixivdumpsync.SourceIndexDb(context).use{
+                it.acknowledgeAdaptiveAcquisition(source,row)
+            }){"Adaptive acquisition worklist changed during transfer"}
+            attempted++
+            progressed=true
+        }
+        state=registration()
+        val more=pending(1).isNotEmpty()||!state.historyComplete
+        val retries=db.retryCount(SourceId.ADAPTIVE,entity.entityId)
+        if(more||retries>0||failed){
+            stats.incompleteGalleries++
+            // Requeue useful bounded work at the tail of the foreground
+            // queue. Do not immediately spin on a failed or rate-limited
+            // original, and never turn a manual job into automatic sync.
+            if(targeted&&more&&progressed&&!failed)stats.adaptiveContinuation=true
+            db.setEntityError(SourceId.ADAPTIVE,entity.entityId,when{
+                retries>0->"$retries original selections need retry"
+                more->"Provider history acquisition pending"
+                else->"Provider acquisition incomplete"
+            })
+            progress(if(more)"Provider acquisition checkpoint saved; more originals remain"
+                else "Provider acquisition has outstanding retries")
+        }else{
+            stats.adaptiveBackfillComplete=true
+            db.setEntityError(SourceId.ADAPTIVE,entity.entityId,null)
         }
     }
 

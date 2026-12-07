@@ -181,7 +181,19 @@ internal object NexusAdaptiveProviderSimulation {
                 check(db.adaptiveBrowsePage(seed,"BOOKS",0,25).single().url==first)
                 check(db.adaptiveBrowsePage(seed,"ASSETS",0,25).single().url==model)
                 check(db.adaptiveModuleCounts().getValue(seed)==mapOf("BOOKS" to 1,"ASSETS" to 1))
+                val work=db.pendingAdaptiveAcquisition(seed,10)
+                check(work.map{it.url}==listOf(first,model))
+                check(db.acknowledgeAdaptiveAcquisition(seed,work.first()))
+                check(db.pendingAdaptiveAcquisition(seed,10).single().url==model)
+                // A new record sorts before existing ones in the publisher
+                // catalogue, but never changes the durable acquisition order.
+                val fresh=seed+"000-new-book"
+                check(db.commitAdaptivePage(seed,"Book provider","BOOKS",listOf(item(fresh)),
+                    allowAdditionalAreas=true))
+                check(db.pendingAdaptiveAcquisition(seed,10).map{it.url}==listOf(model,fresh))
+                check(!db.acknowledgeAdaptiveAcquisition(seed,work.first()))
             }finally{
+                db.writableDatabase.delete("adaptive_acquisition","source=?",arrayOf(seed))
                 db.writableDatabase.delete("adaptive_history_pages","source=?",arrayOf(seed))
                 db.writableDatabase.delete("entries","source IN (?,?)",arrayOf(seed,native))
                 db.writableDatabase.delete("sources","url IN (?,?)",arrayOf(seed,native))
@@ -228,6 +240,7 @@ internal object NexusAdaptiveProviderSimulation {
             check(state().historyComplete && state().discovered==2)
         }finally{
             SourceIndexDb(context).use{db->
+                db.writableDatabase.delete("adaptive_acquisition","source=?",arrayOf(seed))
                 db.writableDatabase.delete("adaptive_history_pages","source=?",arrayOf(seed))
                 db.writableDatabase.delete("entries","source=?",arrayOf(seed))
                 db.writableDatabase.delete("sources","url=?",arrayOf(seed))
