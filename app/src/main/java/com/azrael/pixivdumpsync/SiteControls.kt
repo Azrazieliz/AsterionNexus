@@ -90,10 +90,14 @@ object SiteControls {
         val live=sync(app,url)
         val historical=live
         val active=live
+        val adaptiveUrls=SourceIndexDb(app).use{db->
+            db.sources().filter{controlKey(it.url)==host&&it.adapter==AdaptiveProviderActions.ADAPTER}
+                .map{it.url}.toSet()
+        }
         runCatching {
             SourceIndexDb(app).use{db->
                 db.sources().filter{controlKey(it.url)==host}.forEach{
-                    db.enable(it.url,active)
+                    db.enable(it.url,active&&(adaptiveUrls.isEmpty()||it.url in adaptiveUrls))
                 }
             }
         }
@@ -102,8 +106,10 @@ object SiteControls {
                 db.listEntities().filter{
                     it.kind=="site" && controlKey(it.canonicalUrl)==host
                 }.forEach{entity->
-                    db.setSelected(entity.source,entity.entityId,active)
-                    db.setLiveEnabled(entity.source,entity.entityId,live)
+                    val current=adaptiveUrls.isEmpty()||
+                        entity.source==com.azrael.galleryflow.SourceId.ADAPTIVE&&entity.canonicalUrl in adaptiveUrls
+                    db.setSelected(entity.source,entity.entityId,active&&current)
+                    db.setLiveEnabled(entity.source,entity.entityId,live&&current)
                 }
             }
         }
@@ -116,7 +122,7 @@ object SiteControls {
                     }.getOrDefault("")
                     // Do not overwrite user-disabled actor/model watches.
                     path.isBlank()
-                }.forEach{db.enableWatch(it.id,active)}
+                }.forEach{db.enableWatch(it.id,active&&adaptiveUrls.isEmpty())}
             }
         }
     }

@@ -62,15 +62,58 @@ internal object AdaptiveProviderActions {
         val areas:Set<String> = entries.map{it.area}.toSet()
     )
 
-    fun supports(address: String): Boolean {
-        val url = AdaptiveProviderUrl.parse(address) ?: return false
-        val site = SiteControls.key(address)
+    private fun inspectable(address:String):Boolean {
+        val url=AdaptiveProviderUrl.parse(address)?:return false
         return !ProviderRetirement.isRetired(address) &&
-            AlohaSources.all.none { SiteControls.key(it.url) == site } &&
-            !com.asterion.videoflow.VideoSiteProfiles.isVideoPage(address) &&
+            AdultGalleryActions.automaticCatalogAllowed(address) &&
             (!(DIRECT_FILE.containsMatchIn(url.encodedPath)||
                 TeraBoxRemoteOriginals.hasKnownFileExtension(url.pathSegments.lastOrNull().orEmpty())||
                 com.azrael.galleryflow.AdaptiveFileFormat.fromName(url.encodedPath)!=null) || isMediaDescription(address))
+    }
+
+    /** Adding and repairing are deliberately different owner commands. */
+    fun supports(address: String): Boolean = inspectable(address) &&
+        AlohaSources.all.none { SiteControls.key(it.url)==SiteControls.key(address) } &&
+        !com.asterion.videoflow.VideoSiteProfiles.isVideoPage(address)
+
+    fun canRepair(site:IndexedSource):Boolean =
+        site.area in AdaptiveProviderRouting.areas && inspectable(site.url)
+
+    private val repairing=java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+
+    /**
+     * Relearn a selected registered website, in its existing owner-selected
+     * module. A successful discovery alone is not sufficient: inspect a
+     * complete selected original route before committing any ownership change.
+     * No legacy provider implementation, original bytes or transfer receipts
+     * are deleted. Other websites are not inspected or modified.
+     */
+    fun repairExisting(context:Context,site:IndexedSource,progress:(String)->Unit={}):Enrollment {
+        check(AppPower.enabled(context)){"Resume downloads first"}
+        require(canRepair(site)){"This provider is not eligible for automatic original adaptation"}
+        check(repairing.add(site.url)){"This website is already being adapted"}
+        try {
+            val current=SourceIndexDb(context).use{db->db.sources().singleOrNull{it.url==site.url}}
+                ?:error("The website is no longer registered")
+            check(current.area==site.area && current.adapter==site.adapter &&
+                current.historyEpoch==site.historyEpoch){"Website registration changed; reopen its controls"}
+            val adapter=AdaptiveGalleryAdapter(context.applicationContext)
+            val catalog=adapter.catalog(current.url,requestedArea=current.area,progress=progress,forceRepair=true)
+            check(AdaptiveProviderRouting.accepts(current.area,catalog.kind,catalog.fileArea)){
+                "Provider did not expose a verified original in its selected module"
+            }
+            progress("Saving verified download procedure")
+            val entries=index(context,catalog,current.area,register=true,repairExpected=current)
+                ?:error("Website registration changed during adaptation")
+            ensureTransferEntity(context,catalog.entity)
+            if(current.adapter!=ADAPTER)SiteRunControl.stop(context,current.url)
+            // Preserve the owner's existing site Sync choice, but no longer
+            // schedule the superseded site-level native acquisition route.
+            SiteControls.applyToEngines(context,current.url)
+            return Enrollment(entries,catalog.version,catalog.samples,catalog.next,current.area)
+        }finally{
+            repairing.remove(site.url)
+        }
     }
 
     /** A file-namespaced document can describe an original while being HTML itself. */
@@ -85,7 +128,8 @@ internal object AdaptiveProviderActions {
         check(AppPower.enabled(context)) { "Resume downloads first" }
         require(supports(address)) { "Use this website's existing Nexus module" }
         require(area in AdaptiveProviderRouting.areas){"Select the provider's content module"}
-        val catalog=AdaptiveGalleryAdapter(context.applicationContext).catalog(address,
+        val seed=requireNotNull(AdaptiveProviderUrl.parse(address)).toString()
+        val catalog=AdaptiveGalleryAdapter(context.applicationContext).catalog(seed,
             requestedArea=area,progress=progress)
         val entity=catalog.entity
         check(AdaptiveProviderRouting.accepts(area,catalog.kind,catalog.fileArea)){
@@ -146,7 +190,8 @@ internal object AdaptiveProviderActions {
     private fun index(context: Context, page: AdaptiveGalleryAdapter.IndexedCatalog,
                       area: String, register:Boolean=false,
                       history:SourceIndexDb.AdaptiveHistoryStep?=null,
-                      allowDisabledHistory:Boolean=false): List<IndexedItem>? {
+                      allowDisabledHistory:Boolean=false,
+                      repairExpected:IndexedSource?=null): List<IndexedItem>? {
         val provider = page.entity.canonicalUrl
         val stamp = System.currentTimeMillis()
         val items=page.entries.map{item->
@@ -160,7 +205,7 @@ internal object AdaptiveProviderActions {
         return SourceIndexDb(context).use { db ->
             if(!db.commitAdaptivePage(provider,page.entity.displayName,area,items,register,history,
                     rootObserved=register,firstNext=page.next.takeIf{register},
-                    allowDisabledHistory=allowDisabledHistory))null
+                    allowDisabledHistory=allowDisabledHistory,repairExpected=repairExpected))null
             else db.admittedAdaptiveItems(provider,items.map{it.url})
         }
     }
@@ -179,19 +224,22 @@ internal object AdaptiveProviderActions {
 
     private fun request(context: Context, source: String, target: String?, title: String?): String {
         check(AppPower.enabled(context)) { "Resume downloads first" }
-        val seed = AdaptiveProviderUrl.parse(source)?.toString() ?: error("Invalid provider URL")
-        require(target == null || AdaptiveProviderUrl.sameProvider(seed, target)) {
+        val normalized = AdaptiveProviderUrl.parse(source)?.toString() ?: error("Invalid provider URL")
+        require(target == null || AdaptiveProviderUrl.sameProvider(normalized, target)) {
             "The item belongs to a different provider"
         }
-        val id = AdaptiveGalleryAdapter.entityId(seed)
         val registration=SourceIndexDb(context).use{db->
-            val site=db.sources().singleOrNull{it.url==seed&&it.adapter==ADAPTER}
+            val sources=db.sources().filter{it.adapter==ADAPTER}
+            val site=sources.singleOrNull{it.url==source}
+                ?:sources.singleOrNull{it.url==normalized}
                 ?:error("The provider is no longer registered")
-            if(target!=null)check(db.admittedAdaptiveItems(seed,listOf(target)).singleOrNull()?.area==site.area){
+            if(target!=null)check(db.admittedAdaptiveItems(site.url,listOf(target)).singleOrNull()?.area==site.area){
                 "The selected original is not registered in this provider's module"
             }
             site
         }
+        val seed=registration.url
+        val id = AdaptiveGalleryAdapter.entityId(seed)
         ensureTransferEntity(context,com.azrael.galleryflow.SourceEntity(SourceId.ADAPTIVE,id,
             registration.name,registration.url,"site"))
         GalleryDb(context).use { db ->

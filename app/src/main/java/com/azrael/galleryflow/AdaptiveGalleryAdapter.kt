@@ -27,17 +27,21 @@ internal class AdaptiveGalleryAdapter(private val context: Context) : SourceAdap
         seed: String,
         page: String? = null,
         requestedArea:String?=null,
-        progress: (String) -> Unit = {}
-    ): IndexedCatalog = catalogInternal(seed,page,{!Thread.currentThread().isInterrupted},progress,requestedArea)
+        progress: (String) -> Unit = {},
+        forceRepair:Boolean=false
+    ): IndexedCatalog = catalogInternal(seed,page,{!Thread.currentThread().isInterrupted},progress,requestedArea,forceRepair)
 
     private fun catalogInternal(
         seed: String,
         page: String?,
         checkpoint: () -> Boolean,
         progress: (String) -> Unit,
-        requestedArea:String?=null
+        requestedArea:String?=null,
+        forceRepair:Boolean=false
     ): IndexedCatalog {
-        val canonical = AdaptiveProviderUrl.parse(seed)?.toString()
+        // New enrollment supplies a normalized seed. Existing registrations
+        // retain their exact durable key, even if URL normalization differs.
+        val canonical = seed.takeIf{AdaptiveProviderUrl.parse(it)!=null}
             ?: throw AdapterException("Enter a public HTTPS provider URL")
         val id = entityId(canonical)
         val snapshot = AdaptiveRecipeHistory.read(context, id)
@@ -48,10 +52,21 @@ internal class AdaptiveGalleryAdapter(private val context: Context) : SourceAdap
         val engine=engine(canonical,checkpoint,area)
         progress(if (snapshot == null) "Discovering publisher structure" else "Checking saved provider procedure")
         val address = page ?: canonical
-        val result = engine.catalog(address, snapshot.candidates(), progress)
+        val result = engine.catalog(address, if(forceRepair)emptyList() else snapshot.candidates(), progress)
         if(address!=canonical)checkNotNull(snapshot){"Verify the provider's first page before pagination"}
+        if(forceRepair){
+            progress("Verifying complete selected original route")
+            val sample=result.entries.firstOrNull()?:throw AdapterException("No original selection found")
+            val recipe=result.routes.getValue(sample.url)
+            val selected=engine.album(canonical,sample.url,listOf(recipe))
+            check(selected.originals.isNotEmpty()&&selected.recipe.kind==recipe.kind&&
+                selected.recipe.fileArea==recipe.fileArea){"Learned procedure did not reproduce a complete selection"}
+        }
         val stored=AdaptiveRecipeHistory.verifiedCatalog(context,id,canonical,snapshot,
             result.recipe,result.routes.values.toList(),result.samples)
+        if(forceRepair)check(stored.current==result.recipe){
+            "A newer provider procedure was installed; reopen the website and retry"
+        }
         val entity = SourceEntity(source, id, result.title, canonical, "site")
         return IndexedCatalog(entity,result.entries,result.next,result.recipe.kind,stored.revision,
             result.samples,result.recipe.fileArea,result.routes)

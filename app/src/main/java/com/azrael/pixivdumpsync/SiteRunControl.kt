@@ -112,6 +112,11 @@ object SiteRunControl {
                 "BOOKS","COMICS") || !SourceIndexParser.safe(address) ||
             ProviderRetirement.isRetired(address))return false
         val app=context.applicationContext
+        val source=currentSource(app,address,area)
+        if(source?.adapter==AdaptiveProviderActions.ADAPTER){
+            AdaptiveProviderActions.backfill(app,source.url)
+            return true
+        }
         if(active.containsKey(key(address)))return false
         changeRequest(app,area,address,true)
         app.getSharedPreferences(PREFS,0).edit()
@@ -134,6 +139,9 @@ object SiteRunControl {
             error("Retired provider; saved originals and history remain")
         if(stop() || !AppPower.enabled(context))return false
         var source=currentSource(context,address,area)
+        check(source?.adapter!=AdaptiveProviderActions.ADAPTER){
+            "Website now uses the verified adaptive download route; reopen its controls"
+        }
         val generic=source?.adapter=="generic" ||
             (source==null && area !in setOf("ADULT","HENTAI","VIDEOS","CREATORS"))
         val target=source?.url?:address

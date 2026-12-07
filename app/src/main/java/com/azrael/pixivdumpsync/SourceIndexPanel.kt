@@ -92,6 +92,8 @@ object SourceIndexPanel {
                     }
                 },LinearLayout.LayoutParams(0,-2,1f))
                 card.addView(commands,ui.lp(a,6))
+                if(AdaptiveProviderActions.canRepair(site))
+                    card.addView(ui.action(a,"Adapt downloads",false){adaptRegistered(a,site,refresh)},ui.lp(a,5))
                 val sync=Switch(a).apply{
                     text="Sync new"
                     textSize=12f;setTextColor(ui.secondary)
@@ -121,6 +123,29 @@ object SourceIndexPanel {
                 surface.addView(card,ui.lp(a,7))
             }
         }
+    }
+
+    private fun adaptRegistered(a:Activity,site:IndexedSource,onSuccess:()->Unit={}){
+        if(!AdaptiveProviderActions.canRepair(site))return
+        AlertDialog.Builder(a).setTitle("Adapt downloads")
+            .setMessage("Verify a fresh extraction procedure for "+site.name+" in "+
+                (AdaptiveProviderRouting.modules[site.area]?:site.area)+
+                ". Existing files and download history remain. No automatic download is started.")
+            .setNegativeButton("Cancel",null)
+            .setPositiveButton("Adapt"){_,_->
+                Toast.makeText(a,"Checking website original routes",Toast.LENGTH_SHORT).show()
+                thread(name="nexus-adapt-registered-provider"){
+                    val result=runCatching{AdaptiveProviderActions.repairExisting(a.applicationContext,site)}
+                    a.runOnUiThread{
+                        if(!a.isFinishing&&!a.isDestroyed){
+                            Toast.makeText(a,result.fold(
+                                {"Verified procedure v"+it.revision+" · "+it.entries.size+" selections indexed. Choose an original or Backfill."},
+                                {it.message?:"Provider adaptation failed"}),Toast.LENGTH_LONG).show()
+                            if(result.isSuccess)onSuccess()
+                        }
+                    }
+                }
+            }.show()
     }
 
     private fun renderLive(a:Activity,parent:LinearLayout,
@@ -197,8 +222,11 @@ object SourceIndexPanel {
     ){
         // Adaptive providers are shown directly in Nexus's specialist
         // module via renderAdaptive. Keep donor/native sections distinct.
-        val sources=areas.flatMap{SourceIndex.status(a,it)}
-            .filter{it.adapter!=AdaptiveProviderActions.ADAPTER}.distinctBy{it.url}
+        val moduleSources=areas.flatMap{SourceIndex.status(a,it)}.distinctBy{it.url}
+        val adaptiveHosts=moduleSources.filter{it.adapter==AdaptiveProviderActions.ADAPTER}
+            .map{SiteControls.key(it.url)}.toSet()
+        val sources=moduleSources.filter{it.adapter!=AdaptiveProviderActions.ADAPTER&&
+            SiteControls.key(it.url) !in adaptiveHosts}
         val sourceUrls=sources.mapTo(hashSetOf()){it.url}
         val items=areas.flatMap{SourceIndex.items(a,it,500)}
             .filter{it.source in sourceUrls&&AsterionAdultHub.realMedia(it)}
@@ -336,6 +364,7 @@ object SourceIndexPanel {
             val pref=a.getSharedPreferences("asterion_cosplay_manager",0)
             val key="websites_expanded"
             val approved=AlohaSources.by(AlohaArea.COSPLAY)
+                .filter{SiteControls.key(it.url) !in adaptiveHosts}
             val registered=sources.groupBy{SiteControls.key(it.url)}
             val manager=LinearLayout(a).apply{orientation=LinearLayout.VERTICAL}
             fun repaint(){
@@ -400,6 +429,8 @@ object SourceIndexPanel {
                     }
                 },LinearLayout.LayoutParams(0,-2,1f))
                 tile.addView(actions,ui.lp(a,6))
+                if(record!=null&&AdaptiveProviderActions.canRepair(record))
+                    tile.addView(ui.action(a,"Adapt downloads",false){adaptRegistered(a,record,refresh)},ui.lp(a,5))
                 if(!record?.error.isNullOrBlank()){
                     tile.addView(ui.text(a,record?.error.orEmpty().take(125),
                         11f,ui.danger),ui.lp(a,4))
@@ -500,6 +531,7 @@ object SourceIndexPanel {
             setPadding(ui.px(a,8),ui.px(a,8),ui.px(a,8),ui.px(a,8))
             clipToPadding=false
         }
+        lateinit var statusDialog:AlertDialog
         list.adapter=object:BaseAdapter(){
             override fun getCount()=sites.size
             override fun getItem(position:Int):Any=sites[position]
@@ -507,7 +539,8 @@ object SourceIndexPanel {
             override fun getView(position:Int,convertView:android.view.View?,
                                  parent:android.view.ViewGroup?):android.view.View{
                 val (host,group)=sites[position]
-                val site=group.firstOrNull{it.adapter=="native"}?:group.first()
+                val site=group.firstOrNull{it.adapter==AdaptiveProviderActions.ADAPTER}
+                    ?:group.firstOrNull{it.adapter=="native"}?:group.first()
                 val name=if(host=="4khd.com")"4KHD" else
                     AlohaSources.all.firstOrNull{SiteControls.key(it.url)==host}
                         ?.name?:site.name
@@ -561,7 +594,9 @@ object SourceIndexPanel {
                             Toast.LENGTH_SHORT).show()
                         thread(name="asterion-check-provider"){
                         val result=runCatching{
-                            if(site.area=="COSPLAY" &&
+                            if(site.adapter==AdaptiveProviderActions.ADAPTER)
+                                AdaptiveProviderActions.backfill(a,site.url)
+                            else if(site.area=="COSPLAY" &&
                                 AlohaSources.by(AlohaArea.COSPLAY).any{
                                     SiteControls.key(it.url)==host
                                 })
@@ -597,6 +632,13 @@ object SourceIndexPanel {
                         leftMargin=ui.px(a,8)
                     })
                 root.addView(commands,ui.lp(a,5))
+                if(AdaptiveProviderActions.canRepair(site))
+                    root.addView(ui.action(a,"Adapt downloads",false){
+                        adaptRegistered(a,site){
+                            statusDialog.dismiss()
+                            showStatus(a,areas,label)
+                        }
+                    },ui.lp(a,5))
                 return root
             }
         }
@@ -604,7 +646,8 @@ object SourceIndexPanel {
         // synchronous source rescan on every setting change.
         val maxHeight=(a.resources.displayMetrics.heightPixels*0.67f).toInt()
         list.layoutParams=LinearLayout.LayoutParams(-1,maxHeight)
-        AlertDialog.Builder(a).setTitle(label+" · "+sites.size+" sites")
-            .setView(list).setPositiveButton("Close",null).show()
+        statusDialog=AlertDialog.Builder(a).setTitle(label+" · "+sites.size+" sites")
+            .setView(list).setPositiveButton("Close",null).create()
+        statusDialog.show()
     }
 }

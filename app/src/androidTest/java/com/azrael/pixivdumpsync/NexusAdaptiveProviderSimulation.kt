@@ -193,6 +193,49 @@ internal object NexusAdaptiveProviderSimulation {
         }
     }
 
+    private fun explicitRegisteredProviderRepair(context:Context){
+        val seed="https://adaptive-repair-fixture.example/"+java.util.UUID.randomUUID()+"/"
+        val foreign=seed+"foreign-source/"
+        val first=seed+"original"
+        val untouched=seed+"legacy"
+        val collision=foreign+"owned"
+        val now=System.currentTimeMillis()
+        fun candidate(url:String)=IndexedItem(url,"Verified file",null,seed,"BOOKS","provider_file",now,false)
+        SourceIndexDb(context).use{db->
+            try{
+                db.add(seed,"Existing provider","BOOKS","native")
+                db.add(foreign,"Other provider","BOOKS","native")
+                db.upsert(IndexedItem(first,"Previously indexed",null,seed,"BOOKS","original",now,false))
+                db.markQueued(first)
+                db.upsert(IndexedItem(untouched,"Existing history",null,seed,"BOOKS","original",now,false))
+                db.upsert(IndexedItem(collision,"Foreign original",null,foreign,"BOOKS","original",now,false))
+                val before=db.sources().single{it.url==seed}
+                check(runCatching{db.commitAdaptivePage(seed,"Existing provider","BOOKS",
+                    listOf(candidate(first)),register=true,rootObserved=true)}.isFailure)
+                check(runCatching{db.commitAdaptivePage(seed,"Existing provider","BOOKS",
+                    listOf(candidate(collision)),register=true,rootObserved=true,repairExpected=before)}.isFailure)
+                check(db.sources().single{it.url==seed}.adapter=="native")
+                check(db.commitAdaptivePage(seed,"Existing provider","BOOKS",
+                    listOf(candidate(first),candidate(collision)),register=true,rootObserved=true,repairExpected=before))
+                val after=db.sources().single{it.url==seed}
+                check(after.adapter=="adaptive"&&after.area=="BOOKS"&&after.historyEpoch>before.historyEpoch)
+                check(db.admittedAdaptiveItems(seed,listOf(first,collision)).single().let{it.url==first&&it.queued})
+                check(db.forSource(seed,100).any{it.url==untouched&&it.kind=="original"})
+                check(db.forSource(foreign,100).any{it.url==collision&&it.kind=="original"})
+                check(!db.commitAdaptivePage(seed,"Existing provider","BOOKS",
+                    listOf(candidate(first)),register=true,rootObserved=true,repairExpected=before))
+                db.setAdapter(seed,"native")
+                db.migrateArea(seed,"VIDEOS")
+                check(db.sources().single{it.url==seed}.let{it.adapter=="adaptive"&&it.area=="BOOKS"})
+            }finally{
+                db.writableDatabase.delete("adaptive_acquisition","source=?",arrayOf(seed))
+                db.writableDatabase.delete("adaptive_history_pages","source=?",arrayOf(seed))
+                db.writableDatabase.delete("entries","source IN (?,?)",arrayOf(seed,foreign))
+                db.writableDatabase.delete("sources","url IN (?,?)",arrayOf(seed,foreign))
+            }
+        }
+    }
+
     private fun durableHistory(context:Context){
         val seed="https://adaptive-history-fixture.example/"+java.util.UUID.randomUUID()+"/"
         val second=seed+"?page=2"
@@ -296,7 +339,8 @@ internal object NexusAdaptiveProviderSimulation {
                 recovered.recipe, recovered.samples)
             check(rolledBack.current == initial.recipe && rolledBack.previous == replacement.recipe)
             durableHistory(context)
-        moduleRegistration(context)
+            moduleRegistration(context)
+            explicitRegisteredProviderRepair(context)
             durableAcquisition(context)
             status("ADAPTIVE_PROVIDER_RECIPE_AND_ORIGINAL_OK")
         } finally {

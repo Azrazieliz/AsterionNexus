@@ -238,8 +238,10 @@ class SourceIndexDb(context:Context):
         val db=writableDatabase
         db.beginTransactionNonExclusive()
         try{
-            db.execSQL("UPDATE sources SET area=? WHERE url=? AND area<>?",arrayOf(area,url,area))
-            db.execSQL("UPDATE entries SET area=? WHERE source=? AND area<>?",arrayOf(area,url,area))
+            db.execSQL("UPDATE sources SET area=? WHERE url=? AND area<>? AND adapter<>'adaptive'",arrayOf(area,url,area))
+            db.execSQL("""UPDATE entries SET area=? WHERE source=? AND area<>?
+                AND EXISTS (SELECT 1 FROM sources s WHERE s.url=entries.source AND s.adapter<>'adaptive')""",
+                arrayOf(area,url,area))
             db.setTransactionSuccessful()
         }finally{db.endTransaction()}
     }
@@ -334,7 +336,7 @@ class SourceIndexDb(context:Context):
         require(adapter in setOf("native","generic"))
         writableDatabase.update("sources",ContentValues().apply{
             put("adapter",adapter)
-        },"url=?",arrayOf(url))
+        },"url=? AND adapter<>'adaptive'",arrayOf(url))
     }
     fun enable(url:String,value:Boolean){
         val v=ContentValues().apply{put("enabled",if(value)1 else 0)}
@@ -361,9 +363,12 @@ class SourceIndexDb(context:Context):
         url:String,name:String,area:String,items:List<IndexedItem>,
         register:Boolean=false,history:AdaptiveHistoryStep?=null,
         rootObserved:Boolean=false,firstNext:String?=null,
-        allowAdditionalAreas:Boolean=false,allowDisabledHistory:Boolean=false
+        allowAdditionalAreas:Boolean=false,allowDisabledHistory:Boolean=false,
+        repairExpected:IndexedSource?=null
     ):Boolean{
         require(area in AdaptiveProviderRouting.areas)
+        require(repairExpected==null||register&&rootObserved&&history==null&&
+            repairExpected.url==url&&repairExpected.area==area&&items.isNotEmpty())
         require(!rootObserved||register&&history==null)
         require(firstNext==null||rootObserved&&firstNext!=url&&
             com.azrael.galleryflow.AdaptiveProviderUrl.sameProvider(url,firstNext))
@@ -374,7 +379,7 @@ class SourceIndexDb(context:Context):
         val db=writableDatabase
         db.beginTransactionNonExclusive()
         try{
-            if(register){
+            if(register&&repairExpected==null){
                 db.insertWithOnConflict("sources",null,ContentValues().apply{
                     put("url",url);put("name",name);put("area",area)
                     put("adapter",AdaptiveProviderActions.ADAPTER)
@@ -387,14 +392,18 @@ class SourceIndexDb(context:Context):
                 if(c.moveToFirst())State(c.getString(0),c.getString(1),c.getString(2),
                     c.getInt(3)==1,c.getLong(4),c.getInt(5)==1)else null
             }?:return false
+            if(repairExpected!=null && (state.adapter!=repairExpected.adapter||
+                state.area!=repairExpected.area||state.epoch!=repairExpected.historyEpoch))return false
             if(state.adapter!=AdaptiveProviderActions.ADAPTER){
-                check(register && state.adapter=="generic"){"A native source already owns this provider"}
+                check(register && (state.adapter=="generic"||repairExpected!=null)){
+                    "A native source already owns this provider; use explicit adaptation"
+                }
             }
             if(!register&&!allowAdditionalAreas&&state.area!=area)
                 throw IllegalStateException("Provider page belongs to a different content module; retained ownership unchanged")
             // Existing adaptive registrations have one physical identity and
             // history cursor. The primary area is not a blanket item label.
-            val promotedProvider=state.adapter!="adaptive"||(register&&state.area!=area)
+            val promotedProvider=state.adapter!="adaptive"||(register&&state.area!=area)||repairExpected!=null
             if(promotedProvider){
                 // Old generic offsets or differently classified history
                 // cannot be resumed as the verified provider's page cursor.
@@ -416,6 +425,7 @@ class SourceIndexDb(context:Context):
                 db.execSQL("UPDATE sources SET area=?,adapter='adaptive' WHERE url=?",arrayOf(area,url))
             }
             var fresh=0
+            var admittedRepair=0
             for(item in items){
                 val row=ContentValues().apply{
                     put("url",item.url);put("source",url);put("title",item.title.take(220))
@@ -436,7 +446,7 @@ class SourceIndexDb(context:Context):
                         // Never steal an existing native or other source's
                         // canonical route. Retain its queued/retry receipts.
                         route.remove("source");route.remove("discovery_only")
-                        val existingFilter=if(state.adapter=="generic")
+                        val existingFilter=if(state.adapter=="generic"||repairExpected!=null)
                             "url=? AND source=?" else
                             "url=? AND source=? AND kind IN ('provider_album','provider_video','provider_file')"
                         db.update("entries",route,existingFilter,arrayOf(item.url,url))
@@ -449,6 +459,13 @@ class SourceIndexDb(context:Context):
                 db.execSQL("""INSERT OR IGNORE INTO adaptive_acquisition(source,url)
                     SELECT source,url FROM entries WHERE source=? AND url=? AND discovery_only=0
                       AND kind IN ('provider_album','provider_video','provider_file')""",arrayOf(url,item.url))
+                if(repairExpected!=null && db.rawQuery("""SELECT 1 FROM entries
+                    WHERE source=? AND url=? AND area=? AND discovery_only=0
+                    AND kind IN ('provider_album','provider_video','provider_file')""",
+                    arrayOf(url,item.url,area)).use{it.moveToFirst()})admittedRepair++
+            }
+            check(repairExpected==null||admittedRepair>0){
+                "No verified selection belongs to this provider; existing route retained"
             }
             db.execSQL("UPDATE sources SET discovered=discovered+?,last_check=? WHERE url=?",
                 arrayOf(fresh,System.currentTimeMillis(),url))
