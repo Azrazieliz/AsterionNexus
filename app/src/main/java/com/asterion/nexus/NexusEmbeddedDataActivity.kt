@@ -75,6 +75,12 @@ class NexusEmbeddedDataActivity:ComponentActivity(){
                                     .put("purposes",JSONArray(s.purposes))).getJSONObject("snapshot")}
                                 pins=(pins.filterNot{it.getString("id")==pin.getString("id")}+pin)
                             }}){Text("Prepare or recover verified snapshot")}
+                            if(s.canonicalRead)TextButton(enabled=!busy,onClick={work{
+                                val pin=withContext(Dispatchers.IO){host.call("begin",JSONObject()
+                                    .put("query",JSONObject().put("collectionId",s.id).put("verifiedOnly",true).put("legacyMigration",true))
+                                    .put("purposes",JSONArray(s.purposes))).getJSONObject("snapshot")}
+                                pins=(pins.filterNot{it.getString("id")==pin.getString("id")}+pin)
+                            }}){Text("Prepare or recover legacy Knowledge migration source")}
                         }
                     }
                 }
@@ -95,6 +101,7 @@ class NexusEmbeddedDataActivity:ComponentActivity(){
                         Column(Modifier.padding(10.dp)){
                             Text("Pinned "+pin.getLong("assetCount")+" verified originals")
                             Text("Revision "+pin.getString("revision").take(16))
+                            if(pin.has("migrationRevision"))Text("Legacy source records: "+pin.getLong("migrationCount")+" (not yet migrated)")
                             TextButton(enabled=!busy,onClick={work{
                                 withContext(Dispatchers.IO){host.call("release",JSONObject().put("snapshot",pin))}
                                 pins=pins.filterNot{it.getString("id")==pin.getString("id")}

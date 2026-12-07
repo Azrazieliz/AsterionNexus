@@ -92,10 +92,15 @@ internal object NexusCorpusSnapshots {
         }
     }
     private fun validateQuery(scope:NexusCorpusConsent.Scope,query:JSONObject){
-        P.keys(query,setOf("collectionId","verifiedOnly","mime","minimumRating","maximumRating","canonicalId","tagId","baselineSnapshotId"))
+        P.keys(query,setOf("collectionId","verifiedOnly","mime","minimumRating","maximumRating","canonicalId","tagId","baselineSnapshotId","legacyMigration","snapshotRequestId"))
         P.require(P.text(query,"collectionId",64)==scope.id,"PERMISSION","Explicit collection selection required")
         P.require(query.opt("verifiedOnly")==true,"UNSUPPORTED",
             "This producer currently supports registered SHA-256-verified originals only")
+        if(query.has("snapshotRequestId"))P.require(P.uuid.matches(P.text(query,"snapshotRequestId",64)),"SCHEMA","Invalid preparation request identity")
+        if(query.has("legacyMigration")){
+            P.require(query.opt("legacyMigration")==true&&scope.canonicalRead,"PERMISSION","Explicit legacy migration permission required")
+            P.require(!query.has("baselineSnapshotId"),"UNSUPPORTED","Prepare full migration records, not an incremental migration")
+        }
         if(query.has("baselineSnapshotId"))P.require(P.uuid.matches(P.text(query,"baselineSnapshotId",64)),"SCHEMA","Invalid historical baseline")
         if(query.has("mime"))P.require(P.text(query,"mime",128).matches(Regex("^[a-zA-Z0-9.+-]+/([a-zA-Z0-9.+-]+|\\*)$")),
             "SCHEMA","Invalid MIME filter")
@@ -107,7 +112,7 @@ internal object NexusCorpusSnapshots {
             P.text(query,key,256)
         }
     }
-    private fun comparisonQuery(query:JSONObject)=P.copy(query).apply{remove("baselineSnapshotId")}
+    private fun comparisonQuery(query:JSONObject)=P.copy(query).apply{remove("baselineSnapshotId");remove("snapshotRequestId")}
     private fun baseline(c:Context,p:NexusPartnerBridge.Partner,scope:NexusCorpusConsent.Scope,query:JSONObject):Lease?{
         if(!query.has("baselineSnapshotId"))return null
         val old=currentLease(c,p,P.text(query,"baselineSnapshotId",64))
@@ -249,6 +254,7 @@ internal object NexusCorpusSnapshots {
         db.execSQL("CREATE TABLE assets(ordinal INTEGER PRIMARY KEY,asset_id TEXT NOT NULL UNIQUE,payload TEXT NOT NULL,kind TEXT NOT NULL,account TEXT NOT NULL,fs_id INTEGER NOT NULL,path TEXT NOT NULL,md5 TEXT NOT NULL,location_id INTEGER NOT NULL)")
         db.execSQL("CREATE TABLE taxonomy(ordinal INTEGER PRIMARY KEY,entry_id TEXT NOT NULL UNIQUE,payload TEXT NOT NULL)")
         db.execSQL("CREATE TABLE changes(ordinal INTEGER PRIMARY KEY,payload TEXT NOT NULL)")
+        db.execSQL("CREATE TABLE migration(ordinal INTEGER PRIMARY KEY,payload TEXT NOT NULL)")
         db.execSQL("CREATE TABLE metadata(key TEXT PRIMARY KEY,value TEXT NOT NULL)")
         return db
     }
@@ -267,7 +273,8 @@ internal object NexusCorpusSnapshots {
         var snapshot:SQLiteDatabase?=null
         var source:SQLiteDatabase?=null
         var fusionDb:SQLiteDatabase?=null
-        var assetCount=0L;var taxonomyCount=0L;var totalBytes=0L;var changeCount=0L
+        var assetCount=0L;var taxonomyCount=0L;var totalBytes=0L;var changeCount=0L;var migrationCount=0L
+        var migrationRevision:String?=null
         val historical=baseline(c,ownerOf(state),scope,query)
         val assetDigest=MessageDigest.getInstance("SHA-256")
         val taxonomyDigest=MessageDigest.getInstance("SHA-256")
@@ -283,10 +290,10 @@ internal object NexusCorpusSnapshots {
             try{
                 fun charge(raw:String){
                     val n=P.utf8(raw).size
-                    P.require(n<=P.MAX_REPLY-4096,"RESOURCE","An individual metadata record exceeds the v1 Binder page limit")
+                    P.require(n<=256*1024-8192,"RESOURCE","An individual metadata record exceeds the v1 Binder page limit")
                     totalBytes=Math.addExact(totalBytes,n.toLong()+512)
                     P.require(totalBytes<=MAX_SNAPSHOT_BYTES,"RESOURCE","Snapshot metadata storage budget exhausted")
-                    if((assetCount+taxonomyCount)%128L==0L){
+                    if((assetCount+taxonomyCount+migrationCount+changeCount)%128L==0L){
                         stopIfNeeded(c,state,stop)
                         P.require(temporary.parentFile!!.usableSpace>32L*1024*1024,"RESOURCE","Insufficient phone storage for pinned metadata")
                     }
@@ -301,6 +308,15 @@ internal object NexusCorpusSnapshots {
                         taxonomyCount++
                     }
                     taxonomyRevision=P.hex(taxonomyDigest.digest())
+                }
+                if(query.optBoolean("legacyMigration")){
+                    val migrationDigest=MessageDigest.getInstance("SHA-256")
+                    NexusLegacyKnowledgeSource.forEachRecord(c,checkNotNull(fusionDb),{stopIfNeeded(c,state,stop)}){entry->
+                        val encoded=P.canonical(entry);charge(encoded);feed(migrationDigest,encoded)
+                        out.execSQL("INSERT INTO migration VALUES(?,?)",arrayOf(migrationCount,encoded))
+                        migrationCount++
+                    }
+                    migrationRevision=P.hex(migrationDigest.digest())
                 }
                 val rows=if(scope.kind=="terabox")reg.rawQuery(
                     "SELECT r.fs_id,r.path,r.remote_md5,r.sha256,r.bytes,o.mime,r.verified_at,f.score,f.updated_at "+
@@ -344,7 +360,7 @@ internal object NexusCorpusSnapshots {
                         if(query.has("minimumRating")&&(rating==null||rating<query.getInt("minimumRating")))continue
                         if(query.has("maximumRating")&&(rating==null||rating>query.getInt("maximumRating")))continue
                         val assetId=if(cloud)"terabox:"+P.digest(scope.account)+":"+fsId else if(device)NexusCorpusDevice.assetId(scope.root,path) else "registry-location:"+location
-                        val revision=P.digest(assetId+":"+sha+":"+bytes+":"+md5+if(device)":"+cursor.getLong(9) else "")
+                        val revision=P.digest(assetId+":"+sha+":"+bytes+":"+md5+(if(device)":"+cursor.getLong(9) else ""))
                         val meta=JSONObject().put("displayName",label).put("sourceKind",if(cloud)"terabox" else if(device)"device-tree" else cursor.getString(2))
                             .put("verifiedAtEpochMs",cursor.getLong(6)).put("verificationStatus","registered-byte-verified")
                             .put("ratingStatus",if(rating==null)"unrated" else "owner-rated")
@@ -401,7 +417,7 @@ internal object NexusCorpusSnapshots {
             fusionHelper?.close();sourceHelper.close();snapshot?.close()
         }
         stopIfNeeded(c,state,stop)
-        val revision=P.digest(P.hex(assetDigest.digest())+":"+taxonomyRevision)
+        val revision=P.digest(P.hex(assetDigest.digest())+":"+taxonomyRevision+(migrationRevision?.let{":"+it}?:""))
         val now=System.currentTimeMillis()
         val pin=JSONObject().put("id",id).put("revision",revision).put("taxonomyRevision",taxonomyRevision)
             .put("queryDigest",state.getString("queryDigest")).put("assetCount",assetCount)
@@ -410,6 +426,7 @@ internal object NexusCorpusSnapshots {
             .put("purposes",state.getJSONArray("purposes"))
             .put("expiresAtEpochMs",minOf(scope.expires,state.getLong("retainUntil"),now+P.LEASE))
             .put("coverage","registered-verified-originals")
+        if(migrationRevision!=null)pin.put("migrationRevision",migrationRevision).put("migrationCount",migrationCount)
         if(historical!=null)pin.put("baselineRevision",historical.pin.getString("revision"))
         synchronized(this){
             stopIfNeeded(c,state,stop)
@@ -526,15 +543,17 @@ internal object NexusCorpusSnapshots {
     }
     fun page(c:Context,lease:Lease,body:JSONObject,kind:String,budget:Int):JSONObject{
         val pin=lease.pin;val id=pin.getString("id")
-        val taxonomy=kind=="taxonomy"
-        if(taxonomy)P.require(lease.scope.canonicalRead,"PERMISSION","Canonical read access was not approved")
-        val count=if(taxonomy)lease.state.getLong("taxonomyCount") else pin.getLong("assetCount")
+        val taxonomy=kind=="taxonomy";val migration=kind=="migration"
+        if(taxonomy||migration)P.require(lease.scope.canonicalRead,"PERMISSION","Canonical read access was not approved")
+        if(migration)P.require(pin.has("migrationRevision"),"PERMISSION","This snapshot does not contain approved migration records")
+        val count=when{taxonomy->lease.state.getLong("taxonomyCount");migration->pin.getLong("migrationCount");else->pin.getLong("assetCount")}
         val first=P.ordinal(pin,lease.state.getString("cursorSecret"),kind,body.opt("cursor"))
         val limit=P.integer(body,"limit",1,P.MAX_PAGE.toLong()).toInt()
         P.require(first<=count,"CURSOR","Cursor outside retained snapshot")
         val rows=JSONArray()
         val result=JSONObject().put("snapshot",pin).put("first",first)
-            .put(if(taxonomy)"entries" else "assets",rows)
+            .put(if(taxonomy||migration)"entries" else "assets",rows)
+        if(migration)result.put("migrationRevision",pin.getString("migrationRevision")).put("authorityTransfer",false)
         open(c,id).use{db->
             if(taxonomy){
                 result.put("taxonomyRevision",pin.getString("taxonomyRevision"))
@@ -546,7 +565,7 @@ internal object NexusCorpusSnapshots {
                 }
             }
             var used=P.utf8(result.toString()).size+1024
-            db.rawQuery("SELECT ordinal,payload FROM "+(if(taxonomy)"taxonomy" else "assets")+
+            db.rawQuery("SELECT ordinal,payload FROM "+(when{taxonomy->"taxonomy";migration->"migration";else->"assets"})+
                 " WHERE ordinal>=? ORDER BY ordinal LIMIT ?",arrayOf(first.toString(),limit.toString())).use{cursor->
                 while(cursor.moveToNext()){
                     P.require(cursor.getLong(0)==first+rows.length(),"INTEGRITY","Snapshot ordinal gap")
