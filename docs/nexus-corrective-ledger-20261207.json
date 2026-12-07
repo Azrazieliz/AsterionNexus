@@ -3,12 +3,12 @@
   "recorded_date": "2026-12-07",
   "branch": "work/nexus-production-correction-20261206",
   "starting_checkpoint": "7b8e30bccc38824171794af904583e063e34c8f7",
-  "code_candidate": "a0b3b0f1afc0bb1c0566f132c51746c7d895f781",
+  "code_candidate": "820545ef7b48f087e457e951c061900eb61b5eee",
   "release_ready": false,
   "completion": false,
   "owner_accepted": false,
   "authority": "Asterion_Nexus_Complete_Corrective_Roadmap.md; newest explicit owner directive controls",
-  "status_note": "Open means current correction/acceptance still unestablished, not proof every historical implementation is absent. Current change associations are partial evidence, not closure. Older accepted evidence remains in the immutable baseline registers. Source-only hold is binding: further corrections are not evidence of compilation, regression or physical acceptance; no issues are closed.",
+  "status_note": "Owner directed continuation of Home/contextual interactions, persistent media caching, specialist readers/editors only. Core recognition, Review and organisation are held pending Asterion Files. Prior acquisition terminology corrected without inventing features. Source corrections only; no new build, test execution, APK or deployment.",
   "source_registers": [
     {
       "path": "docs/nexus-execution-evidence-20261202.json",
@@ -107,7 +107,7 @@
   "workstreams": [
     {
       "scope": "A",
-      "status": "open",
+      "status": "open_outside_current_pass",
       "changes": [
         "C1",
         "C3",
@@ -117,63 +117,77 @@
     },
     {
       "scope": "B",
-      "status": "open",
+      "status": "open_outside_current_pass",
       "changes": [
         "C5",
         "C8"
       ],
-      "remaining": "Full relevance/recall, all external provider routes, creator identity, suggestions and efficient Pixiv/X import; source-only corrections not validated."
+      "remaining": "Discovery of cosplay models and source-specific artists/accounts, not a standalone Creators module. Prior Pixiv/X import means retrieving authorized existing followed accounts only, not account migration or login import. Full relevance, actual discovery coverage and source-specific following still unverified."
     },
     {
       "scope": "C",
-      "status": "open",
+      "status": "open_outside_current_pass",
       "changes": [
         "C3"
       ],
-      "remaining": "Downloads actual job/publication/recovery acceptance; live remote-original retest not executed, knowledge/identity synchronization and RC08 outstanding."
+      "remaining": "Download integrity including internal verified TeraBox storage and interruption recovery, not a separate publication feature. Remote original retrieval and RC08 outstanding; no new acquisition changes in current pass."
     },
     {
       "scope": "D",
       "status": "open",
       "changes": [
         "C2",
-        "C4"
+        "C4",
+        "C9",
+        "C11",
+        "C12",
+        "C16",
+        "C17"
       ],
-      "remaining": "All control-route checks, actual native file open, Home composition, nested navigation/gesture and physical acceptance."
+      "remaining": "Home and native entry source corrections made; actual device visual acceptance, every local action route, backstack and reentry state audit remain open."
     },
     {
       "scope": "E",
       "status": "open",
       "changes": [
         "C3",
-        "C4"
+        "C4",
+        "C10",
+        "C11",
+        "C17"
       ],
-      "remaining": "Shared previews and geometry across all surfaces, actual Samsung cache/detail/metadata gestures and performance."
+      "remaining": "Shared derived-cache capacity and stable geometry corrected at source. Cold/warm original detail, all inherited renderers, measured aspect/preview persistence, physical gesture verification and performance remain open. Canonical recognition metadata held."
     },
     {
       "scope": "F",
       "status": "open",
       "changes": [
-        "C4"
+        "C4",
+        "C12",
+        "C13",
+        "C14",
+        "C17"
       ],
-      "remaining": "Selective book covers, native reader, playback, assembly and translation."
+      "remaining": "Selective EPUB cover, raster continuous reader, playback mode and selected episode editing corrected at source. Reflowable EPUB continuous orientation, unsupported cloud RAR cover, real playback/assembly, translation and full physical acceptance remain open."
     },
     {
       "scope": "G",
       "status": "open",
       "changes": [
-        "C4"
+        "C4",
+        "C15",
+        "C16"
       ],
-      "remaining": "Technical specialist parity and bridge verification."
+      "remaining": "Multiple native office edits and direct file routing corrected at source. Document fidelity, audio, archives, 3D, conversion, translation, package legacy workspace and bridges specialist parity remain open. No future Asterion Files work."
     },
     {
       "scope": "H",
-      "status": "open",
+      "status": "on_hold_owner_pending_asterion_files",
       "changes": [
         "C6",
         "C7"
       ],
-      "remaining": "Actual Core/Fusion metadata intake, inference, Review original/region actions and organization corrections remain incomplete; separate owner automation modifications not supplied; no future architecture integration."
+      "remaining": "Owner explicitly suspended Core recognition, Review and organisation pending Asterion Files. Preserve prior source, data and evidence. No replacement engine or interim integration."
     }
   ],
   "source_changes": [
@@ -319,6 +333,150 @@
         "Empty-admitted-page identity and existing live-fixture assertion authored; source contract anchor updated at a0b3b0f1afc0bb1c0566f132c51746c7d895f781; none executed"
       ],
       "limits": "Full website coverage, arbitrary provider server-side search, all media types and native live acquisition remain open."
+    },
+    {
+      "id": "C9",
+      "commit": "d475aa0bc66948a783a1fc167b152f508ad756bd",
+      "scope": "Home uses scoped frequency-ranked actual folder visits, retained reading/watching continuation, current transfer counts, available recommendations and customizable media sections. Standalone Creators navigation removed.",
+      "files": [
+        "app/src/main/java/com/asterion/nexus/NexusFolderVisits.kt",
+        "app/src/main/java/com/asterion/nexus/NexusLibraryHome.kt",
+        "app/src/main/java/com/asterion/nexus/NexusPremiumHomeActivity.kt",
+        "app/src/main/java/com/asterion/nexus/NexusCloudMediaPane.kt",
+        "app/src/test/java/com/asterion/nexus/NexusFolderVisitsTest.kt",
+        "scripts/test_unified_nexus_contract.py"
+      ],
+      "tests": [
+        "NexusFolderVisitsTest authored, not executed"
+      ],
+      "limits": "Actual owner Home composition and navigation acceptance, all route audit and real recommendation quality remain open.",
+      "status": "implemented/unverified"
+    },
+    {
+      "id": "C10",
+      "commit": "a00fa8391769e2b018414f43553ac57a288017f5",
+      "scope": "Bound shared derived previews by configured shard capacity; evict expired/temporary and least recently used derived records, preserve current commit and unrelated files, reuse cached quick pixels for upgrade, reject partial decodes.",
+      "files": [
+        "rounder/src/main/java/com/openlocal/office/core/FgDerivedPreviewCache.java",
+        "rounder/src/main/java/com/openlocal/office/core/FgDerivedPreviewRetention.java",
+        "rounder/src/main/java/com/openlocal/office/core/FgRounderOriginalPreviews.java",
+        "app/src/test/java/com/openlocal/office/core/FgDerivedPreviewRetentionTest.java"
+      ],
+      "tests": [
+        "FgDerivedPreviewRetentionTest authored, not executed"
+      ],
+      "limits": "Cold/warm actual throughput, capacity under legacy cache migration, every inherited renderer and physical device responsiveness unverified; old unbounded legacy caches not all reconciled.",
+      "status": "implemented/unverified"
+    },
+    {
+      "id": "C11",
+      "commit": "c88f0ef3f4980aa45e382e3ce155e69a5b7c7439",
+      "scope": "Stable row composition across late preview measurements and appended pages; apply learned geometry on explicit density change/reentry; tap zone gallery pages, orientation-based continuous view, cross-axis contextual file metadata panel and accessibility action.",
+      "files": [
+        "app/src/main/java/com/asterion/nexus/NexusAdaptiveGallery.kt",
+        "app/src/main/java/com/asterion/nexus/NexusGalleryViewer.kt",
+        "app/src/main/java/com/asterion/nexus/NexusImageViewerActivity.kt",
+        "app/src/main/java/com/asterion/nexus/NexusFileDetails.kt",
+        "app/src/main/java/com/asterion/nexus/NexusReaderPagePolicy.java",
+        "app/src/test/java/com/asterion/nexus/NexusStableGalleryTest.kt"
+      ],
+      "tests": [
+        "NexusStableGalleryTest authored, not executed"
+      ],
+      "limits": "Actual aspect ratio premeasurement on cold restart incomplete; metadata deliberately technical and existing file rating only until Asterion Files; gestures, zoom arbitration and reentry require native verification.",
+      "status": "implemented/unverified"
+    },
+    {
+      "id": "C12",
+      "commit": "c3e294131fa146f518f9a7cef4acccfc661af959",
+      "scope": "Reader overlay uses actual available viewport, no previous/next controls; edge tap navigation and center contextual controls; continuous raster mode automatically follows orientation, rotation restores displayed page. Preserve existing reflow text path.",
+      "files": [
+        "app/src/main/java/com/asterion/nexus/NexusReaderActivity.java",
+        "app/src/main/java/com/asterion/nexus/NexusReaderImageView.kt",
+        "app/src/main/java/com/asterion/nexus/NexusContinuousReader.kt",
+        "app/src/main/java/com/asterion/nexus/NexusAdaptiveGallery.kt"
+      ],
+      "tests": [
+        "Page tap/orientation tests in NexusStableGalleryTest; not executed"
+      ],
+      "limits": "Reflowable EPUB continuous orientation layout not yet implemented; native archive/comic, WebView link interaction and restoration need physical testing.",
+      "status": "implemented/unverified"
+    },
+    {
+      "id": "C13",
+      "commit": "a0a037e654c3b851e1f588acbabd388c0c58d7bd",
+      "scope": "Infer common episode title and numeric order only with supported names; preserve ambiguous order; pass existing selection directly into editable timeline; export controls remain accessible, enforce clip bounds; persist player mode, handle end outside player listener and start next/random original at zero.",
+      "files": [
+        "app/src/main/java/com/asterion/nexus/NexusEpisodeOrder.kt",
+        "app/src/main/java/com/asterion/nexus/NexusVideoCloudEdit.kt",
+        "app/src/main/java/com/asterion/nexus/NexusVideoEditActivity.kt",
+        "app/src/main/java/com/asterion/nexus/NexusEpisodeAssemblyPane.kt",
+        "app/src/main/java/com/asterion/nexus/NexusRounderPlaybackActivity.java",
+        "rounder/src/main/java/com/openlocal/office/core/FgMediaPlayer.java",
+        "app/src/test/java/com/asterion/nexus/NexusEpisodeOrderTest.kt"
+      ],
+      "tests": [
+        "NexusEpisodeOrderTest authored, not executed"
+      ],
+      "limits": "Playback queue remains existing bounded neighbor window; real Cycle/Next/Random playback, assembly output, worker survival, video posters and export performance unverified.",
+      "status": "implemented/unverified"
+    },
+    {
+      "id": "C14",
+      "commit": "deb95b10208762764523bc6e5117d9d75c7b8510",
+      "scope": "Select EPUB cover by bounded container/OPF metadata through seekable archive; reuse existing temporary spool only if available, retain bounded fallback; no unsupported remote RAR/CBR cover download.",
+      "files": [
+        "rounder/src/main/java/com/openlocal/office/core/BookArchive.java",
+        "rounder/src/main/java/com/openlocal/office/core/ReaderCovers.java",
+        "app/src/test/java/com/openlocal/office/core/BookManifestCoverTest.java"
+      ],
+      "tests": [
+        "BookManifestCoverTest authored, not executed"
+      ],
+      "limits": "Actual cover latency/format availability not verified; selective RAR/CBR cover unsupported; existing already-cached suitable cover retained.",
+      "status": "implemented/unverified"
+    },
+    {
+      "id": "C15",
+      "commit": "c739c849ce8d8638188a973a2153dec169fd978b",
+      "scope": "Native DOCX/XLSX/CSV/SDOCX edit session can stage multiple fields and verify all changed fields on reopened independent copy; cancellable opening and controlled save.",
+      "files": [
+        "app/src/main/java/com/asterion/nexus/NexusOfficeEditor.kt"
+      ],
+      "tests": [],
+      "limits": "Actual document fidelity and supported format regression, specialist translation, archive and other editors remain open.",
+      "status": "implemented/unverified"
+    },
+    {
+      "id": "C16",
+      "commit": "e97a28245b3d643b4fc7b9fdc594fc7e421cb32d",
+      "scope": "Native Android ACTION_VIEW entry for granted supported content URIs; route directly to existing specialist handlers; asynchronous metadata read also used by internal Open file; no acquisition or Core workflow.",
+      "files": [
+        "app/src/main/java/com/asterion/nexus/NexusIncomingFileActivity.kt",
+        "app/src/main/java/com/asterion/nexus/NexusFileOpen.java",
+        "app/src/main/java/com/asterion/nexus/NexusPremiumHomeActivity.kt",
+        "app/src/main/AndroidManifest.xml"
+      ],
+      "tests": [],
+      "limits": "External picker routing on actual Samsung, supported format coverage and URI grant propagation still require test. Generic binary and future Asterion Files deliberately not registered.",
+      "status": "implemented/unverified"
+    },
+    {
+      "id": "C17",
+      "commit": "820545ef7b48f087e457e951c061900eb61b5eee",
+      "scope": "Coalesce existing download-state invalidation into live Home counts, stabilize metadata gesture callback, narrow native RAR declaration to actual CBR support, guard paused player end callback.",
+      "files": [
+        "app/src/main/java/com/asterion/nexus/NexusLibraryHome.kt",
+        "app/src/main/java/com/asterion/nexus/NexusGalleryViewer.kt",
+        "app/src/main/java/com/asterion/nexus/NexusIncomingFileActivity.kt",
+        "app/src/main/java/com/asterion/nexus/NexusPremiumHomeActivity.kt",
+        "app/src/main/java/com/asterion/nexus/NexusVideoCloudEdit.kt",
+        "rounder/src/main/java/com/openlocal/office/core/FgMediaPlayer.java",
+        "app/src/main/AndroidManifest.xml"
+      ],
+      "tests": [],
+      "limits": "Source consistency checks only; no compilation, physical execution, or acceptance.",
+      "status": "implemented/unverified"
     }
   ],
   "requirements": [
@@ -449,7 +607,10 @@
       "baseline_remaining": "Source implementation and historical partial evidence exist. Exact-candidate functional regression, owner data/state comparison and applicable physical/visual acceptance remain open.",
       "owner_evidence": "00:30–02:17",
       "current_status": "open",
-      "current_change_ids": [],
+      "current_change_ids": [
+        "C12",
+        "C14"
+      ],
       "physical_device_accepted": false,
       "closed": false
     },
@@ -791,7 +952,9 @@
       "owner_evidence": "Throughout",
       "current_status": "open",
       "current_change_ids": [
-        "C3"
+        "C3",
+        "C10",
+        "C14"
       ],
       "physical_device_accepted": false,
       "closed": false
@@ -911,7 +1074,10 @@
       "baseline_remaining": "Source implementation and historical partial evidence exist. Exact-candidate functional regression, owner data/state comparison and applicable physical/visual acceptance remain open.",
       "owner_evidence": "05:32",
       "current_status": "open",
-      "current_change_ids": [],
+      "current_change_ids": [
+        "C9",
+        "C13"
+      ],
       "physical_device_accepted": false,
       "closed": false
     },
@@ -975,7 +1141,8 @@
       "current_status": "open",
       "current_change_ids": [
         "C2",
-        "C4"
+        "C4",
+        "C11"
       ],
       "physical_device_accepted": false,
       "closed": false
@@ -1447,7 +1614,9 @@
       "baseline_remaining": "Historical emulator receipts verify fixture pixels in native paged/vertical/horizontal CBZ modes. These do not replace exact-candidate reader and owner-archive physical testing.",
       "owner_evidence": "1858 00:22, 00:26; 1862 01:24–01:44 donor comparison",
       "current_status": "open",
-      "current_change_ids": [],
+      "current_change_ids": [
+        "C12"
+      ],
       "physical_device_accepted": false,
       "closed": false
     },
@@ -1695,7 +1864,8 @@
       "current_status": "open",
       "current_change_ids": [
         "C2",
-        "C4"
+        "C4",
+        "C12"
       ],
       "physical_device_accepted": false,
       "closed": false
@@ -6680,7 +6850,10 @@
       "historical_links": "A07, A10, NX-014, NX-032",
       "authority": "https://github.com/Azrazieliz/AsterionNexus/issues/8",
       "current_status": "open",
-      "current_change_ids": [],
+      "current_change_ids": [
+        "C10",
+        "C11"
+      ],
       "physical_device_accepted": false,
       "closed": false
     },
@@ -6692,7 +6865,9 @@
       "historical_links": "A10",
       "authority": "https://github.com/Azrazieliz/AsterionNexus/issues/8",
       "current_status": "open",
-      "current_change_ids": [],
+      "current_change_ids": [
+        "C11"
+      ],
       "physical_device_accepted": false,
       "closed": false
     },
@@ -6716,7 +6891,10 @@
       "historical_links": "A09, A10",
       "authority": "https://github.com/Azrazieliz/AsterionNexus/issues/8",
       "current_status": "open",
-      "current_change_ids": [],
+      "current_change_ids": [
+        "C11",
+        "C12"
+      ],
       "physical_device_accepted": false,
       "closed": false
     },
@@ -6741,7 +6919,8 @@
       "authority": "https://github.com/Azrazieliz/AsterionNexus/issues/8",
       "current_status": "open",
       "current_change_ids": [
-        "C4"
+        "C4",
+        "C13"
       ],
       "physical_device_accepted": false,
       "closed": false
@@ -6754,7 +6933,9 @@
       "historical_links": "NX-015, NX-018",
       "authority": "https://github.com/Azrazieliz/AsterionNexus/issues/8",
       "current_status": "open",
-      "current_change_ids": [],
+      "current_change_ids": [
+        "C13"
+      ],
       "physical_device_accepted": false,
       "closed": false
     },
@@ -6767,7 +6948,8 @@
       "authority": "https://github.com/Azrazieliz/AsterionNexus/issues/8",
       "current_status": "open",
       "current_change_ids": [
-        "C4"
+        "C4",
+        "C14"
       ],
       "physical_device_accepted": false,
       "closed": false
@@ -6780,7 +6962,9 @@
       "historical_links": "NX-004, NX-014",
       "authority": "https://github.com/Azrazieliz/AsterionNexus/issues/8",
       "current_status": "open",
-      "current_change_ids": [],
+      "current_change_ids": [
+        "C12"
+      ],
       "physical_device_accepted": false,
       "closed": false
     },
@@ -6872,7 +7056,9 @@
       "authority": "https://github.com/Azrazieliz/AsterionNexus/issues/8",
       "current_status": "open",
       "current_change_ids": [
-        "C4"
+        "C4",
+        "C9",
+        "C17"
       ],
       "physical_device_accepted": false,
       "closed": false
@@ -6887,7 +7073,10 @@
       "current_status": "open",
       "current_change_ids": [
         "C2",
-        "C4"
+        "C4",
+        "C11",
+        "C12",
+        "C16"
       ],
       "physical_device_accepted": false,
       "closed": false
@@ -6902,7 +7091,9 @@
       "current_status": "open",
       "current_change_ids": [
         "C3",
-        "C4"
+        "C4",
+        "C13",
+        "C15"
       ],
       "physical_device_accepted": false,
       "closed": false
@@ -6961,7 +7152,8 @@
       "current_status": "implemented/unverified",
       "owner_disposition": "Direct-switch and hide-on-scroll source correction implemented; physical behavior not accepted.",
       "current_change_ids": [
-        "C2"
+        "C2",
+        "C9"
       ],
       "physical_device_accepted": false,
       "closed": false
@@ -6976,7 +7168,8 @@
       "current_status": "open",
       "current_change_ids": [
         "C2",
-        "C4"
+        "C4",
+        "C16"
       ],
       "physical_device_accepted": false,
       "closed": false
@@ -6989,7 +7182,9 @@
       "historical_links": "A04, NX-011, A14",
       "authority": "https://github.com/Azrazieliz/AsterionNexus/issues/8",
       "current_status": "open",
-      "current_change_ids": [],
+      "current_change_ids": [
+        "C9"
+      ],
       "physical_device_accepted": false,
       "closed": false
     },
@@ -7058,7 +7253,10 @@
       "current_status": "implemented/unverified",
       "owner_disposition": "Direct-switch source correction implemented; exact presentation and physical behavior unaccepted.",
       "current_change_ids": [
-        "C2"
+        "C2",
+        "C9",
+        "C11",
+        "C12"
       ],
       "physical_device_accepted": false,
       "closed": false
@@ -7269,7 +7467,9 @@
       "requirement": "Samsung Gallery-style perpendicular metadata reveal; relevant metadata only.",
       "authority": "Asterion_Nexus_Complete_Corrective_Roadmap.md section 2 and latest owner message",
       "current_status": "open",
-      "current_change_ids": [],
+      "current_change_ids": [
+        "C11"
+      ],
       "physical_device_accepted": false,
       "closed": false
     },
@@ -7314,7 +7514,11 @@
       "authority": "Asterion_Nexus_Complete_Corrective_Roadmap.md section 2 and latest owner message",
       "current_status": "implemented/unverified",
       "current_change_ids": [
-        "C2"
+        "C2",
+        "C9",
+        "C11",
+        "C12",
+        "C17"
       ],
       "physical_device_accepted": false,
       "closed": false
@@ -7325,7 +7529,9 @@
       "requirement": "Cover/first suitable image only; selective retrieval, never routine full-book thumbnail download.",
       "authority": "Asterion_Nexus_Complete_Corrective_Roadmap.md section 2 and latest owner message",
       "current_status": "open",
-      "current_change_ids": [],
+      "current_change_ids": [
+        "C14"
+      ],
       "physical_device_accepted": false,
       "closed": false
     },
@@ -8748,14 +8954,15 @@
       "latest_observed_branch_workflow_head": "1966f779d144a42913b923ff22df53a0c18139db",
       "new_workflow_runs_observed": 0,
       "all_prior_branch_runs_completed": true,
-      "validation_required_after_source_corrections": true
+      "validation_required_after_source_corrections": true,
+      "current_source_candidate": "820545ef7b48f087e457e951c061900eb61b5eee"
     }
   },
   "owner_dependencies": [
     "Exact authorized download IP/location policy.",
-    "Separate owner automation modifications.",
     "Explicit physical/visual acceptance after qualified signed candidate.",
-    "Future .asterion integration deferred until separately validated capabilities."
+    "Future .asterion integration deferred until separately validated capabilities.",
+    "Asterion Files availability and owner instruction before resuming Core recognition, Review and organisation."
   ],
   "data_safety": {
     "no_issues_closed": true,
@@ -8764,5 +8971,23 @@
     "no_provider_mutations": true,
     "no_data_migration": true,
     "no_future_architecture_changes": true
+  },
+  "owner_scope_current": {
+    "active": [
+      "D: Home and contextual interactions",
+      "E: persistent media caching, non-recognition metadata and gallery",
+      "F/G: specialist readers and editors"
+    ],
+    "hold": [
+      "H: Core recognition, Review and organisation pending Asterion Files"
+    ],
+    "outside_current_pass": [
+      "A/B/C: website adaptation, model discovery/source following, downloads and remote corpus"
+    ],
+    "terminology": {
+      "creator_discovery": "Cosplay model discovery; artists and followed accounts stay in relevant acquisition modules, no separate Creators module.",
+      "account_import": "Existing authorized Pixiv/X followed-account retrieval, not migration or login import.",
+      "publication_recovery": "Internal download integrity and verified storage to TeraBox; not user-facing module."
+    }
   }
 }
