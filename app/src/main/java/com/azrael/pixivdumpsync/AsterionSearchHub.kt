@@ -126,7 +126,7 @@ object AsterionSearchHub {
             val models=OpenWebModelSearch.findPage(term,indexPage)
             val results=models.candidates.map{Found(it.title,it.url,it.host,it.thumbnail.orEmpty(),
                 CatalogDiscovery.safeFilename(it.title,it.format),it.format.uppercase(java.util.Locale.ROOT),
-                "model",it.referer.orEmpty())}
+                "model",it.referer.orEmpty(),sources=it.sources.ifEmpty{listOf(it.host)})}
             return Reply(results,models.errors,models.successful,
                 models.routePages.any{it.paged&&it.count>0},models.routePages)
         }
@@ -342,7 +342,7 @@ object AsterionSearchHub {
             .put("searched",answer.searched)
             .put("has_more",answer.hasMore)
             .put("route_pages",JSONArray(answer.routePages.map{route->
-                JSONObject().put("id",route.id).put("paged",route.paged)
+                JSONObject().put("id",route.id).put("label",route.label).put("paged",route.paged)
                     .put("count",route.count).put("fingerprint",route.fingerprint)
             }))
             .put("provenance","public_provider_index")

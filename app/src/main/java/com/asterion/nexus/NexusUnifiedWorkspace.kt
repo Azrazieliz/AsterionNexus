@@ -477,6 +477,10 @@ private fun NexusUnifiedSearch(
         val responded=response.optInt("searched")
         val errors=response.optJSONArray("errors")?:JSONArray()
         val pageErrors=(0 until errors.length()).map{errors.optString(it)}.filter{it.isNotBlank()}.distinct()
+            .ifEmpty{if(responded==0)listOf("No search route responded") else emptyList()}
+        // Even a completely failed initial page belongs to this query;
+        // it must remain retryable without clearing previously received items.
+        completedQuery=query;completedMode=mode
         coverageByPage=coverageByPage+(page to pageErrors)
         providerErrors=coverageByPage.entries.sortedBy{it.key}.flatMap{(number,failures)->
             failures.map{"Page "+(number+1)+": "+it}
@@ -488,7 +492,7 @@ private fun NexusUnifiedSearch(
             val id=row.optString("id")
             val fingerprint=row.optString("fingerprint")
             if(id.isBlank()||fingerprint.isBlank())return@mapNotNull null
-            SearchRoutePage(id,row.optBoolean("paged"),row.optInt("count"),fingerprint)
+            SearchRoutePage(id,row.optBoolean("paged"),row.optInt("count"),fingerprint,row.optString("label",id))
         }
         // A retry can recover a missing route on this page. Keep all earlier
         // successful observations, but replace a route's own retried result.
@@ -627,7 +631,14 @@ private fun NexusUnifiedSearch(
                 if(e is CancellationException)throw e
                 if(token==generation.get())status=if(providerUrl)
                     e.message.orEmpty().ifBlank { "Provider discovery failed" }
-                    else "External provider search failed. Retry."
+                    else {
+                        completedQuery=query;completedMode=requestedMode
+                        if(coverageByPage[0].isNullOrEmpty()){
+                            coverageByPage=coverageByPage+(0 to listOf(e.message?:"Search request failed"))
+                            providerErrors=coverageByPage.values.flatten()
+                        }
+                        "External search unavailable · retry from Sources"
+                    }
             }finally{if(token==generation.get())loading=false}
         }
     }
@@ -651,7 +662,8 @@ private fun NexusUnifiedSearch(
                 }
                 if(token==generation.get()){
                     searchPage=maxOf(originalPage,searchPage)
-                    moreOnline=if(requestedMode<=2)SearchPageCoverage.hasMore(routePages,searchPage)
+                    moreOnline=if(requestedMode<=2||requestedMode==AsterionSearchHub.MODELS)
+                        SearchPageCoverage.hasMore(routePages,searchPage)
                         else originalMore||moreOnline
                     status=resultStatus()
                 }
@@ -716,7 +728,7 @@ private fun NexusUnifiedSearch(
                     if(status.isNotBlank())Text(status,color=C_MUTED,fontSize=12.sp)
                     if(acquisitionStatus.isNotBlank())Text(acquisitionStatus,color=C_TEXT,fontSize=12.sp)
                 }
-                if(providerErrors.isNotEmpty())TextButton(onClick={diagnostics=true}){Text("Sources")}
+                if(providerCount>0||providerErrors.isNotEmpty())TextButton(onClick={diagnostics=true}){Text("Sources")}
             }
         }
         val resultGrid=rememberLazyStaggeredGridState()
@@ -751,8 +763,15 @@ private fun NexusUnifiedSearch(
     }
     if(diagnostics)AlertDialog(onDismissRequest={diagnostics=false},title={Text("Search sources")},
         text={Column(Modifier.heightIn(max=420.dp).verticalScroll(rememberScrollState())){
-            Text("Up to $providerCount search routes responded per page")
+            Text("$providerCount search routes responded on the most covered page")
             Text("${hits.flatMap{it.sources}.distinct().size} sources contributed visible matches")
+            routePages.toSortedMap().forEach{(page,observed)->
+                Text("Page "+(page+1),fontWeight=FontWeight.Medium,modifier=Modifier.padding(top=10.dp))
+                observed.forEach{route->
+                    Text(route.label+" · "+route.count+" indexed candidates"+
+                        if(route.paged)"" else " · single or final page",color=C_MUTED,fontSize=12.sp)
+                }
+            }
             if(providerErrors.isNotEmpty())Text("Results are incomplete",color=MaterialTheme.colorScheme.error)
             providerErrors.forEach{Text(it,color=C_MUTED,modifier=Modifier.padding(top=8.dp))}
         }},confirmButton={

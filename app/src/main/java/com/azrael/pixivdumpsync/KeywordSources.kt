@@ -477,8 +477,9 @@ object KeywordSources {
             URLEncoder.encode(keyword.trim()+scope,"UTF-8")+
             "&count=50&first="+(page.toLong()*50L+1L)
     }
+    private data class WebIndexPage(val hits:List<RankedHit>,val paged:Boolean)
     private fun broadWebIndex(context:Context,keyword:String,
-                              area:VideoSearchArea,page:Int=0):List<RankedHit>{
+                              area:VideoSearchArea,page:Int=0):WebIndexPage{
         val url=webIndexUrl(keyword,area,page)
         // Both normal and fallback requests must fit the shared route
         // deadline, rather than letting the second request always expire.
@@ -489,7 +490,7 @@ object KeywordSources {
         }
         val htmlHits=parseWebIndex(
             response.body(),response.url().toString(),"Bing Web")
-        if(htmlHits.isNotEmpty())return htmlHits
+        if(htmlHits.isNotEmpty())return WebIndexPage(htmlHits,true)
         // Bing's HTTP 200 JavaScript shell has no result cards. Retrying
         // the first page in supported RSS format is preferable to silently
         // reporting zero web results. Explicit later pages cannot reuse
@@ -505,7 +506,7 @@ object KeywordSources {
         check(rssHits.isNotEmpty()){
             "Bing returned no parseable publisher links in HTML or RSS"
         }
-        return rssHits
+        return WebIndexPage(rssHits,false)
     }
 
     /** Broad web indexes must start in the FIRST search batch. The old
@@ -529,24 +530,23 @@ object KeywordSources {
             externalOnly&&provider.kind==SearchProviderKind.HTML&&
                 NexusSourceScope.covered(registered,provider.url.replace("{query}","sample").replace("{name}","sample"))
         }
-        data class RouteTask(val id:String,val label:String,val paged:Boolean,val fetch:()->List<RankedHit>)
+        data class RouteTask(val id:String,val label:String,val fetch:()->WebIndexPage)
         val tasks=ArrayList<RouteTask>()
         fun routeId(address:String):String=area.name+":"+java.util.UUID.nameUUIDFromBytes(
             address.toByteArray(Charsets.UTF_8)).toString()
         // Internet indexes are PRIMARY. Individual provider adapters are
         // optional enrichment, never an allowlist or a prerequisite for search.
-        tasks+=RouteTask(routeId("Bing Web"),"Bing Web",true){
+        tasks+=RouteTask(routeId("Bing Web"),"Bing Web"){
             broadWebIndex(context,keyword,area,indexPage)
         }
         // An independent configured index is a paged route, not a
         // first-page-only enrichment. Direct publisher searches are unchanged.
         for(provider in providers){
             if(indexPage>0 && provider.kind!=SearchProviderKind.SEARXNG)continue
-            tasks+=RouteTask(routeId(provider.kind.name+"|"+provider.url),provider.label,
-                provider.kind==SearchProviderKind.SEARXNG){
+            tasks+=RouteTask(routeId(provider.kind.name+"|"+provider.url),provider.label){
                 when(provider.kind){
-                    SearchProviderKind.SEARXNG->index(context,provider,keyword.trim(),indexPage)
-                    SearchProviderKind.HTML->html(context,provider,keyword.trim(),area)
+                    SearchProviderKind.SEARXNG->WebIndexPage(index(context,provider,keyword.trim(),indexPage),true)
+                    SearchProviderKind.HTML->WebIndexPage(html(context,provider,keyword.trim(),area),false)
                 }
             }
         }
@@ -554,7 +554,7 @@ object KeywordSources {
         val pool=java.util.concurrent.Executors.newFixedThreadPool(
             minOf(12,scheduled.size))
         val completion=java.util.concurrent.ExecutorCompletionService<
-            Triple<String,List<RankedHit>,String?>>(pool)
+            Triple<String,WebIndexPage?,String?>>(pool)
         val collected=ArrayList<RankedHit>()
         val errors=ArrayList<String>()
         val routePages=ArrayList<SearchRoutePage>()
@@ -562,19 +562,19 @@ object KeywordSources {
         var successful=0
         // Future identity is kept independently of the provider display name:
         // two configured sources may share a label.
-        val outstanding=linkedMapOf<java.util.concurrent.Future<Triple<String,List<RankedHit>,String?>>,RouteTask>()
-        fun consume(future:java.util.concurrent.Future<Triple<String,List<RankedHit>,String?>>){
+        val outstanding=linkedMapOf<java.util.concurrent.Future<Triple<String,WebIndexPage?,String?>>,RouteTask>()
+        fun consume(future:java.util.concurrent.Future<Triple<String,WebIndexPage?,String?>>){
             val route=outstanding.remove(future)?:return
             val label=route.label
             finished++
             try{
-                val (_,hits,error)=future.get()
-                collected.addAll(hits)
-                if(error!=null)errors.add(label+": "+error)
-                else{
+                val (_,page,error)=future.get()
+                if(page!=null){
+                    collected.addAll(page.hits)
                     successful++
-                    routePages+=SearchRoutePage.observed(route.id,route.paged,hits.map{it.url})
+                    routePages+=SearchRoutePage.observed(route.id,page.paged,page.hits.map{it.url},label)
                 }
+                if(error!=null)errors.add(label+": "+error)
             }catch(interrupted:InterruptedException){throw interrupted}
             catch(error:Exception){errors.add(label+": "+(error.cause?.message?:error.message?:error.javaClass.simpleName))}
         }
@@ -584,7 +584,7 @@ object KeywordSources {
                     try {
                         Triple(route.label,route.fetch(),null)
                     }catch(t:Exception){
-                        Triple(route.label,emptyList<RankedHit>(),
+                        Triple(route.label,null,
                             t.message?:t.javaClass.simpleName)
                     }
                 })

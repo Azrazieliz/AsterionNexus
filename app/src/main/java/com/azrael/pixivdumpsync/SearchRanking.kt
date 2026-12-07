@@ -16,14 +16,15 @@ data class SearchOutcome(val hits:List<RankedHit>,val checked:Int,val failures:L
 
 /** Record raw publisher candidates before relevance filtering or merging results.
  * An empty/repeated route is not the same as a failed route or a filtered page. */
-data class SearchRoutePage(val id:String,val paged:Boolean,val count:Int,val fingerprint:String){
+data class SearchRoutePage(val id:String,val paged:Boolean,val count:Int,val fingerprint:String,
+    val label:String=id){
     companion object{
-        fun observed(id:String,paged:Boolean,urls:List<String>):SearchRoutePage{
+        fun observed(id:String,paged:Boolean,urls:List<String>,label:String=id):SearchRoutePage{
             val keys=urls.map(SearchRanking::canonicalKey).distinct().sorted()
             val hash=java.security.MessageDigest.getInstance("SHA-256")
                 .digest(keys.joinToString("\n").toByteArray(Charsets.UTF_8))
                 .joinToString(""){ "%02x".format(it) }
-            return SearchRoutePage(id,paged,keys.size,hash)
+            return SearchRoutePage(id,paged,keys.size,hash,label)
         }
     }
 }
