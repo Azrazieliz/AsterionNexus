@@ -34,11 +34,13 @@ class CrossSourceDedup(context:Context):
         val db=writableDatabase
         db.beginTransaction()
         try{
-            val existing=db.rawQuery("SELECT state,created FROM claims WHERE key=?",
+            val existing=db.rawQuery("SELECT state,created,manager_id FROM claims WHERE key=?",
                 arrayOf(key)).use{c->
-                if(c.moveToFirst())c.getString(0) to c.getLong(1) else null
+                if(c.moveToFirst())Triple(c.getString(0),c.getLong(1),!c.isNull(2)) else null
             }
-            if(existing!=null && (existing.first=="complete" ||
+            // Only an unattached reservation can expire. An accepted long
+            // transfer retains its identity until completion/cancellation.
+            if(existing!=null && (existing.first=="complete" || existing.third ||
                 System.currentTimeMillis()-existing.second<2*60*60*1000L))return false
             val row=ContentValues().apply{
                 put("key",key);put("state","active")

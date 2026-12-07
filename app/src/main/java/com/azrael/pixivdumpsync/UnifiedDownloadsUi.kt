@@ -682,11 +682,12 @@ object UnifiedDownloadsUi {
             }
         }
         val dm=a.getSystemService(DownloadManager::class.java)
-        for(item in DirectDownloadTracker.states(a,500)){
+        for(item in DirectDownloadTracker.allStates(a)){
             val cachedReceipt=OriginalReceiptState.get(a,item.job.id)
             if(cachedReceipt in setOf("STAGED","DISMISSED"))continue
+            val storageRetry=item.status==DownloadManager.STATUS_SUCCESSFUL&&cachedReceipt=="STORAGE_RETRY"
             val awaitingPublication=item.job.requiresPublication &&
-                item.status==DownloadManager.STATUS_SUCCESSFUL && cachedReceipt!="INVALID"
+                item.status==DownloadManager.STATUS_SUCCESSFUL && cachedReceipt !in setOf("INVALID","STORAGE_RETRY")
             val original=if(item.status==DownloadManager.STATUS_SUCCESSFUL &&
                     !item.job.requiresPublication)
                 runCatching{dm.getUriForDownloadedFile(item.job.id)?.toString()}.getOrNull()
@@ -712,6 +713,7 @@ object UnifiedDownloadsUi {
             }
             val state=when {
                 item.status==DownloadManager.STATUS_FAILED -> State.FAILED
+                storageRetry -> State.HELD
                 awaitingPublication -> State.QUEUED
                 item.status==DownloadManager.STATUS_SUCCESSFUL &&
                     validReceipt -> State.DONE
@@ -742,8 +744,8 @@ object UnifiedDownloadsUi {
                     }
                     State.ACTIVE->"Android DownloadManager · "+item.bytes+
                         " bytes received"+if(item.total>0) " / "+item.total else ""
-                    State.HELD->"Waiting for Android network / retry · "+
-                        item.bytes+" bytes received"
+                    State.HELD->if(storageRetry)"Original received and verified · saving failed · Retry saving"
+                        else "Waiting for Android network / retry · "+item.bytes+" bytes received"
                     else->if(awaitingPublication)
                         "Original received · awaiting TeraBox publication"
                         else "Queued with Android DownloadManager"
@@ -753,16 +755,16 @@ object UnifiedDownloadsUi {
                         State.FAILED,State.HELD->{
                             val requested=DirectDownloadRetry.retryNow(a,item.job.id)
                             Toast.makeText(a,if(requested)
-                                "Re-requesting original; watch actual received bytes"
+                                if(storageRetry)"Retrying save of the retained original" else "Re-requesting original; watch actual received bytes"
                                 else "Retry unavailable; reconnect source or resume network",
                                 Toast.LENGTH_LONG).show()
                         }
                         else->{}
                     }
                 },if(state==State.DONE)original else null,
-                    actionText=if(state in setOf(State.FAILED,State.HELD))
+                    actionText=if(storageRetry)"Retry saving" else if(state in setOf(State.FAILED,State.HELD))
                         "RETRY" else null,
-                    onRemove=if(awaitingPublication)null else when(state){
+                    onRemove=if(awaitingPublication||storageRetry)null else when(state){
                         State.ACTIVE,State.QUEUED,State.HELD->({
                             // OS DownloadManager owns this job; use its
                             // existing tracked cancel path so only this
@@ -1111,7 +1113,7 @@ object UnifiedDownloadsUi {
         // records, not the UI's recent subset; an unverified OS success is
         // not a verified acquisition. Publication remains a separate phase.
         val manager=a.getSystemService(DownloadManager::class.java)
-        val direct=DirectDownloadTracker.states(a,500)
+        val direct=DirectDownloadTracker.allStates(a)
         val directStates=direct.mapNotNull{item->
             val receipt=OriginalReceiptState.get(a,item.job.id)
             when{
@@ -1120,6 +1122,7 @@ object UnifiedDownloadsUi {
                 item.status==DownloadManager.STATUS_RUNNING->"ACTIVE"
                 item.status==DownloadManager.STATUS_PAUSED->"HELD"
                 item.status==DownloadManager.STATUS_SUCCESSFUL&&receipt=="INVALID"->"FAILED"
+                item.status==DownloadManager.STATUS_SUCCESSFUL&&receipt=="STORAGE_RETRY"->"HELD"
                 item.status==DownloadManager.STATUS_SUCCESSFUL&&item.job.requiresPublication->"QUEUED"
                 item.status==DownloadManager.STATUS_SUCCESSFUL&&receipt=="VERIFIED"->{
                     val uri=runCatching{manager.getUriForDownloadedFile(item.job.id)?.toString()}.getOrNull()

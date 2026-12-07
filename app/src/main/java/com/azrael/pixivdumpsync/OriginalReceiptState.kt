@@ -11,7 +11,7 @@ internal object OriginalReceiptState {
             .getString(key(id),"UNVERIFIED").orEmpty()
     fun set(context:Context,id:Long,state:String){
         require(state in setOf("VERIFIED","INVALID","UNVERIFIED","STALLED","MISSING",
-            "NEEDS_GALLERY","DISMISSED"))
+            "NEEDS_GALLERY","DISMISSED","STORAGE_RETRY"))
         context.getSharedPreferences(PREF,Context.MODE_PRIVATE)
             .edit().putString(key(id),state).apply()
     }

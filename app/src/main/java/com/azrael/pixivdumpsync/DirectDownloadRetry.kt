@@ -82,7 +82,7 @@ internal object DirectRetryVault {
         return prefs.all.mapNotNull{(key,value)->
             val id=key.toLongOrNull()?:return@mapNotNull null
             (value as? String)?.let{decode(id,it)}
-        }.sortedByDescending{it.id}.take(250)
+        }.sortedBy{it.id}
     }
 }
 object DirectDownloadRetry {
@@ -136,8 +136,7 @@ object DirectDownloadRetry {
     fun cancel(ctx:Context,id:Long):Boolean{
         if(manualScheduled.contains(id) || !inFlight.add(id))return false
         return try{
-            val current=DirectDownloadTracker.states(ctx,250)
-                .firstOrNull{it.job.id==id}?:return false
+            val current=DirectDownloadTracker.state(ctx,id)?:return false
             if(current.status !in setOf(DownloadManager.STATUS_PENDING,
                     DownloadManager.STATUS_RUNNING,DownloadManager.STATUS_PAUSED))
                 return false
@@ -159,8 +158,7 @@ object DirectDownloadRetry {
     fun clearFailed(ctx:Context,id:Long):Boolean {
         if(id<=0 || inFlight.contains(id) || manualScheduled.contains(id))
             return false
-        val state=DirectDownloadTracker.states(ctx,250)
-            .firstOrNull{it.job.id==id}?:return false
+        val state=DirectDownloadTracker.state(ctx,id)?:return false
         val receipt=OriginalReceiptState.get(ctx,id)
         if(!DirectDownloadClearPolicy.mayAcknowledge(state.status,receipt))
             return false
@@ -174,11 +172,11 @@ object DirectDownloadRetry {
     fun retryNow(ctx:Context,id:Long):Boolean{
         if(!AppPower.enabled(ctx))return false
         val record=DirectRetryVault.find(ctx,id)?:return false
+        DirectDownloadTracker.recoverRetained(ctx,listOf(record))
         if(OriginalReceiptState.get(ctx,id)=="NEEDS_GALLERY")return false
-        val state=DirectDownloadTracker.states(ctx,250)
-            .firstOrNull{it.job.id==id}?:return false
+        val state=DirectDownloadTracker.state(ctx,id)?:return false
         val receipt=OriginalReceiptState.get(ctx,id)
-        if(!DirectRetryPolicy.manualRetryable(
+        if(receipt!="STORAGE_RETRY"&&!DirectRetryPolicy.manualRetryable(
                 state.status==DownloadManager.STATUS_FAILED,
                 state.status==DownloadManager.STATUS_PAUSED,
                 state.status==DownloadManager.STATUS_SUCCESSFUL && receipt=="INVALID"
@@ -208,8 +206,9 @@ object DirectDownloadRetry {
                 releaseTransferredStaging(ctx,manager,id)
                 return false
             }
-            val done=DirectDownloadTracker.states(ctx,250).firstOrNull{
-                it.job.id==id && it.status==DownloadManager.STATUS_SUCCESSFUL
+            DirectDownloadTracker.recoverRetained(ctx,listOf(record))
+            val done=DirectDownloadTracker.state(ctx,id)?.takeIf{
+                it.status==DownloadManager.STATUS_SUCCESSFUL
             }?:return false
             val receipt=OriginalFileReceipt.verify(ctx,manager,id,record.name,done.total)
             if(!receipt.valid){
@@ -226,6 +225,13 @@ object DirectDownloadRetry {
                 NexusDownloadStaging.commitVerified(ctx,manager,record,length)
                 OriginalReceiptState.recordStaged(ctx,record.id)
             }.onSuccess{releaseTransferredStaging(ctx,manager,record.id)}
+                .onFailure{
+                    // The verified OS original remains available. A failed
+                    // handoff is a retryable storage operation, not a second
+                    // file download or an invisible indefinitely queued job.
+                    OriginalReceiptState.set(ctx,record.id,"STORAGE_RETRY")
+                    DownloadStateSignals.changed(ctx)
+                }
             return false
         }
         OriginalReceiptState.set(ctx,record.id,"VERIFIED")
@@ -255,7 +261,8 @@ object DirectDownloadRetry {
             .getOrDefault(emptyMap())
         val manager=ctx.getSystemService(DownloadManager::class.java)
         var stalled=0
-        for(state in DirectDownloadTracker.states(ctx,250)){
+        DirectDownloadTracker.recoverRetained(ctx,pending.values.toList())
+        for(state in DirectDownloadTracker.allStates(ctx)){
             if(Thread.currentThread().isInterrupted)break
             if(state.job.id !in pending)continue
             if(!DirectTransferStallPolicy.stalled(
@@ -301,10 +308,14 @@ object DirectDownloadRetry {
     private fun retrySelected(ctx:Context,forceId:Long?):Int{
         if(!AppPower.enabled(ctx))return 0
         val manager=ctx.getSystemService(DownloadManager::class.java)
-        val status=DirectDownloadTracker.states(ctx,250).associateBy{it.job.id}
+        val records=if(forceId==null)DirectRetryVault.all(ctx)
+            else listOfNotNull(DirectRetryVault.find(ctx,forceId))
+        DirectDownloadTracker.recoverRetained(ctx,records)
+        val status=if(forceId==null)DirectDownloadTracker.allStates(ctx).associateBy{it.job.id}
+            else listOfNotNull(DirectDownloadTracker.state(ctx,forceId)).associateBy{it.job.id}
         val now=System.currentTimeMillis()
         var count=0
-        for(record in DirectRetryVault.all(ctx)){
+        for(record in records){
             if(Thread.currentThread().isInterrupted)break
             if(forceId!=null && record.id!=forceId)continue
             if(!inFlight.add(record.id))continue

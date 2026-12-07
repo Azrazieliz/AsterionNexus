@@ -35,7 +35,9 @@ object DirectDownloadTracker {
         val saved=read(c).filter{it.id!=id}.toMutableList()
         saved.add(0,Tracked(id,filename.take(100),folder.take(30),host.take(80),
             System.currentTimeMillis(),requiresPublication))
-        write(c,saved.take(500))
+        // A presentation window is not a retention policy. Pending and
+        // failed jobs must remain available until their actual resolution.
+        write(c,saved)
     }
     @Synchronized fun forget(c:Context,id:Long){
         write(c,read(c).filter{it.id!=id})
@@ -49,14 +51,34 @@ object DirectDownloadTracker {
         })
         check(prefs(c).edit().putString(KEY,arr.toString()).commit()){"Transfer record could not be saved"}
     }
-    fun states(c:Context,limit:Int=50):List<State>{
-        val saved=read(c).filter{
-            OriginalReceiptState.get(c,it.id) !in setOf("DISMISSED","STAGED")
-        }.take(limit.coerceIn(1,500))
+    /** Recover older tracked jobs whose encrypted retry record survived the
+     * historical 500-row presentation truncation. No download is started. */
+    @Synchronized internal fun recoverRetained(c:Context,requests:List<DirectRetryVault.Request>){
+        val saved=read(c)
+        val known=saved.mapTo(hashSetOf()){it.id}
+        val recovered=requests.filter{it.id !in known&&
+            OriginalReceiptState.get(c,it.id) !in setOf("DISMISSED","STAGED","VERIFIED")
+        }.map{record->
+            Tracked(record.id,record.name,record.folder,
+                runCatching{Uri.parse(record.url).host.orEmpty()}.getOrDefault(""),
+                0L,record.staged)
+        }
+        if(recovered.isNotEmpty())write(c,(saved+recovered).distinctBy{it.id})
+    }
+    private fun visibleJobs(c:Context)=read(c).filter{
+        OriginalReceiptState.get(c,it.id) !in setOf("DISMISSED","STAGED")
+    }
+    fun states(c:Context,limit:Int=50):List<State> =
+        queryStates(c,visibleJobs(c).take(limit.coerceAtLeast(1)))
+    internal fun allStates(c:Context):List<State> = queryStates(c,visibleJobs(c))
+    internal fun state(c:Context,id:Long):State?=
+        queryStates(c,visibleJobs(c).filter{it.id==id}).firstOrNull()
+    private fun queryStates(c:Context,saved:List<Tracked>):List<State>{
         if(saved.isEmpty())return emptyList()
         val manager=c.getSystemService(DownloadManager::class.java)
         val byId=HashMap<Long,State>()
-        val query=DownloadManager.Query().setFilterById(*saved.map{it.id}.toLongArray())
+        for(batch in saved.chunked(200)){
+        val query=DownloadManager.Query().setFilterById(*batch.map{it.id}.toLongArray())
         manager.query(query)?.use{cursor->
             fun long(name:String):Long{
                 val i=cursor.getColumnIndex(name)
@@ -66,7 +88,7 @@ object DirectDownloadTracker {
                 val i=cursor.getColumnIndex(name)
                 return if(i>=0&&!cursor.isNull(i))cursor.getString(i) else null
             }
-            val lookup=saved.associateBy{it.id}
+            val lookup=batch.associateBy{it.id}
             while(cursor.moveToNext()){
                 val id=long(DownloadManager.COLUMN_ID)
                 val job=lookup[id]?:continue
@@ -76,6 +98,7 @@ object DirectDownloadTracker {
                     long(DownloadManager.COLUMN_REASON).toInt(),
                     str(DownloadManager.COLUMN_LOCAL_URI))
             }
+        }
         }
         // The OS request was deliberately stopped after a verified
         // zero-byte timeout. Keep the original in the native Downloads list,
