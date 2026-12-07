@@ -239,6 +239,32 @@ class AdaptiveProviderEngineTest {
         }
     }
 
+    @Test fun specialistModelEvidenceDoesNotTreatArbitraryTextOrIsoMediaAsModels(){
+        val obj="# original\nv 1 2 3\nv 2 3 4\nv 0 0 0\nf 1 2 3\n".toByteArray()
+        assertEquals(AdaptiveFileFormat.OBJ,AdaptiveFileFormat.evidenceFormat(
+            AdaptiveFileFormat.OBJ,"text/plain","selected.obj",obj))
+        assertNull(AdaptiveFileFormat.evidenceFormat(null,"text/plain","original",obj))
+        assertNull(AdaptiveFileFormat.evidenceFormat(AdaptiveFileFormat.OBJ,"text/html","selected.obj",obj))
+        assertNull(AdaptiveFileFormat.evidenceFormat(AdaptiveFileFormat.GLTF,"application/json",
+            "selected.gltf","<html>not an asset</html>".toByteArray()))
+        val audio=byteArrayOf(0,0,0,24,102,116,121,112,77,52,65,32)
+        assertEquals(AdaptiveFileFormat.M4A,AdaptiveFileFormat.evidenceFormat(
+            AdaptiveFileFormat.M4A,"audio/mp4","selected.m4a",audio))
+        assertNull(AdaptiveFileFormat.evidenceFormat(null,"application/octet-stream","original",audio))
+    }
+
+    @Test fun stagedModelRequiresActualStructure(){
+        val file=java.io.File.createTempFile("adaptive-obj-fixture-",".obj")
+        try{
+            file.writeText("# selected original\nv 1 2 3\nv 2 3 4\nv 0 0 0\nf 1 2 3\n")
+            AdaptiveFileFormat.OBJ.verifyFile(file)
+            file.writeText("# corrupt geometry\nv 1 2 3\nv 2 3 4\nv 0 0 0\nf 1 2 4\n")
+            assertThrows(IllegalStateException::class.java){AdaptiveFileFormat.OBJ.verifyFile(file)}
+            file.writeText("""{"asset":{"version":"2.0"},"meshes":[{}],"buffers":[{"uri":"external.bin","byteLength":12}]}""")
+            assertThrows(IllegalStateException::class.java){AdaptiveFileFormat.GLTF.verifyFile(file)}
+        }finally{file.delete()}
+    }
+
     private inner class Publisher : AdaptiveEvidence {
         val pages = mutableMapOf<String, String>()
         val invalid = mutableSetOf<String>()

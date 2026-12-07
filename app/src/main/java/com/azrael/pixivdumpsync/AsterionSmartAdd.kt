@@ -324,7 +324,11 @@ object AsterionSmartAdd {
                     }.setNegativeButton("Cancel",null).show()
                 return
             }
-            val mediaFile=TeraBoxRemoteOriginals.verifiedPublicFileLink(url)
+            val mediaFile=runCatching{
+                com.azrael.galleryflow.AdaptiveProviderUrl.parse(url)?.let{
+                    TeraBoxRemoteOriginals.hasKnownFileExtension(it.pathSegments.lastOrNull().orEmpty())
+                }==true
+            }.getOrDefault(false)
             if(mediaFile && !AdaptiveProviderActions.isMediaDescription(url)){
                 val format=com.azrael.galleryflow.AdaptiveFileFormat.fromUrl(url)
                 val path=URI(url).path.lowercase(java.util.Locale.ROOT)

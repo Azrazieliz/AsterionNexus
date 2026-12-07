@@ -126,7 +126,10 @@ internal class AdaptiveProviderTransport(
         request(candidate.url, candidate.page, range = true).use { response ->
             val body = response.body ?: return null
             val type = response.header("Content-Type").orEmpty().substringBefore(';').lowercase()
-            if (type.startsWith("text/") || type.contains("json") || type.contains("xml")) return null
+            // Typed text/JSON model originals are valid, but never let
+            // an HTML/XML access page pass the specialist payload gate.
+            if(type.contains("html")||type.contains("xml")||
+                candidate.kind!=MediaKind.FILE&&(type.startsWith("text/")||type.contains("json")))return null
             val source = body.source()
             source.request(PROBE_BYTES.toLong())
             val size = minOf(source.buffer.size, PROBE_BYTES.toLong())

@@ -519,14 +519,18 @@ class SyncEngine(private val context: Context) {
             val ref=GalleryRef(SourceId.ADAPTIVE,
                 KyoraSelectedGalleryIdentity.galleryId(SourceId.ADAPTIVE,row.url),
                 entity.entityId,row.url,row.title)
-            if(!visited.add(ref.stableId))continue
-            val completed=processGallery(entity,ref,adapter,db,files,flow,stats,progress)
-            if(!SyncControl.checkpoint())return
-            if(completed)db.clearRetry(ref) else {
-                // Retry MUST be durable before acknowledging the worklist.
-                db.queueRetry(ref,"Selected originals remain incomplete")
-                failed=true
+            if(visited.add(ref.stableId)){
+                val completed=processGallery(entity,ref,adapter,db,files,flow,stats,progress)
+                if(!SyncControl.checkpoint())return
+                if(completed)db.clearRetry(ref) else {
+                    // Retry MUST be durable before acknowledging the worklist.
+                    db.queueRetry(ref,"Selected originals remain incomplete")
+                    failed=true
+                }
             }
+            // A retry already processed above may also be the first
+            // unacknowledged work item after a process death. Its persisted
+            // result suffices; do not skip it forever or transfer twice.
             check(com.azrael.pixivdumpsync.SourceIndexDb(context).use{
                 it.acknowledgeAdaptiveAcquisition(source,row)
             }){"Adaptive acquisition worklist changed during transfer"}
