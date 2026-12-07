@@ -17,7 +17,7 @@ internal object NexusCorpusOperations{
             "capabilities"->{
                 fields()
                 // Legacy records are a migration source, not a remotely writable authority.
-                JSONObject().put("operations",JSONArray(listOf("capabilities","collections","begin","page","taxonomy","migration",
+                JSONObject().put("operations",JSONArray(listOf("capabilities","collections","libraryChildren","libraryMetadata","libraryOriginal","begin","page","taxonomy","migration",
                     "original","renew","release","preparations","cancelPreparation","mutationStatus","inventoryBegin","inventoryStatus","inventoryPage","inventoryMetadata","inventoryOriginal","inventoryVerify","inventoryCancel","inventoryResume","changes")))
                     .put("canonicalOperations",JSONArray())
                     .put("canonicalRole","legacy-read-only-migration-source")
@@ -35,6 +35,9 @@ internal object NexusCorpusOperations{
                 fields()
                 JSONObject().put("collections",JSONArray(NexusCorpusConsent.scopes(c,p).map{it.publicJson()}))
             }
+            "libraryChildren"->{fields("collectionId","folderToken","cursor","limit");NexusLiveLibrary.children(c,p,b,budget-512)}
+            "libraryMetadata"->{fields("assetToken","resolveContentRating");NexusLiveLibrary.metadata(c,p,b)}
+            "libraryOriginal"->{fields("assetToken");NexusLiveLibrary.original(c,p,b)}
             "begin"->{fields("query","purposes");NexusCorpusSnapshots.begin(c,p,b)}
             "page","taxonomy","migration"->{
                 fields("snapshot","cursor","limit")

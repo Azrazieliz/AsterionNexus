@@ -89,6 +89,40 @@ internal object NexusObservedLibrary{
         check(c,selected)
         return P.hex(md.digest())
     }
+    /** Metadata for a registered original without a full-corpus snapshot. */
+    fun registeredMetadata(c:Context,item:NexusRegistry.Item):JSONObject{
+        val sha=item.sha256;val registry=NexusRegistry(c)
+        val ratings=JSONArray();var generic:JSONObject?=null
+        registry.corpusReadHelper().use{h->
+            h.readableDatabase.rawQuery("SELECT score,updated_at FROM file_ratings WHERE sha256=?",arrayOf(sha)).use{
+                if(it.moveToFirst())generic=JSONObject().put("score",it.getInt(0)).put("updatedAtEpochMs",it.getLong(1))
+                    .put("source","NexusRegistry.file_ratings").put("kind","owner")
+            }
+        }
+        var evidence:JSONObject?=null
+        val dbFile=c.getDatabasePath("ailm_android.sqlite")
+        if(item.mime.startsWith("image/")&&dbFile.isFile){
+            SQLiteDatabase.openDatabase(dbFile.path,null,SQLiteDatabase.OPEN_READONLY or SQLiteDatabase.NO_LOCALIZED_COLLATORS).use{db->
+                evidence=NexusCorpusFusion(db).imageEvidence("",0,"","",
+                    NexusLibraryProvider.uriForItem(c,item).toString(),sha,item.length)
+            }
+        }
+        val artwork=evidence?.optBoolean("artworkRatingAuthority")==true
+        val core=evidence?.optJSONObject("ownerRating")
+        generic?.let{ratings.put(if(artwork)it.put("kind","saved-content-rating")else it)}
+        if(core!=null)ratings.put(core)
+        val effective=if(artwork)core?.getInt("score")else generic?.getInt("score")
+        val out=JSONObject().put("assetId","registry-location:"+item.locationId).put("displayName",item.displayName)
+            .put("originalSha256",sha).put("originalBytes",item.length).put("mime",item.mime)
+            .put("sourceKind",item.sourceKind).put("ratings",ratings).put("effectiveOwnerRating",effective?:JSONObject.NULL)
+            .put("ratingStatus",when{effective!=null->"owner-rated";artwork||!item.mime.startsWith("image/")->"unrated";!dbFile.isFile->"legacy-rating-unavailable";else->"no-bound-artwork-rating"})
+            .put("canonicalAssociations",evidence?.optJSONArray("canonicalAssociations")?:JSONArray())
+            .put("observations",evidence?.optJSONArray("observations")?:JSONArray())
+            .put("corrections",evidence?.optJSONArray("corrections")?:JSONArray())
+        evidence?.optJSONObject("fingerprintMetadata")?.let{out.put("fingerprintMetadata",it)}
+        out.put("metadataRevision",P.digest(out))
+        return out
+    }
     fun metadata(c:Context,selected:NexusCorpusInventory.Observed,resolveContentRating:Boolean):JSONObject{
         val source=check(c,selected);val s=selected.scope;val e=selected.entry
         var sha=knownDigest(c,selected,source)

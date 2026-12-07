@@ -137,7 +137,7 @@ class NexusCorpusProvider:ContentProvider(){
         val identity=Binder.clearCallingIdentity()
         try{
             P.require(mode=="r","PERMISSION","Original descriptor is read-only")
-            if(uri.pathSegments.firstOrNull()=="observed")return openObserved(uri,uid,signal)
+            if(uri.pathSegments.firstOrNull() in setOf("observed","live"))return openObserved(uri,uid,signal)
             val grant=resolve(uri,uid)
             P.require(readSlots.tryAcquire(),"RESOURCE","Concurrent original read limit reached")
             permit=true
@@ -219,7 +219,14 @@ class NexusCorpusProvider:ContentProvider(){
     }
     private fun openObserved(uri:Uri,uid:Int,signal:CancellationSignal?):ParcelFileDescriptor{
         val c=app();val p=caller(uid)
-        val original=NexusCorpusInventory.resolveOriginal(c,p,uri)
+        val direct=uri.pathSegments.first()=="live"
+        if(direct)NexusLiveLibrary.registeredForRead(c,p,uri)?.let{item->
+            return c.contentResolver.openFileDescriptor(NexusLibraryProvider.uriForItem(c,item),"r",signal)
+                ?:throw NexusCorpusProtocol.Denied("UNAVAILABLE","Registered original unavailable")
+        }
+        fun resolveCurrent():NexusCorpusInventory.Observed=if(direct)NexusLiveLibrary.resolveProvider(c,caller(uid),uri)
+            else NexusCorpusInventory.resolveOriginal(c,caller(uid),uri)
+        val original=resolveCurrent()
         val source=NexusObservedLibrary.check(c,original)
         // Do not impose a hashing or seekability gate on ordinary device
         // access. Native consumers can read sequential content as needed.
@@ -230,7 +237,7 @@ class NexusCorpusProvider:ContentProvider(){
         fun release(){if(released.compareAndSet(false,true))readSlots.release()}
         fun check():NexusObservedLibrary.Live{
             signal?.throwIfCanceled()
-            val current=NexusCorpusInventory.resolveOriginal(c,caller(uid),uri)
+            val current=resolveCurrent()
             return NexusObservedLibrary.check(c,current)
         }
         try{
@@ -238,13 +245,13 @@ class NexusCorpusProvider:ContentProvider(){
                 private var offsetAt=-1L
                 private var block:ByteArray?=null
                 override fun onGetSize():Long{
-                    return try{NexusCorpusInventory.resolveOriginal(c,caller(uid),uri);source.bytes}
+                    return try{resolveCurrent();source.bytes}
                     catch(_:Exception){throw ErrnoException("Original unavailable",OsConstants.EACCES)}
                 }
                 @Synchronized override fun onRead(offset:Long,size:Int,data:ByteArray):Int{
                     try{
                         signal?.throwIfCanceled()
-                        NexusCorpusInventory.resolveOriginal(c,caller(uid),uri)
+                        resolveCurrent()
                         P.require(offset>=0&&size>=0&&size<=data.size,"SCHEMA","Invalid original range")
                         if(offset>=source.bytes||size==0)return 0
                         val n=minOf(size.toLong(),source.bytes-offset).toInt()
@@ -262,7 +269,7 @@ class NexusCorpusProvider:ContentProvider(){
                             val count=minOf(n-done,block!!.size-start)
                             System.arraycopy(block!!,start,data,done,count);done+=count
                         }
-                        NexusCorpusInventory.resolveOriginal(c,caller(uid),uri)
+                        resolveCurrent()
                         return done
                     }catch(_:Exception){throw ErrnoException("Observed original unavailable",OsConstants.EIO)}
                 }
@@ -277,10 +284,15 @@ class NexusCorpusProvider:ContentProvider(){
         try{return resolve(uri,uid)}finally{Binder.restoreCallingIdentity(identity)}
     }
     private fun assetAsCaller(uri:Uri):JSONObject{
-        if(uri.pathSegments.firstOrNull()!="observed")return resolveAsCaller(uri).source.asset
+        if(uri.pathSegments.firstOrNull() !in setOf("observed","live"))return resolveAsCaller(uri).source.asset
         val uid=Binder.getCallingUid();val identity=Binder.clearCallingIdentity()
         try{
-            val selected=NexusCorpusInventory.resolveOriginal(app(),caller(uid),uri)
+            val c=app();val p=caller(uid);val direct=uri.pathSegments.first()=="live"
+            if(direct)NexusLiveLibrary.registeredForRead(c,p,uri)?.let{item->
+                return JSONObject().put("mime",item.mime).put("originalBytes",item.length)
+                    .put("metadata",JSONObject().put("displayName",item.displayName))
+            }
+            val selected=if(direct)NexusLiveLibrary.resolveProvider(c,p,uri)else NexusCorpusInventory.resolveOriginal(c,p,uri)
             val row=NexusCorpusInventory.asset(selected.entry,selected.scope)
             return row.put("metadata",JSONObject().put("displayName",row.getString("displayName")))
         }finally{Binder.restoreCallingIdentity(identity)}

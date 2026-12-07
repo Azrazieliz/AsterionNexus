@@ -1,0 +1,249 @@
+package com.asterion.nexus
+
+import android.content.Context
+import android.net.Uri
+import android.util.Base64
+import android.os.CancellationSignal
+import android.os.ParcelFileDescriptor
+import com.openlocal.office.core.FgTeraboxClient
+import org.json.JSONArray
+import org.json.JSONObject
+import java.util.UUID
+
+/** On-demand Library navigation, independent of durable corpus scans.
+ * Tokens identify actual source rows and page boundaries, not permissions
+ * to change files. The existing Nexus library grant is always re-evaluated. */
+internal object NexusLiveLibrary{
+    private val P=NexusCorpusProtocol
+    private const val FLAGS=Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING
+    @Synchronized private fun secret(c:Context):String{
+        val prefs=c.getSharedPreferences("nexus_live_library_v1",Context.MODE_PRIVATE)
+        prefs.getString("secret",null)?.let{return it}
+        val key=UUID.randomUUID().toString()+UUID.randomUUID().toString()
+        check(prefs.edit().putString("secret",key).commit())
+        return key
+    }
+    private fun sign(c:Context,j:JSONObject):String{
+        val raw=Base64.encodeToString(P.utf8(P.canonical(j)),FLAGS)
+        P.require(raw.length<=32768,"RESOURCE","Library locator exceeds bounded metadata extent")
+        return raw+"."+P.signature(secret(c),raw)
+    }
+    private fun decode(c:Context,token:String,kind:String):JSONObject{
+        P.require(token.length<=32833,"SCHEMA","Library locator extent exceeded")
+        val raw=token.substringBeforeLast('.',"")
+        P.require(raw.isNotEmpty()&&P.equalSecret(token.substringAfterLast('.'),P.signature(secret(c),raw)),
+            "PERMISSION","Library locator was altered")
+        val j=JSONObject(String(Base64.decode(raw,FLAGS),Charsets.UTF_8))
+        P.require(j.getString("kind")==kind,"SCHEMA","Unexpected Library locator kind")
+        return j
+    }
+    private fun scope(c:Context,p:NexusPartnerBridge.Partner,id:String)=NexusCorpusConsent.requireScope(c,p,id)
+    private fun folderToken(c:Context,s:NexusCorpusConsent.Scope,path:String)=sign(c,
+        JSONObject().put("kind","folder").put("collectionId",s.id).put("path",path))
+    private fun fileToken(c:Context,s:NexusCorpusConsent.Scope,e:NexusCorpusInventory.Entry)=sign(c,
+        JSONObject().put("kind","asset").put("collectionId",s.id)
+            .put("assetId",e.id).put("fsId",e.fsId).put("path",e.path).put("bytes",e.bytes)
+            .put("md5",e.md5).put("mime",e.mime).put("sourceRevision",e.revision)
+            .put("displayName",e.name).put("modified",e.modified))
+    private fun observed(c:Context,p:NexusPartnerBridge.Partner,token:String,expires:Long=System.currentTimeMillis()+P.LEASE):NexusCorpusInventory.Observed{
+        val j=decode(c,token,"asset");val s=scope(c,p,j.getString("collectionId"))
+        P.require(s.kind in setOf("terabox","device-tree"),"SCHEMA","Expected provider original")
+        val e=NexusCorpusInventory.Entry(0,j.getString("assetId"),j.getLong("fsId"),j.getString("path"),
+            j.getLong("bytes"),j.getString("md5"),j.getString("mime"),j.getString("sourceRevision"),
+            j.getString("displayName"),j.getLong("modified"))
+        return NexusCorpusInventory.Observed("",e,s,minOf(expires,s.expires))
+    }
+    private fun cursor(c:Context,s:NexusCorpusConsent.Scope,path:String,page:Int,offset:Int,boundary:String,ceiling:Long=0,after:Long=0)=sign(c,
+        JSONObject().put("kind","cursor").put("collectionId",s.id).put("path",path)
+            .put("page",page).put("offset",offset).put("boundary",boundary)
+            .put("ceiling",ceiling).put("after",after))
+    private data class Child(val folder:Boolean,val path:String,val row:JSONObject)
+    private data class Listing(val children:List<Child>,val more:Boolean,val fingerprint:String)
+    private fun listing(c:Context,s:NexusCorpusConsent.Scope,path:String,page:Int):Listing{
+        val out=ArrayList<Child>()
+        val fingerprint=JSONArray()
+        fun addFolder(id:String,name:String){
+            out.add(Child(true,id,JSONObject().put("kind","folder").put("displayName",name)
+                .put("folderToken",folderToken(c,s,id))))
+        }
+        fun addFile(e:NexusCorpusInventory.Entry){
+            out.add(Child(false,e.path,NexusCorpusInventory.asset(e,s).put("kind","file")
+                .put("assetToken",fileToken(c,s,e))))
+        }
+        val more=if(s.kind=="terabox"){
+            P.require(path=="/"||P.inside(s.root,P.root(path)),"PERMISSION","Folder is outside Library")
+            val client=FgTeraboxClient.forScope(c,s.account)
+            client.requireScope(s.account);val rows=client.listPage(path,page)
+            client.requireScope(s.account)
+            val limit=FgTeraboxClient.pageSize()
+            P.require(rows.length()<=limit,"INTEGRITY","Oversized provider page")
+            val seen=hashSetOf<String>()
+            for(i in 0 until rows.length()){
+                if(Thread.currentThread().isInterrupted)throw java.io.InterruptedIOException()
+                val j=rows.getJSONObject(i);val child=P.root(j.getString("path"))
+                P.require(P.inside(s.root,child)&&NexusFolderPolicy.directChild(path,child)&&seen.add(child),
+                    "INTEGRITY","Provider returned an inconsistent folder page")
+                val name=j.optString("server_filename",child.substringAfterLast('/'))
+                val id=j.optLong("fs_id",-1);val bytes=j.optLong("size",-1)
+                val modified=j.optLong("server_mtime",-1)
+                val md5=j.optString("md5").lowercase(java.util.Locale.ROOT).takeIf{it.matches(Regex("^[0-9a-f]{32}$"))}.orEmpty()
+                val isFolder=j.optInt("isdir")!=0
+                fingerprint.put(JSONArray().put(child).put(name).put(id).put(bytes).put(modified).put(md5).put(isFolder))
+                if(isFolder)addFolder(child,name)else{
+                    P.require(id>0&&bytes>=0,"INTEGRITY","Provider original identity missing")
+                    val assetId="terabox:"+P.digest(s.account)+":"+id
+                    val rev=P.digest(assetId+":"+bytes+":"+md5+":"+modified+":"+child)
+                    addFile(NexusCorpusInventory.Entry(0,assetId,id,child,bytes,md5,
+                        NexusRegistry.canonicalComicMime(name,FgTeraboxClient.mime(name)),rev,name,modified))
+                }
+            }
+            rows.length()==limit
+        }else{
+            val rows=NexusCorpusDevice.children(c,s.root,path,page,100){Thread.currentThread().isInterrupted}
+            val seen=hashSetOf<String>()
+            for(e in rows.entries){
+                P.require(seen.add(e.id),"INTEGRITY","Device provider repeated a document")
+                fingerprint.put(JSONArray().put(e.id).put(e.name).put(e.bytes).put(e.modified).put(e.mime))
+                if(e.directory)addFolder(e.id,e.name)else addFile(NexusCorpusInventory.Entry(0,
+                    NexusCorpusDevice.assetId(s.root,e.id),0L,e.id,e.bytes,"",e.mime,
+                    NexusCorpusDevice.revision(s.root,e),e.name,e.modified))
+            }
+            rows.more
+        }
+        return Listing(out,more,P.digest(P.canonical(fingerprint)))
+    }
+    fun children(c:Context,p:NexusPartnerBridge.Partner,b:JSONObject,budget:Int):JSONObject{
+        val s=scope(c,p,P.text(b,"collectionId",64))
+        val limit=P.integer(b,"limit",1,100).toInt()
+        val previous=if(b.isNull("cursor"))null else decode(c,P.text(b,"cursor",32833),"cursor")
+        val root=when(s.kind){"terabox"->s.root;"device-tree"->NexusCorpusDevice.root(c,s.root);"registry-all"->"*";else->throw NexusCorpusProtocol.Denied("UNSUPPORTED","Use an inherited Library source")}
+        val path=if(b.isNull("folderToken"))root else decode(c,P.text(b,"folderToken",32833),"folder").let{
+            P.require(it.getString("collectionId")==s.id,"PERMISSION","Folder belongs to another Library source")
+            it.getString("path")
+        }
+        if(previous!=null)P.require(previous.getString("collectionId")==s.id&&previous.getString("path")==path,
+            "CURSOR","Continuation belongs to another folder")
+        if(s.kind=="registry-all")return registered(c,s,path,previous,limit,budget)
+        val page=previous?.getInt("page")?:1;val offset=previous?.getInt("offset")?:0
+        P.require(page in 1..100000&&offset in 0..256,"CURSOR","Invalid Library page")
+        if(page>1&&offset==0){
+            val earlier=listing(c,s,path,page-1)
+            P.require(earlier.fingerprint==previous?.getString("boundary"),"STALE","Folder changed; refresh its listing")
+        }
+        val current=listing(c,s,path,page)
+        if(offset>0)P.require(current.fingerprint==previous?.getString("boundary"),"STALE","Folder changed; refresh its listing")
+        if(page>1&&offset==0&&current.children.isNotEmpty())
+            P.require(current.fingerprint!=previous?.getString("boundary"),"STALE","Provider repeated its previous page")
+        P.require(offset<=current.children.size,"CURSOR","Offset outside observed page")
+        val rows=JSONArray();var used=4096
+        var position=offset
+        while(position<current.children.size&&rows.length()<limit){
+            val row=current.children[position].row;val n=P.utf8(row.toString()).size+1
+            if(used+n>budget)break
+            rows.put(row);position++;used+=n
+        }
+        P.require(position>offset||position==current.children.size,"RESOURCE","One Library record exceeds page budget")
+        val next=when{
+            position<current.children.size->cursor(c,s,path,page,position,current.fingerprint)
+            current.more->cursor(c,s,path,page+1,0,current.fingerprint)
+            else->null
+        }
+        scope(c,p,s.id)
+        return JSONObject().put("collectionId",s.id).put("entries",rows).put("next",next?:JSONObject.NULL)
+            .put("complete",next==null).put("consistency","live-observed-folder")
+    }
+    private fun registered(c:Context,s:NexusCorpusConsent.Scope,path:String,previous:JSONObject?,limit:Int,budget:Int):JSONObject{
+        val rows=JSONArray();var used=4096
+        var after=previous?.getLong("after")?:0L
+        val registry=NexusRegistry(c)
+        var more=false
+        var ceiling=0L
+        registry.corpusReadHelper().use{h->
+            val db=h.readableDatabase
+            ceiling=previous?.getLong("ceiling")?:db.rawQuery("SELECT COALESCE(MAX(id),0) FROM locations",null).use{it.moveToFirst();it.getLong(0)}
+            P.require(after in 0..ceiling,"CURSOR","Invalid registered Library continuation")
+            db.rawQuery("SELECT l.id,l.sha256,l.display_name,l.source_kind,o.byte_length,o.mime,f.score,f.updated_at,o.verified_at "+
+                "FROM locations l JOIN originals o ON o.sha256=l.sha256 LEFT JOIN file_ratings f ON f.sha256=l.sha256 "+
+                "WHERE l.id>? AND l.id<=? AND l.source_kind<>'cloud-verified' "+
+                "AND NOT EXISTS(SELECT 1 FROM publication_staging p WHERE p.sha256=l.sha256) ORDER BY l.id LIMIT ?",
+                arrayOf(after.toString(),ceiling.toString(),(limit+1).toString())).use{r->
+                while(r.moveToNext()){
+                    if(rows.length()==limit){more=true;break}
+                    val id=r.getLong(0);val sha=r.getString(1);val name=r.getString(2)
+                    val mime=NexusRegistry.canonicalComicMime(name,r.getString(5))
+                    val token=sign(c,JSONObject().put("kind","registered").put("collectionId",s.id).put("location",id).put("sha",sha))
+                    val row=JSONObject().put("kind","file").put("assetId","registry-location:"+id)
+                        .put("assetToken",token).put("displayName",name).put("mime",mime)
+                        .put("originalSha256",sha).put("originalBytes",r.getLong(4))
+                        .put("sourceKind",r.getString(3)).put("verifiedAtEpochMs",r.getLong(8))
+                        .put("ratingStatus",if(r.isNull(6))"unrated-or-artwork-rating-not-yet-resolved" else "saved-content-rating")
+                        .put("savedContentRating",if(r.isNull(6))JSONObject.NULL else r.getInt(6))
+                    val n=P.utf8(row.toString()).size+1
+                    if(used+n>budget){more=true;break}
+                    rows.put(row);after=id;used+=n
+                }
+            }
+        }
+        P.require(!more||rows.length()>0,"RESOURCE","One registered Library record exceeds page budget")
+        return JSONObject().put("collectionId",s.id).put("entries",rows).put("complete",!more)
+            .put("next",if(more)cursor(c,s,path,1,0,"",ceiling,after) else JSONObject.NULL)
+            .put("consistency","registered-location-high-water")
+    }
+    private fun registeredItem(c:Context,p:NexusPartnerBridge.Partner,token:String):NexusRegistry.Item{
+        val j=decode(c,token,"registered")
+        P.require(scope(c,p,j.getString("collectionId")).kind=="registry-all","PERMISSION","Expected registered Library source")
+        val registry=NexusRegistry(c)
+        val item=registry.findLocation(j.getLong("location"),j.getString("sha"))
+        P.require(item!=null&&item.sourceKind!="cloud-verified"&&!registry.isPublicationStaging(item.sha256),
+            "UNAVAILABLE","Registered original no longer belongs to Library")
+        return item!!
+    }
+    private fun isRegistered(c:Context,token:String):Boolean{
+        P.require(token.length<=32833,"SCHEMA","Library locator extent exceeded")
+        val raw=token.substringBeforeLast('.',"")
+        P.require(raw.isNotEmpty()&&P.equalSecret(token.substringAfterLast('.'),P.signature(secret(c),raw)),
+            "PERMISSION","Library locator was altered")
+        return JSONObject(String(Base64.decode(raw,FLAGS),Charsets.UTF_8)).getString("kind")=="registered"
+    }
+    fun original(c:Context,p:NexusPartnerBridge.Partner,b:JSONObject):JSONObject{
+        val token=P.text(b,"assetToken",32833)
+        val expires=System.currentTimeMillis()+P.LEASE
+        val uri=Uri.Builder().scheme("content").authority(c.packageName+".corpus").appendPath("live")
+            .appendPath(token).appendPath(expires.toString())
+            .appendPath(P.signature(secret(c),"read:"+token+":"+expires)).build()
+        val row=if(isRegistered(c,token)){
+            val item=registeredItem(c,p,token)
+            JSONObject().put("assetId","registry-location:"+item.locationId).put("displayName",item.displayName)
+                .put("mime",item.mime).put("originalBytes",item.length).put("originalSha256",item.sha256)
+        }else{
+            val entry=observed(c,p,token,expires);NexusObservedLibrary.check(c,entry)
+            NexusCorpusInventory.asset(entry.entry,entry.scope)
+        }
+        return JSONObject().put("original",row.put("uri",uri.toString()).put("readOnly",true).put("expiresAtEpochMs",expires))
+    }
+    private fun readToken(c:Context,uri:Uri):Pair<String,Long>{
+        P.require(uri.scheme=="content"&&uri.authority==c.packageName+".corpus"&&uri.query==null&&uri.fragment==null&&
+            uri.pathSegments.size==4&&uri.pathSegments[0]=="live","PERMISSION","Invalid Library read descriptor")
+        val token=uri.pathSegments[1]
+        val expires=uri.pathSegments[2].toLongOrNull()?:-1L
+        P.require(token.length<=32833&&P.equalSecret(uri.pathSegments[3],P.signature(secret(c),"read:"+token+":"+expires)),
+            "PERMISSION","Library read descriptor was altered")
+        P.require(expires>System.currentTimeMillis(),"EXPIRED","Renew Library read handle")
+        return token to expires
+    }
+    fun resolveProvider(c:Context,p:NexusPartnerBridge.Partner,uri:Uri):NexusCorpusInventory.Observed{
+        val (token,expires)=readToken(c,uri)
+        return observed(c,p,token,expires)
+    }
+    fun registeredForRead(c:Context,p:NexusPartnerBridge.Partner,uri:Uri):NexusRegistry.Item?{
+        val (token,_)=readToken(c,uri)
+        return if(isRegistered(c,token))registeredItem(c,p,token) else null
+    }
+    fun metadata(c:Context,p:NexusPartnerBridge.Partner,b:JSONObject):JSONObject{
+        val token=P.text(b,"assetToken",32833)
+        if(!isRegistered(c,token))return JSONObject().put("asset",
+            NexusObservedLibrary.metadata(c,observed(c,p,token),b.optBoolean("resolveContentRating",false)))
+        val item=registeredItem(c,p,token)
+        return JSONObject().put("asset",NexusObservedLibrary.registeredMetadata(c,item))
+    }
+}
