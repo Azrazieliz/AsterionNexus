@@ -64,7 +64,7 @@ public final class NexusMeshActivity extends Activity {
     }
     private void showMesh(NexusMesh mesh){
         status.setText(mesh.triangles+" triangles · Geometry only"+(mesh.externalMaterials?" · Materials and textures not rendered":""));
-        renderer=new MeshRenderer(mesh,problem->runOnUiThread(()->{if(!isDestroyed()){status.setText("Rendering unavailable: "+problem);setChrome(true);}}}));
+        renderer=new MeshRenderer(mesh,problem->runOnUiThread(()->{if(!isDestroyed()){status.setText("Rendering unavailable: "+problem);setChrome(true);}}));
         renderer.yaw=Float.isFinite(savedYaw)?savedYaw:30f;
         renderer.pitch=Float.isFinite(savedPitch)?Math.max(-89f,Math.min(89f,savedPitch)):15f;
         renderer.zoom=Float.isFinite(savedZoom)?Math.max(.35f,Math.min(3.2f,savedZoom)):1f;
