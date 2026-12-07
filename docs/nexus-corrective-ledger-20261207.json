@@ -3,12 +3,12 @@
   "recorded_date": "2026-12-07",
   "branch": "work/nexus-production-correction-20261206",
   "starting_checkpoint": "7b8e30bccc38824171794af904583e063e34c8f7",
-  "code_candidate": "820545ef7b48f087e457e951c061900eb61b5eee",
+  "code_candidate": "867213f20e873b173317b32fb35bbd917b91a6f1",
   "release_ready": false,
   "completion": false,
   "owner_accepted": false,
   "authority": "Asterion_Nexus_Complete_Corrective_Roadmap.md; newest explicit owner directive controls",
-  "status_note": "Owner directed continuation of Home/contextual interactions, persistent media caching, specialist readers/editors only. Core recognition, Review and organisation are held pending Asterion Files. Prior acquisition terminology corrected without inventing features. Source corrections only; no new build, test execution, APK or deployment.",
+  "status_note": "Source-only corrective continuation; prior nine commits and two further corrective commits reconciled. Preserve existing Core recognition, Review and organisation pending separately qualified Asterion Files and owner instructions. All implementation and physical acceptance requirements remain open. No build, test execution, APK or deployment in this continuation.",
   "source_registers": [
     {
       "path": "docs/nexus-execution-evidence-20261202.json",
@@ -142,7 +142,9 @@
         "C11",
         "C12",
         "C16",
-        "C17"
+        "C17",
+        "C26",
+        "C27"
       ],
       "remaining": "Home and native entry source corrections made; actual device visual acceptance, every local action route, backstack and reentry state audit remain open."
     },
@@ -154,9 +156,13 @@
         "C4",
         "C10",
         "C11",
-        "C17"
+        "C17",
+        "C18",
+        "C22",
+        "C26",
+        "C28"
       ],
-      "remaining": "Shared derived-cache capacity and stable geometry corrected at source. Cold/warm original detail, all inherited renderers, measured aspect/preview persistence, physical gesture verification and performance remain open. Canonical recognition metadata held."
+      "remaining": "Durable measured gallery geometry and cache recency corrected at source. Cold/warm original detail, inherited renderer reconciliation, physical geometry and gesture verification, actual performance remain open. Recognition metadata held."
     },
     {
       "scope": "F",
@@ -166,9 +172,15 @@
         "C12",
         "C13",
         "C14",
-        "C17"
+        "C17",
+        "C18",
+        "C19",
+        "C22",
+        "C23",
+        "C27",
+        "C28"
       ],
-      "remaining": "Selective EPUB cover, raster continuous reader, playback mode and selected episode editing corrected at source. Reflowable EPUB continuous orientation, unsupported cloud RAR cover, real playback/assembly, translation and full physical acceptance remain open."
+      "remaining": "Selective RAR4/CBR and EPUB covers, continuous orientation-aware EPUB, translation checkpointing, loaded playback queue and lifecycle corrections implemented at source. Actual format coverage, unseen-page playback continuation, assembly output, specialist integration and physical acceptance remain open."
     },
     {
       "scope": "G",
@@ -176,9 +188,16 @@
       "changes": [
         "C4",
         "C15",
-        "C16"
+        "C16",
+        "C19",
+        "C20",
+        "C21",
+        "C24",
+        "C25",
+        "C27",
+        "C28"
       ],
-      "remaining": "Multiple native office edits and direct file routing corrected at source. Document fidelity, audio, archives, 3D, conversion, translation, package legacy workspace and bridges specialist parity remain open. No future Asterion Files work."
+      "remaining": "Verified transient media input, audio/conversion, 3D state, archive recovery and legacy package inspection corrections implemented at source. Remaining specialist parity, editor fidelity, bridges and actual production validation remain open."
     },
     {
       "scope": "H",
@@ -477,6 +496,173 @@
       "tests": [],
       "limits": "Source consistency checks only; no compilation, physical execution, or acceptance.",
       "status": "implemented/unverified"
+    },
+    {
+      "id": "C18",
+      "commit": "b37c4d0a3943b644a9269e72243ce5c1d3064130",
+      "scope": "Selective RAR4/CBR book-cover extraction from seekable sources and granted local documents; shared preview integration.",
+      "status": "implemented/unverified",
+      "files": [
+        "app/src/main/java/com/asterion/nexus/NexusBookCovers.kt",
+        "app/src/main/java/com/asterion/nexus/NexusCloudMediaPane.kt",
+        "app/src/main/java/com/asterion/nexus/NexusCloudRetention.kt",
+        "app/src/main/java/com/asterion/nexus/NexusFolderSearch.kt",
+        "app/src/main/java/com/asterion/nexus/NexusLibraryHome.kt",
+        "app/src/main/java/com/asterion/nexus/NexusPremiumHomeActivity.kt",
+        "app/src/main/java/com/asterion/nexus/NexusRarBook.java",
+        "app/src/main/java/com/asterion/nexus/NexusReaderActivity.java"
+      ],
+      "tests": [],
+      "limits": "Unsupported compression/encryption or nonseekable files still require an explicit limitation; exact native device results pending."
+    },
+    {
+      "id": "C19",
+      "commit": "09bebb2e16f1fff77ae9c58b6c42676ce983fdde",
+      "scope": "Prevent conflicting paused/resumed translation job writes; split over-budget model input without losing source text.",
+      "status": "implemented/unverified",
+      "files": [
+        "app/src/main/java/com/asterion/nexus/NexusTranslationParagraphs.kt",
+        "app/src/main/java/com/asterion/nexus/NexusTranslationQueue.kt",
+        "app/src/test/java/com/asterion/nexus/NexusTranslationParagraphsBudgetTest.kt"
+      ],
+      "tests": [
+        "app/src/test/java/com/asterion/nexus/NexusTranslationParagraphsBudgetTest.kt (not executed)"
+      ],
+      "limits": "Full specialist translation, language quality, cancellation and restart verification remain open."
+    },
+    {
+      "id": "C20",
+      "commit": "012a98926bf5423e36d7b1590eceebb70223703a",
+      "scope": "Use verified transient cloud source files for media inspection, extraction and conversion; preserve originals.",
+      "status": "implemented/unverified",
+      "files": [
+        "app/src/main/java/com/asterion/nexus/NexusAudioExtraction.java",
+        "app/src/main/java/com/asterion/nexus/NexusCloudRetention.kt",
+        "app/src/main/java/com/asterion/nexus/NexusFileDetails.kt",
+        "app/src/main/java/com/asterion/nexus/NexusMediaActions.kt",
+        "app/src/main/java/com/asterion/nexus/NexusMediaOperations.java"
+      ],
+      "tests": [],
+      "limits": "Native codec/format coverage and actual TeraBox publication require validation."
+    },
+    {
+      "id": "C21",
+      "commit": "9246117187b9ae1b7658ffe16e9c4740f6427f56",
+      "scope": "Correct temporary audio output construction.",
+      "status": "implemented/unverified",
+      "files": [
+        "app/src/main/java/com/asterion/nexus/NexusAudioExtraction.java"
+      ],
+      "tests": [],
+      "limits": "Actual audio extraction unverified."
+    },
+    {
+      "id": "C22",
+      "commit": "e55bd5a7f31c1d1a6264f6a5c66fcd4ed4678be9",
+      "scope": "Persist measured gallery geometry; correct derived-preview durable access recency and range validation.",
+      "status": "implemented/unverified",
+      "files": [
+        "app/src/main/java/com/asterion/nexus/NexusAdaptiveGallery.kt",
+        "app/src/main/java/com/asterion/nexus/NexusRarBook.java",
+        "app/src/test/java/com/openlocal/office/core/FgDerivedPreviewRetentionTest.java",
+        "rounder/src/main/java/com/openlocal/office/core/FgDerivedPreviewCache.java",
+        "rounder/src/main/java/com/openlocal/office/core/FgDerivedPreviewRetention.java",
+        "rounder/src/main/java/com/openlocal/office/core/FgRounderVideoPreviews.java"
+      ],
+      "tests": [
+        "app/src/test/java/com/openlocal/office/core/FgDerivedPreviewRetentionTest.java (not executed)"
+      ],
+      "limits": "Cold/warm cache behavior and inherited renderer parity require physical qualification."
+    },
+    {
+      "id": "C23",
+      "commit": "51e886b146c323a0f7115dda68391fbcf9ccbcb5",
+      "scope": "Orientation-aware continuous EPUB chapter reading with real scroll-edge transitions and restoration.",
+      "status": "implemented/unverified",
+      "files": [
+        "app/src/main/java/com/asterion/nexus/NexusReaderActivity.java",
+        "app/src/main/java/com/asterion/nexus/NexusReaderPagePolicy.java",
+        "app/src/test/java/com/asterion/nexus/NexusReaderPagePolicyTest.java"
+      ],
+      "tests": [
+        "app/src/test/java/com/asterion/nexus/NexusReaderPagePolicyTest.java (not executed)"
+      ],
+      "limits": "Native WebView layout and device orientation behavior not retested."
+    },
+    {
+      "id": "C24",
+      "commit": "4ef5b81323eab3ebc846f44da6fd11ce0f22ee82",
+      "scope": "Preserve 3D dependencies, viewport and animation state in specialist viewers.",
+      "status": "implemented/unverified",
+      "files": [
+        "app/src/main/AndroidManifest.xml",
+        "app/src/main/java/com/asterion/nexus/NexusGltfActivity.kt",
+        "app/src/main/java/com/asterion/nexus/NexusGltfBundle.java",
+        "app/src/main/java/com/asterion/nexus/NexusMesh.java",
+        "app/src/main/java/com/asterion/nexus/NexusMeshActivity.java",
+        "app/src/test/java/com/asterion/nexus/NexusGltfBundleTest.java"
+      ],
+      "tests": [
+        "app/src/test/java/com/asterion/nexus/NexusGltfBundleTest.java (not executed)"
+      ],
+      "limits": "Real 3D fixtures, animation and lifecycle on device unverified."
+    },
+    {
+      "id": "C25",
+      "commit": "0cdd457aeac32102b7d6ecb0d351a0dbe143ccf7",
+      "scope": "Correct mesh viewer error callback closure.",
+      "status": "implemented/unverified",
+      "files": [
+        "app/src/main/java/com/asterion/nexus/NexusMeshActivity.java"
+      ],
+      "tests": [],
+      "limits": "Compilation and real fixture results pending."
+    },
+    {
+      "id": "C26",
+      "commit": "0c4476fd85b3bdbf9f05214436f1bd0d4300cd95",
+      "scope": "Refresh loaded folder windows atomically; preserve content-derived presentation independently of search.",
+      "status": "implemented/unverified",
+      "files": [
+        "app/src/main/java/com/asterion/nexus/NexusCloudMediaPane.kt",
+        "app/src/main/java/com/asterion/nexus/NexusFolderPolicy.kt",
+        "app/src/test/java/com/asterion/nexus/NexusFolderPolicyTest.kt"
+      ],
+      "tests": [
+        "app/src/test/java/com/asterion/nexus/NexusFolderPolicyTest.kt (not executed)"
+      ],
+      "limits": "Full route/backstack and real cloud pagination latency remain open."
+    },
+    {
+      "id": "C27",
+      "commit": "bbdcc6908f40fe99b881eb6289a06fab431388c1",
+      "scope": "Full loaded playback queue snapshot and identity restoration, explicit zero start, no implicit external redirection, per-member archive publication recovery and foreground assembly enforcement.",
+      "status": "implemented/unverified",
+      "files": [
+        "app/src/main/java/com/asterion/nexus/NexusArchiveOperation.java",
+        "app/src/main/java/com/asterion/nexus/NexusCloudMediaPane.kt",
+        "app/src/main/java/com/asterion/nexus/NexusEpisodeAssemblyWorker.kt",
+        "app/src/main/java/com/asterion/nexus/NexusFileOpen.java",
+        "app/src/main/java/com/asterion/nexus/NexusPlaybackQueueStore.java",
+        "app/src/main/java/com/asterion/nexus/NexusPremiumHomeActivity.kt",
+        "app/src/main/java/com/asterion/nexus/NexusRounderPlaybackActivity.java"
+      ],
+      "tests": [],
+      "limits": "Queue covers the loaded folder window, not unseen cloud pages. Runtime tests and download recovery evidence pending."
+    },
+    {
+      "id": "C28",
+      "commit": "867213f20e873b173317b32fb35bbd917b91a6f1",
+      "scope": "Restore playing/paused lifecycle, bound queue metadata cache and clean late playback scratch files; searchable, retryable verified legacy package block inspection.",
+      "status": "implemented/unverified",
+      "files": [
+        "app/src/main/java/com/asterion/nexus/NexusAsterionPackageActivity.kt",
+        "app/src/main/java/com/asterion/nexus/NexusPlaybackQueueStore.java",
+        "app/src/main/java/com/asterion/nexus/NexusRounderPlaybackActivity.java",
+        "rounder/src/main/java/com/openlocal/office/core/FgMediaPlayer.java"
+      ],
+      "tests": [],
+      "limits": "Native device recreation, partial cache eviction and package range/stream fallback require regression."
     }
   ],
   "requirements": [
@@ -581,7 +767,12 @@
       "current_status": "discontinued",
       "owner_disposition": "Owner discontinued specific donor archive-list coverage correction (roadmap L01–L04); preserve regression coverage and working readers.",
       "current_change_ids": [
-        "C4"
+        "C4",
+        "C18",
+        "C22",
+        "C23",
+        "C26",
+        "C27"
       ],
       "physical_device_accepted": false,
       "closed": false
@@ -609,7 +800,10 @@
       "current_status": "open",
       "current_change_ids": [
         "C12",
-        "C14"
+        "C14",
+        "C18",
+        "C22",
+        "C23"
       ],
       "physical_device_accepted": false,
       "closed": false
@@ -641,7 +835,10 @@
       "baseline_remaining": "Source implementation and historical partial evidence exist. Exact-candidate functional regression, owner data/state comparison and applicable physical/visual acceptance remain open.",
       "owner_evidence": "06:25.667",
       "current_status": "open",
-      "current_change_ids": [],
+      "current_change_ids": [
+        "C18",
+        "C20"
+      ],
       "physical_device_accepted": false,
       "closed": false
     },
@@ -681,7 +878,9 @@
       "current_status": "open",
       "current_change_ids": [
         "C1",
-        "C3"
+        "C3",
+        "C18",
+        "C20"
       ],
       "physical_device_accepted": false,
       "closed": false
@@ -749,7 +948,9 @@
       "current_status": "open",
       "current_change_ids": [
         "C2",
-        "C4"
+        "C4",
+        "C18",
+        "C27"
       ],
       "physical_device_accepted": false,
       "closed": false
@@ -885,7 +1086,10 @@
       "current_status": "open",
       "owner_disposition": "Historical coverage observation is not proven filename failure. Test normal Library search; irrelevant external results belong to Downloading.",
       "current_change_ids": [
-        "C4"
+        "C4",
+        "C18",
+        "C26",
+        "C27"
       ],
       "physical_device_accepted": false,
       "closed": false
@@ -916,7 +1120,10 @@
       "current_status": "discontinued",
       "owner_disposition": "Owner discontinued specific local-library coverage correction (roadmap L01–L04); native Open file remains required.",
       "current_change_ids": [
-        "C4"
+        "C4",
+        "C18",
+        "C26",
+        "C27"
       ],
       "physical_device_accepted": false,
       "closed": false
@@ -954,7 +1161,10 @@
       "current_change_ids": [
         "C3",
         "C10",
-        "C14"
+        "C14",
+        "C18",
+        "C22",
+        "C23"
       ],
       "physical_device_accepted": false,
       "closed": false
@@ -1015,7 +1225,10 @@
       "owner_evidence": "04:25–04:39",
       "current_status": "open",
       "current_change_ids": [
-        "C4"
+        "C4",
+        "C18",
+        "C26",
+        "C27"
       ],
       "physical_device_accepted": false,
       "closed": false
@@ -1052,7 +1265,9 @@
       "current_status": "open",
       "current_change_ids": [
         "C2",
-        "C4"
+        "C4",
+        "C18",
+        "C27"
       ],
       "physical_device_accepted": false,
       "closed": false
@@ -1104,7 +1319,9 @@
       "current_status": "open",
       "current_change_ids": [
         "C2",
-        "C4"
+        "C4",
+        "C18",
+        "C27"
       ],
       "physical_device_accepted": false,
       "closed": false
@@ -1142,7 +1359,9 @@
       "current_change_ids": [
         "C2",
         "C4",
-        "C11"
+        "C11",
+        "C18",
+        "C27"
       ],
       "physical_device_accepted": false,
       "closed": false
@@ -1175,7 +1394,11 @@
       "current_status": "open",
       "current_change_ids": [
         "C4",
-        "C2"
+        "C2",
+        "C18",
+        "C22",
+        "C23",
+        "C27"
       ],
       "physical_device_accepted": false,
       "closed": false
@@ -1203,7 +1426,9 @@
       "current_status": "open",
       "current_change_ids": [
         "C2",
-        "C4"
+        "C4",
+        "C18",
+        "C27"
       ],
       "physical_device_accepted": false,
       "closed": false
@@ -1232,7 +1457,9 @@
       "current_change_ids": [
         "C3",
         "C2",
-        "C4"
+        "C4",
+        "C18",
+        "C27"
       ],
       "physical_device_accepted": false,
       "closed": false
@@ -1269,7 +1496,10 @@
       "current_status": "open",
       "current_change_ids": [
         "C4",
-        "C2"
+        "C2",
+        "C18",
+        "C26",
+        "C27"
       ],
       "physical_device_accepted": false,
       "closed": false
@@ -1560,7 +1790,10 @@
       "current_status": "open",
       "current_change_ids": [
         "C3",
-        "C4"
+        "C4",
+        "C18",
+        "C26",
+        "C27"
       ],
       "physical_device_accepted": false,
       "closed": false
@@ -1588,7 +1821,9 @@
       "current_status": "open",
       "current_change_ids": [
         "C2",
-        "C4"
+        "C4",
+        "C18",
+        "C27"
       ],
       "physical_device_accepted": false,
       "closed": false
@@ -1615,7 +1850,10 @@
       "owner_evidence": "1858 00:22, 00:26; 1862 01:24–01:44 donor comparison",
       "current_status": "open",
       "current_change_ids": [
-        "C12"
+        "C12",
+        "C18",
+        "C22",
+        "C23"
       ],
       "physical_device_accepted": false,
       "closed": false
@@ -1738,7 +1976,11 @@
       "owner_evidence": "1863 07:31–07:48, 11:53–12:24",
       "current_status": "open",
       "current_change_ids": [
-        "C4"
+        "C4",
+        "C18",
+        "C20",
+        "C26",
+        "C27"
       ],
       "physical_device_accepted": false,
       "closed": false
@@ -1778,7 +2020,10 @@
       "current_status": "open",
       "current_change_ids": [
         "C2",
-        "C4"
+        "C4",
+        "C18",
+        "C20",
+        "C27"
       ],
       "physical_device_accepted": false,
       "closed": false
@@ -1806,7 +2051,9 @@
       "current_status": "open",
       "current_change_ids": [
         "C2",
-        "C4"
+        "C4",
+        "C18",
+        "C27"
       ],
       "physical_device_accepted": false,
       "closed": false
@@ -1832,7 +2079,11 @@
       "baseline_remaining": "Source implementation and historical partial evidence exist. Exact-candidate functional regression, owner data/state comparison and applicable physical/visual acceptance remain open.",
       "owner_evidence": "1861 00:19",
       "current_status": "open",
-      "current_change_ids": [],
+      "current_change_ids": [
+        "C18",
+        "C22",
+        "C23"
+      ],
       "physical_device_accepted": false,
       "closed": false
     },
@@ -1865,7 +2116,11 @@
       "current_change_ids": [
         "C2",
         "C4",
-        "C12"
+        "C12",
+        "C18",
+        "C22",
+        "C23",
+        "C27"
       ],
       "physical_device_accepted": false,
       "closed": false
@@ -1893,7 +2148,9 @@
       "current_status": "open",
       "current_change_ids": [
         "C2",
-        "C4"
+        "C4",
+        "C18",
+        "C27"
       ],
       "physical_device_accepted": false,
       "closed": false
@@ -1964,7 +2221,12 @@
       "owner_evidence": "Explicit owner correction, not an inferred cause",
       "current_status": "open",
       "current_change_ids": [
-        "C4"
+        "C4",
+        "C18",
+        "C22",
+        "C23",
+        "C26",
+        "C27"
       ],
       "physical_device_accepted": false,
       "closed": false
@@ -1996,7 +2258,9 @@
       "current_status": "open",
       "current_change_ids": [
         "C2",
-        "C4"
+        "C4",
+        "C18",
+        "C27"
       ],
       "physical_device_accepted": false,
       "closed": false
@@ -2085,7 +2349,9 @@
       "current_status": "open",
       "current_change_ids": [
         "C2",
-        "C4"
+        "C4",
+        "C18",
+        "C27"
       ],
       "physical_device_accepted": false,
       "closed": false
@@ -2117,7 +2383,9 @@
       "current_status": "open",
       "current_change_ids": [
         "C2",
-        "C4"
+        "C4",
+        "C18",
+        "C27"
       ],
       "physical_device_accepted": false,
       "closed": false
@@ -2154,7 +2422,10 @@
       "current_status": "open",
       "current_change_ids": [
         "C2",
-        "C4"
+        "C4",
+        "C18",
+        "C26",
+        "C27"
       ],
       "physical_device_accepted": false,
       "closed": false
@@ -2206,7 +2477,10 @@
       "owner_evidence": "Recover the original Core/Donor specifications for universal file management, metadata, classification and applicable actions; provide appropriate contextual operations throughout the app. Preserve originals and actual cloud hierarchy; distinguish actions requiring explicit user intent from automatic indexing.",
       "current_status": "open",
       "current_change_ids": [
-        "C4"
+        "C4",
+        "C18",
+        "C26",
+        "C27"
       ],
       "physical_device_accepted": false,
       "closed": false
@@ -2262,7 +2536,9 @@
       "baseline_remaining": "Prose and comic translation and video processing source exist. Full real Japanese/Korean output quality and rendered video assembly remain unverified; advanced comic background reconstruction remains partial.",
       "owner_evidence": "Recover the originally specified compilation and translation workflows, engines, supported inputs/outputs and access points. Establish whether features are absent, inaccessible or incomplete. Validate actual end-to-end operation; a hidden implementation or CI pass does not satisfy discoverability or functionality.",
       "current_status": "open",
-      "current_change_ids": [],
+      "current_change_ids": [
+        "C19"
+      ],
       "physical_device_accepted": false,
       "closed": false
     },
@@ -2302,7 +2578,9 @@
       "current_status": "open",
       "current_change_ids": [
         "C5",
-        "C8"
+        "C8",
+        "C18",
+        "C20"
       ],
       "physical_device_accepted": false,
       "closed": false
@@ -2330,7 +2608,9 @@
       "current_status": "open",
       "current_change_ids": [
         "C2",
-        "C4"
+        "C4",
+        "C18",
+        "C27"
       ],
       "physical_device_accepted": false,
       "closed": false
@@ -2362,7 +2642,9 @@
       "current_status": "open",
       "current_change_ids": [
         "C2",
-        "C4"
+        "C4",
+        "C18",
+        "C27"
       ],
       "physical_device_accepted": false,
       "closed": false
@@ -2398,7 +2680,10 @@
         "NX-038"
       ],
       "current_status": "open",
-      "current_change_ids": [],
+      "current_change_ids": [
+        "C18",
+        "C20"
+      ],
       "physical_device_accepted": false,
       "closed": false
     },
@@ -2433,7 +2718,10 @@
         "NX-054"
       ],
       "current_status": "open",
-      "current_change_ids": [],
+      "current_change_ids": [
+        "C18",
+        "C20"
+      ],
       "physical_device_accepted": false,
       "closed": false
     },
@@ -2469,7 +2757,10 @@
         "NX-054"
       ],
       "current_status": "open",
-      "current_change_ids": [],
+      "current_change_ids": [
+        "C18",
+        "C20"
+      ],
       "physical_device_accepted": false,
       "closed": false
     },
@@ -2504,7 +2795,10 @@
         "NX-038"
       ],
       "current_status": "open",
-      "current_change_ids": [],
+      "current_change_ids": [
+        "C18",
+        "C20"
+      ],
       "physical_device_accepted": false,
       "closed": false
     },
@@ -2539,7 +2833,10 @@
         "NX-038"
       ],
       "current_status": "open",
-      "current_change_ids": [],
+      "current_change_ids": [
+        "C18",
+        "C20"
+      ],
       "physical_device_accepted": false,
       "closed": false
     },
@@ -2574,7 +2871,10 @@
         "NX-038"
       ],
       "current_status": "open",
-      "current_change_ids": [],
+      "current_change_ids": [
+        "C18",
+        "C20"
+      ],
       "physical_device_accepted": false,
       "closed": false
     },
@@ -2751,7 +3051,9 @@
       "current_status": "open",
       "current_change_ids": [
         "C2",
-        "C4"
+        "C4",
+        "C18",
+        "C27"
       ],
       "physical_device_accepted": false,
       "closed": false
@@ -2792,7 +3094,9 @@
       "current_status": "open",
       "current_change_ids": [
         "C2",
-        "C4"
+        "C4",
+        "C18",
+        "C27"
       ],
       "physical_device_accepted": false,
       "closed": false
@@ -2826,7 +3130,9 @@
       "current_status": "open",
       "current_change_ids": [
         "C2",
-        "C4"
+        "C4",
+        "C18",
+        "C27"
       ],
       "physical_device_accepted": false,
       "closed": false
@@ -2867,7 +3173,9 @@
       "current_status": "open",
       "current_change_ids": [
         "C2",
-        "C4"
+        "C4",
+        "C18",
+        "C27"
       ],
       "physical_device_accepted": false,
       "closed": false
@@ -3022,7 +3330,10 @@
         "NX-054"
       ],
       "current_status": "open",
-      "current_change_ids": [],
+      "current_change_ids": [
+        "C18",
+        "C20"
+      ],
       "physical_device_accepted": false,
       "closed": false
     },
@@ -3196,7 +3507,10 @@
       ],
       "baseline_remaining": "Source imported or adapted; donor-wide runtime/phone parity is not established by this register.",
       "current_status": "open",
-      "current_change_ids": [],
+      "current_change_ids": [
+        "C18",
+        "C20"
+      ],
       "physical_device_accepted": false,
       "closed": false
     },
@@ -3227,7 +3541,10 @@
       ],
       "baseline_remaining": "Source imported or adapted; donor-wide runtime/phone parity is not established by this register.",
       "current_status": "open",
-      "current_change_ids": [],
+      "current_change_ids": [
+        "C18",
+        "C20"
+      ],
       "physical_device_accepted": false,
       "closed": false
     },
@@ -3259,7 +3576,10 @@
       ],
       "baseline_remaining": "Source imported or adapted; donor-wide runtime/phone parity is not established by this register.",
       "current_status": "open",
-      "current_change_ids": [],
+      "current_change_ids": [
+        "C18",
+        "C20"
+      ],
       "physical_device_accepted": false,
       "closed": false
     },
@@ -3288,7 +3608,10 @@
       "baseline_remaining": "Source imported or adapted; donor-wide runtime/phone parity is not established by this register.",
       "current_status": "open",
       "current_change_ids": [
-        "C4"
+        "C4",
+        "C18",
+        "C26",
+        "C27"
       ],
       "physical_device_accepted": false,
       "closed": false
@@ -3318,7 +3641,10 @@
       "baseline_remaining": "Source imported or adapted; donor-wide runtime/phone parity is not established by this register.",
       "current_status": "open",
       "current_change_ids": [
-        "C4"
+        "C4",
+        "C18",
+        "C26",
+        "C27"
       ],
       "physical_device_accepted": false,
       "closed": false
@@ -3348,7 +3674,9 @@
       "current_status": "open",
       "current_change_ids": [
         "C2",
-        "C4"
+        "C4",
+        "C18",
+        "C27"
       ],
       "physical_device_accepted": false,
       "closed": false
@@ -3435,7 +3763,11 @@
       ],
       "baseline_remaining": "Source imported or adapted; donor-wide runtime/phone parity is not established by this register.",
       "current_status": "open",
-      "current_change_ids": [],
+      "current_change_ids": [
+        "C18",
+        "C22",
+        "C23"
+      ],
       "physical_device_accepted": false,
       "closed": false
     },
@@ -3508,7 +3840,9 @@
       ],
       "baseline_remaining": "Source imported or adapted; donor-wide runtime/phone parity is not established by this register.",
       "current_status": "open",
-      "current_change_ids": [],
+      "current_change_ids": [
+        "C19"
+      ],
       "physical_device_accepted": false,
       "closed": false
     },
@@ -3537,7 +3871,10 @@
       "baseline_remaining": "Source imported or adapted; donor-wide runtime/phone parity is not established by this register.",
       "current_status": "open",
       "current_change_ids": [
-        "C4"
+        "C4",
+        "C18",
+        "C26",
+        "C27"
       ],
       "physical_device_accepted": false,
       "closed": false
@@ -3564,7 +3901,9 @@
       ],
       "baseline_remaining": "Source imported or adapted; donor-wide runtime/phone parity is not established by this register.",
       "current_status": "open",
-      "current_change_ids": [],
+      "current_change_ids": [
+        "C19"
+      ],
       "physical_device_accepted": false,
       "closed": false
     },
@@ -3590,7 +3929,9 @@
       ],
       "baseline_remaining": "Source imported or adapted; donor-wide runtime/phone parity is not established by this register.",
       "current_status": "open",
-      "current_change_ids": [],
+      "current_change_ids": [
+        "C19"
+      ],
       "physical_device_accepted": false,
       "closed": false
     },
@@ -3619,7 +3960,10 @@
       "baseline_remaining": "Source imported or adapted; donor-wide runtime/phone parity is not established by this register.",
       "current_status": "open",
       "current_change_ids": [
-        "C4"
+        "C4",
+        "C18",
+        "C26",
+        "C27"
       ],
       "physical_device_accepted": false,
       "closed": false
@@ -3728,7 +4072,9 @@
       "current_status": "open",
       "current_change_ids": [
         "C2",
-        "C4"
+        "C4",
+        "C18",
+        "C27"
       ],
       "physical_device_accepted": false,
       "closed": false
@@ -3757,7 +4103,9 @@
       "current_status": "open",
       "current_change_ids": [
         "C2",
-        "C4"
+        "C4",
+        "C18",
+        "C27"
       ],
       "physical_device_accepted": false,
       "closed": false
@@ -3789,7 +4137,10 @@
       ],
       "baseline_remaining": "Source imported or adapted; donor-wide runtime/phone parity is not established by this register.",
       "current_status": "open",
-      "current_change_ids": [],
+      "current_change_ids": [
+        "C18",
+        "C20"
+      ],
       "physical_device_accepted": false,
       "closed": false
     },
@@ -3819,7 +4170,10 @@
       ],
       "baseline_remaining": "Source imported or adapted; donor-wide runtime/phone parity is not established by this register.",
       "current_status": "open",
-      "current_change_ids": [],
+      "current_change_ids": [
+        "C18",
+        "C20"
+      ],
       "physical_device_accepted": false,
       "closed": false
     },
@@ -3848,7 +4202,10 @@
       "baseline_remaining": "Source imported or adapted; donor-wide runtime/phone parity is not established by this register.",
       "current_status": "open",
       "current_change_ids": [
-        "C4"
+        "C4",
+        "C18",
+        "C26",
+        "C27"
       ],
       "physical_device_accepted": false,
       "closed": false
@@ -3903,7 +4260,11 @@
       ],
       "baseline_remaining": "Source imported or adapted; donor-wide runtime/phone parity is not established by this register.",
       "current_status": "open",
-      "current_change_ids": [],
+      "current_change_ids": [
+        "C18",
+        "C22",
+        "C23"
+      ],
       "physical_device_accepted": false,
       "closed": false
     },
@@ -4776,7 +5137,9 @@
       "current_status": "open",
       "current_change_ids": [
         "C2",
-        "C4"
+        "C4",
+        "C18",
+        "C27"
       ],
       "physical_device_accepted": false,
       "closed": false
@@ -4801,7 +5164,9 @@
       "current_status": "open",
       "current_change_ids": [
         "C2",
-        "C4"
+        "C4",
+        "C18",
+        "C27"
       ],
       "physical_device_accepted": false,
       "closed": false
@@ -4826,7 +5191,9 @@
       "current_status": "open",
       "current_change_ids": [
         "C2",
-        "C4"
+        "C4",
+        "C18",
+        "C27"
       ],
       "physical_device_accepted": false,
       "closed": false
@@ -4851,7 +5218,9 @@
       "current_status": "open",
       "current_change_ids": [
         "C2",
-        "C4"
+        "C4",
+        "C18",
+        "C27"
       ],
       "physical_device_accepted": false,
       "closed": false
@@ -4876,7 +5245,9 @@
       "current_status": "open",
       "current_change_ids": [
         "C2",
-        "C4"
+        "C4",
+        "C18",
+        "C27"
       ],
       "physical_device_accepted": false,
       "closed": false
@@ -4901,7 +5272,9 @@
       "current_status": "open",
       "current_change_ids": [
         "C2",
-        "C4"
+        "C4",
+        "C18",
+        "C27"
       ],
       "physical_device_accepted": false,
       "closed": false
@@ -4926,7 +5299,9 @@
       "current_status": "open",
       "current_change_ids": [
         "C2",
-        "C4"
+        "C4",
+        "C18",
+        "C27"
       ],
       "physical_device_accepted": false,
       "closed": false
@@ -4951,7 +5326,9 @@
       "current_status": "open",
       "current_change_ids": [
         "C2",
-        "C4"
+        "C4",
+        "C18",
+        "C27"
       ],
       "physical_device_accepted": false,
       "closed": false
@@ -4976,7 +5353,9 @@
       "current_status": "open",
       "current_change_ids": [
         "C2",
-        "C4"
+        "C4",
+        "C18",
+        "C27"
       ],
       "physical_device_accepted": false,
       "closed": false
@@ -5001,7 +5380,9 @@
       "current_status": "open",
       "current_change_ids": [
         "C2",
-        "C4"
+        "C4",
+        "C18",
+        "C27"
       ],
       "physical_device_accepted": false,
       "closed": false
@@ -5026,7 +5407,9 @@
       "current_status": "open",
       "current_change_ids": [
         "C2",
-        "C4"
+        "C4",
+        "C18",
+        "C27"
       ],
       "physical_device_accepted": false,
       "closed": false
@@ -5051,7 +5434,9 @@
       "current_status": "open",
       "current_change_ids": [
         "C2",
-        "C4"
+        "C4",
+        "C18",
+        "C27"
       ],
       "physical_device_accepted": false,
       "closed": false
@@ -5076,7 +5461,9 @@
       "current_status": "open",
       "current_change_ids": [
         "C2",
-        "C4"
+        "C4",
+        "C18",
+        "C27"
       ],
       "physical_device_accepted": false,
       "closed": false
@@ -5101,7 +5488,9 @@
       "current_status": "open",
       "current_change_ids": [
         "C2",
-        "C4"
+        "C4",
+        "C18",
+        "C27"
       ],
       "physical_device_accepted": false,
       "closed": false
@@ -5126,7 +5515,9 @@
       "current_status": "open",
       "current_change_ids": [
         "C2",
-        "C4"
+        "C4",
+        "C18",
+        "C27"
       ],
       "physical_device_accepted": false,
       "closed": false
@@ -5151,7 +5542,9 @@
       "current_status": "open",
       "current_change_ids": [
         "C2",
-        "C4"
+        "C4",
+        "C18",
+        "C27"
       ],
       "physical_device_accepted": false,
       "closed": false
@@ -5176,7 +5569,9 @@
       "current_status": "open",
       "current_change_ids": [
         "C2",
-        "C4"
+        "C4",
+        "C18",
+        "C27"
       ],
       "physical_device_accepted": false,
       "closed": false
@@ -5201,7 +5596,9 @@
       "current_status": "open",
       "current_change_ids": [
         "C2",
-        "C4"
+        "C4",
+        "C18",
+        "C27"
       ],
       "physical_device_accepted": false,
       "closed": false
@@ -5226,7 +5623,9 @@
       "current_status": "open",
       "current_change_ids": [
         "C2",
-        "C4"
+        "C4",
+        "C18",
+        "C27"
       ],
       "physical_device_accepted": false,
       "closed": false
@@ -5251,7 +5650,9 @@
       "current_status": "open",
       "current_change_ids": [
         "C2",
-        "C4"
+        "C4",
+        "C18",
+        "C27"
       ],
       "physical_device_accepted": false,
       "closed": false
@@ -5276,7 +5677,9 @@
       "current_status": "open",
       "current_change_ids": [
         "C2",
-        "C4"
+        "C4",
+        "C18",
+        "C27"
       ],
       "physical_device_accepted": false,
       "closed": false
@@ -5301,7 +5704,9 @@
       "current_status": "open",
       "current_change_ids": [
         "C2",
-        "C4"
+        "C4",
+        "C18",
+        "C27"
       ],
       "physical_device_accepted": false,
       "closed": false
@@ -5326,7 +5731,9 @@
       "current_status": "open",
       "current_change_ids": [
         "C2",
-        "C4"
+        "C4",
+        "C18",
+        "C27"
       ],
       "physical_device_accepted": false,
       "closed": false
@@ -5351,7 +5758,9 @@
       "current_status": "open",
       "current_change_ids": [
         "C2",
-        "C4"
+        "C4",
+        "C18",
+        "C27"
       ],
       "physical_device_accepted": false,
       "closed": false
@@ -6414,7 +6823,11 @@
       "required_evidence": [],
       "baseline_remaining": "Source imported or adapted; donor-wide runtime/phone parity is not established by this register.",
       "current_status": "open",
-      "current_change_ids": [],
+      "current_change_ids": [
+        "C18",
+        "C22",
+        "C23"
+      ],
       "physical_device_accepted": false,
       "closed": false
     },
@@ -6436,7 +6849,11 @@
       "required_evidence": [],
       "baseline_remaining": "Source imported or adapted; donor-wide runtime/phone parity is not established by this register.",
       "current_status": "open",
-      "current_change_ids": [],
+      "current_change_ids": [
+        "C18",
+        "C22",
+        "C23"
+      ],
       "physical_device_accepted": false,
       "closed": false
     },
@@ -6458,7 +6875,11 @@
       "required_evidence": [],
       "baseline_remaining": "Source imported or adapted; donor-wide runtime/phone parity is not established by this register.",
       "current_status": "open",
-      "current_change_ids": [],
+      "current_change_ids": [
+        "C18",
+        "C22",
+        "C23"
+      ],
       "physical_device_accepted": false,
       "closed": false
     },
@@ -6480,7 +6901,11 @@
       "required_evidence": [],
       "baseline_remaining": "Source imported or adapted; donor-wide runtime/phone parity is not established by this register.",
       "current_status": "open",
-      "current_change_ids": [],
+      "current_change_ids": [
+        "C18",
+        "C22",
+        "C23"
+      ],
       "physical_device_accepted": false,
       "closed": false
     },
@@ -6502,7 +6927,11 @@
       "required_evidence": [],
       "baseline_remaining": "Source imported or adapted; donor-wide runtime/phone parity is not established by this register.",
       "current_status": "open",
-      "current_change_ids": [],
+      "current_change_ids": [
+        "C18",
+        "C22",
+        "C23"
+      ],
       "physical_device_accepted": false,
       "closed": false
     },
@@ -6524,7 +6953,11 @@
       "required_evidence": [],
       "baseline_remaining": "Source imported or adapted; donor-wide runtime/phone parity is not established by this register.",
       "current_status": "open",
-      "current_change_ids": [],
+      "current_change_ids": [
+        "C18",
+        "C22",
+        "C23"
+      ],
       "physical_device_accepted": false,
       "closed": false
     },
@@ -6546,7 +6979,11 @@
       "required_evidence": [],
       "baseline_remaining": "Source imported or adapted; donor-wide runtime/phone parity is not established by this register.",
       "current_status": "open",
-      "current_change_ids": [],
+      "current_change_ids": [
+        "C18",
+        "C22",
+        "C23"
+      ],
       "physical_device_accepted": false,
       "closed": false
     },
@@ -6568,7 +7005,11 @@
       "required_evidence": [],
       "baseline_remaining": "Source imported or adapted; donor-wide runtime/phone parity is not established by this register.",
       "current_status": "open",
-      "current_change_ids": [],
+      "current_change_ids": [
+        "C18",
+        "C22",
+        "C23"
+      ],
       "physical_device_accepted": false,
       "closed": false
     },
@@ -6590,7 +7031,11 @@
       "required_evidence": [],
       "baseline_remaining": "Source imported or adapted; donor-wide runtime/phone parity is not established by this register.",
       "current_status": "open",
-      "current_change_ids": [],
+      "current_change_ids": [
+        "C18",
+        "C22",
+        "C23"
+      ],
       "physical_device_accepted": false,
       "closed": false
     },
@@ -6612,7 +7057,11 @@
       "required_evidence": [],
       "baseline_remaining": "Source imported or adapted; donor-wide runtime/phone parity is not established by this register.",
       "current_status": "open",
-      "current_change_ids": [],
+      "current_change_ids": [
+        "C18",
+        "C22",
+        "C23"
+      ],
       "physical_device_accepted": false,
       "closed": false
     },
@@ -6634,7 +7083,11 @@
       "required_evidence": [],
       "baseline_remaining": "Source imported or adapted; donor-wide runtime/phone parity is not established by this register.",
       "current_status": "open",
-      "current_change_ids": [],
+      "current_change_ids": [
+        "C18",
+        "C22",
+        "C23"
+      ],
       "physical_device_accepted": false,
       "closed": false
     },
@@ -6656,7 +7109,11 @@
       "required_evidence": [],
       "baseline_remaining": "Source imported or adapted; donor-wide runtime/phone parity is not established by this register.",
       "current_status": "open",
-      "current_change_ids": [],
+      "current_change_ids": [
+        "C18",
+        "C22",
+        "C23"
+      ],
       "physical_device_accepted": false,
       "closed": false
     },
@@ -6678,7 +7135,11 @@
       "required_evidence": [],
       "baseline_remaining": "Source imported or adapted; donor-wide runtime/phone parity is not established by this register.",
       "current_status": "open",
-      "current_change_ids": [],
+      "current_change_ids": [
+        "C18",
+        "C22",
+        "C23"
+      ],
       "physical_device_accepted": false,
       "closed": false
     },
@@ -6700,7 +7161,11 @@
       "required_evidence": [],
       "baseline_remaining": "Source imported or adapted; donor-wide runtime/phone parity is not established by this register.",
       "current_status": "open",
-      "current_change_ids": [],
+      "current_change_ids": [
+        "C18",
+        "C22",
+        "C23"
+      ],
       "physical_device_accepted": false,
       "closed": false
     },
@@ -6722,7 +7187,11 @@
       "required_evidence": [],
       "baseline_remaining": "Source imported or adapted; donor-wide runtime/phone parity is not established by this register.",
       "current_status": "open",
-      "current_change_ids": [],
+      "current_change_ids": [
+        "C18",
+        "C22",
+        "C23"
+      ],
       "physical_device_accepted": false,
       "closed": false
     },
@@ -6744,7 +7213,11 @@
       "required_evidence": [],
       "baseline_remaining": "Source imported or adapted; donor-wide runtime/phone parity is not established by this register.",
       "current_status": "open",
-      "current_change_ids": [],
+      "current_change_ids": [
+        "C18",
+        "C22",
+        "C23"
+      ],
       "physical_device_accepted": false,
       "closed": false
     },
@@ -7487,9 +7960,9 @@
     },
     {
       "namespace": "owner_roadmap_20261207",
-      "id": "OWNER-NO-GENE-CODE",
-      "requirement": "No Gene Code or synthetic appearance family; graph comparison only through future qualified Character Knowledge.",
-      "authority": "Asterion_Nexus_Complete_Corrective_Roadmap.md section 2 and latest owner message",
+      "id": "OWNER-CANONICAL-KNOWLEDGE-ONLY",
+      "requirement": "Use only the existing authoritative canonical identities, taxonomy families, relationships and observed attributes. Do not invent a parallel appearance representation, code, syntax, or feature. Future knowledge interoperability requires separate qualification.",
+      "authority": "Owner correction of 7 December 2026; https://github.com/Azrazieliz/AsterionNexus/issues/8#issuecomment-7481515597",
       "current_status": "open",
       "current_change_ids": [],
       "physical_device_accepted": false,
@@ -8955,7 +9428,7 @@
       "new_workflow_runs_observed": 0,
       "all_prior_branch_runs_completed": true,
       "validation_required_after_source_corrections": true,
-      "current_source_candidate": "820545ef7b48f087e457e951c061900eb61b5eee"
+      "current_source_candidate": "867213f20e873b173317b32fb35bbd917b91a6f1"
     }
   },
   "owner_dependencies": [
