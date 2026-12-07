@@ -115,7 +115,7 @@ public final class NexusAudioExtraction {
         try(NexusCloudRetention.ProcessingFile original=NexusCloudRetention.processingFile(context,item,Thread.currentThread()::isInterrupted)){
             File source=original.getFile();
             write(receipt,journal);
-            output=File.createTempFile("nexus-audio-"".m4a",context.getCacheDir());
+            output=File.createTempFile("nexus-audio-",".m4a",context.getCacheDir());
             registry.job(identity,"RECEIVING",0,null);
             MediaExtractor ex=open(source);
             MediaFormat format;
