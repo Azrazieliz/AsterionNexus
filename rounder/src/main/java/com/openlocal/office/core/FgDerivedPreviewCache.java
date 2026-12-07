@@ -356,12 +356,25 @@ public final class FgDerivedPreviewCache {
         return load(context,identity,generator,false);
     }
     public static Bitmap load(Context context,String identity,Generator generator,boolean quick)throws Exception{
+        return loadValidated(context,identity,generator,quick,null);
+    }
+    // Historical black posters may have a correct checksum. Only discard
+    // the positively rejected derived representation, never its original
+    // or other valid cache entries.
+    public static Bitmap loadValidated(Context context,String identity,Generator generator,boolean quick,
+            java.util.function.Predicate<Bitmap> valid)throws Exception{
         String key=key(identity),memoryKey=root(context).getAbsolutePath()+":"+key;
         Memory hit=memory.get(memoryKey);
-        if(hit!=null&&current(hit.expires)&&!hit.image.isRecycled()){memoryHits.incrementAndGet();return hit.access();}
+        if(hit!=null&&current(hit.expires)&&!hit.image.isRecycled()){
+            if(valid==null||valid.test(hit.image)){memoryHits.incrementAndGet();return hit.access();}
+            synchronized(memory){if(memory.get(memoryKey)==hit)memory.remove(memoryKey);}
+        }
         return resolve(context,identity,generator,entry->{
             Bitmap image=BitmapFactory.decodeFile(entry.file.getAbsolutePath());
             if(image==null)throw new IOException("Derived preview could not be decoded");
+            if(valid!=null&&!valid.test(image)){
+                image.recycle();entry.file.delete();invalidPayload.incrementAndGet();return null;
+            }
             memory.put(memoryKey,new Memory(image,entry.expires));
             return image;
         },quick);
@@ -374,7 +387,20 @@ public final class FgDerivedPreviewCache {
         return open(context,identity,generator,false);
     }
     public static InputStream open(Context context,String identity,Generator generator,boolean quick)throws Exception{
-        return resolve(context,identity,generator,entry->new FileInputStream(entry.file),quick);
+        return openValidated(context,identity,generator,quick,null);
+    }
+    public static InputStream openValidated(Context context,String identity,Generator generator,boolean quick,
+            java.util.function.Predicate<Bitmap> valid)throws Exception{
+        return resolve(context,identity,generator,entry->{
+            if(valid!=null){
+                Bitmap image=BitmapFactory.decodeFile(entry.file.getAbsolutePath());
+                if(image==null)throw new IOException("Derived preview could not be decoded");
+                boolean accepted;
+                try{accepted=valid.test(image);}finally{image.recycle();}
+                if(!accepted){entry.file.delete();invalidPayload.incrementAndGet();return null;}
+            }
+            return new FileInputStream(entry.file);
+        },quick);
     }
     public static InputStream openCached(Context context,String identity)throws Exception{
         return open(context,identity,null,false);

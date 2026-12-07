@@ -959,12 +959,6 @@ private fun CloudVideo(item: CloudMedia, poster: Bitmap?, active: Boolean, onDet
         var ready by remember { mutableStateOf(false) }
         var unavailable by remember { mutableStateOf(false) }
         var ratio by remember { mutableFloatStateOf(16f / 9f) }
-        LaunchedEffect(active, ready) {
-            if (active && !ready) {
-                delay(12_000L)
-                unavailable = true
-            }
-        }
         BoxWithConstraints(Modifier.fillMaxSize().background(NexusVisual.imageBackdrop)
             .combinedClickable(onLongClick = onDetails, onClick = {
                 val position = if (ready) preview?.positionMs() ?: -1L else -1L
@@ -974,11 +968,20 @@ private fun CloudVideo(item: CloudMedia, poster: Bitmap?, active: Boolean, onDet
             CloudPoster(item, poster)
             if (active && !unavailable) {
                 AndroidView(factory = { context ->
-                    val player = FgMediaPreview(context, item.uri, { ready = true }, { unavailable = true }, { ratio = it })
-                    preview = player
-                    player.view
-                }, modifier = Modifier.size(minOf(maxWidth, maxHeight * ratio), minOf(maxHeight, maxWidth / ratio)),
-                    onReset = null, onRelease = { preview?.close(); preview = null }, update = {})
+                    try{
+                        val engine = FgMediaPreview(context, item.uri, { ready = true }, { unavailable = true },
+                            { if(it.isFinite()&&it>0f)ratio=it })
+                        preview = engine
+                        engine.view.apply{tag=engine}
+                    }catch(_:Exception){unavailable=true;android.view.View(context)}
+                }, modifier = Modifier.size(minOf(maxWidth, maxHeight * ratio), minOf(maxHeight, maxWidth / ratio))
+                    .graphicsLayer{alpha=if(ready&&!unavailable)1f else 0f},
+                    onReset = null, onRelease = { view->
+                        val engine=view.tag as? FgMediaPreview
+                        engine?.close()
+                        if(preview===engine)preview=null
+                        view.tag=null
+                    }, update = {})
             }
             Row(Modifier.align(Alignment.BottomCenter).fillMaxWidth()
                 .background(Brush.verticalGradient(listOf(Color.Transparent,Color.Black.copy(alpha=.94f))))

@@ -118,9 +118,6 @@ internal fun NexusVideoTile(title:String,preview:Bitmap?,selected:Boolean,onOpen
     var ready by remember(uri,active){mutableStateOf(false)}
     var failed by remember(uri,active){mutableStateOf(false)}
     var ratio by remember(uri,active){mutableFloatStateOf(16f/9f)}
-    LaunchedEffect(uri,active,ready){
-        if(active&&!ready){delay(12000);failed=true}
-    }
     Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp))
         .combinedClickable(onClick={
             val position=runCatching{player?.positionMs()?:0L}.getOrDefault(0L)

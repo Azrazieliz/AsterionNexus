@@ -273,17 +273,20 @@ public final class FgRounderOriginalPreviews {
         String quickIdentity=previewIdentity(scope,path,objectId,size,modified,false);
         // Prefer a previously committed original-quality representation on
         // either lane, even when the device is offline or storage is low.
-        Bitmap result=FgDerivedPreviewCache.loadCached(context,fullIdentity);
+        java.util.function.Predicate<Bitmap> valid=FgRounderVideoPreviews.isVideo(path)?
+            FgRounderVideoPreviews::usableFrame:null;
+        Bitmap result=FgDerivedPreviewCache.loadValidated(context,fullIdentity,null,false,valid);
         if(result==null){
-            Bitmap quick=FgDerivedPreviewCache.loadCached(context,quickIdentity);
+            Bitmap quick=FgDerivedPreviewCache.loadValidated(context,quickIdentity,null,true,valid);
             boolean onlyQuick=!allowOriginal||hd(quick)||upgradeDeferred(fullIdentity);
             if(onlyQuick&&quick!=null)result=quick;
             else{
                 boolean sourceAllowed=!onlyQuick;
-                result=FgDerivedPreviewCache.load(context,sourceAllowed?fullIdentity:quickIdentity,
-                    ()->produce(path,size,modified,objectId,parent,page,sourceAllowed,quick),!sourceAllowed);
+                result=FgDerivedPreviewCache.loadValidated(context,sourceAllowed?fullIdentity:quickIdentity,
+                    ()->produce(path,size,modified,objectId,parent,page,sourceAllowed,quick),!sourceAllowed,valid);
             }
         }
+        if(result==null)throw new IOException("No usable preview");
         cloud.requireScope(scope);return result;
     }
     public InputStream openPreview(String path,long size,long modified,String parent,int page,boolean allowOriginal)throws Exception{
@@ -293,14 +296,17 @@ public final class FgRounderOriginalPreviews {
         String scope=cloud.metadataScope();cloud.requireScope(scope);
         String fullIdentity=previewIdentity(scope,path,objectId,size,modified,true);
         String quickIdentity=previewIdentity(scope,path,objectId,size,modified,false);
-        InputStream result=FgDerivedPreviewCache.openCached(context,fullIdentity);
+        java.util.function.Predicate<Bitmap> valid=FgRounderVideoPreviews.isVideo(path)?
+            FgRounderVideoPreviews::usableFrame:null;
+        InputStream result=FgDerivedPreviewCache.openValidated(context,fullIdentity,null,false,valid);
         if(result==null){
-            Bitmap quick=allowOriginal?FgDerivedPreviewCache.loadCached(context,quickIdentity):null;
+            Bitmap quick=FgDerivedPreviewCache.loadValidated(context,quickIdentity,null,true,valid);
             boolean sourceAllowed=allowOriginal&&!hd(quick)&&!upgradeDeferred(fullIdentity);
-            if(!sourceAllowed&&quick!=null)result=FgDerivedPreviewCache.openCached(context,quickIdentity);
-            if(result==null)result=FgDerivedPreviewCache.open(context,sourceAllowed?fullIdentity:quickIdentity,
-                ()->produce(path,size,modified,objectId,parent,page,sourceAllowed,quick),!sourceAllowed);
+            if(!sourceAllowed&&quick!=null)result=FgDerivedPreviewCache.openValidated(context,quickIdentity,null,true,valid);
+            if(result==null)result=FgDerivedPreviewCache.openValidated(context,sourceAllowed?fullIdentity:quickIdentity,
+                ()->produce(path,size,modified,objectId,parent,page,sourceAllowed,quick),!sourceAllowed,valid);
         }
+        if(result==null)throw new IOException("No usable preview");
         try{cloud.requireScope(scope);return result;}catch(Exception changed){result.close();throw changed;}
     }
 }

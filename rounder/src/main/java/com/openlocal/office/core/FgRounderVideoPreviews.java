@@ -76,6 +76,21 @@ public final class FgRounderVideoPreviews {
                     // the decoder cannot seek to this sync frame.
                 }finally{if(candidate!=null)candidate.recycle();}
             }
+            // A long GOP may expose only the black opening keyframe even
+            // when the requested interior time contains a real picture.
+            // Decode an actual interior frame before declaring it unavailable.
+            if(best==null&&durationUs>0){
+                for(double fraction:new double[]{.4,.15,.65}){
+                    if(Thread.currentThread().isInterrupted())break;
+                    Bitmap candidate=null;
+                    try{
+                        candidate=retriever.getScaledFrameAtTime((long)(durationUs*fraction),
+                            MediaMetadataRetriever.OPTION_CLOSEST,targetWidth,targetHeight);
+                        if(usableFrame(candidate)){best=candidate;candidate=null;break;}
+                    }catch(RuntimeException unavailable){}
+                    finally{if(candidate!=null)candidate.recycle();}
+                }
+            }
             Bitmap result=best;best=null;
             return result;
         }finally{if(best!=null)best.recycle();}
@@ -101,13 +116,15 @@ public final class FgRounderVideoPreviews {
     }
     public static InputStream local(Context context,Uri uri,long size,long modified)throws Exception{
         if(uri==null)throw new IOException("No original video URI");
-        return FgDerivedPreviewCache.open(context,FgDerivedPreviewCache.identity("local-video-quality-v2",uri.toString(),Long.toString(size),Long.toString(modified)),()->{
+        InputStream result=FgDerivedPreviewCache.openValidated(context,FgDerivedPreviewCache.identity("local-video-quality-v2",uri.toString(),Long.toString(size),Long.toString(modified)),()->{
             MediaMetadataRetriever retriever=new MediaMetadataRetriever();
             try{
                 retriever.setDataSource(context,uri);
                 return new FgDerivedPreviewCache.Produced(frame(retriever),modified>0);
             }finally{retriever.release();}
-        });
+        },false,FgRounderVideoPreviews::usableFrame);
+        if(result==null)throw new IOException("No usable video poster");
+        return result;
     }
     static Bitmap cloudFrame(FgTeraboxClient provider,String path,long size)throws Exception{
         if(size<=0)throw new IOException("Video size unavailable");
@@ -132,14 +149,18 @@ public final class FgRounderVideoPreviews {
     }
     /** Bounded random access lets Android retrieve MP4 headers and keyframes only. */
     private static final class RangedVideo extends MediaDataSource{
-        private static final int WINDOW=256*1024, MAX_TOTAL=16*1024*1024;
+        private static final int WINDOW=256*1024;
+        // Reuse aligned windows across metadata and frame seeks. This is a
+        // working-memory budget, not an arbitrary limit on bytes a valid
+        // video decoder may request to produce its poster.
+        private static final int WINDOWS=(16*1024*1024)/WINDOW;
         private final FgTeraboxClient client;
         private final String path;
         private final long length;
         private final String scope;
         private final Thread owner=Thread.currentThread();
-        private long start=-1,total=0;
-        private byte[] window=new byte[0];
+        private final java.util.LinkedHashMap<Long,byte[]> windows=
+            new java.util.LinkedHashMap<Long,byte[]>(16,.75f,true);
         private boolean closed=false;
         RangedVideo(FgTeraboxClient client,String path,long size){
             this.client=client;this.path=path;this.length=size;this.scope=client.metadataScope();
@@ -153,15 +174,17 @@ public final class FgRounderVideoPreviews {
                 throw new IOException("Invalid video frame range");
             if(position>=length)return -1;
             if(count==0)return 0;
-            if(position<start||position>=start+window.length){
-                int request=(int)Math.min(WINDOW,length-position);
-                if(total+request>MAX_TOTAL)throw new IOException("Video frame byte budget exceeded");
-                try{window=client.readRange(path,position,request);}
+            long start=position-position%WINDOW;
+            byte[] window=windows.get(start);
+            if(window==null){
+                int request=(int)Math.min(WINDOW,length-start);
+                try{window=client.readRange(path,start,request);}
+                catch(java.io.InterruptedIOException cancelled){throw cancelled;}
                 catch(Exception failure){throw new IOException("Video range not available",failure);}
                 client.requireScope(scope);
                 if(window.length!=request)throw new IOException("Incomplete video preview byte range");
-                start=position;
-                total+=window.length;
+                windows.put(start,window);
+                while(windows.size()>WINDOWS)windows.remove(windows.keySet().iterator().next());
             }
             int inside=(int)(position-start);
             int n=Math.min(count,window.length-inside);
@@ -170,6 +193,6 @@ public final class FgRounderVideoPreviews {
             return n;
         }
         @Override public long getSize(){return length;}
-        @Override public synchronized void close(){closed=true;window=new byte[0];}
+        @Override public synchronized void close(){closed=true;windows.clear();}
     }
 }

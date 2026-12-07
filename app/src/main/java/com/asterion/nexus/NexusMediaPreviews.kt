@@ -72,7 +72,8 @@ internal object NexusMediaPreviews {
                 ?: if(book)null else com.openlocal.office.core.FgDerivedPreviewCache.peekMemory(context,
                     com.openlocal.office.core.FgDerivedPreviewCache.cloudIdentity(scope,path,objectId,size,modified,"server-only"))
             cloud.requireScope(scope)
-            image
+            image?.takeIf{!com.openlocal.office.core.FgRounderVideoPreviews.isVideo(path)||
+                com.openlocal.office.core.FgRounderVideoPreviews.usableFrame(it)}
         }catch(_:Exception){null}
     }
 

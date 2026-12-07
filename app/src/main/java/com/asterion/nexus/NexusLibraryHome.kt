@@ -606,34 +606,35 @@ private fun HomeMediaFrame(preview:Bitmap?,name:String,kind:String,loading:Boole
 private fun ContinuationPreview(entry:NexusRegistry.Continuation,video:Boolean,enabled:Boolean,onOpen:()->Unit){
     val context=LocalContext.current
     val activity=context as Activity
-    var loading by remember(entry.identity(),entry.uri()){mutableStateOf(true)}
-    val preview by key(entry.identity(),entry.uri()){produceState<Bitmap?>(null,entry.identity(),entry.uri()){
-        try { value=withContext(Dispatchers.IO){
-            runCatching{
-                val uri=entry.uri()
-                if(uri.authority==FgTeraboxDocumentsProvider.AUTHORITY){
-                    val file=FgTeraboxDocumentsProvider.scopedFile(uri)
-                    val client=FgTeraboxClient.forScope(context,file.scope)
-                    client.requireScope(file.scope)
-                    val parent=file.path.substringBeforeLast('/').ifEmpty{"/"}
-                    if(video){
-                        val identity=entry.identity().split(':')
-                        val revision=identity.takeIf{it.size==4&&it[0]==file.scope}
-                        NexusMediaPreviews.load(context,uri,entry.identity(),file.size,
-                            revision?.get(3)?.toLongOrNull()?:0L,parent,-1,
-                            objectId=revision?.get(1).orEmpty())
-                    }
-                    else {
-                        val revision=entry.identity().split(':').takeIf{it.size==4&&it[0]==file.scope}
-                        NexusBookCovers.load(context,uri,entry.name(),file.size,
-                            revision?.get(3)?.toLongOrNull()?:0L,revision?.get(1).orEmpty())
-                    }
-                }else {
-                    val item=NexusRegistry(context).find(uri.lastPathSegment)
-                    item?.let{NexusContentThumbnail.load(context,it)}
+    val uri=entry.uri()
+    val cloudFile=remember(entry.identity(),uri){
+        if(uri.authority==FgTeraboxDocumentsProvider.AUTHORITY)
+            runCatching{FgTeraboxDocumentsProvider.scopedFile(uri)}.getOrNull() else null
+    }
+    val revision=remember(entry.identity(),cloudFile){
+        entry.identity().split(':').takeIf{it.size==4&&it[0]==cloudFile?.scope}
+    }
+    val modified=revision?.get(3)?.toLongOrNull()?:0L
+    val objectId=revision?.get(1).orEmpty()
+    val warm=remember(entry.identity(),uri){
+        cloudFile?.let{NexusMediaPreviews.cachedCloud(context,it.scope,it.path,it.size,modified,objectId,!video)}
+    }
+    var loading by remember(entry.identity(),uri){mutableStateOf(warm==null)}
+    val preview by key(entry.identity(),uri){produceState<Bitmap?>(warm,entry.identity(),uri){
+        try{
+            if(cloudFile!=null&&video){
+                NexusMediaPreviews.progressive(context,uri,entry.identity(),cloudFile.size,modified,
+                    cloudFile.path.substringBeforeLast('/').ifEmpty{"/"},-1,objectId,warm){value=it;loading=false}
+            }else if(warm==null){
+                value=withContext(Dispatchers.IO){
+                    try{
+                        if(cloudFile!=null)NexusBookCovers.load(context,uri,entry.name(),cloudFile.size,modified,objectId)
+                        else NexusRegistry(context).find(uri.lastPathSegment)?.let{NexusContentThumbnail.load(context,it)}
+                    }catch(cancelled:kotlinx.coroutines.CancellationException){throw cancelled}
+                    catch(_:Exception){null}
                 }
-            }.getOrNull()
-        } } finally { loading=false }
+            }
+        }finally{loading=false}
     }}
     Column(Modifier.width(if(video)172.dp else 100.dp).clip(RoundedCornerShape(6.dp))
         .combinedClickable(enabled=enabled,onClick=onOpen,onLongClick={
