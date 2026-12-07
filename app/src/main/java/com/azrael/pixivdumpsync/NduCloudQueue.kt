@@ -263,6 +263,12 @@ class NduCloudQueue(context: Context) :
     internal fun hasPublicationObligation(uri:String,scope:String,category:String,name:String):Boolean=readableDatabase.rawQuery(
         "SELECT 1 FROM jobs WHERE content_uri=? AND account_scope=? AND category=? AND name=? LIMIT 1",arrayOf(uri,scope,category,name)
     ).use{it.moveToFirst()}
+    internal fun publicationScopes(uri:String,category:String,name:String):List<String>{
+        val scopes=mutableListOf<String>()
+        readableDatabase.rawQuery("SELECT DISTINCT account_scope FROM jobs WHERE content_uri=? AND category=? AND name=? AND account_scope<>''",
+            arrayOf(uri,category,name)).use{c->while(c.moveToNext())scopes+=c.getString(0)}
+        return scopes
+    }
     fun hasAnyPublication(uri:String):Boolean=readableDatabase.rawQuery("SELECT 1 FROM jobs WHERE content_uri=? LIMIT 1",arrayOf(uri)).use{it.moveToFirst()}
     internal fun hasPendingPublication(uri:String):Boolean=readableDatabase.rawQuery(
         "SELECT 1 FROM jobs WHERE content_uri=? AND (state<>'VERIFIED' OR "+invalidReceipt("")+") LIMIT 1",arrayOf(uri)

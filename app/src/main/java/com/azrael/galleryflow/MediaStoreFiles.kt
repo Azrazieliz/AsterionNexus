@@ -73,7 +73,8 @@ class MediaStoreFiles(private val context: Context, private val http: HttpClient
         if(media.expectedOriginalBytes!=null&&media.expectedOriginalBytes!=item.length)return null
         val registry=NexusRegistry(context)
         val local=if(registry.localPresent(item))registry.original(item)else null
-        if(local!=null&&media.source==SourceId.ADAPTIVE)AdaptiveProviderTransport.verifyFile(local,media)
+        if(local!=null&&media.source==SourceId.ADAPTIVE&&!media.url.startsWith("archive:"))
+            AdaptiveProviderTransport.verifyFile(local,media)
         return DownloadResult(NexusLibraryProvider.uriFor(context,item.sha256).toString(),
             item.displayName,item.mime,item.length,item.sha256,
             if(local!=null&&item.mime.startsWith("image/"))averageHash64(local)else null)
@@ -129,6 +130,11 @@ class MediaStoreFiles(private val context: Context, private val http: HttpClient
             return DownloadOutcome(primary,members)
         }
         if(!SyncControl.checkpoint())throw SyncCancelledException()
+        val lease=NexusCloudPublication.requireGalleryTransfer(context,destination)
+        fun checkLease(){
+            if(lease!=null&&!com.azrael.pixivdumpsync.NduSettings.stillAuthorized(context,lease))
+                throw GalleryDestinationDeferred("The reserved publication account was revoked; original not redirected")
+        }
         SyncControl.updateMessage("Resolving original file · "+gallery.title.take(90))
         val original = if (media.source == SourceId.ADAPTIVE) {
             AdaptiveProviderTransport(context, gallery.canonicalUrl, SyncControl::checkpoint).open(media)
@@ -166,14 +172,21 @@ class MediaStoreFiles(private val context: Context, private val http: HttpClient
             val signature=ByteArray(40)
             var signatureSize=0
             var lastProgress=0L
+            var lastLeaseCheck=0L
             var extracted:List<StagedMember> = emptyList()
             try {
                 file.outputStream().buffered().use { out ->
                     val buffer = ByteArray(DEFAULT_BUFFER_SIZE * 4)
                     while (true) {
                         if (!SyncControl.checkpoint()) throw SyncCancelledException()
+                        val now=android.os.SystemClock.elapsedRealtime()
+                        if(now-lastLeaseCheck>=2_000L){
+                            checkLease()
+                            lastLeaseCheck=now
+                        }
                         val read = response.input.read(buffer)
                         if (read < 0) break
+                        if(read==0)continue
                         out.write(buffer, 0, read)
                         if(signatureSize<signature.size){
                             val amount=minOf(read,signature.size-signatureSize)
@@ -211,6 +224,7 @@ class MediaStoreFiles(private val context: Context, private val http: HttpClient
                         throw AdapterException("Archive format is not supported: $filename")
                     else->emptyList()
                 }
+                checkLease()
                 SyncControl.updateMessage("Saving verified original for cloud publication · "+gallery.title.take(70))
                 val accepted=stage(primary,media,destination)
                 val members=extracted.map{member->

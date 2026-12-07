@@ -65,7 +65,7 @@ public final class NexusRegistry {
             createEvictions(db);createPlayback(db);createBookmarks(db);createCloudProofs(db);createPublicationStaging(db);createCloudProgress(db);createOrganizationReview(db);createCleanupAttempts(db);createGalleryRoutes(db);
         }
         private void createGalleryRoutes(SQLiteDatabase db){
-            db.execSQL("CREATE TABLE IF NOT EXISTS gallery_routes(origin_key TEXT PRIMARY KEY,category TEXT NOT NULL,account_scope TEXT NOT NULL,destination TEXT NOT NULL,queued_at INTEGER NOT NULL DEFAULT 0)");
+            db.execSQL("CREATE TABLE IF NOT EXISTS gallery_routes(origin_key TEXT PRIMARY KEY,category TEXT NOT NULL,account_scope TEXT NOT NULL,destination TEXT NOT NULL)");
             db.execSQL("CREATE TABLE IF NOT EXISTS gallery_route_outbox(location_id INTEGER PRIMARY KEY REFERENCES locations(id) ON DELETE CASCADE,queued_at INTEGER NOT NULL)");
             db.execSQL("CREATE INDEX IF NOT EXISTS idx_gallery_route_location ON locations(origin_key,source_kind,account_key,id)");
         }
@@ -390,15 +390,15 @@ public final class NexusRegistry {
     }
     /** Recover the crash window between committing bytes and the outbox
      * insertion, including bytes deduplicated against an existing library file. */
-    public List<Item> pendingGalleryPublications(int limit){
-        if(limit<1||limit>200)throw new IllegalArgumentException("Invalid recovery page");
+    public List<Item> pendingGalleryPublications(long afterId,int limit){
+        if(afterId<0||limit<1||limit>200)throw new IllegalArgumentException("Invalid recovery page");
         ArrayList<Item> rows=new ArrayList<>();Database helper=new Database(app);
         try(Cursor c=helper.getReadableDatabase().rawQuery(
             "SELECT l.id,l.sha256,l.display_name,o.mime,l.source_kind,l.account_key,o.byte_length "+
             "FROM gallery_routes r JOIN locations l ON l.origin_key=r.origin_key AND l.source_kind='downloader/'||r.category "+
             "AND l.account_key=r.account_scope JOIN originals o ON o.sha256=l.sha256 "+
-            "WHERE NOT EXISTS (SELECT 1 FROM gallery_route_outbox q WHERE q.location_id=l.id) ORDER BY l.id LIMIT ?",
-            new String[]{Integer.toString(limit)})){
+            "WHERE l.id>? AND NOT EXISTS (SELECT 1 FROM gallery_route_outbox q WHERE q.location_id=l.id) ORDER BY l.id LIMIT ?",
+            new String[]{Long.toString(afterId),Integer.toString(limit)})){
             while(c.moveToNext())rows.add(item(c));
         }finally{helper.close();}
         return rows;

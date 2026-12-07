@@ -660,6 +660,11 @@ class SyncEngine(private val context: Context) {
                                 }
                                 db.setMediaState(media.source, media.stableId, state)
                                 if (cause.code == 429) rateLimited = true
+                            } else if(cause is com.asterion.nexus.GalleryDestinationDeferred){
+                                db.setMediaState(media.source,media.stableId,TransferState.RETRYING)
+                                // Destination/authorization backpressure applies
+                                // to further originals in this batch's gallery.
+                                rateLimited=true
                             } else if(cause is InteractiveProviderRequiredException){
                                 db.setMediaState(media.source,media.stableId,
                                     TransferState.INACCESSIBLE)

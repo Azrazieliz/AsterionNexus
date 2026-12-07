@@ -89,14 +89,17 @@ object NexusCloudPublication {
         // Scope and folder were committed before the provider transfer. This
         // repair is independent of the currently selected upload account.
         val registry=NexusRegistry(context)
+        var after=0L
         while(true){
-            val pending=registry.pendingGalleryPublications(100)
+            val pending=registry.pendingGalleryPublications(after,100)
             if(pending.isEmpty())break
-            var advanced=0
             for(item in pending){
-                if(registry.localPresent(item)&&enqueueIfConnected(context,item))advanced++
+                // One missing or damaged item must not starve every later
+                // independently committed original.
+                if(runCatching{registry.localPresent(item)&&registry.verifyOriginal(item)}.getOrDefault(false))
+                    enqueueIfConnected(context,item)
+                after=item.locationId
             }
-            if(advanced==0||advanced<pending.size)break
         }
         val uploadScope=NduSettings.currentAccountScope(context)
         if(!canPublish(context)||uploadScope.isBlank())return
@@ -114,10 +117,7 @@ object NexusCloudPublication {
                             "nexus-video-edit","nexus-derivative","nexus-translation"))continue
                     val uri=NexusLibraryProvider.uriFor(context,item.sha256)
                     if(!registry.localPresent(item))continue
-                    if(registry.galleryRouteForLocation(item.locationId)!=null){
-                        enqueueIfConnected(context,item)
-                        continue
-                    }
+                    if(registry.galleryRouteForLocation(item.locationId)!=null)continue
                     val scope=targetUploadScope(context,item) ?: continue
                     if(category(item)=="x"&&!com.azrael.pixivdumpsync.XPhotoQueue(context).use{it.publicationAllowed(uri.toString(),scope)})continue
                     if(category(item)=="kuroha"&&!com.azrael.pixivdumpsync.AppDb(context).use{it.publicationAllowed(uri.toString(),scope,item.displayName)})continue
@@ -202,6 +202,8 @@ object NexusCloudPublication {
                                      parent:NexusRegistry.GalleryRoute?=null):NexusRegistry.GalleryRoute?{
         val registry=NexusRegistry(context)
         registry.galleryRoute(source)?.let{
+            if(it.category!=category)
+                throw GalleryDestinationDeferred("This original already has a different reserved publication category")
             if(parent!=null&&it.accountScope!=parent.accountScope)
                 throw GalleryDestinationDeferred("Archive member already belongs to another publication account")
             return it
@@ -238,6 +240,37 @@ object NexusCloudPublication {
         return registry.reserveGalleryRoute(source,category,scope,folder)
     }
 
+    /** Check the pinned account and folder only when new publisher bytes
+     * are actually required. Retained originals can be recovered offline. */
+    internal fun requireGalleryTransfer(context:Context,route:NexusRegistry.GalleryRoute?):NduSettings.UploadAccount?{
+        if(route==null){
+            if(uploadScope(context)==null)
+                throw GalleryDestinationDeferred("Connect TeraBox before retrieving missing legacy originals")
+            return null
+        }
+        val account=NduSettings.uploadAccounts(context).singleOrNull{it.scope==route.accountScope}
+            ?:throw GalleryDestinationDeferred("The reserved TeraBox account is unavailable")
+        val key=route.accountScope+":"+route.category
+        try{
+            synchronized(galleryFolderLocks[(key.hashCode() and Int.MAX_VALUE)%galleryFolderLocks.size]){
+                val now=android.os.SystemClock.elapsedRealtime()
+                val cached=galleryFolders[key]
+                if(cached==null||cached.path!=route.destination||now-cached.checked>=60_000L){
+                    val cloud=FgTeraboxClient.forScope(context,account.browserScope)
+                    NexusPublicationFolders.requireExisting(cloud,account.browserScope,route.destination)
+                    galleryFolders[key]=GalleryFolder(route.destination,now)
+                }
+            }
+        }catch(e:Exception){
+            if(e is InterruptedException||Thread.currentThread().isInterrupted)throw e
+            throw GalleryDestinationDeferred("Reserved download destination is unavailable: "+
+                (e.message?:e.javaClass.simpleName).substringBefore("https://").take(150),e)
+        }
+        if(!NduSettings.stillAuthorized(context,account))
+            throw GalleryDestinationDeferred("The reserved TeraBox account changed during transfer preparation")
+        return account
+    }
+
     /** Existing adaptive obligations were staged under kyora. Keep that
      * durable source identity and destination on a retry; route only new originals. */
     internal fun retainedGalleryOriginal(context:Context,category:String,source:String,
@@ -259,12 +292,15 @@ object NexusCloudPublication {
         // A verified, evicted cloud copy is not a failed download. Reuse its
         // exact durable readback receipt rather than contacting the publisher.
         val uri=NexusLibraryProvider.uriFor(context,item.sha256).toString()
-        val scope=route?.accountScope?:targetUploadScope(context,item)?:return null
-        val proof=NduCloudQueue(context).use{
-            it.receiptForPublication(uri,scope,category(item),item.displayName)
-        }?:return null
-        if(proof.size!=item.length||route!=null&&proof.path!=route.destination+"/"+item.displayName)return null
-        return item
+        val scopes=if(route!=null)listOf(route.accountScope)
+            else NduCloudQueue(context).use{it.publicationScopes(uri,this.category(item),item.displayName)}
+        val recovered=NduCloudQueue(context).use{queue->
+            scopes.any{scope->
+                val proof=queue.receiptForPublication(uri,scope,this.category(item),item.displayName)
+                proof!=null&&proof.size==item.length&&(route==null||proof.path==route.destination+"/"+item.displayName)
+            }
+        }
+        return item.takeIf{recovered}
     }
 
     internal fun stageGalleryOriginal(context:Context,input:InputStream,name:String,mime:String,
@@ -282,18 +318,22 @@ object NexusCloudPublication {
                 throw GalleryDestinationDeferred("Verified original retained; publication reservation awaits recovery")
             return item
         }
-        val existing=if(category!="kyora" && source.startsWith("adaptive:"))
-            registry.findSourceIdentity("downloader/kyora","device",source) else null
-        if(existing!=null){
-            check(existing.sha256.equals(sha,true)){"Provider original differs from its existing publication record"}
-            if(registry.localPresent(existing)){
-                enqueueIfConnected(context,existing)
-                return existing
-            }
-            // Restore a missing local original under the established identity.
-            return stage(context,input,name,mime,"kyora",source,length,sha)
-        }
-        return stage(context,input,name,mime,category,source,length,sha)
+        val existing=registry.findSourceIdentity("downloader/"+category,"device",source)
+            ?:if(category!="kyora"&&source.startsWith("adaptive:"))
+                registry.findSourceIdentity("downloader/kyora","device",source)else null
+        // Null routes are legacy receipts only. Preserve their established
+        // identity, bytes and prior account obligations; never duplicate them
+        // to the account currently selected in the UI.
+        checkNotNull(existing){"A new gallery original requires a durable route"}
+        check(existing.sha256.equals(sha,true)){"Provider original differs from its existing publication record"}
+        val restored=if(registry.localPresent(existing))existing else
+            registry.ingestForPublication(input,existing.displayName,existing.mime,
+                existing.sourceKind,"device",source,length,sha)
+        val uri=NexusLibraryProvider.uriFor(context,restored.sha256).toString()
+        val scopes=NduCloudQueue(context).use{it.publicationScopes(uri,this.category(restored),restored.displayName)}
+        if(scopes.isEmpty())enqueueIfConnected(context,restored)
+        else NduCloudScheduler.requestImmediate(context)
+        return restored
     }
 
     internal fun stage(context:Context,input:InputStream,name:String,mime:String,category:String,
