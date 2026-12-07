@@ -296,8 +296,10 @@ object NexusCloudPublication {
             else NduCloudQueue(context).use{it.publicationScopes(uri,this.category(item),item.displayName)}
         val recovered=NduCloudQueue(context).use{queue->
             scopes.any{scope->
-                val proof=queue.receiptForPublication(uri,scope,this.category(item),item.displayName)
-                proof!=null&&proof.size==item.length&&(route==null||proof.path==route.destination+"/"+item.displayName)
+                // The immutable receipt_path proves the original destination.
+                // remote_path may legitimately change after a verified move.
+                val proof=queue.receiptForPublication(uri,scope,this.category(item),item.displayName,route?.destination)
+                proof!=null&&proof.size==item.length
             }
         }
         return item.takeIf{recovered}
@@ -424,13 +426,21 @@ object NexusCloudPublication {
     }
     fun status(context:Context,item:NexusRegistry.Item):String{
         val uri=NexusLibraryProvider.uriFor(context,item.sha256).toString()
-        val scope=targetUploadScope(context,item)?:return "Waiting for TeraBox publication · "+item.displayName
+        val route=NexusRegistry(context).galleryRouteForLocation(item.locationId)
+        val scope=route?.accountScope?:targetUploadScope(context,item)
+            ?:return "Waiting for TeraBox publication · "+item.displayName
         return runCatching{
             NduCloudQueue(context).use{
-                val proof=it.receiptForPublication(uri,scope,category(item),item.displayName)
-                if(proof!=null)"TeraBox verified · "+item.displayName
-                else if(it.stateFor(category(item),uri)!=null)"TeraBox publication pending · "+item.displayName
-                else "Waiting for TeraBox publication · "+item.displayName
+                val proof=it.receiptForPublication(uri,scope,category(item),item.displayName,route?.destination)
+                val state=if(route!=null)it.publicationState(uri,scope,category(item),item.displayName,route.destination)
+                    else it.stateFor(category(item),uri)
+                when{
+                    proof!=null&&proof.size==item.length->"TeraBox verified · "+item.displayName
+                    state=="PAUSED"->"TeraBox publication paused · "+item.displayName
+                    state=="CANCELLED"->"TeraBox publication cancelled · "+item.displayName
+                    state!=null->"TeraBox publication pending · "+item.displayName
+                    else->"Waiting for TeraBox publication · "+item.displayName
+                }
             }
         }.getOrDefault("TeraBox publication status unavailable")
     }

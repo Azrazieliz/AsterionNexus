@@ -81,6 +81,25 @@ internal object NexusAdaptiveProviderSimulation {
                 check(queue.nextBatchScoped(accountB,20,true).isEmpty())
                 registry.markGalleryRouteQueued(firstRoute,selected.locationId)
                 check(registry.pendingGalleryPublications(selected.locationId-1,10).none{it.locationId==selected.locationId})
+                // Identical content/name on the same account may have two
+                // distinct destination obligations. One completed original
+                // must not be hidden by the other pending destination.
+                val otherFolder="/Fixture A/Another Artwork"
+                queue.enqueueScoped("images",selected.displayName,uri,accountA,otherFolder)
+                val firstJob=queue.nextBatchScoped(accountA,20,true).single{it.destination==firstRoute.destination}
+                val firstPath=firstRoute.destination+"/"+selected.displayName
+                val movedPath="/Fixture A/Moved/"+selected.displayName
+                val checksum="0123456789abcdef0123456789abcdef"
+                val proof=NduRemoteReceipt(firstPath,selected.length,1234567L,checksum,System.currentTimeMillis())
+                check(queue.completed(firstJob,proof))
+                check(queue.receiptForPublication(uri.toString(),accountA,"images",selected.displayName)==null)
+                check(queue.receiptForPublication(uri.toString(),accountA,"images",selected.displayName,firstRoute.destination)?.path==firstPath)
+                check(queue.receiptForPublication(uri.toString(),accountA,"images",selected.displayName,otherFolder)==null)
+                check(queue.hasPublicationObligation(uri.toString(),accountA,"images",selected.displayName,otherFolder))
+                check(!queue.hasPublicationObligation(uri.toString(),accountA,"images",selected.displayName,"/Unrelated"))
+                queue.relocateVerified(accountA,proof.fsId,firstPath,movedPath,selected.length)
+                check(queue.receiptForPublication(uri.toString(),accountA,"images",selected.displayName,firstRoute.destination)?.path==movedPath)
+                check(queue.publicationState(uri.toString(),accountA,"images",selected.displayName,otherFolder)=="PENDING")
                 val revision=(payload+byteArrayOf(42))
                 val changed=registry.ingestForPublication(revision.inputStream(),"selected.bin","application/octet-stream",
                     "downloader/images",accountA,origin,revision.size.toLong(),null)

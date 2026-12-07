@@ -218,7 +218,8 @@ class NduCloudQueue(context: Context) :
         writableDatabase.execSQL("UPDATE jobs SET state='VERIFY_PENDING',retry_after=0,last_error='Saved copy requires verification' WHERE state='VERIFIED' AND ("+invalidReceipt("")+")")
     }
     internal fun receiptForScoped(uri:String,scope:String):NduRemoteReceipt?=receiptForPublication(uri,scope)
-    internal fun receiptForPublication(uri:String,scope:String,category:String?=null,name:String?=null):NduRemoteReceipt? {
+    internal fun receiptForPublication(uri:String,scope:String,category:String?=null,name:String?=null,
+                                       destination:String?=null):NduRemoteReceipt? {
         // Android binds rawQuery selectionArgs via bindString; null is illegal.
         // Build only the optional predicates actually requested, identically in
         // the receipt and outstanding-obligation queries. Empty strings remain
@@ -226,6 +227,7 @@ class NduCloudQueue(context: Context) :
         val filters=buildList<Pair<String,String>>{
             category?.let{add("category" to it)}
             name?.let{add("name" to it)}
+            destination?.let{add("destination_folder" to NduSettings.validateDirectory(it))}
         }
         fun predicates(alias:String)=filters.joinToString(""){(column,_)->" AND "+alias+"."+column+"=?"}
         val values=filters.map{it.second}
@@ -260,9 +262,22 @@ class NduCloudQueue(context: Context) :
         return rows
     }
     internal fun hasScopedPublication(uri:String,scope:String):Boolean=readableDatabase.rawQuery("SELECT 1 FROM jobs WHERE content_uri=? AND account_scope=? LIMIT 1",arrayOf(uri,scope)).use{it.moveToFirst()}
-    internal fun hasPublicationObligation(uri:String,scope:String,category:String,name:String):Boolean=readableDatabase.rawQuery(
-        "SELECT 1 FROM jobs WHERE content_uri=? AND account_scope=? AND category=? AND name=? LIMIT 1",arrayOf(uri,scope,category,name)
-    ).use{it.moveToFirst()}
+    internal fun hasPublicationObligation(uri:String,scope:String,category:String,name:String,
+                                           destination:String?=null):Boolean{
+        val args=listOf(uri,scope,category,name)+listOfNotNull(destination?.let(NduSettings::validateDirectory))
+        return readableDatabase.rawQuery(
+            "SELECT 1 FROM jobs WHERE content_uri=? AND account_scope=? AND category=? AND name=?"+
+                (if(destination!=null)" AND destination_folder=?" else "")+" LIMIT 1",
+            args.toTypedArray()).use{it.moveToFirst()}
+    }
+    /** State of one reservation, not the latest job sharing its bytes. */
+    internal fun publicationState(uri:String,scope:String,category:String,name:String,
+                                  destination:String):String?=readableDatabase.rawQuery(
+        """SELECT state FROM jobs WHERE content_uri=? AND account_scope=? AND category=? AND name=?
+            AND destination_folder=? ORDER BY CASE WHEN state='VERIFIED' THEN 1 ELSE 0 END LIMIT 1""",
+        arrayOf(uri,scope,category,name,NduSettings.validateDirectory(destination))).use{
+        if(it.moveToFirst())it.getString(0)else null
+    }
     internal fun publicationScopes(uri:String,category:String,name:String):List<String>{
         val scopes=mutableListOf<String>()
         readableDatabase.rawQuery("SELECT DISTINCT account_scope FROM jobs WHERE content_uri=? AND category=? AND name=? AND account_scope<>''",
