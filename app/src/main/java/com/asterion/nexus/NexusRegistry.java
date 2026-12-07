@@ -19,7 +19,7 @@ public final class NexusRegistry {
     private static final String DB_NAME="nexus_registry_v1.sqlite";
 
     private static final class Database extends SQLiteOpenHelper {
-        Database(Context app){super(app,DB_NAME,null,12);setWriteAheadLoggingEnabled(true);}
+        Database(Context app){super(app,DB_NAME,null,13);setWriteAheadLoggingEnabled(true);}
         @Override public void onConfigure(SQLiteDatabase db){
             super.onConfigure(db);db.setForeignKeyConstraintsEnabled(true);
         }
@@ -29,7 +29,7 @@ public final class NexusRegistry {
             db.execSQL("CREATE INDEX idx_nexus_library_names ON locations(display_name COLLATE NOCASE)");
             db.execSQL("CREATE INDEX idx_nexus_library_sources ON locations(source_kind,account_key)");
             db.execSQL("CREATE TABLE jobs(job_key TEXT PRIMARY KEY,stage TEXT NOT NULL,received INTEGER NOT NULL DEFAULT 0,created_at INTEGER NOT NULL,updated_at INTEGER NOT NULL,error_code TEXT)");
-            createFileRatings(db);createRemoteLocations(db);createCollections(db);createEvictions(db);createPlayback(db);createBookmarks(db);createCloudProofs(db);createPublicationStaging(db);createCloudProgress(db);createOrganizationReview(db);createCleanupAttempts(db);
+            createFileRatings(db);createRemoteLocations(db);createCollections(db);createEvictions(db);createPlayback(db);createBookmarks(db);createCloudProofs(db);createPublicationStaging(db);createCloudProgress(db);createOrganizationReview(db);createCleanupAttempts(db);createGalleryRoutes(db);
         }
         private void createOrganizationReview(SQLiteDatabase db){
             db.execSQL("CREATE TABLE IF NOT EXISTS organization_review(account TEXT NOT NULL,path TEXT NOT NULL,fs_id INTEGER NOT NULL,bytes INTEGER NOT NULL,reason TEXT NOT NULL,proposed_folder TEXT NOT NULL,state TEXT NOT NULL DEFAULT 'pending',updated_at INTEGER NOT NULL,PRIMARY KEY(account,path))");
@@ -58,11 +58,16 @@ public final class NexusRegistry {
             db.execSQL("CREATE TABLE IF NOT EXISTS local_evictions(sha256 TEXT PRIMARY KEY REFERENCES originals(sha256),account TEXT NOT NULL,fs_id INTEGER NOT NULL,remote_md5 TEXT NOT NULL,bytes INTEGER NOT NULL,verified_at INTEGER NOT NULL,state TEXT NOT NULL CHECK(state IN ('PREPARED','EVICTED')))");
         }
         @Override public void onUpgrade(SQLiteDatabase db,int old,int current){
-            if(old<1||current!=12||old>=current)throw new IllegalStateException("Unsupported Nexus registry migration");
+            if(old<1||current!=13||old>=current)throw new IllegalStateException("Unsupported Nexus registry migration");
             if(old==1)createFileRatings(db);
             if(old<3)createRemoteLocations(db);
             if(old<4)createCollections(db);
-            createEvictions(db);createPlayback(db);createBookmarks(db);createCloudProofs(db);createPublicationStaging(db);createCloudProgress(db);createOrganizationReview(db);createCleanupAttempts(db);
+            createEvictions(db);createPlayback(db);createBookmarks(db);createCloudProofs(db);createPublicationStaging(db);createCloudProgress(db);createOrganizationReview(db);createCleanupAttempts(db);createGalleryRoutes(db);
+        }
+        private void createGalleryRoutes(SQLiteDatabase db){
+            db.execSQL("CREATE TABLE IF NOT EXISTS gallery_routes(origin_key TEXT PRIMARY KEY,category TEXT NOT NULL,account_scope TEXT NOT NULL,destination TEXT NOT NULL,queued_at INTEGER NOT NULL DEFAULT 0)");
+            db.execSQL("CREATE INDEX IF NOT EXISTS idx_gallery_route_pending ON gallery_routes(queued_at,origin_key)");
+            db.execSQL("CREATE INDEX IF NOT EXISTS idx_gallery_route_location ON locations(origin_key,source_kind,account_key,id)");
         }
         private void createCleanupAttempts(SQLiteDatabase db){
             db.execSQL("CREATE TABLE IF NOT EXISTS staging_cleanup(sha256 TEXT PRIMARY KEY REFERENCES originals(sha256),account TEXT NOT NULL,fs_id INTEGER NOT NULL,attempts INTEGER NOT NULL DEFAULT 0,last_error TEXT NOT NULL,updated_at INTEGER NOT NULL,retry_after INTEGER NOT NULL DEFAULT 0)");
@@ -330,6 +335,70 @@ public final class NexusRegistry {
         if(source==null||scope==null)return false;
         return NexusOriginalStore.hasReadyRecoverable(privateRoot,NexusOriginalStore.sourceKey(
                 "downloader/"+category+"\n"+scope+"\n"+NexusOriginalStore.sourceKey(source)));
+    }
+    public static final class GalleryRoute {
+        public final String originKey,category,accountScope,destination;
+        GalleryRoute(Cursor c){
+            originKey=c.getString(0);category=c.getString(1);accountScope=c.getString(2);destination=c.getString(3);
+        }
+    }
+    public GalleryRoute galleryRoute(String source){
+        Database helper=new Database(app);
+        try(Cursor c=helper.getReadableDatabase().rawQuery(
+            "SELECT origin_key,category,account_scope,destination FROM gallery_routes WHERE origin_key=?",
+            new String[]{NexusOriginalStore.sourceKey(source)})){
+            return c.moveToFirst()?new GalleryRoute(c):null;
+        }finally{helper.close();}
+    }
+    /** First reservation wins, even when two workers finish mapping concurrently.
+     * A later account selection or folder mapping cannot redirect this item. */
+    public GalleryRoute reserveGalleryRoute(String source,String category,String scope,String destination){
+        if(source==null||source.isBlank()||!scope.matches("[0-9a-f-]{36}")||destination==null||!destination.startsWith("/")||
+                !Set.of("kyora","images","videos","originals").contains(category))
+            throw new IllegalArgumentException("Invalid gallery publication route");
+        String origin=NexusOriginalStore.sourceKey(source);
+        Database helper=new Database(app);
+        try{
+            ContentValues row=new ContentValues();
+            row.put("origin_key",origin);row.put("category",category);
+            row.put("account_scope",scope);row.put("destination",destination);
+            helper.getWritableDatabase().insertWithOnConflict("gallery_routes",null,row,SQLiteDatabase.CONFLICT_IGNORE);
+            GalleryRoute result=galleryRoute(source);
+            if(result==null)throw new IllegalStateException("Gallery route was not retained");
+            return result;
+        }finally{helper.close();}
+    }
+    public GalleryRoute galleryRouteForLocation(long id){
+        Database helper=new Database(app);
+        try(Cursor c=helper.getReadableDatabase().rawQuery(
+            "SELECT r.origin_key,r.category,r.account_scope,r.destination FROM gallery_routes r JOIN locations l ON "+
+            "l.origin_key=r.origin_key AND l.source_kind='downloader/'||r.category AND l.account_key=r.account_scope WHERE l.id=?",
+            new String[]{Long.toString(id)})){
+            return c.moveToFirst()?new GalleryRoute(c):null;
+        }finally{helper.close();}
+    }
+    public void markGalleryRouteQueued(GalleryRoute route){
+        Database helper=new Database(app);
+        try{helper.getWritableDatabase().execSQL(
+            "UPDATE gallery_routes SET queued_at=? WHERE origin_key=? AND category=? AND account_scope=? AND destination=?",
+            new Object[]{System.currentTimeMillis(),route.originKey,route.category,route.accountScope,route.destination});}
+        finally{helper.close();}
+    }
+    /** Recover the crash window between committing bytes and the outbox
+     * insertion, including bytes deduplicated against an existing library file. */
+    public List<Item> pendingGalleryPublications(int limit){
+        if(limit<1||limit>200)throw new IllegalArgumentException("Invalid recovery page");
+        ArrayList<Item> rows=new ArrayList<>();Database helper=new Database(app);
+        try(Cursor c=helper.getReadableDatabase().rawQuery(
+            "SELECT l.id,l.sha256,l.display_name,o.mime,l.source_kind,l.account_key,o.byte_length "+
+            "FROM gallery_routes r JOIN locations l ON l.origin_key=r.origin_key AND l.source_kind='downloader/'||r.category "+
+            "AND l.account_key=r.account_scope JOIN originals o ON o.sha256=l.sha256 "+
+            "WHERE r.queued_at=0 AND l.id=(SELECT MAX(x.id) FROM locations x WHERE x.origin_key=r.origin_key "+
+            "AND x.source_kind=l.source_kind AND x.account_key=l.account_key) ORDER BY l.id LIMIT ?",
+            new String[]{Integer.toString(limit)})){
+            while(c.moveToNext())rows.add(item(c));
+        }finally{helper.close();}
+        return rows;
     }
     public Item findSourceIdentity(String kind,String account,String source){
         Database helper=new Database(app);

@@ -66,13 +66,14 @@ class NduCloudQueue(context: Context) :
     @Synchronized fun enqueue(category:String,name:String,uri:Uri) {
         enqueueScoped(category,name,uri,NduSettings.accountScope(app))
     }
-    @Synchronized internal fun enqueueScoped(category:String,name:String,uri:Uri,scope:String) {
+    @Synchronized internal fun enqueueScoped(category:String,name:String,uri:Uri,scope:String,pinnedDestination:String?=null) {
         require(category in setOf("kuroha","kyora","x","comics","videos",
             "books","games","assets","koikatsu","images","torrents","creators","audio","originals"))
         NduTeraboxClient.safeFileName(name)
         require(uri.scheme=="content") { "Only locally owned files may be queued" }
-        val destination=if(app.packageName.startsWith("com.asterion.nexus"))
-            com.asterion.nexus.NexusPublicationFolders.configuredForJob(app,scope,category) else null
+        val destination=pinnedDestination?.let(NduSettings::validateDirectory)
+            ?:if(app.packageName.startsWith("com.asterion.nexus"))
+                com.asterion.nexus.NexusPublicationFolders.configuredForJob(app,scope,category) else null
         val obligation=com.asterion.nexus.NexusOriginalStore.sourceKey(name+"\n"+destination.orEmpty())
         val row=ContentValues().apply {
             put("account_scope",scope)
@@ -89,7 +90,11 @@ class NduCloudQueue(context: Context) :
             // SQLite rawQuery selectionArgs are strings: a null entry is rejected
             // by SQLiteProgram.bindAllArgsAsStrings before SQL is evaluated.
             // Retain the previous SQL semantics without binding a null value.
-            val predicate=if(destination==null) "" else " AND (destination_folder=? OR destination_folder IS NULL)"
+            val predicate=when{
+                destination==null->""
+                pinnedDestination!=null->" AND destination_folder=?"
+                else->" AND (destination_folder=? OR destination_folder IS NULL)"
+            }
             val args=if(destination==null) arrayOf(category,uri.toString(),scope,name)
                 else arrayOf(category,uri.toString(),scope,name,destination)
             val existing=db.rawQuery("SELECT 1 FROM jobs WHERE category=? AND content_uri=? AND account_scope=? AND name=?"+predicate+" LIMIT 1",

@@ -12,6 +12,7 @@ import com.openlocal.office.core.FgTeraboxClient
 import java.io.InputStream
 
 internal class ArtworkIngressDeferred(message:String):java.io.IOException(message)
+internal class GalleryDestinationDeferred(message:String,cause:Throwable?=null):java.io.IOException(message,cause)
 
 /** Reuse the donor's durable upload ledger and verified remote receipts.
  * Local originals are retained until a separate, owner-approved cleanup policy.
@@ -85,11 +86,22 @@ object NexusCloudPublication {
         NduCloudScheduler.requestImmediate(context)
     }
     internal fun recoverUnassigned(context:Context){
+        // Scope and folder were committed before the provider transfer. This
+        // repair is independent of the currently selected upload account.
+        val registry=NexusRegistry(context)
+        while(true){
+            val pending=registry.pendingGalleryPublications(100)
+            if(pending.isEmpty())break
+            var advanced=0
+            for(item in pending){
+                if(registry.localPresent(item)&&enqueueIfConnected(context,item))advanced++
+            }
+            if(advanced==0||advanced<pending.size)break
+        }
         val uploadScope=NduSettings.currentAccountScope(context)
         if(!canPublish(context)||uploadScope.isBlank())return
         // Recover only Nexus-selected originals never previously assigned to
         // an account. Old donor rows and other-account jobs remain untouched.
-        val registry=NexusRegistry(context)
         NduCloudQueue(context).use{queue->
             var offset=0
             while(true){
@@ -102,6 +114,10 @@ object NexusCloudPublication {
                             "nexus-video-edit","nexus-derivative","nexus-translation"))continue
                     val uri=NexusLibraryProvider.uriFor(context,item.sha256)
                     if(!registry.localPresent(item))continue
+                    if(registry.galleryRouteForLocation(item.locationId)!=null){
+                        enqueueIfConnected(context,item)
+                        continue
+                    }
                     val scope=targetUploadScope(context,item) ?: continue
                     if(category(item)=="x"&&!com.azrael.pixivdumpsync.XPhotoQueue(context).use{it.publicationAllowed(uri.toString(),scope)})continue
                     if(category(item)=="kuroha"&&!com.azrael.pixivdumpsync.AppDb(context).use{it.publicationAllowed(uri.toString(),scope,item.displayName)})continue
@@ -175,11 +191,70 @@ object NexusCloudPublication {
         return scope
     }
 
+    private data class GalleryFolder(val path:String,val checked:Long)
+    private val galleryFolders=java.util.concurrent.ConcurrentHashMap<String,GalleryFolder>()
+    private val galleryFolderLocks=Array(32){Any()}
+
+    /** A new cloud-only transfer has an immutable account/category/folder
+     * before it opens any publisher bytes. Existing legacy device receipts
+     * are handled separately and are never reassigned by this reservation. */
+    internal fun reserveGalleryRoute(context:Context,category:String,source:String,
+                                     parent:NexusRegistry.GalleryRoute?=null):NexusRegistry.GalleryRoute?{
+        val registry=NexusRegistry(context)
+        registry.galleryRoute(source)?.let{
+            if(parent!=null&&it.accountScope!=parent.accountScope)
+                throw GalleryDestinationDeferred("Archive member already belongs to another publication account")
+            return it
+        }
+        if(registry.findSourceIdentity("downloader/"+category,"device",source)!=null ||
+            category!="kyora"&&source.startsWith("adaptive:")&&
+            registry.findSourceIdentity("downloader/kyora","device",source)!=null)return null
+        val scope=parent?.accountScope?:uploadScope(context)
+            ?:throw GalleryDestinationDeferred("Connect TeraBox before acquiring new originals")
+        val account=NduSettings.uploadAccounts(context).singleOrNull{it.scope==scope}
+            ?:throw GalleryDestinationDeferred("The reserved TeraBox account is unavailable")
+        val folder=try{
+            if(parent!=null&&parent.category==category)parent.destination
+            else{
+                val key=scope+":"+category
+                synchronized(galleryFolderLocks[(key.hashCode() and Int.MAX_VALUE)%galleryFolderLocks.size]){
+                    val now=android.os.SystemClock.elapsedRealtime()
+                    val explicit=NexusPublicationFolders.configuredForJob(context,scope,category)
+                    val cached=galleryFolders[key]
+                    if(cached!=null&&now-cached.checked<60_000L&&(explicit==null||explicit==cached.path))
+                        cached.path
+                    else NexusPublicationFolders.resolveForAccount(context,account,category).also{
+                        galleryFolders[key]=GalleryFolder(it,now)
+                    }
+                }
+            }
+        }catch(e:Exception){
+            if(e is InterruptedException||Thread.currentThread().isInterrupted)throw e
+            throw GalleryDestinationDeferred("Waiting for verified download destination: "+
+                (e.message?:e.javaClass.simpleName).substringBefore("https://").take(160),e)
+        }
+        if(!NduSettings.stillAuthorized(context,account))
+            throw GalleryDestinationDeferred("The reserved TeraBox account changed during destination verification")
+        return registry.reserveGalleryRoute(source,category,scope,folder)
+    }
+
     /** Existing adaptive obligations were staged under kyora. Keep that
      * durable source identity and destination on a retry; route only new originals. */
     internal fun stageGalleryOriginal(context:Context,input:InputStream,name:String,mime:String,
-                                     category:String,source:String,length:Long,sha:String):NexusRegistry.Item {
+                                     category:String,source:String,length:Long,sha:String,
+                                     route:NexusRegistry.GalleryRoute?=null):NexusRegistry.Item {
         val registry=NexusRegistry(context)
+        if(route!=null){
+            check(route.originKey==NexusOriginalStore.sourceKey(source)){"Gallery reservation identity changed"}
+            check(route.category==category){"Gallery publication category changed"}
+            val item=registry.ingestForPublication(input,name,mime,"downloader/"+route.category,
+                route.accountScope,source,length,sha)
+            // Do not return a newly staged file to GalleryDb until its exact
+            // durable outbox obligation exists. Recovery retries only this step.
+            if(!enqueueIfConnected(context,item))
+                throw GalleryDestinationDeferred("Verified original retained; publication reservation awaits recovery")
+            return item
+        }
         val existing=if(category!="kyora" && source.startsWith("adaptive:"))
             registry.findSourceIdentity("downloader/kyora","device",source) else null
         if(existing!=null){
@@ -269,10 +344,13 @@ object NexusCloudPublication {
     }
 
     fun enqueueIfConnected(context:Context,item:NexusRegistry.Item):Boolean=withArtworkIntakeLock(context){
-        val scope=targetUploadScope(context,item) ?: return@withArtworkIntakeLock false
+        val registry=NexusRegistry(context)
+        val route=registry.galleryRouteForLocation(item.locationId)
+        val scope=route?.accountScope?:targetUploadScope(context,item) ?: return@withArtworkIntakeLock false
         val uri=NexusLibraryProvider.uriFor(context,item.sha256)
         runCatching{
-            NduCloudQueue(context).use{it.enqueueScoped(category(item),item.displayName,uri,scope)}
+            NduCloudQueue(context).use{it.enqueueScoped(category(item),item.displayName,uri,scope,route?.destination)}
+            if(route!=null)registry.markGalleryRouteQueued(route)
             NduCloudScheduler.requestImmediate(context)
             true
         }.onFailure{NduUploadEngine.reconsiderUnassigned()}.getOrDefault(false)
