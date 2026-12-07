@@ -60,7 +60,8 @@ object VideoSearchPreviews {
     // Expire negatives quickly so a signed poster or restored DNS can recover.
     private val unavailableUntil=LinkedHashMap<String,Long>()
     private const val POSTER_FAILURE_RECHECK_MS=90_000L
-    fun display(a:Activity,image:ImageView,url:String?,referer:String?=null) {
+    fun display(a:Activity,image:ImageView,url:String?,referer:String?=null,
+                requestedPx:Int=0,onState:((RemotePreviewState)->Unit)?=null) {
         image.setImageResource(R.drawable.ic_source_video)
         image.scaleType=ImageView.ScaleType.CENTER_INSIDE
         image.contentDescription="Video preview unavailable"
@@ -87,13 +88,17 @@ object VideoSearchPreviews {
         val exactOnScreens=selectedPage?.takeIf{
             SiteControls.key(it)=="onscreens.me"
         }
-        val source=selectedPage?:validUrl?:return
+        val source=selectedPage?:validUrl?:run{
+            onState?.invoke(RemotePreviewState.UNAVAILABLE)
+            return
+        }
         val key=FgDerivedPreviewCache.identity("selected-poster",source,validUrl.orEmpty(),referer.orEmpty())
-        val targetPx=RemotePreviewSize.bucket(maxOf(image.width,image.height,
+        val targetPx=RemotePreviewSize.bucket(maxOf(requestedPx,image.width,image.height,
             image.layoutParams?.width?:0,image.layoutParams?.height?:0))
         // Tag before any asynchronous work. Exact selection identity also
         // prevents one shared listing poster from masquerading as another.
         image.tag=key
+        onState?.invoke(RemotePreviewState.LOADING)
         // Downloads re-renders lightweight temporary card trees to update
         // text/progress in place. Those throwaway image views must NOT enqueue
         // network reads or retain 2 MB response buffers in the poster pool.
@@ -105,7 +110,7 @@ object VideoSearchPreviews {
                     override fun onViewAttachedToWindow(v:android.view.View){
                         image.removeOnAttachStateChangeListener(this)
                         if(!a.isFinishing && !a.isDestroyed && image.tag==key)
-                            display(a,image,url,referer)
+                            display(a,image,url,referer,requestedPx,onState)
                     }
                     override fun onViewDetachedFromWindow(v:android.view.View){}
                 })
@@ -113,12 +118,18 @@ object VideoSearchPreviews {
         }
         val app=a.applicationContext
         val view=java.lang.ref.WeakReference(image)
+        fun unavailable(){
+            view.get()?.post{
+                if(view.get()?.let{it.tag==key&&it.isAttachedToWindow}==true)
+                    onState?.invoke(RemotePreviewState.UNAVAILABLE)
+            }
+        }
         // Do not retain Activity/ImageView references in the unbounded
         // thumbnail network queue after the app enters the background.
         try{workers.execute{
             if(view.get()?.let{it.tag==key&&it.isAttachedToWindow}!=true)return@execute
             val access=runCatching{AcquisitionPreviewCache.access(app,validUrl?:source,referer)}.getOrNull()
-                ?:return@execute
+                ?:run{unavailable();return@execute}
             val identity=AcquisitionPreviewCache.identity("video-poster",key,referer,access)
             val displayKey=identity+":"+targetPx
             var failure:String?=null
@@ -131,7 +142,7 @@ object VideoSearchPreviews {
                     if(expiry!=null&&expiry>System.currentTimeMillis())true
                     else{unavailableUntil.remove(identity);false}
                 }
-                if(skip)return@execute
+                if(skip){unavailable();return@execute}
                 runCatching{
                     FgDerivedPreviewCache.load(app,identity,{
                         var bitmap:Bitmap?=null
@@ -199,8 +210,10 @@ object VideoSearchPreviews {
                     },true)
                 }.getOrNull()
             }
-            if(!AcquisitionPreviewCache.stillCurrent(app,validUrl?:source,referer,access))
+            if(!AcquisitionPreviewCache.stillCurrent(app,validUrl?:source,referer,access)){
+                unavailable()
                 return@execute
+            }
             if(ready==null){
                 // Storage pressure, account changes and cache failures are
                 // not publisher failures. Journal only an actual source miss.
@@ -213,6 +226,7 @@ object VideoSearchPreviews {
                         if(old.hasNext()){old.next();old.remove()}else break
                     }
                 }
+                unavailable()
                 return@execute
             }
             val (width,height)=RemotePreviewSize.fit(ready.width,ready.height,targetPx)
@@ -225,12 +239,13 @@ object VideoSearchPreviews {
             view.get()?.post{
                 val target=view.get()
                 if(target!=null&&target.tag==key&&target.isAttachedToWindow){
-                    target.scaleType=ImageView.ScaleType.CENTER_CROP
+                    target.scaleType=ImageView.ScaleType.FIT_CENTER
                     target.setImageBitmap(display)
                     target.contentDescription="Video thumbnail"
+                    onState?.invoke(RemotePreviewState.READY)
                 }
             }
-        }}catch(_:java.util.concurrent.RejectedExecutionException){}
+        }}catch(_:java.util.concurrent.RejectedExecutionException){unavailable()}
     }
 
     /** Fetch only the publisher-advertised poster. The source response is

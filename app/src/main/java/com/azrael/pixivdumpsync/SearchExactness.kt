@@ -7,7 +7,7 @@ import java.util.Locale
  * user sees only items matching every significant query term.
  */
 object SearchExactness {
-    private fun terms(text:String):List<String> =
+    internal fun terms(text:String):List<String> =
         Normalizer.normalize(text,Normalizer.Form.NFKC)
             .lowercase(Locale.ROOT)
             .split(Regex("[^\\p{L}\\p{N}]+"))
@@ -23,9 +23,7 @@ object SearchExactness {
         val candidate=terms(title)
         if(requested.isEmpty() || candidate.size<requested.size)return false
         return candidate.windowed(requested.size).any{slice->
-            requested.zip(slice).all{(q,t)->
-                t==q || (q.length>3 && t.startsWith(q))
-            }
+            slice==requested
         }
     }
 
@@ -61,9 +59,6 @@ object SearchExactness {
         val required=terms(query)
         val actual=terms(title)
         if(required.isEmpty() || actual.isEmpty())return false
-        return required.all { word->
-            actual.any{it==word} ||
-                (word.length>3 && actual.any{it.startsWith(word)})
-        }
+        return required.all{it in actual}
     }
 }

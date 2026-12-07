@@ -65,7 +65,7 @@ internal object RemotePreviewSize {
     fun bucket(requested:Int,preserveOriginal:Boolean=false):Int{
         val target=maxOf(if(preserveOriginal)1024 else 256,
             if(requested>0)requested else if(preserveOriginal)1024 else 512)
-        val maximum=if(preserveOriginal)1536 else 1024
+        val maximum=1536
         return listOf(256,384,512,768,1024,1536)
             .firstOrNull{it>=target.coerceAtMost(maximum)}?:maximum
     }

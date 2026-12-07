@@ -536,8 +536,11 @@ private fun NexusUnifiedSearch(
         completedQuery=query;completedMode=mode
     }
     fun resultStatus():String{
+        val publishers=hits.mapNotNull{entry->entry.web?.let{address->
+            runCatching{Uri.parse(address).host?.lowercase(java.util.Locale.ROOT)?.removePrefix("www.")}.getOrNull()
+        }}.distinct().size
         val sources=hits.flatMap{it.sources}.distinct().size
-        val count=hits.size.toString()+" matches · "+sources+" contributing sources"
+        val count=hits.size.toString()+" matches · "+publishers+" publishers · "+sources+" contributing sources"
         return when{
             providerCount==0->"Search unavailable"
             providerErrors.isNotEmpty()->count+" · incomplete source coverage"
@@ -773,7 +776,7 @@ internal fun NexusSearchTile(entry:NexusUnifiedEntry,onDismissRecommendation:(()
         onClick=action,onLongClick={menu=true},onLongClickLabel="Content options"),
         color=C_CARD,shape=RoundedCornerShape(5.dp)){
         Column{
-            if(!entry.preview.isNullOrBlank()){
+            if(video||!entry.preview.isNullOrBlank()){
                 val ratio=if(video)16f/9f else if(cover).72f else 1f
                 BoxWithConstraints(Modifier.fillMaxWidth().aspectRatio(ratio)
                     .background(NexusVisual.imageBackdrop),contentAlignment=Alignment.Center){
@@ -784,12 +787,13 @@ internal fun NexusSearchTile(entry:NexusUnifiedEntry,onDismissRecommendation:(()
                         AndroidView(factory={context->android.widget.ImageView(context).apply{
                             scaleType=android.widget.ImageView.ScaleType.FIT_CENTER
                             contentDescription=entry.title
-                            if(video)com.azrael.pixivdumpsync.VideoSearchPreviews.display(activity,this,entry.preview,entry.web)
+                            if(video)com.azrael.pixivdumpsync.VideoSearchPreviews.display(activity,this,entry.preview,entry.web,
+                                requestedPx=requested,onState={previewState=it})
                             else RemoteImageLoader.load(context,this,entry.preview,entry.web?:entry.origin,
                                 requestedPx=requested,onState={previewState=it})
                         }},modifier=Modifier.fillMaxSize())
                     }
-                    if(!video&&previewState!=RemotePreviewState.READY)Column(
+                    if(previewState!=RemotePreviewState.READY)Column(
                         Modifier.padding(8.dp),horizontalAlignment=Alignment.CenterHorizontally){
                         Text(if(previewState==RemotePreviewState.LOADING)"Loading preview" else "Preview unavailable",
                             color=C_MUTED,fontSize=11.sp)
@@ -801,7 +805,7 @@ internal fun NexusSearchTile(entry:NexusUnifiedEntry,onDismissRecommendation:(()
             // Never reserve a caption panel beneath visual content. Identity,
             // source, title and recommendation explanation remain in details.
             // Nonvisual records still need a compact readable identifier.
-            if(entry.preview.isNullOrBlank())Text(entry.title,color=C_TEXT,fontSize=12.sp,
+            if(!video&&entry.preview.isNullOrBlank())Text(entry.title,color=C_TEXT,fontSize=12.sp,
                 maxLines=2,overflow=TextOverflow.Ellipsis,modifier=Modifier.padding(6.dp))
         }
         DropdownMenu(expanded=menu,onDismissRequest={menu=false}){

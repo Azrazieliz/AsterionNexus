@@ -3,7 +3,6 @@ package com.azrael.pixivdumpsync
 import java.net.URI
 import java.net.URLDecoder
 import java.util.Locale
-import java.text.Normalizer
 import com.asterion.videoflow.VideoSiteProfiles
 
 /** Parsing and ranking are independent of Android and never remove user query terms. */
@@ -232,24 +231,16 @@ object SearchRanking {
         }
         return stored.values.sortedByDescending{it.score}
     }
-    /** Require most user terms in the title; descriptions cannot rescue junk titles. */
+    /** Every significant term is mandatory. A description may rank a matching
+     * title, but never turn an unrelated title into a match. */
     fun relevance(query:String,title:String,description:String):Int {
-        fun normalized(text:String)=Normalizer.normalize(text,Normalizer.Form.NFKC)
-            .lowercase(Locale.ROOT).replace(Regex("[^\\p{L}\\p{N}]+")," ").trim()
-        val phrase=normalized(query)
-        val words=phrase.split(' ').filter{it.isNotBlank()}.distinct()
-        if(words.isEmpty())return 0
-        val head=normalized(title)
-        val body=normalized(description)
-        val titleTokens=head.split(' ')
-        val titleMatches=words.count{word->titleTokens.any{
-            it==word || (word.length>3 && it.startsWith(word))
-        }}
-        val required=when(words.size){1->1;2->2;3->3;4->4;else->kotlin.math.ceil(words.size*0.8).toInt()}
-        if(titleMatches<required)return 0
-        return titleMatches*30+
-            (if(head.contains(phrase))150 else 0)+
-            words.count{body.contains(it)}*3
+        val words=SearchExactness.terms(query).distinct()
+        val actual=SearchExactness.terms(title).toSet()
+        if(words.isEmpty()||!actual.containsAll(words))return 0
+        val body=SearchExactness.terms(description).toSet()
+        return words.size*30+
+            (if(SearchExactness.matchesPhrase(query,title))150 else 0)+
+            words.count{it in body}*3
     }
     fun deduplicate(query:String,hits:List<RankedHit>):List<RankedHit> {
         val unique=linkedMapOf<String,RankedHit>()
