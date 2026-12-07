@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.LinearProgressIndicator
@@ -72,6 +73,10 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.withContext
+
+private data class HomeRegistryEntry(val item:NexusRegistry.Item,val remoteKey:String?)
+private fun homeShelf(kind:String)=when(kind){"image"->"image";"video"->"video";else->"reading"}
+private fun homeCloudLocation(entry:FgTeraboxSearchIndex.HomeMedia)=entry.scope+":"+entry.objectId
 
 @Composable
 internal fun NexusLibraryHome(
@@ -156,7 +161,8 @@ internal fun NexusLibraryHome(
         } else emptyList()
     }
     var localMediaFailed by remember{mutableStateOf(false)}
-    val recentMedia by produceState<Map<String,List<NexusRegistry.Item>>?>(null,refresh,resumeEpoch,showRecent) {
+    var homeRetry by remember{mutableIntStateOf(0)}
+    val recentMedia by produceState<Map<String,List<HomeRegistryEntry>>?>(null,refresh,resumeEpoch,showRecent,homeRetry) {
         if(!showRecent){value=emptyMap();return@produceState}
         try{
             value=withContext(Dispatchers.IO){
@@ -168,17 +174,21 @@ internal fun NexusLibraryHome(
                     val device=registry.searchDevicePage("",0,48,category)
                     val verified=if(connected.isEmpty())emptyList() else registry.searchPage("",0,48,category)
                         .filter{it.sourceKind=="cloud-verified"&&it.accountKey in connected}
-                    (device+verified).distinctBy{it.sha256}.take(if(category=="Images")6 else 8)
+                    (device+verified).distinctBy{it.sha256}.mapNotNull{item->
+                        if(item.sourceKind=="cloud-verified"){
+                            val location=registry.exactVerifiedCloudLocation(item)?:return@mapNotNull null
+                            HomeRegistryEntry(item,location.account+":"+location.fsId)
+                        }else HomeRegistryEntry(item,null)
+                    }.take(if(category=="Images")12 else 16)
                 }
             }
             localMediaFailed=false
         }catch(cancelled:CancellationException){throw cancelled}
         catch(_:Exception){localMediaFailed=true}
     }
-    val recentArtwork=recentMedia?.get("Images").orEmpty()
     var homeLoading by remember{mutableStateOf(true)}
     var unavailableAccounts by remember{mutableIntStateOf(0)}
-    val cloudHome by produceState(emptyList<FgTeraboxSearchIndex.HomeMedia>(),refresh,resumeEpoch,showRecent){
+    val cloudHome by produceState(emptyList<FgTeraboxSearchIndex.HomeMedia>(),refresh,resumeEpoch,showRecent,homeRetry){
         if(!showRecent){value=emptyList();homeLoading=false;return@produceState}
         homeLoading=true
         try{
@@ -211,12 +221,13 @@ internal fun NexusLibraryHome(
             }
             fun ordered(items:List<FgTeraboxSearchIndex.HomeMedia>) =
                 items.distinctBy{it.scope+":"+it.path}.sortedByDescending{it.modified}
-            value = ordered(cached)
+            // Retain already displayed, attributable metadata if a refresh
+            // of that account failed. Never retain a disconnected account.
+            val retained=value.filter{it.scope in failures&&folders.any{account->account.scope==it.scope}}
+            value = ordered(cached+retained)
             unavailableAccounts=failures.size
             for(account in folders){
-                val present=value.filter{it.scope==account.scope}.map{
-                    when(it.kind){"image"->"image";"video"->"video";else->"reading"}
-                }.toSet()
+                val present=value.filter{it.scope==account.scope}.map{homeShelf(it.kind)}.toSet()
                 val missing=setOf("image","video","reading")-present
                 if(missing.isEmpty())continue
                 try{
@@ -224,18 +235,25 @@ internal fun NexusLibraryHome(
                     // A missing shelf gets a bounded account-specific probe,
                     // not a new account-wide indexing pass on each frame.
                     val available=kotlinx.coroutines.runInterruptible(Dispatchers.IO){
-                        val key="home_probe:"+account.scope
                         val now=System.currentTimeMillis()
-                        if(now-prefs.getLong(key,0L) in 0 until 10*60_000L)
-                            emptyList()
-                        else{
-                            // A failed probe must not suppress a later retry.
-                            FgTeraboxSearchIndex.homeDirectoryMedia(account.client,account.paths,true,missing)
-                                .also{if(it.isNotEmpty())prefs.edit().putLong(key,now).apply()}
+                        // Cool down each shelf independently. A recovered book
+                        // must never suppress recovery of an absent video shelf.
+                        val due=missing.filterTo(linkedSetOf()){shelf->
+                            homeRetry>0||now-prefs.getLong("home_probe:"+account.scope+":"+shelf,0L)
+                                !in 0 until 10*60_000L
                         }
+                        if(due.isEmpty())emptyList()
+                        else FgTeraboxSearchIndex.homeDirectoryMedia(account.client,account.paths,true,due)
+                            .also{found->
+                                val edit=prefs.edit()
+                                found.map{homeShelf(it.kind)}.distinct().forEach{shelf->
+                                    edit.putLong("home_probe:"+account.scope+":"+shelf,now)
+                                }
+                                edit.apply()
+                            }
                     }
                     value=ordered(value+available)
-                    failures.remove(account.scope)
+                    if(available.isNotEmpty())failures.remove(account.scope)
                 }catch(e:CancellationException){throw e}
                 catch(_:Exception){failures+=account.scope}
                 unavailableAccounts=failures.size
@@ -250,21 +268,33 @@ internal fun NexusLibraryHome(
             runCatching { registry.recentContinuation(true, 4) }.getOrDefault(emptyList())
         } else emptyList()
     }
+    fun continuedCloud(entries:List<NexusRegistry.Continuation>):Set<String> =
+        entries.mapNotNull{entry->
+            entry.identity().split(':').takeIf{it.size==4&&entry.uri().authority==FgTeraboxDocumentsProvider.AUTHORITY}
+                ?.let{it[0]+":"+it[1]}
+        }.toSet()
+    val readingCloud=continuedCloud(reading)
+    val watchingCloud=continuedCloud(watching)
     val readingUris=reading.map{it.uri().toString()}.toSet()
     val watchingUris=watching.map{it.uri().toString()}.toSet()
-    val cloudVideos=cloudHome.filter{it.kind=="video"&&it.uri().toString() !in watchingUris}.take(4)
-    val cloudBooks=cloudHome.filter{it.kind in setOf("book","comic","pdf")&&it.uri().toString() !in readingUris}.take(6)
-    fun recentRegistry(category:String,continuing:List<NexusRegistry.Continuation>,listed:Boolean):List<NexusRegistry.Item>{
+    val cloudVideos=cloudHome.filter{it.kind=="video"&&homeCloudLocation(it) !in watchingCloud&&
+        it.uri().toString() !in watchingUris}.take(4)
+    val cloudBooks=cloudHome.filter{it.kind in setOf("book","comic","pdf")&&homeCloudLocation(it) !in readingCloud&&
+        it.uri().toString() !in readingUris}.take(6)
+    fun recentRegistry(category:String,continuing:List<NexusRegistry.Continuation>,
+                       cloud:List<FgTeraboxSearchIndex.HomeMedia>):List<NexusRegistry.Item>{
         val continuingHashes=continuing.mapNotNull{entry->
             entry.uri().takeIf{it.authority==activity.packageName+".library"&&
                 it.pathSegments.firstOrNull()=="original"}?.lastPathSegment
         }.toSet()
+        val excludedCloud=cloud.map(::homeCloudLocation).toSet()+continuedCloud(continuing)
         return recentMedia?.get(category).orEmpty().filter{
-            it.sha256 !in continuingHashes&&(!listed||it.sourceKind!="cloud-verified")
-        }.take(if(category=="Books")6 else 4)
+            it.item.sha256 !in continuingHashes&&(it.remoteKey==null||it.remoteKey !in excludedCloud)
+        }.map{it.item}
     }
-    val recentVideos=recentRegistry("Videos",watching,cloudVideos.isNotEmpty())
-    val recentBooks=recentRegistry("Books",reading,cloudBooks.isNotEmpty())
+    val recentVideos=recentRegistry("Videos",watching,cloudVideos)
+    val recentBooks=recentRegistry("Books",reading,cloudBooks)
+    val recentArtwork=recentRegistry("Images",emptyList(),cloudArtwork)
 
     if(customization)androidx.compose.material3.AlertDialog(
         onDismissRequest=onCloseCustomization,
@@ -394,7 +424,6 @@ internal fun NexusLibraryHome(
         }
         if(showRecent){
             val art=cloudArtwork.map{it to null}+recentArtwork
-                .filter{cloudArtwork.isEmpty()||it.sourceKind!="cloud-verified"}
                 .take((6-cloudArtwork.size).coerceAtLeast(0)).map{null to it}
             val video=cloudVideos.map{it to null}+recentVideos.take((4-cloudVideos.size).coerceAtLeast(0)).map{null to it}
             val books=cloudBooks.map{it to null}+recentBooks.take((6-cloudBooks.size).coerceAtLeast(0)).map{null to it}
@@ -412,10 +441,8 @@ internal fun NexusLibraryHome(
                         HomeShelfHeader(label,null,{})
                         LazyRow(horizontalArrangement=Arrangement.spacedBy(6.dp)){
                             items(entries,key={(cloud,local)->cloud?.let(::homeMediaKey)?:"registry:"+local!!.locationId}){(cloud,local)->
-                                Box(Modifier.width(width)){
-                                    if(cloud!=null)HomeCloudMediaTile(cloud,onRead)
-                                    else if(local!=null)HomeRegistryMediaTile(local,onRead)
-                                }
+                                if(cloud!=null)HomeCloudMediaTile(cloud,onRead,width)
+                                else if(local!=null)HomeRegistryMediaTile(local,onRead,width)
                             }
                         }
                     }
@@ -456,8 +483,11 @@ internal fun NexusLibraryHome(
             }
         }
         if(unavailableAccounts>0||localMediaFailed)item(key="home-unavailable"){
-            Text("Some library media could not be loaded. Existing originals are retained.",
-                color=NexusVisual.muted,fontSize=12.sp,modifier=Modifier.padding(6.dp))
+            Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
+                Text("Some library media could not be loaded.",color=NexusVisual.muted,
+                    fontSize=12.sp,modifier=Modifier.weight(1f).padding(6.dp))
+                TextButton(onClick={homeRetry++}){Text("Retry")}
+            }
         }
     }
 }
@@ -488,7 +518,7 @@ private fun homeMediaKey(entry:FgTeraboxSearchIndex.HomeMedia):String=
  * the shared preview pipeline, and a missing preview is never called loaded. */
 @Composable
 private fun HomeCloudMediaTile(entry:FgTeraboxSearchIndex.HomeMedia,onRead:(Uri,String,String,Int)->Unit,
-                              prominent:Boolean=false){
+                              width:androidx.compose.ui.unit.Dp){
     val context=LocalContext.current
     val uri=remember(homeMediaKey(entry)){entry.uri()}
     val mime=remember(entry.kind,entry.path){
@@ -517,13 +547,12 @@ private fun HomeCloudMediaTile(entry:FgTeraboxSearchIndex.HomeMedia,onRead:(Uri,
             entry.parent,entry.page,entry.objectId,warm){value=it}
         } finally { loading=false }
     }}
-    val ratio=when(entry.kind){
-        "video"->.72f
-        "image"->if(prominent)16f/9f else 1f
-        else->.70f
-    }
-    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).clickable{onRead(uri,mime,entry.name,-1)}){
-        HomeMediaFrame(preview,entry.name,entry.kind,loading,Modifier.fillMaxWidth().aspectRatio(ratio))
+    val image=entry.kind=="image"
+    val cardWidth=if(image)homeArtworkWidth(preview,width) else width
+    val frame=if(image)Modifier.fillMaxWidth().height(132.dp)
+        else Modifier.fillMaxWidth().aspectRatio(if(entry.kind=="video").72f else .70f)
+    Column(Modifier.width(cardWidth).clip(RoundedCornerShape(8.dp)).clickable{onRead(uri,mime,entry.name,-1)}){
+        HomeMediaFrame(preview,entry.name,entry.kind,loading,frame)
         if(entry.kind!="image")HomeMediaTitle(entry.name)
     }
 }
@@ -532,7 +561,7 @@ private fun HomeCloudMediaTile(entry:FgTeraboxSearchIndex.HomeMedia,onRead:(Uri,
  * cloud index supplies an item of that type. No artificial cover is generated. */
 @Composable
 private fun HomeRegistryMediaTile(entry:NexusRegistry.Item,onRead:(Uri,String,String,Int)->Unit,
-                                  prominent:Boolean=false){
+                                  width:androidx.compose.ui.unit.Dp){
     val context=LocalContext.current
     var loading by remember(entry.locationId,entry.sha256){mutableStateOf(true)}
     val preview by key(entry.locationId,entry.sha256){produceState<Bitmap?>(null,entry.locationId,entry.sha256){
@@ -544,21 +573,37 @@ private fun HomeRegistryMediaTile(entry:NexusRegistry.Item,onRead:(Uri,String,St
     }}
     val image=entry.mime.startsWith("image/")
     val video=entry.mime.startsWith("video/")
-    val ratio=if(video).72f else if(image)if(prominent)16f/9f else 1f else .70f
-    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).clickable{
+    val cardWidth=if(image)homeArtworkWidth(preview,width) else width
+    val frame=if(image)Modifier.fillMaxWidth().height(132.dp)
+        else Modifier.fillMaxWidth().aspectRatio(if(video).72f else .70f)
+    Column(Modifier.width(cardWidth).clip(RoundedCornerShape(8.dp)).clickable{
         onRead(NexusLibraryProvider.uriForItem(context,entry),entry.mime,entry.displayName,-1)
     }){
         HomeMediaFrame(preview,entry.displayName,if(video)"video" else if(image)"image" else "book",
-            loading,Modifier.fillMaxWidth().aspectRatio(ratio))
+            loading,frame)
         if(!image)HomeMediaTitle(entry.displayName)
     }
+}
+
+/** An artwork shelf has one height and the actual image's proportions.
+ * Once the first preview has arrived, a later sharper decode must not resize
+ * the card or shift its neighbours. Extremely wide images remain fitted. */
+@Composable
+private fun homeArtworkWidth(preview:Bitmap?,fallback:androidx.compose.ui.unit.Dp):androidx.compose.ui.unit.Dp{
+    var measured by remember{mutableStateOf<Float?>(null)}
+    androidx.compose.runtime.LaunchedEffect(preview){
+        if(measured==null&&preview!=null&&preview.width>0&&preview.height>0)
+            measured=preview.width.toFloat()/preview.height
+    }
+    val ratio=measured?:preview?.takeIf{it.width>0&&it.height>0}?.let{it.width.toFloat()/it.height}
+    return ratio?.let{(132f*it).coerceIn(44f,300f).dp}?:fallback
 }
 
 @Composable
 private fun HomeMediaTitle(name:String){
     Text(name.substringBeforeLast('.',name).replace('_',' '),
-        Modifier.fillMaxWidth().height(42.dp).padding(horizontal=5.dp,vertical=4.dp),
-        color=NexusVisual.text,fontSize=12.sp,maxLines=2,overflow=TextOverflow.Ellipsis)
+        Modifier.fillMaxWidth().heightIn(min=42.dp).padding(horizontal=5.dp,vertical=4.dp),
+        color=NexusVisual.text,fontSize=12.sp,maxLines=3,overflow=TextOverflow.Ellipsis)
 }
 
 /** A stable media slot is reserved before the preview resolves. Missing
