@@ -148,6 +148,35 @@ internal object NexusAdaptiveProviderSimulation {
         }
     }
 
+    private fun moduleRegistration(context:Context){
+        val seed="https://adaptive-module-fixture.example/"+java.util.UUID.randomUUID()+"/"
+        val first=seed+"book"
+        val next=seed+"?page=2"
+        val foreign=seed+"foreign"
+        val native=seed+"native"
+        val stamp=System.currentTimeMillis()
+        fun item(url:String,area:String="BOOKS")=IndexedItem(url,"Fixture",null,seed,area,"provider_file",stamp,false)
+        SourceIndexDb(context).use{db->
+            try{
+                db.add(native,"Existing native","ARTWORK","native")
+                db.upsert(IndexedItem(foreign,"Native original",null,native,"ARTWORK","original",stamp,true))
+                db.add(seed,"Old generic route","ARTWORK")
+                db.upsert(IndexedItem(first,"Old row",null,seed,"ARTWORK","original",stamp,true))
+                db.commitAdaptivePage(seed,"Book provider","BOOKS",listOf(item(first),item(foreign)),
+                    register=true,rootObserved=true,firstNext=next)
+                val registered=db.sources().single{it.url==seed}
+                check(registered.area=="BOOKS"&&registered.adapter=="adaptive"&&registered.cursor==next)
+                check(db.admittedAdaptiveItems(seed,listOf(first,foreign)).single().let{it.url==first&&it.queued})
+                check(runCatching{db.commitAdaptivePage(seed,"Book provider","ASSETS",listOf(item(seed+"model","ASSETS")))}.isFailure)
+                check(db.sources().single{it.url==seed}.area=="BOOKS")
+            }finally{
+                db.writableDatabase.delete("adaptive_history_pages","source=?",arrayOf(seed))
+                db.writableDatabase.delete("entries","source IN (?,?)",arrayOf(seed,native))
+                db.writableDatabase.delete("sources","url IN (?,?)",arrayOf(seed,native))
+            }
+        }
+    }
+
     private fun durableHistory(context:Context){
         val seed="https://adaptive-history-fixture.example/"+java.util.UUID.randomUUID()+"/"
         val second=seed+"?page=2"
@@ -250,6 +279,7 @@ internal object NexusAdaptiveProviderSimulation {
                 recovered.recipe, recovered.samples)
             check(rolledBack.current == initial.recipe && rolledBack.previous == replacement.recipe)
             durableHistory(context)
+        moduleRegistration(context)
             durableAcquisition(context)
             status("ADAPTIVE_PROVIDER_RECIPE_AND_ORIGINAL_OK")
         } finally {

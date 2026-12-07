@@ -452,7 +452,7 @@ private fun NexusUnifiedSearch(
             searchPage = page
             completedQuery = query
             completedMode = mode
-            status = "${hits.size} items · procedure v${discovery.revision} · ${discovery.verifiedSelections} tested"
+            status = "${discovery.area} · ${hits.size} items · procedure v${discovery.revision} · ${discovery.verifiedSelections} tested"
             return
         }
         val response=runInterruptible(Dispatchers.IO){AsterionSearchHub.searchForNexus(ctx as Activity,query,mode,page)}
@@ -870,7 +870,7 @@ private fun NexusAcquisitionCatalog(suggestions:Boolean,onLibraryRefresh:()->Uni
     val scope=rememberCoroutineScope()
     val modules=listOf("ADULT" to "Adult videos","HENTAI" to "Animation","ARTWORK" to "Artwork","VIDEOS" to "Videos","BOOKS" to "Books",
         "COMICS" to "Comics","GAMES" to "Games","ASSETS" to "Assets",
-        "CREATORS" to "Creators","COSPLAY" to "Gallery sources","X" to "Social sources",
+        "CREATORS" to "Creators","AUDIO" to "Audio","COSPLAY" to "Gallery sources","X" to "Social sources",
         "KOIKATSU" to "Character assets")
     var area by rememberSaveable(initialArea){mutableStateOf(if(suggestions)"ALL" else initialArea)}
     var rows by remember{mutableStateOf<List<NexusUnifiedEntry>>(emptyList())}
@@ -1096,7 +1096,7 @@ private fun NexusAcquisitionCatalog(suggestions:Boolean,onLibraryRefresh:()->Uni
                     })
                     DropdownMenuItem(text={Text("Register source")},onClick={
                         controls=false
-                        if(area=="ALL"){pendingAreaAction="register";filtersOpen=true}else enrollment=true
+                        enrollment=true
                     })
                     DropdownMenuItem(text={Text("Acquire link")},onClick={
                         controls=false
@@ -1184,20 +1184,30 @@ private fun NexusAcquisitionCatalog(suggestions:Boolean,onLibraryRefresh:()->Uni
         AlertDialog(onDismissRequest={enrollment=false},title={Text("Register source")},
             text={Column{
                 UnifiedField(address,{address=it},"HTTPS source URL")
-                UnifiedField(name,{name=it},"Source name")
-                Text("Registering a source does not authorize bulk downloads.",color=C_MUTED,fontSize=12.sp)
+                UnifiedField(name,{name=it},"Source name (optional for discovery)")
+                Text("New websites are classified by verified originals. Registration does not authorize bulk downloads.",color=C_MUTED,fontSize=12.sp)
                 if(error.isNotBlank())Text(error,color=C_MUTED)
             }},
             confirmButton={TextButton(onClick={
                 val url=address.trim()
                 val label=name.trim()
-                if(!SourceIndexParser.safe(url)||label.isBlank()||label.length>120){error="Enter a valid HTTPS address and name";return@TextButton}
+                if(!SourceIndexParser.safe(url)||label.length>120){error="Enter a valid HTTPS address";return@TextButton}
                 scope.launch{
-                    runCatching{withContext(Dispatchers.IO){
-                        SourceIndex.enroll(ctx,url,area,label)
-                        check(SourceIndex.status(ctx,area).any{it.url==url}){"Source rejected or unavailable"}
-                    }}.onSuccess{enrollment=false;refresh++;message="Source registered · configure sync separately"}
-                        .onFailure{error=it.message.orEmpty().take(140)}
+                    runCatching{runInterruptible(Dispatchers.IO){
+                        if(AdaptiveProviderActions.supports(url)){
+                            AdaptiveProviderActions.enroll(ctx,url).area
+                        }else{
+                            // Do not register direct file links as websites,
+                            // nor guess a module for an unrecognized source.
+                            val known=SourceIndex.status(ctx,"ALL").firstOrNull{it.url==url||
+                                SiteControls.key(it.url)==SiteControls.key(url)}
+                                ?:error("Use the existing provider's specialist enrollment or Acquire link")
+                            known.area
+                        }
+                    }}.onSuccess{registeredArea->
+                        enrollment=false;area=registeredArea;sourceFilter=null;catalogPage=0;refresh++
+                        message="Source registered in "+registeredArea+" · configure sync separately"
+                    }.onFailure{error=it.message.orEmpty().take(140)}
                 }
             }){Text("Register")}},
             dismissButton={TextButton(onClick={enrollment=false}){Text("Cancel")}})

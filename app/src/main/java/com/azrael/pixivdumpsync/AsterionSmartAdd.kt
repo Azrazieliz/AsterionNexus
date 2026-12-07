@@ -324,11 +324,26 @@ object AsterionSmartAdd {
                     }.setNegativeButton("Cancel",null).show()
                 return
             }
-            val mediaFile=Regex("(?i)\\.(?:mp4|webm|mkv|zip|epub|torrent|png|jpg|jpeg|webp|apk)(?:[?#]|$)")
-                .containsMatchIn(url)
+            val mediaFile=TeraBoxRemoteOriginals.verifiedPublicFileLink(url)
             if(mediaFile && !AdaptiveProviderActions.isMediaDescription(url)){
-                ResourceDownloads.route(a,url,"Files")
-                report("File transfer requested · see Downloads for results")
+                val format=com.azrael.galleryflow.AdaptiveFileFormat.fromUrl(url)
+                val path=URI(url).path.lowercase(java.util.Locale.ROOT)
+                val folder=when{
+                    format!=null->format.category
+                    path.endsWith(".torrent")->"Games"
+                    SourceIndexParser.kind(url,"")=="video"->"Videos"
+                    SourceIndexParser.kind(url,"")=="image"->"Artwork"
+                    SourceIndexParser.kind(url,"")=="audio"->"Audio"
+                    SourceIndexParser.kind(url,"") in setOf("model","creative")->"Assets"
+                    SourceIndexParser.kind(url,"")=="mod"->"Games"
+                    else->null
+                }
+                if(folder==null){
+                    report("Select the original's existing module; generic archives have no unique content type")
+                    return
+                }
+                ResourceDownloads.route(a,url,folder.replaceFirstChar{it.uppercase()})
+                report("File transfer requested in "+folder+" · see Downloads for results")
                 return
             }
             val proposed=guess(url)
@@ -340,7 +355,7 @@ object AsterionSmartAdd {
                     a.runOnUiThread {
                         if (a.isFinishing || a.isDestroyed) return@runOnUiThread
                         result.onSuccess {
-                            report("${it.entries.size} items · provider procedure v${it.revision}")
+                            report("${it.area} · ${it.entries.size} items · provider procedure v${it.revision}")
                             done()
                         }.onFailure { report(it.message ?: "Provider discovery failed") }
                     }

@@ -38,7 +38,8 @@ internal object AdaptiveProviderActions {
         val entries: List<IndexedItem>,
         val revision: Long,
         val verifiedSelections: Int,
-        val next: String?
+        val next: String?,
+        val area:String
     )
 
     fun supports(address: String): Boolean {
@@ -65,10 +66,13 @@ internal object AdaptiveProviderActions {
         val catalog = AdaptiveGalleryAdapter(context.applicationContext).catalog(address, progress = progress)
         val entity = catalog.entity
         val area = AdaptiveProviderRouting.area(catalog.kind,catalog.fileArea)
-        GalleryDb(context).use { it.addEntity(entity, liveByDefault = false) }
         val entries = index(context, catalog, area, register = true)
             ?: error("The provider registration was not saved")
-        return Enrollment(entries, catalog.version, catalog.samples, catalog.next)
+        // SourceIndex is the authority for module ownership. GalleryFlow
+        // is the transfer engine only, and is recreated from the committed
+        // provider record if the process dies between these databases.
+        ensureTransferEntity(context,entity)
+        return Enrollment(entries, catalog.version, catalog.samples, catalog.next,area)
     }
 
     fun next(context: Context, source: String, address: String): Enrollment {
@@ -78,7 +82,7 @@ internal object AdaptiveProviderActions {
         val page = AdaptiveGalleryAdapter(context.applicationContext).catalog(site.url, address)
         val entries = index(context, page, AdaptiveProviderRouting.area(page.kind,page.fileArea))
             ?: error("The provider is no longer registered")
-        return Enrollment(entries, page.version, page.samples, page.next)
+        return Enrollment(entries, page.version, page.samples, page.next,site.area)
     }
 
     fun scan(context: Context, source: IndexedSource, stop: () -> Boolean,
@@ -117,10 +121,18 @@ internal object AdaptiveProviderActions {
             IndexedItem(item.url, item.title, null, provider, area,
                 when(page.kind){MediaKind.VIDEO->VIDEO;MediaKind.FILE->FILE;else->ALBUM}, stamp, false)
         }
-        val committed=SourceIndexDb(context).use { db ->
-            db.commitAdaptivePage(provider,page.entity.displayName,area,items,register,history)
+        return SourceIndexDb(context).use { db ->
+            if(!db.commitAdaptivePage(provider,page.entity.displayName,area,items,register,history,
+                    rootObserved=register,firstNext=page.next.takeIf{register}))null
+            else db.admittedAdaptiveItems(provider,items.map{it.url})
         }
-        return items.takeIf { committed }
+    }
+
+    private fun ensureTransferEntity(context:Context,entity:com.azrael.galleryflow.SourceEntity){
+        GalleryDb(context).use{db->
+            if(db.listEntities().none{it.source==entity.source&&it.entityId==entity.stableId})
+                db.addEntity(entity,liveByDefault=false)
+        }
     }
 
     fun acquire(context: Context, source: String, target: String, title: String): String =
@@ -135,10 +147,17 @@ internal object AdaptiveProviderActions {
             "The item belongs to a different provider"
         }
         val id = AdaptiveGalleryAdapter.entityId(seed)
-        GalleryDb(context).use { db ->
-            check(db.listEntities().any { it.source == SourceId.ADAPTIVE && it.entityId == id }) {
-                "The provider is no longer registered"
+        val registration=SourceIndexDb(context).use{db->
+            val site=db.sources().singleOrNull{it.url==seed&&it.adapter==ADAPTER}
+                ?:error("The provider is no longer registered")
+            if(target!=null)check(db.admittedAdaptiveItems(seed,listOf(target)).singleOrNull()?.area==site.area){
+                "The selected original is not registered in this provider's module"
             }
+            site
+        }
+        ensureTransferEntity(context,com.azrael.galleryflow.SourceEntity(SourceId.ADAPTIVE,id,
+            registration.name,registration.url,"site"))
+        GalleryDb(context).use { db ->
             db.setSelected(SourceId.ADAPTIVE, id, true)
         }
         val mode = SyncMode.BACKFILL

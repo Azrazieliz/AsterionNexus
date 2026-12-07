@@ -337,9 +337,13 @@ class SourceIndexDb(context:Context):
      * a reset or concurrent worker invalidates an in-flight history slice. */
     internal fun commitAdaptivePage(
         url:String,name:String,area:String,items:List<IndexedItem>,
-        register:Boolean=false,history:AdaptiveHistoryStep?=null
+        register:Boolean=false,history:AdaptiveHistoryStep?=null,
+        rootObserved:Boolean=false,firstNext:String?=null
     ):Boolean{
         require(area in AdaptiveProviderRouting.areas)
+        require(!rootObserved||register&&history==null)
+        require(firstNext==null||rootObserved&&firstNext!=url&&
+            com.azrael.galleryflow.AdaptiveProviderUrl.sameProvider(url,firstNext))
         require(items.all{it.source==url && it.area==area &&
             it.kind in setOf("provider_album","provider_video","provider_file")})
         if(ProviderRetirement.isRetired(url))return false
@@ -361,6 +365,15 @@ class SourceIndexDb(context:Context):
             }?:return false
             if(state.adapter!=AdaptiveProviderActions.ADAPTER){
                 check(register && state.adapter=="generic"){"A native source already owns this provider"}
+            }
+            if(!register&&state.area!=area)
+                throw IllegalStateException("Provider page belongs to a different content module; retained ownership unchanged")
+            val promotedProvider=state.adapter!="adaptive"||state.area!=area
+            if(promotedProvider){
+                // Old generic offsets or differently classified history
+                // cannot be resumed as the verified provider's page cursor.
+                db.execSQL("UPDATE sources SET cursor=NULL,history_complete=0,history_epoch=history_epoch+1 WHERE url=?",arrayOf(url))
+                db.delete("adaptive_history_pages","source=?",arrayOf(url))
             }
             if(history!=null){
                 if(!state.enabled || state.complete || state.epoch!=history.epoch ||
@@ -399,14 +412,29 @@ class SourceIndexDb(context:Context):
                         // Never steal an existing native or other source's
                         // canonical route. Retain its queued/retry receipts.
                         route.remove("source");route.remove("discovery_only")
-                        db.update("entries",route,
-                            "url=? AND source=? AND kind IN ('provider_album','provider_video','provider_file')",
-                            arrayOf(item.url,url))
+                        val existingFilter=if(state.adapter=="generic")
+                            "url=? AND source=?" else
+                            "url=? AND source=? AND kind IN ('provider_album','provider_video','provider_file')"
+                        db.update("entries",route,existingFilter,arrayOf(item.url,url))
                     }
                 }
             }
             db.execSQL("UPDATE sources SET discovered=discovered+?,last_check=? WHERE url=?",
                 arrayOf(fresh,System.currentTimeMillis(),url))
+            // Enrollment has already verified the first page. Commit it
+            // exactly once instead of refetching it on the next history pass.
+            val initial=rootObserved&&(promotedProvider||state.cursor==null&&!state.complete&&
+                !db.rawQuery("SELECT 1 FROM adaptive_history_pages WHERE source=? AND page=?",arrayOf(url,url)).use{it.moveToFirst()})
+            if(initial){
+                db.insertOrThrow("adaptive_history_pages",null,ContentValues().apply{
+                    put("source",url);put("page",url)
+                })
+                db.update("sources",ContentValues().apply{
+                    if(firstNext==null)putNull("cursor")else put("cursor",firstNext)
+                    put("history_complete",if(firstNext==null)1 else 0)
+                    putNull("error")
+                },"url=?",arrayOf(url))
+            }
             if(history!=null){
                 db.insertOrThrow("adaptive_history_pages",null,ContentValues().apply{
                     put("source",url);put("page",history.current)
@@ -422,6 +450,21 @@ class SourceIndexDb(context:Context):
         DownloadStateSignals.changed(signalContext)
         DownloadStateSignals.catalogChanged(signalContext)
         return true
+    }
+    /** Return only exact registered items, never a conflicting native
+     * source's row or a merely discovered suggestion. Chunk SQL bindings
+     * below SQLite's variable limit even for large catalogue pages. */
+    internal fun admittedAdaptiveItems(source:String,urls:List<String>):List<IndexedItem>{
+        val byUrl=hashMapOf<String,IndexedItem>()
+        for(chunk in urls.distinct().chunked(400)){
+            val args=(listOf(source)+chunk).toTypedArray()
+            readableDatabase.rawQuery("SELECT "+discoveryColumns+" FROM entries WHERE source=? AND "+
+                "discovery_only=0 AND kind IN ('provider_album','provider_video','provider_file') AND url IN ("+
+                chunk.joinToString(","){"?"}+")",args).use{c->
+                    while(c.moveToNext()){val item=discoveryItem(c);byUrl[item.url]=item}
+                }
+        }
+        return urls.distinct().mapNotNull{byUrl[it]}
     }
     fun update(url:String,cursor:String?,error:String?,count:Int,
                historyComplete:Boolean?=null){
