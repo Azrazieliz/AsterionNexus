@@ -79,7 +79,9 @@ object DirectDownloadTracker {
         val byId=HashMap<Long,State>()
         for(batch in saved.chunked(200)){
         val query=DownloadManager.Query().setFilterById(*batch.map{it.id}.toLongArray())
-        manager.query(query)?.use{cursor->
+        val response=manager.query(query)
+            ?:throw java.io.IOException("Android download records are temporarily unavailable")
+        response.use{cursor->
             fun long(name:String):Long{
                 val i=cursor.getColumnIndex(name)
                 return if(i>=0&&!cursor.isNull(i))cursor.getLong(i) else 0L

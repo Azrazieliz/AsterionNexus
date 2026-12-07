@@ -239,7 +239,7 @@ internal fun NexusLibraryHome(
                         // Cool down each shelf independently. A recovered book
                         // must never suppress recovery of an absent video shelf.
                         val due=missing.filterTo(linkedSetOf()){shelf->
-                            homeRetry>0||now-prefs.getLong("home_probe:"+account.scope+":"+shelf,0L)
+                            now-prefs.getLong("home_probe:"+account.scope+":"+shelf,0L)
                                 !in 0 until 10*60_000L
                         }
                         if(due.isEmpty())emptyList()
@@ -486,7 +486,12 @@ internal fun NexusLibraryHome(
             Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
                 Text("Some library media could not be loaded.",color=NexusVisual.muted,
                     fontSize=12.sp,modifier=Modifier.weight(1f).padding(6.dp))
-                TextButton(onClick={homeRetry++}){Text("Retry")}
+                TextButton(onClick={
+                    val edit=prefs.edit()
+                    prefs.all.keys.filter{it.startsWith("home_probe:")}.forEach{edit.remove(it)}
+                    edit.apply()
+                    homeRetry++
+                }){Text("Retry")}
             }
         }
     }
