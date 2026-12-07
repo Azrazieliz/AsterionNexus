@@ -119,8 +119,7 @@ private class CloudDirectory {
     var busy by mutableStateOf(false)
     val cachedRows get() = folders.size + files.size
 
-    fun update(account: String, path: String, page: Int, raw: JSONArray, refresh: Boolean = false) {
-        val records = buildList {
+    private fun records(account:String,path:String,page:Int,raw:JSONArray):List<CloudMedia> = buildList {
             for (index in 0 until raw.length()) {
                 val entry = raw.optJSONObject(index) ?: continue
                 val child = entry.optString("path")
@@ -132,7 +131,21 @@ private class CloudDirectory {
                     child, path, size, com.openlocal.office.core.FgCloudRevision.fromProviderSeconds(entry.optLong("server_mtime")), page, directory, entry.optString("fs_id")))
             }
         }
-        updateRecords(account,page,records,raw.length()>=FgTeraboxClient.pageSize(),refresh)
+    fun update(account:String,path:String,page:Int,raw:JSONArray,refresh:Boolean=false){
+        updateRecords(account,page,records(account,path,page,raw),raw.length()>=FgTeraboxClient.pageSize(),refresh)
+    }
+    /** Replace a provider window only after all of its refreshed pages have
+     * arrived. The caller never mixes old offsets with a changed first page. */
+    fun replaceProvider(account:String,path:String,rawPages:List<JSONArray>){
+        require(rawPages.isNotEmpty())
+        val replacement=rawPages.mapIndexed{index,raw->records(account,path,index+1,raw)}
+        pages.keys.removeAll{it.first==account}
+        replacement.forEachIndexed{index,entries->pages[account to index+1]=entries}
+        indexed.remove(account)
+        val tail=rawPages.last()
+        next[account]=if(tail.length()>=FgTeraboxClient.pageSize())rawPages.size+1 else 0
+        present.clear();folders.clear();files.clear()
+        pages.values.forEach(::append)
     }
 
     fun updateIndexed(account:String,page:Int,
@@ -306,21 +319,54 @@ internal fun NexusCloudMediaPane(
                                 val (finished,retained)=runInterruptible(listingDispatcher){
                                     com.openlocal.office.core.FgTeraboxSearchIndex(context,client,id,null).use{index->
                                         val done=index.refreshRetainedDirectory(path,24)
+                                        if(!done)return@use false to emptyList<com.openlocal.office.core.FgTeraboxSearchIndex.RetainedDirectoryPage>()
                                         val pages=mutableListOf<com.openlocal.office.core.FgTeraboxSearchIndex.RetainedDirectoryPage>()
                                         var after=""
+                                        // Refresh can adopt a new catalogue generation; every
+                                        // following page must use that exact generation.
+                                        var generation=0
                                         repeat(loaded){
-                                            val result=index.retainedDirectoryPage(path,after,FgTeraboxClient.pageSize(),savedCursor.generation)
+                                            val result=index.retainedDirectoryPage(path,after,FgTeraboxClient.pageSize(),generation)
                                                 ?:throw java.io.IOException("Retained directory unavailable")
                                             pages+=result
+                                            generation=result.generation
                                             after=result.nextAfter?:return@use done to pages
                                         }
                                         done to pages
                                     }
                                 }
-                                directory.replaceIndexed(id,retained)
+                                if(finished){
+                                    directory.replaceIndexed(id,retained)
+                                    directory.errors.remove(id)
+                                    directory.refreshErrors.remove(id)
+                                }else directory.refreshErrors[id]=1
+                                return@launch
+                            }
+                            // An explicit refresh of an already browsed provider
+                            // window must not erase its later pages on success
+                            // of page one or on a partial failure.
+                            if(refresh&&page==1&&directory.hasPage(id,1)){
+                                val loaded=directory.loadedPageCount(id)
+                                val replacement=runInterruptible(listingDispatcher){
+                                    val pages=mutableListOf<JSONArray>()
+                                    val paths=hashSetOf<String>()
+                                    for(number in 1..loaded){
+                                        if(Thread.currentThread().isInterrupted)throw java.io.InterruptedIOException("Folder refresh cancelled")
+                                        val raw=client.refreshDirectoryPage(path,number)
+                                        for(i in 0 until raw.length()){
+                                            val child=raw.optJSONObject(i)?.optString("path").orEmpty()
+                                            if(!NexusFolderPolicy.directChild(path,child)||!paths.add(child))
+                                                throw java.io.IOException("Folder changed during refresh; retained window preserved")
+                                        }
+                                        pages+=raw
+                                        if(raw.length()<FgTeraboxClient.pageSize())break
+                                    }
+                                    client.requireScope(id)
+                                    pages
+                                }
+                                directory.replaceProvider(id,path,replacement)
                                 directory.errors.remove(id)
-                                if(finished)directory.refreshErrors.remove(id)
-                                else directory.refreshErrors[id]=1
+                                directory.refreshErrors.remove(id)
                                 return@launch
                             }
                             // Fully indexed directories browse their retained
@@ -377,7 +423,16 @@ internal fun NexusCloudMediaPane(
         val available = directory.files.toList()
         if (query.isBlank()) available else available.filter { it.name.contains(query, true) }
     } }
-    val physicalLayout=NexusFolderPolicy.physicalLayout(path,rows.map{it.path to it.mime},folders.size)
+    // Query changes affect visibility, never the physical folder's type.
+    // Wait for a real page before adopting its presentation; an initially
+    // mixed folder cannot turn into a homogeneous deck on a later subset.
+    val observedLayout=NexusFolderPolicy.physicalLayout(path,directory.files.map{it.path to it.mime},directory.folders.size)
+    val observedFiles=directory.files.size
+    var retainedLayout by remember(directory){mutableStateOf<NexusFolderPolicy.PhysicalLayout?>(null)}
+    val physicalLayout=NexusFolderPolicy.stableLayout(retainedLayout,observedLayout,observedFiles>0)
+    SideEffect{
+        if(observedFiles>0||directory.next.isNotEmpty())retainedLayout=physicalLayout
+    }
     val bookEligible=physicalLayout==NexusFolderPolicy.PhysicalLayout.BOOKS
     val videoShelf=physicalLayout==NexusFolderPolicy.PhysicalLayout.VIDEOS
     val bookLayout=(coverView?:true)&&bookEligible
@@ -400,7 +455,12 @@ internal fun NexusCloudMediaPane(
     }
     var gallerySelection by rememberSaveable(path,selectedIds,query){mutableStateOf<String?>(null)}
     var selectedKeys by remember(path,selectedIds){mutableStateOf(emptyList<String>())}
-    val selectedFiles=selectedKeys.mapNotNull{key->rows.firstOrNull{it.key==key}}
+    val selectedFiles=selectedKeys.mapNotNull{key->directory.files.firstOrNull{it.key==key}}
+    LaunchedEffect(query){selectedKeys=emptyList()}
+    LaunchedEffect(directory.files.map{it.key}){
+        val available=directory.files.mapTo(hashSetOf()){it.key}
+        selectedKeys=selectedKeys.filter{it in available}
+    }
     fun toggle(item:CloudMedia){
         selectedKeys=if(item.key in selectedKeys)selectedKeys-item.key else selectedKeys+item.key
     }
@@ -488,7 +548,7 @@ internal fun NexusCloudMediaPane(
                 LaunchedEffect(pager.settledPage, bookShelf.size, hasMore, busy) {
                     prefetch(pager.settledPage,bookShelf.size,3)
                 }
-                BoxWithConstraints(Modifier.weight(1f).fillMaxWidth().padding(bottom=64.dp),contentAlignment=Alignment.Center){
+                BoxWithConstraints(Modifier.weight(1f).fillMaxWidth(),contentAlignment=Alignment.Center){
                     val gutter=(maxWidth*.065f).coerceIn(12.dp,48.dp)
                     HorizontalPager(state=pager,contentPadding=PaddingValues(horizontal=gutter),pageSpacing=6.dp,
                         modifier=Modifier.fillMaxSize(),key={bookShelf[it].key}){index->
@@ -617,7 +677,7 @@ internal fun NexusCloudMediaPane(
                 LaunchedEffect(pager.settledPage, rows.size, hasMore, busy) {
                     prefetch(pager.settledPage, rows.size, 3)
                 }
-                VerticalPager(state = pager, modifier = Modifier.weight(1f).fillMaxWidth().padding(bottom=64.dp), key = { rows[it].key }) { index ->
+                VerticalPager(state = pager, modifier = Modifier.weight(1f).fillMaxWidth(), key = { rows[it].key }) { index ->
                     val item = rows[index]
                     val active = NexusInlinePreviewAllowed(previewEnabled) &&
                         !pager.isScrollInProgress && index == pager.settledPage

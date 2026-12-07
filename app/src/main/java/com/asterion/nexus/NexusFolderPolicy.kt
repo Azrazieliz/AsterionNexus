@@ -74,6 +74,15 @@ internal object NexusFolderPolicy {
         return PhysicalLayout.MIXED
     }
 
+    /** A search or a transient empty refresh must not reclassify a folder.
+     * Newly observed heterogeneous contents remain visible in mixed layout.
+     * Once mixed, avoid a second automatic layout jump during this visit. */
+    fun stableLayout(previous:PhysicalLayout?,observed:PhysicalLayout,hasFiles:Boolean):PhysicalLayout{
+        if(previous==null)return observed
+        if(!hasFiles)return previous
+        return if(previous==observed)previous else PhysicalLayout.MIXED
+    }
+
     fun preferredFolder(category: String, path: String): Boolean {
         val folder = normalized(path.substringAfterLast('/'))
         return when (category) {

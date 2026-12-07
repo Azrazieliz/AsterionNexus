@@ -31,6 +31,14 @@ class NexusFolderPolicyTest{
         assertEquals(NexusFolderPolicy.PhysicalLayout.COMPACT,
             NexusFolderPolicy.physicalLayout("/Mixed",listOf(archive),0))
     }
+    @Test fun laterPagesCanOnlyBroadenPresentationWithoutFiltering(){
+        val video=NexusFolderPolicy.PhysicalLayout.VIDEOS
+        val mixed=NexusFolderPolicy.PhysicalLayout.MIXED
+        assertEquals(video,NexusFolderPolicy.stableLayout(null,video,true))
+        assertEquals(video,NexusFolderPolicy.stableLayout(video,mixed,false))
+        assertEquals(mixed,NexusFolderPolicy.stableLayout(video,mixed,true))
+        assertEquals(mixed,NexusFolderPolicy.stableLayout(mixed,video,true))
+    }
     @Test fun imagesAreNotExcludedByNamesAndFolders(){
         assertTrue(NexusFolderPolicy.visible("Gallery","/Art/Artworks/Rin.png","image/png",false))
         assertTrue(NexusFolderPolicy.visible("Gallery","/Koikatsu/UserData/chara/card.png","image/png",false))
