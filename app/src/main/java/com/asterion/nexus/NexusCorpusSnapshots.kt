@@ -98,7 +98,7 @@ internal object NexusCorpusSnapshots {
             "This producer currently supports registered SHA-256-verified originals only")
         if(query.has("snapshotRequestId"))P.require(P.uuid.matches(P.text(query,"snapshotRequestId",64)),"SCHEMA","Invalid preparation request identity")
         if(query.has("legacyMigration")){
-            P.require(query.opt("legacyMigration")==true&&scope.canonicalRead,"PERMISSION","Explicit legacy migration permission required")
+            P.require(query.opt("legacyMigration")==true&&scope.allowsCanonicalRead(),"PERMISSION","Explicit legacy migration permission required")
             P.require(!query.has("baselineSnapshotId"),"UNSUPPORTED","Prepare full migration records, not an incremental migration")
         }
         if(query.has("baselineSnapshotId"))P.require(P.uuid.matches(P.text(query,"baselineSnapshotId",64)),"SCHEMA","Invalid historical baseline")
@@ -108,7 +108,7 @@ internal object NexusCorpusSnapshots {
         val max=if(query.has("maximumRating"))P.integer(query,"maximumRating",0,100) else 100
         P.require(min<=max,"SCHEMA","Invalid rating range")
         for(key in listOf("canonicalId","tagId"))if(query.has(key)){
-            P.require(scope.canonicalRead,"PERMISSION","Knowledge filters require explicit knowledge access")
+            P.require(scope.allowsCanonicalRead(),"PERMISSION","Knowledge filters require explicit knowledge access")
             P.text(query,key,256)
         }
     }
@@ -116,7 +116,7 @@ internal object NexusCorpusSnapshots {
     private fun baseline(c:Context,p:NexusPartnerBridge.Partner,scope:NexusCorpusConsent.Scope,query:JSONObject):Lease?{
         if(!query.has("baselineSnapshotId"))return null
         val old=currentLease(c,p,P.text(query,"baselineSnapshotId",64))
-        P.require(old.scope.id==scope.id&&old.scope.canonicalRead==scope.canonicalRead&&
+        P.require(old.scope.id==scope.id&&old.scope.allowsCanonicalRead()==scope.allowsCanonicalRead()&&
             P.same(comparisonQuery(old.state.getJSONObject("query")),comparisonQuery(query)),
             "PERMISSION","Baseline must be the same authorized collection and filters")
         P.require(old.state.getLong("retainUntil")>System.currentTimeMillis()&&databaseFile(c,old.pin.getString("id")).isFile,
@@ -139,7 +139,7 @@ internal object NexusCorpusSnapshots {
         validateQuery(scope,query)
         val previous=baseline(c,p,scope,query)
         val purposes=body.getJSONArray("purposes")
-        P.require(P.purposes(purposes).all{it in scope.purposes},"PERMISSION","Purpose is outside collection approval")
+        P.require(P.purposes(purposes).all{scope.allowsPurpose(it)},"PERMISSION","Purpose is outside collection approval")
         if(previous!=null)P.require(P.canonical(previous.pin.getJSONArray("purposes"))==P.canonical(purposes),"PERMISSION","Baseline purposes differ")
         val queryDigest=P.digest(query)
         val key=P.digest(scope.id+":"+queryDigest+":"+P.canonical(purposes))
@@ -267,10 +267,7 @@ internal object NexusCorpusSnapshots {
         val temporary=buildingFile(c,id)
         val sourceRegistry=NexusRegistry(c)
         val sourceHelper=sourceRegistry.corpusReadHelper()
-        val fusionHelper=if(scope.canonicalRead&&!migrationOnly){
-            P.require(c.getDatabasePath("ailm_android.sqlite").isFile,"UNAVAILABLE","Existing Fusion database unavailable")
-            LocalDatabase(c)
-        }else null
+        val fusionHelper=if(scope.allowsCanonicalRead()&&!migrationOnly&&c.getDatabasePath("ailm_android.sqlite").isFile)LocalDatabase(c) else null
         var snapshot:SQLiteDatabase?=null
         var source:SQLiteDatabase?=null
         var fusionDb:SQLiteDatabase?=null
@@ -279,7 +276,7 @@ internal object NexusCorpusSnapshots {
         val historical=baseline(c,ownerOf(state),scope,query)
         val assetDigest=MessageDigest.getInstance("SHA-256")
         val taxonomyDigest=MessageDigest.getInstance("SHA-256")
-        var taxonomyRevision=if(migrationOnly)"migration-source-only" else "not-authorized"
+        var taxonomyRevision=if(migrationOnly)"migration-source-only" else if(scope.allowsCanonicalRead()&&fusionHelper==null)"legacy-source-unavailable" else "not-authorized"
         try{
             val out=createSnapshotDb(temporary);snapshot=out
             val reg=sourceHelper.readableDatabase;source=reg
@@ -333,11 +330,16 @@ internal object NexusCorpusSnapshots {
                         "AND p.sha256=r.sha256 AND p.bytes=r.bytes AND p.md5=r.remote_md5 "+
                         "JOIN originals o ON o.sha256=r.sha256 AND o.byte_length=r.bytes "+
                         "LEFT JOIN file_ratings f ON f.sha256=r.sha256 "+
-                        "WHERE r.account=? AND (r.path=? OR substr(r.path,1,length(?)+1)=?||'/') ORDER BY r.fs_id",
-                    arrayOf(scope.account,scope.root,scope.root,scope.root))
+                        "WHERE r.account=? AND (?='/' OR r.path=? OR substr(r.path,1,length(?)+1)=?||'/') ORDER BY r.fs_id",
+                    arrayOf(scope.account,scope.root,scope.root,scope.root,scope.root))
                 else if(scope.kind=="device-tree")reg.rawQuery(
                     "SELECT 0,d.document_id,d.display_name,d.sha256,d.bytes,d.mime,d.verified_at,f.score,f.updated_at,d.modified "+
                         "FROM device_content_proofs d LEFT JOIN file_ratings f ON f.sha256=d.sha256 WHERE d.tree_uri=? ORDER BY d.document_id",arrayOf(scope.root))
+                else if(scope.kind=="registry-all")reg.rawQuery(
+                    "SELECT l.id,l.display_name,l.source_kind,o.sha256,o.byte_length,o.mime,o.verified_at,f.score,f.updated_at "+
+                        "FROM locations l JOIN originals o ON o.sha256=l.sha256 "+
+                        "LEFT JOIN file_ratings f ON f.sha256=o.sha256 WHERE l.source_kind<>'cloud-verified' "+
+                        "AND NOT EXISTS(SELECT 1 FROM publication_staging s WHERE s.sha256=o.sha256) ORDER BY l.id",null)
                 else reg.rawQuery(
                     "SELECT l.id,l.display_name,l.source_kind,o.sha256,o.byte_length,o.mime,o.verified_at,f.score,f.updated_at "+
                         "FROM collection_members m JOIN originals o ON o.sha256=m.sha256 "+
@@ -366,8 +368,6 @@ internal object NexusCorpusSnapshots {
                         if(requestedMime.isNotEmpty()&&requestedMime!=mime&&
                             !(requestedMime.endsWith("/*")&&mime.startsWith(requestedMime.substringBefore('/')+"/")))continue
                         val rating=if(cursor.isNull(7))null else cursor.getInt(7)
-                        if(query.has("minimumRating")&&(rating==null||rating<query.getInt("minimumRating")))continue
-                        if(query.has("maximumRating")&&(rating==null||rating>query.getInt("maximumRating")))continue
                         val assetId=if(cloud)"terabox:"+P.digest(scope.account)+":"+fsId else if(device)NexusCorpusDevice.assetId(scope.root,path) else "registry-location:"+location
                         val revision=P.digest(assetId+":"+sha+":"+bytes+":"+md5+(if(device)":"+cursor.getLong(9) else ""))
                         val meta=JSONObject().put("displayName",label).put("sourceKind",if(cloud)"terabox" else if(device)"device-tree" else cursor.getString(2))
@@ -385,6 +385,19 @@ internal object NexusCorpusSnapshots {
                                 .appendQueryParameter("location",location.toString()).build().toString(),sha,bytes)
                             else JSONObject().put("knowledgeStatus",if(knowledge==null)"not-authorized" else "not-image-indexed")
                                 .put("canonicalAssociations",JSONArray()).put("observations",JSONArray()).put("corrections",JSONArray())
+                        val coreRating=evidence.optJSONObject("ownerRating")
+                        // Match the opened-file UI: explicitly recorded Core
+                        // rating wins for exact artwork, including real zero.
+                        // Preserve any pending generic score separately.
+                        if(coreRating!=null){
+                            if(ratings.length()>0)ratings.getJSONObject(0).put("kind","saved-content-rating")
+                            ratings.put(coreRating)
+                        }
+                        val effective=if(evidence.optBoolean("artworkRatingAuthority"))coreRating?.getInt("score") else rating
+                        meta.put("ratingStatus",when{effective!=null->"owner-rated";evidence.optBoolean("artworkRatingAuthority")->"unrated";knowledge==null&&mime.startsWith("image/")->"legacy-rating-unavailable";else->"unrated"})
+                        meta.put("effectiveOwnerRating",effective?:JSONObject.NULL)
+                        if(query.has("minimumRating")&&(effective==null||effective<query.getInt("minimumRating")))continue
+                        if(query.has("maximumRating")&&(effective==null||effective>query.getInt("maximumRating")))continue
                         meta.put("knowledgeStatus",evidence.getString("knowledgeStatus"))
                         evidence.optJSONObject("fingerprintMetadata")?.let{meta.put("fingerprintMetadata",it)}
                         val associations=evidence.getJSONArray("canonicalAssociations")
@@ -555,9 +568,9 @@ internal object NexusCorpusSnapshots {
     fun page(c:Context,lease:Lease,body:JSONObject,kind:String,budget:Int):JSONObject{
         val pin=lease.pin;val id=pin.getString("id")
         val taxonomy=kind=="taxonomy";val migration=kind=="migration"
-        if(taxonomy||migration)P.require(lease.scope.canonicalRead,"PERMISSION","Canonical read access was not approved")
+        if(taxonomy||migration)P.require(lease.scope.allowsCanonicalRead(),"PERMISSION","Canonical read access was not approved")
         if(migration)P.require(pin.has("migrationRevision"),"PERMISSION","This snapshot does not contain approved migration records")
-        if(taxonomy)P.require(!pin.has("migrationRevision"),"UNSUPPORTED","Read the exact migration pages from this migration-only snapshot")
+        if(taxonomy)P.require(!pin.has("migrationRevision")&&pin.getString("taxonomyRevision")!="legacy-source-unavailable","UNAVAILABLE","Projected legacy taxonomy is not available in this snapshot")
         val count=when{taxonomy->lease.state.getLong("taxonomyCount");migration->pin.getLong("migrationCount");else->pin.getLong("assetCount")}
         val first=P.ordinal(pin,lease.state.getString("cursorSecret"),kind,body.opt("cursor"))
         val limit=P.integer(body,"limit",1,P.MAX_PAGE.toLong()).toInt()

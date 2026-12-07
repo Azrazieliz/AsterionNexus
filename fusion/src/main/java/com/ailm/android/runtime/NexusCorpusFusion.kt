@@ -257,9 +257,21 @@ class NexusCorpusFusion(private val db:SQLiteDatabase) {
             val found=rows(query,image)
             for(i in 0 until found.length())corrections.put(JSONObject().put("sourceTable",table).put("record",found.get(i)))
         }
-        // Fusion's legacy image/profile rating column defaults to zero.
-        // Never export it as a proven owner rating without a rating receipt.
-        out.put("ratingAuthority","Nexus registry file_ratings; no default-zero inference")
+        // Match StandaloneRuntime.manualArtworkRating exactly. A default
+        // legacy zero is not an owner rating; an explicit zero is.
+        out.put("artworkRatingAuthority",true)
+        db.rawQuery("SELECT rating,metadata_json FROM fusion_image_profiles WHERE image_id=?",arrayOf(image)).use{c->
+            if(c.moveToFirst()){
+                val meta=runCatching{JSONObject(c.getString(1))}.getOrNull()
+                val score=c.getInt(0)
+                if(meta?.optBoolean("precision_overall_set",false)==true&&score in 0..100){
+                    out.put("ownerRating",JSONObject().put("score",score).put("kind","owner")
+                        .put("source","Fusion.explicit_precision_overall")
+                        .put("updatedAtEpochMs",meta.optLong("precision_overall_updated_at_ms").takeIf{it>0}?:JSONObject.NULL))
+                }
+            }
+        }
+        out.put("ratingAuthority","Fusion explicit overall override for exact artwork; generic content scores separate")
         return out
     }
 }

@@ -73,7 +73,7 @@ internal object NexusCorpusInventory{
         P.require(i.pkg==p.pkg&&i.signer==p.signer,"PERMISSION","Inventory belongs to another partner")
         NexusPartnerBridge.requireCorpusApproval(c,p)
         val s=NexusCorpusConsent.requireScope(c,p,i.collection)
-        P.require(s.kind in setOf("terabox","device-tree")&&i.purpose in s.purposes&&i.expires>System.currentTimeMillis()&&
+        P.require(s.kind in setOf("terabox","device-tree")&&s.allowsPurpose(i.purpose)&&i.expires>System.currentTimeMillis()&&
             i.state!="CANCELLED","REVOKED","Inventory authorization ended")
         return s
     }
@@ -91,8 +91,8 @@ internal object NexusCorpusInventory{
     }
     @Synchronized fun begin(c:Context,p:NexusPartnerBridge.Partner,b:JSONObject):JSONObject{
         val s=NexusCorpusConsent.requireScope(c,p,P.text(b,"collectionId",64))
-        val purpose=P.text(b,"purpose",80)
-        P.require(s.kind in setOf("terabox","device-tree")&&purpose in s.purposes,"PERMISSION","Authorize an exact provider folder and purpose")
+        val purpose=P.purposes(JSONArray().put(P.text(b,"purpose",80))).single()
+        P.require(s.kind in setOf("terabox","device-tree")&&s.allowsPurpose(purpose),"PERMISSION","Authorize an exact provider folder and purpose")
         val key=P.text(b,"inventoryKey",128)
         P.require(key.matches(Regex("^[A-Za-z0-9._:-]+$")),"SCHEMA","Invalid inventory key")
         val i=Journal(c).use{h->
@@ -163,7 +163,8 @@ internal object NexusCorpusInventory{
         .put("mime",e.mime).put("originalSha256",JSONObject.NULL).put("verificationStatus","not-verified-by-this-inventory")
     fun page(c:Context,p:NexusPartnerBridge.Partner,b:JSONObject,budget:Int):JSONObject=Journal(c).use{h->
         val db=h.readableDatabase;val i=get(db,P.text(b,"inventoryId",64));val s=scope(c,p,i)
-        P.require(i.state=="READY","PENDING","Inventory traversal must complete before immutable paging")
+        P.require(i.state in setOf("PENDING","SCANNING","READY","FAILED"),"STATE","Inventory is unavailable")
+        if(i.state in setOf("PENDING","SCANNING"))schedule(c)
         val first=position(i,b.opt("cursor"));val limit=P.integer(b,"limit",1,P.MAX_PAGE.toLong()).toInt()
         val rows=JSONArray();var used=2048
         db.rawQuery("SELECT "+ENTRY_COLUMNS+" FROM inventory_entries WHERE inventory_id=? AND ordinal>=? ORDER BY ordinal LIMIT ?",
@@ -179,7 +180,9 @@ internal object NexusCorpusInventory{
         P.require(next==i.count||rows.length()>0,"RESOURCE","Reply cannot hold next complete inventory entry")
         scope(c,p,get(db,i.id))
         JSONObject().put("inventory",summary(i)).put("first",first).put("assets",rows)
-            .put("next",if(next==i.count)JSONObject.NULL else cursor(i,next)).put("complete",next==i.count)
+            .put("next",if(next==i.count&&i.state=="READY")JSONObject.NULL else cursor(i,next))
+            .put("complete",next==i.count&&i.state=="READY")
+            .put("awaitingMore",next==i.count&&i.state in setOf("PENDING","SCANNING"))
     }
     private fun entryById(db:SQLiteDatabase,i:Inventory,id:String):Entry=
         db.rawQuery("SELECT "+ENTRY_COLUMNS+" FROM inventory_entries WHERE inventory_id=? AND asset_id=?",arrayOf(i.id,id)).use{
@@ -188,7 +191,7 @@ internal object NexusCorpusInventory{
     @Synchronized fun verify(c:Context,p:NexusPartnerBridge.Partner,b:JSONObject):JSONObject{
         val result=Journal(c).use{h->
             val db=h.writableDatabase;val i=get(db,P.text(b,"inventoryId",64));val s=scope(c,p,i)
-            P.require(i.state=="READY","PENDING","Inventory is not complete")
+            P.require(i.state in setOf("PENDING","SCANNING","READY","FAILED"),"STATE","Inventory is unavailable")
             val e=entryById(db,i,P.text(b,"assetId",256))
             P.require(e.revision==P.text(b,"sourceRevision",64),"STALE","Selected provider revision changed")
             P.require(e.bytes>0&&(if(s.kind=="device-tree")e.modified>0 else e.md5.matches(Regex("^[0-9a-f]{32}$"))),"UNAVAILABLE","Provider lacks a stable original extent and revision")
@@ -261,7 +264,7 @@ internal object NexusCorpusInventory{
             for(n in 0 until rows.length()){
                 if(stop())throw InterruptedIOException()
                 val raw=rows.getJSONObject(n);val path=P.root(raw.getString("path"))
-                P.require(P.inside(s.root,path)&&path.substringBeforeLast('/')==folder.path,"INTEGRITY","Provider returned an out-of-scope directory entry")
+                P.require(P.inside(s.root,path)&&path.substringBeforeLast('/').ifEmpty{"/"}==folder.path,"INTEGRITY","Provider returned an out-of-scope directory entry")
                 if(raw.optInt("isdir")!=0){
                     P.require(folderCount++<MAX_FOLDERS,"RESOURCE","Folder budget exceeded")
                     // Repeated paths indicate page drift or provider loops;

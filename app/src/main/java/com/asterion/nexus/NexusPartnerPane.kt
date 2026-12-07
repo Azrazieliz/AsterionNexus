@@ -26,7 +26,6 @@ internal fun NexusPartnerPane(){
     var message by remember{mutableStateOf("")}
     var busy by remember{mutableStateOf(false)}
     var approval by remember{mutableStateOf<NexusPartnerBridge.Partner?>(null)}
-    var corpusPartner by remember{mutableStateOf<NexusPartnerBridge.Partner?>(null)}
     fun refresh(){scope.launch{
         busy=true
         runCatching{withContext(Dispatchers.IO){
@@ -55,8 +54,8 @@ internal fun NexusPartnerPane(){
                         Text("Embedded Asterion",style=MaterialTheme.typography.titleMedium)
                         Text("Runs inside Nexus. No separate specialist app is required.")
                         TextButton(onClick={
-                            corpusPartner=NexusPartnerBridge.embeddedOwner(ctx.applicationContext)
-                        },enabled=!busy){Text("Embedded data permissions")}
+                            ctx.startActivity(android.content.Intent(ctx,NexusEmbeddedDataActivity::class.java))
+                        },enabled=!busy){Text("Library access and migration")}
                         TextButton(onClick={
                             ctx.startActivity(android.content.Intent(ctx,NexusAsterionWorkspaceActivity::class.java))
                         },enabled=!busy){Text("Open Asterion workspace")}
@@ -113,7 +112,6 @@ internal fun NexusPartnerPane(){
             }
         }
     }
-    corpusPartner?.let{p->NexusCorpusConsentDialog(p){corpusPartner=null}}
     approval?.let{p->
         AlertDialog(onDismissRequest={approval=null},title={Text(if(p.approved)"Revoke specialist access" else "Approve specialist certificate")},
             text={Text(p.label+"\n"+p.pkg+"\nSHA-256: "+p.signer+"\n\n"+if(p.approved)"New access will be denied. Already-open file descriptors cannot be recalled." else "This enables capability discovery. Each asset transfer still requires your separate confirmation.")},

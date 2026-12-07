@@ -10,14 +10,17 @@ import com.openlocal.office.core.FgTeraboxClient
 internal object NexusCorpusConsent {
     data class Scope(val id:String,val pkg:String,val signer:String,val kind:String,
                      val account:String,val root:String,val purposes:List<String>,
-                     val canonicalRead:Boolean,val expires:Long) {
+                     val canonicalRead:Boolean,val expires:Long,val inherited:Boolean=false) {
+        fun allowsPurpose(purpose:String)=inherited||purpose in purposes
+        fun allowsCanonicalRead()=canonicalRead||inherited
         fun json()=JSONObject().put("id",id).put("package",pkg).put("signer",signer)
             .put("kind",kind).put("account",account).put("root",root)
             .put("purposes",JSONArray(purposes)).put("canonicalRead",canonicalRead).put("expires",expires)
         fun publicJson()=JSONObject().put("collectionId",id).put("kind",kind)
             .put("root",root).put("purposes",JSONArray(purposes))
-            .put("canonicalRead",canonicalRead).put("expiresAtEpochMs",expires)
-            .put("coverage",if(kind=="device-tree")"verified-device-source-receipts" else "registered-verified-originals")
+            .put("canonicalRead",allowsCanonicalRead()).put("expiresAtEpochMs",expires)
+            .put("inheritedLibraryRead",inherited)
+            .put("coverage",if(kind in setOf("terabox","device-tree"))"provider-inventory-and-verified-receipts" else "all-registered-local-originals")
     }
     private fun prefs(c:Context)=c.getSharedPreferences("nexus_corpus_consent_v1",Context.MODE_PRIVATE)
     private fun parse(raw:String):Scope{
@@ -33,23 +36,41 @@ internal object NexusCorpusConsent {
         check(p.edit().putString("authority_epoch",id).commit()){"Authority epoch could not be retained"}
         return id
     }
-    fun scopes(c:Context,p:NexusPartnerBridge.Partner):List<Scope> =
-        prefs(c).all.entries.asSequence().filter { it.key.startsWith("scope:") }
-            .mapNotNull{(_,v)->runCatching{parse(v as String)}.getOrNull()}
-            .filter{it.pkg==p.pkg&&it.signer==p.signer&&it.expires>System.currentTimeMillis()&&p.approved}
-            .sortedBy{it.root}.toList()
+    /** Read authority is inherited from the actual Nexus library. No
+     * per-file, purpose, collection or time-limited owner reapproval. Stable
+     * derived IDs identify source roots, not another stored permission list. */
+    internal fun inheritedId(kind:String,account:String,root:String):String =
+        UUID.nameUUIDFromBytes(NexusCorpusProtocol.utf8(NexusCorpusProtocol.canonical(JSONArray()
+            .put("nexus-library-read/1").put(kind).put(account).put(root)))).toString()
+    private fun inherited(c:Context,p:NexusPartnerBridge.Partner):List<Scope>{
+        NexusPartnerBridge.requireCorpusApproval(c,p)
+        NexusCorpusProtocol.require(p.pkg==c.packageName,"PERMISSION","Library inheritance is same-app only")
+        fun source(kind:String,account:String,root:String)=Scope(inheritedId(kind,account,root),
+            p.pkg,p.signer,kind,account,root,listOf("library_read"),true,Long.MAX_VALUE,true)
+        return buildList{
+            add(source("registry-all","","*"))
+            FgTeraboxClient.accounts(c).distinctBy{it.scope}.forEach{add(source("terabox",it.scope,"/"))}
+            NexusCorpusDevice.trees(c).forEach{add(source("device-tree","",it.toString()))}
+        }
+    }
+    fun scopes(c:Context,p:NexusPartnerBridge.Partner):List<Scope> = inherited(c,p)
     fun requireScope(c:Context,p:NexusPartnerBridge.Partner,id:String):Scope{
-        NexusCorpusProtocol.require(NexusCorpusProtocol.uuid.matches(id),"PERMISSION","Unknown collection grant")
+        NexusCorpusProtocol.require(NexusCorpusProtocol.uuid.matches(id),"PERMISSION","Unknown library source")
+        val sources=inherited(c,p)
+        sources.firstOrNull{it.id==id}?.let{return it}
+        // Retain already-issued historical pins, but never let a historical
+        // per-collection grant override current Nexus source access.
         val raw=prefs(c).getString("scope:"+id,null)
-        NexusCorpusProtocol.require(raw!=null,"REVOKED","Collection permission is unavailable or revoked")
+        NexusCorpusProtocol.require(raw!=null,"REVOKED","Library source is no longer connected")
         val s=parse(raw!!)
         NexusCorpusProtocol.require(s.pkg==p.pkg&&s.signer==p.signer&&p.approved&&
-            s.expires>System.currentTimeMillis(),"REVOKED","Collection permission expired or changed")
-        if(s.kind=="device-tree")NexusCorpusDevice.requireTree(c,s.root)
-        if(s.kind=="terabox") {
-            NexusCorpusProtocol.require(FgTeraboxClient.accounts(c).any{it.scope==s.account},
-                "UNAVAILABLE","Authorized provider account is not connected")
-        }
+            s.expires>System.currentTimeMillis(),"REVOKED","Historical source lease ended")
+        NexusCorpusProtocol.require(when(s.kind){
+            "terabox"->sources.any{it.kind=="terabox"&&it.account==s.account}
+            "device-tree"->sources.any{it.kind=="device-tree"&&it.root==s.root}
+            "registry-collection"->NexusRegistry(c).corpusCollectionIds().contains(s.root)
+            else->false
+        },"REVOKED","Historical source no longer belongs to Nexus")
         return s
     }
     /** The caller is the foreground Nexus UI, not the partner. */

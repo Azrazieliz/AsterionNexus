@@ -75,7 +75,7 @@ class NexusCorpusProvider:ContentProvider(){
         val ordinal=path[2].toLongOrNull()?:throw NexusCorpusProtocol.Denied("SCHEMA","Invalid original ordinal")
         val expires=path[4].toLongOrNull()?:throw NexusCorpusProtocol.Denied("SCHEMA","Invalid original expiry")
         P.require(ordinal>=0&&expires>System.currentTimeMillis()&&expires<=l.pin.getLong("expiresAtEpochMs")&&
-            path[3] in P.purposes(l.pin.getJSONArray("purposes"))&&path[3] in l.scope.purposes&&
+            path[3] in P.purposes(l.pin.getJSONArray("purposes"))&&l.scope.allowsPurpose(path[3])&&
             P.equalSecret(path[5],NexusCorpusOperations.token(l,ordinal,path[3],expires)),"PERMISSION","Original grant expired or altered")
         return OpenGrant(l,NexusCorpusSnapshots.sourceAt(c,l,ordinal),expires,path[3],uid)
     }
@@ -91,7 +91,10 @@ class NexusCorpusProvider:ContentProvider(){
             item.mime==g.source.asset.getString("mime"),"STALE","Registered local original changed")
         val scope=live(g).scope
         registry.corpusReadHelper().use{helper->
-            val allowed=helper.readableDatabase.rawQuery("SELECT 1 FROM collection_members WHERE collection_id=? AND sha256=? "+
+            val allowed=if(scope.kind=="registry-all")helper.readableDatabase.rawQuery(
+                "SELECT 1 FROM locations WHERE id=? AND sha256=? AND source_kind<>'cloud-verified' AND NOT EXISTS(SELECT 1 FROM publication_staging WHERE sha256=?)",
+                arrayOf(g.source.locationId.toString(),sha,sha)).use{it.moveToFirst()}
+            else helper.readableDatabase.rawQuery("SELECT 1 FROM collection_members WHERE collection_id=? AND sha256=? "+
                 "AND NOT EXISTS(SELECT 1 FROM publication_staging WHERE sha256=?)",arrayOf(scope.root,sha,sha)).use{it.moveToFirst()}
             P.require(allowed,"REVOKED","Original no longer belongs to the authorized collection")
         }

@@ -27,7 +27,6 @@ class NexusEmbeddedDataActivity:ComponentActivity(){
         val host=remember{NexusEmbeddedCorpus(applicationContext)}
         val owner=remember{NexusPartnerBridge.embeddedOwner(applicationContext)}
         val jobs=rememberCoroutineScope()
-        var permissions by remember{mutableStateOf(false)}
         var busy by remember{mutableStateOf(false)}
         var error by remember{mutableStateOf("")}
         var scopes by remember{mutableStateOf<List<NexusCorpusConsent.Scope>>(emptyList())}
@@ -54,21 +53,20 @@ class NexusEmbeddedDataActivity:ComponentActivity(){
                 Text("Asterion data",style=MaterialTheme.typography.headlineSmall)
                 TextButton(onClick={finish()}){Text("Done")}
             }
-            Text("Local embedded runtime. Media and existing knowledge are authorized by collection. Fusion is a migration source, not the final taxonomy authority.")
+            Text("Asterion has read access to the entire connected Nexus Library, including original content, metadata and personal ratings. Fusion remains a migration source.")
             Row{
-                TextButton(onClick={permissions=true},enabled=!busy){Text("Data permissions")}
                 TextButton(onClick={work{}},enabled=!busy){Text("Refresh")}
             }
             if(busy)LinearProgressIndicator(Modifier.fillMaxWidth())
             if(error.isNotBlank())Text(error,color=MaterialTheme.colorScheme.onSurfaceVariant)
             LazyColumn(verticalArrangement=Arrangement.spacedBy(8.dp)){
                 item{Text("Authorized sources",style=MaterialTheme.typography.titleMedium)}
-                if(scopes.isEmpty())item{Text("No collection permissions granted.")}
+                if(scopes.isEmpty())item{Text("No connected library sources.")}
                 items(scopes,key={it.id}){s->
                     Card(Modifier.fillMaxWidth()){
                         Column(Modifier.padding(10.dp)){
-                            Text(s.root,style=MaterialTheme.typography.titleMedium)
-                            Text(s.kind+" · "+s.purposes.joinToString())
+                            Text(when(s.kind){"registry-all"->"Nexus registered originals";"terabox"->"TeraBox Library";else->s.root},style=MaterialTheme.typography.titleMedium)
+                            Text("Inherited read-only access")
                             TextButton(enabled=!busy,onClick={work{
                                 val pin=withContext(Dispatchers.IO){host.call("begin",JSONObject()
                                     .put("query",JSONObject().put("collectionId",s.id).put("verifiedOnly",true))
@@ -111,6 +109,5 @@ class NexusEmbeddedDataActivity:ComponentActivity(){
                 }
             }
         }
-        if(permissions)NexusCorpusConsentDialog(owner){permissions=false;work{}}
     }
 }

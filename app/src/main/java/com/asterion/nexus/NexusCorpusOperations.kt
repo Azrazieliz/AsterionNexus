@@ -22,6 +22,8 @@ internal object NexusCorpusOperations{
                     .put("canonicalOperations",JSONArray())
                     .put("canonicalRole","legacy-read-only-migration-source")
                     .put("embeddedHost",p.pkg==c.packageName)
+                    .put("libraryRead","inherited-full-library")
+                    .put("requiresCollectionApproval",false)
                     .put("canonicalMode","migration-source-only").put("canonicalAuthority",P.AUTHORITY)
                     .put("authorityEpoch",NexusCorpusConsent.epoch(c))
                     .put("immutableSnapshots",true).put("idempotentCanonicalTransactions",false)
@@ -59,7 +61,7 @@ internal object NexusCorpusOperations{
                     asset.getString("originalSha256")==P.text(b,"originalSha256",64),
                     "STALE","Original differs from pinned revision")
                 val purpose=P.text(b,"purpose",80)
-                P.require(purpose in P.purposes(l.pin.getJSONArray("purposes"))&&purpose in l.scope.purposes,
+                P.require(purpose in P.purposes(l.pin.getJSONArray("purposes"))&&l.scope.allowsPurpose(purpose),
                     "PERMISSION","Purpose is outside approved snapshot")
                 val expires=l.pin.getLong("expiresAtEpochMs")
                 val token=token(l,source.ordinal,purpose,expires)

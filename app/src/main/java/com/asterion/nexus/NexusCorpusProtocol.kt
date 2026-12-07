@@ -73,7 +73,7 @@ internal object NexusCorpusProtocol {
             value.none { it.isISOControl() || it=='\\' },"PERMISSION","Select one explicit non-root cloud folder")
         return value
     }
-    fun inside(root: String,path: String) = path == root || path.startsWith(root + "/")
+    fun inside(root: String,path: String) = path == root || (if(root=="/")path.startsWith("/") else path.startsWith(root + "/"))
     fun signature(secret: String, payload: String): String {
         val mac=Mac.getInstance("HmacSHA256")
         mac.init(SecretKeySpec(utf8(secret),"HmacSHA256"))
