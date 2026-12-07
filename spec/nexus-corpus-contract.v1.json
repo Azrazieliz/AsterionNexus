@@ -1,22 +1,27 @@
 {
   "contract": "asterion.nexus-corpus/1",
-  "implementationStatus": "partial-producer-source-only",
+  "implementationStatus": "partial-embedded-source-host",
   "completeContractAdmission": false,
   "reviewedConsumer": {
     "repository": "Azrazieliz/.asterion",
     "branch": "implementation/checkpoint19-code-only",
-    "latestInspected": "9692ff0837343d355d1460063b1cec0bcd6eb305",
+    "latestInspected": "02654709ef3397bdfa49d08447afb79ffce9ecbd",
     "firstContractInspected": "f5a66222c04f5e8526db542a8b15c7dee50e6efb",
-    "readOnly": true
+    "readOnly": true,
+    "nexusPinnedRuntime": "9692ff0837343d355d1460063b1cec0bcd6eb305",
+    "architectureReconciliationIssue": "https://github.com/Azrazieliz/.asterion/issues/2"
   },
   "authority": {
     "endpoint": "content://${applicationId}.corpus",
     "manifest": "app/src/main/AndroidManifest.xml",
     "provider": "com.asterion.nexus.NexusCorpusProvider",
-    "canonicalAuthority": "Nexus/Core/Fusion",
+    "exported": false,
+    "embeddedHost": "com.asterion.nexus.NexusEmbeddedCorpus",
+    "canonicalAuthority": "Nexus/Core/Fusion (legacy source label only)",
     "epoch": "persisted random owner-installation UUID",
-    "canonicalMode": "single-authority",
-    "selectedOriginalV1": "unchanged"
+    "canonicalMode": "migration-source-only",
+    "finalAuthority": "Native signed Asterion K07; actual transfer and activation not yet qualified",
+    "selectedOriginalV1": "unchanged; optional peer exchange, not embedded prerequisite"
   },
   "transport": {
     "method": "asterion.corpus.v1.<operation>",
@@ -45,13 +50,14 @@
       "reason"
     ],
     "actualMaxMetadataBytes": 262144,
-    "maxPage": 256
+    "maxPage": 256,
+    "internalMetadata": "NexusEmbeddedCorpus.call uses NexusCorpusOperations directly, not a second application; private provider supplies scoped read-only native descriptors"
   },
   "auth": {
-    "caller": "Binder UID -> sole installed package -> installed certificate -> existing owner-approved partner; payload name not authority",
-    "collection": "Nexus partner pane / Collection permissions; explicit registry collection OR one connected TeraBox account and non-root folder, purpose list, independent canonical-read checkbox; 30-day approval",
+    "caller": "Same actual Nexus UID; installed Nexus certificate binds owner-local grants. External callers cannot access corpus.",
+    "collection": "Embedded Data permissions: explicit registry collection, connected TeraBox account and non-root folder, or an already authorized Nexus SAF device tree; purpose list; separate legacy canonical-read checkbox; 30-day approval",
     "snapshot": "one hour renewable lease, maximum 7-day retained snapshot and no extension beyond owner approval; private HMAC cursor and original URI signatures",
-    "canonical": "separate 24-hour explicit owner-issued tag-only authorization token, signer-bound, revoked independently; copied from owner settings, never returned as corpus metadata",
+    "canonical": "No canonical mutations through Nexus corpus. Native Asterion maintains authority after qualified transfer; retain legacy stores read-only through this interface.",
     "revocation": "every operation rechecks package/certificate/scope; descriptor callbacks recheck lease and source; no grant of provider credentials"
   },
   "methods": {
@@ -67,10 +73,12 @@
         "idempotentCanonicalTransactions",
         "coverage",
         "maximumReplyBytes",
-        "maximumPageRows"
+        "maximumPageRows",
+        "canonicalRole",
+        "embeddedHost"
       ],
       "idempotentCanonicalTransactions": false,
-      "reason": "Full canonical effects, complete semantic namespaces and all-source live coverage are unimplemented/unqualified; strict Asterion consumer must reject this partial producer."
+      "reason": "Read-only migration source, not a final remote canonical authority. Current upstream NexusCorpusClient still requires single-authority and remote mutations; strict admission is deliberately incompatible pending issue #2."
     },
     "collections": {
       "request": [],
@@ -91,7 +99,9 @@
         "maximumRating": "optional 0..100",
         "canonicalId": "optional exact existing ID",
         "tagId": "optional exact existing tag ID",
-        "baselineSnapshotId": "optional retained same-query/same-scope/same-purpose snapshot ID"
+        "baselineSnapshotId": "optional retained same-query/same-scope/same-purpose snapshot ID",
+        "legacyMigration": "true only for explicitly canonical-read-authorized migration-only snapshot; no media or projected taxonomy; no baseline",
+        "snapshotRequestId": "optional new UUID for explicitly fresh preparation; retries reuse the same UUID"
       },
       "reply": [
         "snapshot"
@@ -212,63 +222,6 @@
         "snapshotId"
       ]
     },
-    "canonical": {
-      "request": [
-        "mutation"
-      ],
-      "mutation": [
-        "idempotencyKey",
-        "canonicalAuthority",
-        "authorityEpoch",
-        "expectedRevision",
-        "ownerAuthorization",
-        "operations",
-        "ownerContext (optional)"
-      ],
-      "operation": [
-        "operation",
-        "arguments",
-        "allocateLocally=false"
-      ],
-      "implementedEffects": [
-        "add-tag",
-        "add-entity in existing two-letter Fusion tag family (not CH/SE)",
-        "update-entity existing Fusion tag canonicalName/append aliases"
-      ],
-      "unsupported": "all other canonical operations or fields rejected, no silent field loss",
-      "arguments": {
-        "add": [
-          "canonicalNamespace",
-          "operation=add",
-          "entry:{canonicalName,aliases?,locale?,scope?}",
-          "intent?",
-          "contextId?",
-          "evidence?"
-        ],
-        "update": [
-          "canonicalNamespace",
-          "operation=update",
-          "canonicalId",
-          "changes:{canonicalName?,aliases?,locale?,scope?}",
-          "intent?",
-          "contextId?",
-          "evidence?"
-        ]
-      },
-      "receipt": [
-        "idempotencyKey",
-        "mutationDigest",
-        "state",
-        "previousRevision (success)",
-        "revision (success)",
-        "receiptId (success)",
-        "atomic (success)",
-        "duplicateDetectionPerformed (success)",
-        "relationshipsResolved (success)",
-        "effects (success)"
-      ],
-      "journal": "same Fusion SQLite transaction as actual edits and sanitized approved effect provenance"
-    },
     "mutationStatus": {
       "request": [
         "idempotencyKey",
@@ -276,7 +229,7 @@
         "authorityEpoch",
         "mutationDigest"
       ],
-      "reply": "same retained receipt or pending; exact caller+epoch+key; changed digest conflicts"
+      "coverage": "historical receipt lookup only through private provider; no new legacy effects; embedded direct host does not expose it"
     },
     "inventoryBegin": {
       "request": [
@@ -287,7 +240,7 @@
       "reply": [
         "inventory"
       ],
-      "coverage": "explicit TeraBox root only, live BFS via existing FgTeraboxClient.listPage; idempotent operation key"
+      "coverage": "Explicit TeraBox folder or authorized SAF device tree; live observed BFS; persisted preceding-page fingerprint; boundary drift or repeated paths fail closed; not provider atomic snapshot"
     },
     "inventoryStatus": {
       "request": [
@@ -333,7 +286,7 @@
       "reply": [
         "verification"
       ],
-      "invariant": "selected exact provider file; worker uses existing SHA-256+MD5 streaming verifier, records in existing registry; poll exact operation; verified asset appears in a new verified snapshot"
+      "invariant": "Selected exact provider file; cloud uses existing SHA-256/MD5 streaming verifier, SAF uses source identity/extent/mtime checks and streamed SHA-256; receipts in existing registry; poll exact operation; new verified snapshot exposes verified asset; no copied library"
     },
     "inventoryResume": {
       "request": [
@@ -342,7 +295,7 @@
       "reply": [
         "inventory"
       ],
-      "invariant": "transient failure only; resume retained directory checkpoint"
+      "invariant": "Only transient failed journal can resume; verify preceding retained directory-page fingerprint; stale boundary requires new inventory"
     },
     "inventoryCancel": {
       "request": [
@@ -352,11 +305,37 @@
         "inventoryId",
         "state"
       ]
+    },
+    "migration": {
+      "request": [
+        "snapshot",
+        "cursor",
+        "limit"
+      ],
+      "reply": [
+        "snapshot",
+        "first",
+        "entries",
+        "migrationRevision",
+        "authorityTransfer=false",
+        "next",
+        "complete"
+      ],
+      "recordKinds": [
+        "manifest",
+        "table",
+        "row",
+        "cell-chunk"
+      ],
+      "coverage": "30 explicit installed canonical/source tables: 20 Fusion and 10 imported Knowledge; missing database/table fails INCOMPLETE; raw typed cells, source and exact row keys; no reallocation, merge, or source upgrade",
+      "cellEncoding": "null, exact decimal integer string, real64 raw IEEE bits, text, base64 blob; TEXT/BLOB over 2048 bytes delivered as ordered hex byte chunks up to 32768 bytes, with original SQLite text encoding; manifest/table/row counts retained",
+      "revision": "SHA-256 of ordered canonical-JSON records prefixed by four-byte big-endian UTF-8 extent",
+      "limits": "bounded snapshot metadata; not cross-database atomic; historical migration is not active native authority"
     }
   },
   "identities": {
-    "assetId": "terabox:<SHA256 opaque account scope>:<fs_id> or registry-location:<existing location row id>; not the digest; local identity survives only while row retained",
-    "assetRevision": "digest of source identity and verified extent/sha/provider MD5",
+    "assetId": "terabox:<SHA256 opaque account scope>:<fs_id>, device:<SHA256 document provider authority and document ID>, or registry-location:<existing location row id>; never use media digest as canonical taxonomy ID",
+    "assetRevision": "digest of exact source identity and verified extent/sha/provider MD5 or device revision",
     "metadataRevision": "digest of the canonicalized complete exported asset metadata",
     "originalSha256": "verified original content digest, separate from canonical CH/SE/tag IDs",
     "canonicalIds": "exact stored strings; historical suffixes retained"
@@ -388,12 +367,11 @@
   "rating": "registry file_ratings owner score with explicit 0 valid, absent row unrated; full distinct Fusion rating provenance reconciliation open",
   "limits": {
     "snapshotCount": 8,
-    "perPartnerSnapshots": 3,
     "metadataBudgetPerSnapshotBytes": 1073741824,
     "inventoryEntries": 1000000,
     "inventoryFolders": 100000,
     "inventoryVerificationQueue": 64,
-    "canonicalEffectsPerRequest": 16
+    "perOwnerSnapshots": 3
   },
   "errors": [
     "SCHEMA",
@@ -416,18 +394,17 @@
     "sourceTestsExecuted": false,
     "realProviderExecuted": false,
     "realInstalledFusionExecuted": false,
-    "physicalAcceptance": false,
-    "crossApplicationAcceptance": false
+    "actualMigrationExecuted": false,
+    "embeddedIntelligenceQualified": false,
+    "physicalAcceptance": false
   },
   "remaining": [
-    "complete Android-side SAF/device-root inventory beyond registered local collections",
-    "actual persistent canonical asset identity across registry deletion/recreation/provider relocation",
-    "provider-native consistent full collection revisions and revocation event journal",
-    "full canonical namespace definitions/semantics and historical CH-suffix consumer admission",
-    "complete existing Fusion owner ratings and evidence coverage",
-    "character/series/artist/new entity/attribute/association/retirement/recognition writeback with owner-approved authority mapping",
-    "parallel/batched verification and byte-prefix crash resume beyond already verified originals",
-    "full live-device workload, cancellation, storage, signature and two-package interoperability qualification",
-    "all earlier Nexus defects remain independently open"
+    "Upstream issue #2: supported embedded source-only acquisition and native K07 migration/authority transfer, no external canonical dependency",
+    "Reconcile complete original installed Knowledge packs, source records, owner corrections/ratings and scoped evidence; no unreviewed normalization or ID reassignment",
+    "Qualify exact native knowledge migration, independent population/revision checks, exclusive authority cutover, rollback and all Asterion intelligence, including recognition and organization",
+    "Provider-native consistent whole-collection revisions where available; exact asset identity across registry recreation/provider relocation; all source kinds and permissions",
+    "Batch verification and durable byte-prefix resume beyond already verified originals",
+    "Physical phone workload, storage, signature, cancellation, process death, native accelerator, live cloud/device and operational effect acceptance",
+    "All earlier unresolved Nexus defects remain independently open"
   ]
 }

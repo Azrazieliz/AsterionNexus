@@ -3,12 +3,12 @@
   "recorded_date": "2026-12-07",
   "branch": "work/nexus-production-correction-20261206",
   "starting_checkpoint": "7b8e30bccc38824171794af904583e063e34c8f7",
-  "code_candidate": "fbf8701b2c4b0d86c98a90643e5533a3521a86fc",
+  "code_candidate": "57668199eb46e1d40ad6124dffbd542c26b71268",
   "release_ready": false,
   "completion": false,
   "owner_accepted": false,
   "authority": "Asterion_Nexus_Complete_Corrective_Roadmap.md; newest explicit owner directive controls",
-  "status_note": "Source-only corrective continuation; mandatory Asterion Files interoperability added as partial native Nexus producer. Preserve selected-original v1, existing Core/Fusion and all older open requirements. No build, test execution, APK or deployment in this continuation.",
+  "status_note": "Source-only corrective continuation; explicit owner clarification supersedes external canonical-authority design. Embedded Asterion source host, dual-database migration receipts, SAF inventory, traversal recovery and exact playback checkpoints committed. No full defect closure, build, tests, APK, live migration or deployment.",
   "source_registers": [
     {
       "path": "docs/nexus-execution-evidence-20261202.json",
@@ -107,7 +107,7 @@
   "workstreams": [
     {
       "scope": "A",
-      "status": "open_outside_current_pass",
+      "status": "open",
       "changes": [
         "C1",
         "C3",
@@ -117,7 +117,7 @@
     },
     {
       "scope": "B",
-      "status": "open_outside_current_pass",
+      "status": "open",
       "changes": [
         "C5",
         "C8"
@@ -126,9 +126,11 @@
     },
     {
       "scope": "C",
-      "status": "open_outside_current_pass",
+      "status": "open",
       "changes": [
-        "C3"
+        "C3",
+        "C34",
+        "C38"
       ],
       "remaining": "Download integrity including internal verified TeraBox storage and interruption recovery, not a separate publication feature. Remote original retrieval and RC08 outstanding; no new acquisition changes in current pass."
     },
@@ -185,7 +187,8 @@
         "C28",
         "C29",
         "C30",
-        "C31"
+        "C31",
+        "C37"
       ],
       "remaining": "Selective RAR4/CBR and EPUB covers, continuous orientation-aware EPUB, translation checkpointing, loaded playback queue and lifecycle corrections implemented at source. Actual format coverage, unseen-page playback continuation, assembly output, specialist integration and physical acceptance remain open."
     },
@@ -209,12 +212,16 @@
     },
     {
       "scope": "H",
-      "status": "on_hold_owner_pending_asterion_files",
+      "status": "open_pending_native_asterion_authority_transfer",
       "changes": [
         "C6",
-        "C7"
+        "C7",
+        "C32",
+        "C35",
+        "C36",
+        "C39"
       ],
-      "remaining": "Owner explicitly suspended Core recognition, Review and organisation pending Asterion Files. Preserve prior source, data and evidence. No replacement engine or interim integration."
+      "remaining": "Transfer preserved exact canonical population and approved evidence into native Asterion; qualify all recognition, Review and intelligent organisation before retiring legacy functions."
     }
   ],
   "source_changes": [
@@ -718,6 +725,110 @@
       ],
       "tests": [],
       "limits": "Device process recreation, queue fallback and cloud continuation require runtime verification."
+    },
+    {
+      "id": "C32",
+      "commit": "a57de912f8906f42a10acf4cd74aa6058a09800e",
+      "scope": "Embedded same-app host, owner controls, removal of experimental remote Fusion writes",
+      "status": "implemented/unverified",
+      "files": [
+        "app/src/main/java/com/asterion/nexus/NexusEmbeddedCorpus.kt",
+        "app/src/main/java/com/asterion/nexus/NexusCorpusOperations.kt",
+        "app/src/main/java/com/asterion/nexus/NexusEmbeddedDataActivity.kt",
+        "app/src/main/java/com/asterion/nexus/NexusPartnerBridge.kt"
+      ],
+      "tests": [],
+      "limits": "Native authority transfer and acquisition qualification remain open."
+    },
+    {
+      "id": "C33",
+      "commit": "1a575c249c9930ee6a4c21b3bda42dab251370d3",
+      "scope": "Pin inspected Checkpoint 19 runtime and distinguish neutral wire format",
+      "status": "implemented/unverified",
+      "files": [
+        "app/src/main/java/com/asterion/nexus/NexusAsterionPackage.kt",
+        "app/src/main/java/com/asterion/nexus/NexusAsterionPackageActivity.kt"
+      ],
+      "tests": [],
+      "limits": "Licensed accelerator prerequisites, trusted neutral workspace and build acceptance open."
+    },
+    {
+      "id": "C34",
+      "commit": "10e983441e19fca2ff172c77eca7d92e45a28c7a",
+      "scope": "Private same-UID corpus, actual authorized SAF tree inventory and verified device receipts",
+      "status": "implemented/unverified",
+      "files": [
+        "app/src/main/java/com/asterion/nexus/NexusCorpusDevice.kt",
+        "app/src/main/java/com/asterion/nexus/NexusRegistry.java",
+        "app/src/main/java/com/asterion/nexus/NexusCorpusInventory.kt",
+        "app/src/main/java/com/asterion/nexus/NexusCorpusProvider.kt"
+      ],
+      "tests": [],
+      "limits": "Provider-specific stable whole-tree revisions, exact device workload and migration unverified."
+    },
+    {
+      "id": "C35",
+      "commit": "fc99720986ce34ff6bd094f2f67963e3b0086662",
+      "scope": "Exact typed migration records from Fusion and imported Knowledge",
+      "status": "implemented/unverified",
+      "files": [
+        "app/src/main/java/com/asterion/nexus/NexusLegacyKnowledgeSource.kt",
+        "app/src/main/java/com/asterion/nexus/NexusCorpusSnapshots.kt"
+      ],
+      "tests": [],
+      "limits": "Source records only; actual complete native migration and conflict reconciliation open."
+    },
+    {
+      "id": "C36",
+      "commit": "a542d872b5ee9088bb9c128d050e7ac4b65c6a46",
+      "scope": "Lossless bounded large audit/Knowledge cell chunks",
+      "status": "implemented/unverified",
+      "files": [
+        "app/src/main/java/com/asterion/nexus/NexusLegacyKnowledgeSource.kt"
+      ],
+      "tests": [],
+      "limits": "Installed source and round-trip qualification open."
+    },
+    {
+      "id": "C37",
+      "commit": "39b865d2cb2bd9953587ba7edf43d1d7839ba75d",
+      "scope": "Revision-bound playback history and serialized background checkpoints",
+      "status": "implemented/unverified",
+      "files": [
+        "app/src/main/java/com/asterion/nexus/NexusPlaybackHistory.java",
+        "app/src/main/java/com/asterion/nexus/NexusRounderPlaybackActivity.java",
+        "app/src/main/java/com/asterion/nexus/NexusRegistry.java",
+        "app/src/main/java/com/asterion/nexus/NexusLibraryHome.kt"
+      ],
+      "tests": [
+        "app/src/test/java/com/asterion/nexus/NexusPlaybackHistoryTest.java"
+      ],
+      "limits": "Live playback, process recreation and actual Continue watching physical acceptance open."
+    },
+    {
+      "id": "C38",
+      "commit": "7717ac0dbe7452f2ce16681b606cd7118bf09099",
+      "scope": "Revalidate previous directory page on inventory continuation; recover pending verification",
+      "status": "implemented/unverified",
+      "files": [
+        "app/src/main/java/com/asterion/nexus/NexusCorpusInventory.kt",
+        "app/src/main/java/com/asterion/nexus/NexusCorpusSnapshots.kt",
+        "app/src/main/java/com/asterion/nexus/NexusCorpusOperations.kt"
+      ],
+      "tests": [],
+      "limits": "Not a provider atomic revision; complete live inventory/cancellation tests open."
+    },
+    {
+      "id": "C39",
+      "commit": "57668199eb46e1d40ad6124dffbd542c26b71268",
+      "scope": "Independent migration-only snapshots avoid media scans and projected-record truncation",
+      "status": "implemented/unverified",
+      "files": [
+        "app/src/main/java/com/asterion/nexus/NexusCorpusSnapshots.kt",
+        "app/src/main/java/com/asterion/nexus/NexusEmbeddedDataActivity.kt"
+      ],
+      "tests": [],
+      "limits": "Upstream migration/authority transfer and actual installed data read remain open."
     }
   ],
   "requirements": [
@@ -1251,7 +1362,8 @@
       "owner_evidence": "02:33–03:49",
       "current_status": "open",
       "current_change_ids": [
-        "C30"
+        "C30",
+        "C37"
       ],
       "physical_device_accepted": false,
       "closed": false
@@ -1362,7 +1474,8 @@
       "current_change_ids": [
         "C9",
         "C13",
-        "C30"
+        "C30",
+        "C37"
       ],
       "physical_device_accepted": false,
       "closed": false
@@ -3973,7 +4086,11 @@
       "baseline_remaining": "Source imported or adapted; donor-wide runtime/phone parity is not established by this register.",
       "current_status": "open",
       "current_change_ids": [
-        "C30"
+        "C30",
+        "C32",
+        "C33",
+        "C34",
+        "C38"
       ],
       "physical_device_accepted": false,
       "closed": false
@@ -4273,7 +4390,8 @@
         "C18",
         "C27",
         "C29",
-        "C30"
+        "C30",
+        "C37"
       ],
       "physical_device_accepted": false,
       "closed": false
@@ -4970,9 +5088,15 @@
       "required_evidence": [],
       "baseline_remaining": "Source imported or adapted; donor-wide runtime/phone parity is not established by this register.",
       "current_status": "open",
-      "current_change_ids": [],
+      "current_change_ids": [
+        "C32",
+        "C35",
+        "C36",
+        "C39"
+      ],
       "physical_device_accepted": false,
-      "closed": false
+      "closed": false,
+      "current_authority_note": "Newest owner directive: native Asterion K07, not Fusion SQLite, is the final canonical authority. Preserve exact IDs; source migration receipt does not close requirement."
     },
     {
       "namespace": "core",
@@ -4996,9 +5120,15 @@
       "required_evidence": [],
       "baseline_remaining": "Source imported or adapted; donor-wide runtime/phone parity is not established by this register.",
       "current_status": "open",
-      "current_change_ids": [],
+      "current_change_ids": [
+        "C32",
+        "C35",
+        "C36",
+        "C39"
+      ],
       "physical_device_accepted": false,
-      "closed": false
+      "closed": false,
+      "current_authority_note": "Newest owner directive: native Asterion K07, not Fusion SQLite, is the final canonical authority. Preserve exact IDs; source migration receipt does not close requirement."
     },
     {
       "namespace": "core",
@@ -5022,9 +5152,15 @@
       "required_evidence": [],
       "baseline_remaining": "Source imported or adapted; donor-wide runtime/phone parity is not established by this register.",
       "current_status": "open",
-      "current_change_ids": [],
+      "current_change_ids": [
+        "C32",
+        "C35",
+        "C36",
+        "C39"
+      ],
       "physical_device_accepted": false,
-      "closed": false
+      "closed": false,
+      "current_authority_note": "Newest owner directive: native Asterion K07, not Fusion SQLite, is the final canonical authority. Preserve exact IDs; source migration receipt does not close requirement."
     },
     {
       "namespace": "core",
@@ -5074,9 +5210,15 @@
       "required_evidence": [],
       "baseline_remaining": "Source imported or adapted; donor-wide runtime/phone parity is not established by this register.",
       "current_status": "open",
-      "current_change_ids": [],
+      "current_change_ids": [
+        "C32",
+        "C35",
+        "C36",
+        "C39"
+      ],
       "physical_device_accepted": false,
-      "closed": false
+      "closed": false,
+      "current_authority_note": "Newest owner directive: native Asterion K07, not Fusion SQLite, is the final canonical authority. Preserve exact IDs; source migration receipt does not close requirement."
     },
     {
       "namespace": "core",
@@ -5256,9 +5398,15 @@
       "required_evidence": [],
       "baseline_remaining": "Source imported or adapted; donor-wide runtime/phone parity is not established by this register.",
       "current_status": "open",
-      "current_change_ids": [],
+      "current_change_ids": [
+        "C32",
+        "C35",
+        "C36",
+        "C39"
+      ],
       "physical_device_accepted": false,
-      "closed": false
+      "closed": false,
+      "current_authority_note": "Newest owner directive: native Asterion K07, not Fusion SQLite, is the final canonical authority. Preserve exact IDs; source migration receipt does not close requirement."
     },
     {
       "namespace": "core",
@@ -9645,14 +9793,13 @@
       "new_workflow_runs_observed": 0,
       "all_prior_branch_runs_completed": true,
       "validation_required_after_source_corrections": true,
-      "current_source_candidate": "fbf8701b2c4b0d86c98a90643e5533a3521a86fc"
+      "current_source_candidate": "57668199eb46e1d40ad6124dffbd542c26b71268"
     }
   },
   "owner_dependencies": [
     "Exact authorized download IP/location policy.",
     "Explicit physical/visual acceptance after qualified signed candidate.",
-    "Future .asterion integration deferred until separately validated capabilities.",
-    "Asterion Files availability and owner instruction before resuming Core recognition, Review and organisation."
+    "Upstream issue #2 and actual native K07 migration/embedded acquisition support; source-only host integration now active; qualify before removing legacy functionality."
   ],
   "data_safety": {
     "no_issues_closed": true,
@@ -9666,14 +9813,14 @@
     "active": [
       "D: Home and contextual interactions",
       "E: persistent media caching, non-recognition metadata and gallery",
-      "F/G: specialist readers and editors"
+      "F/G: specialist readers and editors",
+      "A/B/C: remaining operational website/provider/discovery/download corrections; intelligence decisions assigned to Asterion",
+      "Embedded Asterion host and exact legacy migration source"
     ],
     "hold": [
-      "H: Core recognition, Review and organisation pending Asterion Files"
+      "Do not activate replacement intelligence or retire legacy Core/Fusion until native Asterion migration and device qualification; no separate replacement engine"
     ],
-    "outside_current_pass": [
-      "A/B/C: website adaptation, model discovery/source following, downloads and remote corpus"
-    ],
+    "outside_current_pass": [],
     "terminology": {
       "creator_discovery": "Cosplay model discovery; artists and followed accounts stay in relevant acquisition modules, no separate Creators module.",
       "account_import": "Existing authorized Pixiv/X followed-account retrieval, not migration or login import.",
@@ -9681,10 +9828,10 @@
     }
   },
   "interoperability_20261207": {
-    "authority": "Latest explicit owner directive; Nexus-only modifications",
-    "consumer_checkpoint": "9692ff0837343d355d1460063b1cec0bcd6eb305",
+    "authority": "Owner 2026-12-07: embedded Asterion intelligence and native K07 authority; Nexus actual operations only; Nexus source modifications only; upstream issue permitted",
+    "consumer_checkpoint": "02654709ef3397bdfa49d08447afb79ffce9ecbd",
     "starting_nexus_checkpoint": "a5e46e94807b6804cb6e6912dab1df363f21c9ae",
-    "code_candidate": "fbf8701b2c4b0d86c98a90643e5533a3521a86fc",
+    "code_candidate": "57668199eb46e1d40ad6124dffbd542c26b71268",
     "contract": "spec/nexus-corpus-contract.v1.json",
     "complete": false,
     "commits": [
@@ -9695,18 +9842,25 @@
       "d92734fe11e473f797a2425f129223731cfaad1b",
       "7708ecd9a29969557683937ac83ca9ccc08d9253",
       "858978c5732d93148d37b06f1f56d37adb0ad441",
-      "fbf8701b2c4b0d86c98a90643e5533a3521a86fc"
+      "fbf8701b2c4b0d86c98a90643e5533a3521a86fc",
+      "db638b9d334c51543b702ba1881971a11b1a8163",
+      "a57de912f8906f42a10acf4cd74aa6058a09800e",
+      "1a575c249c9930ee6a4c21b3bda42dab251370d3",
+      "10e983441e19fca2ff172c77eca7d92e45a28c7a",
+      "fc99720986ce34ff6bd094f2f67963e3b0086662",
+      "a542d872b5ee9088bb9c128d050e7ac4b65c6a46",
+      "39b865d2cb2bd9953587ba7edf43d1d7839ba75d",
+      "7717ac0dbe7452f2ce16681b606cd7118bf09099",
+      "57668199eb46e1d40ad6124dffbd542c26b71268"
     ],
     "remaining": [
-      "complete Android-side SAF/device-root inventory beyond registered local collections",
-      "actual persistent canonical asset identity across registry deletion/recreation/provider relocation",
-      "provider-native consistent full collection revisions and revocation event journal",
-      "full canonical namespace definitions/semantics and historical CH-suffix consumer admission",
-      "complete existing Fusion owner ratings and evidence coverage",
-      "character/series/artist/new entity/attribute/association/retirement/recognition writeback with owner-approved authority mapping",
-      "parallel/batched verification and byte-prefix crash resume beyond already verified originals",
-      "full live-device workload, cancellation, storage, signature and two-package interoperability qualification",
-      "all earlier Nexus defects remain independently open"
+      "Upstream issue #2: supported embedded source-only acquisition and native K07 migration/authority transfer, no external canonical dependency",
+      "Reconcile complete original installed Knowledge packs, source records, owner corrections/ratings and scoped evidence; no unreviewed normalization or ID reassignment",
+      "Qualify exact native knowledge migration, independent population/revision checks, exclusive authority cutover, rollback and all Asterion intelligence, including recognition and organization",
+      "Provider-native consistent whole-collection revisions where available; exact asset identity across registry recreation/provider relocation; all source kinds and permissions",
+      "Batch verification and durable byte-prefix resume beyond already verified originals",
+      "Physical phone workload, storage, signature, cancellation, process death, native accelerator, live cloud/device and operational effect acceptance",
+      "All earlier unresolved Nexus defects remain independently open"
     ],
     "validation": {
       "sourceCommitted": true,
@@ -9715,8 +9869,11 @@
       "sourceTestsExecuted": false,
       "realProviderExecuted": false,
       "realInstalledFusionExecuted": false,
-      "physicalAcceptance": false,
-      "crossApplicationAcceptance": false
-    }
+      "actualMigrationExecuted": false,
+      "embeddedIntelligenceQualified": false,
+      "physicalAcceptance": false
+    },
+    "pinned_runtime": "9692ff0837343d355d1460063b1cec0bcd6eb305",
+    "upstream_issue": "https://github.com/Azrazieliz/.asterion/issues/2"
   }
 }

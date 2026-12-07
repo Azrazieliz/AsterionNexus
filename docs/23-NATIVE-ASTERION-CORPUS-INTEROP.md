@@ -1,97 +1,110 @@
-# Native Asterion corpus interoperability — partial source producer
+# Embedded Asterion in Nexus — actual operational source contract
 
-**Status:** source implementation; not qualified. This is the actual producer
-contract, not the desired final capability list. No other repository was
-modified. The consumer was inspected read-only at
-[`9692ff08`](https://github.com/Azrazieliz/.asterion/commit/9692ff0837343d355d1460063b1cec0bcd6eb305)
-including its previous `f5a66222` corpus contract. The original selected
-`asterion.asset-action.v1` contract stays available.
+**Source-only candidate.** Latest explicit owner clarification: Asterion files
+are part of Nexus directly. All intelligence, including canonical maintenance,
+recognition, classification, reasoning and intelligent organization, belongs to
+the shared Asterion computational architecture. Nexus owns the actual media,
+provider, storage, application, authorization and file-effect operations.
+Existing Fusion records and functions remain recoverable until their qualified
+replacement; they are not the final taxonomy authority.
 
-The machine-readable request/reply, identity, permission, error and recovery
-surface is [spec/nexus-corpus-contract.v1.json](../spec/nexus-corpus-contract.v1.json).
-It describes methods actually implemented on the corrective branch, including
-explicitly named Nexus extensions. These extensions are **not** claimed to be
-implemented in the Asterion consumer.
+Nexus's shared runtime gitlink is pinned at
+[`9692ff08`](https://github.com/Azrazieliz/.asterion/commit/9692ff0837343d355d1460063b1cec0bcd6eb305).
+The newer upstream [`02654709`](https://github.com/Azrazieliz/.asterion/commit/02654709ef3397bdfa49d08447afb79ffce9ecbd)
+adds NexusAcquisition and native source-window binding, but NexusCorpusClient
+still requires an external single-authority canonical contract. This conflicts
+with the owner clarification. See [upstream issue #2](https://github.com/Azrazieliz/.asterion/issues/2).
+Do not claim compatibility or change the Nexus gitlink to an unreviewed evolving
+implementation merely because its HEAD advanced. No upstream source writes.
 
-## Authority and operation
+## Actual host
 
-Use the installed Nexus package's `.corpus` content provider, pinned by the
-actual package and signing certificate. Approve the specialist in the
-existing partner pane, then use Collection permissions to select the exact
-registry collection or TeraBox account and folder, purposes, and separately
-canonical read permission. Scope is never account-wide. The content provider
-authenticates actual Binder UID and installed signature on every request.
-No provider credentials or original bytes are returned through JSON.
+`NexusEmbeddedCorpus` invokes the same `NexusCorpusOperations` as the private
+`.corpus` content provider directly inside the Nexus APK. No external
+specialist package, remote compute or credential export is required for the
+Nexus host path. The provider is not exported and requires the actual Nexus UID.
+The existing optional `asterion.asset-action.v1` peer exchange stays intact.
 
-For registered byte-verified assets, request collections and begin with an
-explicit `collectionId`, `verifiedOnly:true` and approved purposes. A
-durable OS worker prepares immutable metadata from the existing registry and
-Fusion DB read transactions, then publishes a snapshot. Page the asset and
-taxonomy records. Open exact original proxy file descriptors for native
-streaming, renew the retained lease, and release it. This is a materialized
-metadata snapshot, not an independently editable library. The registry and
-Fusion read transactions are separate existing database authorities; no
-cross-database atomic capture is claimed.
+The owner's Embedded data permissions screen controls exact existing registry
+collections, TeraBox folders or already authorized SAF device trees, permitted
+purposes and independent legacy Knowledge read access. Collection grants are
+not widened implicitly. Existing owner-approved legacy data is never deleted
+or modified by corpus access. Scoped native descriptors recheck the grant and
+source; the shared NativePackage host path imports the exact granted original
+and verifies the pinned SHA-256. It is not a recognition or intelligence
+implementation. The source preparation and actual runtime handoff are not yet
+qualified as an end-to-end acquisition loop.
 
-For discovery before SHA-256 verification, use inventoryBegin, inventoryStatus,
-inventoryPage and inventoryVerify. The existing TeraBox client recursively
-lists actual directories; a page and its checkpoint commit together. Directory
-enumeration is a retained observation of the provider, **not an atomic provider
-snapshot**. Repeated entries, invalid scope and provider-page drift fail closed.
-Transient failures can resume. Every unknown SHA stays null. Verification
-rechecks the pinned original provider identity and uses the existing streaming
-SHA-256/MD5 verifier without retaining an extra full original. It registers
-verified originals in the existing library. A new verified snapshot exposes
-them. No false SHA is supplied to satisfy the consumer schema.
+The [machine-readable contract](../spec/nexus-corpus-contract.v1.json)
+records implemented operations, payloads, limits and errors.
 
-For incremental changes, explicitly begin a new same-query snapshot with the
-previous retained snapshot's ID as baselineSnapshotId. The changes method
-streams the actual ordered asset/canonical diff. A tombstone means an entry
-is absent in the new query, not that Nexus deleted its file. Current coverage
-does not include a global permission-revocation history.
+## Exact legacy migration source
 
-## Canonical writeback
+Use begin with a canonical-read-authorized collection, approved purposes and
+`query.legacyMigration:true` (plus `verifiedOnly:true`). This prepares a
+migration-only snapshot without scanning media or requiring a large projected
+taxonomy record. The two existing installed databases, Fusion and
+ImportedKnowledge, are read without a source schema upgrade. The export
+includes 20 allowlisted Fusion tables and 10 imported Knowledge tables:
+IDs, aliases, taxonomy/character/series relationships, weights, exact metadata,
+sheet receipts, release provenance and audit history. The actual table schema,
+column types, counts and ordered primary keys are included. Missing tables
+fail explicitly. No namespace or value is invented; conflicting historical
+records stay separately attributable. Image-level observations are available
+separately through scoped verified-original snapshots.
 
-A separate owner-issued, 24-hour signer-bound grant enables only additions
-within existing Fusion tag families, tag renames and append-only aliases.
-The existing Fusion taxonomy editor executes these effects within the same
-SQLite transaction as exact revision CAS, an idempotency receipt and sanitized
-approved-request provenance. Repeated identical keys return the retained
-receipt. Reusing a key for different effects conflicts. Unsupported semantic
-fields, ambiguous names, stale revisions and unsupported entity kinds are
-not silently transformed or dropped.
+Read the `migration` pages under the returned exact snapshot. Its immutable
+`migrationRevision` covers the ordered length-prefixed canonical JSON records.
+Large historical audit cells are emitted as exact byte chunks, not truncated
+or loaded as a huge CursorWindow row. A row declares chunked cells, length and
+type; subsequent chunks identify the same source/table/key/column and exact
+byte offset and length. A complete stream is a source receipt, **not an
+authority transfer**. The two source databases are separately transaction-pinned;
+no cross-database atomic snapshot or actual installed-population verification
+is claimed.
 
-Current Nexus/Core/Fusion canonical IDs and original owner records remain
-authoritative. The new interface does not implement .asterion semantics,
-File Creator, Knowledge execution or intelligence. Existing Fusion is retained.
+The previous experimental external Fusion tag-write operation has been removed.
+Historical receipts are retained; new canonical effects must go through the
+native Asterion authority. Native K07 enrollment, exact imported-population
+comparison, conflict reconciliation, exclusive cutover and recovery require the
+upstream embedded migration path and actual phone qualification. Do not remove
+legacy data, prematurely disable needed functionality, or synthesize missing
+taxonomy semantics.
 
-## Required reconciliation
+## Media acquisition
 
-The latest inspected Asterion consumer requires full immutable corpus
-capabilities, complete canonical namespace definitions and
-`asterion.canonical-taxonomy-semantics/1`, strict CH identity grammar and
-complete transactional canonical effects. The producer currently projects
-installed records and real family order, but lacks these full namespace
-definitions and semantics. Historical canonical suffixes must not be changed
-to fit a consumer parser. The full capability gate intentionally remains
-false: the specialist must not interpret this implementation as complete.
+For registered byte-verified assets, use an explicit `collectionId`,
+`verifiedOnly:true` and approved purposes. A durable OS worker prepares
+immutable metadata from existing source receipts. Page the asset/taxonomy
+records; open exact original descriptors, renew or release the snapshot.
+`snapshotRequestId` distinguishes a fresh preparation from recovery of an
+identical request. For incremental changes use a retained same-query baseline.
+A query tombstone is not a global file deletion.
 
-Remaining work includes local/SAF inventory beyond registered collections,
-provider-wide stable collection revisions, complete Fusion rating/evidence
-reconciliation, full character/series/entity/association/observation canonical
-writeback, authority migration only after owner-approved qualification, batch
-verification and durable byte-prefix resume. The earlier Nexus defects remain
-independently open. There has been no Android build, live corpus access,
-APK delivery or physical/cross-application acceptance in this source-only pass.
+For discovery before SHA-256 verification, inventoryBegin/Status/Page/Verify
+support live TeraBox and already authorized device-tree traversal. A page and
+its next checkpoint commit together. The preceding page fingerprint is checked
+before proceeding; detected drift stops the traversal instead of silently
+skipping or repeating entries. Prior unfinished checkpoints without a boundary
+receipt are retained as stale failures. Transient failures may resume. This is
+observed traversal, not a provider-wide atomic revision.
 
-## Acceptance
+Unknown SHA stays null. Selected verification uses existing cloud streaming
+verification or reads a device original under its persisted SAF grant without
+copying media. The device receipt records actual provider document identity,
+extent, modification and digest; opening revalidates the original. Nonseekable
+or insufficiently revisioned providers fail explicitly. The existing original
+registry stores source receipts rather than a second library. Full acquisition
+batching and byte-prefix crash recovery remain open.
 
-The existing Android instrumentation runner now includes isolated real-SQLite
-tests for cursor scope, canonical revision CAS, duplicate receipt, changed
-idempotency key conflict, unsupported-operation rollback and caller isolation.
-These cases are authored, not executed. Required later tests also include
-actual installed two-signer authorization, revocation during open descriptors,
-real TeraBox folder enumeration and range integrity, restart and interrupted
-retrieval, hundreds-of-thousands-of-record paging, complete knowledge export and
-all canonical effects against the actual owner-authorized device. The owner
-build hold remains in force.
+## Qualification and other defects
+
+The embedded source and migration implementations are committed but have not
+been executed on the installed database or live provider. No build, test
+execution, APK or deployment has been undertaken during this source-only hold.
+Regression source covers neutral-header routing, legacy read-only projection
+and exact playback-revision matching. Further qualification includes
+complete migration and rollback, scope revocation, provider drift, large
+corpora, descriptor integrity, process death, native on-device intelligence,
+authorized effect execution and actual user-interface acceptance. The broader
+defect ledger is not closed.
