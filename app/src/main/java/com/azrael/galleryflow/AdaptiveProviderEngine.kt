@@ -136,7 +136,7 @@ internal class AdaptiveProviderEngine(
             val samples = sample(cards)
             if (samples.isEmpty()) continue
             val recipe = detail(samples.first()).flatMap(::learnOriginal).firstOrNull { candidate ->
-                samples.drop(1).all { card -> detail(card).any { findVerified(it, candidate) != null } }
+                samples.drop(1).all { card -> detail(card).any { findVerified(it, candidate, completeSelection = true) != null } }
             } ?: continue
             if (saved.isNotEmpty() && saved.none { it.kind == recipe.kind && it.fileArea == recipe.fileArea }) continue
             return AdaptiveCatalog(title, recipe.copy(listingSelector = selector),
@@ -191,7 +191,7 @@ internal class AdaptiveProviderEngine(
             }else raw
             if(!allowed(candidate))continue
             if (saved.isNotEmpty() && saved.none { it.kind == candidate.kind && it.fileArea == candidate.fileArea }) continue
-            if (corroborating != null && findVerified(corroborating, candidate) == null) continue
+            if (corroborating != null && findVerified(corroborating, candidate, completeSelection = true) == null) continue
             // A replacement detail selector from only one unusual album
             // may serve that album but must not overwrite the site recipe.
             val recipe = candidate.copy(listingSelector = listingSelector)
@@ -224,7 +224,7 @@ internal class AdaptiveProviderEngine(
             }
             val next = if (recipe.kind == MediaKind.IMAGE) next(page) else null
             if (next == null) break
-            page = detailPage(next) ?: return null
+            page = detailPage(next, recipe) ?: return null
         }
         val advertised = SelectedAlbumScope.advertisedCount(title(first),
             first.selectFirst("meta[property=og:description],meta[name=description]")
@@ -241,9 +241,14 @@ internal class AdaptiveProviderEngine(
         null
     }
 
-    private fun detailPage(url: String): Document? {
+    private fun detailPage(url: String, recipe: AdaptiveRecipe? = null): Document? {
         val page = availablePage(url) ?: return null
-        if (candidateRules(page).any { originals(page, it).isNotEmpty() }) return page
+        // A cover or another unrelated candidate does not prove that the
+        // learned album continuation exists in the static response.
+        val hasOriginals = if (recipe == null)
+            candidateRules(page).any { originals(page, it).isNotEmpty() }
+        else originals(page, recipe).isNotEmpty()
+        if (hasOriginals) return page
         return evidence.rendered(page.location()) ?: page
     }
 
@@ -257,7 +262,19 @@ internal class AdaptiveProviderEngine(
     private fun sample(cards: List<AdaptiveCard>): List<AdaptiveCard> =
         if(cards.size<=2)cards else listOf(cards.first(),cards[cards.size/2],cards.last())
 
-    private fun findVerified(page: Document, rule: AdaptiveRecipe): AdaptiveOriginal? {
+    private fun findVerified(page: Document, rule: AdaptiveRecipe,
+                             completeSelection: Boolean = false): AdaptiveOriginal? {
+        // A newly learned image procedure must reproduce the complete
+        // representative album, not merely its first valid payload.
+        // Ordinary scans of a previously learned procedure retain the
+        // bounded quick probe; actual acquisition always verifies the set.
+        if (completeSelection && rule.kind == MediaKind.IMAGE) {
+            return try {
+                completeAlbum(page, rule)?.originals?.firstOrNull()
+            } catch (_: CandidateCountMismatch) {
+                null
+            }
+        }
         val candidates=originals(page,rule)
         if(rule.kind!=MediaKind.FILE)return candidates.firstOrNull()?.let(::verify)
         if(candidates.isEmpty()||candidates.size>MAX_ALBUM_ORIGINALS)return null
@@ -270,7 +287,7 @@ internal class AdaptiveProviderEngine(
 
     private fun learnOriginal(page: Document): Sequence<AdaptiveRecipe> =
         candidateRules(page).filter(::allowed).mapNotNull{rule->
-            val verified=findVerified(page,rule)?:return@mapNotNull null
+            val verified=findVerified(page,rule,completeSelection=true)?:return@mapNotNull null
             val learned=if(rule.kind==MediaKind.FILE)rule.copy(fileArea=verified.candidate.fileFormat?.area)
                 else rule
             learned.takeIf(::allowed)

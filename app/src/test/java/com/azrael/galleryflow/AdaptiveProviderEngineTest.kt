@@ -57,6 +57,45 @@ class AdaptiveProviderEngineTest {
         assertThrows(AdapterException::class.java) { engine.album(root, first, listOf(recipe)) }
     }
 
+    @Test fun rejectsNewProcedureWhenTailSampleContainsUnverifiedOriginal() {
+        evidence.layout("grid", "shots", "/originals")
+        evidence.pages[second] = """
+            <main><h1>Second | 2 photos</h1><section id=shots>
+            <img data-full="/originals/second.jpg">
+            <img data-full="/originals/missing.jpg">
+            </section></main>
+        """
+        evidence.invalid += "${root}originals/missing.jpg"
+        assertThrows(AdapterException::class.java) { engine.catalog(root, emptyList()) }
+        assertTrue(evidence.probed.contains("${root}originals/missing.jpg"))
+        evidence.invalid.clear()
+        val learned = engine.catalog(root, emptyList())
+        assertEquals(2, learned.samples)
+        assertEquals(2, engine.album(root, second, listOf(learned.recipe),
+            allowRepair=false).originals.size)
+    }
+
+    @Test fun learnsCompleteRenderedContinuationInsteadOfUnrelatedStaticCover() {
+        evidence.layout("grid", "shots", "/originals")
+        evidence.pages[second] = """
+            <main><h1>Second | 2 photos</h1><section id=shots>
+            <img data-full="/originals/second.jpg"></section>
+            <a rel=next href="?page=2">More</a></main>
+        """
+        val continuation = "$second?page=2"
+        evidence.pages[continuation] = "<main><figure><img data-full='/other.jpg'></figure></main>"
+        evidence.renderedPages[continuation] = """
+            <main><section id=shots><img data-full="/originals/second-2.jpg"></section></main>
+        """
+        val learned = engine.catalog(root, emptyList())
+        assertEquals("section#shots img", learned.recipe.originalSelector)
+        val album = engine.album(root, second, listOf(learned.recipe), allowRepair=false)
+        assertEquals(listOf(second, continuation), album.pages)
+        assertEquals(listOf("${root}originals/second.jpg", "${root}originals/second-2.jpg"),
+            album.originals.map { it.candidate.url })
+        assertFalse(evidence.probed.contains("${root}other.jpg"))
+    }
+
     @Test fun doesNotAcceptNavigationExternalCardsOrUnvalidatedFiles() {
         evidence.layout("grid", "shots", "/originals")
         evidence.invalid += "${root}originals/first.jpg"

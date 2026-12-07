@@ -58,14 +58,12 @@ internal class AdaptiveGalleryAdapter(private val context: Context) : SourceAdap
         val address = page ?: canonical
         val result = engine.catalog(address, if(forceRepair)emptyList() else snapshot.candidates(), progress)
         if(address!=canonical)checkNotNull(snapshot){"Verify the provider's first page before pagination"}
-        if(forceRepair){
-            progress("Verifying complete selected original route")
-            val sample=result.entries.firstOrNull()?:throw AdapterException("No original selection found")
-            val recipe=result.routes.getValue(sample.url)
-            val selected=engine.album(canonical,sample.url,listOf(recipe),allowRepair=false)
-            check(selected.originals.isNotEmpty()&&selected.recipe==recipe){
-                "Learned procedure did not reproduce a complete selection"
-            }
+        // Forced repair learns with no saved procedures. The engine now
+        // verifies every representative complete selection before returning
+        // a newly learned recipe. Re-probing only the first entry here
+        // would duplicate work and could exhaust the inspection budget.
+        if(forceRepair)check(result.samples>0&&result.entries.isNotEmpty()){
+            "Learned procedure did not reproduce representative selections"
         }
         val stored=AdaptiveRecipeHistory.verifiedCatalog(context,id,canonical,snapshot,
             result.recipe,result.routes.values.toList(),result.samples,requireExpected=forceRepair)
