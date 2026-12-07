@@ -14,15 +14,32 @@ final class XmlUtil {
   private XmlUtil() {}
 
   static Document parse(byte[] bytes) throws Exception {
-    DocumentBuilderFactory f = DocumentBuilderFactory.newInstance();
-    f.setNamespaceAware(true);
-    try { f.setFeature("http://apache.org/xml/features/disallow-doctype-decl", true); } catch (Exception ignored) {}
-    try { f.setFeature("http://xml.org/sax/features/external-general-entities", false); } catch (Exception ignored) {}
-    try { f.setFeature("http://xml.org/sax/features/external-parameter-entities", false); } catch (Exception ignored) {}
-    try { f.setAttribute("http://javax.xml.XMLConstants/property/accessExternalDTD", ""); } catch (Exception ignored) {}
-    try { f.setAttribute("http://javax.xml.XMLConstants/property/accessExternalSchema", ""); } catch (Exception ignored) {}
-    DocumentBuilder b = f.newDocumentBuilder();
-    try (ByteArrayInputStream in = new ByteArrayInputStream(bytes)) { return b.parse(in); }
+    if(bytes==null||bytes.length==0||bytes.length>32*1024*1024)
+        throw new IOException("XML part exceeds safe extent");
+    java.nio.charset.Charset charset=StandardCharsets.UTF_8;
+    if(bytes.length>=2){
+        int x=bytes[0]&255,y=bytes[1]&255;
+        if(x==255&&y==254||x==254&&y==255)charset=StandardCharsets.UTF_16;
+        else if(x==0&&y==60)charset=StandardCharsets.UTF_16BE;
+        else if(x==60&&y==0)charset=StandardCharsets.UTF_16LE;
+    }
+    String text=charset.newDecoder().onMalformedInput(java.nio.charset.CodingErrorAction.REPORT)
+        .onUnmappableCharacter(java.nio.charset.CodingErrorAction.REPORT)
+        .decode(java.nio.ByteBuffer.wrap(bytes)).toString();
+    if(text.startsWith("\uFEFF"))text=text.substring(1);
+    // Fail closed even on Android implementations lacking Xerces-only flags.
+    if(text.indexOf('\0')>=0||text.contains("<!DOCTYPE")||text.contains("<!ENTITY"))
+        throw new IOException("External or internal XML entity declarations prohibited");
+    DocumentBuilderFactory f=DocumentBuilderFactory.newInstance();
+    f.setNamespaceAware(true);f.setExpandEntityReferences(false);
+    try{f.setFeature("http://apache.org/xml/features/disallow-doctype-decl",true);}catch(Exception ignored){}
+    try{f.setFeature("http://xml.org/sax/features/external-general-entities",false);}catch(Exception ignored){}
+    try{f.setFeature("http://xml.org/sax/features/external-parameter-entities",false);}catch(Exception ignored){}
+    try{f.setAttribute(XMLConstants.ACCESS_EXTERNAL_DTD,"");}catch(Exception ignored){}
+    try{f.setAttribute(XMLConstants.ACCESS_EXTERNAL_SCHEMA,"");}catch(Exception ignored){}
+    DocumentBuilder builder=f.newDocumentBuilder();
+    builder.setEntityResolver((publicId,systemId)->{throw new org.xml.sax.SAXException("External XML entities prohibited");});
+    return builder.parse(new InputSource(new StringReader(text)));
   }
 
   static byte[] bytes(Document doc) throws Exception {

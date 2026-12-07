@@ -28,26 +28,15 @@ public final class SdocxSession {
 
     public static SdocxSession open(byte[] archiveBytes) throws Exception {
         if (archiveBytes == null || archiveBytes.length < 4) throw new IOException("Empty SDOCX file.");
-        byte[] note = readEntry(archiveBytes, "note.note");
-        if (note == null) throw new IOException("SDOCX archive has no note.note entry.");
-        byte[] manifest = readEntry(archiveBytes, "pageIdInfo.dat");
-        if (manifest == null || manifest.length < 34) throw new IOException("SDOCX archive has no valid pageIdInfo.dat entry.");
-        return new SdocxSession(Arrays.copyOf(archiveBytes, archiveBytes.length), NoteTemplate.parse(note));
+        ZipPackage pkg=ZipPackage.read(archiveBytes);
+        byte[] note=pkg.get("note.note"),manifest=pkg.get("pageIdInfo.dat");
+        if(note.length<32||manifest.length<34)throw new IOException("Invalid SDOCX note or manifest");
+        if(!Arrays.equals(Arrays.copyOfRange(note,note.length-32,note.length),Arrays.copyOf(manifest,32)))
+            throw new IOException("SDOCX manifest does not reference the current note checksum");
+        return new SdocxSession(Arrays.copyOf(archiveBytes,archiveBytes.length),NoteTemplate.parse(note));
     }
 
-    public static void validate(byte[] archiveBytes) throws Exception {
-        SdocxSession session = open(archiveBytes);
-        byte[] note = readEntry(archiveBytes, "note.note");
-        if (note == null || note.length < 32) throw new IOException("Invalid SDOCX note entry.");
-        byte[] expected = Arrays.copyOfRange(note, note.length - 32, note.length);
-        byte[] actual = sha256(Arrays.copyOf(note, note.length - 32));
-        if (!Arrays.equals(expected, actual)) throw new IOException("SDOCX note checksum is invalid.");
-        byte[] manifest = readEntry(archiveBytes, "pageIdInfo.dat");
-        if (manifest == null || manifest.length < 32 || !Arrays.equals(expected, Arrays.copyOf(manifest, 32))) {
-            throw new IOException("SDOCX manifest does not reference the current note checksum.");
-        }
-        session.text();
-    }
+    public static void validate(byte[] archiveBytes)throws Exception{open(archiveBytes);}
 
     public String text() { return text; }
     public boolean editable() { return !template.hasEmbeddedObjects; }
@@ -73,61 +62,16 @@ public final class SdocxSession {
         return result;
     }
 
-    private static byte[] rewriteArchive(byte[] archive, byte[] newNote, byte[] noteDigest) throws Exception {
-        ByteArrayOutputStream out = new ByteArrayOutputStream(Math.max(archive.length, newNote.length / 2));
-        boolean sawNote = false, sawManifest = false;
-        try (ZipInputStream zin = new ZipInputStream(new ByteArrayInputStream(archive));
-             ZipOutputStream zout = new ZipOutputStream(out)) {
-            for (ZipEntry inEntry; (inEntry = zin.getNextEntry()) != null;) {
-                byte[] bytes = readAll(zin);
-                if ("note.note".equals(inEntry.getName())) {
-                    bytes = newNote;
-                    sawNote = true;
-                } else if ("pageIdInfo.dat".equals(inEntry.getName())) {
-                    if (bytes.length < 32) throw new IOException("Invalid SDOCX page manifest.");
-                    bytes = Arrays.copyOf(bytes, bytes.length);
-                    System.arraycopy(noteDigest, 0, bytes, 0, 32);
-                    sawManifest = true;
-                }
-                ZipEntry e = new ZipEntry(inEntry.getName());
-                if (inEntry.getTime() >= 0) e.setTime(inEntry.getTime());
-                if (inEntry.getComment() != null) e.setComment(inEntry.getComment());
-                if (inEntry.getExtra() != null) e.setExtra(inEntry.getExtra());
-                int method = inEntry.getMethod();
-                if (method == ZipEntry.STORED) {
-                    CRC32 crc = new CRC32(); crc.update(bytes);
-                    e.setMethod(ZipEntry.STORED);
-                    e.setSize(bytes.length);
-                    e.setCompressedSize(bytes.length);
-                    e.setCrc(crc.getValue());
-                } else {
-                    e.setMethod(ZipEntry.DEFLATED);
-                }
-                zout.putNextEntry(e);
-                zout.write(bytes);
-                zout.closeEntry();
-                zin.closeEntry();
-            }
-        }
-        if (!sawNote || !sawManifest) throw new IOException("Incomplete SDOCX archive.");
-        return out.toByteArray();
+    private static byte[] rewriteArchive(byte[] archive,byte[] newNote,byte[] noteDigest)throws Exception{
+        ZipPackage pkg=ZipPackage.read(archive);pkg.requireEditable();
+        byte[] manifest=Arrays.copyOf(pkg.get("pageIdInfo.dat"),pkg.get("pageIdInfo.dat").length);
+        if(manifest.length<32)throw new IOException("Invalid SDOCX manifest");
+        System.arraycopy(noteDigest,0,manifest,0,32);
+        pkg.entries.put("note.note",newNote);pkg.entries.put("pageIdInfo.dat",manifest);
+        return pkg.write();
     }
-
-    private static byte[] readEntry(byte[] archive, String wanted) throws IOException {
-        try (ZipInputStream zin = new ZipInputStream(new ByteArrayInputStream(archive))) {
-            for (ZipEntry e; (e = zin.getNextEntry()) != null;) {
-                if (wanted.equals(e.getName())) return readAll(zin);
-                zin.closeEntry();
-            }
-        }
-        return null;
-    }
-
-    private static byte[] readAll(InputStream in) throws IOException {
-        ByteArrayOutputStream out = new ByteArrayOutputStream();
-        byte[] buf = new byte[64 * 1024];
-        for (int n; (n = in.read(buf)) != -1;) out.write(buf, 0, n);
-        return out.toByteArray();
+    private static byte[] readEntry(byte[] archive,String wanted)throws IOException{
+        return ZipPackage.read(archive).get(wanted);
     }
 
     private static byte[] sha256(byte[] bytes) throws Exception {
@@ -215,9 +159,13 @@ public final class SdocxSession {
             int commonSize=checkedInt(u32(body,textFrame.flexStart),"text common size"),commonStart=textFrame.flexStart+4,commonEnd=commonStart+commonSize;need(body,commonStart,commonSize);
             int c=commonStart,textUnits=checkedInt(u32(body,c),"text length");c+=4;int textBytes=checkedInt((long)textUnits*2L,"text byte length");need(body,c,textBytes);
             String text=new String(body,c,textBytes,StandardCharsets.UTF_16LE);c+=textBytes;
-            int spanCount=checkedInt(u32(body,c),"style span count");c+=4;ArrayList<RawRangeRecord> spans=new ArrayList<>(spanCount);
+            int spanCount=checkedInt(u32(body,c),"style span count");c+=4;
+            if(spanCount>(commonEnd-c)/18)throw new IOException("Invalid SDOCX span count");
+            ArrayList<RawRangeRecord> spans=new ArrayList<>(spanCount);
             for(int i=0;i<spanCount;i++){int n=u16(body,c);c+=2;need(body,c,n);byte[] rec=Arrays.copyOfRange(body,c,c+n);if(n<16)throw new IOException("Invalid SDOCX style span.");spans.add(new RawRangeRecord(rec,false));c+=n;}
-            int paraCount=checkedInt(u32(body,c),"paragraph count");c+=4;ArrayList<RawRangeRecord> paras=new ArrayList<>(paraCount);
+            int paraCount=checkedInt(u32(body,c),"paragraph count");c+=4;
+            if(paraCount>(commonEnd-c)/14)throw new IOException("Invalid SDOCX paragraph count");
+            ArrayList<RawRangeRecord> paras=new ArrayList<>(paraCount);
             for(int i=0;i<paraCount;i++){int n=u16(body,c);c+=2;need(body,c,n);byte[] rec=Arrays.copyOfRange(body,c,c+n);if(n<12)throw new IOException("Invalid SDOCX paragraph record.");paras.add(new RawRangeRecord(rec,true));c+=n;}
             need(body,c,17);byte[] mg=Arrays.copyOfRange(body,c,c+17);c+=17;ArrayList<Section> sections=new ArrayList<>();
             if(c+2<=commonEnd){int sc=u16(body,c);c+=2;for(int i=0;i<sc;i++){need(body,c,8);sections.add(new Section(checkedInt(u32(body,c),"section start"),checkedInt(u32(body,c+4),"section length")));c+=8;}}
