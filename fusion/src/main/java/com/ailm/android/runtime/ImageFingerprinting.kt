@@ -35,8 +35,19 @@ internal object ImageFingerprinting {
         reportedSizeBytes: Long = 0L,
         precomputedSha256: String? = null,
     ): ImageFingerprintInspection {
-        val primary=inspectStream({ FileInputStream(file) }, reportedSizeBytes, precomputedSha256)
-        if(primary.status!="invalid_image"||android.os.Build.VERSION.SDK_INT<28)return primary
+        val length = file.length()
+        if (!file.isFile || length <= 0L)
+            return ImageFingerprintInspection("unreadable", failureCode = "missing_or_empty_source")
+        if (reportedSizeBytes > 0L && length != reportedSizeBytes)
+            return ImageFingerprintInspection("unreadable", failureCode = "source_size_mismatch")
+        val modified = file.lastModified()
+        val primary = inspectStream({ FileInputStream(file) }, length, precomputedSha256)
+        if (Thread.currentThread().isInterrupted)
+            return ImageFingerprintInspection("unreadable", failureCode = "interrupted")
+        if (file.length() != length || file.lastModified() != modified)
+            return ImageFingerprintInspection("unreadable", failureCode = "source_changed_during_decode")
+        if (primary.status == "ready" || android.os.Build.VERSION.SDK_INT < 28 ||
+            !shouldTryNativeDecoder(primary)) return primary
         // Match the native viewer's ImageDecoder fallback on the SAME
         // verified staged bytes. Unsupported decode is not source deletion.
         return try{
@@ -49,13 +60,19 @@ internal object ImageFingerprinting {
                 while(width/sample>512||height/sample>512)sample*=2
                 decoder.setTargetSampleSize(sample)
                 decoder.allocator=android.graphics.ImageDecoder.ALLOCATOR_SOFTWARE
+                decoder.setOnPartialImageListener { false }
             }
             try{
                 val exact=precomputedSha256?.takeIf{it.matches(Regex("[a-f0-9]{64}"))}
                     ?:sha256Stream({FileInputStream(file)})
                     ?:return ImageFingerprintInspection("unreadable",failureCode="fallback_hash_failed")
-                ImageFingerprintInspection("ready",ImageFingerprint(exact,signature(bitmap),
-                    width,height,file.length()))
+                val perceptual = signature(bitmap)
+                if (Thread.currentThread().isInterrupted)
+                    return ImageFingerprintInspection("unreadable", failureCode = "interrupted")
+                if (file.length() != length || file.lastModified() != modified)
+                    return ImageFingerprintInspection("unreadable", failureCode = "source_changed_during_decode")
+                ImageFingerprintInspection("ready",ImageFingerprint(exact,perceptual,
+                    width,height,length))
             }finally{bitmap.recycle()}
         }catch(error:Exception){
             Log.w("AsterionFingerprint","image_decoder_fallback_failed type=${error.javaClass.simpleName}")
@@ -64,6 +81,14 @@ internal object ImageFingerprinting {
             ImageFingerprintInspection("unreadable",failureCode="decode_memory_limit")
         }
     }
+
+    /** Fall back for decoder incompatibility, not permission, network, hash
+     * or memory failures. Both decoders consume the same verified file. */
+    internal fun shouldTryNativeDecoder(inspection: ImageFingerprintInspection): Boolean =
+        inspection.status == "invalid_image" ||
+            (inspection.status == "unreadable" &&
+                (inspection.failureCode.startsWith("bounds_decode_") ||
+                    inspection.failureCode.startsWith("sample_decode_")))
 
     private fun inspectStream(
         open: () -> InputStream?,
@@ -107,6 +132,8 @@ internal object ImageFingerprinting {
                 BitmapFactory.decodeStream(input, null, bounds)
                 true
             } ?: false
+        } catch (_: OutOfMemoryError) {
+            return ImageFingerprintInspection("unreadable", failureCode = "decode_memory_limit")
         } catch (error: Exception) {
             failureCode = "bounds_decode_${error.javaClass.simpleName}"
             Log.w("AsterionFingerprint", "bounds_decode_failed cause=${error.javaClass.simpleName}")
@@ -132,6 +159,8 @@ internal object ImageFingerprinting {
                     BitmapFactory.Options().apply { inSampleSize = sample.coerceAtLeast(1) },
                 )
             }
+        } catch (_: OutOfMemoryError) {
+            return ImageFingerprintInspection("unreadable", failureCode = "decode_memory_limit")
         } catch (error: Exception) {
             failureCode = "sample_decode_${error.javaClass.simpleName}"
             Log.w("AsterionFingerprint", "sample_decode_failed cause=${error.javaClass.simpleName}")
@@ -140,6 +169,8 @@ internal object ImageFingerprinting {
 
         val perceptualHash = try {
             signature(bitmap)
+        } catch (_: OutOfMemoryError) {
+            return ImageFingerprintInspection("unreadable", failureCode = "decode_memory_limit")
         } finally {
             bitmap.recycle()
         }
@@ -183,18 +214,31 @@ internal object ImageFingerprinting {
     fun contentSha256(storage: StorageProvider, uri: String): String? =
         sha256Stream(open = { storage.openInputStream(uri) })
 
-    private fun sha256Stream(
+    internal fun sha256Stream(
         open: () -> InputStream?,
         onFailure: ((Throwable) -> Unit)? = null,
     ): String? = runCatching {
         val digest = MessageDigest.getInstance("SHA-256")
         open()?.use { input ->
             val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
+            var bytes = 0L
             while (true) {
+                if (Thread.currentThread().isInterrupted) throw java.io.InterruptedIOException()
                 val read = input.read(buffer)
-                if (read <= 0) break
-                digest.update(buffer, 0, read)
+                if (read < 0) break
+                if (read == 0) {
+                    // A provider returning zero is not at EOF. Never accept
+                    // a SHA of the preceding partial stream as the original.
+                    val next = input.read()
+                    if (next < 0) break
+                    digest.update(next.toByte())
+                    bytes++
+                } else {
+                    digest.update(buffer, 0, read)
+                    bytes += read
+                }
             }
+            if (bytes == 0L) throw java.io.EOFException("Empty original")
         } ?: return null
         digest.digest().joinToString("") { byte -> "%02x".format(byte) }
     }.onFailure { error -> onFailure?.invoke(error) }.getOrNull()

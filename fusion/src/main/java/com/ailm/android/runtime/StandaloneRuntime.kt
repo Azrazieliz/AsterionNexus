@@ -1791,7 +1791,8 @@ object StandaloneRuntime {
         val generation = if (followsLibraryRun) {
             (payload["automation_generation"] as? Number)?.toLong() ?: automationGeneration()
         } else null
-        fun runCurrent(): Boolean = generation == null || automationRunIsCurrent(generation)
+        fun runCurrent(): Boolean = !Thread.currentThread().isInterrupted &&
+            (generation == null || automationRunIsCurrent(generation))
         fun stage(message: String) { if (generation != null) updateAutomationStage(message, generation) }
         if (!runCurrent()) return interruptedAutomationResult()
 
@@ -2428,13 +2429,27 @@ object StandaloneRuntime {
                 "automation_stage_failures" to 0,
             )
 
-        val inspection = if (stagedRemote != null) {
-            ImageFingerprinting.inspectLocal(stagedRemote, record.sizeBytes ?: 0L, stagedSha256)
+        val parsed = Uri.parse(record.uri)
+        val localFile = stagedRemote ?: parsed.takeIf { it.scheme.equals("file", true) }
+            ?.path?.let(::File)
+        val inspection = if (localFile != null) {
+            ImageFingerprinting.inspectLocal(localFile, record.sizeBytes ?: 0L,
+                stagedSha256.takeIf { stagedRemote != null })
         } else {
             ImageFingerprinting.inspect(
                 storage = storageProvider, uri = record.uri,
                 reportedSizeBytes = record.sizeBytes ?: 0L,
             )
+        }
+        if (Thread.currentThread().isInterrupted) return interruptedAutomationResult()
+        // The source may have been relocated or replaced during a long
+        // fingerprint read. Do not apply evidence to a different catalogue row.
+        val current = repository.getImageRecordsByIds(listOf(imageId)).firstOrNull()
+        if (current == null || current.uri != record.uri || current.sizeBytes != record.sizeBytes ||
+            nexusArtworkCatalogStore().hasSourceConflict(imageId)) {
+            return mapOf("ok" to false, "status" to "source_identity_conflict",
+                "automation_state" to "retry_required", "automation_skipped" to 1,
+                "message" to "Source changed during fingerprint validation; previous evidence retained.")
         }
         // Fingerprinting may block on a provider. Commit its observations only
         // if this is still the run that requested it, after the read finishes.
@@ -2474,7 +2489,8 @@ object StandaloneRuntime {
             resolutionStore.queueReview(
                 imageId = imageId, reviewType = "unreadable_image",
                 reason = "Image decoding failed; original retained for review.",
-                payload = mapOf("inspection_status" to inspection.status),
+                payload = mapOf("inspection_status" to inspection.status,
+                    "decode_failure_code" to inspection.failureCode.ifBlank { "native_decoder_rejected_source" }),
             )
             resolutionStore.markAutomationState(
                 imageId = imageId, state = "review_pending",
@@ -7116,13 +7132,13 @@ object StandaloneRuntime {
     private fun retainStagedReviewPreview(sourceUri: String, stageFile: File) {
         if (sourceUri.isBlank() || repository.durableThumbnailUri(sourceUri) != null) return
         runCatching {
-            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-            BitmapFactory.decodeFile(stageFile.absolutePath, bounds)
-            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return
-            val (width,height) = DurablePreviewSizing.outputDimensions(bounds.outWidth,bounds.outHeight) ?: return
+            // ImageDecoder supplies the actual source geometry. A failed
+            // BitmapFactory bounds probe must not prevent a valid Review preview.
             val preview = android.graphics.ImageDecoder.decodeBitmap(
                 android.graphics.ImageDecoder.createSource(stageFile)
-            ) { decoder,_,_ ->
+            ) { decoder,info,_ ->
+                val (width,height) = DurablePreviewSizing.outputDimensions(info.size.width,info.size.height)
+                    ?: throw java.io.IOException("Unsupported preview geometry")
                 decoder.setTargetSize(width,height)
                 decoder.allocator = android.graphics.ImageDecoder.ALLOCATOR_SOFTWARE
                 decoder.setOnPartialImageListener { false }
@@ -7181,7 +7197,7 @@ object StandaloneRuntime {
                         if (Thread.currentThread().isInterrupted) throw java.io.InterruptedIOException()
                         val n = input.read(buffer)
                         if (n < 0) break
-                        if (n == 0) continue
+                        if (n == 0) throw java.io.IOException("provider_zero_length_read")
                         bytes += n.toLong()
                         if (expectedBytes > 0 && bytes > expectedBytes) return failed("source_size_mismatch")
                         if (bytes > 256L * 1024L * 1024L) {
@@ -7201,13 +7217,21 @@ object StandaloneRuntime {
                 file = target,
                 sha256 = digest.digest().joinToString("") { byte -> "%02x".format(byte) },
             )
+        } catch (error: InterruptedException) {
+            target.delete()
+            Thread.currentThread().interrupt()
+            throw error
         } catch (error: SecurityException) {
             failed("permission_denied", error)
         } catch (error: java.io.FileNotFoundException) {
             failed("stale_or_missing_document", error)
         } catch (error: java.io.IOException) {
-            failed(if (error.message == "source_exceeds_safe_stage_limit")
-                "source_exceeds_256mib_staging_cap" else "provider_io_failure", error)
+            failed(when {
+                Thread.currentThread().isInterrupted -> "interrupted"
+                error.message == "source_exceeds_safe_stage_limit" -> "source_exceeds_256mib_staging_cap"
+                error.message == "provider_zero_length_read" -> "provider_zero_length_read"
+                else -> "provider_io_failure"
+            }, error)
         } catch (error: Exception) {
             failed("provider_open_or_copy_failure", error)
         }

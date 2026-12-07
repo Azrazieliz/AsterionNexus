@@ -582,7 +582,7 @@ class LibraryAutomationWorker(
             if (checkpoint["probed"] != true) {
                 if (nativeResourcePressure()) return deferForResources(firstBatch.first().imageId)
                 status("running", "Checking image access before processing the first artwork.")
-                var probe = withContext(Dispatchers.IO) { StandaloneRuntime.probeAutomationExecution(firstBatch.map { it.imageId }) }
+                var probe = runInterruptible(Dispatchers.IO) { StandaloneRuntime.probeAutomationExecution(firstBatch.map { it.imageId }) }
                 if (probe["ready"] != true && probe["recoverable"] == true) {
                     // For a huge library, a full remote rescan may take days. Do not
                     // silently rescan 300K cloud files because 16 URIs are stale.
@@ -595,7 +595,7 @@ class LibraryAutomationWorker(
                         val rescans = StandaloneRuntime.rescanEnabledFolders()
                         if (rescans.any { it["ok"] == true }) {
                             val fresh = StandaloneRuntime.automationImageBatch(forceAll, cursorOrder, cursorId, BATCH_SIZE)
-                            if (fresh.isNotEmpty()) probe = withContext(Dispatchers.IO) { StandaloneRuntime.probeAutomationExecution(fresh.map { it.imageId }) }
+                            if (fresh.isNotEmpty()) probe = runInterruptible(Dispatchers.IO) { StandaloneRuntime.probeAutomationExecution(fresh.map { it.imageId }) }
                         }
                     }
                 }
@@ -645,7 +645,7 @@ class LibraryAutomationWorker(
                                 .notify(info.notificationId,info.notification)
                         }.onFailure { Log.w("AsterionAutomation", "Progress notification unavailable", it) }
                     }
-                    val result = withContext(Dispatchers.IO) {
+                    val result = runInterruptible(Dispatchers.IO) {
                         StandaloneRuntime.runAutonomousImageWorkflow(mapOf("image_id" to imageId, "automation_generation" to generation))
                     }
                     // The cancellation path is asynchronous. An in-flight

@@ -25,16 +25,17 @@ object NexusCloudIdentity{
         val remote=NexusCloudOperations.inspect(context,scope,path)
         val hinted=FgTeraboxDocumentsProvider.sizeHint(uri)
         check(hinted<0||hinted==remote.bytes){"Original size changed"}
-        check(remote.bytes<=256L*1024*1024){"Original exceeds analysis staging limit"}
+        check(remote.bytes in 1..256L*1024*1024){"Original is empty or exceeds analysis staging limit"}
         val store=com.ailm.android.runtime.StandaloneRuntime.nexusArtworkCatalogStore()
         check(store.matchesOriginal(imageId,scope,path,remote.fsId,remote.md5)){"Catalogue original changed"}
         val digest=MessageDigest.getInstance("MD5")
-        return object:java.io.FilterInputStream(client.openRangeStream(path,0)){
+        return object:java.io.FilterInputStream(client.openRangeStream(path,0,remote.bytes)){
             private var received=0L
             private var verified=false
             private val single=ByteArray(1)
             override fun read():Int=if(read(single,0,1)<0)-1 else single[0].toInt() and 255
             override fun read(bytes:ByteArray,offset:Int,length:Int):Int{
+                if(Thread.currentThread().isInterrupted)throw InterruptedIOException("Analysis interrupted")
                 client.requireScope(scope)
                 val n=super.read(bytes,offset,length)
                 if(n>0){
