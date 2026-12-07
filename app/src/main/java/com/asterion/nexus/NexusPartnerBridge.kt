@@ -66,6 +66,7 @@ object NexusPartnerBridge {
         val sig=if(allowed)requireProvider(c,p.pkg).also{check(it==p.signer){"Partner signer changed"}} else ""
         check(prefs(c).edit().putString("allow:"+p.pkg,sig).commit()){"Approval not saved"}
         if(!allowed){
+            NexusCorpusConsent.revokePartner(c,p.pkg)
             allReceipts(c).filter{it.pkg==p.pkg&&it.status in reconcileStates}.forEach{
                 persist(c,it.copy(status="REVOKED",message="Local approval revoked"))
                 revoke(c,it)
@@ -74,6 +75,20 @@ object NexusPartnerBridge {
     }
     private fun approved(c:Context,pkg:String,expected:String){
         check(expected==requireProvider(c,pkg)&&prefs(c).getString("allow:"+pkg,"")==expected){"Local approval unavailable or signer changed"}
+    }
+    /** A separate collection authorization still has to be present. Reuse
+     * the owner's actual installed-certificate approval, never payload identity. */
+    internal fun requireCorpusApproval(c:Context,p:Partner){
+        check(p.approved)
+        approved(c,p.pkg,p.signer)
+    }
+    internal fun corpusCaller(c:Context,uid:Int):Partner{
+        val packages=c.packageManager.getPackagesForUid(uid).orEmpty()
+        check(packages.size==1){"Unambiguous Binder caller required"}
+        val pkg=packages.single()
+        val sig=requireProvider(c,pkg)
+        approved(c,pkg,sig)
+        return Partner(pkg,pkg,sig,true)
     }
     private fun call(c:Context,pkg:String,sig:String,method:String,args:Bundle,seconds:Long):JSONObject{
         approved(c,pkg,sig)

@@ -109,6 +109,19 @@ public final class NexusRegistry {
         app=context.getApplicationContext();
         privateRoot=new File(app.getFilesDir(),"nexus-library");
     }
+    /** Existing database authority; the corpus broker receives a scoped, read-only
+     * transaction through this helper. It never writes registry data through it. */
+    SQLiteOpenHelper corpusReadHelper(){return new Database(app);}
+    List<String> corpusCollectionIds(){
+        Database helper=new Database(app);
+        try(Cursor c=helper.getReadableDatabase().rawQuery(
+                "SELECT DISTINCT collection_id FROM collection_members ORDER BY collection_id",null)){
+            List<String> ids=new ArrayList<>();
+            while(c.moveToNext())ids.add(c.getString(0));
+            return ids;
+        }finally{helper.close();}
+    }
+
     private static String label(String input,String fallback){
         if(input==null)return fallback;
         String clean=input.replaceAll("[\\p{Cntrl}]+"," ").trim();
