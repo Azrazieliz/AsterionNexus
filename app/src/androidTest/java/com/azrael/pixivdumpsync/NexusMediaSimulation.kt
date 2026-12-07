@@ -522,6 +522,7 @@ internal object NexusMediaSimulation{
     }
 
     fun run(instrumentation:Instrumentation,status:(String)->Unit){
+        NexusPlaybackQueueSimulation.run(instrumentation,status)
         publicationLedgerIsolation(instrumentation,status)
         highQualityPreview(status)
         NexusPreviewSimulation.run(instrumentation,status)

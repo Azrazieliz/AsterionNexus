@@ -203,8 +203,11 @@ object NexusPartnerBridge {
      * advertised asset contract and a signer-bound read lease. */
     @Synchronized fun send(c:Context,partner:Partner,selected:Action,item:NexusRegistry.Item):Operation{
         approved(c,partner.pkg,partner.signer)
-        val action=capabilities(c,partner).singleOrNull{it.name==selected.name&&supports(it,item)}
-            ?:error("Compatible asset capability no longer advertised")
+        val action=capabilities(c,partner).singleOrNull{
+            it.name==selected.name&&it.intent==selected.intent&&
+                it.media.toSet()==selected.media.toSet()&&it.maxBytes==selected.maxBytes&&
+                it.assetContract==selected.assetContract&&supports(it,item)
+        }?:error("Partner capability changed; select it again")
         NexusCloudRetention.requireProcessingSource(c,item)
         val id=UUID.randomUUID().toString()
         val expires=System.currentTimeMillis()+MAX_LEASE_MS

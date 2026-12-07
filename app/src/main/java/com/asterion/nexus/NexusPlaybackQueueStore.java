@@ -91,7 +91,7 @@ final class NexusPlaybackQueueStore {
                 if(!valid(item))return null;
                 items.add(item);
             }
-            if(!selected.uri().equals(items.get(index).uri()))return null;
+            if(!selected.uri().equals(items.get(index).uri())||!selected.identity().equals(items.get(index).identity()))return null;
             file.setLastModified(System.currentTimeMillis());
             return new Snapshot(List.copyOf(items),index);
         }catch(Exception unavailable){return null;}

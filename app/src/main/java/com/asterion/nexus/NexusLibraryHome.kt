@@ -70,6 +70,7 @@ import com.openlocal.office.core.FgTeraboxSearchIndex
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.withContext
 
 @Composable
@@ -115,13 +116,18 @@ internal fun NexusLibraryHome(
             }
         }catch(cancelled:CancellationException){throw cancelled}catch(_:Exception){emptyList()}
     }
-    val assembly by produceState<androidx.work.WorkInfo?>(null,activity){
-        androidx.work.WorkManager.getInstance(activity.applicationContext)
-            .getWorkInfosForUniqueWorkFlow(NexusEpisodeAssemblyWorker.WORK).collect{jobs->
-                value=jobs.firstOrNull{!it.state.isFinished}
-                    ?:jobs.maxByOrNull{NexusEpisodeAssemblyWorker.submissionTime(it.tags)}
-                        ?.takeIf{it.state==androidx.work.WorkInfo.State.FAILED}
-            }
+    var assemblyUnavailable by remember{mutableStateOf(false)}
+    val assembly by produceState<androidx.work.WorkInfo?>(null,activity,resumeEpoch){
+        assemblyUnavailable=false
+        try{
+            androidx.work.WorkManager.getInstance(activity.applicationContext)
+                .getWorkInfosForUniqueWorkFlow(NexusEpisodeAssemblyWorker.WORK).collect{jobs->
+                    value=jobs.firstOrNull{!it.state.isFinished}
+                        ?:jobs.maxByOrNull{NexusEpisodeAssemblyWorker.submissionTime(it.tags)}
+                            ?.takeIf{it.state==androidx.work.WorkInfo.State.FAILED}
+                }
+        }catch(cancelled:CancellationException){throw cancelled}
+        catch(_:Exception){value=null;assemblyUnavailable=true}
     }
     val downloadActivity by produceState<Map<String,com.azrael.pixivdumpsync.UnifiedDownloadsUi.NexusQueueTotals>>(emptyMap(),refresh,resumeEpoch){
         // Coalesce the existing cross-process invalidation signal rather than
@@ -326,6 +332,9 @@ internal fun NexusLibraryHome(
                     Text("Open",color=NexusVisual.silver,fontSize=12.sp)
                 }
             }
+        }
+        if(assemblyUnavailable)item(key="assembly-unavailable"){
+            TextButton(onClick={onRoute("EpisodeAssembly")}){Text("Episode assembly status unavailable — open queue")}
         }
         assembly?.let{work->
             item(key="assembly-activity"){

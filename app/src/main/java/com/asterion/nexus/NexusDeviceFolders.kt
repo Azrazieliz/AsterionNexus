@@ -113,6 +113,8 @@ internal fun NexusDeviceFolders(
     var error by remember{mutableStateOf("")}
     var refresh by remember{mutableIntStateOf(0)}
     var menu by remember{mutableStateOf(false)}
+    val chromeVisible=LocalNexusChromeVisible.current
+    LaunchedEffect(chromeVisible){if(!chromeVisible)menu=false}
     val tree=roots.firstOrNull{it.toString()==treeText}
     fun rootName(uri:Uri)=runCatching{DocumentsContract.getTreeDocumentId(uri).substringAfterLast('/').substringAfterLast(':')}
         .getOrNull()?.ifBlank{"Device folder"}?:"Device folder"
@@ -131,7 +133,7 @@ internal fun NexusDeviceFolders(
     val picker=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()){uri->
         if(uri!=null){
             runCatching{
-                require(uri.authority!=FgTeraboxDocumentsProvider.AUTHORITY){"Use Library's TeraBox account selector"}
+                require(uri.authority!=FgTeraboxDocumentsProvider.AUTHORITY){"Open TeraBox from Library"}
                 activity.contentResolver.takePersistableUriPermission(uri,Intent.FLAG_GRANT_READ_URI_PERMISSION)
                 registry.add(uri)
                 roots=registry.roots().filter{it.authority!=FgTeraboxDocumentsProvider.AUTHORITY}
@@ -214,7 +216,7 @@ internal fun NexusDeviceFolders(
                 Text(problem,Modifier.weight(1f).padding(10.dp),fontSize=12.sp)
                 TextButton(onClick={refresh++}){Text("Retry")}
             }
-            if(selected.isNotEmpty())Row(Modifier.fillMaxWidth().padding(horizontal=8.dp),verticalAlignment=Alignment.CenterVertically){
+            if(selected.isNotEmpty()&&chromeVisible)Row(Modifier.fillMaxWidth().padding(horizontal=8.dp),verticalAlignment=Alignment.CenterVertically){
                 Text("${selected.size} selected",Modifier.weight(1f))
                 NexusFloatingAction("Close","Clear selection"){selected=emptyList()}
                 NexusFloatingAction("Review","Select all loaded files"){selected=shown.filterNot{it.folder}.map{it.id}}

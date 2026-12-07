@@ -154,7 +154,9 @@ def check():
     assert 'if(creatorsOnly && followed.isEmpty()){' in legacy_following and '"No followed gallery creators.' in legacy_following
 
     assert 'fun select(target:String,choice:String)' in shell and 'onRoute("Cloud")' in shell and 'openSpecialist("CloudConnect")' in shell, "Source workflows must remain reachable"
-    assert 'AnimatedVisibility(visible=(!librarySearch||!showSearch)&&(chromeVisible||showMore||showTools||showStorage)' in shell and 'nestedScroll(scrollObserver)' in shell and 'chromeVisible=false;scrollEpoch++' in shell, "Contextual controls must yield to scrolling"
+    assert shell.count('AnimatedVisibility(visible=!showSearch&&chromeVisible') >= 2
+    assert 'nestedScroll(scrollObserver)' in shell and 'chromeVisible=false;showMore=false;showStorage=false;showTools=false;toolGroup=""' in shell
+    assert 'override suspend fun onPostFling' in shell and 'Column(Modifier.fillMaxSize().systemBarsPadding())' in shell, "Contextual controls must yield to scrolling and occupy safe layout slots"
     assert 'val ratio=thumbnail?.let{' in shell, "Media tiles must preserve original aspect ratio"
     home=(APP/"java/com/asterion/nexus/NexusLibraryHome.kt").read_text(encoding="utf-8")
     assert 'registry.searchDevicePage("",0,48,category)' in home, "Never surface publication staging on Home"
@@ -162,14 +164,14 @@ def check():
     assert 'recentRegistry("Books",reading,cloudBooks.isNotEmpty())' in home
     assert 'recentVideos.isNotEmpty()&&watching.isEmpty()' not in home
     assert 'recentBooks.isNotEmpty()&&reading.isEmpty()' not in home
-    assert 'if(homeLoading||(recentMedia==null&&!localMediaFailed))' in home
+    assert 'if(showRecent&&(homeLoading||(recentMedia==null&&!localMediaFailed)))' in home
     registry=(APP/"java/com/asterion/nexus/NexusRegistry.java").read_text(encoding="utf-8")
     assert 'searchPage(String query,int offset,int limit,String category)' in registry
     assert 'val chosenCategory=category' in shell and 'loadPage(reset=true)' in shell
     assert '"Audio"->m.startsWith("audio/")' in shell
     assert 'case "Assets":' in registry
     assert 'HorizontalPager(state=pager' in shell and 'PdfRenderer(fd)' in shell
-    assert 'BookArchive(context,uri,false)' in shell and 'NexusCloudRetention.openRar(context,item)' in shell
+    assert 'BookArchive(context,uri,false)' in shell and 'NexusCloudRetention.openRar(context,item,true).use(NexusBookCovers::raster)' in shell
     pane=(ROOT/"fusion/src/main/java/com/ailm/android/ui/screens/NexusCorePane.kt").read_text(encoding="utf-8")
     assert '"Review"->AppDestination.ReviewQueue' in pane
     assert '"Taxonomy"->AppDestination.Tags' in pane
