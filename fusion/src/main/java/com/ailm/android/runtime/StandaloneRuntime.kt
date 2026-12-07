@@ -3651,28 +3651,33 @@ object StandaloneRuntime {
 
     fun automationStatus(): Map<String, Any> {
         ensureInitialized()
-        val prefs = appContext.getSharedPreferences(AUTOMATION_PREFS, Context.MODE_PRIVATE)
-        // Live pending queue, not historical run review outcomes.
+        // SharedPreferences#getAll returns one snapshot under its internal
+        // lock. Never read a generation/status and counters from separate
+        // transactions while a start, pause or checkpoint is committing.
+        val snapshot = appContext.getSharedPreferences(AUTOMATION_PREFS, Context.MODE_PRIVATE).all
+        fun integer(key: String) = (snapshot[key] as? Number)?.toInt() ?: 0
+        fun long(key: String) = (snapshot[key] as? Number)?.toLong() ?: 0L
+        fun string(key: String) = snapshot[key] as? String ?: ""
         val pendingReviewCount = repository.countPendingReviews()
-        val control = automationRuns.snapshot()
         return mapOf(
-            "automation_generation" to control.generation,
+            "automation_generation" to long(AUTOMATION_GENERATION_KEY),
             "automation_pending_review_count" to pendingReviewCount,
-            "automation_status" to control.status,
-            "automation_total" to prefs.getInt(AUTOMATION_TOTAL_KEY, 0),
-            "automation_processed" to prefs.getInt(AUTOMATION_PROCESSED_KEY, 0),
-            "automation_failed" to prefs.getInt(AUTOMATION_FAILED_KEY, 0),
-            "automation_review" to prefs.getInt(AUTOMATION_REVIEW_KEY, 0),
-            "automation_skipped" to prefs.getInt(AUTOMATION_SKIPPED_KEY, 0),
-            "automation_current_image_id" to prefs.getInt(AUTOMATION_CURRENT_IMAGE_KEY, 0),
-            "automation_message" to prefs.getString(AUTOMATION_MESSAGE_KEY, "").orEmpty(),
-            "automation_updated_at_ms" to prefs.getLong(AUTOMATION_UPDATED_AT_KEY, 0L),
-            "automation_last_image_ms" to prefs.getLong(AUTOMATION_LAST_TOTAL_MS, 0L),
-            "automation_last_timed_image_id" to prefs.getInt(AUTOMATION_LAST_TIMED_IMAGE, 0),
-            "automation_last_visual_tags" to prefs.getInt("automation_last_visual_tags", 0),
-            "automation_last_content_ratings" to prefs.getInt("automation_last_content_ratings", 0),
-            "automation_last_tagging_state" to prefs.getString(
-                "automation_last_tagging_state", "").orEmpty(),
+            "automation_status" to string(AUTOMATION_STATUS_KEY).ifBlank { "idle" },
+            "automation_total" to integer(AUTOMATION_TOTAL_KEY),
+            "automation_processed" to integer(AUTOMATION_PROCESSED_KEY),
+            "automation_failed" to integer(AUTOMATION_FAILED_KEY),
+            "automation_review" to integer(AUTOMATION_REVIEW_KEY),
+            "automation_skipped" to integer(AUTOMATION_SKIPPED_KEY),
+            "automation_current_image_id" to integer(AUTOMATION_CURRENT_IMAGE_KEY),
+            "automation_message" to string(AUTOMATION_MESSAGE_KEY),
+            "automation_updated_at_ms" to long(AUTOMATION_UPDATED_AT_KEY),
+            "automation_catalog_prepared" to (snapshot[AUTOMATION_CATALOG_PREPARED_KEY] == true),
+            "automation_catalog_attempted" to (snapshot[AUTOMATION_CATALOG_ATTEMPTED_KEY] == true),
+            "automation_last_image_ms" to long(AUTOMATION_LAST_TOTAL_MS),
+            "automation_last_timed_image_id" to integer(AUTOMATION_LAST_TIMED_IMAGE),
+            "automation_last_visual_tags" to integer("automation_last_visual_tags"),
+            "automation_last_content_ratings" to integer("automation_last_content_ratings"),
+            "automation_last_tagging_state" to string("automation_last_tagging_state"),
         )
     }
 

@@ -426,11 +426,23 @@ class LibraryAutomationWorker(
                 return Result.retry()
             }
             if (!StandaloneRuntime.automationRunIsCurrent(generation)) return Result.success()
-            if (startDecision == AutomationStartPolicy.Decision.RUN) {
-                // A recovered legacy row must be eligible before the exact
-                // post-intake count is saved, not only after it becomes zero.
-                StandaloneRuntime.repairLegacyIncompleteAutomationStates()
+            if (startDecision == AutomationStartPolicy.Decision.BLOCKED) {
+                val current = StandaloneRuntime.automationStatus()
+                if (!StandaloneRuntime.updateAutomationStatus(
+                    expectedGeneration = generation, status = "failed",
+                    total = (current["automation_total"] as? Number)?.toInt() ?: 0,
+                    processed = (current["automation_processed"] as? Number)?.toInt() ?: 0,
+                    failed = (current["automation_failed"] as? Number)?.toInt() ?: 0,
+                    review = (current["automation_review"] as? Number)?.toInt() ?: 0,
+                    skipped = (current["automation_skipped"] as? Number)?.toInt() ?: 0,
+                    message = startupReadiness["message"]?.toString().orEmpty()
+                        .ifBlank { "Required analysis dependency unavailable." },
+                )) return Result.success()
+                return Result.failure()
             }
+            // Only a ready worker prepares the catalogue. A recovered legacy
+            // row must be eligible before the post-intake count is saved.
+            StandaloneRuntime.repairLegacyIncompleteAutomationStates()
             // Start's exact scope and queued intent are already durable. A
             // lengthy cloud metadata scan therefore survives process death,
             // and cannot be mistaken for an analysed image or empty library.
@@ -526,23 +538,17 @@ class LibraryAutomationWorker(
             }
 
             fun finishRun(): Result {
-                if (processed < total) {
-                    status("interrupted", "The eligible catalogue changed. Attempted $processed of $total; automatic reconciliation remains scheduled.")
-                    return Result.success()
-                }
-                val catalogueIncomplete = checkpoint["catalog_prepared"] != true
-                val unfinished = failed > 0 || skipped > 0 || catalogueIncomplete
+                val cataloguePrepared = StandaloneRuntime.automationCheckpoint()["catalog_prepared"] == true
                 // Discovery must survive even a fully successful pass.
                 scheduleDeferredRecovery(generation)
-                val label = when {
-                    unfinished -> "completed_with_errors"
-                    processed == 0 -> "no_work"
-                    else -> "completed"
-                }
+                val label = AutomationStartPolicy.finishStatus(total, processed, failed, skipped, cataloguePrepared)
+                val counts = "Attempted $processed of $total. Completed ${(processed - failed - skipped - review).coerceAtLeast(0)}, review $review, failed $failed, deferred $skipped."
                 val message = when {
-                    processed == 0 && catalogueIncomplete -> "No currently indexed eligible artwork; catalogue retry remains scheduled."
+                    !cataloguePrepared -> "Catalogue preparation remains incomplete. $counts Reconciliation remains scheduled."
+                    processed != total -> "The eligible catalogue changed. $counts Reconciliation remains scheduled."
                     processed == 0 -> "No eligible artwork in the prepared catalogue; discovery remains scheduled."
-                    else -> "Attempted $processed of $total. Organised ${(processed - failed - skipped - review).coerceAtLeast(0)}, review $review, failed $failed, deferred $skipped."
+                    review > 0 -> "$counts Outstanding decisions remain in Review."
+                    else -> counts
                 }
                 status(label, message)
                 return Result.success()
@@ -655,37 +661,30 @@ class LibraryAutomationWorker(
                         !StandaloneRuntime.automationRunIsCurrent(generation)) {
                         return Result.success()
                     }
-                    val workflow = result["workflow"] as? Map<*, *>
                     val organization = result["organization"] as? Map<*, *>
-                    // Qwen-only results are unverified Review work, NEVER a
-                    // completed/organized file. Source-only failures remain
-                    // retryable; optional enrichment errors are recorded
-                    // without relabeling a successful review pass as failure.
-                    val reviewOnlyMode =
-                        organization?.get("status")?.toString() == "review_required_unverified_qwen"
-                    val needsReview = workflow?.get("queued_for_review") == true ||
-                        result["automation_state"] == "review_pending" || reviewOnlyMode
-                    val organizationFailed = organization?.get("ok") == false &&
-                        organization["status"]?.toString() !in setOf("skipped", "unchanged", "waiting_for_knowledge")
-                    val stageFailures = (result["automation_stage_failures"] as? Number)?.toInt() ?: 0
-                    val deferredOrSkipped = ((result["automation_skipped"] as? Number)?.toInt() ?: 0) > 0
-                    // OCR, aesthetic, embeddings and semantic context are
-                    // optional enrichments. Their failure is visible, but it
-                    // must not undo a verified native Fusion tagging pass.
-                    val pipelineFailed = !deferredOrSkipped && (
-                        result["ok"] != true || result["automation_state"] == "retry_required"
-                    )
+                    val outcome = AutomationStartPolicy.imageOutcome(result)
+                    if (outcome == AutomationStartPolicy.ImageOutcome.INTERRUPTED) {
+                        // An interrupted original has not completed an attempt.
+                        // Leave its durable cursor unchanged for recovery.
+                        status("queued", "Analysis interrupted; current original remains pending.", imageId)
+                        return Result.retry()
+                    }
                     when {
-                        deferredOrSkipped -> {
+                        outcome == AutomationStartPolicy.ImageOutcome.DEFERRED -> {
                             skipped++; consecutiveFailures = 0; lastFailureSignature = ""
-                            val sourceFailure = result["source_provider"]?.toString().orEmpty() +
-                                ":" + result["source_failure_code"]?.toString().orEmpty()
-                            consecutiveSourceDeferrals = if (sourceFailure == lastSourceFailure) {
-                                consecutiveSourceDeferrals + 1
-                            } else 1
-                            lastSourceFailure = sourceFailure
+                            val provider = result["source_provider"]?.toString().orEmpty()
+                            val failureCode = result["source_failure_code"]?.toString().orEmpty()
+                            val sourceFailure = "$provider:$failureCode"
+                            // Missing Knowledge is a deferred decision, not a
+                            // network failure and not an organized original.
+                            consecutiveSourceDeferrals = when {
+                                provider.isBlank() || failureCode.isBlank() -> 0
+                                sourceFailure == lastSourceFailure -> consecutiveSourceDeferrals + 1
+                                else -> 1
+                            }
+                            lastSourceFailure = if (consecutiveSourceDeferrals > 0) sourceFailure else ""
                         }
-                        pipelineFailed || organizationFailed -> {
+                        outcome == AutomationStartPolicy.ImageOutcome.FAILED -> {
                             consecutiveSourceDeferrals = 0; lastSourceFailure = ""
                             failed++
                             val signature = result["automation_failure_signature"]?.toString()?.takeIf { it.isNotBlank() }
@@ -694,7 +693,7 @@ class LibraryAutomationWorker(
                             consecutiveFailures = if (signature.isNotBlank() && signature == lastFailureSignature) consecutiveFailures + 1 else 1
                             lastFailureSignature = signature
                         }
-                        needsReview -> {
+                        outcome == AutomationStartPolicy.ImageOutcome.REVIEW -> {
                             review++; consecutiveFailures = 0; lastFailureSignature = ""
                             consecutiveSourceDeferrals = 0; lastSourceFailure = ""
                         }

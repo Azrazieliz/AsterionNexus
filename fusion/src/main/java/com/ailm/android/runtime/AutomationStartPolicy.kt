@@ -55,6 +55,39 @@ internal object AutomationStartPolicy {
         }
     }
 
+    /** Classify only the runtime's actual outcome. A successful call is
+     * not proof that the original was fully analyzed and organized. */
+    enum class ImageOutcome { COMPLETE, REVIEW, FAILED, DEFERRED, INTERRUPTED }
+
+    fun imageOutcome(result: Map<String, Any>): ImageOutcome {
+        val state = result["automation_state"]?.toString()
+        val workflow = result["workflow"] as? Map<*, *>
+        val organization = result["organization"] as? Map<*, *>
+        val route = organization?.get("status")?.toString()
+        return when {
+            result["status"] == "interrupted" -> ImageOutcome.INTERRUPTED
+            ((result["automation_skipped"] as? Number)?.toInt() ?: 0) > 0 -> ImageOutcome.DEFERRED
+            result["ok"] != true || state == "retry_required" ||
+                (organization?.get("ok") == false &&
+                    route !in setOf("skipped", "unchanged", "waiting_for_knowledge")) -> ImageOutcome.FAILED
+            state == "review_pending" || workflow?.get("queued_for_review") == true ||
+                route == "review_required_unverified_qwen" -> ImageOutcome.REVIEW
+            state == "waiting_for_knowledge" || route == "waiting_for_knowledge" -> ImageOutcome.DEFERRED
+            state == "complete" -> ImageOutcome.COMPLETE
+            else -> ImageOutcome.DEFERRED
+        }
+    }
+
+    /** Preserve existing durable terminal states and watchdog semantics;
+     * incomplete intake never certifies the entire catalogue as processed. */
+    fun finishStatus(total: Int, attempted: Int, failed: Int, deferred: Int, cataloguePrepared: Boolean): String =
+        when {
+            attempted != total || !cataloguePrepared -> "interrupted"
+            failed > 0 || deferred > 0 -> "completed_with_errors"
+            attempted == 0 -> "no_work"
+            else -> "completed"
+        }
+
     fun decide(readiness: Map<String, Any>): Decision = when {
         readiness["ready"] == true -> Decision.RUN
         readiness["deferred_knowledge_reconciliation"] == true -> Decision.WAIT_FOR_KNOWLEDGE

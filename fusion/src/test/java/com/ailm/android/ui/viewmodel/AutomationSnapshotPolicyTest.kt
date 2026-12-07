@@ -25,6 +25,18 @@ class AutomationSnapshotPolicyTest {
         assertEquals(0, merged["automation_processed"])
     }
 
+    @Test fun newerGenerationWinsEvenWhenWallClockMovesBackwards() {
+        val previous = mapOf<String, Any>("automation_generation" to 4L,
+            "automation_updated_at_ms" to 200L, "automation_status" to "completed", "automation_processed" to 12)
+        val newRun = mapOf<String, Any>("automation_generation" to 5L,
+            "automation_updated_at_ms" to 100L, "automation_status" to "queued", "automation_processed" to 0)
+        val merged = AutomationSnapshotPolicy.merge(previous, newRun)
+        assertEquals("queued", merged["automation_status"])
+        assertEquals(0, merged["automation_processed"])
+        assertEquals(merged, AutomationSnapshotPolicy.merge(merged, previous))
+        assertEquals(merged, AutomationSnapshotPolicy.merge(merged, previous - "automation_generation"))
+    }
+
     @Test fun failedStatusReadDoesNotEraseLastObservedState() {
         val current = mapOf<String, Any>("automation_updated_at_ms" to 200L,
             "automation_status" to "running", "automation_processed" to 9)

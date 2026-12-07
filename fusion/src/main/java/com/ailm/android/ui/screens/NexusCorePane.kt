@@ -171,12 +171,20 @@ private fun NexusAutomationActivity(vm:AppViewModel,onRoute:(String)->Unit,activ
                         "queued"->"Processing queued"
                         "pausing"->"Finishing current file"
                         "paused"->"Processing paused"
-                        "completed"->if(total==0)"No eligible artwork in last run" else "Processing complete"
+                        "completed"->when {
+                            info["automation_catalog_prepared"] == false -> "Catalogue preparation incomplete"
+                            total == 0 && processed == 0 -> "No eligible artwork in last run"
+                            processed != total || failed > 0 || deferred > 0 -> "Unresolved processing"
+                            count("review") > 0 -> "Processing pass finished; Review pending"
+                            completed > 0 -> "Processing complete"
+                            else -> "No completed artwork"
+                        }
                         "no_work"->"No eligible artwork"
                         "completed_with_errors"->"Finished with unresolved files"
                         "failed","blocked"->"Needs attention"
                         "stopped"->"Processing stopped"
-                        "interrupted"->"Processing interrupted"
+                        "interrupted"->if(info["automation_catalog_prepared"]==false)
+                            "Catalogue reconciliation pending" else "Processing interrupted"
                         else->"Automatic organisation"
                     },style=MaterialTheme.typography.titleLarge,fontWeight=FontWeight.Medium)
                     if(total>0)Text("$processed of $total attempted",style=MaterialTheme.typography.bodySmall,
@@ -235,7 +243,7 @@ private fun NexusAutomationActivity(vm:AppViewModel,onRoute:(String)->Unit,activ
             }
         }
         val message=info["automation_message"]?.toString().orEmpty()
-        val latest=if(running)message else state.lastActionMessage?.takeIf{it.isNotBlank()}?:message
+        val latest=message.takeIf{it.isNotBlank()}?:state.lastActionMessage.orEmpty()
         if(latest.isNotBlank())item{
             Text(latest,style=MaterialTheme.typography.bodyMedium,color=MaterialTheme.colorScheme.onSurfaceVariant)
         }

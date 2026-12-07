@@ -80,6 +80,31 @@ class AutomationStartPolicyTest {
             AutomationStartPolicy.decide(mapOf("ready" to false,
                 "missing_stages" to listOf("native_visual_tagger"))))
     }
+    @Test fun unfinishedRecognitionIsNeverCountedAsOrganizedArtwork() {
+        val waiting = mapOf<String, Any>("ok" to true, "automation_state" to "waiting_for_knowledge",
+            "organization" to mapOf("ok" to true, "status" to "waiting_for_knowledge"))
+        assertEquals(AutomationStartPolicy.ImageOutcome.DEFERRED, AutomationStartPolicy.imageOutcome(waiting))
+        assertEquals(AutomationStartPolicy.ImageOutcome.DEFERRED, AutomationStartPolicy.imageOutcome(mapOf("ok" to true)))
+        assertEquals(AutomationStartPolicy.ImageOutcome.REVIEW, AutomationStartPolicy.imageOutcome(
+            mapOf("ok" to true, "automation_state" to "review_pending")))
+        assertEquals(AutomationStartPolicy.ImageOutcome.COMPLETE, AutomationStartPolicy.imageOutcome(
+            mapOf("ok" to true, "automation_state" to "complete")))
+        assertEquals(AutomationStartPolicy.ImageOutcome.INTERRUPTED, AutomationStartPolicy.imageOutcome(
+            mapOf("ok" to false, "status" to "interrupted", "automation_state" to "retry_required")))
+        assertEquals(AutomationStartPolicy.ImageOutcome.FAILED, AutomationStartPolicy.imageOutcome(
+            mapOf("ok" to true, "automation_state" to "complete",
+                "organization" to mapOf("ok" to false, "status" to "move_failed"))))
+    }
+
+    @Test fun catalogueAndCounterEvidenceRequiredForCompletion() {
+        assertEquals("interrupted", AutomationStartPolicy.finishStatus(0, 0, 0, 0, false))
+        assertEquals("interrupted", AutomationStartPolicy.finishStatus(12, 0, 0, 0, true))
+        assertEquals("interrupted", AutomationStartPolicy.finishStatus(12, 13, 0, 0, true))
+        assertEquals("completed_with_errors", AutomationStartPolicy.finishStatus(12, 12, 0, 4, true))
+        assertEquals("no_work", AutomationStartPolicy.finishStatus(0, 0, 0, 0, true))
+        assertEquals("completed", AutomationStartPolicy.finishStatus(12, 12, 0, 0, true))
+    }
+
     @Test fun readyPrecedenceAvoidsStaleDeferMarker() {
         assertEquals(AutomationStartPolicy.Decision.RUN,
             AutomationStartPolicy.decide(mapOf("ready" to true,
