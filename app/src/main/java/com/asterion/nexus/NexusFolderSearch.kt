@@ -398,7 +398,7 @@ private fun searchPreview(match:FolderMatch):Bitmap?{
         if(match.book){
             if(warm==null)value=try{
                 runInterruptible(Dispatchers.IO){
-                    ReaderCovers.load(context,match.uri,match.name,match.size,match.modified,match.objectId)
+                    NexusBookCovers.load(context,match.uri,match.name,match.size,match.modified,match.objectId)
                 }
             }catch(cancelled:CancellationException){throw cancelled}
             catch(_:Exception){null}

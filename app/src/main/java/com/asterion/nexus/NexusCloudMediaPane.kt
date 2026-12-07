@@ -834,7 +834,7 @@ private fun cloudPreview(
         if(book){
             if(warm==null)value=try{
                 runInterruptible(dispatcher){
-                    ReaderCovers.load(context,item.uri,item.name,item.size,item.modified,item.objectId)
+                    NexusBookCovers.load(context,item.uri,item.name,item.size,item.modified,item.objectId)
                 }
             }catch(cancelled:CancellationException){throw cancelled}catch(_:Exception){null}
             catch(_:OutOfMemoryError){null}

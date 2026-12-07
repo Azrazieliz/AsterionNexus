@@ -1250,7 +1250,7 @@ internal object NexusContentThumbnail {
 
     fun load(context:android.content.Context,item:NexusRegistry.Item):Bitmap?{
         if(!item.mime.startsWith("image/")&&!item.mime.startsWith("video/")&&!item.mime.startsWith("audio/")&&
-            !item.mime.contains("pdf")&&!item.mime.contains("comic")&&!item.mime.contains("epub"))return null
+            !item.mime.contains("pdf")&&!item.mime.contains("comic")&&!item.mime.contains("epub")&&!NexusRarBook.supported(item.mime))return null
         return runCatching{
             val selected=NexusRegistry(context).findLocation(item.locationId,item.sha256)
                 ?:throw java.io.IOException("Selected catalogue location no longer exists")
@@ -1292,12 +1292,7 @@ internal object NexusContentThumbnail {
                     }
                 }
             }else if(NexusRarBook.supported(item.mime)){
-                NexusCloudRetention.openRar(context,item).use{archive->
-                    if(archive.count()==0)null else{
-                        val first=archive.page(0)
-                        sampledImage(context){first.inputStream()}
-                    }
-                }
+                NexusCloudRetention.openRar(context,item,true).use(NexusBookCovers::raster)
             }else if(item.mime.contains("comic")){
                 com.openlocal.office.core.BookArchive(context,uri,false).use{archive->
                     if(archive.imageCount()==0)null else{

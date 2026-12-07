@@ -482,7 +482,7 @@ private fun HomeCloudMediaTile(entry:FgTeraboxSearchIndex.HomeMedia,onRead:(Uri,
         if(entry.kind in setOf("book","comic","pdf")){
             if(warm==null)value=try{
                 kotlinx.coroutines.runInterruptible(Dispatchers.IO){
-                    com.openlocal.office.core.ReaderCovers.load(context,uri,entry.name,entry.size,entry.modified,entry.objectId)
+                    NexusBookCovers.load(context,uri,entry.name,entry.size,entry.modified,entry.objectId)
                 }
             }catch(cancelled:CancellationException){throw cancelled}catch(_:Exception){null}
             catch(_:OutOfMemoryError){null}
@@ -583,7 +583,7 @@ private fun ContinuationPreview(entry:NexusRegistry.Continuation,video:Boolean,e
                     }
                     else {
                         val revision=entry.identity().split(':').takeIf{it.size==4&&it[0]==file.scope}
-                        com.openlocal.office.core.ReaderCovers.load(context,uri,entry.name(),file.size,
+                        NexusBookCovers.load(context,uri,entry.name(),file.size,
                             revision?.get(3)?.toLongOrNull()?:0L,revision?.get(1).orEmpty())
                     }
                 }else {

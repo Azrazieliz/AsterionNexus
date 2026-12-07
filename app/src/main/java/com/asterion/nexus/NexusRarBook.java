@@ -123,9 +123,15 @@ public final class NexusRarBook implements Closeable {
     }
 
     public static NexusRarBook scopedCloud(Context context,Uri source)throws Exception{
+        return scopedCloud(context,source,Long.MAX_VALUE);
+    }
+    public static NexusRarBook scopedCloudCover(Context context,Uri source)throws Exception{
+        return scopedCloud(context,source,24L*1024*1024);
+    }
+    private static NexusRarBook scopedCloud(Context context,Uri source,long budget)throws Exception{
         FgTeraboxDocumentsProvider.ScopedFile file=FgTeraboxDocumentsProvider.scopedFile(source);
         FgTeraboxClient client=FgTeraboxClient.forScope(context,file.scope);
-        CloudChannel channel=new CloudChannel(client,file);
+        CloudChannel channel=new CloudChannel(client,file,budget);
         try{
             preflight(channel,file.size);
             channel.setPosition(0);
@@ -138,6 +144,58 @@ public final class NexusRarBook implements Closeable {
         }catch(Exception failure){channel.close();throw failure;}
     }
 
+    /** Read a granted seekable Android document without a library import. */
+    public static NexusRarBook scopedDocument(Context context,Uri source)throws Exception{
+        if(!"content".equals(source.getScheme()))throw new IOException("A granted document URI is required");
+        android.os.ParcelFileDescriptor fd=context.getContentResolver().openFileDescriptor(source,"r");
+        if(fd==null)throw new IOException("Document unavailable");
+        DescriptorChannel channel=new DescriptorChannel(fd);
+        try{
+            final long size=channel.size();
+            preflight(channel,size);
+            channel.setPosition(0);
+            Archive opened=new Archive((archive,previous)->previous!=null?null:new Volume(){
+                @Override public SeekableReadOnlyByteChannel getChannel(){return channel;}
+                @Override public long getLength(){return size;}
+                @Override public Archive getArchive(){return archive;}
+            },archiveOptions());
+            return new NexusRarBook(opened);
+        }catch(Exception failure){channel.close();throw failure;}
+    }
+    private static final class DescriptorChannel implements SeekableReadOnlyByteChannel{
+        private final android.os.ParcelFileDescriptor.AutoCloseInputStream input;
+        private final java.nio.channels.FileChannel channel;
+        DescriptorChannel(android.os.ParcelFileDescriptor fd){
+            input=new android.os.ParcelFileDescriptor.AutoCloseInputStream(fd);channel=input.getChannel();
+        }
+        long size()throws IOException{return channel.size();}
+        @Override public long getPosition()throws IOException{return channel.position();}
+        @Override public void setPosition(long pos)throws IOException{
+            if(pos<0||pos>size())throw new IOException("RAR seek outside document");
+            channel.position(pos);
+        }
+        @Override public int read()throws IOException{
+            byte[] one=new byte[1];return read(one,0,1)<0?-1:one[0]&255;
+        }
+        @Override public int read(byte[] out,int offset,int length)throws IOException{
+            if(offset<0||length<0||offset>out.length-length)throw new IndexOutOfBoundsException();
+            if(length==0)return 0;
+            java.nio.ByteBuffer target=java.nio.ByteBuffer.wrap(out,offset,length);
+            int total=0;
+            while(target.hasRemaining()){
+                if(Thread.currentThread().isInterrupted())throw new InterruptedIOException("RAR read cancelled");
+                int n=channel.read(target);
+                if(n<0)break;
+                if(n==0)throw new IOException("Incomplete RAR read");
+                total+=n;
+            }
+            return total==0?-1:total;
+        }
+        @Override public int readFully(byte[] out,int length)throws IOException{
+            return read(out,0,length)==length?length:-1;
+        }
+        @Override public void close()throws IOException{input.close();}
+    }
     private static final class CloudChannel implements SeekableReadOnlyByteChannel {
         private static final int BLOCK=256*1024;
         private final FgTeraboxClient client;
@@ -145,12 +203,13 @@ public final class NexusRarBook implements Closeable {
         private final Map<Long,byte[]> blocks=new LinkedHashMap<Long,byte[]>(8,0.75f,true){
             @Override protected boolean removeEldestEntry(Map.Entry<Long,byte[]> eldest){return size()>8;}
         };
-        private long position;
+        private long position,received;
+        private final long budget;
         private boolean closed;
 
-        private CloudChannel(FgTeraboxClient client,FgTeraboxDocumentsProvider.ScopedFile file){
+        private CloudChannel(FgTeraboxClient client,FgTeraboxDocumentsProvider.ScopedFile file,long budget){
             this.client=client;
-            this.file=file;
+            this.file=file;this.budget=budget;
         }
         private byte[] block(long offset)throws IOException{
             if(closed||Thread.currentThread().isInterrupted())throw new InterruptedIOException("RAR read cancelled");
@@ -158,8 +217,10 @@ public final class NexusRarBook implements Closeable {
             byte[] cached=blocks.get(offset);
             if(cached!=null)return cached;
             int expected=(int)Math.min(BLOCK,file.size-offset);
+            if(expected<=0||expected>budget-received)throw new IOException("Selective RAR read budget exceeded");
             try{
                 byte[] bytes=client.readRange(file.path,offset,expected);
+                received+=bytes.length;
                 client.requireScope(file.scope);
                 if(bytes.length!=expected)throw new EOFException("Incomplete RAR byte range");
                 blocks.put(offset,bytes);
@@ -234,6 +295,15 @@ public final class NexusRarBook implements Closeable {
     public int count(){return pages.size();}
     public String mime(int index){return pages.get(index).mime;}
     public String name(int index){return pages.get(index).name;}
+    public int coverIndex(){
+        for(int i=0;i<pages.size();i++){
+            String base=pages.get(i).name.substring(pages.get(i).name.lastIndexOf('/')+1)
+                .toLowerCase(Locale.ROOT);
+            String stem=base.substring(0,base.lastIndexOf('.'));
+            if(stem.equals("cover")||stem.startsWith("cover-")||stem.startsWith("cover_")||stem.startsWith("cover "))return i;
+        }
+        return 0;
+    }
     public synchronized byte[] page(int index)throws Exception{
         require(!closed&&index>=0&&index<pages.size(),"Comic page unavailable");
         Page page=pages.get(index);long expected=page.header.getFullUnpackSize();

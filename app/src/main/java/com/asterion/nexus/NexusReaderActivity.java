@@ -401,14 +401,12 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
                 NexusRarBook opened;
                 if(com.openlocal.office.core.FgTeraboxDocumentsProvider.AUTHORITY.equals(source.getAuthority())){
                     opened=NexusRarBook.scopedCloud(this,source);
-                }else{
-                    if(!NexusArchiveOperation.available(this,source))
-                        throw new IOException("Open a verified CBR original");
+                }else if(NexusArchiveOperation.available(this,source)){
                     NexusRegistry registry=new NexusRegistry(this);
                     NexusRegistry.Item original=registry.find(source.getLastPathSegment());
                     if(original==null)throw new IOException("CBR source verification failed");
                     opened=NexusCloudRetention.openRar(this,original);
-                }
+                }else opened=NexusRarBook.scopedDocument(this,source);
                 if(readerClosed||Thread.currentThread().isInterrupted()){opened.close();return;}
                 rar=opened;count=opened.count();
             } else if(mode==7){
@@ -492,6 +490,7 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
             byte[] buf=new byte[32768];int n;
             while((n=input.read(buf))!=-1){
                 if(Thread.currentThread().isInterrupted())throw new InterruptedIOException("Reader cancelled");
+                if(n==0)throw new IOException("Incomplete document read");
                 if(n>limit-out.size())throw new IOException("Document exceeds 24 MiB safety limit");
                 out.write(buf,0,n);
             }

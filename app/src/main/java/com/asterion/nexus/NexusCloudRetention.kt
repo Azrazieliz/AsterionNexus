@@ -120,12 +120,15 @@ object NexusCloudRetention{
         throw SourceUnavailable(failure)
     }
 
-    @JvmStatic fun openRar(context:Context,item:NexusRegistry.Item):NexusRarBook{
+    @JvmStatic fun openRar(context:Context,item:NexusRegistry.Item):NexusRarBook=openRar(context,item,false)
+    internal fun openRar(context:Context,item:NexusRegistry.Item,cover:Boolean):NexusRarBook{
+        fun openCloud(remote:NexusRegistry.RemoteLocation)=if(cover)NexusRarBook.scopedCloudCover(context,uri(remote))
+            else NexusRarBook.scopedCloud(context,uri(remote))
         val registry=NexusRegistry(context)
         if(item.sourceKind=="cloud-verified"){
             val exact=registry.exactVerifiedCloudLocation(item)?:throw SourceUnavailable()
             requireRemote(context,exact)
-            return NexusRarBook.scopedCloud(context,uri(exact))
+            return openCloud(exact)
         }
         if(registry.localPresent(item))try{
             check(registry.verifyOriginal(item)){"CBR source verification failed"}
@@ -138,7 +141,7 @@ object NexusCloudRetention{
         for(remote in recorded){
             try{requireRemote(context,remote)}
             catch(error:Exception){failure=error;continue}
-            try{return NexusRarBook.scopedCloud(context,uri(remote))}
+            try{return openCloud(remote)}
             catch(error:Exception){archiveError=error}
         }
         archiveError?.let{throw IOException("Could not read the verified TeraBox CBR original",it)}
