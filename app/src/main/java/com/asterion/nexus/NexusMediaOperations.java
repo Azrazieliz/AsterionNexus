@@ -19,11 +19,6 @@ public final class NexusMediaOperations {
     private static void require(boolean value,String reason)throws IOException{
         if(!value)throw new IOException(reason);
     }
-    private static File checked(NexusRegistry registry,NexusRegistry.Item item)throws IOException{
-        File file=registry.original(item);
-        require(registry.verifyOriginal(item),"Recorded original SHA-256 mismatch");
-        return file;
-    }
     private static void checkStop()throws InterruptedIOException{
         if(Thread.currentThread().isInterrupted())throw new InterruptedIOException("Operation cancelled");
     }
@@ -63,8 +58,8 @@ public final class NexusMediaOperations {
         return row;
     }
     public static JSONObject inspect(Context context,NexusRegistry.Item item)throws Exception{
-        NexusRegistry registry=new NexusRegistry(context);
-        File file=checked(registry,item);
+        try(NexusCloudRetention.ProcessingFile original=NexusCloudRetention.processingFile(context,item,Thread.currentThread()::isInterrupted)){
+        File file=original.getFile();
         JSONObject report=new JSONObject().put("version",1).put("source_sha256",item.sha256)
             .put("source_bytes",item.length).put("mime",item.mime)
             .put("parser","Android native ImageDecoder/MediaExtractor/MediaMetadataRetriever")
@@ -143,10 +138,12 @@ public final class NexusMediaOperations {
                 }finally{r.release();}
             }
         }else throw new IOException("No supported native media parser");
-        require(registry.verifyOriginal(item),"Source changed during inspection");
+        checkStop();
+        require(NexusOriginalStore.matches(file,item.length,item.sha256),"Source changed during inspection");
         report.put("coverage","Representative decode/packet probes only; not full decoder validation");
         write(new File(receipts(context),item.sha256+"-inspection-v1.json"),report);
         return report;
+        }
     }
     private static long parse(String value){
         try{return Long.parseLong(value);}catch(Exception e){return -1;}
@@ -163,7 +160,6 @@ public final class NexusMediaOperations {
         String outputMime=mime(format);
         String identity=NexusDerivativePolicy.identity(item.sha256,operation,maxSide,format,quality,timestampUs);
         NexusRegistry registry=new NexusRegistry(context);
-        File source=checked(registry,item);
         File receipt=new File(receipts(context),NexusOriginalStore.sourceKey(identity)+".json");
         if(receipt.isFile()&&receipt.length()<65536){
             JSONObject prior=new JSONObject(new String(java.nio.file.Files.readAllBytes(receipt.toPath()),StandardCharsets.UTF_8));
@@ -177,7 +173,8 @@ public final class NexusMediaOperations {
         JSONObject journal=new JSONObject().put("version",1).put("source_sha256",item.sha256)
             .put("operation",operation).put("max_side",maxSide).put("format",format)
             .put("quality",quality).put("requested_us",timestampUs).put("state","PROCESSING");
-        try{
+        try(NexusCloudRetention.ProcessingFile original=NexusCloudRetention.processingFile(context,item,Thread.currentThread()::isInterrupted)){
+            File source=original.getFile();
             write(receipt,journal);
             registry.job(identity,"RECEIVING",0,null);
             checkStop();
@@ -188,6 +185,7 @@ public final class NexusMediaOperations {
                     NexusDerivativePolicy.Size s=NexusDerivativePolicy.fit(info.getSize().getWidth(),info.getSize().getHeight(),maxSide);
                     decoder.setTargetSize(s.width,s.height);decoder.setAllocator(ImageDecoder.ALLOCATOR_SOFTWARE);
                     decoder.setTargetColorSpace(ColorSpace.get(ColorSpace.Named.SRGB));
+                    decoder.setOnPartialImageListener(error->false);
                 });
             }else{
                 require(item.mime.startsWith("video/"),"Video required");
@@ -204,6 +202,7 @@ public final class NexusMediaOperations {
                     journal.put("frame_selection","closest sync frame; not exact timestamp");
                 }finally{r.release();}
             }
+            checkStop();
             require(bitmap!=null&&bitmap.getWidth()>0&&bitmap.getHeight()>0,"Decoded bitmap unavailable");
             require((long)bitmap.getWidth()*bitmap.getHeight()<=NexusDerivativePolicy.MAX_PIXELS
                 &&Math.max(bitmap.getWidth(),bitmap.getHeight())<=maxSide,"Decoded image exceeds output bounds");
@@ -226,7 +225,9 @@ public final class NexusMediaOperations {
             try{require(readback.getWidth()==width&&readback.getHeight()==height,"Readback geometry mismatch");}
             finally{readback.recycle();}
             String sha=hash(output);
-            require(registry.verifyOriginal(item),"Source changed during generation");
+            checkStop();
+            require(NexusOriginalStore.matches(source,item.length,item.sha256),"Source changed during generation");
+            checkStop();
             registry.job(identity,"VERIFIED",output.length(),null);
             NexusRegistry.Item result;
             try(InputStream in=new FileInputStream(output)){

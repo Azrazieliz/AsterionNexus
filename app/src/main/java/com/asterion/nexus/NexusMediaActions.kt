@@ -10,22 +10,62 @@ import java.util.concurrent.Executors
 /** Contextual operation sheet. All output is an independent registered item. */
 object NexusMediaActions {
     private val worker=Executors.newSingleThreadExecutor()
-    private fun item(activity:Activity,uri:Uri):NexusRegistry.Item =
-        NexusRegistry(activity).find(uri.lastPathSegment)
+    private fun item(activity:Activity,uri:Uri):NexusRegistry.Item{
+        val registry=NexusRegistry(activity)
+        require(NexusArchiveOperation.available(activity,uri)){"Verified original URI required"}
+        val sha=uri.lastPathSegment
+        val location=uri.getQueryParameter("location")
+        return (if(location!=null)registry.findLocation(location.toLong(),sha) else registry.find(sha))
             ?:throw IllegalStateException("Verified original unavailable")
+    }
+    /** Resolve the exact user-selected cloud object, not another location
+     * with the same hash. Reuse an existing verified identity if possible. */
+    fun withSelectedCloud(activity:Activity,uri:Uri,title:String,mime:String,open:(Uri)->Unit){
+        operation(activity,"Preparing original","Checking selected TeraBox file",work={
+            val context=activity.applicationContext
+            val remote=NexusCloudIdentity.selected(context,uri)
+            val registry=NexusRegistry(context)
+            val known=NexusCloudIdentity.knownForSelected(context,uri,remote)
+            val existing=known?.let{
+                registry.findSourceIdentity("cloud-verified",remote.account,"terabox:"+remote.account+":"+remote.fsId)
+                    ?.takeIf{item->item.sha256==it&&registry.exactVerifiedCloudLocation(item)?.let{loc->
+                        loc.path==remote.path&&loc.length==remote.bytes&&loc.md5==remote.md5
+                    }==true}
+            }
+            val verified=existing?:NexusCloudIdentity.verifySelected(context,uri,title,mime,remote,
+                {Thread.currentThread().isInterrupted}){_,_->}
+            NexusLibraryProvider.uriForItem(context,verified)
+        }){result->result.onSuccess(open).onFailure{
+            message(activity,"Original unavailable",it.message.orEmpty().take(240))
+        }}
+    }
+    private fun <T> operation(a:Activity,title:String,description:String,work:()->T,onResult:(Result<T>)->Unit){
+        val stopped=java.util.concurrent.atomic.AtomicBoolean(false)
+        val progress=AlertDialog.Builder(a).setTitle(title).setMessage(description).setCancelable(false)
+            .setNegativeButton("Stop",null).show()
+        val future=worker.submit{
+            val result=runCatching{
+                if(stopped.get()||Thread.currentThread().isInterrupted)throw java.io.InterruptedIOException("Operation cancelled")
+                work()
+            }
+            a.runOnUiThread{
+                if(!active(a)||stopped.get())return@runOnUiThread
+                progress.dismiss();onResult(result)
+            }
+        }
+        progress.getButton(AlertDialog.BUTTON_NEGATIVE).setOnClickListener{
+            stopped.set(true);future.cancel(true);progress.dismiss()
+            android.widget.Toast.makeText(a,"Stop requested; any verified output already committed is retained",android.widget.Toast.LENGTH_SHORT).show()
+        }
+    }
     private fun active(a:Activity)=!a.isFinishing&&!a.isDestroyed
     private fun message(a:Activity,title:String,body:String){
         if(active(a))AlertDialog.Builder(a).setTitle(title).setMessage(body)
             .setPositiveButton("Close",null).show()
     }
     fun inspect(activity:Activity,uri:Uri){
-        val progress=AlertDialog.Builder(activity).setTitle("Inspect media")
-            .setMessage("Checking source and representative media data").setCancelable(false).show()
-        worker.execute{
-            val result=runCatching{NexusMediaOperations.inspect(activity.applicationContext,item(activity,uri))}
-            activity.runOnUiThread{
-                if(!active(activity))return@runOnUiThread
-                progress.dismiss()
+        operation(activity,"Inspect media","Checking source and representative media data",
+            work={NexusMediaOperations.inspect(activity.applicationContext,item(activity,uri))}){result->
                 result.onSuccess{report->
                     val summary=StringBuilder("Source SHA-256 verified\n")
                     val image=report.optJSONObject("image")
@@ -53,42 +93,30 @@ object NexusMediaActions {
                             message(activity,"Technical report",report.toString(2))
                         }.show()
                 }.onFailure{message(activity,"Inspection incomplete",it.message.orEmpty().take(240))}
-            }
         }
     }
     fun audio(activity:Activity,uri:Uri){
-        val progress=AlertDialog.Builder(activity).setTitle("Inspect audio tracks")
-            .setMessage("Checking the original").setCancelable(false).show()
-        worker.execute{
-            val tracks=runCatching{NexusAudioExtraction.tracks(activity.applicationContext,item(activity,uri))}
-            activity.runOnUiThread{
-                if(!active(activity))return@runOnUiThread
-                progress.dismiss()
-                tracks.onSuccess{available->
-                    if(available.isEmpty()){message(activity,"Audio extraction","No supported AAC track. Original retained.");return@onSuccess}
-                    AlertDialog.Builder(activity).setTitle("Select audio track")
-                        .setItems(available.map{it.description}.toTypedArray()){_,which->
-                            val selected=available[which]
-                            val processing=AlertDialog.Builder(activity).setTitle("Extracting AAC")
-                                .setMessage("Preserving and verifying every packet").setCancelable(false).show()
-                            worker.execute{
-                                val result=runCatching{NexusAudioExtraction.extract(activity.applicationContext,item(activity,uri),selected.index)}
-                                activity.runOnUiThread{
-                                    if(active(activity)){
-                                        processing.dismiss()
-                                        result.onSuccess{output->
-                                            worker.execute{NexusCloudPublication.enqueueIfConnected(activity.applicationContext,output)}
-                                            AlertDialog.Builder(activity).setTitle("Verified audio output")
-                                                .setMessage(output.displayName+"\nOriginal retained.")
-                                                .setPositiveButton("Open"){_,_->NexusFileOpen.open(activity,NexusLibraryProvider.uriFor(activity,output.sha256),output.mime,output.displayName)}
-                                                .setNegativeButton("Close",null).show()
-                                        }.onFailure{message(activity,"Extraction incomplete",it.message.orEmpty().take(240))}
-                                    }
-                                }
-                            }
-                        }.setNegativeButton("Cancel",null).show()
-                }.onFailure{message(activity,"Audio unavailable",it.message.orEmpty().take(240))}
-            }
+        operation(activity,"Inspect audio tracks","Checking selected original",
+            work={NexusAudioExtraction.tracks(activity.applicationContext,item(activity,uri))}){tracks->
+            tracks.onSuccess{available->
+                if(available.isEmpty()){message(activity,"Audio extraction","No supported AAC track. Original retained.");return@onSuccess}
+                AlertDialog.Builder(activity).setTitle("Select audio track")
+                    .setItems(available.map{it.description}.toTypedArray()){_,which->
+                        val selected=available[which]
+                        operation(activity,"Extract audio","Preserving and verifying every packet",work={
+                            val output=NexusAudioExtraction.extract(activity.applicationContext,item(activity,uri),selected.index)
+                            NexusCloudPublication.enqueueIfConnected(activity.applicationContext,output)
+                            output
+                        }){result->
+                            result.onSuccess{output->
+                                AlertDialog.Builder(activity).setTitle("Verified audio output")
+                                    .setMessage(output.displayName+"\nOriginal retained.")
+                                    .setPositiveButton("Open"){_,_->NexusFileOpen.open(activity,NexusLibraryProvider.uriForItem(activity,output),output.mime,output.displayName)}
+                                    .setNegativeButton("Close",null).show()
+                            }.onFailure{message(activity,"Extraction incomplete",it.message.orEmpty().take(240))}
+                        }
+                    }.setNegativeButton("Cancel",null).show()
+            }.onFailure{message(activity,"Audio unavailable",it.message.orEmpty().take(240))}
         }
     }
     fun derivative(activity:Activity,uri:Uri,type:String){
@@ -139,21 +167,18 @@ object NexusMediaActions {
                 val max=sizes[size.selectedItemPosition].toInt()
                 val q=if(extension=="jpg")quality.progress+1 else 100
                 dialog.dismiss()
-                val progress=AlertDialog.Builder(activity).setTitle("Creating verified output")
-                    .setMessage("Original will remain unchanged").setCancelable(false).show()
-                worker.execute{
-                    val result=runCatching{NexusMediaOperations.derive(activity.applicationContext,item(activity,uri),
-                        if(poster)"poster" else "resize",max,extension,q,seconds*1000000)}
-                    activity.runOnUiThread{
-                        if(!active(activity))return@runOnUiThread
-                        progress.dismiss()
+                operation(activity,"Creating verified output","Original will remain unchanged",work={
+                    val output=NexusMediaOperations.derive(activity.applicationContext,item(activity,uri),
+                        if(poster)"poster" else "resize",max,extension,q,seconds*1000000)
+                    NexusCloudPublication.enqueueIfConnected(activity.applicationContext,output)
+                    output
+                }){result->
                         result.onSuccess{output->
                             AlertDialog.Builder(activity).setTitle("Verified output")
                                 .setMessage(output.displayName+"\n"+android.text.format.Formatter.formatFileSize(activity,output.length)+"\nOriginal retained.")
                                 .setPositiveButton("Open"){_,_->NexusFileOpen.open(activity,NexusLibraryProvider.uriFor(activity,output.sha256),output.mime,output.displayName)}
                                 .setNegativeButton("Close",null).show()
                         }.onFailure{message(activity,"Output not completed",it.message.orEmpty().take(240))}
-                    }
                 }
             }
         }

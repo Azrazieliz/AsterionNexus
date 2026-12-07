@@ -28,9 +28,8 @@ public final class NexusAudioExtraction {
         catch(Exception e){ex.release();throw new IOException("Unable to parse media",e);}
     }
     public static List<Track> tracks(Context context,NexusRegistry.Item item)throws IOException{
-        NexusRegistry registry=new NexusRegistry(context);
-        File source=registry.original(item);
-        require(registry.verifyOriginal(item),"Original hash mismatch");
+        try(NexusCloudRetention.ProcessingFile input=NexusCloudRetention.processingFile(context,item,Thread.currentThread()::isInterrupted)){
+        File source=input.getFile();
         ArrayList<Track> result=new ArrayList<>();
         MediaExtractor ex=open(source);
         try{
@@ -45,6 +44,7 @@ public final class NexusAudioExtraction {
             }
         }finally{ex.release();}
         return result;
+        }
     }
     private static final class Evidence{
         long count,last=-1,first=-1;
@@ -97,8 +97,6 @@ public final class NexusAudioExtraction {
     }
     public static synchronized NexusRegistry.Item extract(Context context,NexusRegistry.Item item,int track)throws Exception{
         NexusRegistry registry=new NexusRegistry(context);
-        File source=registry.original(item);
-        require(registry.verifyOriginal(item),"Original hash mismatch");
         String identity="nexus-aac-extraction-v1:"+item.sha256+":"+track;
         File root=new File(context.getFilesDir(),"nexus-media-receipts");
         require(root.isDirectory()||root.mkdirs()||root.isDirectory(),"Receipt storage unavailable");
@@ -114,9 +112,10 @@ public final class NexusAudioExtraction {
             .put("track",track).put("operation","lossless_aac_remux").put("state","PROCESSING");
         File output=null;
         registry.job(identity,"QUEUED",0,null);
-        try{
+        try(NexusCloudRetention.ProcessingFile original=NexusCloudRetention.processingFile(context,item,Thread.currentThread()::isInterrupted)){
+            File source=original.getFile();
             write(receipt,journal);
-            output=File.createTempFile("nexus-audio-",".m4a",context.getCacheDir());
+            output=File.createTempFile("nexus-audio-"".m4a",context.getCacheDir());
             registry.job(identity,"RECEIVING",0,null);
             MediaExtractor ex=open(source);
             MediaFormat format;
@@ -141,7 +140,9 @@ public final class NexusAudioExtraction {
                 require(expected.count==actual.count&&MessageDigest.isEqual(expected.hash.digest(),actual.hash.digest()),
                     "Audio packet or relative timestamp readback mismatch");
             }finally{verify.release();}
-            require(registry.verifyOriginal(item),"Source changed during extraction");
+            if(Thread.currentThread().isInterrupted())throw new InterruptedIOException("Extraction cancelled");
+            require(NexusOriginalStore.matches(source,item.length,item.sha256),"Source changed during extraction");
+            if(Thread.currentThread().isInterrupted())throw new InterruptedIOException("Extraction cancelled");
             registry.job(identity,"VERIFIED",output.length(),null);
             NexusRegistry.Item result;
             try(InputStream input=new FileInputStream(output)){

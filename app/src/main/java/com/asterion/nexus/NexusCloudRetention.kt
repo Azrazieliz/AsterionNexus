@@ -170,6 +170,7 @@ object NexusCloudRetention{
                         if(stop.asBoolean||Thread.currentThread().isInterrupted)throw InterruptedIOException("Original intake cancelled")
                         val count=input.read(buffer)
                         if(count<0)break
+                        if(count==0)throw IOException("Incomplete zero-length original read")
                         if(count>item.length-received)throw IOException("Original size changed")
                         output.write(buffer,0,count)
                         received+=count

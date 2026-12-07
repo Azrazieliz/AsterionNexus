@@ -417,13 +417,19 @@ object NexusFileDetails {
                 }
             }
         }
-        if(NexusArchiveOperation.available(activity,uri)&&
+        if((NexusArchiveOperation.available(activity,uri)||uri.authority==FgTeraboxDocumentsProvider.AUTHORITY)&&
             (type.startsWith("image/")||type.startsWith("video/")||type.startsWith("audio/"))){
+            fun mediaAction(action:(Uri)->Unit){
+                dialog.dismiss()
+                if(uri.authority==FgTeraboxDocumentsProvider.AUTHORITY)
+                    NexusMediaActions.withSelectedCloud(activity,uri,title?:"Media",type,action)
+                else action(uri)
+            }
             body.addView(android.widget.Button(activity).apply{
                 text="Media inspection"
-                setOnClickListener{NexusMediaActions.inspect(activity,uri)}
+                setOnClickListener{mediaAction{NexusMediaActions.inspect(activity,it)}}
             })
-            if(type.startsWith("video/")){
+            if(type.startsWith("video/")&&NexusArchiveOperation.available(activity,uri)){
                 body.addView(android.widget.Button(activity).apply{
                     text="Edit video / transcode"
                     setOnClickListener{NexusVideoEditActivity.open(activity,listOfNotNull(uri.lastPathSegment),title.orEmpty())}
@@ -432,13 +438,13 @@ object NexusFileDetails {
             if(type.startsWith("video/")||type.startsWith("audio/")){
                 body.addView(android.widget.Button(activity).apply{
                     text="Extract audio track"
-                    setOnClickListener{NexusMediaActions.audio(activity,uri)}
+                    setOnClickListener{mediaAction{NexusMediaActions.audio(activity,it)}}
                 })
             }
             if(type.startsWith("image/")||type.startsWith("video/")){
                 body.addView(android.widget.Button(activity).apply{
                     text=if(type.startsWith("video/"))"Extract video frame" else "Resize or convert"
-                    setOnClickListener{NexusMediaActions.derivative(activity,uri,type)}
+                    setOnClickListener{mediaAction{NexusMediaActions.derivative(activity,it,type)}}
                 })
             }
         }
