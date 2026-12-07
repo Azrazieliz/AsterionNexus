@@ -132,6 +132,10 @@ object SourceIndexPanel {
                 (AdaptiveProviderRouting.modules[site.area]?:site.area)+
                 ". Existing files and download history remain. No automatic download is started.")
             .setNegativeButton("Cancel",null)
+            .setNeutralButton("Connect account"){_,_->
+                a.startActivity(Intent(a,SiteLoginActivity::class.java)
+                    .putExtra(SiteLoginActivity.EXTRA_URL,site.url))
+            }
             .setPositiveButton("Adapt"){_,_->
                 Toast.makeText(a,"Checking website original routes",Toast.LENGTH_SHORT).show()
                 thread(name="nexus-adapt-registered-provider"){
@@ -635,8 +639,10 @@ object SourceIndexPanel {
                 if(AdaptiveProviderActions.canRepair(site))
                     root.addView(ui.action(a,"Adapt downloads",false){
                         adaptRegistered(a,site){
-                            statusDialog.dismiss()
-                            showStatus(a,areas,label)
+                            if(statusDialog.isShowing){
+                                statusDialog.dismiss()
+                                showStatus(a,areas,label)
+                            }
                         }
                     },ui.lp(a,5))
                 return root

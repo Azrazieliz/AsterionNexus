@@ -141,6 +141,36 @@ class AdaptiveProviderEngineTest {
         assertEquals(setOf(media.url), evidence.probed.toSet())
     }
 
+    @Test fun learnsSelectedDirectVideoFromStructuredPublisherMetadata(){
+        evidence.pages[first]="""<script type="application/ld+json">{"@graph":[
+            {"@type":"WebPage","url":"$first","mainEntity":{"@type":"VideoObject",
+              "contentUrl":"/published?id=11","embedUrl":"https://other.example/embed",
+              "thumbnailUrl":"/thumbnail.jpg"}},
+            {"@type":"VideoObject","url":"$second","contentUrl":"/unrelated.mp4"}
+            ]}</script>"""
+        val scoped=AdaptiveProviderEngine(evidence,"VIDEOS"){AdaptiveProviderUrl.sameProvider(root,it)}
+        val result=scoped.catalog(first,emptyList())
+        assertEquals(MediaKind.VIDEO,result.recipe.kind)
+        val selected=scoped.album(first,first,listOf(result.recipe),allowRepair=false)
+        assertEquals("${root}published?id=11",selected.originals.single().candidate.url)
+        assertEquals(setOf("${root}published?id=11"),evidence.probed.toSet())
+        evidence.pages[first]="""<script type="application/ld+json">
+            {"@type":"VideoObject","url":"$first","embedUrl":"/player",
+            "thumbnailUrl":"/thumbnail.jpg"}</script>"""
+        assertThrows(AdapterException::class.java){scoped.catalog(first,emptyList())}
+    }
+
+    @Test fun strictPreflightRejectsIncompleteLearnedRouteRatherThanQuietlyRelearning(){
+        evidence.layout("grid","shots","/originals")
+        val initial=engine.catalog(root,emptyList()).recipe
+        evidence.layout("grid","revised","/published")
+        assertThrows(AdapterException::class.java){
+            engine.album(root,first,listOf(initial),allowRepair=false)
+        }
+        assertEquals("${root}published/first.jpg",
+            engine.album(root,first,listOf(initial)).originals.single().candidate.url)
+    }
+
     @Test fun verifiesRenderedDetailsWhenStaticCandidatesFailOrOmitOriginals() {
         evidence.layout("grid", "shots", "/expired")
         evidence.invalid += setOf("${root}expired/first.jpg", "${root}expired/second.jpg")
@@ -302,7 +332,9 @@ class AdaptiveProviderEngineTest {
                 val format=candidate.fileFormat?:return null
                 return AdaptiveOriginal(candidate,format.mime,expectedBytes=10_000)
             }
-            return AdaptiveOriginal(candidate, "image/jpeg", 1600, 1000, 10_000)
+            return if(candidate.kind==MediaKind.VIDEO)
+                AdaptiveOriginal(candidate,"video/mp4",expectedBytes=10_000)
+            else AdaptiveOriginal(candidate, "image/jpeg", 1600, 1000, 10_000)
         }
     }
 }

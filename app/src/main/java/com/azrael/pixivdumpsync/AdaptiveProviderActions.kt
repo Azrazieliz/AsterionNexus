@@ -98,13 +98,21 @@ internal object AdaptiveProviderActions {
             check(current.area==site.area && current.adapter==site.adapter &&
                 current.historyEpoch==site.historyEpoch){"Website registration changed; reopen its controls"}
             val adapter=AdaptiveGalleryAdapter(context.applicationContext)
-            val catalog=adapter.catalog(current.url,requestedArea=current.area,progress=progress,forceRepair=true)
-            check(AdaptiveProviderRouting.accepts(current.area,catalog.kind,catalog.fileArea)){
-                "Provider did not expose a verified original in its selected module"
+            val catalog=adapter.repairCatalog(current.url,current.area,progress)
+            val entries=try{
+                check(AdaptiveProviderRouting.accepts(current.area,catalog.kind,catalog.fileArea)){
+                    "Provider did not expose a verified original in its selected module"
+                }
+                progress("Saving verified download procedure")
+                index(context,catalog,current.area,register=true,repairExpected=current)
+                    ?:error("Website registration changed during adaptation")
+            }catch(failure:Exception){
+                if(catalog.repairChanged)try{
+                    com.azrael.galleryflow.AdaptiveRecipeHistory.rollbackRepair(context,
+                        catalog.entity.stableId,catalog.version,catalog.repairPrevious)
+                }catch(rollback:Exception){failure.addSuppressed(rollback)}
+                throw failure
             }
-            progress("Saving verified download procedure")
-            val entries=index(context,catalog,current.area,register=true,repairExpected=current)
-                ?:error("Website registration changed during adaptation")
             ensureTransferEntity(context,catalog.entity)
             if(current.adapter!=ADAPTER)SiteRunControl.stop(context,current.url)
             // Preserve the owner's existing site Sync choice, but no longer

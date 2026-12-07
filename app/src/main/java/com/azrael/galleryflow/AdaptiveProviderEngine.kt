@@ -81,12 +81,13 @@ internal class AdaptiveProviderEngine(
     fun album(
         root: String,
         address: String,
-        saved: List<AdaptiveRecipe>
+        saved: List<AdaptiveRecipe>,
+        allowRepair:Boolean=true
     ): AdaptiveAlbum {
         val page = evidence.page(address)
         var incomplete: CandidateCountMismatch? = null
         fun verifyAlbum(document: Document): AdaptiveAlbum? = try {
-            findAlbum(root,document,saved.filter(::allowed))
+            findAlbum(root,document,saved.filter(::allowed),allowRepair)
         } catch (failure: CandidateCountMismatch) {
             incomplete = failure
             null
@@ -157,7 +158,8 @@ internal class AdaptiveProviderEngine(
     private fun findAlbum(
         root: String,
         page: Document,
-        saved: List<AdaptiveRecipe>
+        saved: List<AdaptiveRecipe>,
+        allowRepair:Boolean
     ): AdaptiveAlbum? {
         var mismatch: CandidateCountMismatch? = null
         fun complete(recipe: AdaptiveRecipe): AdaptiveAlbum? = try {
@@ -169,6 +171,10 @@ internal class AdaptiveProviderEngine(
         for (recipe in saved) {
             val complete = complete(recipe)
             if (complete != null) return complete
+        }
+        if(!allowRepair){
+            mismatch?.let{throw it}
+            return null
         }
         val listingSelector = saved.firstOrNull()?.listingSelector
         val corroborating = if (listingSelector == null) null else {
@@ -291,8 +297,10 @@ internal class AdaptiveProviderEngine(
             .groupingBy { it }.eachCount().entries.sortedByDescending { it.value }.take(8)
         for ((scope, _) in imageScopes) yield(AdaptiveRecipe(null, "$scope img", MediaKind.IMAGE))
         if (imageScopes.isNotEmpty()) yield(AdaptiveRecipe(null, "main img, article img", MediaKind.IMAGE))
-        if (page.selectFirst(STRUCTURED) != null)
+        if (page.selectFirst(STRUCTURED) != null){
             yield(AdaptiveRecipe(null, STRUCTURED, MediaKind.IMAGE))
+            yield(AdaptiveRecipe(null, STRUCTURED_VIDEO, MediaKind.VIDEO))
+        }
         if (page.selectFirst(EXPLICIT_LINKS) != null)
             yield(AdaptiveRecipe(null, EXPLICIT_LINKS, MediaKind.IMAGE))
         for (kind in listOf(MediaKind.ARCHIVE, MediaKind.VIDEO)) {
@@ -368,6 +376,8 @@ internal class AdaptiveProviderEngine(
         }
         if (rule.originalSelector == STRUCTURED)
             return structuredImages(page).distinctBy { mediaIdentity(it.url) }.take(MAX_ALBUM_ORIGINALS + 1)
+        if(rule.originalSelector==STRUCTURED_VIDEO)
+            return structuredVideos(page).distinctBy{mediaIdentity(it.url)}.singleOrNull()?.let(::listOf).orEmpty()
         val found = page.select(rule.originalSelector).asSequence().filterNot(::ignored)
             .mapNotNull { node ->
                 when (rule.kind) {
@@ -421,6 +431,59 @@ internal class AdaptiveProviderEngine(
                     (node.hasAttr("download")||node.hasAttr("data-download-url")||
                         node.attr("rel").split(Regex("\\s+")).contains("original"))
         }
+
+    /**
+     * Learn an explicitly published selected VideoObject's file URL rather
+     * than an iframe, related video, thumbnail, or arbitrary script string.
+     * The transport must still verify that contentUrl serves real video bytes.
+     * Several distinct declared originals are ambiguous, not a reason to
+     * download whichever happens to be first.
+     */
+    private fun structuredVideos(page:Document):List<AdaptiveCandidate>{
+        fun objects(value:Any?):List<JSONObject> = when(value){
+            is JSONObject->listOf(value)
+            is JSONArray->(0 until minOf(value.length(),MAX_ALBUM_ORIGINALS+1))
+                .mapNotNull{value.optJSONObject(it)}
+            else->emptyList()
+        }
+        fun typed(record:JSONObject,type:String):Boolean{
+            val declared=record.opt("@type")
+            return declared==type||declared is JSONArray&&
+                (0 until minOf(declared.length(),16)).any{declared.optString(it)==type}
+        }
+        fun selected(record:JSONObject):Boolean{
+            val ref=record.opt("mainEntityOfPage")
+            val identity=when(ref){
+                is JSONObject->ref.optString("@id").ifBlank{ref.optString("url")}
+                is String->ref
+                else->record.optString("url").ifBlank{record.optString("@id")}
+            }
+            return AdaptiveProviderUrl.resolve(page.location(),identity)==page.location()
+        }
+        val videos=mutableListOf<AdaptiveCandidate>()
+        for(script in page.select(STRUCTURED).take(12)){
+            val raw=script.data()
+            if(raw.length !in 2..200_000)continue
+            val roots=objects(runCatching{JSONTokener(raw).nextValue()}.getOrNull())
+            val records=roots.flatMap{listOf(it)+objects(it.opt("@graph"))}
+            for(record in records){
+                if(!selected(record))continue
+                val items=when{
+                    typed(record,"VideoObject")->listOf(record)
+                    typed(record,"WebPage")||typed(record,"ItemPage")->
+                        objects(record.opt("mainEntity")).filter{typed(it,"VideoObject")}
+                    else->emptyList()
+                }
+                for(item in items){
+                    if(item.optString("name").contains("trailer",true)||
+                        item.optString("name").contains("preview",true))continue
+                    val rawUrl=item.opt("contentUrl") as? String?:continue
+                    media(rawUrl,page.location(),MediaKind.VIDEO)?.let{videos+=it}
+                }
+            }
+        }
+        return videos
+    }
 
     private fun structuredImages(page: Document): List<AdaptiveCandidate> {
         fun objects(value: Any?): List<JSONObject> = when (value) {
@@ -548,6 +611,7 @@ internal class AdaptiveProviderEngine(
         private const val MAX_ALBUM_PAGES = 20
         private const val MAX_ALBUM_ORIGINALS = 160
         private const val STRUCTURED = "script[type=application/ld+json]"
+        private const val STRUCTURED_VIDEO = "@selected-video-jsonld"
         private const val EXCLUDED = "nav,header,footer,aside,.related,.recommendations,.preview,.trailer,.teaser,.ads,.advertisement,[data-ad]"
         private val CSS_TOKEN = Regex("[A-Za-z_][A-Za-z0-9_-]{0,60}")
         private val ORIGINAL_ATTRIBUTES = listOf("data-full-src", "data-full", "data-original", "data-orig-file", "data-zoom-image")

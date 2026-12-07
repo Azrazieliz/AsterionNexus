@@ -20,16 +20,20 @@ internal class AdaptiveGalleryAdapter(private val context: Context) : SourceAdap
         val version: Long,
         val samples: Int,
         val fileArea: String? = null,
-        val routes:Map<String,AdaptiveRecipe>
+        val routes:Map<String,AdaptiveRecipe>,
+        val repairPrevious:AdaptiveRecipeHistory.Snapshot?=null,
+        val repairChanged:Boolean=false
     )
 
     fun catalog(
         seed: String,
         page: String? = null,
         requestedArea:String?=null,
-        progress: (String) -> Unit = {},
-        forceRepair:Boolean=false
-    ): IndexedCatalog = catalogInternal(seed,page,{!Thread.currentThread().isInterrupted},progress,requestedArea,forceRepair)
+        progress: (String) -> Unit = {}
+    ): IndexedCatalog = catalogInternal(seed,page,{!Thread.currentThread().isInterrupted},progress,requestedArea)
+
+    fun repairCatalog(seed:String,requestedArea:String,progress:(String)->Unit={}):IndexedCatalog=
+        catalogInternal(seed,null,{!Thread.currentThread().isInterrupted},progress,requestedArea,forceRepair=true)
 
     private fun catalogInternal(
         seed: String,
@@ -58,18 +62,17 @@ internal class AdaptiveGalleryAdapter(private val context: Context) : SourceAdap
             progress("Verifying complete selected original route")
             val sample=result.entries.firstOrNull()?:throw AdapterException("No original selection found")
             val recipe=result.routes.getValue(sample.url)
-            val selected=engine.album(canonical,sample.url,listOf(recipe))
-            check(selected.originals.isNotEmpty()&&selected.recipe.kind==recipe.kind&&
-                selected.recipe.fileArea==recipe.fileArea){"Learned procedure did not reproduce a complete selection"}
+            val selected=engine.album(canonical,sample.url,listOf(recipe),allowRepair=false)
+            check(selected.originals.isNotEmpty()&&selected.recipe==recipe){
+                "Learned procedure did not reproduce a complete selection"
+            }
         }
         val stored=AdaptiveRecipeHistory.verifiedCatalog(context,id,canonical,snapshot,
-            result.recipe,result.routes.values.toList(),result.samples)
-        if(forceRepair)check(stored.current==result.recipe){
-            "A newer provider procedure was installed; reopen the website and retry"
-        }
+            result.recipe,result.routes.values.toList(),result.samples,requireExpected=forceRepair)
         val entity = SourceEntity(source, id, result.title, canonical, "site")
         return IndexedCatalog(entity,result.entries,result.next,result.recipe.kind,stored.revision,
-            result.samples,result.recipe.fileArea,result.routes)
+            result.samples,result.recipe.fileArea,result.routes,
+            snapshot.takeIf{forceRepair},forceRepair&&stored.revision!=snapshot?.revision)
     }
 
     override fun enumerateGalleries(entity: SourceEntity): Sequence<GalleryRef> = sequence {
@@ -184,9 +187,12 @@ internal object AdaptiveRecipeHistory {
 
     @Synchronized fun verifiedCatalog(
         context:Context,id:String,seed:String,expected:Snapshot?,
-        recipe:AdaptiveRecipe,observed:List<AdaptiveRecipe>,samples:Int
+        recipe:AdaptiveRecipe,observed:List<AdaptiveRecipe>,samples:Int,
+        requireExpected:Boolean=false
     ):Snapshot{
         val latest=read(context,id)
+        if(requireExpected&&latest?.revision!=expected?.revision)
+            throw AdapterException("A newer provider procedure was installed; reopen the website and retry")
         if(latest!=null&&latest.revision!=expected?.revision)return latest
         val previous=if(latest?.current==recipe)latest?.previous else latest?.current
         // Bound rollback history per family, not globally: a later audio
@@ -197,13 +203,31 @@ internal object AdaptiveRecipeHistory {
         if(latest!=null&&latest.current==recipe&&latest.previous==previous&&
             latest.alternatives==alternatives)return latest
         val value=Snapshot(seed,(latest?.revision?:0)+1,recipe,previous,samples,alternatives)
-        val encoded=JSONObject().put("seed",seed).put("revision",value.revision)
-            .put("current",encode(recipe)).put("samples",samples)
-        value.previous?.let{encoded.put("previous",encode(it))}
-        encoded.put("alternatives",org.json.JSONArray().apply{alternatives.forEach{put(encode(it))}})
-        check(context.getSharedPreferences(FILE, Context.MODE_PRIVATE).edit()
-            .putString(id, encoded.toString()).commit()) { "Verified provider procedure could not be saved" }
+        save(context,id,value)
         return value
+    }
+
+    /** If registration did not commit, restore only the precise recipe
+     * revision written by this repair; never overwrite another worker's
+     * verified update. Keep revisions monotonic when restoring a prior recipe. */
+    @Synchronized fun rollbackRepair(context:Context,id:String,installed:Long,prior:Snapshot?):Boolean{
+        val latest=read(context,id)?:return false
+        if(latest.revision!=installed)return false
+        if(prior==null){
+            check(context.getSharedPreferences(FILE,Context.MODE_PRIVATE).edit().remove(id).commit()){
+                "Unadopted provider procedure could not be removed"
+            }
+        }else save(context,id,prior.copy(revision=latest.revision+1))
+        return true
+    }
+
+    private fun save(context:Context,id:String,value:Snapshot){
+        val encoded=JSONObject().put("seed",value.seed).put("revision",value.revision)
+            .put("current",encode(value.current)).put("samples",value.samples)
+        value.previous?.let{encoded.put("previous",encode(it))}
+        encoded.put("alternatives",org.json.JSONArray().apply{value.alternatives.forEach{put(encode(it))}})
+        check(context.getSharedPreferences(FILE,Context.MODE_PRIVATE).edit()
+            .putString(id, encoded.toString()).commit()) { "Verified provider procedure could not be saved" }
     }
 
     private fun encode(recipe: AdaptiveRecipe): JSONObject = JSONObject()
