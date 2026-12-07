@@ -262,11 +262,12 @@ internal object NexusCorpusSnapshots {
         val id=state.getString("id")
         val query=state.getJSONObject("query")
         validateQuery(scope,query)
+        val migrationOnly=query.optBoolean("legacyMigration")
         stopIfNeeded(c,state,stop)
         val temporary=buildingFile(c,id)
         val sourceRegistry=NexusRegistry(c)
         val sourceHelper=sourceRegistry.corpusReadHelper()
-        val fusionHelper=if(scope.canonicalRead){
+        val fusionHelper=if(scope.canonicalRead&&!migrationOnly){
             P.require(c.getDatabasePath("ailm_android.sqlite").isFile,"UNAVAILABLE","Existing Fusion database unavailable")
             LocalDatabase(c)
         }else null
@@ -278,13 +279,20 @@ internal object NexusCorpusSnapshots {
         val historical=baseline(c,ownerOf(state),scope,query)
         val assetDigest=MessageDigest.getInstance("SHA-256")
         val taxonomyDigest=MessageDigest.getInstance("SHA-256")
-        var taxonomyRevision="not-authorized"
+        var taxonomyRevision=if(migrationOnly)"migration-source-only" else "not-authorized"
         try{
             val out=createSnapshotDb(temporary);snapshot=out
             val reg=sourceHelper.readableDatabase;source=reg
             readTransaction(reg)
             val knowledge=fusionHelper?.let{
                 val db=it.readableDatabase;fusionDb=db;readTransaction(db);NexusCorpusFusion(db)
+            }
+            if(migrationOnly){
+                val file=c.getDatabasePath("ailm_android.sqlite")
+                P.require(file.isFile,"INCOMPLETE","Existing Fusion migration source unavailable")
+                val flags=if(Build.VERSION.SDK_INT>=35)SQLiteDatabase.OPEN_READONLY else SQLiteDatabase.OPEN_READWRITE
+                val db=SQLiteDatabase.openDatabase(file.path,null,flags or SQLiteDatabase.NO_LOCALIZED_COLLATORS)
+                fusionDb=db;readTransaction(db)
             }
             out.beginTransaction()
             try{
@@ -318,6 +326,7 @@ internal object NexusCorpusSnapshots {
                     }
                     migrationRevision=P.hex(migrationDigest.digest())
                 }
+                if(!migrationOnly){
                 val rows=if(scope.kind=="terabox")reg.rawQuery(
                     "SELECT r.fs_id,r.path,r.remote_md5,r.sha256,r.bytes,o.mime,r.verified_at,f.score,f.updated_at "+
                         "FROM remote_locations r JOIN remote_content_proofs p ON p.account=r.account AND p.fs_id=r.fs_id "+
@@ -396,6 +405,7 @@ internal object NexusCorpusSnapshots {
                         assetCount++
                     }
                 }
+                }
                 if(historical!=null){
                     open(c,historical.pin.getString("id")).use{old->
                         changeCount=compareSnapshots(old,out,0L,{stopIfNeeded(c,state,stop)}){encoded,index->
@@ -414,7 +424,8 @@ internal object NexusCorpusSnapshots {
         }finally{
             fusionDb?.let{if(it.inTransaction())it.endTransaction()}
             source?.let{if(it.inTransaction())it.endTransaction()}
-            fusionHelper?.close();sourceHelper.close();snapshot?.close()
+            if(migrationOnly)fusionDb?.close() else fusionHelper?.close()
+            sourceHelper.close();snapshot?.close()
         }
         stopIfNeeded(c,state,stop)
         val revision=P.digest(P.hex(assetDigest.digest())+":"+taxonomyRevision+(migrationRevision?.let{":"+it}?:""))
@@ -425,7 +436,7 @@ internal object NexusCorpusSnapshots {
             .put("grant",UUID.randomUUID().toString()+UUID.randomUUID().toString())
             .put("purposes",state.getJSONArray("purposes"))
             .put("expiresAtEpochMs",minOf(scope.expires,state.getLong("retainUntil"),now+P.LEASE))
-            .put("coverage",if(scope.kind=="device-tree")"verified-device-source-receipts" else "registered-verified-originals")
+            .put("coverage",if(migrationOnly)"legacy-canonical-migration-records-only" else if(scope.kind=="device-tree")"verified-device-source-receipts" else "registered-verified-originals")
         if(migrationRevision!=null)pin.put("migrationRevision",migrationRevision).put("migrationCount",migrationCount)
         if(historical!=null)pin.put("baselineRevision",historical.pin.getString("revision"))
         synchronized(this){
@@ -546,6 +557,7 @@ internal object NexusCorpusSnapshots {
         val taxonomy=kind=="taxonomy";val migration=kind=="migration"
         if(taxonomy||migration)P.require(lease.scope.canonicalRead,"PERMISSION","Canonical read access was not approved")
         if(migration)P.require(pin.has("migrationRevision"),"PERMISSION","This snapshot does not contain approved migration records")
+        if(taxonomy)P.require(!pin.has("migrationRevision"),"UNSUPPORTED","Read the exact migration pages from this migration-only snapshot")
         val count=when{taxonomy->lease.state.getLong("taxonomyCount");migration->pin.getLong("migrationCount");else->pin.getLong("assetCount")}
         val first=P.ordinal(pin,lease.state.getString("cursorSecret"),kind,body.opt("cursor"))
         val limit=P.integer(body,"limit",1,P.MAX_PAGE.toLong()).toInt()

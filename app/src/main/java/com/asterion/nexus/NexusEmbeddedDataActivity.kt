@@ -99,9 +99,9 @@ class NexusEmbeddedDataActivity:ComponentActivity(){
                 items(pins,key={it.getString("id")}){pin->
                     Card(Modifier.fillMaxWidth()){
                         Column(Modifier.padding(10.dp)){
-                            Text("Pinned "+pin.getLong("assetCount")+" verified originals")
-                            Text("Revision "+pin.getString("revision").take(16))
                             if(pin.has("migrationRevision"))Text("Legacy source records: "+pin.getLong("migrationCount")+" (not yet migrated)")
+                            else Text("Pinned "+pin.getLong("assetCount")+" verified originals")
+                            Text("Revision "+pin.getString("revision").take(16))
                             TextButton(enabled=!busy,onClick={work{
                                 withContext(Dispatchers.IO){host.call("release",JSONObject().put("snapshot",pin))}
                                 pins=pins.filterNot{it.getString("id")==pin.getString("id")}
