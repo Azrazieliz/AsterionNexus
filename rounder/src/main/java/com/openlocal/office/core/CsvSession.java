@@ -71,6 +71,7 @@ public final class CsvSession {
         return new CsvSession(rows,separators,charset,Arrays.copyOf(bytes,offset),preferred==null?"\r\n":preferred,cells);
     }
     public int rowCount(){return rows.size();}
+    public int columnsInRow(int row){return rows.get(row).size();}
     public int columnCount(){int max=0;for(List<String> row:rows)max=Math.max(max,row.size());return max;}
     public String get(int row,int col){
         if(row<0||row>=rows.size())return "";
@@ -84,7 +85,7 @@ public final class CsvSession {
         while(rows.size()<=row){
             if(!separators.isEmpty()&&separators.get(separators.size()-1).isEmpty())
                 separators.set(separators.size()-1,preferredSeparator);
-            rows.add(new ArrayList<>());separators.add(terminal?preferredSeparator:"");
+            rows.add(new ArrayList<>(List.of("")));cellCount++;separators.add(terminal?preferredSeparator:"");
         }
         List<String> fields=rows.get(row);
         while(fields.size()<=col){fields.add("");cellCount++;}

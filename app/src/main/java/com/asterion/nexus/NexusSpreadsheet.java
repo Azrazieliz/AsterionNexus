@@ -149,7 +149,18 @@ public final class NexusSpreadsheet {
     }
     private static String tag(String local,String qualified){return local.isEmpty()?qualified:local;}
     private void parseWorkbook(byte[] raw)throws Exception{
-        parseWorkbook(raw,null);
+        // Share the inherited native workbook engine with the editor. The
+        // separately authorized canonical character-workbook import below
+        // retains its own stricter selected-sheet schema.
+        com.openlocal.office.core.XlsxSession session=com.openlocal.office.core.XlsxSession.open(raw);
+        for(int i=0;i<session.sheetCount();i++){
+            Sheet sheet=new Sheet(session.sheetName(i));sheets.add(sheet);
+            for(var cell:session.entries(i)){
+                if(Thread.currentThread().isInterrupted())throw new InterruptedIOException("Spreadsheet cancelled");
+                if(!cell.display().isEmpty()||!cell.formula().isEmpty())
+                    put(sheet,cell.row()+1,cell.column()+1,cell.display(),cell.formula());
+            }
+        }
     }
     private void parseWorkbook(byte[] raw,String selected)throws Exception{
         Map<String,byte[]> parts=unzip(raw);
@@ -276,28 +287,16 @@ public final class NexusSpreadsheet {
             throw new SAXException("Duplicate cell coordinate");
     }
     private void parseCsv(byte[] raw)throws Exception{
-        String text=StandardCharsets.UTF_8.newDecoder().onMalformedInput(CodingErrorAction.REPORT)
-            .onUnmappableCharacter(CodingErrorAction.REPORT).decode(ByteBuffer.wrap(raw)).toString();
-        if(text.startsWith("\ufeff"))text=text.substring(1);
+        com.openlocal.office.core.CsvSession session=com.openlocal.office.core.CsvSession.parse(raw);
         Sheet sheet=new Sheet("CSV");sheets.add(sheet);
-        int row=1,col=1;boolean quoted=false,closed=false,started=false;
-        StringBuilder field=new StringBuilder();
-        for(int i=0;i<text.length();i++){
-            char c=text.charAt(i);
-            if(quoted){
-                if(c=='"'){
-                    if(i+1<text.length()&&text.charAt(i+1)=='"'){field.append('"');i++;}
-                    else{quoted=false;closed=true;}
-                }else field.append(c);
-            }else if(c==','||c=='\r'||c=='\n'){
-                put(sheet,row,col++,field.toString(),"");field.setLength(0);started=false;closed=false;
-                if(c!=','){if(c=='\r'&&i+1<text.length()&&text.charAt(i+1)=='\n')i++;row++;col=1;}
-            }else if(c=='"'&&!started&&!closed){quoted=true;started=true;}
-            else{if(closed||c=='"')throw new IOException("Malformed CSV quoting");field.append(c);started=true;}
-            if(field.length()>32768)throw new IOException("CSV field limit");
+        for(int row=0;row<session.rowCount();row++){
+            if(Thread.currentThread().isInterrupted())throw new InterruptedIOException("CSV cancelled");
+            for(int col=0;col<session.columnsInRow(row);col++){
+                String value=session.get(row,col);
+                if(value.length()>32768)throw new IOException("CSV field limit");
+                put(sheet,row+1,col+1,value,"");
+            }
         }
-        if(quoted)throw new IOException("Unterminated quoted CSV field");
-        if(started||closed||col>1)put(sheet,row,col,field.toString(),"");
     }
     private void paginate()throws IOException{
         for(Sheet sheet:sheets){
