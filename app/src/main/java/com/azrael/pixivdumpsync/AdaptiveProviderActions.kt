@@ -20,6 +20,11 @@ internal object AdaptiveProviderRouting {
         MediaKind.ARCHIVE -> "CREATORS"
         MediaKind.FILE -> requireNotNull(fileArea).also{require(it in com.azrael.galleryflow.AdaptiveFileFormat.areas)}
     }
+    fun itemKind(kind:MediaKind):String=when(kind){
+        MediaKind.VIDEO->"provider_video"
+        MediaKind.FILE->"provider_file"
+        else->"provider_album"
+    }
     fun publicationCategory(kind:MediaKind,mime:String?=null):String=when(kind){
         MediaKind.VIDEO -> "videos"
         MediaKind.IMAGE -> "images"
@@ -39,7 +44,8 @@ internal object AdaptiveProviderActions {
         val revision: Long,
         val verifiedSelections: Int,
         val next: String?,
-        val area:String
+        val area:String,
+        val areas:Set<String> = entries.map{it.area}.toSet()
     )
 
     fun supports(address: String): Boolean {
@@ -83,7 +89,8 @@ internal object AdaptiveProviderActions {
         val page = AdaptiveGalleryAdapter(context.applicationContext).catalog(site.url, address)
         val entries = index(context, page, AdaptiveProviderRouting.area(page.kind,page.fileArea))
             ?: error("The provider is no longer registered")
-        return Enrollment(entries, page.version, page.samples, page.next,site.area)
+        return Enrollment(entries,page.version,page.samples,page.next,
+            entries.firstOrNull()?.area?:site.area)
     }
 
     fun scan(context: Context, source: IndexedSource, stop: () -> Boolean,
@@ -118,13 +125,16 @@ internal object AdaptiveProviderActions {
                       history:SourceIndexDb.AdaptiveHistoryStep?=null): List<IndexedItem>? {
         val provider = page.entity.canonicalUrl
         val stamp = System.currentTimeMillis()
-        val items = page.entries.map { item ->
-            IndexedItem(item.url, item.title, null, provider, area,
-                when(page.kind){MediaKind.VIDEO->VIDEO;MediaKind.FILE->FILE;else->ALBUM}, stamp, false)
+        val items=page.entries.map{item->
+            val recipe=page.routes.getValue(item.url)
+            IndexedItem(item.url,item.title,null,provider,
+                AdaptiveProviderRouting.area(recipe.kind,recipe.fileArea),
+                AdaptiveProviderRouting.itemKind(recipe.kind),stamp,false)
         }
         return SourceIndexDb(context).use { db ->
             if(!db.commitAdaptivePage(provider,page.entity.displayName,area,items,register,history,
-                    rootObserved=register,firstNext=page.next.takeIf{register}))null
+                    rootObserved=register,firstNext=page.next.takeIf{register},
+                    allowAdditionalAreas=true))null
             else db.admittedAdaptiveItems(provider,items.map{it.url})
         }
     }
@@ -151,7 +161,7 @@ internal object AdaptiveProviderActions {
         val registration=SourceIndexDb(context).use{db->
             val site=db.sources().singleOrNull{it.url==seed&&it.adapter==ADAPTER}
                 ?:error("The provider is no longer registered")
-            if(target!=null)check(db.admittedAdaptiveItems(seed,listOf(target)).singleOrNull()?.area==site.area){
+            if(target!=null)check(db.admittedAdaptiveItems(seed,listOf(target)).singleOrNull()!=null){
                 "The selected original is not registered in this provider's module"
             }
             site

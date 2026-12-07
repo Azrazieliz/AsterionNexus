@@ -172,6 +172,15 @@ internal object NexusAdaptiveProviderSimulation {
                 check(db.sources().single{it.url==seed}.area=="BOOKS")
                 check(db.adaptiveBrowsePage(seed,"BOOKS",0,25).single().url==first)
                 check(db.adaptiveBrowsePage(seed,"ARTWORK",0,25).isEmpty())
+                val model=seed+"model"
+                check(db.commitAdaptivePage(seed,"Book provider","ASSETS",listOf(item(model,"ASSETS")),
+                    history=SourceIndexDb.AdaptiveHistoryStep(registered.historyEpoch,next,null),
+                    allowAdditionalAreas=true))
+                check(db.sources().single{it.url==seed}.let{it.area=="BOOKS"&&it.historyComplete})
+                check(db.sourcesForArea("ASSETS").count{it.url==seed}==1)
+                check(db.adaptiveBrowsePage(seed,"BOOKS",0,25).single().url==first)
+                check(db.adaptiveBrowsePage(seed,"ASSETS",0,25).single().url==model)
+                check(db.adaptiveModuleCounts().getValue(seed)==mapOf("BOOKS" to 1,"ASSETS" to 1))
             }finally{
                 db.writableDatabase.delete("adaptive_history_pages","source=?",arrayOf(seed))
                 db.writableDatabase.delete("entries","source IN (?,?)",arrayOf(seed,native))

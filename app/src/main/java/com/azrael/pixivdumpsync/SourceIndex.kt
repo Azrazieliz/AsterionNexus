@@ -338,13 +338,15 @@ class SourceIndexDb(context:Context):
     internal fun commitAdaptivePage(
         url:String,name:String,area:String,items:List<IndexedItem>,
         register:Boolean=false,history:AdaptiveHistoryStep?=null,
-        rootObserved:Boolean=false,firstNext:String?=null
+        rootObserved:Boolean=false,firstNext:String?=null,
+        allowAdditionalAreas:Boolean=false
     ):Boolean{
         require(area in AdaptiveProviderRouting.areas)
         require(!rootObserved||register&&history==null)
         require(firstNext==null||rootObserved&&firstNext!=url&&
             com.azrael.galleryflow.AdaptiveProviderUrl.sameProvider(url,firstNext))
-        require(items.all{it.source==url && it.area==area &&
+        require(items.all{it.source==url&&it.area in AdaptiveProviderRouting.areas&&
+            (allowAdditionalAreas||it.area==area)&&
             it.kind in setOf("provider_album","provider_video","provider_file")})
         if(ProviderRetirement.isRetired(url))return false
         val db=writableDatabase
@@ -366,9 +368,11 @@ class SourceIndexDb(context:Context):
             if(state.adapter!=AdaptiveProviderActions.ADAPTER){
                 check(register && state.adapter=="generic"){"A native source already owns this provider"}
             }
-            if(!register&&state.area!=area)
+            if(!register&&!allowAdditionalAreas&&state.area!=area)
                 throw IllegalStateException("Provider page belongs to a different content module; retained ownership unchanged")
-            val promotedProvider=state.adapter!="adaptive"||state.area!=area
+            // Existing adaptive registrations have one physical identity and
+            // history cursor. The primary area is not a blanket item label.
+            val promotedProvider=state.adapter!="adaptive"
             if(promotedProvider){
                 // Old generic offsets or differently classified history
                 // cannot be resumed as the verified provider's page cursor.
@@ -386,23 +390,21 @@ class SourceIndexDb(context:Context):
                     "Provider catalogue repeated a previously committed pagination cursor"
                 }
             }
-            if(state.area!=area || state.adapter!=AdaptiveProviderActions.ADAPTER){
-                db.execSQL("""UPDATE sources SET area=?,adapter='adaptive' WHERE url=?""",arrayOf(area,url))
-                db.execSQL("""UPDATE entries SET area=CASE kind WHEN 'provider_video' THEN 'VIDEOS' ELSE ? END
-                    WHERE source=? AND kind IN ('provider_album','provider_video','provider_file')""",arrayOf(area,url))
+            if(promotedProvider){
+                db.execSQL("UPDATE sources SET area=?,adapter='adaptive' WHERE url=?",arrayOf(area,url))
             }
             var fresh=0
             for(item in items){
                 val row=ContentValues().apply{
                     put("url",item.url);put("source",url);put("title",item.title.take(220))
-                    put("area",area);put("kind",item.kind);put("discovered_at",item.discoveredAt)
+                    put("area",item.area);put("kind",item.kind);put("discovered_at",item.discoveredAt)
                     item.preview?.takeIf{it.isNotBlank()}?.let{put("preview",it)}
                 }
                 if(db.insertWithOnConflict("entries",null,row,SQLiteDatabase.CONFLICT_IGNORE)!=-1L){
                     fresh++
                 }else{
                     val route=ContentValues().apply{
-                        put("source",url);put("area",area);put("kind",item.kind)
+                        put("source",url);put("area",item.area);put("kind",item.kind)
                         put("title",item.title.take(220));put("discovery_only",0)
                         item.preview?.takeIf{it.isNotBlank()}?.let{put("preview",it)}
                     }
@@ -476,6 +478,27 @@ class SourceIndexDb(context:Context):
         }
         return rows
     }
+    /** A provider may have multiple verified module memberships, but
+     * scheduling always consumes one physical source and one cursor. */
+    internal fun adaptiveModuleCounts():Map<String,Map<String,Int>>{
+        val result=linkedMapOf<String,MutableMap<String,Int>>()
+        readableDatabase.rawQuery("""SELECT e.source,e.area,COUNT(*) FROM entries e
+            JOIN sources s ON s.url=e.source AND s.adapter='adaptive'
+            WHERE e.discovery_only=0 AND e.kind IN ('provider_album','provider_video','provider_file')
+            GROUP BY e.source,e.area""",null).use{c->
+            while(c.moveToNext())result.getOrPut(c.getString(0)){linkedMapOf()}[c.getString(1)]=c.getInt(2)
+        }
+        return result
+    }
+
+    internal fun sourcesForArea(area:String?):List<IndexedSource>{
+        val all=sources()
+        if(area==null||area=="ALL")return all
+        val membership=adaptiveModuleCounts()
+        return all.filter{it.area==area||
+            (it.adapter==AdaptiveProviderActions.ADAPTER&&membership[it.url]?.containsKey(area)==true)}
+    }
+
     fun update(url:String,cursor:String?,error:String?,count:Int,
                historyComplete:Boolean?=null){
         val v=ContentValues().apply{
@@ -1590,10 +1613,9 @@ object SourceIndex {
                     finishCheck(context,address,stamp)
                 }
             }
-            val all=SourceIndexDb(context).use{it.sources().filter{source->
+            val all=SourceIndexDb(context).use{it.sourcesForArea(area).filter{source->
                 source.enabled && SiteControls.any(context,source.url) &&
-                    source.adapter in catalogAdapters &&
-                    (area==null||area==source.area)
+                    source.adapter in catalogAdapters
             }}
             // Pending post details and original enqueue retries must keep
             // running even when no listing provider is currently active.
@@ -2104,9 +2126,19 @@ object SourceIndex {
     }.getOrDefault(false)
     fun status(context:Context,area:String):List<IndexedSource> =
         SourceIndexDb(context).use{db->
-            db.sources().filter{src->(area=="ALL"||src.area==area) &&
-                !ProviderRetirement.isRetired(src.url)}
+            val membership=if(area=="ALL")emptyMap() else db.adaptiveModuleCounts()
+            db.sourcesForArea(area).filter{!ProviderRetirement.isRetired(it.url)}.map{src->
+                if(area!="ALL"&&src.adapter==AdaptiveProviderActions.ADAPTER)
+                    src.copy(area=area,discovered=membership[src.url]?.get(area)?:0)
+                else src
+            }
         }
+    internal fun adaptiveAreas(context:Context):Set<String> = SourceIndexDb(context).use{db->
+        val active=db.sources().filter{it.adapter==AdaptiveProviderActions.ADAPTER&&
+            !ProviderRetirement.isRetired(it.url)}
+        val membership=db.adaptiveModuleCounts()
+        active.flatMap{listOf(it.area)+membership[it.url].orEmpty().keys}.toSet()
+    }
     data class NexusBrowsePage(val entries:List<IndexedItem>,val hasMore:Boolean)
     /** A raw look-ahead row prevents "Next" from opening a known empty page.
      * Retired records may leave a sparse page; they must never be shown. */

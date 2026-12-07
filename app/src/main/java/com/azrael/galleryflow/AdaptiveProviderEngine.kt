@@ -34,7 +34,8 @@ internal data class AdaptiveCatalog(
     val recipe: AdaptiveRecipe,
     val entries: List<AdaptiveCard>,
     val next: String?,
-    val samples: Int
+    val samples: Int,
+    val routes:Map<String,AdaptiveRecipe> = entries.associate{it.url to recipe}
 )
 internal data class AdaptiveAlbum(
     val title: String,
@@ -108,6 +109,18 @@ internal class AdaptiveProviderEngine(
             renderedDetails[card.url]?.let { yield(it) }
         }
         val title = title(page)
+        val selectors=(saved.mapNotNull{it.listingSelector}+listingSelectors(page)).distinct()
+        val groups=selectors.associateWith{cards(page,it)}.filterValues{it.isNotEmpty()}
+        val universe=groups.values.flatten().distinctBy{it.url}
+        if(universe.size>MAX_INDEXED_CARDS)
+            throw AdapterException("Provider catalogue exceeds the indexable page limit; no completion recorded")
+        val partitions=mutableListOf<AdaptiveCatalog>()
+        fun remember(selector:String,recipe:AdaptiveRecipe,rows:List<AdaptiveCard>,samples:Int):AdaptiveCatalog?{
+            val result=AdaptiveCatalog(title,recipe.copy(listingSelector=selector),rows,next(page),samples)
+            if(rows.size==universe.size)return result
+            partitions+=result
+            return null
+        }
         progress("Testing publisher media")
         for (recipe in saved) {
             val selector = recipe.listingSelector
@@ -115,24 +128,58 @@ internal class AdaptiveProviderEngine(
                 if (findVerified(page, recipe) != null)
                     return AdaptiveCatalog(title, recipe, listOf(AdaptiveCard(page.location(), title)), null, 1)
             } else {
-                val cards = cards(page, selector)
+                val cards = groups[selector].orEmpty()
                 val samples = sample(cards)
                 if (samples.isNotEmpty() && samples.all { card ->
                         detail(card).any { findVerified(it, recipe) != null }
                     })
-                    return AdaptiveCatalog(title, recipe, cards, next(page), samples.size)
+                    remember(selector,recipe,cards,samples.size)?.let{return it}
             }
         }
-        for (selector in listingSelectors(page)) {
-            val cards = cards(page, selector)
+        for ((selector,cards) in groups) {
+            if(partitions.any{it.recipe.listingSelector==selector})continue
             val samples = sample(cards)
             if (samples.isEmpty()) continue
             val recipe = detail(samples.first()).flatMap(::learnOriginal).firstOrNull { candidate ->
                 samples.drop(1).all { card -> detail(card).any { findVerified(it, candidate) != null } }
             } ?: continue
-            if (saved.isNotEmpty() && saved.none { it.kind == recipe.kind && it.fileArea == recipe.fileArea }) continue
-            return AdaptiveCatalog(title, recipe.copy(listingSelector = selector),
-                cards, next(page), samples.size)
+            // A verified catalogue may acquire new content families, but
+            // an existing single-item recipe must never be replaced by an
+            // unrelated catalogue or cover.
+            if(saved.isNotEmpty()&&saved.all{it.listingSelector==null})continue
+            remember(selector,recipe,cards,samples.size)?.let{return it}
+        }
+        if(universe.isNotEmpty()&&(saved.isEmpty()||saved.any{it.listingSelector!=null})){
+            // Separate publisher sections may use different extraction
+            // procedures. Only admit the union if every record is covered
+            // unambiguously. Small heterogeneous sections are resolved
+            // individually rather than inheriting the first sample's type.
+            val routes=linkedMapOf<String,AdaptiveRecipe>()
+            val ambiguous=hashSetOf<String>()
+            for(partition in partitions.sortedBy{it.entries.size}){
+                for(card in partition.entries){
+                    val old=routes[card.url]
+                    if(old==null)routes[card.url]=partition.recipe
+                    else if(old.kind!=partition.recipe.kind||old.fileArea!=partition.recipe.fileArea)
+                        ambiguous.add(card.url)
+                }
+            }
+            val unresolved=universe.filter{it.url !in routes||it.url in ambiguous}
+            for(card in unresolved){
+                val recipe=detail(card).flatMap(::learnOriginal).firstOrNull()
+                    ?:break
+                val selector=groups.entries.firstOrNull{(_,rows)->rows.any{it.url==card.url}}?.key
+                    ?:break
+                routes[card.url]=recipe.copy(listingSelector=selector)
+                ambiguous.remove(card.url)
+            }
+            if(routes.size==universe.size&&ambiguous.isEmpty()){
+                val primary=routes.getValue(universe.first().url)
+                return AdaptiveCatalog(title,primary,universe,next(page),detailPages.size,routes)
+            }
+            // Never replace an unresolved listing with a single banner
+            // original or claim a verified subset constitutes the page.
+            return null
         }
         // A catalog that has changed must still be a catalog. An unrelated
         // cover or video on the new home page must never replace its recipe.
@@ -530,7 +577,7 @@ internal class AdaptiveProviderEngine(
         private const val MAX_INDEXED_CARDS = 12_000
         private const val EXPLICIT_LINKS = "a[download][href], a[rel~=original][href]"
         private const val FILE_LINKS = EXPLICIT_LINKS + ",main a[href],article a[href],main [data-download-url],article [data-file-url]"
-        private const val MAX_CATALOG_SAMPLES = 8
+        private const val MAX_CATALOG_SAMPLES = 32
         private const val MAX_ALBUM_PAGES = 20
         private const val MAX_ALBUM_ORIGINALS = 160
         private const val STRUCTURED = "script[type=application/ld+json]"

@@ -220,6 +220,25 @@ class AdaptiveProviderEngineTest {
         assertNull(AdaptiveFileFormat.evidenceFormat(AdaptiveFileFormat.PDF,"application/pdf","book.pdf","<html>bad</html>".toByteArray()))
     }
 
+    @Test fun heterogeneousCatalogueUsesEachRecordsVerifiedRoute(){
+        val third=root+"records/model"
+        evidence.pages[root]="""<main id=records><article><a href="$first">Photo</a></article>
+            <article><a href="$second">Book</a></article>
+            <article><a href="$third">Model</a></article></main>"""
+        evidence.pages[first]="<main><a rel=original href='/files/picture.png'>Image</a></main>"
+        evidence.pages[second]="<main><a download='book.epub' href='/file?id=1'>Book</a></main>"
+        evidence.pages[third]="<main><a download='model.glb' href='/file?id=2'>Model</a></main>"
+        val catalog=engine.catalog(root,emptyList())
+        assertEquals(setOf(first,second,third),catalog.entries.map{it.url}.toSet())
+        assertEquals(MediaKind.IMAGE,catalog.routes.getValue(first).kind)
+        assertEquals("BOOKS",catalog.routes.getValue(second).fileArea)
+        assertEquals("ASSETS",catalog.routes.getValue(third).fileArea)
+        for(card in catalog.entries){
+            val route=catalog.routes.getValue(card.url)
+            assertEquals(route.kind,engine.album(root,card.url,listOf(route)).recipe.kind)
+        }
+    }
+
     private inner class Publisher : AdaptiveEvidence {
         val pages = mutableMapOf<String, String>()
         val invalid = mutableSetOf<String>()

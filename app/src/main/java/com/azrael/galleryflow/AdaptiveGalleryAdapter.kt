@@ -19,7 +19,8 @@ internal class AdaptiveGalleryAdapter(private val context: Context) : SourceAdap
         val kind: MediaKind,
         val version: Long,
         val samples: Int,
-        val fileArea: String? = null
+        val fileArea: String? = null,
+        val routes:Map<String,AdaptiveRecipe>
     )
 
     fun catalog(
@@ -42,11 +43,12 @@ internal class AdaptiveGalleryAdapter(private val context: Context) : SourceAdap
         progress(if (snapshot == null) "Discovering publisher structure" else "Checking saved provider procedure")
         val address = page ?: canonical
         val result = engine.catalog(address, snapshot.candidates(), progress)
-        val stored = if (address == canonical)
-            AdaptiveRecipeHistory.verified(context, id, canonical, snapshot, result.recipe, result.samples)
-        else checkNotNull(snapshot) { "Verify the provider's first page before pagination" }
+        if(address!=canonical)checkNotNull(snapshot){"Verify the provider's first page before pagination"}
+        val stored=AdaptiveRecipeHistory.verifiedCatalog(context,id,canonical,snapshot,
+            result.recipe,result.routes.values.toList(),result.samples)
         val entity = SourceEntity(source, id, result.title, canonical, "site")
-        return IndexedCatalog(entity, result.entries, result.next, result.recipe.kind, stored.revision, result.samples,result.recipe.fileArea)
+        return IndexedCatalog(entity,result.entries,result.next,result.recipe.kind,stored.revision,
+            result.samples,result.recipe.fileArea,result.routes)
     }
 
     override fun enumerateGalleries(entity: SourceEntity): Sequence<GalleryRef> = sequence {
@@ -71,7 +73,22 @@ internal class AdaptiveGalleryAdapter(private val context: Context) : SourceAdap
         val snapshot = AdaptiveRecipeHistory.read(context, gallery.entityStableId)
             ?: throw AdapterException("Provider discovery has not been verified")
         val engine = engine(snapshot.seed, SyncControl::checkpoint)
-        val album = engine.album(snapshot.seed, gallery.canonicalUrl, snapshot.candidates())
+        val admitted=com.azrael.pixivdumpsync.SourceIndexDb(context).use{db->
+            db.admittedAdaptiveItems(snapshot.seed,listOf(gallery.canonicalUrl)).singleOrNull()
+        }
+        // Explicit and historical selections must use the exact registered
+        // content family. Do not repair a book selection into an image.
+        val eligible=if(admitted==null)snapshot.candidates() else snapshot.candidates().filter{
+            com.azrael.pixivdumpsync.AdaptiveProviderRouting.area(it.kind,it.fileArea)==admitted.area&&
+                com.azrael.pixivdumpsync.AdaptiveProviderRouting.itemKind(it.kind)==admitted.kind
+        }
+        check(eligible.isNotEmpty()){"No saved extraction procedure for the selected content module"}
+        val album = engine.album(snapshot.seed, gallery.canonicalUrl,eligible)
+        if(admitted!=null)check(com.azrael.pixivdumpsync.AdaptiveProviderRouting.area(
+                album.recipe.kind,album.recipe.fileArea)==admitted.area&&
+            com.azrael.pixivdumpsync.AdaptiveProviderRouting.itemKind(album.recipe.kind)==admitted.kind){
+            "Selected original changed content family; refresh the provider catalogue"
+        }
         val publicationHost = requireNotNull(AdaptiveProviderUrl.parse(snapshot.seed)).host.removePrefix("www.")
         if (album.recipe != snapshot.current) {
             val current = AdaptiveRecipeHistory.verified(context, gallery.entityStableId,
@@ -116,16 +133,19 @@ internal object AdaptiveRecipeHistory {
         val revision: Long,
         val current: AdaptiveRecipe,
         val previous: AdaptiveRecipe?,
-        val samples: Int
+        val samples: Int,
+        val alternatives:List<AdaptiveRecipe> = emptyList()
     )
 
     @Synchronized fun read(context: Context, id: String): Snapshot? {
         val raw = context.getSharedPreferences(FILE, Context.MODE_PRIVATE).getString(id, null)
             ?: return null
         val value = JSONObject(raw)
-        return Snapshot(value.getString("seed"), value.getLong("revision"),
-            decode(value.getJSONObject("current")), value.optJSONObject("previous")?.let(::decode),
-            value.getInt("samples"))
+        val alternatives=value.optJSONArray("alternatives")
+        return Snapshot(value.getString("seed"),value.getLong("revision"),
+            decode(value.getJSONObject("current")),value.optJSONObject("previous")?.let(::decode),
+            value.getInt("samples"),if(alternatives==null)emptyList() else
+                (0 until alternatives.length()).map{decode(alternatives.getJSONObject(it))})
     }
 
     @Synchronized fun verified(
@@ -135,14 +155,27 @@ internal object AdaptiveRecipeHistory {
         expected: Snapshot?,
         recipe: AdaptiveRecipe,
         samples: Int
-    ): Snapshot {
-        val latest = read(context, id)
-        if (latest != null && (latest.revision != expected?.revision || latest.current == recipe))
-            return latest
-        val value = Snapshot(seed, (latest?.revision ?: 0) + 1, recipe, latest?.current, samples)
-        val encoded = JSONObject().put("seed", seed).put("revision", value.revision)
-            .put("current", encode(recipe)).put("samples", samples)
-        value.previous?.let { encoded.put("previous", encode(it)) }
+    ): Snapshot = verifiedCatalog(context,id,seed,expected,recipe,listOf(recipe),samples)
+
+    @Synchronized fun verifiedCatalog(
+        context:Context,id:String,seed:String,expected:Snapshot?,
+        recipe:AdaptiveRecipe,observed:List<AdaptiveRecipe>,samples:Int
+    ):Snapshot{
+        val latest=read(context,id)
+        if(latest!=null&&latest.revision!=expected?.revision)return latest
+        val previous=if(latest?.current==recipe)latest.previous else latest?.current
+        // Bound rollback history per family, not globally: a later audio
+        // page must not evict the only working book or asset procedure.
+        val bank=(listOf(recipe)+observed+latest.candidates()).distinct()
+            .groupBy{it.kind to it.fileArea}.values.flatMap{it.take(8)}
+        val alternatives=bank.filter{it!=recipe&&it!=previous}
+        if(latest!=null&&latest.current==recipe&&latest.previous==previous&&
+            latest.alternatives==alternatives)return latest
+        val value=Snapshot(seed,(latest?.revision?:0)+1,recipe,previous,samples,alternatives)
+        val encoded=JSONObject().put("seed",seed).put("revision",value.revision)
+            .put("current",encode(recipe)).put("samples",samples)
+        value.previous?.let{encoded.put("previous",encode(it))}
+        encoded.put("alternatives",org.json.JSONArray().apply{alternatives.forEach{put(encode(it))}})
         check(context.getSharedPreferences(FILE, Context.MODE_PRIVATE).edit()
             .putString(id, encoded.toString()).commit()) { "Verified provider procedure could not be saved" }
         return value
@@ -161,4 +194,4 @@ internal object AdaptiveRecipeHistory {
 }
 
 private fun AdaptiveRecipeHistory.Snapshot?.candidates(): List<AdaptiveRecipe> =
-    listOfNotNull(this?.current, this?.previous).distinct()
+    (listOfNotNull(this?.current,this?.previous)+this?.alternatives.orEmpty()).distinct()

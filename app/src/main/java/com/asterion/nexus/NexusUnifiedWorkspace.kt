@@ -452,7 +452,7 @@ private fun NexusUnifiedSearch(
             searchPage = page
             completedQuery = query
             completedMode = mode
-            status = "${discovery.area} · ${hits.size} items · procedure v${discovery.revision} · ${discovery.verifiedSelections} tested"
+            status = "${hits.map{it.area}.filter{it.isNotBlank()}.distinct().joinToString(" / ")} · ${hits.size} items · procedure v${discovery.revision} · ${discovery.verifiedSelections} tested"
             return
         }
         val response=runInterruptible(Dispatchers.IO){AsterionSearchHub.searchForNexus(ctx as Activity,query,mode,page)}
@@ -860,8 +860,7 @@ private fun NexusDonorModules(onRoute: (String) -> Unit){
     LaunchedEffect(context){
         for(event in changes){
             adaptiveAreas=withContext(Dispatchers.IO){
-                SourceIndex.status(context,"ALL").filter{it.adapter==AdaptiveProviderActions.ADAPTER}
-                    .mapTo(hashSetOf()){it.area}
+                SourceIndex.adaptiveAreas(context)
             }
         }
     }
