@@ -5,4 +5,24 @@
         <item name="android:statusBarColor">#0E1013</item>
         <item name="android:navigationBarColor">#0E1013</item>
     </style>
+    <style name="NexusDocumentTheme" parent="@android:style/Theme.Material.NoActionBar">
+        <item name="android:windowBackground">#0E1013</item>
+        <item name="android:colorBackground">#0E1013</item>
+        <item name="android:colorAccent">#B8C2D3</item>
+        <item name="android:textColorPrimary">#F1F3F5</item>
+        <item name="android:textColorSecondary">#A5ADBA</item>
+        <item name="android:statusBarColor">#0E1013</item>
+        <item name="android:navigationBarColor">#0E1013</item>
+        <item name="android:buttonStyle">@style/NexusDocumentButton</item>
+    </style>
+    <style name="NexusDocumentButton" parent="@android:style/Widget.Material.Button">
+        <item name="android:background">@drawable/nexus_document_action</item>
+        <item name="android:textColor">#F1F3F5</item>
+        <item name="android:textAllCaps">false</item>
+        <item name="android:textSize">14sp</item>
+        <item name="android:minHeight">48dp</item>
+        <item name="android:paddingLeft">16dp</item>
+        <item name="android:paddingRight">16dp</item>
+        <item name="android:gravity">start|center_vertical</item>
+    </style>
 </resources>

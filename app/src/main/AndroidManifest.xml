@@ -176,7 +176,7 @@
         <activity android:name="com.asterion.nexus.NexusVideoEditActivity" android:exported="false" />
         <activity android:name="com.asterion.nexus.NexusGltfActivity" android:exported="false" android:configChanges="orientation|screenSize" />
         <activity android:name="com.asterion.nexus.NexusAsterionPackageActivity" android:exported="false" />
-        <activity android:name="com.asterion.nexus.NexusAsterionWorkspaceActivity" android:exported="false" />
+        <activity android:name="com.asterion.nexus.NexusAsterionWorkspaceActivity" android:exported="false" android:theme="@style/NexusDocumentTheme" />
         <activity android:name="com.asterion.nexus.NexusMeshActivity" android:exported="false" android:configChanges="orientation|screenSize" />
         <activity android:name="com.asterion.nexus.NexusReaderActivity"
             android:exported="false" android:windowSoftInputMode="adjustResize"/>
