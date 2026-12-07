@@ -66,3 +66,24 @@ object SyncControl {
     }
     fun snapshot(): Snapshot = Snapshot(active, paused, stopRequested, pendingLive, mode, message)
 }
+
+
+/** Only an open original stream which has delivered bytes is represented
+ * on Downloads. Resolver, extraction and publication phases have no entry.
+ * This engine and its UI share a process. */
+internal object GalleryTransferActivity {
+    data class Bytes(val received:Long,val expected:Long,val lastProgress:Long)
+    private val streams=java.util.concurrent.ConcurrentHashMap<String,Bytes>()
+    fun key(source:String,mediaId:String)=source+":"+mediaId
+    fun received(media:MediaRef,bytes:Long,total:Long){
+        streams[key(media.source.wireName,media.stableId)]=Bytes(
+            bytes,total,android.os.SystemClock.elapsedRealtime())
+    }
+    fun finished(media:MediaRef){streams.remove(key(media.source.wireName,media.stableId))}
+    fun snapshot():Map<String,Bytes>{
+        val sync=SyncControl.snapshot()
+        if(!sync.running||sync.paused||sync.stopping)return emptyMap()
+        val now=android.os.SystemClock.elapsedRealtime()
+        return streams.filterValues{it.received>0&&now-it.lastProgress in 0L..30_000L}
+    }
+}

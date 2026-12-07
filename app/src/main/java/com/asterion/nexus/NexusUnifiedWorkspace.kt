@@ -1317,7 +1317,8 @@ private fun NexusUnifiedTransfers(){
     }
     val visible=remember(entries,filter,latestReadOk){
         if(filter=="Board"&&!latestReadOk)emptyList() else entries.filter{row->if(filter=="Publication")row.isPublication else !row.isPublication&&when(filter){
-            "Board","Active"->row.state=="ACTIVE"
+            "Board"->row.isDownloading
+            "Active"->row.state=="ACTIVE"
             "Downloaded"->row.state=="DONE"
             "Failed"->row.state=="FAILED"
             "Queued"->row.state=="QUEUED"
@@ -1329,13 +1330,14 @@ private fun NexusUnifiedTransfers(){
     androidx.activity.compose.BackHandler(enabled=filter!="Board"&&issueDetails==null&&pendingRemove==null&&!showCounts){
         filter="Board"
     }
-    val active=remember(entries){entries.filter{!it.isPublication&&it.state=="ACTIVE"}}
+    val active=remember(entries){entries.filter{it.isDownloading}}
     // The local/acquisition cards and the separate remote publication
     // history must use exactly the same scope as their counts.
     val acquisitionTotals=totals?.filterKeys{it!="TeraBox"}?.values
     val activeCount=acquisitionTotals?.sumOf{it.active}
     val expectedCount=when(filter){
-        "Board","Active"->activeCount
+        "Board"->null
+        "Active"->activeCount
         "Downloaded"->acquisitionTotals?.sumOf{it.saved}
         "Failed"->acquisitionTotals?.sumOf{it.failed}
         "Queued"->acquisitionTotals?.sumOf{it.queued}
@@ -1391,10 +1393,12 @@ private fun NexusUnifiedTransfers(){
                             Text("Needs action"+(needsAction?.let{" · "+it}?:""))
                         }
                         Spacer(Modifier.weight(1f))
-                        TextButton(onClick={filter="Publication"}){Text("Cloud publication")}
+                        TextButton(onClick={filter="Active"}){Text("Active work")}
+                        TextButton(onClick={filter="Publication"}){Text("Cloud")}
                     }
                     Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
-                        Text(if(filter=="Board")"Downloading now" else if(filter=="Publication")"Cloud publication" else filter,
+                        Text(if(filter=="Board")"Downloading now" else if(filter=="Publication")"Cloud publication"
+                            else if(filter=="Active")"Active work" else filter,
                             color=C_TEXT,fontSize=17.sp,fontWeight=FontWeight.Medium,modifier=Modifier.weight(1f))
                         if(filter!="Board")TextButton(onClick={filter="Board"}){Text("Back to board")}
                     }
@@ -1404,10 +1408,9 @@ private fun NexusUnifiedTransfers(){
                             else ". History is a bounded recent sample.",
                             color=C_MUTED,fontSize=12.sp)
                     }
-                    if(filter=="Board"&&latestReadOk&&(active.isNotEmpty()||(activeCount?:0)>0)){
+                    if(filter=="Board"&&latestReadOk&&active.isNotEmpty()){
                         val received=active.sumOf{it.transferred.coerceAtLeast(0L)}
-                        val completeCoverage=activeCount==active.size&&active.isNotEmpty()&&
-                            active.all{it.expected>0&&it.transferred in 0L..it.expected}
+                        val completeCoverage=active.all{it.expected>0&&it.transferred in 0L..it.expected}
                         fun mib(value:Long)=String.format(java.util.Locale.ROOT,"%.1f MiB",value/1048576.0)
                         if(completeCoverage){
                             val totalBytes=active.sumOf{it.expected}
@@ -1435,7 +1438,7 @@ private fun NexusUnifiedTransfers(){
                                 overflow=TextOverflow.Ellipsis,
                                 modifier=Modifier.weight(1f))
                             Spacer(Modifier.width(10.dp))
-                            Text(when(item.state){"ACTIVE"->"In progress";"DONE"->if(item.isPublication)"Published" else "Downloaded";"HELD"->"Needs action";"PAUSED"->"Paused";"QUEUED"->"Queued";else->"Failed"},color=C_SILVER,fontSize=11.sp)
+                            Text(when(item.state){"ACTIVE"->if(item.isDownloading)"Downloading" else "Preparing / verifying";"DONE"->if(item.isPublication)"Published" else "Downloaded";"HELD"->"Needs action";"PAUSED"->"Paused";"QUEUED"->"Queued";else->"Failed"},color=C_SILVER,fontSize=11.sp)
                         }
                         Text(item.source+" · "+item.detail,
                             color=C_MUTED,fontSize=12.sp,
@@ -1491,8 +1494,8 @@ private fun NexusUnifiedTransfers(){
             if(visible.isEmpty())item{
                 Text(if(!loaded&&refreshing)"Reading download records…"
                     else if(!latestReadOk)"Download records unavailable"
-                    else if(filter=="Board"&&(activeCount?:0)>0)"Source work is active; no individual file transfer is reported in this snapshot."
-                    else if(filter=="Board")"No downloads in progress"
+                    else if(filter=="Board"&&(activeCount?:0)>0)"Source work is running. Open Active work for preparation and verification."
+                    else if(filter=="Board")"No file currently receiving bytes"
                     else if((expectedCount?:0)>0)"The source ledger contains "+expectedCount+
                         " records in this state, but none are available in the recent detail window."
                     else "No recent "+filter.lowercase()+" records",color=C_MUTED,fontSize=13.sp,

@@ -53,6 +53,12 @@ internal object DownloadOverviewPolicy {
         return (complete*100L/expected).toInt().coerceAtMost(95)
     }
 
+    /** Active extraction, remux and upload are not downloading. */
+    fun videoReceiving(state:String,liveLease:Boolean,stage:String?,bytes:Long,
+                       stageUpdated:Long,now:Long):Boolean=
+        state=="ACTIVE"&&liveLease&&stage in setOf("receiving","fragments")&&
+            bytes>0&&now-stageUpdated in 0L..90_000L
+
     fun isLiveFile(state:String,source:String,filename:String,mime:String)=
         state=="ACTIVE" && !isImage(source,filename,mime)
 }

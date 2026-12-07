@@ -19,6 +19,16 @@ class DownloadOverviewPolicyTest {
         assertFalse(NexusQueueRowLimiter.isPublication("terabox:import"))
     }
 
+    @Test fun preparationAndStaleLeasesDoNotAppearAsDownloading(){
+        val now=100_000L
+        assertTrue(DownloadOverviewPolicy.videoReceiving("ACTIVE",true,"receiving",1024,now,now))
+        assertFalse(DownloadOverviewPolicy.videoReceiving("ACTIVE",true,"preparing",1024,now,now))
+        assertFalse(DownloadOverviewPolicy.videoReceiving("ACTIVE",false,"receiving",1024,now,now))
+        assertFalse(DownloadOverviewPolicy.videoReceiving("ACTIVE",true,"receiving",0,now,now))
+        assertFalse(DownloadOverviewPolicy.videoReceiving("ACTIVE",true,"receiving",1024,1,now))
+        assertFalse(DownloadOverviewPolicy.videoReceiving("PAUSED",true,"receiving",1024,now,now))
+    }
+
     @Test fun activeNonImageOriginalsAreVisible() {
         for(pair in listOf(
             "Video" to "publisher-original.mp4",

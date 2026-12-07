@@ -455,6 +455,17 @@ class VideoDb(context: Context): SQLiteOpenHelper(context, "videoflow.sqlite", n
     /** Status-filtered query for diagnostics. Applying a filter after the
      * first page hid 757 errors behind 300 queued rows on Android.
      */
+    /** A persisted running flag is not a live transfer after process death. */
+    internal fun liveRunningIds():Set<Long>{
+        val ids=hashSetOf<Long>()
+        val now=System.currentTimeMillis()
+        readableDatabase.rawQuery("SELECT id FROM videos WHERE state='running' AND heartbeat_at BETWEEN ? AND ?",
+            arrayOf((now-staleLeaseMs).toString(),now.toString())).use{c->
+            while(c.moveToNext())ids+=c.getLong(0)
+        }
+        return ids
+    }
+
     fun listVideosForTab(tab:String,limit:Int=300):List<Video>{
         val where=when(tab){
             "Active"->" WHERE state='running'"

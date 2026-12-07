@@ -148,7 +148,8 @@ object UnifiedDownloadsUi {
         val transferUpdated:Long=0L,
         val totalBytes:Long=-1L,
         val posterPage:String?=null,
-        val reportedProgress:Int?=null
+        val reportedProgress:Int?=null,
+        val receivingOriginal:Boolean=false
     )
     private fun open(a:Activity,uri:String,mime:String){
         runCatching{
@@ -200,6 +201,7 @@ object UnifiedDownloadsUi {
             // transfer vanished as soon as it left the active state.
             // Bounded status slices keep the gallery responsive with 1,000+
             // records while never hiding every error or completed receipt.
+            val liveLeases=db.liveRunningIds()
             val tracked=LinkedHashMap<Long,com.asterion.videoflow.Video>()
             for((tab,count) in listOf(
                 "Active" to 25, "Failed" to 70, "Held" to 70,
@@ -235,7 +237,8 @@ object UnifiedDownloadsUi {
                     item.status=="done" || item.status=="error"->State.FAILED
                     item.status in setOf("full_only_hold","retry_wait")->State.HELD
                     item.status=="paused"->State.PAUSED
-                    item.status=="running"->State.ACTIVE
+                    item.status=="running"&&item.id in liveLeases->State.ACTIVE
+                    item.status=="running"->State.HELD
                     else->State.QUEUED
                 }
                 val retired=ProviderRetirement.isRetired(item.url)
@@ -357,7 +360,9 @@ object UnifiedDownloadsUi {
                     transferUpdated=journal?.updated?:0L,
                     posterPage=item.url,
                     reportedProgress=if(state==State.ACTIVE)
-                        item.progress.coerceIn(0,100) else null)
+                        item.progress.coerceIn(0,100) else null,
+                    receivingOriginal=DownloadOverviewPolicy.videoReceiving(state.name,
+                        item.id in liveLeases,journal?.stage,bytes,journal?.updated?:0L,System.currentTimeMillis()))
             }
         }
         ChapterQueue(a).use{db->
@@ -556,55 +561,57 @@ object UnifiedDownloadsUi {
         // every record in GalleryDb and its retry subsystem.
         runCatching {
             com.azrael.galleryflow.GalleryDb(a.applicationContext).use { store ->
-                // Active and failed media get independent recent windows.
-                for((selection,limit) in listOf("state='downloading'" to "100",
-                    "state IN ('permanent_error','inaccessible')" to "80")){
-                store.readableDatabase.query("media",
-                    arrayOf("source","media_id","filename","url","state",
-                        "updated_at"),
-                    selection,null,null,null,"updated_at DESC",limit).use { cursor ->
-                    while(cursor.moveToNext()){
-                        val publisher=cursor.getString(0).orEmpty()
-                        val mediaId=cursor.getString(1).orEmpty()
-                        val file=cursor.getString(2).orEmpty().ifBlank{
-                            cursor.getString(3).orEmpty()
-                                .substringBefore('?').substringAfterLast('/')
-                                .ifBlank{mediaId}
+                val streams=com.azrael.galleryflow.GalleryTransferActivity.snapshot()
+                val running=com.azrael.galleryflow.SyncControl.snapshot()
+                for((selection,limit) in listOf("m.state='downloading'" to "100",
+                    "m.state IN ('permanent_error','inaccessible')" to "80")){
+                    store.readableDatabase.rawQuery("""SELECT m.source,m.media_id,m.filename,m.url,m.state,
+                        m.updated_at,m.media_index,m.mime_type,g.title,g.last_error,e.display_name
+                        FROM media m LEFT JOIN galleries g ON g.source=m.source AND g.gallery_id=m.gallery_id
+                        LEFT JOIN entities e ON e.source=m.source AND e.entity_id=m.entity_id
+                        WHERE $selection ORDER BY m.updated_at DESC LIMIT $limit""",null).use{cursor->
+                        while(cursor.moveToNext()){
+                            val publisher=cursor.getString(0).orEmpty()
+                            val mediaId=cursor.getString(1).orEmpty()
+                            val raw=cursor.getString(4).orEmpty()
+                            val title=cursor.getString(8).orEmpty().ifBlank{"Selected original"}
+                            val host=cursor.getString(10).orEmpty().ifBlank{publisher}
+                            val file=cursor.getString(2).orEmpty().ifBlank{
+                                title+" · File "+(cursor.getInt(6)+1)
+                            }
+                            val mime=cursor.getString(7).orEmpty().ifBlank{"*/*"}
+                            val transfer=streams[com.azrael.galleryflow.GalleryTransferActivity.key(publisher,mediaId)]
+                            val state=when{
+                                raw!="downloading"->State.FAILED
+                                transfer!=null->State.ACTIVE
+                                running.running&&running.paused->State.PAUSED
+                                running.running&&!running.stopping->State.ACTIVE
+                                else->State.HELD
+                            }
+                            val detail=when{
+                                transfer!=null->"Receiving original bytes"
+                                state==State.ACTIVE->"Preparing or verifying original"
+                                state==State.PAUSED->"Transfer paused"
+                                state==State.HELD->"Worker interrupted; retry retained"
+                                else->cursor.getString(9).orEmpty().ifBlank{"Original unavailable; saved files kept"}
+                            }
+                            rows+=Row("Gallery",file,host+" · "+detail,state,null,cursor.getLong(5),{
+                                (a as? AsterionHomeActivity)?.openDownloadsModule("Gallery")
+                            },mime=mime,hasPrimaryAction=false,
+                                onRemove=if(state==State.FAILED||state==State.HELD)({
+                                    com.azrael.galleryflow.GalleryDb(a.applicationContext).use{db->
+                                        db.cancelUnfinishedMedia(publisher,mediaId)
+                                    }
+                                })else null,
+                                receivedBytes=transfer?.received?:0L,totalBytes=transfer?.expected?:-1L,
+                                key="gallery:"+publisher+":"+mediaId,receivingOriginal=transfer!=null)
                         }
-                        val raw=cursor.getString(4).orEmpty()
-                        val state=when(raw){
-                            "downloading"->State.ACTIVE
-                            // Inventory/retry rows are NOT submitted
-                            // download jobs. The old screen reported 350
-                            // "queued" with zero active transfer services.
-                            "pending","retrying"->State.HELD
-                            else->State.FAILED
-                        }
-                        val updated=cursor.getLong(5)
-                        rows+=Row("Gallery",file,
-                            "Gallery · "+publisher+" · "+when(state){
-                                State.ACTIVE->"Acquiring original"
-                                State.HELD->"Unscheduled Gallery inventory; "+
-                                    "choose this album or CHECK NEW to retry"
-                                else->"Original unavailable; saved files kept"
-                            },state,null,updated,{
-                                (a as? AsterionHomeActivity)
-                                    ?.openDownloadsModule("Gallery")
-                            },mime="image/*",hasPrimaryAction=false,
-                            onRemove=if(state==State.FAILED || state==State.HELD) ({
-                                com.azrael.galleryflow.GalleryDb(
-                                    a.applicationContext).use{db->
-                                    db.cancelUnfinishedMedia(publisher,mediaId)
-                                }
-                            }) else null,
-                            key="gallery:"+publisher+":"+mediaId)
                     }
-                }
                 }
                 // The native receipt may point to a retained or cloud-backed
                 // original outside the historical MediaStore folder names.
                 store.readableDatabase.query("media",
-                    arrayOf("source","media_id","filename","content_uri","mime_type","bytes","updated_at"),
+                    arrayOf("source","media_id","filename","content_uri","mime_type","bytes","updated_at","gallery_id","sha256"),
                     "state='complete' AND content_uri IS NOT NULL AND bytes>0",
                     null,null,null,"updated_at DESC","100").use{cursor->
                     while(cursor.moveToNext()){
@@ -613,7 +620,12 @@ object UnifiedDownloadsUi {
                         val saved=cursor.getString(3).orEmpty()
                         val name=cursor.getString(2).orEmpty().ifBlank{"Saved artwork"}
                         val mime=cursor.getString(4).orEmpty().ifBlank{"image/*"}
-                        val present=readable(a,saved)
+                        val hash=cursor.getString(8)
+                        val identity=publisher+":"+cursor.getString(7)+":"+id
+                        val recorded=hash?.let{
+                            com.asterion.nexus.NexusCloudPublication.galleryReceiptRecorded(a,identity,it,cursor.getLong(5))
+                        }
+                        val present=recorded?:readable(a,saved)
                         rows+=Row("Gallery",name,
                             if(present)"Gallery · "+publisher+" · Original receipt" else "Saved receipt · original access unavailable",
                             if(present)State.DONE else State.HELD,null,cursor.getLong(6),{
@@ -774,7 +786,7 @@ object UnifiedDownloadsUi {
                         else->null
                     },
                     receivedBytes=item.bytes,totalBytes=item.total,
-                    key="android:"+item.job.id)
+                    key="android:"+item.job.id,receivingOriginal=state==State.ACTIVE&&item.bytes>0L)
         }
         // Integrate the existing isolated BitTorrent engine into the ONE
         // Downloads manager. The main process reads only its atomic receipts;
@@ -881,7 +893,8 @@ object UnifiedDownloadsUi {
                     }
                 }) else null,
                 transferStage=torrent.stage,
-                transferUpdated=torrent.updated)
+                transferUpdated=torrent.updated,
+                receivingOriginal=torrent.stage=="TRANSFERRING"&&torrent.peers>0)
         }
         // Server-side cloud originals are native download jobs, not a
         // second local-download list. Expose only safe filenames, counts
@@ -1083,8 +1096,8 @@ object UnifiedDownloadsUi {
                 // as queued Gallery work (no more phantom 350 pending).
                 queued=com.azrael.galleryflow.GalleryRequestLedger
                     .pending(a.applicationContext).size,
-                active=count("SELECT COUNT(*) FROM media WHERE "+
-                    "state='downloading'"))
+                active=if(com.azrael.galleryflow.SyncControl.snapshot().let{it.running&&!it.paused&&!it.stopping})
+                    count("SELECT COUNT(*) FROM media WHERE state='downloading'") else 0)
         }
         // Include ALL server-side cloud records, not only the 200 newest
         // rows shown in Manage. Count submitted work as pending receipt,
@@ -1221,9 +1234,10 @@ object UnifiedDownloadsUi {
         val key:String,val source:String,val title:String,val detail:String,
         val state:String,val progress:Int?,val transferred:Long,val expected:Long,
         val actionLabel:String?,val perform:(()->Unit)?,val remove:(()->Unit)?,
-        val savedUri:String?,val mime:String
+        val savedUri:String?,val mime:String,val receivingOriginal:Boolean=false
     ) {
         val isPublication:Boolean get()=NexusQueueRowLimiter.isPublication(key)
+        val isDownloading:Boolean get()=!isPublication&&state=="ACTIVE"&&receivingOriginal
     }
     @JvmStatic
     fun snapshotForNexus(activity:Activity):List<NexusQueueEntry> {
@@ -1310,7 +1324,7 @@ object UnifiedDownloadsUi {
                 row.actionText?.takeUnless{it=="COOLDOWN"},
                 if(row.hasPrimaryAction && row.actionText!=null &&
                     row.actionText!="COOLDOWN")row.action else null,
-                row.onRemove,row.saved,row.mime
+                row.onRemove,row.saved,row.mime,row.receivingOriginal
             )
         }).distinctBy{it.key}.let(::boundedNexusRows)
     }

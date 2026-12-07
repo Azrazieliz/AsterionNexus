@@ -210,6 +210,7 @@ class MediaStoreFiles(private val context: Context, private val http: HttpClient
                         }
                         digest.update(buffer, 0, read)
                         bytes += read
+                        GalleryTransferActivity.received(media,bytes,response.contentLength)
                         if(media.kind!=MediaKind.IMAGE){
                             val now=android.os.SystemClock.elapsedRealtime()
                             if(now-lastProgress>=2000L){
@@ -222,6 +223,7 @@ class MediaStoreFiles(private val context: Context, private val http: HttpClient
                         }
                     }
                 }
+                GalleryTransferActivity.finished(media)
                 if (bytes <= 0L || (response.contentLength > 0L && bytes != response.contentLength))
                     throw java.io.IOException("Incomplete download: " + bytes + " of " + response.contentLength)
                 val specialistFormat=if(media.kind==MediaKind.FILE)
@@ -263,6 +265,7 @@ class MediaStoreFiles(private val context: Context, private val http: HttpClient
                 }
                 return DownloadOutcome(accepted,members)
             }finally{
+                GalleryTransferActivity.finished(media)
                 extracted.forEach{it.staged.file.delete()}
                 file.delete()
             }
