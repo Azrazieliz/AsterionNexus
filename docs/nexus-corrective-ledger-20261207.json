@@ -3,12 +3,12 @@
   "recorded_date": "2026-12-07",
   "branch": "work/nexus-production-correction-20261206",
   "starting_checkpoint": "7b8e30bccc38824171794af904583e063e34c8f7",
-  "code_candidate": "1966f779d144a42913b923ff22df53a0c18139db",
+  "code_candidate": "a0b3b0f1afc0bb1c0566f132c51746c7d895f781",
   "release_ready": false,
   "completion": false,
   "owner_accepted": false,
   "authority": "Asterion_Nexus_Complete_Corrective_Roadmap.md; newest explicit owner directive controls",
-  "status_note": "Open means current correction/acceptance still unestablished, not proof every historical implementation is absent. Current change associations are partial evidence, not closure. Older accepted evidence remains in the immutable baseline registers.",
+  "status_note": "Open means current correction/acceptance still unestablished, not proof every historical implementation is absent. Current change associations are partial evidence, not closure. Older accepted evidence remains in the immutable baseline registers. Source-only hold is binding: further corrections are not evidence of compilation, regression or physical acceptance; no issues are closed.",
   "source_registers": [
     {
       "path": "docs/nexus-execution-evidence-20261202.json",
@@ -110,15 +110,19 @@
       "status": "open",
       "changes": [
         "C1",
-        "C3"
+        "C3",
+        "C8"
       ],
       "remaining": "Full website-level automatic adaptation across authorized image/video/book/audio/3D/archive mechanisms, catalogue search/completeness, live routes and rollback."
     },
     {
       "scope": "B",
       "status": "open",
-      "changes": [],
-      "remaining": "External discovery relevance, creator identity, suggestions and efficient Pixiv/X import."
+      "changes": [
+        "C5",
+        "C8"
+      ],
+      "remaining": "Full relevance/recall, all external provider routes, creator identity, suggestions and efficient Pixiv/X import; source-only corrections not validated."
     },
     {
       "scope": "C",
@@ -165,8 +169,11 @@
     {
       "scope": "H",
       "status": "open",
-      "changes": [],
-      "remaining": "Actual Core/Fusion inference/Review/organisation correction; separate owner modifications not yet supplied."
+      "changes": [
+        "C6",
+        "C7"
+      ],
+      "remaining": "Actual Core/Fusion metadata intake, inference, Review original/region actions and organization corrections remain incomplete; separate owner automation modifications not supplied; no future architecture integration."
     }
   ],
   "source_changes": [
@@ -239,6 +246,79 @@
         "isolated Kotlin harness: 21 executable checks, exact source blob 5462079700370269bfb56f30d447f2004f027eab"
       ],
       "limits": "Policy logic tested; actual Android folder rendering, mixed/paginated layout stability, native external intents and final Home composition unverified."
+    },
+    {
+      "id": "C5",
+      "commit": "36dd9d473634ae9703806ce90a75a2f66e6148f2",
+      "scope": "Reject reference/non-media discovery candidates; retain source provenance and meaningful selected URL parameters; observe raw route pages and preserve continuation despite filtering/deduplication; fix previous unresolved AdaptiveProviderRouting reference.",
+      "status": "implemented/unverified",
+      "files": [
+        "app/src/main/java/com/azrael/pixivdumpsync/SearchRanking.kt",
+        "app/src/main/java/com/azrael/pixivdumpsync/KeywordSources.kt",
+        "app/src/main/java/com/azrael/pixivdumpsync/AsterionSearchHub.kt",
+        "app/src/main/java/com/asterion/nexus/NexusUnifiedWorkspace.kt",
+        "app/src/test/java/com/azrael/pixivdumpsync/SearchPageCoverageTest.kt",
+        "app/src/test/java/com/azrael/pixivdumpsync/SearchRankingTest.kt",
+        "app/src/test/java/com/azrael/pixivdumpsync/SearchDiscoveryPosterMergeTest.kt",
+        "app/src/test/java/com/azrael/pixivdumpsync/SearchResultPersistenceTest.kt"
+      ],
+      "tests": [
+        "SearchPageCoverageTest and search regression additions authored; not executed"
+      ],
+      "limits": "Publisher candidates are not verified original transfers. Full discovery recall/relevance and every live route remain open."
+    },
+    {
+      "id": "C6",
+      "commit": "9dd07b8796de1d3a032ac4b16d6c2936ce51d8c9",
+      "scope": "Check exact cloud original length at stream admission; distinguish empty/truncated/zero reads; allow native decoder recovery for decoding incompatibility; reject partial decoder fallback; use local-file path for fingerprinting and preserve verified Review preview; interrupt worker source reads.",
+      "status": "implemented/unverified",
+      "files": [
+        "app/src/main/java/com/asterion/nexus/NexusCloudIdentity.kt",
+        "fusion/src/main/java/com/ailm/android/runtime/StandaloneRuntime.kt",
+        "fusion/src/main/java/com/ailm/android/runtime/ImageFingerprinting.kt",
+        "fusion/src/main/java/com/ailm/android/workers/SetupWorkers.kt",
+        "fusion/src/test/java/com/ailm/android/runtime/ImageFingerprintingTest.kt"
+      ],
+      "tests": [
+        "Decoder recovery classification, partial hash/zero read, size mismatch regressions authored; not executed"
+      ],
+      "limits": "Actual owner crash cause, live TeraBox metadata/bytes, native inference and Review original/region opening still require further source reconciliation and physical validation."
+    },
+    {
+      "id": "C7",
+      "commit": "89394793e29443fe6b76fa5bd2bbbc94e0eea374",
+      "scope": "Classify explicit runtime outcomes; never count Knowledge waits or unknown outcomes as complete; retain interrupted cursor; distinguish incomplete catalogue from completed pass; block unnecessary intake when dependencies unavailable; atomic preference status snapshot and generation-aware merge.",
+      "status": "implemented/unverified",
+      "files": [
+        "fusion/src/main/java/com/ailm/android/runtime/StandaloneRuntime.kt",
+        "fusion/src/main/java/com/ailm/android/runtime/AutomationStartPolicy.kt",
+        "fusion/src/main/java/com/ailm/android/workers/SetupWorkers.kt",
+        "fusion/src/main/java/com/ailm/android/ui/screens/NexusCorePane.kt",
+        "fusion/src/main/java/com/ailm/android/ui/viewmodel/AutomationSnapshotPolicy.kt",
+        "fusion/src/test/java/com/ailm/android/runtime/AutomationStartPolicyTest.kt",
+        "fusion/src/test/java/com/ailm/android/ui/viewmodel/AutomationSnapshotPolicyTest.kt"
+      ],
+      "tests": [
+        "Outcome/finish-state and stale-generation regressions authored; not executed"
+      ],
+      "limits": "Existing automation semantics retained; not proof of actual model execution, recognition, all-file organization, or successful owner workload."
+    },
+    {
+      "id": "C8",
+      "commit": "683395cf6085a5e4cb7c5cad9ca26ab5f2c4cf64",
+      "scope": "Preserve canonical registered website identity independently of admitted result rows, validate continuation origin and reject repeated cursors; repair obsolete external-search source-test anchor without removing actual route assertions.",
+      "status": "implemented/unverified",
+      "files": [
+        "app/src/main/java/com/azrael/pixivdumpsync/AdaptiveProviderActions.kt",
+        "app/src/main/java/com/asterion/nexus/NexusUnifiedWorkspace.kt",
+        "app/src/androidTest/java/com/azrael/pixivdumpsync/NexusAdaptiveProviderSimulation.kt",
+        "app/src/test/java/com/azrael/pixivdumpsync/AdaptiveCatalogueContinuationTest.kt",
+        "scripts/test_unified_nexus_contract.py"
+      ],
+      "tests": [
+        "Empty-admitted-page identity and existing live-fixture assertion authored; source contract anchor updated at a0b3b0f1afc0bb1c0566f132c51746c7d895f781; none executed"
+      ],
+      "limits": "Full website coverage, arbitrary provider server-side search, all media types and native live acquisition remain open."
     }
   ],
   "requirements": [
@@ -275,7 +355,10 @@
       "baseline_remaining": "Original owner video contains an explicit crash. Later source and historical receipts do not identify its exception. Candidate model installation and worker fixes require actual one-image inference and process-exit correlation.",
       "owner_evidence": "05:46.333",
       "current_status": "open",
-      "current_change_ids": [],
+      "current_change_ids": [
+        "C6",
+        "C7"
+      ],
       "physical_device_accepted": false,
       "closed": false
     },
@@ -532,7 +615,9 @@
       "baseline_remaining": "Candidate preserves exact result referrer and creator provenance over restart. External provider sessions and real discovery responses remain unverified for this candidate.",
       "owner_evidence": "07:07",
       "current_status": "open",
-      "current_change_ids": [],
+      "current_change_ids": [
+        "C5"
+      ],
       "physical_device_accepted": false,
       "closed": false
     },
@@ -567,7 +652,9 @@
       "owner_evidence": "07:13",
       "current_status": "open",
       "current_change_ids": [
-        "C3"
+        "C3",
+        "C5",
+        "C8"
       ],
       "physical_device_accepted": false,
       "closed": false
@@ -2043,7 +2130,10 @@
       "baseline_remaining": "Source implementation and historical partial evidence exist. Exact-candidate functional regression, owner data/state comparison and applicable physical/visual acceptance remain open.",
       "owner_evidence": "Consolidates NX-005/006/009/010/011/012 and subsequent evidence: require real provider-specific discovery, usable results, correct original resolution, durable transfers and intended destinations; investigate repeated failures, errors and unexpected local saves.",
       "current_status": "open",
-      "current_change_ids": [],
+      "current_change_ids": [
+        "C5",
+        "C8"
+      ],
       "physical_device_accepted": false,
       "closed": false
     },
@@ -6496,7 +6586,10 @@
       "historical_links": "NX-001, NX-002, NX-007",
       "authority": "https://github.com/Azrazieliz/AsterionNexus/issues/8",
       "current_status": "open",
-      "current_change_ids": [],
+      "current_change_ids": [
+        "C6",
+        "C7"
+      ],
       "physical_device_accepted": false,
       "closed": false
     },
@@ -6508,7 +6601,9 @@
       "historical_links": "A08, A15, NX-025",
       "authority": "https://github.com/Azrazieliz/AsterionNexus/issues/8",
       "current_status": "open",
-      "current_change_ids": [],
+      "current_change_ids": [
+        "C6"
+      ],
       "physical_device_accepted": false,
       "closed": false
     },
@@ -6520,7 +6615,9 @@
       "historical_links": "A15",
       "authority": "https://github.com/Azrazieliz/AsterionNexus/issues/8",
       "current_status": "open",
-      "current_change_ids": [],
+      "current_change_ids": [
+        "C7"
+      ],
       "physical_device_accepted": false,
       "closed": false
     },
@@ -6532,7 +6629,9 @@
       "historical_links": "A08",
       "authority": "https://github.com/Azrazieliz/AsterionNexus/issues/8",
       "current_status": "open",
-      "current_change_ids": [],
+      "current_change_ids": [
+        "C6"
+      ],
       "physical_device_accepted": false,
       "closed": false
     },
@@ -7134,7 +7233,9 @@
       "requirement": "Irrelevant results are external Downloading search, not Library search.",
       "authority": "Asterion_Nexus_Complete_Corrective_Roadmap.md section 2 and latest owner message",
       "current_status": "open",
-      "current_change_ids": [],
+      "current_change_ids": [
+        "C5"
+      ],
       "physical_device_accepted": false,
       "closed": false
     },
@@ -7246,7 +7347,8 @@
       "current_status": "open",
       "current_change_ids": [
         "C1",
-        "C3"
+        "C3",
+        "C8"
       ],
       "physical_device_accepted": false,
       "closed": false
@@ -7287,7 +7389,10 @@
       "requirement": "Repair existing execution, Review, recognition and organisation; preserve Core/Fusion; separate owner automation modifications forthcoming; no future architecture implementation.",
       "authority": "Asterion_Nexus_Complete_Corrective_Roadmap.md section 2 and latest owner message",
       "current_status": "open",
-      "current_change_ids": [],
+      "current_change_ids": [
+        "C6",
+        "C7"
+      ],
       "physical_device_accepted": false,
       "closed": false
     },
@@ -8562,21 +8667,23 @@
       {
         "id": 47826958847,
         "name": "Nexus Android native compile and regression",
-        "status": "in_progress",
-        "conclusion": null,
+        "status": "completed",
+        "conclusion": "failure",
         "url": "https://github.com/Azrazieliz/AsterionNexus/actions/runs/47826958847",
-        "head_sha": "1966f779d144a42913b923ff22df53a0c18139db"
+        "head_sha": "1966f779d144a42913b923ff22df53a0c18139db",
+        "failure": "Unresolved reference AdaptiveProviderRouting in NexusUnifiedWorkspace.kt; source import added in C5; not rebuilt."
       },
       {
         "id": 47826958831,
         "name": "Nexus unified Android real acquisition acceptance",
-        "status": "in_progress",
-        "conclusion": null,
+        "status": "completed",
+        "conclusion": "failure",
         "url": "https://github.com/Azrazieliz/AsterionNexus/actions/runs/47826958831",
-        "head_sha": "1966f779d144a42913b923ff22df53a0c18139db"
+        "head_sha": "1966f779d144a42913b923ff22df53a0c18139db",
+        "failure": "Unresolved reference AdaptiveProviderRouting in NexusUnifiedWorkspace.kt; source import added in C5; not rebuilt."
       }
     ],
-    "source_contract_failure": "scripts/test_unified_nexus_contract.py:69: expected previous fun execute() source anchor absent; investigate rather than remove assertion. Full suite has not passed.",
+    "source_contract_failure": "Prior run at 1966f779 failed on obsolete fun execute() source anchor. Corrected to inspect full NexusUnifiedSearch and require real provider route, enrollment and continuation assertions at a0b3b0f1afc0bb1c0566f132c51746c7d895f781; not rerun.",
     "isolated_policy_test": {
       "result": "passed",
       "checks": 21,
@@ -8626,6 +8733,22 @@
       "prior_receipt": "https://github.com/Azrazieliz/AsterionNexus/issues/9#issuecomment-7380656372",
       "fresh_retest": "not executed; requested host command rejected by available tool",
       "full_RC08": "open"
+    },
+    "source_only_hold": {
+      "owner_directive": "Do not build anything until you've fixed every defect (not merely superficial fixes). Continue fixing",
+      "hold_commit": "b9c06ba7f377f7f9ced5e9cd3bf5ddad72a5b710",
+      "held_workflows": [
+        ".github/workflows/nexus-android.yml",
+        ".github/workflows/nexus-unified-device-acceptance.yml"
+      ],
+      "builds_started_in_continuation": 0,
+      "tests_executed_in_continuation": 0,
+      "apk_generated": false,
+      "physical_deployment": false,
+      "latest_observed_branch_workflow_head": "1966f779d144a42913b923ff22df53a0c18139db",
+      "new_workflow_runs_observed": 0,
+      "all_prior_branch_runs_completed": true,
+      "validation_required_after_source_corrections": true
     }
   },
   "owner_dependencies": [
