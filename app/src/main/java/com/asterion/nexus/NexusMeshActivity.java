@@ -18,25 +18,41 @@ import javax.microedition.khronos.opengles.GL10;
 public final class NexusMeshActivity extends Activity {
     private final ExecutorService worker=Executors.newSingleThreadExecutor();
     private GLSurfaceView surface;
-    private LinearLayout root;
+    private FrameLayout root;
+    private LinearLayout chrome,controls;
     private TextView status;
+    private boolean chromeVisible=true;
+    private float savedYaw=30f,savedPitch=15f,savedZoom=1f;
     private MeshRenderer renderer;
     private boolean paused;
     @Override public void onCreate(Bundle state){
         super.onCreate(state);
+        if(state!=null){
+            savedYaw=state.getFloat("yaw",30f);savedPitch=state.getFloat("pitch",15f);savedZoom=state.getFloat("zoom",1f);
+            chromeVisible=state.getBoolean("chrome",true);
+        }
         Uri source=getIntent().getData();
         if(source==null){finish();return;}
         String title=getIntent().getStringExtra("title");
         final String name=title==null?"Model":title,mime=getIntent().getType();
         getWindow().setStatusBarColor(0xff101216);getWindow().setNavigationBarColor(0xff101216);
-        root=new LinearLayout(this);root.setOrientation(LinearLayout.VERTICAL);root.setBackgroundColor(0xff101216);
+        root=new FrameLayout(this);root.setBackgroundColor(0xff101216);
+        chrome=new LinearLayout(this);chrome.setOrientation(LinearLayout.VERTICAL);chrome.setBackgroundColor(0xe5101216);
         LinearLayout toolbar=new LinearLayout(this);toolbar.setGravity(Gravity.CENTER_VERTICAL);
         TextView heading=new TextView(this);heading.setText(name);heading.setTextColor(Color.WHITE);heading.setTextSize(16);heading.setMaxLines(1);
         toolbar.addView(heading,new LinearLayout.LayoutParams(0,-2,1));
         Button details=new Button(this);details.setText("Details");details.setOnClickListener(v->NexusFileDetails.show(this,source,mime,name));toolbar.addView(details);
-        root.addView(toolbar,new LinearLayout.LayoutParams(-1,-2));
-        status=new TextView(this);status.setPadding(12,10,12,10);status.setTextColor(0xffcbd1db);status.setText("Reading model geometry…");root.addView(status);
+        chrome.addView(toolbar,new LinearLayout.LayoutParams(-1,-2));
+        status=new TextView(this);status.setPadding(12,10,12,10);status.setTextColor(0xffcbd1db);status.setText("Reading model geometry…");chrome.addView(status);
+        root.addView(chrome,new FrameLayout.LayoutParams(-1,-2,Gravity.TOP));
+        androidx.core.view.WindowCompat.setDecorFitsSystemWindows(getWindow(),false);
+        androidx.core.view.ViewCompat.setOnApplyWindowInsetsListener(root,(view,insets)->{
+            androidx.core.graphics.Insets bars=insets.getInsets(androidx.core.view.WindowInsetsCompat.Type.systemBars()|
+                androidx.core.view.WindowInsetsCompat.Type.displayCutout());
+            view.setPadding(bars.left,bars.top,bars.right,bars.bottom);return insets;
+        });
         setContentView(root);
+        androidx.core.view.ViewCompat.requestApplyInsets(root);
         worker.submit(()->{
             try{
                 NexusMesh mesh=NexusMesh.open(getContentResolver().openInputStream(source),name,mime);
@@ -48,38 +64,43 @@ public final class NexusMeshActivity extends Activity {
     }
     private void showMesh(NexusMesh mesh){
         status.setText(mesh.triangles+" triangles · Geometry only"+(mesh.externalMaterials?" · Materials and textures not rendered":""));
-        renderer=new MeshRenderer(mesh,problem->runOnUiThread(()->{if(!isDestroyed())status.setText("Rendering unavailable: "+problem);}));
+        renderer=new MeshRenderer(mesh,problem->runOnUiThread(()->{if(!isDestroyed()){status.setText("Rendering unavailable: "+problem);setChrome(true);}}}));
+        renderer.yaw=Float.isFinite(savedYaw)?savedYaw:30f;
+        renderer.pitch=Float.isFinite(savedPitch)?Math.max(-89f,Math.min(89f,savedPitch)):15f;
+        renderer.zoom=Float.isFinite(savedZoom)?Math.max(.35f,Math.min(3.2f,savedZoom)):1f;
         surface=new GLSurfaceView(this);
         surface.setEGLContextClientVersion(2);
         surface.setEGLConfigChooser(8,8,8,8,16,0);
         surface.setPreserveEGLContextOnPause(true);
         surface.setRenderer(renderer);
         surface.setRenderMode(GLSurfaceView.RENDERMODE_WHEN_DIRTY);
-        surface.setContentDescription("Interactive 3D geometry. Drag to rotate and pinch to zoom.");
+        surface.setContentDescription("Interactive 3D geometry. Drag to rotate, pinch to zoom, tap for controls.");
+        surface.setClickable(true);surface.setOnClickListener(v->setChrome(!chromeVisible));
         ScaleGestureDetector scale=new ScaleGestureDetector(this,new ScaleGestureDetector.SimpleOnScaleGestureListener(){
             @Override public boolean onScale(ScaleGestureDetector d){
                 float factor=d.getScaleFactor();
-                if(Float.isFinite(factor)&&factor>0){renderer.zoom=Math.max(.35f,Math.min(3.2f,renderer.zoom*factor));surface.requestRender();}
+                if(Float.isFinite(factor)&&factor>0){renderer.zoom=Math.max(.35f,Math.min(3.2f,renderer.zoom*factor));setChrome(false);surface.requestRender();}
                 return true;
             }
         });
         surface.setOnTouchListener(new View.OnTouchListener(){
-            float x,y;boolean single;
+            float x,y,downX,downY;boolean single,moved;
             @Override public boolean onTouch(View v,android.view.MotionEvent e){
                 scale.onTouchEvent(e);
-                if(e.getActionMasked()==MotionEvent.ACTION_DOWN){x=e.getX();y=e.getY();single=true;return true;}
-                if(e.getActionMasked()==MotionEvent.ACTION_POINTER_DOWN||e.getActionMasked()==MotionEvent.ACTION_POINTER_UP){single=false;return true;}
+                if(e.getActionMasked()==MotionEvent.ACTION_DOWN){downX=x=e.getX();downY=y=e.getY();single=true;moved=false;return true;}
+                if(e.getActionMasked()==MotionEvent.ACTION_POINTER_DOWN||e.getActionMasked()==MotionEvent.ACTION_POINTER_UP){single=false;moved=true;setChrome(false);return true;}
                 if(e.getActionMasked()==MotionEvent.ACTION_MOVE&&e.getPointerCount()==1&&!scale.isInProgress()){
                     float nx=e.getX(),ny=e.getY();
-                    if(single){renderer.yaw=(renderer.yaw+(nx-x)*.35f)%360f;renderer.pitch=Math.max(-89f,Math.min(89f,renderer.pitch+(ny-y)*.35f));surface.requestRender();}
+                    if(Math.hypot(nx-downX,ny-downY)>8*getResources().getDisplayMetrics().density){moved=true;setChrome(false);}
+                    if(single&&moved){renderer.yaw=(renderer.yaw+(nx-x)*.35f)%360f;renderer.pitch=Math.max(-89f,Math.min(89f,renderer.pitch+(ny-y)*.35f));surface.requestRender();}
                     x=nx;y=ny;single=true;
                 }
-                if(e.getActionMasked()==MotionEvent.ACTION_UP){v.performClick();single=false;}
+                if(e.getActionMasked()==MotionEvent.ACTION_UP){if(!moved)v.performClick();single=false;}
                 return true;
             }
         });
-        root.addView(surface,new LinearLayout.LayoutParams(-1,0,1));
-        LinearLayout controls=new LinearLayout(this);
+        root.addView(surface,0,new FrameLayout.LayoutParams(-1,-1));
+        controls=new LinearLayout(this);controls.setBackgroundColor(0xe5101216);
         String[] labels={"Rotate left","Rotate right","Zoom −","Zoom +","Reset"};
         for(int i=0;i<labels.length;i++){
             final int action=i;Button b=new Button(this);b.setText(labels[i]);b.setTextSize(11);
@@ -93,8 +114,21 @@ public final class NexusMeshActivity extends Activity {
             });
             controls.addView(b,new LinearLayout.LayoutParams(0,-2,1));
         }
-        root.addView(controls,new LinearLayout.LayoutParams(-1,-2));
+        root.addView(controls,new FrameLayout.LayoutParams(-1,-2,Gravity.BOTTOM));
+        setChrome(chromeVisible);
         if(paused)surface.onPause();
+    }
+    private void setChrome(boolean visible){
+        chromeVisible=visible;
+        chrome.setVisibility(visible||renderer==null?View.VISIBLE:View.GONE);
+        if(controls!=null)controls.setVisibility(visible?View.VISIBLE:View.GONE);
+    }
+    @Override public void onSaveInstanceState(Bundle state){
+        super.onSaveInstanceState(state);
+        state.putFloat("yaw",renderer==null?savedYaw:renderer.yaw);
+        state.putFloat("pitch",renderer==null?savedPitch:renderer.pitch);
+        state.putFloat("zoom",renderer==null?savedZoom:renderer.zoom);
+        state.putBoolean("chrome",chromeVisible);
     }
     @Override protected void onResume(){super.onResume();paused=false;if(surface!=null)surface.onResume();}
     @Override protected void onPause(){paused=true;if(surface!=null)surface.onPause();super.onPause();}

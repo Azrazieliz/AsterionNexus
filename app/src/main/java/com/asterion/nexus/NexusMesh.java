@@ -56,6 +56,7 @@ public final class NexusMesh {
         try(InputStream in=input){
             for(int count;(count=in.read(buffer))!=-1;){
                 if(Thread.currentThread().isInterrupted())throw new InterruptedIOException("Mesh decode cancelled");
+                if(count==0)throw new IOException("Incomplete mesh read");
                 if(count>MAX_BYTES-out.size())throw new IOException("Mesh exceeds 48 MiB preview limit");
                 out.write(buffer,0,count);
             }

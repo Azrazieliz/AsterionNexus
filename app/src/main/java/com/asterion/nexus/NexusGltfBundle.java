@@ -14,6 +14,31 @@ final class NexusGltfBundle {
         for(String part:name.split("/",-1))if(part.isEmpty()||part.equals(".")||part.equals(".."))throw new IOException("Unsafe model resource path");
         return name;
     }
+    /** Resolve dependencies inside this package, including sibling texture
+     * directories. Parent references cannot escape the archive root and
+     * never become host filesystem or network paths. */
+    static String resolveResource(String model,String uri)throws IOException{
+        try{
+            URI reference=new URI(uri);
+            if(reference.isAbsolute()||reference.getAuthority()!=null||reference.getQuery()!=null||reference.getFragment()!=null||
+                reference.getPath()==null||reference.getPath().isEmpty()||reference.getPath().startsWith("/"))
+                throw new IOException("Only relative packaged model resources are allowed");
+            String path=reference.getPath();
+            if(path.indexOf('\\')>=0||path.indexOf(':')>=0||path.chars().anyMatch(Character::isISOControl))
+                throw new IOException("Unsafe model resource path");
+            Deque<String> parts=new ArrayDeque<>();
+            String parent=model.substring(0,model.lastIndexOf('/')+1);
+            for(String part:(parent+path).split("/",-1)){
+                if(part.isEmpty())throw new IOException("Empty model resource component");
+                if(part.equals("."))continue;
+                if(part.equals("..")){
+                    if(parts.isEmpty())throw new IOException("Model resource escapes package");
+                    parts.removeLast();
+                }else parts.addLast(part);
+            }
+            return safePath(String.join("/",parts));
+        }catch(java.net.URISyntaxException ex){throw new IOException("Invalid packaged resource URI",ex);}
+    }
     static byte[] normalize(byte[] input)throws IOException{
         if(input.length<4||input.length>LIMIT)throw new IOException("Model size invalid");
         if(input[0]!='P'||input[1]!='K'||input[2]!=3||input[3]!=4)return NexusGltfEmbedded.asGlb(input);
@@ -30,6 +55,7 @@ final class NexusGltfBundle {
                 byte[] buffer=new byte[32768];
                 for(int n;(n=zip.read(buffer))!=-1;){
                     if(Thread.currentThread().isInterrupted())throw new InterruptedIOException("Cancelled");
+                    if(n==0)throw new IOException("Incomplete packaged resource read");
                     total+=n;
                     if(total>LIMIT)throw new IOException("Expanded model archive exceeds budget");
                     out.write(buffer,0,n);
@@ -43,17 +69,12 @@ final class NexusGltfBundle {
             }
         }
         if(model==null)throw new IOException("No glTF model in package");
-        final String prefix=model.substring(0,model.lastIndexOf('/')+1);
-        return NexusGltfEmbedded.asGlb(files.get(model),uri->{
-            try{
-                URI reference=new URI(uri);
-                if(reference.isAbsolute()||reference.getAuthority()!=null||reference.getQuery()!=null||reference.getFragment()!=null||reference.getPath()==null)
-                    throw new IOException("Only relative packaged model resources are allowed");
-                String name=safePath(prefix+safePath(reference.getPath()));
-                byte[] bytes=files.get(name);
-                if(bytes==null)throw new IOException("Missing packaged model resource: "+name);
-                return bytes;
-            }catch(java.net.URISyntaxException ex){throw new IOException("Invalid packaged resource URI",ex);}
+        final String selected=model;
+        return NexusGltfEmbedded.asGlb(files.get(selected),uri->{
+            String name=resolveResource(selected,uri);
+            byte[] bytes=files.get(name);
+            if(bytes==null)throw new IOException("Missing packaged model resource: "+name);
+            return bytes;
         });
     }
 }

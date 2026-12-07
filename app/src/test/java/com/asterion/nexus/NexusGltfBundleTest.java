@@ -21,6 +21,13 @@ public class NexusGltfBundleTest {
     @Test public void refusesTraversal()throws Exception{
         assertThrows(IOException.class,()->NexusGltfBundle.normalize(zip("scene/model.gltf",MODEL.replace("mesh.bin","../mesh.bin"))));
     }
+    @Test public void resolvesOnlyWithinPackageRoot()throws Exception{
+        assertEquals("textures/cover.png",NexusGltfBundle.resolveResource("scene/model.gltf","../textures/cover.png"));
+        assertEquals("scene/mesh.bin",NexusGltfBundle.resolveResource("scene/model.gltf","./mesh.bin"));
+        assertThrows(IOException.class,()->NexusGltfBundle.resolveResource("scene/model.gltf","../../mesh.bin"));
+        assertThrows(IOException.class,()->NexusGltfBundle.resolveResource("scene/model.gltf","%2e%2e/%2e%2e/mesh.bin"));
+        assertThrows(IOException.class,()->NexusGltfBundle.resolveResource("scene/model.gltf","/mesh.bin"));
+    }
     @Test public void refusesNetworkResource()throws Exception{
         assertThrows(IOException.class,()->NexusGltfBundle.normalize(zip("scene/model.gltf",MODEL.replace("mesh.bin","https://example.com/mesh.bin"))));
     }

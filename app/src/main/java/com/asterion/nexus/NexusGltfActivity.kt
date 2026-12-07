@@ -26,8 +26,14 @@ class NexusGltfActivity : Activity() {
             mime=="model/gltf-binary" || mime=="model/gltf+json" || name.orEmpty().lowercase(Locale.ROOT).let{it.endsWith(".glb")||it.endsWith(".gltf")||it.endsWith(".gltf.zip")||it.endsWith(".glb.zip")}
     }
     private val worker=Executors.newSingleThreadExecutor()
-    private lateinit var root:LinearLayout
+    private lateinit var root:FrameLayout
+    private lateinit var chrome:LinearLayout
     private lateinit var status:TextView
+    private var animationControls:View?=null
+    private var chromeVisible=true
+    private var renderReady=false
+    private var restoredAnimation=0
+    private var restoredElapsed=0f
     private var viewer:ModelViewer?=null
     private var renderSurface:SurfaceView?=null
     private var renderStage:FrameLayout?=null
@@ -91,9 +97,11 @@ class NexusGltfActivity : Activity() {
                 }
                 val label=if(v.progress<1f) "Loading model resources…" else if((animator?.animationCount?:0)>0) "Model · ${animator!!.animationCount} animation clips" else "Model"
                 if(status.text.toString()!=label)status.text=label
+                if(v.progress>=1f&&!renderReady){renderReady=true;updateChrome()}
                 Choreographer.getInstance().postFrameCallback(this)
             } catch(e:Exception) {
                 status.text="Rendering stopped: "+(e.message?:e.javaClass.simpleName)
+                renderReady=false;updateChrome()
                 Log.e("NexusGltf","Rendering stopped",e)
                 active=false
             }
@@ -103,27 +111,47 @@ class NexusGltfActivity : Activity() {
         super.onCreate(state)
         val uri=intent.data?:run{finish();return}
         val name=intent.getStringExtra("title")?:"Model"
-        root=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL;setBackgroundColor(0xff101216.toInt())}
+        restoredAnimation=state?.getInt("animation",0)?:0
+        restoredElapsed=(state?.getFloat("elapsed",0f)?:0f).takeIf{it.isFinite()&&it>=0f}?:0f
+        playing=state?.getBoolean("playing",true)?:true
+        chromeVisible=state?.getBoolean("chrome",true)?:true
+        root=FrameLayout(this).apply{setBackgroundColor(0xff101216.toInt())}
+        chrome=LinearLayout(this).apply{
+            orientation=LinearLayout.VERTICAL;setBackgroundColor(0xe5101216.toInt())
+        }
         val header=LinearLayout(this)
         header.addView(TextView(this).apply{text=name;setTextColor(-1);textSize=16f;maxLines=1},LinearLayout.LayoutParams(0,-2,1f))
         header.addView(Button(this).apply{text="Details";setOnClickListener{NexusFileDetails.show(this@NexusGltfActivity,uri,intent.type,name)}})
-        root.addView(header)
+        chrome.addView(header)
         status=TextView(this).apply{text="Reading model…";setTextColor(0xffcbd1db.toInt());setPadding(16,12,16,12)}
-        root.addView(status)
+        chrome.addView(status)
+        root.addView(chrome,FrameLayout.LayoutParams(-1,-2,Gravity.TOP))
+        androidx.core.view.WindowCompat.setDecorFitsSystemWindows(window,false)
+        androidx.core.view.ViewCompat.setOnApplyWindowInsetsListener(root){view,insets->
+            val bars=insets.getInsets(androidx.core.view.WindowInsetsCompat.Type.systemBars() or
+                androidx.core.view.WindowInsetsCompat.Type.displayCutout())
+            view.setPadding(bars.left,bars.top,bars.right,bars.bottom);insets
+        }
         setContentView(root)
+        androidx.core.view.ViewCompat.requestApplyInsets(root)
         worker.execute {
             val result=runCatching {
+                val expected=if(uri.authority==com.openlocal.office.core.FgTeraboxDocumentsProvider.AUTHORITY)
+                    com.openlocal.office.core.FgTeraboxDocumentsProvider.sizeHint(uri) else -1L
+                check(expected<=NexusMesh.MAX_BYTES){"Model exceeds bounded 48 MiB preview"}
                 val bytes=contentResolver.openInputStream(uri)?.use { input ->
                     val out=ByteArrayOutputStream()
                     val buffer=ByteArray(131072)
                     while(true) {
                         check(!Thread.currentThread().isInterrupted){"Cancelled"}
                         val n=input.read(buffer);if(n<0)break
+                        check(n>0){"Incomplete model read"}
                         check(n<=NexusMesh.MAX_BYTES-out.size()){"Model exceeds bounded 48 MiB preview"}
                         out.write(buffer,0,n)
                     }
                     out.toByteArray()
                 }?:error("Model unavailable")
+                check(expected<0||expected==bytes.size.toLong()){"Incomplete cloud model"}
                 val glb=NexusGltfBundle.normalize(bytes)
                 NexusGltfAdmission.verify(glb)
                 ByteBuffer.allocateDirect(glb.size).apply{put(glb);flip()}
@@ -166,7 +194,7 @@ class NexusGltfActivity : Activity() {
         val stage=FrameLayout(this)
         renderStage=stage
         stage.addView(surface,FrameLayout.LayoutParams(-1,-1))
-        root.addView(stage,LinearLayout.LayoutParams(-1,0,1f))
+        root.addView(stage,0,FrameLayout.LayoutParams(-1,-1))
     }
     private fun initializeModel(surface:SurfaceView,buffer:ByteBuffer){
         check(surface.width>0&&surface.height>0){"Invalid render viewport"}
@@ -209,8 +237,25 @@ class NexusGltfActivity : Activity() {
         // the default vertical light is tangent to planar models.
         val lightManager=v.engine.lightManager
         lightManager.setDirection(lightManager.getInstance(v.light),-.35f,-.5f,-.79f)
-        surface.setOnTouchListener(v)
-        surface.contentDescription="Interactive model. Drag to orbit and pinch to zoom."
+        val gestures=android.view.GestureDetector(this,object:android.view.GestureDetector.SimpleOnGestureListener(){
+            override fun onDown(event:android.view.MotionEvent)=true
+            override fun onScroll(first:android.view.MotionEvent?,last:android.view.MotionEvent,dx:Float,dy:Float):Boolean{
+                if(renderReady){chromeVisible=false;updateChrome()};return false
+            }
+            override fun onSingleTapConfirmed(event:android.view.MotionEvent):Boolean{
+                chromeVisible=!chromeVisible;updateChrome();return true
+            }
+        })
+        surface.setOnTouchListener{view,event->
+            if(event.pointerCount>1&&renderReady){chromeVisible=false;updateChrome()}
+            gestures.onTouchEvent(event)
+            v.onTouch(view,event)
+        }
+        surface.contentDescription="Interactive model. Drag to orbit, pinch to zoom, tap to show controls."
+        surface.isFocusable=true
+        androidx.core.view.ViewCompat.replaceAccessibilityAction(surface,
+            androidx.core.view.accessibility.AccessibilityNodeInfoCompat.AccessibilityActionCompat.ACTION_CLICK,
+            "Toggle model controls"){_,_->chromeVisible=!chromeVisible;updateChrome();true}
         sky=Skybox.Builder().color(0.055f,0.065f,0.085f,1f).build(v.engine)
         v.scene.skybox=sky
         ambient=IndirectLight.Builder().irradiance(1,floatArrayOf(1f,1f,1f)).intensity(30000f).build(v.engine)
@@ -226,10 +271,13 @@ class NexusGltfActivity : Activity() {
             val names=(0 until count).map { i -> animator.getAnimationName(i).takeIf{!it.isNullOrBlank()}?:"Animation ${i+1}" }
             val selector=Spinner(this)
             selector.adapter=ArrayAdapter(this,android.R.layout.simple_spinner_dropdown_item,names)
+            animation=restoredAnimation.coerceIn(0,count-1)
+            elapsed=restoredElapsed.coerceIn(0f,animator.getAnimationDuration(animation).takeIf{it.isFinite()&&it>0f}?:0f)
+            selector.setSelection(animation)
             selector.onItemSelectedListener=object:android.widget.AdapterView.OnItemSelectedListener {
                 override fun onNothingSelected(parent:android.widget.AdapterView<*>?) {}
                 override fun onItemSelected(parent:android.widget.AdapterView<*>?,view:android.view.View?,position:Int,id:Long) {
-                    animation=position;elapsed=0f;previous=0
+                    if(animation!=position){animation=position;elapsed=0f;previous=0}
                 }
             }
             val density=resources.displayMetrics.density
@@ -252,7 +300,7 @@ class NexusGltfActivity : Activity() {
             }
             overlay.addView(seek,LinearLayout.LayoutParams(0,-2,1f))
             overlay.addView(Button(this).apply{
-                text="Pause"
+                text=if(playing)"Pause" else "Play"
                 setOnClickListener{playing=!playing;previous=0;text=if(playing)"Pause" else "Play"}
             },LinearLayout.LayoutParams(-2,-2))
             // Overlay is a child of the stage, not of its vertically weighted
@@ -260,8 +308,18 @@ class NexusGltfActivity : Activity() {
             // unchanged after Filament creates the swapchain.
             val stage=checkNotNull(renderStage)
             stage.addView(overlay,FrameLayout.LayoutParams(-1,(64*density).toInt(),Gravity.BOTTOM))
+            animationControls=overlay;updateChrome()
         }
         if(lifecycleActive)startFrames()
+    }
+    private fun updateChrome(){
+        chrome.visibility=if(chromeVisible||!renderReady)View.VISIBLE else View.GONE
+        animationControls?.visibility=if(chromeVisible)View.VISIBLE else View.GONE
+    }
+    override fun onSaveInstanceState(state:Bundle){
+        super.onSaveInstanceState(state)
+        state.putInt("animation",animation);state.putFloat("elapsed",elapsed)
+        state.putBoolean("playing",playing);state.putBoolean("chrome",chromeVisible)
     }
     private var lifecycleActive=false
     private fun startFrames(){if(viewer!=null&&!active){active=true;previous=0;Choreographer.getInstance().postFrameCallback(callback)}}
