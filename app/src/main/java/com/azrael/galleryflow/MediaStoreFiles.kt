@@ -161,9 +161,6 @@ class MediaStoreFiles(private val context: Context, private val http: HttpClient
             }
 
             val dispositionName = filenameFromDisposition(response.contentDisposition)
-            val mime = chooseMime(media, response.contentType, dispositionName, response.finalUrl)
-            val ext = extensionFor(mime, dispositionName ?: response.finalUrl, media.kind)
-            val filename = FlatStoragePolicy.filename(media, ext)
 
             SyncControl.updateMessage("Receiving original bytes · "+gallery.title.take(90))
             val file = tempOriginal()
@@ -211,6 +208,15 @@ class MediaStoreFiles(private val context: Context, private val http: HttpClient
                     throw java.io.IOException("Incomplete download: " + bytes + " of " + response.contentLength)
                 OriginalPayloadVerifier.verify(media.kind,bytes,signature,signatureSize)
                 if (media.source == SourceId.ADAPTIVE) AdaptiveProviderTransport.verifyFile(file, media)
+                // A download endpoint may be extensionless or claim
+                // application/octet-stream/force-download. File naming must
+                // follow the verified container, never the URL path.
+                val detected=OriginalPayloadVerifier.detectedMime(signature.copyOf(signatureSize))
+                    ?:throw AdapterException("Verified original MIME unavailable")
+                val declared=chooseMime(media,response.contentType,dispositionName,response.finalUrl)
+                val mime=if(detected=="video/mp4"&&declared=="video/quicktime")declared else detected
+                val ext=extensionFor(mime,dispositionName?:response.finalUrl,media.kind)
+                val filename=FlatStoragePolicy.filename(media,ext)
                 val primary=StagedFile(file,filename,mime,bytes,
                     digest.digest().joinToString(""){byte->"%02x".format(byte)},
                     if(mime.startsWith("image/"))averageHash64(file) else null)
@@ -342,10 +348,11 @@ class MediaStoreFiles(private val context: Context, private val http: HttpClient
         try {
             if(verifiedFile==null)copyArchiveToTemp(open,temp,expectedHash)
             val zip = ZipFile(temp)
+            if(!zip.isValidZipFile)throw AdapterException("Original ZIP directory is invalid")
             if (zip.isEncrypted) {
                 val password = archive.archivePassword?.takeIf { it.isNotBlank() }
-                    ?: throw AdapterException("Encrypted ZIP requires an extraction password.")
-                zip.setPassword(password.toCharArray())
+                if(password==null&&opaqueArchiveAllowed(archive))return emptyList()
+                zip.setPassword((password?:throw AdapterException("Encrypted ZIP requires an extraction password.")).toCharArray())
             }
 
             val out = mutableListOf<StagedMember>()
@@ -387,7 +394,7 @@ class MediaStoreFiles(private val context: Context, private val http: HttpClient
                 extractedIndex++
             }
             verifyArchivePhotos(archive, out)
-            if (out.isEmpty()) {
+            if (out.isEmpty()&&!opaqueArchiveAllowed(archive)) {
                 val expected = if (archive.archiveVideosOnly) "video files" else "supported image/video files"
                 throw AdapterException("ZIP contained no $expected.")
             }
@@ -458,7 +465,7 @@ class MediaStoreFiles(private val context: Context, private val http: HttpClient
                 }
 
                 verifyArchivePhotos(archive, out)
-                if (out.isEmpty()) {
+                if (out.isEmpty()&&!opaqueArchiveAllowed(archive)) {
                     val expected = if (archive.archiveVideosOnly) "video files" else "supported image/video files"
                     throw AdapterException("RAR contained no $expected.")
                 }
@@ -539,6 +546,8 @@ class MediaStoreFiles(private val context: Context, private val http: HttpClient
         "video/quicktime" -> "mov"
         "application/zip", "application/x-zip-compressed" -> "zip"
         "application/vnd.rar", "application/x-rar-compressed", "application/x-rar" -> "rar"
+        "application/x-7z-compressed" -> "7z"
+        "video/x-flv" -> "flv"
         else -> {
             val ext = source.substringBefore('?').substringAfterLast('.', "").lowercase().take(8)
             if (ext.isNotBlank()) ext else if (kind == MediaKind.ARCHIVE) "zip" else "bin"
@@ -553,6 +562,9 @@ class MediaStoreFiles(private val context: Context, private val http: HttpClient
         return Regex("filename=\"?([^\";]+)\"?", RegexOption.IGNORE_CASE)
             .find(value)?.groupValues?.get(1)?.trim()?.takeIf { it.isNotBlank() }
     }
+
+    private fun opaqueArchiveAllowed(archive:MediaRef):Boolean =
+        archive.source==SourceId.ADAPTIVE&&!archive.archiveVideosOnly&&archive.expectedArchivePhotos==null
 
     private fun verifyArchivePhotos(archive: MediaRef, files: List<StagedMember>) {
         val expected=archive.expectedArchivePhotos

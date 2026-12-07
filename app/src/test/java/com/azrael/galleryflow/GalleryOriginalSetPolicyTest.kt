@@ -55,6 +55,20 @@ class GalleryOriginalSetPolicyTest {
         assertTrue(GalleryOriginalSetPolicy.archiveNeedsRecovery(archive,listOf(member),emptySet()))
         assertFalse(GalleryOriginalSetPolicy.archiveNeedsRecovery(archive,listOf(member),setOf("member")))
     }
+    @Test fun archiveReceiptRequiresEveryExactMemberHashNotJustContainerOrCount(){
+        val url="https://publisher.example/download"
+        val archive=MediaRef(SourceId.ADAPTIVE,"archive","album",0,url,url,url,kind=MediaKind.ARCHIVE)
+        val sha="a".repeat(64)
+        val member=MediaRecord(archive.source,"member","album","site",1,
+            "archive:$url#photo.png","content://fixture/1","photo.png",TransferState.COMPLETE,sha,null,null)
+        val manifest=mapOf("member" to sha)
+        assertFalse(GalleryOriginalSetPolicy.archiveReceiptComplete(archive,null,listOf(member),setOf("member")))
+        assertFalse(GalleryOriginalSetPolicy.archiveReceiptComplete(archive,manifest,emptyList(),setOf("member")))
+        assertFalse(GalleryOriginalSetPolicy.archiveReceiptComplete(archive,manifest,listOf(member.copy(sha256="b".repeat(64))),setOf("member")))
+        assertFalse(GalleryOriginalSetPolicy.archiveReceiptComplete(archive,manifest,listOf(member.copy(state=TransferState.CANCELLED)),setOf("member")))
+        assertTrue(GalleryOriginalSetPolicy.archiveReceiptComplete(archive,manifest,listOf(member),setOf("member")))
+        assertTrue(GalleryOriginalSetPolicy.archiveReceiptComplete(archive,emptyMap(),emptyList(),emptySet()))
+    }
     @Test fun deduplicatedVerifiedFileCanStillCompleteItsOwnOriginal(){
         assertTrue(GalleryOriginalSetPolicy.complete(
             setOf("a","b"),setOf("a","b","historic-unrelated")))

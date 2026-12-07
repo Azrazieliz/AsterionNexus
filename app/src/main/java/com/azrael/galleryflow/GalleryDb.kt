@@ -17,7 +17,7 @@ internal object GalleryRetryBackoff {
         (BASE_MS shl (attempt.coerceIn(1,12)-1)).coerceAtMost(MAX_MS)
 }
 
-class GalleryDb(context: Context) : SQLiteOpenHelper(context.applicationContext, "galleryflow.db", null, 7) {
+class GalleryDb(context: Context) : SQLiteOpenHelper(context.applicationContext, "galleryflow.db", null, 8) {
     private companion object {
         const val ACTIVE_ENTITIES = "archived=0 AND source IN ('kiutaku','4khd','buondua','cosplaytele','everia','generic','adaptive')"
     }
@@ -97,6 +97,7 @@ class GalleryDb(context: Context) : SQLiteOpenHelper(context.applicationContext,
         db.execSQL("CREATE INDEX idx_media_gallery ON media(source, gallery_id)")
         createRetryTable(db)
         createMigrationTables(db)
+        createArchiveReceipts(db)
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
@@ -142,6 +143,14 @@ class GalleryDb(context: Context) : SQLiteOpenHelper(context.applicationContext,
             """.trimIndent())
         }
         if (oldVersion < 7) createMigrationTables(db)
+        if (oldVersion < 8) createArchiveReceipts(db)
+    }
+
+    private fun createArchiveReceipts(db:SQLiteDatabase){
+        db.execSQL("""CREATE TABLE IF NOT EXISTS archive_receipts(
+            source TEXT NOT NULL,media_id TEXT NOT NULL,primary_sha256 TEXT NOT NULL,
+            members_json TEXT NOT NULL,verified_at INTEGER NOT NULL,
+            PRIMARY KEY(source,media_id))""")
     }
 
     private fun createMigrationTables(db: SQLiteDatabase) {
@@ -708,7 +717,12 @@ class GalleryDb(context: Context) : SQLiteOpenHelper(context.applicationContext,
     }
 
     fun markMediaComplete(media: MediaRef, result: DownloadResult, duplicateOf: String? = null) {
-        writableDatabase.update(
+        writeMediaReceipt(media,result,duplicateOf)
+        com.azrael.pixivdumpsync.DownloadStateSignals.changed(signalContext)
+    }
+
+    private fun writeMediaReceipt(media:MediaRef,result:DownloadResult,duplicateOf:String?){
+        check(writableDatabase.update(
             "media",
             ContentValues().apply {
                 put("content_uri", result.contentUri)
@@ -723,8 +737,78 @@ class GalleryDb(context: Context) : SQLiteOpenHelper(context.applicationContext,
             },
             "source=? AND media_id=?",
             arrayOf(media.source.wireName, media.stableId)
-        )
-        com.azrael.pixivdumpsync.DownloadStateSignals.changed(signalContext)
+        )==1){"Verified receipt has no canonical media row"}
+    }
+
+    internal data class ReceiptAcceptance(val entry:ExtractedDownload,val duplicateOf:String?,val newlyRecorded:Boolean)
+    internal data class ReceiptCommit(val accepted:List<ReceiptAcceptance>,val held:Set<String>)
+
+    /** Atomic local receipt set. A container cannot become COMPLETE while
+     * only an arbitrary prefix of its member records has been committed.
+     * Byte storage/outbox acceptance already happened before this transaction. */
+    internal fun commitVerifiedReceipts(entityId:String,entries:List<ExtractedDownload>,
+                                        archive:MediaRef?=null,archiveHash:String?=null):ReceiptCommit{
+        require(entries.map{it.media.source to it.media.stableId}.distinct().size==entries.size)
+        require((archive==null)==(archiveHash==null))
+        if(archive!=null){
+            require(archive.kind==MediaKind.ARCHIVE)
+            require(entries.all{it.media.source==archive.source&&it.media.galleryStableId==archive.galleryStableId&&
+                (it.media.stableId==archive.stableId||it.media.url.startsWith("archive:"+archive.normalizedUrl+"#"))})
+        }
+        val accepted=mutableListOf<ReceiptAcceptance>()
+        val held=linkedSetOf<String>()
+        val db=writableDatabase
+        db.beginTransactionNonExclusive()
+        try{
+            for(entry in entries){
+                val media=entry.media
+                val result=entry.result
+                require(result.bytes>0&&result.sha256.matches(Regex("[0-9a-f]{64}"))&&result.contentUri.startsWith("content://"))
+                val previous=media(media.source,media.stableId)
+                if(previous?.state in setOf(TransferState.CANCELLED,TransferState.SKIPPED)){
+                    held+=media.stableId
+                    continue
+                }
+                upsertMedia(entityId,media)
+                val duplicate=queryMedia("sha256=? AND state='complete' AND content_uri IS NOT NULL AND NOT(source=? AND media_id=?)",
+                    arrayOf(result.sha256,media.source.wireName,media.stableId),"1","updated_at DESC").firstOrNull()
+                val duplicateOf=duplicate?.let{it.source.wireName+":"+it.mediaId}
+                // Deduplicate bytes, not the receipt's filename or obligation.
+                writeMediaReceipt(media,result,duplicateOf)
+                val newlyRecorded=previous?.state!=TransferState.COMPLETE||previous.sha256!=result.sha256||
+                    previous.contentUri!=result.contentUri||previous.filename!=result.filename
+                accepted+=ReceiptAcceptance(entry,duplicateOf,newlyRecorded)
+            }
+            if(archive!=null&&archiveHash!=null){
+                val primary=media(archive.source,archive.stableId)
+                if(primary?.state==TransferState.COMPLETE&&primary.sha256==archiveHash){
+                    val members=org.json.JSONObject()
+                    for(entry in entries)if(entry.media.stableId!=archive.stableId)
+                        members.put(entry.media.stableId,entry.result.sha256)
+                    db.insertWithOnConflict("archive_receipts",null,ContentValues().apply{
+                        put("source",archive.source.wireName);put("media_id",archive.stableId)
+                        put("primary_sha256",archiveHash);put("members_json",members.toString())
+                        put("verified_at",System.currentTimeMillis())
+                    },SQLiteDatabase.CONFLICT_REPLACE).also{check(it!=-1L)}
+                }else held+=archive.stableId
+            }
+            db.setTransactionSuccessful()
+        }finally{db.endTransaction()}
+        if(accepted.isNotEmpty())com.azrael.pixivdumpsync.DownloadStateSignals.changed(signalContext)
+        return ReceiptCommit(accepted,held)
+    }
+
+    internal fun archiveReceipt(archive:MediaRef,primaryHash:String?):Map<String,String>?{
+        if(primaryHash==null)return null
+        return readableDatabase.rawQuery("SELECT members_json FROM archive_receipts WHERE source=? AND media_id=? AND primary_sha256=?",
+            arrayOf(archive.source.wireName,archive.stableId,primaryHash)).use{c->
+            if(!c.moveToFirst())null else{
+                val members=org.json.JSONObject(c.getString(0))
+                buildMap{val keys=members.keys();while(keys.hasNext()){
+                    val key=keys.next();put(key,members.getString(key))
+                }}
+            }
+        }
     }
 
     fun findCompleteByHash(hash: String): MediaRecord? =

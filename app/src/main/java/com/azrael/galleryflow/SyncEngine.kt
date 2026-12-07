@@ -36,6 +36,17 @@ internal object GalleryOriginalSetPolicy {
             it.kind==MediaKind.ARCHIVE
         }.flatMap{archiveMemberIds(it,records)}
 
+    fun archiveReceiptComplete(archive:MediaRef,manifest:Map<String,String>?,
+                               records:List<MediaRecord>,valid:Set<String>):Boolean{
+        if(manifest==null)return false
+        val members=records.filter{it.source==archive.source&&it.galleryId==archive.galleryStableId&&
+            it.url.startsWith("archive:"+archive.normalizedUrl+"#")}.associateBy{it.mediaId}
+        return manifest.all{(id,sha)->
+            val row=members[id]
+            id in valid&&row?.state==TransferState.COMPLETE&&row.sha256==sha
+        }
+    }
+
     fun archiveRecoveryHeld(archive:MediaRef,records:List<MediaRecord>):Boolean {
         val members=archiveMemberIds(archive,records)
         return records.any{it.mediaId in members &&
@@ -525,21 +536,19 @@ class SyncEngine(private val context: Context) {
             // batches, then write receipts on this one owner thread.
             // This avoids racing the shared GalleryDb/MediaStore dedup ledger
             // and prevents queues containing thousands of scheduled futures.
-            fun commitSaved(item: MediaRef, fresh: DownloadResult) {
-                val duplicate = db.findCompleteByHash(fresh.sha256)
-                if (duplicate != null && files.exists(duplicate.contentUri)) {
-                    db.markMediaComplete(
-                        item,
-                        // Equal bytes do not imply equal publication names
-                        // or destinations. Keep the newly accepted obligation.
-                        fresh,
-                        duplicateOf = duplicate.source.wireName + ":" + duplicate.mediaId
-                    )
-                    stats.mediaDeduped++
-                } else {
-                    db.markMediaComplete(item, fresh)
-                    stats.mediaDownloaded++
-                    flow.mediaDownloaded(entity, meta, item, fresh)
+            fun commitSaved(entries:List<ExtractedDownload>,archive:MediaRef?=null,archiveHash:String?=null){
+                val committed=db.commitVerifiedReceipts(entity.entityId,entries,archive,archiveHash)
+                if(committed.held.isNotEmpty()){
+                    allComplete=false
+                    progress("Owner-held receipt preserved; gallery remains incomplete")
+                }
+                for(accepted in committed.accepted){
+                    if(!accepted.newlyRecorded)continue
+                    if(accepted.duplicateOf!=null)stats.mediaDeduped++
+                    else{
+                        stats.mediaDownloaded++
+                        flow.mediaDownloaded(entity,meta,accepted.entry.media,accepted.entry.result)
+                    }
                 }
             }
             val workers = java.util.concurrent.Executors.newFixedThreadPool(3)
@@ -576,8 +585,7 @@ class SyncEngine(private val context: Context) {
                             // are distinct. Repair missing members from the
                             // existing verified local archive, never download a
                             // second copy or remove the owner's original.
-                            if(media.kind==MediaKind.ARCHIVE &&
-                                meta.source in setOf(SourceId.FOUR_K_HD,SourceId.COSPLAYTELE)){
+                            if(media.kind==MediaKind.ARCHIVE){
                                 val records=db.galleryMedia(meta.source,meta.stableId)
                                 val valid=records.filter{
                                     it.state==TransferState.COMPLETE &&
@@ -586,15 +594,13 @@ class SyncEngine(private val context: Context) {
                                 if(GalleryOriginalSetPolicy.archiveRecoveryHeld(media,records)){
                                     allComplete=false
                                     progress("Archive contains an owner-held member; saved files retained")
-                                }else if(GalleryOriginalSetPolicy.archiveNeedsRecovery(
-                                        media,records,valid)){
+                                }else if(!GalleryOriginalSetPolicy.archiveReceiptComplete(media,
+                                        db.archiveReceipt(media,existing.sha256),records,valid)||
+                                        GalleryOriginalSetPolicy.archiveNeedsRecovery(media,records,valid)){
                                     try{
                                         val recovered=files.recoverArchiveMembers(media,existing)
-                                        for(member in recovered){
-                                            db.upsertMedia(entity.entityId,member.media)
-                                            commitSaved(member.media,member.result)
-                                        }
-                                        progress("Recovered archive members from saved original")
+                                        commitSaved(recovered,media,requireNotNull(existing.sha256))
+                                        progress("Recovered archive member receipts from saved original")
                                     }catch(e:Exception){
                                         if(e is SyncCancelledException ||
                                             e is InterruptedException) return false
@@ -623,11 +629,10 @@ class SyncEngine(private val context: Context) {
                             val outcome = future.get()
                             // The source archive can yield additional genuine
                             // images and videos. Preserve all of its receipts.
-                            commitSaved(media, outcome.primary)
-                            for (extracted in outcome.extracted) {
-                                db.upsertMedia(entity.entityId, extracted.media)
-                                commitSaved(extracted.media, extracted.result)
-                            }
+                            val receipts=listOf(ExtractedDownload(media,outcome.primary))+outcome.extracted
+                            if(media.kind==MediaKind.ARCHIVE)
+                                commitSaved(receipts,media,outcome.primary.sha256)
+                            else commitSaved(receipts)
                         } catch (failure: Throwable) {
                             val cause = if (failure is java.util.concurrent.ExecutionException)
                                 failure.cause ?: failure else failure
@@ -776,7 +781,13 @@ class SyncEngine(private val context: Context) {
                         " after selected gallery; photos preserved")
                 }
             }
-            val diskComplete=officialArchiveComplete &&
+            val archivesComplete=mediaItems.filter{it.kind==MediaKind.ARCHIVE}.all{archive->
+                val record=records.firstOrNull{it.mediaId==archive.stableId}
+                record?.state==TransferState.SKIPPED||
+                    GalleryOriginalSetPolicy.archiveReceiptComplete(archive,
+                        db.archiveReceipt(archive,record?.sha256),records,validIds)
+            }
+            val diskComplete=officialArchiveComplete && archivesComplete &&
                 GalleryOriginalSetPolicy.complete(requiredIds,validIds,
                     verifiedIndependentMember=missingVideos?.let{it.expectedVideos>0&&it.complete}==true) &&
                 (missingVideos?.complete!=false)
