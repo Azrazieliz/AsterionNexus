@@ -71,6 +71,18 @@ class XPhotoQueue(private val context:Context):SQLiteOpenHelper(context,"asterio
         return writableDatabase.insertWithOnConflict(
             "sources",null,row,SQLiteDatabase.CONFLICT_IGNORE)>0
     }
+    /** Commit one authorized Following page atomically. Preserve the settings
+     * and cursors of existing subscriptions and never remove them on import. */
+    fun mergeFollowedPage(handles:Collection<String>):Int{
+        val db=writableDatabase
+        db.beginTransactionNonExclusive()
+        try{
+            val count=handles.distinctBy{it.lowercase(java.util.Locale.ROOT)}
+                .count{addSource("https://x.com/"+it)}
+            db.setTransactionSuccessful()
+            return count
+        }finally{db.endTransaction()}
+    }
     fun allSources():List<XSourceRecord> {
         val out=ArrayList<XSourceRecord>()
         readableDatabase.rawQuery(
