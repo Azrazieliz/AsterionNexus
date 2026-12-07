@@ -43,8 +43,10 @@ public final class NexusRounderPlaybackActivity extends Activity {
         }
         String label = intent.getStringExtra("title");
         String type = intent.getType();
+        String selectedIdentity=intent.getStringExtra("playback_selected_identity");
         NexusFileOpen.PlaybackItem single = new NexusFileOpen.PlaybackItem(
-            uri, type == null ? "video/*" : type, label == null ? "Media" : label, uri.toString());
+            uri, type == null ? "video/*" : type, label == null ? "Media" : label,
+            selectedIdentity==null||selectedIdentity.isBlank()?uri.toString():selectedIdentity);
         NexusPlaybackQueueStore.Snapshot snapshot=NexusPlaybackQueueStore.read(this,
             intent.getStringExtra("playback_queue_token"),single);
         queue=snapshot!=null?snapshot.items():readQueue(intent,single);
@@ -76,6 +78,7 @@ public final class NexusRounderPlaybackActivity extends Activity {
             return List.of(single);
         int chosen = intent.getIntExtra("playback_queue_index", -1);
         if (chosen < 0 || chosen >= uris.size() || !single.uri().equals(uris.get(chosen))) return List.of(single);
+        if(intent.hasExtra("playback_selected_identity")&&!single.identity().equals(ids.get(chosen)))return List.of(single);
         ArrayList<NexusFileOpen.PlaybackItem> entries = new ArrayList<>(uris.size());
         for (int i = 0; i < uris.size(); i++) {
             Uri original = uris.get(i);

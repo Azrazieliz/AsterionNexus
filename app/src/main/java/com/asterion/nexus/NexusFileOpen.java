@@ -73,6 +73,7 @@ public final class NexusFileOpen {
         Intent intent = new Intent(activity, NexusRounderPlaybackActivity.class)
             .setDataAndType(chosen.uri(), chosen.mime())
             .putExtra("title", chosen.name())
+            .putExtra("playback_selected_identity", chosen.identity())
             .putExtra("nexus_position_ms", positionMs)
             .putExtra("playback_queue_index", index - start)
             .putParcelableArrayListExtra("playback_uris", uris)
