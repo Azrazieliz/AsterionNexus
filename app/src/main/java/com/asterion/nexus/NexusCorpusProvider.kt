@@ -60,7 +60,7 @@ class NexusCorpusProvider:ContentProvider(){
             }finally{Binder.restoreCallingIdentity(identity)}
         }catch(e:Exception){
             base(operation,requestId).put("ok",false)
-                .put("code",if(e is NexusCorpusProtocol.Denied)e.code else if(e is SecurityException)"PERMISSION" else "UNAVAILABLE")
+                .put("code",if(e is NexusCorpusProtocol.Denied)e.code else if(e is SecurityException)"PERMISSION" else if(e is org.json.JSONException)"SCHEMA" else "UNAVAILABLE")
                 .put("reason",if(e is NexusCorpusProtocol.Denied)e.safeReason else "Nexus corpus operation could not be completed")
         }
         return Bundle().apply{putString("result_json",result.toString())}
@@ -181,7 +181,9 @@ class NexusCorpusProvider:ContentProvider(){
     override fun openFile(uri:Uri,mode:String,signal:CancellationSignal?):ParcelFileDescriptor{
         val uid=Binder.getCallingUid()
         var local:ParcelFileDescriptor?=null
+        val released=java.util.concurrent.atomic.AtomicBoolean(false)
         var permit=false
+        fun returnPermit(){if(released.compareAndSet(false,true))readSlots.release()}
         val identity=Binder.clearCallingIdentity()
         try{
             P.require(mode=="r","PERMISSION","Original descriptor is read-only")
@@ -234,7 +236,7 @@ class NexusCorpusProvider:ContentProvider(){
                             if(cached==null||position<cachedOffset||position>=cachedOffset+cached!!.size){
                                 val client=checkCloud(grant)
                                 val fetch=minOf(2L*1024*1024,extent-position).toInt()
-                                val bytes=client.readRange(grant.source.path,position,fetch)
+                                val bytes=client.readRange(grant.source.path,position,fetch,extent)
                                 P.require(bytes.size==fetch,"INTEGRITY","Cloud original range incomplete")
                                 checkCloud(grant);cachedOffset=position;cached=bytes
                             }
@@ -248,14 +250,14 @@ class NexusCorpusProvider:ContentProvider(){
                 }
                 @Synchronized override fun onRelease(){
                     cached=null
-                    try{retained?.close()}finally{readSlots.release()}
+                    try{retained?.close()}finally{returnPermit()}
                 }
             }
             val opened=storage.openProxyFileDescriptor(ParcelFileDescriptor.MODE_READ_ONLY,callback,handler())
             local=null;permit=false;return opened
         }catch(e:Exception){
             runCatching{local?.close()}
-            if(permit)readSlots.release()
+            if(permit)returnPermit()
             throw FileNotFoundException(if(e is NexusCorpusProtocol.Denied)e.code+": "+e.safeReason else "Original unavailable")
         }finally{Binder.restoreCallingIdentity(identity)}
     }

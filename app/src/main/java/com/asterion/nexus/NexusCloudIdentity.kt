@@ -77,8 +77,13 @@ object NexusCloudIdentity{
         // Confirm the exact local SHA and remote MD5 before reusing a binding.
         val md5=MessageDigest.getInstance("MD5");val sha=MessageDigest.getInstance("SHA-256")
         registry.original(item).inputStream().use{input->
-            val b=ByteArray(131072)
-            while(true){if(Thread.currentThread().isInterrupted)throw InterruptedIOException();val n=input.read(b);if(n<0)break;if(n>0){sha.update(b,0,n);md5.update(b,0,n)}}
+            val b=ByteArray(131072);var emptyReads=0
+            while(true){
+                if(Thread.currentThread().isInterrupted)throw InterruptedIOException()
+                val n=input.read(b);if(n<0)break
+                if(n==0){if(++emptyReads>8)throw IOException("Local original made no progress");continue}
+                emptyReads=0;sha.update(b,0,n);md5.update(b,0,n)
+            }
         }
         return if(hex(sha.digest())==item.sha256&&hex(md5.digest())==remote.md5&&selected(context,uri)==remote)item.sha256 else null
     }
@@ -108,11 +113,13 @@ object NexusCloudIdentity{
         var count=0L
         try{
             registry.job(key,"RECEIVING",0,null)
-            client.open(remote.path).use{input->
-                val buffer=ByteArray(262144);var last=0L
+            client.openRangeStream(remote.path,0,remote.bytes).use{input->
+                val buffer=ByteArray(262144);var last=0L;var emptyReads=0
                 while(true){
                     if(stop()||Thread.currentThread().isInterrupted)throw InterruptedIOException("Verification stopped")
-                    val n=input.read(buffer);if(n<0)break;if(n==0)continue
+                    val n=input.read(buffer);if(n<0)break
+                    if(n==0){if(++emptyReads>8)throw IOException("Cloud verification made no progress");continue}
+                    emptyReads=0
                     if(n>remote.bytes-count)throw IOException("Cloud stream exceeded selected size")
                     destination?.write(buffer,0,n)
                     count+=n;sha.update(buffer,0,n);md5.update(buffer,0,n)
@@ -122,6 +129,8 @@ object NexusCloudIdentity{
             check(!stop()&&count==remote.bytes&&hex(md5.digest())==remote.md5){"Complete cloud bytes not confirmed"}
             val current=selected(context,uri)
             check(current==remote){"Remote identity changed during verification"}
+            if(stop()||Thread.currentThread().isInterrupted)throw InterruptedIOException("Verification stopped")
+            client.requireScope(remote.account)
             registry.job(key,"BYTES_COMPLETE",count,null)
             val item=registry.registerVerifiedRemote(hex(sha.digest()),remote.account,remote.fsId,remote.path,count,remote.md5,mime,title)
             registry.job(key,"INDEXED",count,null)

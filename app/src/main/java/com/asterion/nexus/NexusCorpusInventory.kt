@@ -108,7 +108,9 @@ internal object NexusCorpusInventory{
         return JSONObject().put("inventory",summary(i))
     }
     fun status(c:Context,p:NexusPartnerBridge.Partner,id:String):JSONObject=Journal(c).use{h->
-        val i=get(h.readableDatabase,id);scope(c,p,i);JSONObject().put("inventory",summary(i))
+        val i=get(h.readableDatabase,id);scope(c,p,i)
+        if(i.state in setOf("PENDING","SCANNING"))schedule(c)
+        JSONObject().put("inventory",summary(i))
     }
     @Synchronized fun cancel(c:Context,p:NexusPartnerBridge.Partner,id:String):JSONObject=Journal(c).use{h->
         val db=h.writableDatabase;val i=get(db,id);scope(c,p,i)
@@ -214,13 +216,13 @@ internal object NexusCorpusInventory{
             val current=get(db,i.id);scope(c,p,current)
             P.require(current.state in setOf("PENDING","SCANNING"),"REVOKED","Inventory cancelled")
             var ordinal=current.count
+            var folderCount=db.rawQuery("SELECT COUNT(*) FROM folders WHERE inventory_id=?",arrayOf(i.id)).use{it.moveToFirst();it.getLong(0)}
             for(n in 0 until rows.length()){
                 if(stop())throw InterruptedIOException()
                 val raw=rows.getJSONObject(n);val path=P.root(raw.getString("path"))
                 P.require(P.inside(s.root,path)&&path.substringBeforeLast('/')==folder.second,"INTEGRITY","Provider returned an out-of-scope directory entry")
                 if(raw.optInt("isdir")!=0){
-                    val count=db.rawQuery("SELECT COUNT(*) FROM folders WHERE inventory_id=?",arrayOf(i.id)).use{it.moveToFirst();it.getLong(0)}
-                    P.require(count<MAX_FOLDERS,"RESOURCE","Folder budget exceeded")
+                    P.require(folderCount++<MAX_FOLDERS,"RESOURCE","Folder budget exceeded")
                     // Repeated paths indicate page drift or provider loops;
                     // fail explicitly rather than falsely finish a collection.
                     db.execSQL("INSERT INTO folders(inventory_id,path) VALUES(?,?)",arrayOf(i.id,path))

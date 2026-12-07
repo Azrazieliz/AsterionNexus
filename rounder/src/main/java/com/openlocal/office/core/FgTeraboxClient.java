@@ -1170,21 +1170,32 @@ public final class FgTeraboxClient {
      * DocumentsProvider for PDF, ZIP64, video and image decoders.
      */
     public byte[] readRange(String path,long offset,int requested) throws Exception{
-        if(offset<0||requested<1||requested>2*1024*1024)
+        return readRange(path,offset,requested,-1L);
+    }
+    /** Exact extent is mandatory for a revision-pinned original. Legacy
+     * readers may still request a bounded prefix with unknown total length. */
+    public byte[] readRange(String path,long offset,int requested,long expectedLength) throws Exception{
+        if(offset<0||requested<1||requested>2*1024*1024||offset>Long.MAX_VALUE-requested||
+            expectedLength< -1L||(expectedLength>=0&&offset+requested>expectedLength))
             throw new IllegalArgumentException("Invalid byte range");
         String safe=safePath(path);
+        String scope=metadataScope();
+        long requestedEnd=offset+requested-1L;
         for(int attempt=0;attempt<2;attempt++){
+            if(!scope.isEmpty())requireScope(scope);
             URL url=new URL(liveLink(safe));
             for(int redirect=0;redirect<7;redirect++){
+                if(Thread.currentThread().isInterrupted())throw new InterruptedIOException("Original range interrupted");
                 if(!"https".equalsIgnoreCase(url.getProtocol()))
                     throw new IOException("Insecure TeraBox range redirect");
+                if(!scope.isEmpty())requireScope(scope);
                 FgProviderRateGate.admit(app);
                 HttpURLConnection c=(HttpURLConnection)url.openConnection();
                 c.setInstanceFollowRedirects(false);
                 c.setConnectTimeout(9000);c.setReadTimeout(30000);
                 c.setRequestProperty("User-Agent","Mozilla/5.0 (Linux; Android) AppleWebKit/537.36");
                 c.setRequestProperty("Referer","https://www.terabox.com/");
-                c.setRequestProperty("Range","bytes="+offset+"-"+(offset+requested-1));
+                c.setRequestProperty("Range","bytes="+offset+"-"+requestedEnd);
                 c.setRequestProperty("Accept-Encoding","identity");
                 String host=url.getHost().toLowerCase(Locale.ROOT);
                 if(host.equals("terabox.com")||host.endsWith(".terabox.com")||
@@ -1201,24 +1212,53 @@ public final class FgTeraboxClient {
                         continue;
                     }
                     if(expiredLinkStatus(status)&&attempt==0){
-                        linkCache.remove(safe);
+                        synchronized(linkCache){linkCache.remove(safe);}
                         break;
                     }
                     if(status!=206 && !(status==200&&offset==0))
                         throw new IOException("TeraBox range unsupported (HTTP "+status+")");
+                    String encoding=c.getHeaderField("Content-Encoding");
+                    if(encoding!=null&&!encoding.equalsIgnoreCase("identity"))
+                        throw new IOException("Encoded cloud original response rejected");
+                    long required=requested;
                     if(status==206){
                         String range=c.getHeaderField("Content-Range");
-                        if(range==null||!range.startsWith("bytes "+offset+"-"))
-                            throw new IOException("TeraBox returned an incorrect byte range");
+                        java.util.regex.Matcher parsed=java.util.regex.Pattern
+                            .compile("^bytes ([0-9]+)-([0-9]+)/([0-9]+|\\*)$",java.util.regex.Pattern.CASE_INSENSITIVE)
+                            .matcher(range==null?"":range.trim());
+                        if(!parsed.matches())throw new IOException("TeraBox returned an invalid Content-Range");
+                        long first=Long.parseLong(parsed.group(1)),last=Long.parseLong(parsed.group(2));
+                        long total=parsed.group(3).equals("*")?-1L:Long.parseLong(parsed.group(3));
+                        if(first!=offset||last<first||last>requestedEnd||
+                            (total>=0&&(last>=total||last!=Math.min(requestedEnd,total-1)))||
+                            (expectedLength>=0&&(total!=expectedLength||last!=requestedEnd))||
+                            (total<0&&last!=requestedEnd))
+                            throw new IOException("Cloud range does not match the requested original");
+                        required=last-first+1;
+                        long declared=c.getContentLengthLong();
+                        if(declared>=0&&declared!=required)throw new IOException("Cloud range length mismatch");
+                    }else{
+                        long declared=c.getContentLengthLong();
+                        if(expectedLength>=0&&(declared>=0&&declared!=expectedLength))
+                            throw new IOException("Cloud original extent changed");
+                        if(declared>=0)required=Math.min(required,declared);
                     }
                     try(InputStream in=c.getInputStream();
                         ByteArrayOutputStream bytes=new ByteArrayOutputStream(requested)){
                         byte[] buffer=new byte[32768];
-                        while(bytes.size()<requested){
-                            int n=in.read(buffer,0,Math.min(buffer.length,requested-bytes.size()));
+                        int emptyReads=0;
+                        while(bytes.size()<required){
+                            if(Thread.currentThread().isInterrupted())throw new InterruptedIOException("Original range interrupted");
+                            int n=in.read(buffer,0,(int)Math.min(buffer.length,required-bytes.size()));
                             if(n<0)break;
-                            if(n>0)bytes.write(buffer,0,n);
+                            if(n==0){if(++emptyReads>8)throw new IOException("Cloud range made no progress");continue;}
+                            emptyReads=0;bytes.write(buffer,0,n);
                         }
+                        if((status==206||expectedLength>=0)&&bytes.size()!=required)
+                            throw new IOException("Cloud range ended prematurely");
+                        if(expectedLength>=0&&bytes.size()!=requested)
+                            throw new IOException("Pinned original range incomplete");
+                        if(!scope.isEmpty())requireScope(scope);
                         return bytes.toByteArray();
                     }
                 }finally{c.disconnect();}

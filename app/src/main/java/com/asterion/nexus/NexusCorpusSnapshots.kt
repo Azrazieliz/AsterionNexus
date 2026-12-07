@@ -377,7 +377,7 @@ internal object NexusCorpusSnapshots {
                 }
                 if(historical!=null){
                     open(c,historical.pin.getString("id")).use{old->
-                        changeCount=compareSnapshots(old,out,0L){encoded,index->
+                        changeCount=compareSnapshots(old,out,0L,{stopIfNeeded(c,state,stop)}){encoded,index->
                             charge(encoded)
                             if(index%128L==0L)stopIfNeeded(c,state,stop)
                             out.execSQL("INSERT INTO changes(ordinal,payload) VALUES(?,?)",arrayOf(index,encoded))
@@ -417,14 +417,15 @@ internal object NexusCorpusSnapshots {
     /** Bounded merge of two actual immutable metadata indexes. Only IDs
      * and revisions are returned for changes; full records remain pageable.
      * Removals are tombstones for this query, never global file deletions. */
-    private fun compareSnapshots(old:SQLiteDatabase,current:SQLiteDatabase,first:Long,
+    private fun compareSnapshots(old:SQLiteDatabase,current:SQLiteDatabase,first:Long,checkpoint:()->Unit,
                                  emit:(String,Long)->Unit):Long{
-        var ordinal=first
+        var ordinal=first;var compared=0L
         for((table,key) in listOf("assets" to "asset_id","taxonomy" to "entry_id")){
             old.rawQuery("SELECT "+key+",payload FROM "+table+" ORDER BY "+key+" COLLATE BINARY",null).use{a->
                 current.rawQuery("SELECT "+key+",payload FROM "+table+" ORDER BY "+key+" COLLATE BINARY",null).use{b->
                     var left=a.moveToFirst();var right=b.moveToFirst()
                     while(left||right){
+                        if(compared++%128L==0L)checkpoint()
                         val aid=if(left)a.getString(0)else null
                         val bid=if(right)b.getString(0)else null
                         // IDs are ASCII for generated asset IDs and established
