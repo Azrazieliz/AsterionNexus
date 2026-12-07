@@ -58,7 +58,9 @@ public final class FgDerivedPreviewCache {
         diskBytesRead=new AtomicLong(), diskHitMs=new AtomicLong(), generatedMs=new AtomicLong();
     private static final class Memory {
         final Bitmap image; final long expires;
+        volatile long accessed=System.currentTimeMillis();
         Memory(Bitmap image,long expires){this.image=image;this.expires=expires;}
+        Bitmap access(){accessed=System.currentTimeMillis();return image;}
     }
     private static final LruCache<String,Memory> memory=new LruCache<String,Memory>(40*1024*1024){
         @Override protected int sizeOf(String key,Memory value){return Math.max(1,value.image.getAllocationByteCount());}
@@ -146,7 +148,10 @@ public final class FgDerivedPreviewCache {
                 if(bounds.outWidth<=0||bounds.outHeight<=0||Math.max(bounds.outWidth,bounds.outHeight)>1440||
                     (long)bounds.outWidth*bounds.outHeight>1800000L)throw new IOException("Invalid derived dimensions");
                 if(".webp".equals(extension)&&!"image/webp".equals(bounds.outMimeType))throw new IOException("Invalid WebP payload");
-                if(expires!=0)file.setLastModified(System.currentTimeMillis());
+                long now=System.currentTimeMillis();
+                // Durable files also participate in actual LRU retention.
+                // Coalesce filesystem touches on repeatedly opened entries.
+                if(now-file.lastModified()>=60000L)file.setLastModified(now);
                 return new Entry(file,expires);
             }catch(InterruptedIOException interrupted){throw interrupted;}
             catch(Exception invalid){corrupt.incrementAndGet(); /* Retain unreadable legacy evidence; do not delete on transient I/O. */}
@@ -156,7 +161,16 @@ public final class FgDerivedPreviewCache {
     /** Enforce the configured per-shard capacity on actual committed
      * representations. Valid durable previews do not expire by age. */
     private static void pruneShard(Context context,File directory,File keep){
-        evictions.addAndGet(FgDerivedPreviewRetention.prune(directory,keep,budget(context),System.currentTimeMillis()));
+        evictions.addAndGet(FgDerivedPreviewRetention.prune(directory,keep,budget(context),System.currentTimeMillis(),recentAccess(context)));
+    }
+    private static java.util.function.ToLongFunction<File> recentAccess(Context context){
+        String prefix=root(context).getAbsolutePath()+":";
+        java.util.Map<String,Memory> retained=memory.snapshot();
+        return file->{
+            String name=file.getName();
+            Memory hit=retained.get(prefix+name.substring(0,64));
+            return hit==null?file.lastModified():Math.max(file.lastModified(),hit.accessed);
+        };
     }
     private static void requireCapacity(File directory)throws IOException{
         if(directory.getUsableSpace()<FREE_RESERVE+MAX_ENCODED){
@@ -299,7 +313,7 @@ public final class FgDerivedPreviewCache {
                 underFileLock(locks[shard],shardFile,()->{
                     long shortage=Math.max(0,FREE_RESERVE+MAX_ENCODED-directory.getUsableSpace());
                     evictions.addAndGet(FgDerivedPreviewRetention.prune(directory,null,
-                        Math.max(0,budget(context)-shortage),System.currentTimeMillis()));
+                        Math.max(0,budget(context)-shortage),System.currentTimeMillis(),recentAccess(context)));
                     return null;
                 });
             }
@@ -333,7 +347,7 @@ public final class FgDerivedPreviewCache {
         try{
             Memory hit=memory.get(root(context).getAbsolutePath()+":"+key(identity));
             if(hit!=null&&current(hit.expires)&&!hit.image.isRecycled()){
-                memoryHits.incrementAndGet();return hit.image;
+                memoryHits.incrementAndGet();return hit.access();
             }
         }catch(Exception unavailable){}
         return null;
@@ -344,7 +358,7 @@ public final class FgDerivedPreviewCache {
     public static Bitmap load(Context context,String identity,Generator generator,boolean quick)throws Exception{
         String key=key(identity),memoryKey=root(context).getAbsolutePath()+":"+key;
         Memory hit=memory.get(memoryKey);
-        if(hit!=null&&current(hit.expires)&&!hit.image.isRecycled()){memoryHits.incrementAndGet();return hit.image;}
+        if(hit!=null&&current(hit.expires)&&!hit.image.isRecycled()){memoryHits.incrementAndGet();return hit.access();}
         return resolve(context,identity,generator,entry->{
             Bitmap image=BitmapFactory.decodeFile(entry.file.getAbsolutePath());
             if(image==null)throw new IOException("Derived preview could not be decoded");

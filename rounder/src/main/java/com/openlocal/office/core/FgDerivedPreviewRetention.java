@@ -32,6 +32,9 @@ public final class FgDerivedPreviewRetention {
      * Always retain the just-committed/actively returned entry. Count actual
      * successful removals, not desired reclamation. */
     public static int prune(File shard,File keep,long maxBytes,long now){
+        return prune(shard,keep,maxBytes,now,File::lastModified);
+    }
+    public static int prune(File shard,File keep,long maxBytes,long now,java.util.function.ToLongFunction<File> accessed){
         List<File> files=new ArrayList<>();collect(shard,files);
         int evicted=0;
         long used=0L;
@@ -47,7 +50,7 @@ public final class FgDerivedPreviewRetention {
         // Unverified/temporary previews are evicted before durable ones.
         // Within each quality class retain the most recently used records.
         candidates.sort(Comparator.comparingInt((File f)->expiration(f)>0?0:1)
-            .thenComparingLong(File::lastModified).thenComparing(File::getAbsolutePath));
+            .thenComparingLong(accessed).thenComparing(File::getAbsolutePath));
         for(File file:candidates){
             if(used<=Math.max(0L,maxBytes))break;
             long bytes=file.length();

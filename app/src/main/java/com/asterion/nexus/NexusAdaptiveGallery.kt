@@ -16,8 +16,49 @@ import kotlin.math.abs
  * decoded or acquired merely to establish a gallery layout. */
 internal object NexusGalleryRows {
     private val observed by lazy{android.util.LruCache<String,Float>(12000)}
-    fun known(key:String,fallback:Float):Float=observed.get(key)?:fallback
-    fun remember(key:String,ratio:Float){observed.put(key,ratio)}
+    private val diskRatios by lazy{android.util.LruCache<String,Float>(12000)}
+    private val writer by lazy{java.util.concurrent.Executors.newSingleThreadScheduledExecutor()}
+    private val writeQueued=java.util.concurrent.atomic.AtomicBoolean(false)
+    private val changed=java.util.concurrent.atomic.AtomicBoolean(false)
+    @Volatile private var loaded=false
+    private fun prefs(context:android.content.Context)=context.getSharedPreferences("nexus_gallery_geometry",android.content.Context.MODE_PRIVATE)
+    /** Only hashed revision identities and measured ratios are retained.
+     * This small presentation cache does not store original media or paths. */
+    @Synchronized fun restore(context:android.content.Context){
+        if(loaded)return
+        prefs(context).all.entries.take(12000).forEach{(key,value)->
+            if(key.matches(Regex("[0-9a-f]{64}"))&&value is Float&&value.isFinite()&&value>0f)
+                diskRatios.put(key,ratio(value))
+        }
+        loaded=true
+    }
+    fun known(key:String,fallback:Float):Float=observed.get(key)
+        ?:diskRatios.get(NexusOriginalStore.sourceKey(key))?:fallback
+    fun remember(context:android.content.Context,key:String,value:Float){
+        val measured=ratio(value)
+        if(observed.get(key)==measured)return
+        observed.put(key,measured)
+        val hashed=NexusOriginalStore.sourceKey(key)
+        if(diskRatios.get(hashed)==measured)return
+        diskRatios.put(hashed,measured);changed.set(true)
+        queueWrite(context.applicationContext)
+    }
+    private fun queueWrite(context:android.content.Context){
+        if(!writeQueued.compareAndSet(false,true))return
+        writer.schedule({
+            try{
+                if(changed.getAndSet(false)){
+                    val snapshot=diskRatios.snapshot()
+                    val edit=prefs(context).edit().clear()
+                    snapshot.forEach{(key,value)->edit.putFloat(key,value)}
+                    if(!edit.commit())changed.set(true)
+                }
+            }finally{
+                writeQueued.set(false)
+                if(changed.get())queueWrite(context)
+            }
+        },2,java.util.concurrent.TimeUnit.SECONDS)
+    }
     data class Row(val start:Int,val end:Int,val sum:Float,val tail:Boolean=false)
     data class Layout(val keys:List<String>,val proportions:List<Float>,val rows:List<Row>,val density:Int)
     /** An append cannot repack already-visible rows. Apply newly learned geometry
@@ -68,6 +109,20 @@ internal fun <T> NexusAdaptiveGallery(
     contentPadding:PaddingValues=PaddingValues(0.dp),
     cell:@Composable (T,Modifier,(Float)->Unit)->Unit
 ){
+    val context=androidx.compose.ui.platform.LocalContext.current.applicationContext
+    val geometryReady by produceState(false,context){
+        value=try{
+            kotlinx.coroutines.runInterruptible(kotlinx.coroutines.Dispatchers.IO){NexusGalleryRows.restore(context)}
+            true
+        }catch(cancelled:kotlinx.coroutines.CancellationException){throw cancelled}
+        catch(_:Exception){true}
+    }
+    if(!geometryReady){
+        Box(modifier.fillMaxSize(),contentAlignment=androidx.compose.ui.Alignment.Center){
+            androidx.compose.material3.CircularProgressIndicator(Modifier.size(20.dp),strokeWidth=2.dp)
+        }
+        return
+    }
     val keys=entries.map(keyOf)
     // Keep row identity and geometry through late thumbnails and paging.
     // Preview dimensions are learned without triggering a layout invalidation.
@@ -141,7 +196,7 @@ internal fun <T> NexusAdaptiveGallery(
                         key(id){
                             cell(item,Modifier.width((height*proportions[i]).coerceAtLeast(1.dp)).height(height)){measured->
                                 val value=NexusGalleryRows.ratio(measured)
-                                NexusGalleryRows.remember(id,value)
+                                NexusGalleryRows.remember(context,id,value)
 
                             }
                         }

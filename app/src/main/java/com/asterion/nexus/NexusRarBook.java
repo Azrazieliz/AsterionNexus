@@ -255,7 +255,7 @@ public final class NexusRarBook implements Closeable {
             }
             return written;
         }
-        @Override public int readFully(byte[] output,int length)throws IOException{return read(output,0,length);}
+        @Override public int readFully(byte[] output,int length)throws IOException{return read(output,0,length)==length?length:-1;}
         @Override public void close(){closed=true;blocks.clear();}
     }
 

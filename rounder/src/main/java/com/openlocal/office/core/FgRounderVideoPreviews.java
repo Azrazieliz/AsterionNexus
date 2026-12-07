@@ -116,7 +116,10 @@ public final class FgRounderVideoPreviews {
         try(RangedVideo source=new RangedVideo(provider,path,size)){
             retriever.setDataSource(source);
             Bitmap result=frame(retriever);
-            try{provider.requireScope(scope);}catch(Exception changed){if(result!=null)result.recycle();throw changed;}
+            try{
+                if(Thread.currentThread().isInterrupted())throw new java.io.InterruptedIOException("Video preview cancelled");
+                provider.requireScope(scope);
+            }catch(Exception changed){if(result!=null)result.recycle();throw changed;}
             return result;
         }finally{retriever.release();}
     }
@@ -133,15 +136,19 @@ public final class FgRounderVideoPreviews {
         private final FgTeraboxClient client;
         private final String path;
         private final long length;
+        private final String scope;
+        private final Thread owner=Thread.currentThread();
         private long start=-1,total=0;
         private byte[] window=new byte[0];
         private boolean closed=false;
         RangedVideo(FgTeraboxClient client,String path,long size){
-            this.client=client;this.path=path;this.length=size;
+            this.client=client;this.path=path;this.length=size;this.scope=client.metadataScope();
         }
         @Override public synchronized int readAt(long position,byte[] destination,
                 int offset,int count)throws IOException{
-            if(closed)throw new IOException("Video frame source closed");
+            if(closed||owner.isInterrupted()||Thread.currentThread().isInterrupted())
+                throw new java.io.InterruptedIOException("Video frame source closed or cancelled");
+            client.requireScope(scope);
             if(position<0||offset<0||count<0||offset>destination.length-count)
                 throw new IOException("Invalid video frame range");
             if(position>=length)return -1;
@@ -151,9 +158,10 @@ public final class FgRounderVideoPreviews {
                 if(total+request>MAX_TOTAL)throw new IOException("Video frame byte budget exceeded");
                 try{window=client.readRange(path,position,request);}
                 catch(Exception failure){throw new IOException("Video range not available",failure);}
+                client.requireScope(scope);
+                if(window.length!=request)throw new IOException("Incomplete video preview byte range");
                 start=position;
                 total+=window.length;
-                if(window.length==0)return -1;
             }
             int inside=(int)(position-start);
             int n=Math.min(count,window.length-inside);

@@ -36,4 +36,14 @@ public class FgDerivedPreviewRetentionTest {
         assertEquals(0,FgDerivedPreviewRetention.prune(root,old,0,now));
         assertTrue(old.exists());
     }
+    @Test public void visibleMemoryEntryOutranksOldDiskTimestamp()throws Exception{
+        File root=Files.createTempDirectory("preview-memory-recency").toFile();
+        long now=System.currentTimeMillis();
+        File visible=entry(new File(root,"webp-aa"),'a',0,now-30000,20);
+        File old=entry(new File(root,"webp-bb"),'b',0,now-10000,20);
+        assertEquals(1,FgDerivedPreviewRetention.prune(root,null,20,now,
+            file->file.equals(visible)?now:file.lastModified()));
+        assertTrue(visible.exists());assertFalse(old.exists());
+    }
+
 }
