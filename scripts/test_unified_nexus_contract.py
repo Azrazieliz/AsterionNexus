@@ -66,8 +66,14 @@ def check():
     assert 'NexusFolderPolicy.physicalLayout(path,rows.map{it.path to it.mime},folders.size)' in cloud_media
     assert 'else onOpen(item.uri,item.mime,item.name,-1)' in cloud_media
     assert "index.search(" not in cloud_media, "Directory browsing must not require global indexing"
-    search=workspace.split("    fun execute(){",1)[1].split("    Column(",1)[0]
+    # Check the whole external-search implementation, including its
+    # asynchronous provider route, rather than a stale zero-argument signature.
+    search=workspace.split("private fun NexusUnifiedSearch(",1)[1].split("private fun NexusDonorModules(",1)[0]
     assert "providerPage(query,requestedMode,0,token)" in search and "cloudIndexes.forEach" not in search and "localResults(" not in search
+    assert "AsterionSearchHub.searchForNexus" in search, "External search must use the provider execution path"
+    assert "AdaptiveProviderActions.enroll" in search and "AdaptiveProviderActions.next" in search
+    assert "val provider = providerSource" in search and "providerSource = discovery.source" in search, "Catalogue continuation must not depend on visible items"
+    assert "SearchPageCoverage.hasMore(routePages,searchPage)" in search, "External pagination must use observed route coverage"
     assert "NexusDonorModules(onCoreRoute)" in workspace and "nexus_module_context" not in workspace
     modules=(APP/"java/com/asterion/nexus/NexusAcquisitionModule.kt").read_text(encoding="utf-8")
     for panel in ["AsterionAccountPanels.pixiv", "AsterionCosplayGallery.render", "AsterionUnifiedFollowing.x",
