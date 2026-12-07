@@ -168,13 +168,12 @@ class NexusPremiumHomeActivity : ComponentActivity() {
     private val openExistingDocument=registerForActivityResult(
         ActivityResultContracts.OpenDocument()
     ){uri:Uri?->
-        if(uri!=null)runCatching{
+        if(uri!=null){
             runCatching{contentResolver.takePersistableUriPermission(uri,Intent.FLAG_GRANT_READ_URI_PERMISSION)}
-            val name=contentResolver.query(uri,arrayOf(android.provider.OpenableColumns.DISPLAY_NAME),null,null,null)?.use{cursor->
-                if(cursor.moveToFirst())cursor.getString(0) else null
-            }?:uri.lastPathSegment?.substringAfterLast('/')?:"Document"
-            NexusFileOpen.open(this,uri,contentResolver.getType(uri)?:"application/octet-stream",name)
-        }.onFailure{error="Cannot open file: "+it.javaClass.simpleName}
+            // Metadata queries on document providers may block; the same
+            // bounded lifecycle dispatch is used by external file opening.
+            NexusIncomingFileActivity.openSelected(this,uri,null){message->error=message}
+        }
     }
 
     override fun onCreate(savedInstanceState:Bundle?){

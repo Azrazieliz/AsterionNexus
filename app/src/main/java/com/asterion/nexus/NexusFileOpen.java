@@ -14,43 +14,49 @@ public final class NexusFileOpen {
     public static void open(Activity activity,Uri uri,String mime,String title){
         openAt(activity,uri,mime,title,0L);
     }
-    public static void openAt(Activity activity,Uri uri,String mime,String title,long positionMs){
-        if(uri==null)throw new IllegalArgumentException("File location missing");
+    private static String resolveMime(String mime,String title){
         String resolved=mime==null||mime.isBlank()||mime.equals("application/octet-stream")?
             FgTeraboxClient.mime(title==null?"":title):mime;
-        resolved=NexusRegistry.canonicalComicMime(title,resolved);
-        Intent intent;
-        if(NexusAsterionPackage.supports(title,resolved)){
-            intent=new Intent(activity,NexusAsterionPackageActivity.class);
-        }else if(NexusGltfActivity.supports(resolved,title)){
-            intent=new Intent(activity,NexusGltfActivity.class);
-        }else if(NexusMesh.supported(resolved,title)){
-            intent=new Intent(activity,NexusMeshActivity.class);
-        }else if(resolved.startsWith("image/")){
-            intent=new Intent(activity,NexusImageViewerActivity.class);
-        }else if(resolved.startsWith("video/")||resolved.startsWith("audio/")){
-            intent=new Intent(activity,NexusRounderPlaybackActivity.class);
-        }else if(resolved.equals("application/pdf")||resolved.equals("application/epub+zip")||
+        return NexusRegistry.canonicalComicMime(title,resolved);
+    }
+    private static Class<? extends Activity> nativeHandler(String resolved,String title){
+        if(NexusAsterionPackage.supports(title,resolved))return NexusAsterionPackageActivity.class;
+        if(NexusGltfActivity.supports(resolved,title))return NexusGltfActivity.class;
+        if(NexusMesh.supported(resolved,title))return NexusMeshActivity.class;
+        if(resolved.startsWith("image/"))return NexusImageViewerActivity.class;
+        if(resolved.startsWith("video/")||resolved.startsWith("audio/"))return NexusRounderPlaybackActivity.class;
+        if(resolved.equals("application/pdf")||resolved.equals("application/epub+zip")||
             resolved.equals("application/zip")||resolved.equals("text/plain")||
             resolved.equals("application/vnd.comicbook+zip")||NexusRarBook.supported(resolved)||
             resolved.equals("application/vnd.openxmlformats-officedocument.wordprocessingml.document")||
-            NexusSpreadsheet.supported(resolved,title)||NexusOfficeDocuments.readable(resolved,title)){
-            intent=new Intent(activity,NexusReaderActivity.class);
-        }else{
-            final Intent external=new Intent(Intent.ACTION_VIEW).setDataAndType(uri,resolved);
-            external.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
-            try{activity.startActivity(external);}
-            catch(android.content.ActivityNotFoundException unavailable){
-                android.widget.Toast.makeText(activity,"No compatible viewer installed",android.widget.Toast.LENGTH_SHORT).show();
-                NexusFileDetails.show(activity,uri,resolved,title);
-            }
-            return;
-        }
-        intent.setDataAndType(uri,resolved);
+            NexusSpreadsheet.supported(resolved,title)||NexusOfficeDocuments.readable(resolved,title))
+            return NexusReaderActivity.class;
+        return null;
+    }
+    /** Incoming ACTION_VIEW never delegates back to an external implicit
+     * intent. Unsupported content is rejected without a routing loop. */
+    public static boolean openNative(Activity activity,Uri uri,String mime,String title,long positionMs){
+        if(uri==null)throw new IllegalArgumentException("File location missing");
+        String resolved=resolveMime(mime,title);
+        Class<? extends Activity> handler=nativeHandler(resolved,title);
+        if(handler==null)return false;
+        Intent intent=new Intent(activity,handler).setDataAndType(uri,resolved);
         intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
         intent.putExtra("title",title);
         if(positionMs>0)intent.putExtra("nexus_position_ms",positionMs);
         activity.startActivity(intent);
+        return true;
+    }
+    public static void openAt(Activity activity,Uri uri,String mime,String title,long positionMs){
+        if(openNative(activity,uri,mime,title,positionMs))return;
+        String resolved=resolveMime(mime,title);
+        final Intent external=new Intent(Intent.ACTION_VIEW).setDataAndType(uri,resolved);
+        external.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        try{activity.startActivity(external);}
+        catch(android.content.ActivityNotFoundException unavailable){
+            android.widget.Toast.makeText(activity,"No compatible viewer installed",android.widget.Toast.LENGTH_SHORT).show();
+            NexusFileDetails.show(activity,uri,resolved,title);
+        }
     }
 
     /** Carry only the already loaded neighbours around the opened original. */
