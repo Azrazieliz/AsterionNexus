@@ -44,6 +44,7 @@ class NexusCorpusCanonicalTags(private val helper:LocalDatabase){
             "authority_epoch TEXT NOT NULL,caller TEXT NOT NULL,mutation_key TEXT NOT NULL,"+
             "mutation_digest TEXT NOT NULL,receipt_json TEXT NOT NULL,created_at_ms INTEGER NOT NULL,"+
             "PRIMARY KEY(authority_epoch,caller,mutation_key))")
+        db.execSQL("CREATE TABLE IF NOT EXISTS nexus_canonical_effect_provenance(authority_epoch TEXT NOT NULL,caller TEXT NOT NULL,mutation_key TEXT NOT NULL,mutation_digest TEXT NOT NULL,approved_request_json TEXT NOT NULL,PRIMARY KEY(authority_epoch,caller,mutation_key))")
     }
     private fun prior(db:SQLiteDatabase,epoch:String,caller:String,key:String,digest:String):JSONObject?=
         db.rawQuery("SELECT mutation_digest,receipt_json FROM nexus_canonical_receipts WHERE authority_epoch=? AND caller=? AND mutation_key=?",
@@ -143,6 +144,8 @@ class NexusCorpusCanonicalTags(private val helper:LocalDatabase){
                 .put("receiptId",UUID.randomUUID().toString()).put("atomic",true)
                 .put("duplicateDetectionPerformed",true).put("relationshipsResolved",true).put("effects",effects)
             stillAuthorized();record(db,epoch,caller,key,digest,receipt)
+            val approved=JSONObject(mutation.toString()).apply{remove("ownerAuthorization")}
+            db.execSQL("INSERT INTO nexus_canonical_effect_provenance VALUES(?,?,?,?,?)",arrayOf(epoch,caller,key,digest,approved.toString()))
             db.setTransactionSuccessful();return receipt
         }catch(e:Rejected){
             rejection=e.message?:"Unsupported canonical operation"

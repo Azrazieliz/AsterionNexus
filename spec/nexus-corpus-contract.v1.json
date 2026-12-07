@@ -1,0 +1,433 @@
+{
+  "contract": "asterion.nexus-corpus/1",
+  "implementationStatus": "partial-producer-source-only",
+  "completeContractAdmission": false,
+  "reviewedConsumer": {
+    "repository": "Azrazieliz/.asterion",
+    "branch": "implementation/checkpoint19-code-only",
+    "latestInspected": "9692ff0837343d355d1460063b1cec0bcd6eb305",
+    "firstContractInspected": "f5a66222c04f5e8526db542a8b15c7dee50e6efb",
+    "readOnly": true
+  },
+  "authority": {
+    "endpoint": "content://${applicationId}.corpus",
+    "manifest": "app/src/main/AndroidManifest.xml",
+    "provider": "com.asterion.nexus.NexusCorpusProvider",
+    "canonicalAuthority": "Nexus/Core/Fusion",
+    "epoch": "persisted random owner-installation UUID",
+    "canonicalMode": "single-authority",
+    "selectedOriginalV1": "unchanged"
+  },
+  "transport": {
+    "method": "asterion.corpus.v1.<operation>",
+    "arg": null,
+    "requestBundle": {
+      "protocol_version": 1,
+      "request_json": "UTF-8 JSON string",
+      "maximum_reply_bytes": "4096..524288"
+    },
+    "replyBundle": {
+      "result_json": "JSON string"
+    },
+    "requestCommon": [
+      "contract",
+      "requestId"
+    ],
+    "requestId": "lowercase UUID",
+    "replyCommon": [
+      "contract",
+      "requestId",
+      "operation",
+      "ok"
+    ],
+    "error": [
+      "code",
+      "reason"
+    ],
+    "actualMaxMetadataBytes": 262144,
+    "maxPage": 256
+  },
+  "auth": {
+    "caller": "Binder UID -> sole installed package -> installed certificate -> existing owner-approved partner; payload name not authority",
+    "collection": "Nexus partner pane / Collection permissions; explicit registry collection OR one connected TeraBox account and non-root folder, purpose list, independent canonical-read checkbox; 30-day approval",
+    "snapshot": "one hour renewable lease, maximum 7-day retained snapshot and no extension beyond owner approval; private HMAC cursor and original URI signatures",
+    "canonical": "separate 24-hour explicit owner-issued tag-only authorization token, signer-bound, revoked independently; copied from owner settings, never returned as corpus metadata",
+    "revocation": "every operation rechecks package/certificate/scope; descriptor callbacks recheck lease and source; no grant of provider credentials"
+  },
+  "methods": {
+    "capabilities": {
+      "request": [],
+      "reply": [
+        "operations",
+        "canonicalOperations",
+        "canonicalMode",
+        "canonicalAuthority",
+        "authorityEpoch",
+        "immutableSnapshots",
+        "idempotentCanonicalTransactions",
+        "coverage",
+        "maximumReplyBytes",
+        "maximumPageRows"
+      ],
+      "idempotentCanonicalTransactions": false,
+      "reason": "Full canonical effects, complete semantic namespaces and all-source live coverage are unimplemented/unqualified; strict Asterion consumer must reject this partial producer."
+    },
+    "collections": {
+      "request": [],
+      "reply": [
+        "collections"
+      ]
+    },
+    "begin": {
+      "request": [
+        "query",
+        "purposes"
+      ],
+      "query": {
+        "collectionId": "explicit approved collection UUID",
+        "verifiedOnly": true,
+        "mime": "optional exact type or type/*",
+        "minimumRating": "optional 0..100",
+        "maximumRating": "optional 0..100",
+        "canonicalId": "optional exact existing ID",
+        "tagId": "optional exact existing tag ID",
+        "baselineSnapshotId": "optional retained same-query/same-scope/same-purpose snapshot ID"
+      },
+      "reply": [
+        "snapshot"
+      ],
+      "preparation": "PENDING typed response; repeat exact begin or use preparations; OS worker atomically publishes retained metadata only"
+    },
+    "preparations": {
+      "request": [],
+      "reply": "owner-scoped preparation list"
+    },
+    "cancelPreparation": {
+      "request": [
+        "snapshotId"
+      ],
+      "reply": [
+        "snapshotId"
+      ]
+    },
+    "page": {
+      "request": [
+        "snapshot",
+        "cursor",
+        "limit"
+      ],
+      "reply": [
+        "snapshot",
+        "first",
+        "assets",
+        "next",
+        "complete"
+      ]
+    },
+    "taxonomy": {
+      "request": [
+        "snapshot",
+        "cursor",
+        "limit"
+      ],
+      "reply": [
+        "snapshot",
+        "taxonomyRevision",
+        "first",
+        "entries",
+        "next",
+        "complete"
+      ],
+      "firstPage": [
+        "namespaces",
+        "families",
+        "recognitionOrder"
+      ],
+      "coverage": "installed canonical tables with exact retained IDs, payloads, aliases and relationships; newer required namespace definitions/taxonomySemantics not implemented"
+    },
+    "original": {
+      "request": [
+        "snapshot",
+        "assetId",
+        "assetRevision",
+        "originalSha256",
+        "purpose"
+      ],
+      "reply": [
+        "original"
+      ],
+      "original": [
+        "assetId",
+        "assetRevision",
+        "metadataRevision",
+        "originalSha256",
+        "originalBytes",
+        "mime",
+        "uri",
+        "purpose",
+        "expiresAtEpochMs"
+      ],
+      "uri": "content://${applicationId}.corpus/original/<snapshotId>/<ordinal>/<purpose>/<expiry>/<hmac>",
+      "read": "read-only seekable native proxy FD, maximum 3 concurrent descriptors; 2 MiB bounded TeraBox range window; local original verified against open inode; actual source/revocation rechecked; no media through Binder"
+    },
+    "renew": {
+      "request": [
+        "snapshot"
+      ],
+      "reply": [
+        "snapshot"
+      ],
+      "invariant": "same revision/query/scope/purposes/assetCount; only lease grant/expiry change"
+    },
+    "changes": {
+      "request": [
+        "snapshot",
+        "cursor",
+        "limit"
+      ],
+      "reply": [
+        "snapshot",
+        "first",
+        "changes",
+        "baselineRevision",
+        "next",
+        "complete"
+      ],
+      "event": [
+        "kind",
+        "id",
+        "state",
+        "previousRevision",
+        "revision",
+        "changedFields",
+        "scope"
+      ],
+      "invariant": "actual ordered diff of new and historical same-query snapshots; tombstone means absent from query, not global deletion; BASELINE_REQUIRED without explicit baseline; not a global event/revocation journal"
+    },
+    "release": {
+      "request": [
+        "snapshot"
+      ],
+      "reply": [
+        "snapshotId"
+      ]
+    },
+    "canonical": {
+      "request": [
+        "mutation"
+      ],
+      "mutation": [
+        "idempotencyKey",
+        "canonicalAuthority",
+        "authorityEpoch",
+        "expectedRevision",
+        "ownerAuthorization",
+        "operations",
+        "ownerContext (optional)"
+      ],
+      "operation": [
+        "operation",
+        "arguments",
+        "allocateLocally=false"
+      ],
+      "implementedEffects": [
+        "add-tag",
+        "add-entity in existing two-letter Fusion tag family (not CH/SE)",
+        "update-entity existing Fusion tag canonicalName/append aliases"
+      ],
+      "unsupported": "all other canonical operations or fields rejected, no silent field loss",
+      "arguments": {
+        "add": [
+          "canonicalNamespace",
+          "operation=add",
+          "entry:{canonicalName,aliases?,locale?,scope?}",
+          "intent?",
+          "contextId?",
+          "evidence?"
+        ],
+        "update": [
+          "canonicalNamespace",
+          "operation=update",
+          "canonicalId",
+          "changes:{canonicalName?,aliases?,locale?,scope?}",
+          "intent?",
+          "contextId?",
+          "evidence?"
+        ]
+      },
+      "receipt": [
+        "idempotencyKey",
+        "mutationDigest",
+        "state",
+        "previousRevision (success)",
+        "revision (success)",
+        "receiptId (success)",
+        "atomic (success)",
+        "duplicateDetectionPerformed (success)",
+        "relationshipsResolved (success)",
+        "effects (success)"
+      ],
+      "journal": "same Fusion SQLite transaction as actual edits and sanitized approved effect provenance"
+    },
+    "mutationStatus": {
+      "request": [
+        "idempotencyKey",
+        "canonicalAuthority",
+        "authorityEpoch",
+        "mutationDigest"
+      ],
+      "reply": "same retained receipt or pending; exact caller+epoch+key; changed digest conflicts"
+    },
+    "inventoryBegin": {
+      "request": [
+        "collectionId",
+        "purpose",
+        "inventoryKey"
+      ],
+      "reply": [
+        "inventory"
+      ],
+      "coverage": "explicit TeraBox root only, live BFS via existing FgTeraboxClient.listPage; idempotent operation key"
+    },
+    "inventoryStatus": {
+      "request": [
+        "inventoryId"
+      ],
+      "reply": [
+        "inventory"
+      ]
+    },
+    "inventoryPage": {
+      "request": [
+        "inventoryId",
+        "cursor",
+        "limit"
+      ],
+      "reply": [
+        "inventory",
+        "first",
+        "assets",
+        "next",
+        "complete"
+      ],
+      "asset": [
+        "assetId",
+        "sourceRevision",
+        "providerIdentity",
+        "relativePath",
+        "originalBytes",
+        "providerMd5",
+        "mime",
+        "originalSha256=null",
+        "verificationStatus"
+      ],
+      "invariant": "retained observed traversal, not atomic live provider revision; no fabricated SHA; immutable entry pages"
+    },
+    "inventoryVerify": {
+      "request": [
+        "inventoryId",
+        "assetId",
+        "sourceRevision",
+        "retry (optional bool)"
+      ],
+      "reply": [
+        "verification"
+      ],
+      "invariant": "selected exact provider file; worker uses existing SHA-256+MD5 streaming verifier, records in existing registry; poll exact operation; verified asset appears in a new verified snapshot"
+    },
+    "inventoryResume": {
+      "request": [
+        "inventoryId"
+      ],
+      "reply": [
+        "inventory"
+      ],
+      "invariant": "transient failure only; resume retained directory checkpoint"
+    },
+    "inventoryCancel": {
+      "request": [
+        "inventoryId"
+      ],
+      "reply": [
+        "inventoryId",
+        "state"
+      ]
+    }
+  },
+  "identities": {
+    "assetId": "terabox:<SHA256 opaque account scope>:<fs_id> or registry-location:<existing location row id>; not the digest; local identity survives only while row retained",
+    "assetRevision": "digest of source identity and verified extent/sha/provider MD5",
+    "metadataRevision": "digest of the canonicalized complete exported asset metadata",
+    "originalSha256": "verified original content digest, separate from canonical CH/SE/tag IDs",
+    "canonicalIds": "exact stored strings; historical suffixes retained"
+  },
+  "assetFields": [
+    "assetId",
+    "assetRevision",
+    "metadataRevision",
+    "originalSha256",
+    "originalBytes",
+    "mime",
+    "metadata",
+    "canonicalAssociations",
+    "observations",
+    "ratings",
+    "corrections",
+    "sourceGroups",
+    "generatedCanonicalTruth=false"
+  ],
+  "taxonomyEntryFields": [
+    "canonicalNamespace",
+    "canonicalId",
+    "revision",
+    "payload",
+    "aliases",
+    "relationships",
+    "sourceTable"
+  ],
+  "rating": "registry file_ratings owner score with explicit 0 valid, absent row unrated; full distinct Fusion rating provenance reconciliation open",
+  "limits": {
+    "snapshotCount": 8,
+    "perPartnerSnapshots": 3,
+    "metadataBudgetPerSnapshotBytes": 1073741824,
+    "inventoryEntries": 1000000,
+    "inventoryFolders": 100000,
+    "inventoryVerificationQueue": 64,
+    "canonicalEffectsPerRequest": 16
+  },
+  "errors": [
+    "SCHEMA",
+    "PERMISSION",
+    "REVOKED",
+    "EXPIRED",
+    "UNAVAILABLE",
+    "UNSUPPORTED",
+    "RESOURCE",
+    "CURSOR",
+    "INTEGRITY",
+    "STALE",
+    "PENDING",
+    "BASELINE_REQUIRED"
+  ],
+  "acceptance": {
+    "sourceCommitted": true,
+    "androidCompiled": false,
+    "sourceTestsAuthored": true,
+    "sourceTestsExecuted": false,
+    "realProviderExecuted": false,
+    "realInstalledFusionExecuted": false,
+    "physicalAcceptance": false,
+    "crossApplicationAcceptance": false
+  },
+  "remaining": [
+    "complete Android-side SAF/device-root inventory beyond registered local collections",
+    "actual persistent canonical asset identity across registry deletion/recreation/provider relocation",
+    "provider-native consistent full collection revisions and revocation event journal",
+    "full canonical namespace definitions/semantics and historical CH-suffix consumer admission",
+    "complete existing Fusion owner ratings and evidence coverage",
+    "character/series/artist/new entity/attribute/association/retirement/recognition writeback with owner-approved authority mapping",
+    "parallel/batched verification and byte-prefix crash resume beyond already verified originals",
+    "full live-device workload, cancellation, storage, signature and two-package interoperability qualification",
+    "all earlier Nexus defects remain independently open"
+  ]
+}

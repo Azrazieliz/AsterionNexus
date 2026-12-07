@@ -112,6 +112,15 @@ internal object NexusCorpusInventory{
         if(i.state in setOf("PENDING","SCANNING"))schedule(c)
         JSONObject().put("inventory",summary(i))
     }
+    @Synchronized fun resume(c:Context,p:NexusPartnerBridge.Partner,id:String):JSONObject{
+        val result=Journal(c).use{h->
+            val db=h.writableDatabase;val i=get(db,id);scope(c,p,i)
+            P.require(i.state=="FAILED"&&i.error in setOf("UNAVAILABLE","RESOURCE"),"STALE","Only a transient failed inventory may resume its retained checkpoint")
+            db.execSQL("UPDATE inventory SET state='PENDING',error='' WHERE id=?",arrayOf(id))
+            JSONObject().put("inventory",summary(get(db,id)))
+        }
+        schedule(c);return result
+    }
     @Synchronized fun cancel(c:Context,p:NexusPartnerBridge.Partner,id:String):JSONObject=Journal(c).use{h->
         val db=h.writableDatabase;val i=get(db,id);scope(c,p,i)
         db.beginTransaction()
@@ -298,7 +307,7 @@ internal object NexusCorpusInventory{
                 try{scanPage(c,db,i,stop)}catch(e:Exception){
                     if(e is InterruptedIOException||stop())return@use true
                     db.execSQL("UPDATE inventory SET state='FAILED',error=? WHERE id=? AND state IN ('PENDING','SCANNING')",
-                        arrayOf(if(e is NexusCorpusProtocol.Denied)e.code else "UNAVAILABLE",i.id))
+                        arrayOf(if(e is NexusCorpusProtocol.Denied)e.code else if(e is android.database.sqlite.SQLiteConstraintException)"INTEGRITY" else "UNAVAILABLE",i.id))
                 }
             }
             true

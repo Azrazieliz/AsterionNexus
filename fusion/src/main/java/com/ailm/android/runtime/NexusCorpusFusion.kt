@@ -242,6 +242,7 @@ class NexusCorpusFusion(private val db:SQLiteDatabase) {
             "fusion_image_tags" to "SELECT tag_id,confidence,source,added_at_ms FROM fusion_image_tags WHERE image_id=? ORDER BY tag_id",
             "fusion_image_canonical_tags" to "SELECT tag_id,tag_name,tag_scope,confidence,source,added_at_ms FROM fusion_image_canonical_tags WHERE image_id=? ORDER BY tag_id,tag_scope",
             "fusion_image_subjects" to "SELECT subject_index,prominence,observations_json,candidates_json,resolved_character_id,resolution_confidence,status,updated_at_ms FROM fusion_image_subjects WHERE image_id=? ORDER BY subject_index",
+            "fusion_character_visual_evidence" to "SELECT evidence_id,character_id,evidence_kind,attributes_json,validated,weight,added_at_ms FROM fusion_character_visual_evidence WHERE image_id=? ORDER BY evidence_id",
             "fusion_visual_checkpoints" to "SELECT stage,revision,scores_json FROM fusion_visual_checkpoints WHERE image_id=? ORDER BY stage",
             "fusion_image_profiles" to "SELECT metadata_json,updated_at_ms FROM fusion_image_profiles WHERE image_id=?"
         )){

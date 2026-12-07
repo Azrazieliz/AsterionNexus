@@ -3,12 +3,12 @@
   "recorded_date": "2026-12-07",
   "branch": "work/nexus-production-correction-20261206",
   "starting_checkpoint": "7b8e30bccc38824171794af904583e063e34c8f7",
-  "code_candidate": "5b4ef64cfbe49919887ee29958f5499e7023cfe4",
+  "code_candidate": "fbf8701b2c4b0d86c98a90643e5533a3521a86fc",
   "release_ready": false,
   "completion": false,
   "owner_accepted": false,
   "authority": "Asterion_Nexus_Complete_Corrective_Roadmap.md; newest explicit owner directive controls",
-  "status_note": "Source-only corrective continuation; prior nine commits and five further source commits reconciled. Preserve existing Core recognition, Review and organisation pending separately qualified Asterion Files and owner instructions. Physical acceptance and remaining specialist parity requirements remain open. No build, test execution, APK or deployment in this continuation.",
+  "status_note": "Source-only corrective continuation; mandatory Asterion Files interoperability added as partial native Nexus producer. Preserve selected-original v1, existing Core/Fusion and all older open requirements. No build, test execution, APK or deployment in this continuation.",
   "source_registers": [
     {
       "path": "docs/nexus-execution-evidence-20261202.json",
@@ -9645,7 +9645,7 @@
       "new_workflow_runs_observed": 0,
       "all_prior_branch_runs_completed": true,
       "validation_required_after_source_corrections": true,
-      "current_source_candidate": "5b4ef64cfbe49919887ee29958f5499e7023cfe4"
+      "current_source_candidate": "fbf8701b2c4b0d86c98a90643e5533a3521a86fc"
     }
   },
   "owner_dependencies": [
@@ -9678,6 +9678,45 @@
       "creator_discovery": "Cosplay model discovery; artists and followed accounts stay in relevant acquisition modules, no separate Creators module.",
       "account_import": "Existing authorized Pixiv/X followed-account retrieval, not migration or login import.",
       "publication_recovery": "Internal download integrity and verified storage to TeraBox; not user-facing module."
+    }
+  },
+  "interoperability_20261207": {
+    "authority": "Latest explicit owner directive; Nexus-only modifications",
+    "consumer_checkpoint": "9692ff0837343d355d1460063b1cec0bcd6eb305",
+    "starting_nexus_checkpoint": "a5e46e94807b6804cb6e6912dab1df363f21c9ae",
+    "code_candidate": "fbf8701b2c4b0d86c98a90643e5533a3521a86fc",
+    "contract": "spec/nexus-corpus-contract.v1.json",
+    "complete": false,
+    "commits": [
+      "7b7e091178cd0aa7c078a5c08eed3d4ec3176f11",
+      "de4dc5c7801a4eca5b7aa3631dfd0904bed269c2",
+      "fe38c069c8c0a5af2222930ede7951e0c8f629f0",
+      "b2c38a1ae931c6f403286a81a822c677afa23981",
+      "d92734fe11e473f797a2425f129223731cfaad1b",
+      "7708ecd9a29969557683937ac83ca9ccc08d9253",
+      "858978c5732d93148d37b06f1f56d37adb0ad441",
+      "fbf8701b2c4b0d86c98a90643e5533a3521a86fc"
+    ],
+    "remaining": [
+      "complete Android-side SAF/device-root inventory beyond registered local collections",
+      "actual persistent canonical asset identity across registry deletion/recreation/provider relocation",
+      "provider-native consistent full collection revisions and revocation event journal",
+      "full canonical namespace definitions/semantics and historical CH-suffix consumer admission",
+      "complete existing Fusion owner ratings and evidence coverage",
+      "character/series/artist/new entity/attribute/association/retirement/recognition writeback with owner-approved authority mapping",
+      "parallel/batched verification and byte-prefix crash resume beyond already verified originals",
+      "full live-device workload, cancellation, storage, signature and two-package interoperability qualification",
+      "all earlier Nexus defects remain independently open"
+    ],
+    "validation": {
+      "sourceCommitted": true,
+      "androidCompiled": false,
+      "sourceTestsAuthored": true,
+      "sourceTestsExecuted": false,
+      "realProviderExecuted": false,
+      "realInstalledFusionExecuted": false,
+      "physicalAcceptance": false,
+      "crossApplicationAcceptance": false
     }
   }
 }

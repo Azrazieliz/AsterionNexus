@@ -75,7 +75,7 @@ class NexusCorpusProvider:ContentProvider(){
                 // The currently supported canonical effects are real but limited.
                 // Full contract admission remains disabled until all canonical effects and semantics are implemented.
                 JSONObject().put("operations",JSONArray(listOf("capabilities","collections","begin","page","taxonomy",
-                    "original","renew","release","preparations","cancelPreparation","canonical","mutationStatus","inventoryBegin","inventoryStatus","inventoryPage","inventoryVerify","inventoryCancel","changes")))
+                    "original","renew","release","preparations","cancelPreparation","canonical","mutationStatus","inventoryBegin","inventoryStatus","inventoryPage","inventoryVerify","inventoryCancel","inventoryResume","changes")))
                     .put("canonicalOperations",JSONArray(listOf("add-tag","add-entity (existing tag family only)","update-entity (tag rename/add aliases only)")))
                     .put("canonicalMode","single-authority").put("canonicalAuthority",P.AUTHORITY)
                     .put("authorityEpoch",NexusCorpusConsent.epoch(c))
@@ -99,6 +99,7 @@ class NexusCorpusProvider:ContentProvider(){
             "inventoryPage"->{fields("inventoryId","cursor","limit");NexusCorpusInventory.page(c,p,b,budget-512)}
             "inventoryVerify"->{fields("inventoryId","assetId","sourceRevision","retry");NexusCorpusInventory.verify(c,p,b)}
             "inventoryCancel"->{fields("inventoryId");NexusCorpusInventory.cancel(c,p,P.text(b,"inventoryId",64))}
+            "inventoryResume"->{fields("inventoryId");NexusCorpusInventory.resume(c,p,P.text(b,"inventoryId",64))}
             "canonical"->{fields("mutation");NexusCorpusWriteback.mutate(c,p,b.getJSONObject("mutation"))}
             "mutationStatus"->{fields("idempotencyKey","canonicalAuthority","authorityEpoch","mutationDigest");NexusCorpusWriteback.status(c,p,b)}
             "renew"->{fields("snapshot");NexusCorpusSnapshots.renew(c,p,b.getJSONObject("snapshot"))}
