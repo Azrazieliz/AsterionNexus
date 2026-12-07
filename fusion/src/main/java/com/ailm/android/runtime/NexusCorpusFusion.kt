@@ -23,7 +23,7 @@ class NexusCorpusFusion(private val db:SQLiteDatabase) {
         Domain("fusion_weapons","weapon_id","weapon"),
         Domain("fusion_artists","artist_id","artist")
     )
-    private fun canonical(v:Any?):String=when(v){
+    internal fun canonical(v:Any?):String=when(v){
         null,JSONObject.NULL->"null"
         is JSONObject->v.keys().asSequence().toList().sorted().joinToString(",","{","}"){
             JSONObject.quote(it)+":"+canonical(v.get(it))
@@ -116,6 +116,26 @@ class NexusCorpusFusion(private val db:SQLiteDatabase) {
             }
         }
         return out
+    }
+    /** Snapshot and write CAS share exactly the same canonical record digest. */
+    fun taxonomyRevision():String{
+        val md=MessageDigest.getInstance("SHA-256")
+        fun feed(record:JSONObject){
+            val bytes=canonical(record).toByteArray(StandardCharsets.UTF_8)
+            md.update(java.nio.ByteBuffer.allocate(4).putInt(bytes.size).array());md.update(bytes)
+        }
+        feed(header());forEachEntry{feed(it)}
+        return md.digest().joinToString(""){String.format(Locale.ROOT,"%02x",it.toInt() and 255)}
+    }
+    fun tagRevision(id:String):String{
+        val domain=domains.single{it.table=="fusion_tags"}
+        val payload=db.rawQuery("SELECT * FROM fusion_tags WHERE tag_id=?",arrayOf(id)).use{
+            check(it.moveToFirst());row(it)
+        }
+        val entry=JSONObject().put("canonicalNamespace",namespace(domain,id)).put("canonicalId",id)
+            .put("payload",payload).put("aliases",aliases(domain,id,payload))
+            .put("relationships",relations(domain,id,payload)).put("sourceTable",domain.table)
+        return revision(entry)
     }
     /** Exact, deterministic keyset order of installed canonical tables. */
     fun forEachEntry(accept:(JSONObject)->Unit){
@@ -220,6 +240,7 @@ class NexusCorpusFusion(private val db:SQLiteDatabase) {
         }
         for((table,query) in listOf(
             "fusion_image_tags" to "SELECT tag_id,confidence,source,added_at_ms FROM fusion_image_tags WHERE image_id=? ORDER BY tag_id",
+            "fusion_image_canonical_tags" to "SELECT tag_id,tag_name,tag_scope,confidence,source,added_at_ms FROM fusion_image_canonical_tags WHERE image_id=? ORDER BY tag_id,tag_scope",
             "fusion_image_subjects" to "SELECT subject_index,prominence,observations_json,candidates_json,resolved_character_id,resolution_confidence,status,updated_at_ms FROM fusion_image_subjects WHERE image_id=? ORDER BY subject_index",
             "fusion_visual_checkpoints" to "SELECT stage,revision,scores_json FROM fusion_visual_checkpoints WHERE image_id=? ORDER BY stage",
             "fusion_image_profiles" to "SELECT metadata_json,updated_at_ms FROM fusion_image_profiles WHERE image_id=?"

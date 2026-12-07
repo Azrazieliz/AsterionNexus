@@ -71,11 +71,11 @@ class NexusCorpusProvider:ContentProvider(){
         return when(op){
             "capabilities"->{
                 fields()
-                // Deliberately omit unsupported canonical writes and change
-                // journals. Asterion's strict full-capability admission must
-                // reject this partial producer rather than accept a mock.
+                // The currently supported canonical effects are real but limited.
+                // Full contract admission must remain disabled until all semantics and changes are implemented.
                 JSONObject().put("operations",JSONArray(listOf("capabilities","collections","begin","page","taxonomy",
-                    "original","renew","release","preparations","cancelPreparation")))
+                    "original","renew","release","preparations","cancelPreparation","canonical","mutationStatus")))
+                    .put("canonicalOperations",JSONArray(listOf("add-tag","add-entity (existing tag family only)","update-entity (tag rename/add aliases only)")))
                     .put("canonicalMode","single-authority").put("canonicalAuthority",P.AUTHORITY)
                     .put("authorityEpoch",NexusCorpusConsent.epoch(c))
                     .put("immutableSnapshots",true).put("idempotentCanonicalTransactions",false)
@@ -92,6 +92,8 @@ class NexusCorpusProvider:ContentProvider(){
                 fields("snapshot","cursor","limit")
                 NexusCorpusSnapshots.page(c,lease(),b,op,budget-512)
             }
+            "canonical"->{fields("mutation");NexusCorpusWriteback.mutate(c,p,b.getJSONObject("mutation"))}
+            "mutationStatus"->{fields("idempotencyKey","canonicalAuthority","authorityEpoch","mutationDigest");NexusCorpusWriteback.status(c,p,b)}
             "renew"->{fields("snapshot");NexusCorpusSnapshots.renew(c,p,b.getJSONObject("snapshot"))}
             "release"->{fields("snapshot");NexusCorpusSnapshots.release(c,p,b.getJSONObject("snapshot"))}
             "preparations"->{fields();NexusCorpusSnapshots.preparation(c,p)}

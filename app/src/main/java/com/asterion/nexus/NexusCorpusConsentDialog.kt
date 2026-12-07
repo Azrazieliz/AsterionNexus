@@ -30,6 +30,8 @@ internal fun NexusCorpusConsentDialog(partner:NexusPartnerBridge.Partner,onClose
     var confirmed by remember{mutableStateOf(false)}
     var busy by remember{mutableStateOf(false)}
     var message by remember{mutableStateOf("")}
+    var writeToken by remember{mutableStateOf<String?>(null)}
+    var writeConfirm by remember{mutableStateOf(false)}
     suspend fun reload(){
         val data=withContext(Dispatchers.IO){
             Triple(NexusCorpusConsent.scopes(c,partner),
@@ -37,6 +39,7 @@ internal fun NexusCorpusConsentDialog(partner:NexusPartnerBridge.Partner,onClose
                 NexusRegistry(c).corpusCollectionIds())
         }
         scopes=data.first;accounts=data.second;collections=data.third
+        writeToken=withContext(Dispatchers.IO){NexusCorpusConsent.canonicalTagToken(c,partner)}
     }
     fun execute(block:()->Unit){job.launch{
         busy=true;message=""
@@ -49,7 +52,7 @@ internal fun NexusCorpusConsentDialog(partner:NexusPartnerBridge.Partner,onClose
         text={
             LazyColumn(Modifier.heightIn(max=520.dp),verticalArrangement=Arrangement.spacedBy(8.dp)){
                 item{Text(partner.label+" · "+partner.pkg,style=MaterialTheme.typography.titleSmall)}
-                item{Text("Grant read-only access to a specific collection for up to 30 days. Original leases are renewable while approval remains valid. Canonical knowledge is a separate permission; writes are not enabled here.")}
+                item{Text("Grant read-only access to a specific collection for up to 30 days. Original leases are renewable while approval remains valid. Canonical knowledge is a separate permission. Canonical tag writes require their own explicit approval.")}
                 items(scopes,key={it.id}){s->
                     Card{Column(Modifier.padding(8.dp)){
                         Text(s.kind+" · "+s.root)
@@ -57,6 +60,22 @@ internal fun NexusCorpusConsentDialog(partner:NexusPartnerBridge.Partner,onClose
                         Text(java.text.DateFormat.getDateTimeInstance().format(java.util.Date(s.expires)))
                         TextButton(onClick={execute{NexusCorpusConsent.revoke(c,partner,s.id)}},enabled=!busy){Text("Revoke")}
                     }}
+                }
+                item{
+                    HorizontalDivider()
+                    Text("Separate canonical tag write permission",style=MaterialTheme.typography.titleSmall)
+                    Text("Allows this certificate to add or rename Fusion tags and add aliases in existing families for 24 hours. No character, series, rating, deletion or retirement authority is included.")
+                    if(writeToken!=null){
+                        Text("Grant active. Configure the token in the specialist's owner authorization setting.")
+                        TextButton(onClick={
+                            val clipboard=c.getSystemService(android.content.ClipboardManager::class.java)
+                            clipboard.setPrimaryClip(android.content.ClipData.newPlainText("Nexus canonical authorization",writeToken))
+                        },enabled=!busy){Text("Copy authorization token")}
+                        TextButton(onClick={execute{NexusCorpusConsent.revokeCanonicalTags(c,partner)}},enabled=!busy){Text("Revoke tag write permission")}
+                    }else{
+                        Row{Checkbox(checked=writeConfirm,onCheckedChange={writeConfirm=it});Text("Explicitly approve these canonical effects",Modifier.padding(top=12.dp))}
+                        TextButton(enabled=!busy&&writeConfirm,onClick={writeConfirm=false;execute{NexusCorpusConsent.approveCanonicalTags(c,partner)}}){Text("Authorize tag writes")}
+                    }
                 }
                 item{HorizontalDivider();Text("New collection permission",style=MaterialTheme.typography.titleSmall)}
                 item{Row{

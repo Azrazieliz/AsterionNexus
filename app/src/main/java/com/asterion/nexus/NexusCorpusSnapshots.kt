@@ -311,7 +311,8 @@ internal object NexusCorpusSnapshots {
                         val path=if(cloud)cursor.getString(1) else ""
                         val md5=if(cloud)cursor.getString(2) else ""
                         val sha=cursor.getString(3);val bytes=cursor.getLong(4)
-                        val mime=cursor.getString(5)
+                        val label=if(cloud)path.substringAfterLast('/') else cursor.getString(1)
+                        val mime=NexusRegistry.canonicalComicMime(label,cursor.getString(5))
                         P.require(P.sha.matches(sha)&&bytes>0&&mime.matches(Regex("^[a-zA-Z0-9.+-]+/[a-zA-Z0-9.+-]+$")),
                             "INTEGRITY","Registered original metadata is invalid")
                         if(cloud)P.require(fsId>0&&P.inside(scope.root,path)&&md5.matches(Regex("^[0-9a-f]{32}$")),
@@ -324,7 +325,6 @@ internal object NexusCorpusSnapshots {
                         if(query.has("maximumRating")&&(rating==null||rating>query.getInt("maximumRating")))continue
                         val assetId=if(cloud)"terabox:"+P.digest(scope.account)+":"+fsId else "registry-location:"+location
                         val revision=P.digest(assetId+":"+sha+":"+bytes+":"+md5)
-                        val label=if(cloud)path.substringAfterLast('/') else cursor.getString(1)
                         val meta=JSONObject().put("displayName",label).put("sourceKind",if(cloud)"terabox" else cursor.getString(2))
                             .put("verifiedAtEpochMs",cursor.getLong(6)).put("verificationStatus","registered-byte-verified")
                             .put("ratingStatus",if(rating==null)"unrated" else "owner-rated")
@@ -395,7 +395,7 @@ internal object NexusCorpusSnapshots {
     }
     private fun containsTag(rows:JSONArray,id:String):Boolean=(0 until rows.length()).any{i->
         val row=rows.getJSONObject(i)
-        row.optString("sourceTable")=="fusion_image_tags"&&row.getJSONObject("record").optString("tag_id")==id
+        row.optString("sourceTable") in setOf("fusion_image_tags","fusion_image_canonical_tags")&&row.getJSONObject("record").optString("tag_id")==id
     }
     private fun open(c:Context,id:String):SQLiteDatabase{
         val f=databaseFile(c,id)
