@@ -66,7 +66,7 @@ public final class NexusRegistry {
         }
         private void createGalleryRoutes(SQLiteDatabase db){
             db.execSQL("CREATE TABLE IF NOT EXISTS gallery_routes(origin_key TEXT PRIMARY KEY,category TEXT NOT NULL,account_scope TEXT NOT NULL,destination TEXT NOT NULL,queued_at INTEGER NOT NULL DEFAULT 0)");
-            db.execSQL("CREATE INDEX IF NOT EXISTS idx_gallery_route_pending ON gallery_routes(queued_at,origin_key)");
+            db.execSQL("CREATE TABLE IF NOT EXISTS gallery_route_outbox(location_id INTEGER PRIMARY KEY REFERENCES locations(id) ON DELETE CASCADE,queued_at INTEGER NOT NULL)");
             db.execSQL("CREATE INDEX IF NOT EXISTS idx_gallery_route_location ON locations(origin_key,source_kind,account_key,id)");
         }
         private void createCleanupAttempts(SQLiteDatabase db){
@@ -377,12 +377,16 @@ public final class NexusRegistry {
             return c.moveToFirst()?new GalleryRoute(c):null;
         }finally{helper.close();}
     }
-    public void markGalleryRouteQueued(GalleryRoute route){
+    public void markGalleryRouteQueued(GalleryRoute route,long locationId){
         Database helper=new Database(app);
-        try{helper.getWritableDatabase().execSQL(
-            "UPDATE gallery_routes SET queued_at=? WHERE origin_key=? AND category=? AND account_scope=? AND destination=?",
-            new Object[]{System.currentTimeMillis(),route.originKey,route.category,route.accountScope,route.destination});}
-        finally{helper.close();}
+        try{
+            SQLiteDatabase db=helper.getWritableDatabase();
+            db.execSQL("INSERT OR IGNORE INTO gallery_route_outbox(location_id,queued_at) "+
+                "SELECT l.id,? FROM gallery_routes r JOIN locations l ON l.origin_key=r.origin_key "+
+                "AND l.source_kind='downloader/'||r.category AND l.account_key=r.account_scope "+
+                "WHERE l.id=? AND r.origin_key=? AND r.category=? AND r.account_scope=? AND r.destination=?",
+                new Object[]{System.currentTimeMillis(),locationId,route.originKey,route.category,route.accountScope,route.destination});
+        }finally{helper.close();}
     }
     /** Recover the crash window between committing bytes and the outbox
      * insertion, including bytes deduplicated against an existing library file. */
@@ -393,8 +397,7 @@ public final class NexusRegistry {
             "SELECT l.id,l.sha256,l.display_name,o.mime,l.source_kind,l.account_key,o.byte_length "+
             "FROM gallery_routes r JOIN locations l ON l.origin_key=r.origin_key AND l.source_kind='downloader/'||r.category "+
             "AND l.account_key=r.account_scope JOIN originals o ON o.sha256=l.sha256 "+
-            "WHERE r.queued_at=0 AND l.id=(SELECT MAX(x.id) FROM locations x WHERE x.origin_key=r.origin_key "+
-            "AND x.source_kind=l.source_kind AND x.account_key=l.account_key) ORDER BY l.id LIMIT ?",
+            "WHERE NOT EXISTS (SELECT 1 FROM gallery_route_outbox q WHERE q.location_id=l.id) ORDER BY l.id LIMIT ?",
             new String[]{Integer.toString(limit)})){
             while(c.moveToNext())rows.add(item(c));
         }finally{helper.close();}

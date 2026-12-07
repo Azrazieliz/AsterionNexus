@@ -6,6 +6,8 @@ import android.graphics.BitmapFactory
 import android.net.Uri
 import com.asterion.nexus.NexusCloudPublication
 import com.asterion.nexus.NexusLibraryProvider
+import com.asterion.nexus.NexusRegistry
+import com.asterion.nexus.GalleryDestinationDeferred
 import com.github.junrar.Archive
 import net.lingala.zip4j.ZipFile
 import java.io.File
@@ -48,17 +50,55 @@ class MediaStoreFiles(private val context: Context, private val http: HttpClient
     )
     private data class StagedMember(val media:MediaRef,val staged:StagedFile)
 
-    private fun stage(file:StagedFile,media:MediaRef):DownloadResult {
-        val source=media.source.wireName+":"+media.galleryStableId+":"+media.stableId
-        val category=if(media.source==SourceId.ADAPTIVE)
-            com.azrael.pixivdumpsync.AdaptiveProviderRouting.publicationCategory(media.kind)
-        else "kyora"
+    private fun sourceIdentity(media:MediaRef)=media.source.wireName+":"+media.galleryStableId+":"+media.stableId
+    private fun category(media:MediaRef)=if(media.source==SourceId.ADAPTIVE)
+        com.azrael.pixivdumpsync.AdaptiveProviderRouting.publicationCategory(media.kind)
+    else "kyora"
+
+    private fun route(media:MediaRef,parent:NexusRegistry.GalleryRoute?=null)=
+        NexusCloudPublication.reserveGalleryRoute(context,category(media),sourceIdentity(media),parent)
+
+    private fun stage(file:StagedFile,media:MediaRef,route:NexusRegistry.GalleryRoute?):DownloadResult {
         val original=file.file.inputStream().use{input->
-            NexusCloudPublication.stageGalleryOriginal(context,input,file.name,file.mime,category,
-                source,file.bytes,file.sha256)
+            NexusCloudPublication.stageGalleryOriginal(context,input,file.name,file.mime,category(media),
+                sourceIdentity(media),file.bytes,file.sha256,route)
         }
         return DownloadResult(NexusLibraryProvider.uriFor(context,original.sha256).toString(),
-            file.name,file.mime,file.bytes,file.sha256,file.averageHash)
+            original.displayName,original.mime,original.length,original.sha256,file.averageHash)
+    }
+
+    private fun retained(media:MediaRef,route:NexusRegistry.GalleryRoute?):DownloadResult?{
+        val item=NexusCloudPublication.retainedGalleryOriginal(context,category(media),sourceIdentity(media),route)
+            ?:return null
+        if(media.expectedOriginalBytes!=null&&media.expectedOriginalBytes!=item.length)return null
+        val registry=NexusRegistry(context)
+        val local=if(registry.localPresent(item))registry.original(item)else null
+        if(local!=null&&media.source==SourceId.ADAPTIVE)AdaptiveProviderTransport.verifyFile(local,media)
+        return DownloadResult(NexusLibraryProvider.uriFor(context,item.sha256).toString(),
+            item.displayName,item.mime,item.length,item.sha256,
+            if(local!=null&&item.mime.startsWith("image/"))averageHash64(local)else null)
+    }
+
+    private fun restoreMembers(archive:MediaRef,primary:DownloadResult,
+                               parent:NexusRegistry.GalleryRoute?):List<ExtractedDownload>{
+        val open={ context.contentResolver.openInputStream(Uri.parse(primary.contentUri))
+            ?:throw java.io.IOException("Verified archive temporarily unavailable") }
+        val members=when{
+            isZip(primary.filename,primary.mimeType)->extractZip(archive,open,primary.sha256)
+            isRar(primary.filename,primary.mimeType)->extractRar(archive,open,primary.sha256)
+            archive.archiveVideosOnly||archive.expectedArchivePhotos!=null->
+                throw AdapterException("Saved archive format is unsupported")
+            else->emptyList()
+        }
+        try{
+            return members.map{member->
+                val destination=route(member.media,parent)
+                val recovered=retained(member.media,destination)
+                val receipt=if(recovered!=null&&recovered.sha256==member.staged.sha256)recovered
+                    else stage(member.staged,member.media,destination)
+                ExtractedDownload(member.media,receipt)
+            }
+        }finally{members.forEach{it.staged.file.delete()}}
     }
 
     private fun tempOriginal():File=File.createTempFile("kyora-original-",".part",context.cacheDir)
@@ -80,6 +120,15 @@ class MediaStoreFiles(private val context: Context, private val http: HttpClient
 
     fun download(gallery: GalleryMeta, media: MediaRef): DownloadOutcome {
         if (!SyncControl.checkpoint()) throw SyncCancelledException()
+        // Destination resolution and retained-file recovery precede any
+        // provider network request. A stalled publication never restarts it.
+        val destination=route(media)
+        retained(media,destination)?.let{primary->
+            SyncControl.updateMessage("Recovering verified original receipt · "+gallery.title.take(70))
+            val members=if(media.kind==MediaKind.ARCHIVE)restoreMembers(media,primary,destination)else emptyList()
+            return DownloadOutcome(primary,members)
+        }
+        if(!SyncControl.checkpoint())throw SyncCancelledException()
         SyncControl.updateMessage("Resolving original file · "+gallery.title.take(90))
         val original = if (media.source == SourceId.ADAPTIVE) {
             AdaptiveProviderTransport(context, gallery.canonicalUrl, SyncControl::checkpoint).open(media)
@@ -163,8 +212,14 @@ class MediaStoreFiles(private val context: Context, private val http: HttpClient
                     else->emptyList()
                 }
                 SyncControl.updateMessage("Saving verified original for cloud publication · "+gallery.title.take(70))
-                val accepted=stage(primary,media)
-                val members=extracted.map{ExtractedDownload(it.media,stage(it.staged,it.media))}
+                val accepted=stage(primary,media,destination)
+                val members=extracted.map{member->
+                    val memberRoute=route(member.media,destination)
+                    val recovered=retained(member.media,memberRoute)
+                    ExtractedDownload(member.media,
+                        if(recovered!=null&&recovered.sha256==member.staged.sha256)recovered
+                        else stage(member.staged,member.media,memberRoute))
+                }
                 return DownloadOutcome(accepted,members)
             }finally{
                 extracted.forEach{it.staged.file.delete()}
@@ -237,17 +292,8 @@ class MediaStoreFiles(private val context: Context, private val http: HttpClient
         require(uri.scheme=="content"){"Invalid saved archive URI"}
         val name=record.filename.orEmpty()
         val mime=context.contentResolver.getType(uri).orEmpty()
-        val open={ context.contentResolver.openInputStream(uri) ?: throw java.io.IOException("Archive unavailable") }
-        val members=when{
-            isZip(name,mime)->extractZip(archive,open,hash)
-            isRar(name,mime)->extractRar(archive,open,hash)
-            else->throw AdapterException("Saved archive format is unsupported")
-        }
-        try{
-            return members.map{ExtractedDownload(it.media,stage(it.staged,it.media))}
-        }finally{
-            members.forEach{it.staged.file.delete()}
-        }
+        val parent=NexusRegistry(context).galleryRoute(sourceIdentity(archive))
+        return restoreMembers(archive,DownloadResult(uri.toString(),name,mime,0L,hash,null),parent)
     }
 
     private fun copyArchiveToTemp(open:()->java.io.InputStream,temp:File,expectedHash:String?){

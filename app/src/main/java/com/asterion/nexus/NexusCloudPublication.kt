@@ -240,6 +240,33 @@ object NexusCloudPublication {
 
     /** Existing adaptive obligations were staged under kyora. Keep that
      * durable source identity and destination on a retry; route only new originals. */
+    internal fun retainedGalleryOriginal(context:Context,category:String,source:String,
+                                         route:NexusRegistry.GalleryRoute?):NexusRegistry.Item?{
+        val registry=NexusRegistry(context)
+        val item=if(route!=null)
+            registry.findSourceIdentity("downloader/"+route.category,route.accountScope,source)
+        else registry.findSourceIdentity("downloader/"+category,"device",source)
+            ?:if(category!="kyora"&&source.startsWith("adaptive:"))
+                registry.findSourceIdentity("downloader/kyora","device",source) else null
+        if(item==null)return null
+        if(registry.localPresent(item)){
+            if(!registry.verifyOriginal(item))
+                throw GalleryDestinationDeferred("Previously retained original failed SHA-256 verification")
+            if(route!=null&&!enqueueIfConnected(context,item))
+                throw GalleryDestinationDeferred("Verified original retained; publication reservation awaits recovery")
+            return item
+        }
+        // A verified, evicted cloud copy is not a failed download. Reuse its
+        // exact durable readback receipt rather than contacting the publisher.
+        val uri=NexusLibraryProvider.uriFor(context,item.sha256).toString()
+        val scope=route?.accountScope?:targetUploadScope(context,item)?:return null
+        val proof=NduCloudQueue(context).use{
+            it.receiptForPublication(uri,scope,category(item),item.displayName)
+        }?:return null
+        if(proof.size!=item.length||route!=null&&proof.path!=route.destination+"/"+item.displayName)return null
+        return item
+    }
+
     internal fun stageGalleryOriginal(context:Context,input:InputStream,name:String,mime:String,
                                      category:String,source:String,length:Long,sha:String,
                                      route:NexusRegistry.GalleryRoute?=null):NexusRegistry.Item {
@@ -350,7 +377,7 @@ object NexusCloudPublication {
         val uri=NexusLibraryProvider.uriFor(context,item.sha256)
         runCatching{
             NduCloudQueue(context).use{it.enqueueScoped(category(item),item.displayName,uri,scope,route?.destination)}
-            if(route!=null)registry.markGalleryRouteQueued(route)
+            if(route!=null)registry.markGalleryRouteQueued(route,item.locationId)
             NduCloudScheduler.requestImmediate(context)
             true
         }.onFailure{NduUploadEngine.reconsiderUnassigned()}.getOrDefault(false)

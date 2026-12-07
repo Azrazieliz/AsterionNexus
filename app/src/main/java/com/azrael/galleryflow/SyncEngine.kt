@@ -530,10 +530,9 @@ class SyncEngine(private val context: Context) {
                 if (duplicate != null && files.exists(duplicate.contentUri)) {
                     db.markMediaComplete(
                         item,
-                        fresh.copy(
-                            contentUri = requireNotNull(duplicate.contentUri),
-                            filename = duplicate.filename ?: fresh.filename
-                        ),
+                        // Equal bytes do not imply equal publication names
+                        // or destinations. Keep the newly accepted obligation.
+                        fresh,
                         duplicateOf = duplicate.source.wireName + ":" + duplicate.mediaId
                     )
                     stats.mediaDeduped++
@@ -813,6 +812,10 @@ class SyncEngine(private val context: Context) {
             if (!SyncControl.checkpoint()) throw SyncCancelledException()
             try {
                 return files.download(meta, media)
+            } catch(e:com.asterion.nexus.GalleryDestinationDeferred){
+                // Mapping, authorization and durable outbox recovery are not
+                // publisher failures; retrying the original four times is wrong.
+                throw e
             } catch(e:GalleryMetadataTimeoutException){
                 // The full bounded metadata attempt is already exhausted.
                 // Repeating it four times only hides the failed stage.
