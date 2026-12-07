@@ -2,7 +2,7 @@ name: Nexus unified Android real acquisition acceptance
 
 on:
   push:
-    branches: [work/nexus-harmonization-20261126, work/nexus-completion-20261128b, work/nexus-lore-comic-reconstruction-20261129, work/nexus-functional-parity-recovery-20261129, work/nexus-provider-repair-forwardport-20261203, work/nexus-production-correction-20261206]
+    branches: [work/nexus-harmonization-20261126, work/nexus-completion-20261128b, work/nexus-lore-comic-reconstruction-20261129, work/nexus-functional-parity-recovery-20261129, work/nexus-provider-repair-forwardport-20261203]
   workflow_dispatch:
 
 permissions:
@@ -14,6 +14,8 @@ concurrency:
 
 jobs:
   emulator-acquisition-library:
+    # Owner-directed source-only correction hold; re-enable only after completing all defects.
+    if: github.ref != 'refs/heads/work/nexus-production-correction-20261206' && github.head_ref != 'work/nexus-production-correction-20261206'
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:

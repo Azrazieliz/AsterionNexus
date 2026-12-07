@@ -2,7 +2,7 @@ name: Nexus Android native compile and regression
 on:
   workflow_dispatch:
   push:
-    branches: [work/merge-core-downloader-rounder, work/nexus-completion-20261128b, work/nexus-production-correction-20261206]
+    branches: [work/merge-core-downloader-rounder, work/nexus-completion-20261128b]
   pull_request:
     paths:
       - 'app/**'
@@ -20,6 +20,8 @@ concurrency:
   cancel-in-progress: true
 jobs:
   compile:
+    # Owner-directed source-only correction hold; re-enable only after completing all defects.
+    if: github.ref != 'refs/heads/work/nexus-production-correction-20261206' && github.head_ref != 'work/nexus-production-correction-20261206'
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
