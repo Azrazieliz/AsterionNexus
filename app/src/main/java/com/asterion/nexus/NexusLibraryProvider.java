@@ -18,8 +18,11 @@ public final class NexusLibraryProvider extends ContentProvider {
             throw new IllegalArgumentException("Invalid library URI");
         String kind=uri.getPathSegments().get(0);
         String sha;
+        if("grant".equals(kind)){
+            if(uri.getEncodedQuery()!=null||uri.getFragment()!=null)throw new IllegalArgumentException("Invalid grant URI");
+            return NexusPartnerBridge.grantedItem(getContext(),uri.getLastPathSegment(),android.os.Binder.getCallingUid());
+        }
         if("original".equals(kind))sha=uri.getLastPathSegment();
-        else if("grant".equals(kind))sha=NexusPartnerBridge.grantedSha(getContext(),uri.getLastPathSegment(),android.os.Binder.getCallingUid());
         else throw new IllegalArgumentException("Invalid library URI");
         NexusRegistry registry=new NexusRegistry(getContext());
         String location=uri.getQueryParameter("location");
@@ -53,8 +56,24 @@ public final class NexusLibraryProvider extends ContentProvider {
         catch(IllegalArgumentException problem){throw new FileNotFoundException(problem.getMessage());}
         NexusRegistry registry=new NexusRegistry(getContext());
         try{
-            // The new explicit row URI is strict. Legacy hash-only and signed
-            // partner grant URIs retain their established content contract.
+            // A partner lease always addresses exactly one selected source.
+            boolean grant="grant".equals(uri.getPathSegments().get(0));
+            if(grant){
+                final int uid=android.os.Binder.getCallingUid();
+                ParcelFileDescriptor opened;
+                if("cloud-verified".equals(item.sourceKind)){
+                    long identity=android.os.Binder.clearCallingIdentity();
+                    try{opened=NexusCloudRetention.openExactRemote(getContext(),item);}
+                    finally{android.os.Binder.restoreCallingIdentity(identity);}
+                }else{
+                    if(!registry.verifyOriginal(item))throw new IOException("Selected original unavailable or changed");
+                    opened=ParcelFileDescriptor.open(registry.original(item),ParcelFileDescriptor.MODE_READ_ONLY);
+                }
+                try{
+                    NexusPartnerBridge.grantedItem(getContext(),uri.getLastPathSegment(),uid);
+                    return opened;
+                }catch(Exception closed){opened.close();throw closed;}
+            }
             if(uri.getQueryParameter("location")!=null&&"cloud-verified".equals(item.sourceKind)){
                 long identity=android.os.Binder.clearCallingIdentity();
                 try{return NexusCloudRetention.openExactRemote(getContext(),item);}

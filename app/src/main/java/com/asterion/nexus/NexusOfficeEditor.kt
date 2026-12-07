@@ -113,7 +113,7 @@ internal object NexusOfficeEditor {
             setText(if(isParagraph)"1" else "A1")
             if(isParagraph)inputType=InputType.TYPE_CLASS_NUMBER
         }
-        val text=EditText(activity).apply{
+        val valueEditor=EditText(activity).apply{
             hint="Edit selected value";minLines=3;maxLines=12
             inputType=InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE
         }
@@ -143,7 +143,7 @@ internal object NexusOfficeEditor {
                 else addView(android.widget.HorizontalScrollView(activity).apply{addView(contextRows)})
             }
             if(isWorkbook)addView(typeChoice)
-            addView(text);addView(status)
+            addView(valueEditor);addView(status)
             addView(LinearLayout(activity).apply{orientation=LinearLayout.HORIZONTAL;addView(review);addView(revert)})
         }
         fun selection():Position{
@@ -182,9 +182,13 @@ internal object NexusOfficeEditor {
             fun current(point:Position)=pending[point]?:document.field(point)
             fun stage():Boolean{
                 val point=selected?:return true
+                if(!document.editable(point))return true
                 return runCatching{
                     val previous=document.field(point)
-                    val value=text.text.toString()
+                    val value=valueEditor.text.toString()
+                    val shown=current(point)
+                    val shownKind=if(shown.kind==XlsxSession.CellKind.BLANK)XlsxSession.CellKind.TEXT else shown.kind
+                    if(value==shown.text&&(!isWorkbook||kinds[typeChoice.selectedItemPosition]==shownKind))return true
                     val field=if(isWorkbook){
                         val kind=kinds[typeChoice.selectedItemPosition]
                         Field(XlsxSession.normalizeTyped(kind,value),kind)
@@ -250,7 +254,7 @@ internal object NexusOfficeEditor {
                     if(!isNote)target.setText(if(isParagraph)(point.row+1).toString() else columnLabel(point.column)+(point.row+1))
                     if(isWorkbook)typeChoice.setSelection(kinds.indexOf(field.kind?:XlsxSession.CellKind.TEXT)
                         .let{if(field.kind==XlsxSession.CellKind.BLANK)0 else it.coerceAtLeast(0)})
-                    text.setText(field.text);text.isEnabled=document.editable(point);typeChoice.isEnabled=document.editable(point)
+                    valueEditor.setText(field.text);valueEditor.isEnabled=document.editable(point);typeChoice.isEnabled=document.editable(point)
                     firstRow=point.row/(if(isParagraph)6 else 5)*(if(isParagraph)6 else 5)
                     firstCol=point.column/4*4
                     showStatus(point);renderContext()
@@ -270,8 +274,8 @@ internal object NexusOfficeEditor {
                 selected?.let{point->
                     pending.remove(point)
                     val value=document.field(point)
-                    text.setText(value.text)
-                    if(isWorkbook)typeChoice.setSelection(if(value.kind==XlsxSession.CellKind.BLANK)0 else kinds.indexOf(value.kind).coerceAtLeast(0))
+                    valueEditor.setText(value.text)
+                    if(isWorkbook)typeChoice.setSelection(if(value.kind==XlsxSession.CellKind.BLANK)0 else kinds.indexOf(value.kind?:XlsxSession.CellKind.TEXT).coerceAtLeast(0))
                     showStatus(point);renderContext()
                 }
             }
@@ -293,7 +297,7 @@ internal object NexusOfficeEditor {
                 val changes=pending.toMap();working=true;save.isEnabled=false
                 dialog.getButton(AlertDialog.BUTTON_NEGATIVE).isEnabled=false
                 body.isEnabled=false
-                for(view in listOf(target,sheetChoice,typeChoice,text,jump,previous,next,left,right,review,revert))view.isEnabled=false
+                for(view in listOf(target,sheetChoice,typeChoice,valueEditor,jump,previous,next,left,right,review,revert))view.isEnabled=false
                 dialog.setCancelable(false);status.text="Saving and verifying ${changes.size} changes"
                 executor.execute{
                     val result=runCatching{
@@ -316,8 +320,8 @@ internal object NexusOfficeEditor {
                         }.onFailure{
                             working=false;save.isEnabled=true;body.isEnabled=true
                             dialog.getButton(AlertDialog.BUTTON_NEGATIVE).isEnabled=true
-                            for(view in listOf(target,sheetChoice,typeChoice,text,jump,previous,next,left,right,review,revert))view.isEnabled=true
-                            text.isEnabled=document.editable(point);typeChoice.isEnabled=document.editable(point)
+                            for(view in listOf(target,sheetChoice,typeChoice,valueEditor,jump,previous,next,left,right,review,revert))view.isEnabled=true
+                            valueEditor.isEnabled=document.editable(point);typeChoice.isEnabled=document.editable(point)
                             dialog.setCancelable(true);status.text=it.message?:"Edited copy could not be verified"
                         }
                     }

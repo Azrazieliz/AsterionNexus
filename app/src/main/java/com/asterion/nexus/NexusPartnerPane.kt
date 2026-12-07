@@ -79,10 +79,18 @@ internal fun NexusPartnerPane(){
                         Text(op.action+" · "+op.status)
                         Text(op.pkg,style=MaterialTheme.typography.bodySmall)
                         Text(op.message)
-                        if(op.status in setOf("SUBMITTED","RUNNING","UNKNOWN","ACCEPTED")){
+                        op.outputs.forEach{output->
+                            TextButton(onClick={
+                                val item=NexusRegistry(ctx).findLocation(output.locationId,output.sha)
+                                val activity=ctx as? Activity
+                                if(item!=null&&activity!=null)NexusFileOpen.open(activity,NexusLibraryProvider.uriForItem(ctx,item),item.mime,item.displayName)
+                                else message="Verified output is no longer available"
+                            }){Text("Open verified output "+output.sha.take(12))}
+                        }
+                        if(op.status in setOf("SUBMITTED","RUNNING","UNKNOWN","ACCEPTED","REPORTED")){
                             Row{
                                 TextButton(onClick={execute{NexusPartnerBridge.poll(ctx,op.id)}},enabled=!busy){Text("Reconcile")}
-                                TextButton(onClick={execute{NexusPartnerBridge.poll(ctx,op.id,true)}},enabled=!busy){Text("Request cancellation")}
+                                if(op.manifest.isEmpty())TextButton(onClick={execute{NexusPartnerBridge.poll(ctx,op.id,true)}},enabled=!busy){Text("Request cancellation")}
                             }
                         }
                     }
@@ -112,8 +120,17 @@ object NexusPartnerActions{
             val result=runCatching{
                 val registry=NexusRegistry(context)
                 val item=if(uri.authority==com.openlocal.office.core.FgTeraboxDocumentsProvider.AUTHORITY){
-                    val known=NexusCloudIdentity.known(context,uri)?.let(registry::find)
-                    known?:NexusCloudIdentity.verify(context,uri,title,mime,
+                    val remote=NexusCloudIdentity.selected(context,uri)
+                    val sha=NexusCloudIdentity.knownForSelected(context,uri,remote)
+                    val known=sha?.let{
+                        registry.findSourceIdentity("cloud-verified",remote.account,"terabox:"+remote.account+":"+remote.fsId)
+                    }?.takeIf{row->
+                        row.sha256==sha&&registry.exactVerifiedCloudLocation(row)?.let{
+                            it.account==remote.account&&it.fsId==remote.fsId&&it.path==remote.path&&
+                                it.length==remote.bytes&&it.md5==remote.md5
+                        }==true
+                    }
+                    known?:NexusCloudIdentity.verifySelected(context,uri,title,mime,remote,
                         {stop.get()||activity.isDestroyed||activity.isFinishing}){read,total->
                         activity.runOnUiThread{
                             if(progress.isShowing)progress.setMessage("Verifying original · "+
@@ -121,7 +138,14 @@ object NexusPartnerActions{
                                 android.text.format.Formatter.formatFileSize(activity,total))
                         }
                     }
-                }else registry.find(uri.lastPathSegment)?:error("Verified original unavailable")
+                }else{
+                    require(uri.authority==context.packageName+".library"&&uri.pathSegments.size==2&&
+                        uri.pathSegments.first()=="original"){"Register the selected original before sending"}
+                    val sha=uri.lastPathSegment?:error("Missing original identity")
+                    val location=uri.getQueryParameter("location")
+                    (if(location!=null)registry.findLocation(location.toLong(),sha)
+                    else registry.find(sha))?:error("Verified original unavailable")
+                }
                 val choices=NexusPartnerBridge.discover(context).filter{it.approved}.flatMap{p->
                     runCatching{NexusPartnerBridge.capabilities(context,p)}.getOrDefault(emptyList())
                         .filter{NexusPartnerBridge.supports(it,item)}.map{p to it}
@@ -139,7 +163,7 @@ object NexusPartnerActions{
                         .setItems(choices.map{it.first.label+" · "+it.second.name}.toTypedArray()){_,index->
                             val (p,a)=choices[index]
                             NativeAlertDialog.Builder(activity).setTitle("Confirm asset access")
-                                .setMessage(item.displayName+"\n"+p.label+" · "+a.name+"\nRead-only access for up to 10 minutes. A separate verified output is retained only when supplied.")
+                                .setMessage(item.displayName+"\n"+p.label+" · "+a.name+"\nRead-only access for up to 10 minutes. Returned outputs are independently verified and retained privately. Cloud publication remains a separate choice.")
                                 .setNegativeButton("Cancel",null).setPositiveButton("Send"){_,_->
                                     worker.execute{
                                         val outcome=runCatching{NexusPartnerBridge.send(activity.applicationContext,p,a,item)}

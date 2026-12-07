@@ -87,6 +87,11 @@ data class NexusCloudPlaybackCursor(
         return playbackItem(scope,path,name,size,modified,objectId)
     }
     companion object{
+        @JvmStatic fun pathKey(uri:android.net.Uri):String{
+            if(uri.authority!=FgTeraboxDocumentsProvider.AUTHORITY)return uri.toString()
+            val file=FgTeraboxDocumentsProvider.scopedFile(uri)
+            return file.scope+"\n"+file.path
+        }
         @JvmStatic fun decode(encoded:String):NexusCloudPlaybackCursor{
             val row=JSONObject(encoded)
             return NexusCloudPlaybackCursor(row.getString("scope"),row.getString("folder"),row.getString("query"),

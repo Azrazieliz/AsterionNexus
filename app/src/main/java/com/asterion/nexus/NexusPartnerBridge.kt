@@ -10,6 +10,9 @@ import android.util.AtomicFile
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.io.FilterInputStream
+import java.io.IOException
+import android.os.Process
 import java.security.MessageDigest
 import java.time.Instant
 import java.util.UUID
@@ -25,8 +28,14 @@ object NexusPartnerBridge {
         ArrayBlockingQueue<Runnable>(4),ThreadPoolExecutor.AbortPolicy())
     data class Partner(val pkg:String,val label:String,val signer:String,val approved:Boolean)
     data class Action(val name:String,val intent:String,val media:List<String>,val maxBytes:Long,val assetContract:Boolean)
+    private val leaseStates=setOf("SUBMITTED","RUNNING","UNKNOWN","ACCEPTED")
+    private val reconcileStates=leaseStates+"REPORTED"
+    private val inFlight=ConcurrentHashMap.newKeySet<String>()
+    data class Output(val key:String,val sha:String,val locationId:Long,val length:Long,val mime:String)
     data class Operation(val id:String,val pkg:String,val signer:String,val action:String,val sha:String,
-                         val mime:String,val expires:Long,val status:String,val message:String)
+                         val mime:String,val expires:Long,val status:String,val message:String,
+                         val locationId:Long=0,val account:String="",val sourceKind:String="",val length:Long=0,
+                         val manifest:String="",val outputs:List<Output> = emptyList())
     private fun prefs(c:Context)=c.getSharedPreferences(PREF,0)
     private fun authority(pkg:String)=pkg+".asterion.bridge"
     private fun signer(c:Context,pkg:String):String{
@@ -54,13 +63,12 @@ object NexusPartnerBridge {
     }
     /** Called only by foreground local confirmation UI. Not a bridge action. */
     @Synchronized fun approve(c:Context,p:Partner,allowed:Boolean){
-        val sig=requireProvider(c,p.pkg)
-        check(sig==p.signer){"Partner signer changed"}
-        check(prefs(c).edit().putString("allow:"+p.pkg,if(allowed)sig else "").commit()){"Approval not saved"}
+        val sig=if(allowed)requireProvider(c,p.pkg).also{check(it==p.signer){"Partner signer changed"}} else ""
+        check(prefs(c).edit().putString("allow:"+p.pkg,sig).commit()){"Approval not saved"}
         if(!allowed){
-            history(c,200).filter{it.pkg==p.pkg&&it.status in setOf("SUBMITTED","RUNNING","UNKNOWN","ACCEPTED")}.forEach{
-                revoke(c,it)
+            allReceipts(c).filter{it.pkg==p.pkg&&it.status in reconcileStates}.forEach{
                 persist(c,it.copy(status="REVOKED",message="Local approval revoked"))
+                revoke(c,it)
             }
         }
     }
@@ -116,9 +124,14 @@ object NexusPartnerBridge {
         return AtomicFile(File(directory(c),id+".json"))
     }
     private fun persist(c:Context,op:Operation):Operation{
-        val j=JSONObject().put("version",1).put("id",op.id).put("package",op.pkg).put("signer",op.signer)
+        val outputs=JSONArray()
+        op.outputs.forEach{outputs.put(JSONObject().put("key",it.key).put("sha",it.sha)
+            .put("location",it.locationId).put("length",it.length).put("mime",it.mime))}
+        val j=JSONObject().put("version",2).put("id",op.id).put("package",op.pkg).put("signer",op.signer)
             .put("action",op.action).put("sha",op.sha).put("mime",op.mime).put("expires",op.expires)
-            .put("status",op.status).put("message",op.message.take(200))
+            .put("status",op.status).put("message",op.message.take(200)).put("location",op.locationId)
+            .put("account",op.account).put("source_kind",op.sourceKind).put("length",op.length)
+            .put("manifest",op.manifest).put("outputs",outputs)
         val f=receipt(c,op.id);val out=f.startWrite()
         try{out.write(j.toString().toByteArray(Charsets.UTF_8));f.finishWrite(out)}
         catch(e:Exception){f.failWrite(out);throw e}
@@ -126,95 +139,193 @@ object NexusPartnerBridge {
     }
     private fun load(c:Context,id:String):Operation{
         val bytes=receipt(c,id).readFully()
-        require(bytes.size<=8192)
+        require(bytes.size<=32768)
         val j=JSONObject(String(bytes,Charsets.UTF_8))
-        check(j.getInt("version")==1&&j.getString("id")==id)
+        check(j.getInt("version") in 1..2&&j.getString("id")==id)
+        val outputs=j.optJSONArray("outputs")?:JSONArray()
+        require(outputs.length()<=32)
         return Operation(id,j.getString("package"),j.getString("signer"),j.getString("action"),j.getString("sha"),
-            j.getString("mime"),j.getLong("expires"),j.getString("status"),j.optString("message"))
+            j.getString("mime"),j.getLong("expires"),j.getString("status"),j.optString("message"),
+            j.optLong("location"),j.optString("account"),j.optString("source_kind"),j.optLong("length"),
+            j.optString("manifest"),(0 until outputs.length()).map{i->
+                val o=outputs.getJSONObject(i)
+                Output(o.getString("key"),o.getString("sha"),o.getLong("location"),o.getLong("length"),o.getString("mime"))
+            })
     }
+    private fun allReceipts(c:Context):Sequence<Operation> =
+        directory(c).listFiles().orEmpty().asSequence().filter{it.name.matches(Regex("[0-9a-f-]{36}\\.json"))}
+            .sortedByDescending{it.lastModified()}.mapNotNull{runCatching{load(c,it.nameWithoutExtension)}.getOrNull()}
     fun history(c:Context,limit:Int=80):List<Operation>{
         require(limit in 1..200)
-        return directory(c).listFiles().orEmpty().filter{it.name.matches(Regex("[0-9a-f-]{36}\\.json"))}
-            .sortedByDescending{it.lastModified()}.take(limit).mapNotNull{runCatching{load(c,it.nameWithoutExtension)}.getOrNull()}
+        return allReceipts(c).take(limit).toList()
     }
     fun grantUri(c:Context,id:String):Uri=Uri.parse("content://"+c.packageName+".library/grant/"+id)
     /** Provider validates the lease on every new query/open, even if Android
      * still holds a stale URI grant after an app crash or reboot. */
-    @JvmStatic fun grantedSha(c:Context,id:String,uid:Int):String{
+    private fun exactItem(c:Context,op:Operation):NexusRegistry.Item{
+        // V1 receipts were content-only grants. Never silently migrate their
+        // authority to an arbitrary row sharing the same SHA.
+        check(op.locationId>0&&op.length>0){"Legacy grant lacks a selected location; authorize again"}
+        val item=NexusRegistry(c).findLocation(op.locationId,op.sha)?:error("Selected original no longer registered")
+        check(item.accountKey==op.account&&item.sourceKind==op.sourceKind&&item.length==op.length&&item.mime==op.mime){"Selected source changed"}
+        return item
+    }
+    @JvmStatic @Synchronized fun grantedItem(c:Context,id:String,uid:Int):NexusRegistry.Item{
         val op=load(c,id)
-        check(System.currentTimeMillis()<op.expires&&op.status in setOf("SUBMITTED","RUNNING","ACCEPTED","UNKNOWN")){"Asset grant expired or closed"}
+        check(System.currentTimeMillis()<op.expires&&op.status in leaseStates){"Asset grant expired or closed"}
         approved(c,op.pkg,op.signer)
         val packages=c.packageManager.getPackagesForUid(uid).orEmpty()
         check(packages.size==1&&packages.single()==op.pkg){"Asset grant caller mismatch"}
-        return op.sha
+        return exactItem(c,op)
     }
+    @JvmStatic fun grantedSha(c:Context,id:String,uid:Int):String=grantedItem(c,id,uid).sha256
     private fun revoke(c:Context,op:Operation){
-        c.revokeUriPermission(op.pkg,grantUri(c,op.id),Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        runCatching{c.revokeUriPermission(op.pkg,grantUri(c,op.id),Intent.FLAG_GRANT_READ_URI_PERMISSION)}
     }
-    private fun finish(c:Context,op:Operation,status:String,message:String):Operation{
-        val next=persist(c,op.copy(status=status,message=message))
-        if(status !in setOf("SUBMITTED","RUNNING","UNKNOWN","ACCEPTED"))revoke(c,next)
+    @Synchronized private fun finish(c:Context,op:Operation,status:String,message:String):Operation{
+        val current=load(c,op.id)
+        if(current.status=="REVOKED"||current.status !in reconcileStates)return current
+        if(prefs(c).getString("allow:"+op.pkg,"")!=op.signer){
+            val closed=persist(c,current.copy(status="REVOKED",message="Local approval revoked"))
+            revoke(c,closed);return closed
+        }
+        // Keep committed readback receipts even when later output retrieval fails.
+        val safeStatus=if(current.manifest.isNotEmpty()&&status in leaseStates)"REPORTED" else status
+        val next=persist(c,current.copy(status=safeStatus,message=message))
+        if(safeStatus !in leaseStates)revoke(c,next)
         return next
     }
+    @Synchronized private fun saveManifest(c:Context,id:String,manifest:String,output:Output?=null):Operation{
+        val op=load(c,id)
+        check(op.status in reconcileStates&&prefs(c).getString("allow:"+op.pkg,"")==op.signer){"Operation authorization ended"}
+        check(op.manifest.isEmpty()||op.manifest==manifest){"Partner changed its verified result"}
+        val outputs=if(output==null)op.outputs else op.outputs.filterNot{it.key==output.key}+output
+        val saved=persist(c,op.copy(manifest=manifest,outputs=outputs,status="REPORTED",
+            message="Partner result recorded; independent readback incomplete"))
+        revoke(c,saved)
+        return saved
+    }
+    private fun digest(value:String)=MessageDigest.getInstance("SHA-256")
+        .digest(value.toByteArray(Charsets.UTF_8)).joinToString(""){"%02x".format(it.toInt() and 255)}
+    private data class ReturnRef(val uri:Uri,val sha:String,val mime:String,val length:Long,val key:String)
     private fun result(c:Context,op:Operation,reply:JSONObject):Operation{
-        val status=reply.optString("status","")
-        if(status in setOf("accepted","running","cancel_requested")){
-            return finish(c,op,if(status=="accepted")"ACCEPTED" else "RUNNING","Partner acknowledged request")
-        }
-        if(status in setOf("failed","rejected","unsupported","cancelled","permission_denied")){
-            return finish(c,op,"FAILED","Partner reported "+status)
-        }
         val payload=reply.optJSONObject("result")?:reply
-        if(payload.optString("contract_version")!="asterion.asset-result.v1"||
-            payload.optString("request_id")!=op.id||payload.optString("trace_id")!=op.id||
-            payload.optString("source_application")!=op.pkg)
+        val typed=payload.optString("contract_version")=="asterion.asset-result.v1"&&
+            payload.optString("request_id")==op.id&&payload.optString("trace_id")==op.id&&
+            payload.optString("source_application")==op.pkg
+        val status=reply.optString("status","")
+        // A transport acknowledgement must be bound to this exact operation.
+        // Never let an unbound reply close a durable grant or confirm a result.
+        if(!typed){
+            if(reply.optString("request_id")!=op.id||
+                (reply.has("trace_id")&&reply.optString("trace_id")!=op.id))
+                return finish(c,op,"UNKNOWN","No matching operation receipt; do not replay")
+            if(status in setOf("accepted","running","cancel_requested"))
+                return finish(c,op,if(status=="accepted")"ACCEPTED" else "RUNNING","Partner acknowledged request")
+            if(status in setOf("failed","rejected","unsupported","cancelled","permission_denied"))
+                return finish(c,op,"FAILED","Partner reported "+status)
             return finish(c,op,"UNKNOWN","No matching typed asset receipt; do not replay")
+        }
         val state=payload.optString("state")
         if(state in setOf("RECEIVED","RUNNING"))return finish(c,op,"RUNNING","Typed partner receipt: "+state)
-        if(state in setOf("FAILED","UNSUPPORTED","PERMISSION_DENIED","PARTIAL"))
+        if(state in setOf("FAILED","UNSUPPORTED","PERMISSION_DENIED","CANCELLED"))
             return finish(c,op,"FAILED","Typed partner receipt: "+state)
-        if(state!="VERIFIED")return finish(c,op,"UNKNOWN","Partner outcome unresolved")
+        if(state!="VERIFIED")return finish(c,op,"UNKNOWN","Partner outcome unresolved: "+state.take(80))
         val refs=payload.optJSONArray("output_asset_refs")
         val receipts=payload.optJSONArray("output_receipt_ids")
-        if(refs==null||refs.length()!=1||receipts==null||receipts.length()==0)
+        if(refs==null||refs.length()==0||receipts==null||receipts.length()==0)
             return finish(c,op,"REPORTED","Partner reported verification; no independently readable output")
-        val ref=refs.getJSONObject(0)
-        val sha=ref.optString("content_sha256")
-        val location=ref.optString("location_ref")
-        val output=runCatching{Uri.parse(location)}.getOrNull()
-        if(!sha.matches(Regex("[a-f0-9]{64}"))||output==null||output.scheme!="content"||
-            output.authority.isNullOrBlank()||c.packageManager.resolveContentProvider(output.authority!!,0)?.packageName!=op.pkg)
-            return finish(c,op,"REPORTED","Partner receipt lacks a scoped readable output")
-        // A separate real output must be granted by the specialist; never
-        // access arbitrary private paths or infer target-side engine success.
+        require(refs.length()<=32&&receipts.length()<=64){"Partner output receipt exceeds limits"}
+        val ids=(0 until receipts.length()).map{receipts.getString(it)}
+        require(ids.all{it.isNotBlank()&&it.length<=256}&&ids.distinct().size==ids.size){"Invalid output receipt identifiers"}
+        val returned=(0 until refs.length()).map{i->
+            val ref=refs.getJSONObject(i)
+            val sha=ref.getString("content_sha256")
+            val location=ref.getString("location_ref")
+            val uri=Uri.parse(location)
+            require(location.length<=2048&&sha.matches(Regex("[a-f0-9]{64}"))&&uri.scheme=="content"&&
+                !uri.authority.isNullOrBlank()&&uri.userInfo==null&&uri.fragment==null&&
+                c.packageManager.resolveContentProvider(uri.authority!!,0)?.packageName==op.pkg){"Output is not scoped to the approved partner"}
+            val mime=ref.optString("media_kind")
+            require(mime.isEmpty()||mime.matches(Regex("[a-z0-9.+-]+/[a-z0-9.+-]+"))){"Invalid returned media kind"}
+            val length=ref.optLong("byte_length",-1)
+            require(length==-1L||length in 1..128L*1024*1024*1024){"Invalid returned output length"}
+            ReturnRef(uri,sha,mime,length,digest(location+"\n"+sha))
+        }.sortedBy{it.key}
+        require(returned.map{it.uri.toString()}.distinct().size==returned.size){"Duplicate output URI"}
+        val identity=JSONArray()
+        returned.forEach{identity.put(JSONArray().put(it.key).put(it.sha).put(it.mime).put(it.length))}
+        val manifest=digest(JSONArray().put(identity).put(JSONArray(ids.sorted())).toString())
+        var current=saveManifest(c,op.id,manifest)
         val registry=NexusRegistry(c)
-        val length=c.contentResolver.openFileDescriptor(output,"r")?.use{it.statSize}?:-1L
-        if(length<=0||length>128L*1024*1024*1024)return finish(c,op,"REPORTED","Partner output length unavailable")
-        val mime=c.contentResolver.getType(output)?:return finish(c,op,"REPORTED","Partner output MIME unavailable")
-        val saved=c.contentResolver.openInputStream(output)?.use{input->
-            registry.ingestForPublication(input,"Partner output "+op.id,mime,"nexus-partner",op.pkg,op.id,length,sha)
-        }?:return finish(c,op,"REPORTED","Partner output read grant unavailable")
-        check(registry.verifyOriginal(saved)){"Partner output readback failed"}
-        registry.linkDerivative(saved.sha256,op.sha,"derived_from",op.id)
-        NexusCloudPublication.enqueueIfConnected(c,saved)
-        return finish(c,op,"VERIFIED","Independent output SHA-256 verified")
+        fun checkApproval(){
+            check(prefs(c).getString("allow:"+op.pkg,"")==op.signer){"Local approval revoked"}
+            if(Thread.currentThread().isInterrupted)throw java.io.InterruptedIOException("Output readback interrupted")
+        }
+        for(ref in returned){
+            checkApproval();approved(c,op.pkg,op.signer)
+            val origin=op.id+":"+ref.key
+            val previous=registry.findSourceIdentity("nexus-partner",op.pkg,origin)
+            val saved=if(previous!=null&&previous.sha256==ref.sha&&
+                (ref.length<0||previous.length==ref.length)&&(ref.mime.isEmpty()||previous.mime==ref.mime)&&
+                registry.verifyOriginal(previous))previous else{
+                // Require a grant for this exact returned URI, not a publicly
+                // exported directory or an arbitrary path supplied in JSON.
+                check(c.checkUriPermission(ref.uri,Process.myPid(),Process.myUid(),Intent.FLAG_GRANT_READ_URI_PERMISSION)==PackageManager.PERMISSION_GRANTED){"Partner output read grant unavailable"}
+                val length=c.contentResolver.openFileDescriptor(ref.uri,"r")?.use{it.statSize}?:-1L
+                require(length in 1..128L*1024*1024*1024&&(ref.length<0||length==ref.length)){"Partner output length unavailable or changed"}
+                val mime=c.contentResolver.getType(ref.uri)?:error("Partner output MIME unavailable")
+                require(mime.matches(Regex("[a-z0-9.+-]+/[a-z0-9.+-]+"))&&(ref.mime.isEmpty()||mime==ref.mime)){"Partner output type changed"}
+                val title=c.contentResolver.query(ref.uri,arrayOf(android.provider.OpenableColumns.DISPLAY_NAME),null,null,null)?.use{cursor->
+                    if(cursor.moveToFirst())cursor.getString(0) else null
+                }?.takeIf{it.isNotBlank()}?.take(256)?:"Partner output "+ref.sha.take(12)
+                val input=c.contentResolver.openInputStream(ref.uri)?:error("Partner output unavailable")
+                object:FilterInputStream(input){
+                    override fun read():Int{checkApproval();return super.read()}
+                    override fun read(b:ByteArray,off:Int,len:Int):Int{checkApproval();return super.read(b,off,len)}
+                }.use{stream->
+                    // A specialist return is retained as a private local asset.
+                    // Cloud publication is a separate owner-selected operation.
+                    registry.ingest(stream,title,mime,"nexus-partner",op.pkg,origin,length,ref.sha)
+                }
+            }
+            checkApproval();approved(c,op.pkg,op.signer)
+            check(saved.sha256==ref.sha&&registry.verifyOriginal(saved)){"Partner output readback failed"}
+            registry.linkDerivative(saved.sha256,op.sha,"derived_from",origin)
+            current=saveManifest(c,op.id,manifest,Output(ref.key,saved.sha256,saved.locationId,saved.length,saved.mime))
+        }
+        check(current.outputs.map{it.key}.toSet()==returned.map{it.key}.toSet()){"Output receipt incomplete"}
+        return finish(c,current,"VERIFIED","Independent SHA-256 verified for "+returned.size+" output(s)")
     }
     /** Hand over one selected verified original through an explicitly
      * advertised asset contract and a signer-bound read lease. */
-    @Synchronized fun send(c:Context,partner:Partner,selected:Action,item:NexusRegistry.Item):Operation{
+    fun send(c:Context,partner:Partner,selected:Action,item:NexusRegistry.Item):Operation{
         approved(c,partner.pkg,partner.signer)
         val action=capabilities(c,partner).singleOrNull{
             it.name==selected.name&&it.intent==selected.intent&&
                 it.media.toSet()==selected.media.toSet()&&it.maxBytes==selected.maxBytes&&
                 it.assetContract==selected.assetContract&&supports(it,item)
         }?:error("Partner capability changed; select it again")
-        NexusCloudRetention.requireProcessingSource(c,item)
+        val verified=NexusRegistry(c).findLocation(item.locationId,item.sha256)?:error("Selected source unavailable")
+        check(verified.accountKey==item.accountKey&&verified.sourceKind==item.sourceKind&&verified.length==item.length&&verified.mime==item.mime){"Selected source changed"}
+        if(verified.sourceKind=="cloud-verified")NexusCloudRetention.requireProcessingSource(c,verified)
+        else check(NexusRegistry(c).verifyOriginal(verified)){"Selected local original unavailable; restore it first"}
         val id=UUID.randomUUID().toString()
         val expires=System.currentTimeMillis()+MAX_LEASE_MS
-        val op=persist(c,Operation(id,partner.pkg,partner.signer,action.name,item.sha256,item.mime,expires,"SUBMITTED",""))
         val uri=grantUri(c,id)
+        val op=synchronized(this){
+            approved(c,partner.pkg,partner.signer)
+            val recorded=persist(c,Operation(id,partner.pkg,partner.signer,action.name,item.sha256,item.mime,expires,"SUBMITTED","",
+                item.locationId,item.accountKey,item.sourceKind,item.length))
+            inFlight.add(id)
+            recorded
+        }
         try{
-            c.grantUriPermission(partner.pkg,uri,Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            synchronized(this){
+                approved(c,partner.pkg,partner.signer)
+                check(load(c,id).status in leaseStates){"Asset authorization ended"}
+                c.grantUriPermission(partner.pkg,uri,Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
             val payload=JSONObject().put("contract_version","asterion.asset-action.v1")
                 .put("request_id",id).put("caller",c.packageName+":"+signer(c,c.packageName))
                 .put("target_capability",action.name).put("owner_approval_scope",id)
@@ -230,22 +341,30 @@ object NexusPartnerBridge {
             }
             return result(c,op,call(c,partner.pkg,partner.signer,"asterion.v1.invoke",args,7))
         }catch(e:Exception){
-            return finish(c,op,"UNKNOWN","Dispatch or result uncertain; no automatic replay")
-        }
+            val current=load(c,id)
+            return finish(c,op,if(current.manifest.isNotEmpty())"REPORTED" else "UNKNOWN",
+                if(current.manifest.isNotEmpty())"Output readback incomplete: "+(e.message?:"unavailable")
+                else "Dispatch or result uncertain; no automatic replay")
+        }finally{inFlight.remove(id)}
     }
-    @Synchronized fun poll(c:Context,id:String,cancel:Boolean=false):Operation{
-        val op=load(c,id)
-        if(op.status !in setOf("SUBMITTED","ACCEPTED","RUNNING","UNKNOWN"))return op
-        if(System.currentTimeMillis()>=op.expires){
-            revoke(c,op)
-            // Closing the read lease does not prove a remote operation stopped.
+    fun poll(c:Context,id:String,cancel:Boolean=false):Operation{
+        val op=synchronized(this){
+            val current=load(c,id)
+            if(current.status !in reconcileStates||!inFlight.add(id))return current
+            if(System.currentTimeMillis()>=current.expires||current.status !in leaseStates)revoke(c,current)
+            current
         }
         val args=Bundle().apply{putInt("protocol_version",1);putString("request_id",op.id)}
         return try{
             result(c,op,call(c,op.pkg,op.signer,if(cancel)"asterion.v1.cancel" else "asterion.v1.status",args,6))
-        }catch(e:Exception){finish(c,op,"UNKNOWN","Partner did not confirm operation state")}
+        }catch(e:Exception){
+            val current=load(c,id)
+            finish(c,op,if(current.manifest.isNotEmpty())"REPORTED" else "UNKNOWN",
+                if(current.manifest.isNotEmpty())"Output readback incomplete: "+(e.message?:"unavailable")
+                else "Partner did not confirm operation state")
+        }finally{inFlight.remove(id)}
     }
     @Synchronized fun expire(c:Context){
-        for(op in history(c,200))if(System.currentTimeMillis()>=op.expires)runCatching{revoke(c,op)}
+        for(op in allReceipts(c))if(System.currentTimeMillis()>=op.expires||op.status !in leaseStates||op.locationId<=0)revoke(c,op)
     }
 }

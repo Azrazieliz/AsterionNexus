@@ -179,14 +179,14 @@ public final class NexusRounderPlaybackActivity extends Activity {
             try{
                 ArrayList<NexusFileOpen.PlaybackItem> extended=new ArrayList<>(original);
                 HashSet<String> seen=new HashSet<>();
-                for(NexusFileOpen.PlaybackItem entry:original)seen.add(entry.uri().toString());
+                for(NexusFileOpen.PlaybackItem entry:original)seen.add(NexusCloudPlaybackCursor.pathKey(entry.uri()));
                 NexusCloudPlaybackCursor next=cursor;
                 int pages=0;
                 while(next!=null&&(shuffle||extended.size()==original.size())){
                     if(Thread.currentThread().isInterrupted())throw new java.io.InterruptedIOException();
                     NexusCloudPlaybackCursor.Page loaded=next.read(app);
                     for(NexusFileOpen.PlaybackItem entry:loaded.getItems()){
-                        if(!seen.add(entry.uri().toString()))
+                        if(!seen.add(NexusCloudPlaybackCursor.pathKey(entry.uri())))
                             throw new java.io.IOException("Folder listing changed; reopen the folder to preserve playback order");
                         extended.add(entry);
                     }
@@ -210,12 +210,9 @@ public final class NexusRounderPlaybackActivity extends Activity {
                     queue=saved;continuation=tail;queueToken=token;
                     getIntent().putExtra("playback_queue_token",token);
                     if(!resumed)return;
-                    if((shuffle&&continuation!=null)||(queue.size()==original.size()&&continuation!=null)){
-                        // Explicit continuation avoids pretending a partial
-                        // catalogue is the entire random population.
-                        Toast.makeText(this,"More folder pages remain. Select Next or Random again to continue.",
-                            Toast.LENGTH_LONG).show();
-                    }else navigate(direction,shuffle,completed);
+                    // Continue automatically after each persisted chunk. The
+                    // next dialog remains cancellable and the cursor is durable.
+                    navigate(direction,shuffle,completed);
                 });
             }catch(Exception failure){
                 handler.post(()->{
