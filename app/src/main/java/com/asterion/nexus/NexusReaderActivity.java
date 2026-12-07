@@ -38,9 +38,13 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
     // Per-open-original cache: never share page pixels across books, accounts,
     // or reader sessions. The UI may retain a bitmap after LRU eviction.
     private final android.util.LruCache<String,Bitmap> decodedPages=
-        new android.util.LruCache<String,Bitmap>(48*1024*1024){
+        new android.util.LruCache<String,Bitmap>(NexusReaderPagePolicy.cacheBytes(Runtime.getRuntime().maxMemory())){
             @Override protected int sizeOf(String key,Bitmap bitmap){return bitmap.getAllocationByteCount();}
         };
+    // Keep source dimensions even after pixels are evicted. Recycled
+    // continuous pages must not revert to a guessed aspect ratio.
+    private final java.util.concurrent.ConcurrentHashMap<Integer,Float> pageAspects=new java.util.concurrent.ConcurrentHashMap<>();
+    private final java.util.concurrent.ConcurrentHashMap<Integer,int[]> rasterBounds=new java.util.concurrent.ConcurrentHashMap<>();
     private final java.util.concurrent.locks.ReentrantLock pageDecode=
         new java.util.concurrent.locks.ReentrantLock(true);
     private Future<?> renderTask,prefetchTask;
@@ -510,7 +514,7 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
         position.setText(message+" · "+(index+1)+" / "+count+" · Reader menu to retry");
     }
     private static String pageKey(int index,int viewportPixels,boolean horizontal){
-        return index+":"+Math.max(1,viewportPixels)+":"+horizontal;
+        return index+":"+NexusReaderPagePolicy.viewportBucket(viewportPixels)+":"+horizontal;
     }
 
     private void verifyPageScope()throws IOException{
@@ -537,9 +541,10 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
             pageDecode.lockInterruptibly();acquired=true;
             ready=cachedPage(index,viewportPixels,horizontal);
             if(ready!=null)return ready;
-            Bitmap bitmap=decodeOriginalPage(index,viewportPixels,horizontal);
+            Bitmap bitmap=decodeOriginalPage(index,NexusReaderPagePolicy.viewportBucket(viewportPixels),horizontal);
             verifyPageScope();
             if(Thread.currentThread().isInterrupted())throw new InterruptedException("Page cancelled");
+            pageAspects.putIfAbsent(index,bitmap.getWidth()/(float)Math.max(1,bitmap.getHeight()));
             decodedPages.put(pageKey(index,viewportPixels,horizontal),bitmap);
             return bitmap;
         }catch(InterruptedException cancelled){
@@ -558,33 +563,32 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
                 if(bitmap==null)throw new IOException("PDF page decode failed");
                 return bitmap;
             }
-            InputStream raw;
+            // ZIP member streams are not guaranteed mark/reset capable
+            // beyond a small prefix (large EXIF/ICC metadata can exceed it).
+            // Reopen the exact member for the second pass. RAR extraction
+            // returns bounded bytes; reuse them rather than extracting twice.
+            byte[] rarBytes=null;
             if(mode==6){
                 NexusRarBook archive=rar;
                 if(archive==null)throw new IOException("Archive unavailable");
-                raw=new ByteArrayInputStream(archive.page(index));
-            }else{
-                BookArchive archive=book;
-                if(archive==null)throw new IOException("Archive unavailable");
-                WebResourceResponse response=archive.response(Uri.parse(archive.archiveEntry(index)).getEncodedPath());
-                if(response==null||response.getData()==null)throw new IOException("Page unavailable");
-                raw=response.getData();
+                rarBytes=archive.page(index);
             }
-            try(BufferedInputStream input=new BufferedInputStream(raw)){
-                input.mark(2*1024*1024);
-                BitmapFactory.Options options=new BitmapFactory.Options();
-                options.inJustDecodeBounds=true;
-                BitmapFactory.decodeStream(input,null,options);
-                input.reset();
-                if(options.outWidth<=0||options.outHeight<=0)throw new IOException("Invalid image page");
-                int fit=horizontal?options.outHeight:options.outWidth;
-                int edge=Math.max(options.outWidth,options.outHeight);
-                int target=Math.max(720,viewportPixels);
-                options.inSampleSize=1;
-                while((fit/(options.inSampleSize*2)>=target||edge/options.inSampleSize>4096||
-                    (long)(options.outWidth/options.inSampleSize)*(options.outHeight/options.inSampleSize)>6_000_000L)
-                    && options.inSampleSize<128)options.inSampleSize*=2;
-                options.inJustDecodeBounds=false;
+            int[] dimensions=rasterBounds.get(index);
+            if(dimensions==null){
+                BitmapFactory.Options bounds=new BitmapFactory.Options();
+                bounds.inJustDecodeBounds=true;
+                try(InputStream input=openRasterMember(index,rarBytes)){
+                    BitmapFactory.decodeStream(input,null,bounds);
+                }
+                if(bounds.outWidth<=0||bounds.outHeight<=0)throw new IOException("Invalid image page");
+                dimensions=new int[]{bounds.outWidth,bounds.outHeight};
+                rasterBounds.put(index,dimensions);
+                pageAspects.put(index,dimensions[0]/(float)dimensions[1]);
+            }
+            if(Thread.currentThread().isInterrupted())throw new InterruptedIOException("Page cancelled");
+            BitmapFactory.Options options=new BitmapFactory.Options();
+            options.inSampleSize=NexusReaderPagePolicy.sample(dimensions[0],dimensions[1],viewportPixels,horizontal);
+            try(InputStream input=openRasterMember(index,rarBytes)){
                 Bitmap bitmap=BitmapFactory.decodeStream(input,null,options);
                 if(bitmap==null)throw new IOException("Page decode failed");
                 return bitmap;
@@ -592,6 +596,15 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
         }catch(Exception failure){
             throw new IllegalStateException("Page unavailable",failure);
         }
+    }
+
+    private InputStream openRasterMember(int index,byte[] rarBytes)throws Exception{
+        if(rarBytes!=null)return new ByteArrayInputStream(rarBytes);
+        BookArchive archive=book;
+        if(archive==null)throw new IOException("Archive unavailable");
+        WebResourceResponse response=archive.response(Uri.parse(archive.archiveEntry(index)).getEncodedPath());
+        if(response==null||response.getData()==null)throw new IOException("Page unavailable");
+        return response.getData();
     }
 
     private void closeContinuous(){
@@ -609,6 +622,7 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
         NexusContinuousReader reader=new NexusContinuousReader(this,count,anchor,Math.max(0,offset),horizontal,
             (index,viewport)->decodePage(index,viewport,horizontal),
             (index,viewport)->cachedPage(index,viewport,horizontal),
+            index->pageAspects.getOrDefault(index,0f),
             index->{
                 if(!readerClosed&&!isDestroyed()&&layoutMode!=0&&index>=0&&index<count&&
                     (index!=current||requestedPage!=index))markDisplayed(index);
@@ -710,13 +724,17 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
         }
         web.setVisibility(View.GONE);image.setVisibility(View.VISIBLE);
         image.showPage(bitmap,index);markDisplayed(index);
-        // Decode at most one neighbour, after the selected page is visible.
-        // Superseded queued prefetches are cancelled by display/switchLayout.
-        if(index+1<count&&!prefetch.isShutdown()&&cachedPage(index+1,viewport,false)==null){
+        // Preload the immediate next and previous pages only after the
+        // selected one is visible. Backward navigation reuses real pixels.
+        // Foreground page changes cancel this low-priority worker.
+        if(!prefetch.isShutdown()){
             prefetchTask=prefetch.submit(()->{
-                if(readerClosed||renderGeneration!=generation)return;
-                try{decodePage(index+1,viewport,false);}
-                catch(Exception|OutOfMemoryError unavailable){/* Next explicit open can retry. */}
+                for(int neighbor:new int[]{index+1,index-1}){
+                    if(readerClosed||renderGeneration!=generation||Thread.currentThread().isInterrupted())return;
+                    if(neighbor<0||neighbor>=count||cachedPage(neighbor,viewport,false)!=null)continue;
+                    try{decodePage(neighbor,viewport,false);}
+                    catch(Exception|OutOfMemoryError unavailable){if(Thread.currentThread().isInterrupted())return;}
+                }
             });
         }
     }
@@ -782,6 +800,7 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
         work.shutdownNow();prefetch.shutdownNow();progressWriter.shutdown();
         closeContinuous();
         decodedPages.evictAll();
+        pageAspects.clear();rasterBounds.clear();
         if(web!=null){web.loadUrl("about:blank");web.destroy();}
         if(book!=null)try{book.close();}catch(Exception ignored){}
         if(rar!=null)try{rar.close();}catch(Exception ignored){}

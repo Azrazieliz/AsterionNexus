@@ -1,0 +1,22 @@
+package com.asterion.nexus;
+
+import org.junit.Test;
+import static org.junit.Assert.*;
+
+public class NexusReaderPagePolicyTest {
+    @Test public void smallViewportChangesReuseOneDecodedSize(){
+        assertEquals(NexusReaderPagePolicy.viewportBucket(1080),NexusReaderPagePolicy.viewportBucket(1100));
+        assertEquals(1152,NexusReaderPagePolicy.viewportBucket(1080));
+        assertEquals(4096,NexusReaderPagePolicy.viewportBucket(Integer.MAX_VALUE));
+    }
+    @Test public void largePagesAreBoundedWithoutDownsamplingSmallPages(){
+        assertEquals(1,NexusReaderPagePolicy.sample(720,1000,1080,false));
+        int sample=NexusReaderPagePolicy.sample(6000,10000,1080,false);
+        assertTrue((long)(6000/sample)*(10000/sample)<=6_000_000L);
+        assertTrue(10000/sample<=4096);
+    }
+    @Test public void decodedWorkingSetRemainsBounded(){
+        assertEquals(24*1024*1024,NexusReaderPagePolicy.cacheBytes(128L*1024*1024));
+        assertEquals(112*1024*1024,NexusReaderPagePolicy.cacheBytes(2L*1024*1024*1024));
+    }
+}

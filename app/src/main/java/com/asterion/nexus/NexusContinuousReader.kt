@@ -46,6 +46,8 @@ import androidx.compose.ui.platform.ViewCompositionStrategy
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runInterruptible
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 
@@ -58,6 +60,7 @@ internal class NexusContinuousReader(
     horizontal: Boolean,
     decoder: Decoder,
     cached: CachedPage,
+    knownAspect:KnownAspect,
     onPosition: PositionListener
 ) {
     fun interface Decoder {
@@ -66,6 +69,10 @@ internal class NexusContinuousReader(
 
     fun interface CachedPage {
         fun page(index: Int, viewportPixels: Int): Bitmap?
+    }
+
+    fun interface KnownAspect {
+        fun ratio(index:Int):Float
     }
 
     fun interface PositionListener {
@@ -95,13 +102,36 @@ internal class NexusContinuousReader(
                 val viewportPixels = with(LocalDensity.current) {
                     if (horizontal) maxHeight.roundToPx() else maxWidth.roundToPx()
                 }
+                LaunchedEffect(list,viewportPixels,horizontal){
+                    // Wait for a genuinely displayed, settled page, then
+                    // fill its two immediate neighbours. Scrolling cancels
+                    // the obsolete request instead of occupying the decoder.
+                    snapshotFlow {
+                        if(list.isScrollInProgress)null else list.layoutInfo.visibleItemsInfo
+                            .filter{displayedPages[it.index]==true}
+                            .maxByOrNull{entry->
+                                (minOf(entry.offset+entry.size,list.layoutInfo.viewportEndOffset)-
+                                    maxOf(entry.offset,list.layoutInfo.viewportStartOffset)).coerceAtLeast(0)
+                            }?.index
+                    }.collectLatest{selected->
+                        if(selected==null||viewportPixels<=0)return@collectLatest
+                        delay(250L)
+                        for(index in listOf(selected+1,selected-1)){
+                            if(index !in 0 until count||cached.page(index,viewportPixels)!=null)continue
+                            try{slots.withPermit{
+                                runInterruptible(Dispatchers.IO){decoder.page(index,viewportPixels)}
+                            }}catch(cancelled:CancellationException){throw cancelled}
+                            catch(_:Exception){}catch(_:OutOfMemoryError){}
+                        }
+                    }
+                }
                 if (horizontal) {
                     LazyRow(state = list, modifier = Modifier.fillMaxSize()) {
-                        items(count) { index -> Page(index, viewportPixels, true, decoder, cached) }
+                        items(count,key={it}) { index -> Page(index, viewportPixels, true, decoder, cached,knownAspect) }
                     }
                 } else {
                     LazyColumn(state = list, modifier = Modifier.fillMaxSize()) {
-                        items(count) { index -> Page(index, viewportPixels, false, decoder, cached) }
+                        items(count,key={it}) { index -> Page(index, viewportPixels, false, decoder, cached,knownAspect) }
                     }
                 }
                 if(list.isScrollInProgress&&count>1){
@@ -129,7 +159,8 @@ internal class NexusContinuousReader(
     fun hasDisplayed(index:Int)=displayedPages[index]==true&&list.layoutInfo.visibleItemsInfo.any{it.index==index}
 
     @Composable
-    private fun Page(index: Int, viewportPixels: Int, horizontal: Boolean, decoder: Decoder, cached: CachedPage) {
+    private fun Page(index:Int,viewportPixels:Int,horizontal:Boolean,decoder:Decoder,cached:CachedPage,
+                     knownAspect:KnownAspect) {
         var retries by remember { mutableIntStateOf(0) }
         val warm=remember(index,viewportPixels,retries){cached.page(index,viewportPixels)}
         val result by androidx.compose.runtime.key(index,viewportPixels,retries){
@@ -150,8 +181,12 @@ internal class NexusContinuousReader(
         val bitmap = result?.getOrNull()
         LaunchedEffect(index,bitmap){displayedPages[index]=bitmap!=null}
         DisposableEffect(index){onDispose{displayedPages.remove(index)}}
-        val ratio = bitmap?.let { it.width.toFloat() / it.height }
-            ?: if (horizontal) 0.68f else 0.78f
+        val measured=knownAspect.ratio(index)
+        // Retain original aspect even if this bitmap was evicted. This
+        // prevents page placeholders collapsing a previously read scroll position.
+        val ratio=measured.takeIf{it.isFinite()&&it>0f}
+            ?:bitmap?.let{it.width.toFloat()/it.height.coerceAtLeast(1)}
+            ?:if(horizontal)0.68f else 0.78f
         val dimensions = if (horizontal) Modifier.fillMaxHeight().aspectRatio(ratio, matchHeightConstraintsFirst = true)
             else Modifier.fillMaxWidth().aspectRatio(ratio)
         Box(dimensions, contentAlignment = Alignment.Center) {
