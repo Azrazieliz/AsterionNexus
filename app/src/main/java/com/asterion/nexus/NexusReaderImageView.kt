@@ -7,7 +7,6 @@ import android.view.GestureDetector
 import android.view.MotionEvent
 import android.view.ScaleGestureDetector
 import android.widget.ImageView
-import kotlin.math.abs
 
 /** Keeps the fitted page stable while zooming and pans within the visible page. */
 internal class NexusReaderImageView(context: Context, private val pageBy: (Int) -> Unit) : ImageView(context) {
@@ -16,8 +15,6 @@ internal class NexusReaderImageView(context: Context, private val pageBy: (Int) 
     private var left = 0f
     private var top = 0f
     private var scaledInGesture = false
-    private var beganAtLeft = false
-    private var beganAtRight = false
     private val scaleDetector = ScaleGestureDetector(context, object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
         override fun onScaleBegin(detector: ScaleGestureDetector): Boolean {
             scaledInGesture = true
@@ -45,18 +42,13 @@ internal class NexusReaderImageView(context: Context, private val pageBy: (Int) 
             return true
         }
 
-        override fun onFling(first: MotionEvent?, last: MotionEvent, vx: Float, vy: Float): Boolean {
-            if (first == null || scaledInGesture || scaleDetector.isInProgress || abs(vx) <= abs(vy) ||
-                abs(last.x - first.x) < 48f * resources.displayMetrics.density) return false
-            val forward=last.x<first.x
-            // A second deliberate outward swipe from an already reached
-            // edge changes pages at any zoom. Ordinary in-page pans remain pans.
-            if(zoom>1f && !(if(forward)beganAtRight else beganAtLeft))return false
-            pageBy(if (forward) 1 else -1)
-            return true
+        override fun onSingleTapConfirmed(event: MotionEvent): Boolean {
+            if(zoom<=1.01f&&!scaledInGesture&&!scaleDetector.isInProgress){
+                val delta=NexusReaderPagePolicy.tapDelta(event.x,width.toFloat())
+                if(delta!=0){pageBy(delta);return true}
+            }
+            return performClick()
         }
-
-        override fun onSingleTapConfirmed(event: MotionEvent): Boolean = performClick()
     })
 
     init {
@@ -100,13 +92,7 @@ internal class NexusReaderImageView(context: Context, private val pageBy: (Int) 
     override fun onTouchEvent(event: MotionEvent): Boolean {
         if (event.actionMasked == MotionEvent.ACTION_DOWN) {
             scaledInGesture = false
-            val d=drawable
-            val fitted=if(d!=null&&d.intrinsicWidth>0&&d.intrinsicHeight>0&&width>0&&height>0)
-                minOf(width.toFloat()/d.intrinsicWidth,height.toFloat()/d.intrinsicHeight)*d.intrinsicWidth*zoom
-                else width.toFloat()
-            val tolerance=3f*resources.displayMetrics.density
-            beganAtLeft=fitted<=width||left>=-tolerance
-            beganAtRight=fitted<=width||left<=width-fitted+tolerance
+
         }
         scaleDetector.onTouchEvent(event)
         gestures.onTouchEvent(event)

@@ -15,10 +15,10 @@ import kotlin.math.abs
  * The catalogue remains the source of order and identity. No original is
  * decoded or acquired merely to establish a gallery layout. */
 internal object NexusGalleryRows {
-    private val observed=android.util.LruCache<String,Float>(12000)
+    private val observed by lazy{android.util.LruCache<String,Float>(12000)}
     fun known(key:String,fallback:Float):Float=observed.get(key)?:fallback
     fun remember(key:String,ratio:Float){observed.put(key,ratio)}
-    data class Row(val start:Int,val end:Int,val sum:Float)
+    data class Row(val start:Int,val end:Int,val sum:Float,val tail:Boolean=false)
     data class Layout(val keys:List<String>,val proportions:List<Float>,val rows:List<Row>,val density:Int)
     /** An append cannot repack already-visible rows. Apply newly learned geometry
      * at the next explicit density change or catalogue replacement. */
@@ -27,7 +27,7 @@ internal object NexusGalleryRows {
         val start=prefix?.keys?.size?:0
         val tail=measured.drop(start).map(::ratio)
         return Layout(keys,(prefix?.proportions?:emptyList())+tail,
-            (prefix?.rows?:emptyList())+plan(tail,density).map{Row(it.start+start,it.end+start,it.sum)},density)
+            (prefix?.rows?:emptyList())+plan(tail,density).map{it.copy(start=it.start+start,end=it.end+start)},density)
     }
     fun ratio(value:Float):Float=if(value.isFinite()&&value>0f)value.coerceIn(.18f,8f) else 1f
     fun plan(values:List<Float>,density:Int):List<Row>{
@@ -51,7 +51,7 @@ internal object NexusGalleryRows {
             }
             rows.add(Row(first,end,sum));first=end
         }
-        return rows
+        return rows.mapIndexed{index,row->row.copy(tail=index==rows.lastIndex)}
     }
 }
 
@@ -132,7 +132,8 @@ internal fun <T> NexusAdaptiveGallery(
                 // An incomplete portrait row must not stretch to screen height.
                 // A single landscape can use the entire width.
                 val cap=if(count==1&&row.sum>=1.45f)width*.72f else width/density.coerceIn(2,5)*1.45f
-                val height=naturalHeight.coerceAtMost(cap.coerceAtLeast(width*.44f))
+                val height=if(row.tail)naturalHeight.coerceAtMost(cap.coerceAtLeast(width*.44f))
+                    else naturalHeight.coerceAtMost(width*1.35f)
                 Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(1.dp,androidx.compose.ui.Alignment.CenterHorizontally)){
                     for(i in row.start until row.end){
                         val item=entries[i]

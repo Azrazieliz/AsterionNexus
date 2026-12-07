@@ -52,7 +52,10 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
     private WebView web;
     private NexusContinuousReader continuous;
     private NexusReaderImageView image;
-    private LinearLayout view;
+    private LinearLayout view,readerChrome;
+    private PopupMenu activeReaderMenu;
+    private int restoredPage=-1,restoredLayout=-1;
+    private boolean restoredSession;
     private TextView heading,position,readerMenu;
     private android.widget.ProgressBar opening;
     private int requestedPage=-1;
@@ -104,6 +107,11 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
     }
     @Override public void onCreate(Bundle saved){
         super.onCreate(saved);
+        restoredSession=saved!=null;
+        if(saved!=null){
+            restoredPage=saved.getInt("displayed-page",-1);
+            restoredLayout=saved.getInt("reader-layout",-1);
+        }
         source=getIntent().getData();
         if(source==null){finish();return;}
         sourceKey=NexusOriginalStore.sourceKey(source.toString());
@@ -125,17 +133,19 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
         getWindow().setNavigationBarColor(0xff0e1013);
         view=new LinearLayout(this);view.setOrientation(LinearLayout.VERTICAL);
         view.setBackgroundColor(0xff0e1013);
-        view.setPadding(dp(12),dp(8),dp(12),dp(8));
+        FrameLayout root=new FrameLayout(this);
+        root.setBackgroundColor(0xff0e1013);
+        root.addView(view,new FrameLayout.LayoutParams(-1,-1));
         androidx.core.view.WindowCompat.setDecorFitsSystemWindows(getWindow(),false);
-        androidx.core.view.ViewCompat.setOnApplyWindowInsetsListener(view,(target,insets)->{
+        androidx.core.view.ViewCompat.setOnApplyWindowInsetsListener(root,(target,insets)->{
             androidx.core.graphics.Insets bars=insets.getInsets(
                 androidx.core.view.WindowInsetsCompat.Type.systemBars()|
                 androidx.core.view.WindowInsetsCompat.Type.displayCutout());
-            target.setPadding(dp(12)+bars.left,dp(8)+bars.top,dp(12)+bars.right,dp(8)+bars.bottom);
+            target.setPadding(bars.left,bars.top,bars.right,bars.bottom);
             return insets;
         });
-        setContentView(view);
-        androidx.core.view.ViewCompat.requestApplyInsets(view);
+        setContentView(root);
+        androidx.core.view.ViewCompat.requestApplyInsets(root);
         heading=text(getIntent().getStringExtra("title")==null?
             "Reader":getIntent().getStringExtra("title"),16);
         heading.setSingleLine(true);heading.setEllipsize(android.text.TextUtils.TruncateAt.END);
@@ -153,10 +163,15 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
         readerMenu=button("Reader",()->showReaderMenu());
         readerMenu.setMinHeight(dp(44));readerMenu.setPadding(dp(12),dp(5),dp(12),dp(5));
         metadataHeading.addView(readerMenu,new LinearLayout.LayoutParams(-2,-2));
-        view.addView(metadataHeading,new LinearLayout.LayoutParams(-1,-2));
+        readerChrome=new LinearLayout(this);
+        readerChrome.setOrientation(LinearLayout.VERTICAL);
+        readerChrome.setBackgroundColor(0xed17191f);
+        readerChrome.setPadding(dp(10),dp(4),dp(8),dp(4));
+        readerChrome.addView(metadataHeading,new LinearLayout.LayoutParams(-1,-2));
+        root.addView(readerChrome,new FrameLayout.LayoutParams(-1,-2,Gravity.TOP));
         opening=new ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal);
         opening.setIndeterminate(true);
-        view.addView(opening,new LinearLayout.LayoutParams(-1,dp(2)));
+        root.addView(opening,new FrameLayout.LayoutParams(-1,dp(2),Gravity.BOTTOM));
         textScale=getPreferences(Context.MODE_PRIVATE).getInt(sourceKey+":text-scale",100);
         textScale=Math.max(80,Math.min(180,textScale));
         web=new WebView(this);
@@ -228,9 +243,26 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
                     new ByteArrayInputStream(new byte[0]));
             }
         });
-        image=new NexusReaderImageView(this,delta->{display(current+delta);return kotlin.Unit.INSTANCE;});
+        // A text link remains a native WebView action. Tap empty page zones
+        // to move between actual chapters; scroll hides the contextual controls.
+        android.view.GestureDetector webGestures=new android.view.GestureDetector(this,
+            new android.view.GestureDetector.SimpleOnGestureListener(){
+                @Override public boolean onDown(android.view.MotionEvent e){return true;}
+                @Override public boolean onScroll(android.view.MotionEvent a,android.view.MotionEvent b,float dx,float dy){
+                    if(!renderFailed)setReaderChrome(false);return false;
+                }
+                @Override public boolean onSingleTapConfirmed(android.view.MotionEvent event){
+                    WebView.HitTestResult hit=web.getHitTestResult();
+                    if(hit!=null&&hit.getType()!=WebView.HitTestResult.UNKNOWN_TYPE)return false;
+                    int delta=NexusReaderPagePolicy.tapDelta(event.getX(),web.getWidth());
+                    if(delta==0)toggleReaderChrome();else pageBy(delta);
+                    return true;
+                }
+            });
+        web.setOnTouchListener((v,event)->{webGestures.onTouchEvent(event);return false;});
+        image=new NexusReaderImageView(this,delta->{pageBy(delta);return kotlin.Unit.INSTANCE;});
         image.setBackgroundColor(0xff15181d);
-        image.setOnClickListener(v->showReaderMenu());
+        image.setOnClickListener(v->toggleReaderChrome());
         view.addView(web,new LinearLayout.LayoutParams(-1,0,1));
         view.addView(image,new LinearLayout.LayoutParams(-1,0,1));
         image.setVisibility(View.GONE);
@@ -238,10 +270,29 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
     }
 
     private boolean rasterMode(){return mode==1||mode==2||mode==6;}
+    private boolean landscape(){return getResources().getConfiguration().orientation==Configuration.ORIENTATION_LANDSCAPE;}
+    private void setReaderChrome(boolean visible){
+        if(readerChrome==null)return;
+        if(!visible&&activeReaderMenu!=null){activeReaderMenu.dismiss();activeReaderMenu=null;}
+        readerChrome.setVisibility(visible?View.VISIBLE:View.GONE);
+    }
+    private void toggleReaderChrome(){
+        setReaderChrome(readerChrome.getVisibility()!=View.VISIBLE);
+    }
+    private void pageBy(int delta){
+        if(!ready||current<0||layoutMode!=0)return;
+        int target=(requestedPage>=0?requestedPage:current)+delta;
+        if(target>=0&&target<count){setReaderChrome(false);display(target);}
+    }
+    @Override public void onSaveInstanceState(Bundle state){
+        super.onSaveInstanceState(state);
+        state.putInt("displayed-page",current);
+        state.putInt("reader-layout",layoutMode);
+    }
     private void startInitialization(){
         if(initializing||ready||readerClosed)return;
         initializing=true;renderFailed=false;mode=originalMode;
-        position.setText("Opening original");opening.setVisibility(View.VISIBLE);
+        position.setText("Opening original");opening.setVisibility(View.VISIBLE);setReaderChrome(true);
         work.submit(()->initialize());
     }
 
@@ -300,17 +351,18 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
     }
     private void showReaderMenu(){
         PopupMenu menu=new PopupMenu(this,readerMenu);
-        int target=requestedPage>=0?requestedPage:current;
+        activeReaderMenu=menu;
+        menu.setOnDismissListener(dismissed->{if(activeReaderMenu==dismissed)activeReaderMenu=null;});
         if(renderFailed)menu.getMenu().add(ready?"Retry selected page":"Retry original")
             .setOnMenuItemClickListener(item->{if(ready)display(Math.max(0,requestedPage));else startInitialization();return true;});
         if(ready){
-            if(target>0)menu.getMenu().add("Previous").setOnMenuItemClickListener(item->{display(target-1);return true;});
-            if(target+1<count)menu.getMenu().add("Next").setOnMenuItemClickListener(item->{display(target+1);return true;});
             menu.getMenu().add(mode==0?"Contents":"Go to page").setOnMenuItemClickListener(item->{showContents();return true;});
-            if(rasterMode())for(int layout=0;layout<3;layout++){
-                final int chosen=layout;
-                menu.getMenu().add((layout==0?"Pages":layout==1?"Vertical":"Horizontal")+(layout==layoutMode?" (current)":""))
-                    .setOnMenuItemClickListener(item->{switchLayout(chosen);return true;});
+            if(rasterMode()){
+                final int continuousLayout=NexusReaderPagePolicy.restoreLayout(1,landscape());
+                menu.getMenu().add("Pages"+(layoutMode==0?" (current)":""))
+                    .setOnMenuItemClickListener(item->{switchLayout(0);return true;});
+                menu.getMenu().add("Continuous"+(layoutMode!=0?" (current)":""))
+                    .setOnMenuItemClickListener(item->{switchLayout(continuousLayout);return true;});
             }
             if(mode==0&&!fixedChapter){
                 menu.getMenu().add("Text size −").setOnMenuItemClickListener(item->{changeTextScale(-10);return true;});
@@ -391,16 +443,16 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
                 if(canonical>=0)saved=canonical;
                 else bookmark=registry.bookmark(canonicalSha);
             }
-            int requested=getIntent().getIntExtra("chapter",-1);
+            int requested=restoredSession?restoredPage:getIntent().getIntExtra("chapter",-1);
             final NexusRegistry.Bookmark initialBookmark=bookmark;
             final boolean useBookmark=requested<0&&canonical<0&&initialBookmark!=null&&initialBookmark.chapter<count;
             final int initial=Math.max(0,Math.min(count-1,requested>=0?requested:useBookmark?initialBookmark.chapter:saved));
             runOnUiThread(()->{
                 if(readerClosed||isDestroyed())return;
                 initializing=false;ready=true;
-                int savedLayout=!rasterMode()?0:
+                int savedLayout=!rasterMode()?0:restoredLayout>=0?restoredLayout:
                     getPreferences(Context.MODE_PRIVATE).getInt(sourceKey+":layout",0);
-                layoutMode=savedLayout>=0&&savedLayout<=2?savedLayout:0;
+                layoutMode=NexusReaderPagePolicy.restoreLayout(savedLayout,landscape());
                 var preferences=getPreferences(Context.MODE_PRIVATE);
                 boolean samePosition=initial==preferences.getInt(sourceKey+":scroll-page",-1)&&
                     layoutMode==preferences.getInt(sourceKey+":scroll-layout",-1);
@@ -425,7 +477,7 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
             runOnUiThread(()->{
                 if(!readerClosed&&!isDestroyed()){
                     initializing=false;renderFailed=true;opening.setVisibility(View.INVISIBLE);
-                    position.setText("Original unavailable · Reader menu to retry");
+                    position.setText("Original unavailable · Reader menu to retry");setReaderChrome(true);
                 }
             });
         }
@@ -483,8 +535,10 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
     }
     private void markDisplayed(int index){
         if(readerClosed||index<0||index>=count)return;
+        boolean first=current<0;
         current=index;requestedPage=index;renderFailed=false;
         opening.setVisibility(View.INVISIBLE);
+        if(first)setReaderChrome(false);
         String label=mode==0&&book!=null?book.chapterTitle(index):
             mode==7&&spreadsheet!=null?spreadsheet.label(index):"";
         position.setText((index+1)+" / "+count+(label.isBlank()?"":" · "+label));
@@ -510,7 +564,7 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
     }
     private void renderError(int index,int generation,String message){
         if(readerClosed||isDestroyed()||requestedPage!=index||renderGeneration!=generation)return;
-        renderFailed=true;opening.setVisibility(View.INVISIBLE);
+        renderFailed=true;opening.setVisibility(View.INVISIBLE);setReaderChrome(true);
         position.setText(message+" · "+(index+1)+" / "+count+" · Reader menu to retry");
     }
     private static String pageKey(int index,int viewportPixels,boolean horizontal){
@@ -626,7 +680,7 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
             index->{
                 if(!readerClosed&&!isDestroyed()&&layoutMode!=0&&index>=0&&index<count&&
                     (index!=current||requestedPage!=index))markDisplayed(index);
-            });
+            },this::toggleReaderChrome,()->{if(!renderFailed)setReaderChrome(false);});
         continuous=reader;
         view.addView(reader.getView(),view.indexOfChild(web),new LinearLayout.LayoutParams(-1,0,1));
     }

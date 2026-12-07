@@ -4,6 +4,7 @@ import android.content.Context
 import android.graphics.Bitmap
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.aspectRatio
@@ -61,7 +62,9 @@ internal class NexusContinuousReader(
     decoder: Decoder,
     cached: CachedPage,
     knownAspect:KnownAspect,
-    onPosition: PositionListener
+    onPosition: PositionListener,
+    private val onTap:Runnable,
+    onScroll:Runnable
 ) {
     fun interface Decoder {
         fun page(index: Int, viewportPixels: Int): Bitmap
@@ -88,6 +91,9 @@ internal class NexusContinuousReader(
         setContent {
             LaunchedEffect(target) {
                 if (target.second != 0) list.scrollToItem(target.first)
+            }
+            LaunchedEffect(list.isScrollInProgress){
+                if(list.isScrollInProgress)onScroll.run()
             }
             LaunchedEffect(list) {
                 snapshotFlow {
@@ -192,7 +198,7 @@ internal class NexusContinuousReader(
         Box(dimensions, contentAlignment = Alignment.Center) {
             when {
                 bitmap != null -> Image(bitmap.asImageBitmap(), "Page ${index + 1}",
-                    modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
+                    modifier = Modifier.fillMaxSize().clickable(onClick={onTap.run()}), contentScale = ContentScale.Fit)
                 result?.isFailure == true -> TextButton(onClick = { retries++ }) {
                     Text("Retry page ${index + 1}", color = NexusVisual.silver)
                 }
