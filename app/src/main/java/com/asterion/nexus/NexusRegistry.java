@@ -66,7 +66,8 @@ public final class NexusRegistry {
         }
         private void createGalleryRoutes(SQLiteDatabase db){
             db.execSQL("CREATE TABLE IF NOT EXISTS gallery_routes(origin_key TEXT PRIMARY KEY,category TEXT NOT NULL,account_scope TEXT NOT NULL,destination TEXT NOT NULL)");
-            db.execSQL("CREATE TABLE IF NOT EXISTS gallery_route_outbox(location_id INTEGER PRIMARY KEY REFERENCES locations(id) ON DELETE CASCADE,queued_at INTEGER NOT NULL)");
+            db.execSQL("CREATE TABLE IF NOT EXISTS gallery_route_outbox(location_id INTEGER PRIMARY KEY REFERENCES locations(id) ON DELETE CASCADE,queued_at INTEGER NOT NULL DEFAULT 0)");
+            db.execSQL("CREATE INDEX IF NOT EXISTS idx_gallery_route_outbox_due ON gallery_route_outbox(queued_at,location_id)");
             db.execSQL("CREATE INDEX IF NOT EXISTS idx_gallery_route_location ON locations(origin_key,source_kind,account_key,id)");
         }
         private void createCleanupAttempts(SQLiteDatabase db){
@@ -195,6 +196,16 @@ public final class NexusRegistry {
                 location.put("display_name",label(displayName,bytes.sha256));
                 location.put("created_at",now);
                 db.insertWithOnConflict("locations",null,location,SQLiteDatabase.CONFLICT_IGNORE);
+                // Admission to the outbox recovery ledger is part of the
+                // same transaction as the verified location. This also
+                // covers deduplicated bytes with a new publication identity.
+                if(staging && kind.startsWith("downloader/")){
+                    db.execSQL("INSERT OR IGNORE INTO gallery_route_outbox(location_id,queued_at) "+
+                        "SELECT l.id,0 FROM locations l JOIN gallery_routes r ON l.origin_key=r.origin_key "+
+                        "AND l.source_kind='downloader/'||r.category AND l.account_key=r.account_scope "+
+                        "WHERE l.sha256=? AND l.source_kind=? AND l.account_key=? AND l.origin_key=?",
+                        new Object[]{bytes.sha256,kind,account,origin});
+                }
                 if(new File(new File(privateRoot,"originals"),bytes.sha256).isFile())
                     db.delete("local_evictions","sha256=?",new String[]{bytes.sha256});
                 db.setTransactionSuccessful();
@@ -381,11 +392,14 @@ public final class NexusRegistry {
         Database helper=new Database(app);
         try{
             SQLiteDatabase db=helper.getWritableDatabase();
-            db.execSQL("INSERT OR IGNORE INTO gallery_route_outbox(location_id,queued_at) "+
-                "SELECT l.id,? FROM gallery_routes r JOIN locations l ON l.origin_key=r.origin_key "+
+            ContentValues accepted=new ContentValues();
+            accepted.put("queued_at",System.currentTimeMillis());
+            int changed=db.update("gallery_route_outbox",accepted,
+                "location_id=? AND EXISTS (SELECT 1 FROM locations l JOIN gallery_routes r ON l.origin_key=r.origin_key "+
                 "AND l.source_kind='downloader/'||r.category AND l.account_key=r.account_scope "+
-                "WHERE l.id=? AND r.origin_key=? AND r.category=? AND r.account_scope=? AND r.destination=?",
-                new Object[]{System.currentTimeMillis(),locationId,route.originKey,route.category,route.accountScope,route.destination});
+                "WHERE l.id=gallery_route_outbox.location_id AND r.origin_key=? AND r.category=? AND r.account_scope=? AND r.destination=?)",
+                new String[]{Long.toString(locationId),route.originKey,route.category,route.accountScope,route.destination});
+            if(changed!=1)throw new IllegalStateException("Gallery outbox acknowledgement does not match the stored reservation");
         }finally{helper.close();}
     }
     /** Recover the crash window between committing bytes and the outbox
@@ -395,9 +409,8 @@ public final class NexusRegistry {
         ArrayList<Item> rows=new ArrayList<>();Database helper=new Database(app);
         try(Cursor c=helper.getReadableDatabase().rawQuery(
             "SELECT l.id,l.sha256,l.display_name,o.mime,l.source_kind,l.account_key,o.byte_length "+
-            "FROM gallery_routes r JOIN locations l ON l.origin_key=r.origin_key AND l.source_kind='downloader/'||r.category "+
-            "AND l.account_key=r.account_scope JOIN originals o ON o.sha256=l.sha256 "+
-            "WHERE l.id>? AND NOT EXISTS (SELECT 1 FROM gallery_route_outbox q WHERE q.location_id=l.id) ORDER BY l.id LIMIT ?",
+            "FROM gallery_route_outbox q JOIN locations l ON l.id=q.location_id JOIN originals o ON o.sha256=l.sha256 "+
+            "WHERE q.queued_at=0 AND q.location_id>? ORDER BY q.location_id LIMIT ?",
             new String[]{Long.toString(afterId),Integer.toString(limit)})){
             while(c.moveToNext())rows.add(item(c));
         }finally{helper.close();}
