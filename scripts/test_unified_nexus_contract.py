@@ -57,11 +57,13 @@ def check():
     assert 'DropdownMenu(expanded=showMore' in shell and "FilterChip(selected=context==choice" not in shell
     assert "librarySearch&&showSearch" in shell and "splashScreen.setOnExitAnimationListener" in shell
     cloud_media=(APP/"java/com/asterion/nexus/NexusCloudMediaPane.kt").read_text(encoding="utf-8")
-    assert "client.cachedDirectoryPage(path, page, true)" in cloud_media
-    assert "client.listPageCached(path, page)" in cloud_media and "NexusAdaptiveGallery(rows,density,{density=it}" in cloud_media, "Directory pagination and adaptive rendering required"
+    assert "client.cachedDirectoryPage(path,page,true)" in cloud_media
+    assert "client.refreshDirectoryPage(path,page)" in cloud_media and "NexusAdaptiveGallery(rows,density,{density=it}" in cloud_media, "Directory pagination and adaptive rendering required"
     assert "NexusFolderPolicy.directChild(path, child)" in cloud_media
     assert 'val folderKey = "folder:$accountScope"' in cloud_media
-    assert 'listOf("All","Images","Books","Videos","Audio","Assets")' in cloud_media
+    assert 'listOf("All","Images","Books","Videos","Audio","Assets")' not in cloud_media
+    assert 'files.addAll(fresh.filter { !it.folder })' in cloud_media
+    assert 'NexusFolderPolicy.physicalLayout(path,rows.map{it.path to it.mime},folders.size)' in cloud_media
     assert 'else onOpen(item.uri,item.mime,item.name,-1)' in cloud_media
     assert "index.search(" not in cloud_media, "Directory browsing must not require global indexing"
     search=workspace.split("    fun execute(){",1)[1].split("    Column(",1)[0]

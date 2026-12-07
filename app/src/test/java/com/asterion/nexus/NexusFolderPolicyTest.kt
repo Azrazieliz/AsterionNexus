@@ -17,6 +17,20 @@ class NexusFolderPolicyTest{
         assertFalse(NexusFolderPolicy.useBookDeck("Images","/Books",0,0,3))
         assertFalse(NexusFolderPolicy.useBookDeck("All","/",0,0,3))
     }
+    @Test fun physicalLayoutUsesContentWithoutATypeFilter(){
+        val video="/Mixed/movie.mp4" to "video/mp4"
+        val image="/Mixed/art.png" to "image/png"
+        val archive="/Mixed/archive.zip" to "application/zip"
+        val book="/Mixed/novel.epub" to "application/epub+zip"
+        assertEquals(NexusFolderPolicy.PhysicalLayout.MIXED,
+            NexusFolderPolicy.physicalLayout("/Mixed",listOf(video,image,archive,book),0))
+        assertEquals(NexusFolderPolicy.PhysicalLayout.VIDEOS,
+            NexusFolderPolicy.physicalLayout("/Mixed",listOf(video),1))
+        assertEquals(NexusFolderPolicy.PhysicalLayout.BOOKS,
+            NexusFolderPolicy.physicalLayout("/Mixed",listOf(book),0))
+        assertEquals(NexusFolderPolicy.PhysicalLayout.COMPACT,
+            NexusFolderPolicy.physicalLayout("/Mixed",listOf(archive),0))
+    }
     @Test fun imagesAreNotExcludedByNamesAndFolders(){
         assertTrue(NexusFolderPolicy.visible("Gallery","/Art/Artworks/Rin.png","image/png",false))
         assertTrue(NexusFolderPolicy.visible("Gallery","/Koikatsu/UserData/chara/card.png","image/png",false))

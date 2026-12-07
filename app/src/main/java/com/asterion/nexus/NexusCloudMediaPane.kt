@@ -87,10 +87,9 @@ private data class CloudMedia(
         objectId.takeIf { it.isNotBlank() }?.let { "$scope:$it:$size:$modified" } ?: uri.toString())
 }
 
-private class CloudDirectory(private val category: String) {
+private class CloudDirectory {
     private val pages = linkedMapOf<Pair<String, Int>, List<CloudMedia>>()
     private val present = hashSetOf<String>()
-    private val cards = hashSetOf<String>()
     val folders = mutableStateListOf<CloudMedia>()
     val files = mutableStateListOf<CloudMedia>()
     val next = mutableStateMapOf<String, Int>()
@@ -162,13 +161,7 @@ private class CloudDirectory(private val category: String) {
     private fun append(records: List<CloudMedia>) {
         val fresh = records.filter { present.add(it.key) }
         folders.addAll(fresh.filter { it.folder })
-        files.addAll(fresh.filter { !it.folder && it.version !in cards &&
-            NexusFolderPolicy.visible(category, it.path, it.mime, false) })
-    }
-
-    fun excludeCard(item: CloudMedia) {
-        cards.add(item.version)
-        files.remove(item)
+        files.addAll(fresh.filter { !it.folder })
     }
 }
 
@@ -197,8 +190,7 @@ internal fun NexusCloudMediaPane(
         mutableStateOf(preferences.getString(ownerKey, preferences.getString("scope:Gallery:$accountScope", "")) ?: "")
     }
     var density by rememberSaveable { mutableIntStateOf(3) }
-    var videoFeed by rememberSaveable { mutableStateOf(false) }
-    var searchAllFolders by rememberSaveable(category, accountScope) { mutableStateOf(true) }
+    var searchAllFolders by rememberSaveable(accountScope) { mutableStateOf(true) }
     // New Library queries search the account catalog by default. The current-folder
     // view remains an explicit alternative for narrowing a search.
     LaunchedEffect(query) { if (query.isBlank()) searchAllFolders = true }
@@ -206,20 +198,21 @@ internal fun NexusCloudMediaPane(
     val activeAccount = folderScope.takeIf { it in accountIds && (accountScope.isEmpty() || it == accountScope) }.orEmpty()
     val path = folder.takeIf { activeAccount.isNotEmpty() } ?: "/"
     var coverView by rememberSaveable(accountScope,activeAccount,path) { mutableStateOf<Boolean?>(null) }
+    var videoFeed by rememberSaveable(accountScope,activeAccount,path) { mutableStateOf(false) }
     val selected = accounts.filter {
         (accountScope.isEmpty() || it.scope == accountScope) &&
             (activeAccount.isEmpty() || it.scope == activeAccount)
     }
     val selectedIds = selected.map { it.scope }
     val labels = selected.associate { it.scope to it.label }
-    val directoryKey = org.json.JSONArray(listOf(path,category)+selectedIds).toString()
+    val directoryKey = org.json.JSONArray(listOf(path)+selectedIds).toString()
     val folderStates = rememberSaveableStateHolder()
     val recentDirectories = remember(context, accountIds) {
         LinkedHashMap<String,CloudDirectory>(8,.75f,true)
     }
     var savedFolders by rememberSaveable { mutableStateOf(arrayListOf<String>()) }
     val directory = remember(recentDirectories,directoryKey) {
-        recentDirectories.getOrPut(directoryKey) { CloudDirectory(category) }.also {
+        recentDirectories.getOrPut(directoryKey) { CloudDirectory() }.also {
             // Retain a small, bounded working set of real metadata pages so
             // parent navigation does not discard the user's browsing anchor.
             while(recentDirectories.size>1 && (recentDirectories.size>6 ||
@@ -267,7 +260,7 @@ internal fun NexusCloudMediaPane(
             FolderMatch(owner,item.path,item.name,item.mime,item.size,item.folder,item.modified,
                 item.objectId,item.parent,item.listingPage)
         }
-        NexusFolderSearch(searchableAccounts, category, query, knownMatches=knownMatches,
+        NexusFolderSearch(searchableAccounts, "All", query, knownMatches=knownMatches,
             onBackToFolder = { searchAllFolders = false },
             onFolder = { target, owner ->
                 navigate(target, owner)
@@ -373,12 +366,12 @@ internal fun NexusCloudMediaPane(
         val available = directory.files.toList()
         if (query.isBlank()) available else available.filter { it.name.contains(query, true) }
     } }
-    val bookCount=rows.count{NexusFolderPolicy.visible("Books",it.path,it.mime,false)}
-    val bookLayout=(coverView?:true)&&NexusFolderPolicy.useBookDeck(category,path,rows.size,bookCount,folders.size)
+    val physicalLayout=NexusFolderPolicy.physicalLayout(path,rows.map{it.path to it.mime},folders.size)
+    val bookEligible=physicalLayout==NexusFolderPolicy.PhysicalLayout.BOOKS
+    val videoShelf=physicalLayout==NexusFolderPolicy.PhysicalLayout.VIDEOS
+    val bookLayout=(coverView?:true)&&bookEligible
     val bookShelf=if(bookLayout&&NexusFolderPolicy.bookLocation(path))folders+rows else rows
-    val compact=NexusFolderPolicy.compactFiles(category,rows.count{
-        NexusFolderPolicy.technicalFile(it.path,it.mime)
-    },rows.size)&&!bookLayout
+    val compact=physicalLayout==NexusFolderPolicy.PhysicalLayout.COMPACT
     val folderHasContent = directory.folders.isNotEmpty() || directory.files.isNotEmpty()
     val hasMore = directory.next.any { (id, page) -> page > 0 && id !in directory.errors }
     val failed = directory.errors.isNotEmpty() || directory.refreshErrors.isNotEmpty()
@@ -534,13 +527,13 @@ internal fun NexusCloudMediaPane(
                         busy || !failed && directory.next.isEmpty() -> CircularProgressIndicator(color = NexusVisual.silver)
                         failed -> Text("Folder unavailable. Check the account connection.", color = NexusVisual.muted)
                         else -> Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                            Text(if (query.isBlank()) "No files for this view in the folder" else "No matches in this folder",
+                            Text(if (query.isBlank()) "No files in this folder" else "No matches in this folder",
                                 color = NexusVisual.muted)
                             if (hasMore) TextButton(onClick = ::more) { Text("Find more files in this folder") }
                         }
                     }
                 }
-            } else if (category=="Books"&&!bookLayout) {
+            } else if (bookEligible&&!bookLayout) {
                 val grid=rememberLazyGridState()
                 val last by remember{derivedStateOf{grid.layoutInfo.visibleItemsInfo.lastOrNull()?.index?:-1}}
                 LaunchedEffect(last,rows.size,hasMore,busy){prefetch(last,rows.size,6)}
@@ -559,7 +552,7 @@ internal fun NexusCloudMediaPane(
                         }
                     }
                 }
-            } else if (category=="Videos"&&!videoFeed) {
+            } else if (videoShelf&&!videoFeed) {
                 var last by remember{mutableIntStateOf(-1)}
                 LaunchedEffect(last,rows.size,hasMore,busy){prefetch(last,rows.size,6)}
                 NexusTwoColumnVideoGrid(rows,Modifier.weight(1f),keyOf={it.version},onVisible={last=it},
@@ -570,7 +563,7 @@ internal fun NexusCloudMediaPane(
                         item.key in selectedKeys,{open(item)},{toggle(item)},uri=item.uri,
                         autoplay=active,onOpenAt={position->open(item,position)})
                 }
-            } else if (!(category=="Videos"&&videoFeed)) {
+            } else if (!(videoShelf&&videoFeed)) {
                 var last by remember{mutableIntStateOf(-1)}
                 LaunchedEffect(last,rows.size,hasMore,busy){prefetch(last,rows.size,6)}
                 NexusAdaptiveGallery(rows,density,{density=it},Modifier.weight(1f).fillMaxWidth(),
@@ -584,8 +577,7 @@ internal fun NexusCloudMediaPane(
                     },onVisible={last=it},contentPadding=PaddingValues(bottom=64.dp)){item,cellSize,onRatio->
                         val book=NexusFolderPolicy.visible("Books",item.path,item.mime,false)
                         val visual=book||item.mime.startsWith("image/")||item.mime.startsWith("video/")
-                        val bitmap=if(visual)cloudPreview(item,clients,previewDispatcher,book,
-                            onCard=if(category=="Images")({directory.excludeCard(item)}) else null) else null
+                        val bitmap=if(visual)cloudPreview(item,clients,previewDispatcher,book) else null
                         bitmap?.let{image->SideEffect{onRatio(image.width.toFloat()/image.height.coerceAtLeast(1))}}
                         val chosen=item.key in selectedKeys
                         Box(cellSize
@@ -609,7 +601,7 @@ internal fun NexusCloudMediaPane(
                             }
                         }
                 }
-            } else if (category == "Videos") {
+            } else if (videoShelf) {
                 val pager = rememberPagerState(pageCount = { rows.size })
                 LaunchedEffect(pager.settledPage, rows.size, hasMore, busy) {
                     prefetch(pager.settledPage, rows.size, 3)
@@ -663,27 +655,16 @@ internal fun NexusCloudMediaPane(
                             DropdownMenuItem(text={Text("Refresh folder")},onClick={folderMenu=false;requestMore(refresh=true)})
                         }
                     }
-                    Box{
+                    if(bookEligible||videoShelf||query.trim().length>=2)Box{
                         var mediaMenu by remember{mutableStateOf(false)}
-                        NexusFloatingAction("Filter","Media filter and layout"){mediaMenu=true}
+                        NexusFloatingAction("Filter","Folder presentation"){mediaMenu=true}
                         DropdownMenu(expanded=mediaMenu,onDismissRequest={mediaMenu=false}){
                             if(query.trim().length>=2)DropdownMenuItem(text={Text("Search all folders")},onClick={mediaMenu=false;searchAllFolders=true})
-                            listOf("All","Images","Books","Videos","Audio","Assets").forEach{filter->
-                                DropdownMenuItem(text={Text(if(filter=="All")"All files" else filter)},onClick={
-                                    mediaMenu=false;selectedKeys=emptyList();onCategory(filter)
-                                })
-                            }
-                            HorizontalDivider()
-                            DropdownMenuItem(text={Text(if(bookLayout)"Show book files" else "Book cover deck")},onClick={
-                                mediaMenu=false
-                                if(bookLayout)coverView=false
-                                else{
-                                    coverView=true
-                                    if(!NexusFolderPolicy.useBookDeck(category,path,rows.size,bookCount,folders.size))onCategory("Books")
-                                }
+                            if(bookEligible)DropdownMenuItem(text={Text(if(bookLayout)"Show book files" else "Book cover deck")},onClick={
+                                mediaMenu=false;coverView=!bookLayout
                             })
-                            DropdownMenuItem(text={Text(if(videoFeed)"Video files" else "Video playback feed")},onClick={
-                                mediaMenu=false;videoFeed=!videoFeed;onCategory("Videos")
+                            if(videoShelf)DropdownMenuItem(text={Text(if(videoFeed)"Video files" else "Video playback feed")},onClick={
+                                mediaMenu=false;videoFeed=!videoFeed
                             })
                         }
                     }
@@ -692,7 +673,7 @@ internal fun NexusCloudMediaPane(
         }
         if(busy&&folderHasContent)LinearProgressIndicator(Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(2.dp),
             color=NexusVisual.silver,trackColor=NexusVisual.panel)
-        if(failed)NexusFloatingPill(Modifier.align(Alignment.BottomStart).navigationBarsPadding().padding(start=8.dp,bottom=68.dp)){
+        if(failed&&LocalNexusChromeVisible.current)NexusFloatingPill(Modifier.align(Alignment.TopEnd).statusBarsPadding().padding(8.dp)){
             TextButton(onClick={requestMore(refresh=true)}){
                 Text(if(directory.errors.isEmpty()&&directory.refreshErrors.isNotEmpty())
                     "Continue folder refresh" else "Retry folder")

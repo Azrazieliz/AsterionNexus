@@ -62,6 +62,18 @@ internal object NexusFolderPolicy {
         category in setOf("Assets","Assets/Files","Audio")||
             category=="All"&&total>0&&technicalCount==total
 
+    enum class PhysicalLayout { BOOKS, VIDEOS, COMPACT, MIXED }
+    /** Presentation follows the real directory contents; no file is removed. */
+    fun physicalLayout(path:String,files:List<Pair<String,String>>,folderCount:Int):PhysicalLayout{
+        val count=files.size
+        val books=files.count{(name,mime)->visible("Books",name,mime,false)}
+        if(useBookDeck("All",path,count,books,folderCount))return PhysicalLayout.BOOKS
+        if(count>0&&files.all{it.second.startsWith("video/")})return PhysicalLayout.VIDEOS
+        if(count>0&&files.all{(name,mime)->mime.startsWith("audio/")||technicalFile(name,mime)})
+            return PhysicalLayout.COMPACT
+        return PhysicalLayout.MIXED
+    }
+
     fun preferredFolder(category: String, path: String): Boolean {
         val folder = normalized(path.substringAfterLast('/'))
         return when (category) {

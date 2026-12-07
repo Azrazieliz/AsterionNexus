@@ -224,6 +224,13 @@ internal fun NexusLibraryHome(
     LazyColumn(modifier=modifier,
         contentPadding=PaddingValues(start=10.dp,end=10.dp,top=8.dp,bottom=72.dp),
         verticalArrangement=Arrangement.spacedBy(8.dp)){
+        item(key="direct-access"){
+            Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween){
+                TextButton(onClick={onRoute("Folders")}){Text("Folders")}
+                TextButton(onClick={onRoute("Transfers")}){Text("Downloads")}
+                TextButton(onClick={onRoute("Activity")}){Text("Organising")}
+            }
+        }
         if(reading.isNotEmpty()||watching.isNotEmpty()){
             item(key="continuing"){
                 Column{
@@ -252,9 +259,9 @@ internal fun NexusLibraryHome(
                 }
             }
         }
-        item(key="art-heading"){HomeShelfHeader("Artwork","Browse"){onRoute("Images")}}
+        item(key="art-heading"){HomeShelfHeader("Artwork","Browse"){onRoute("Folders")}}
         if(cloudArtwork.isEmpty()&&recentArtwork.isEmpty()){
-            item(key="art-empty"){HomeEmptyShelf(homeLoading,"No recent artwork in the retained catalogue"){onRoute("Images")}}
+            item(key="art-empty"){HomeEmptyShelf(homeLoading,"No recent artwork in the retained catalogue"){onRoute("Folders")}}
         }else if(cloudArtwork.isNotEmpty()){
             cloudArtwork.chunked(3).forEachIndexed{row,entries->
                 item(key="art-row:"+row){
@@ -274,9 +281,9 @@ internal fun NexusLibraryHome(
                 }
             }
         }
-        item(key="video-heading"){HomeShelfHeader("Videos","Browse"){onRoute("Videos")}}
+        item(key="video-heading"){HomeShelfHeader("Videos","Browse"){onRoute("Folders")}}
         if(cloudVideos.isEmpty()&&recentVideos.isEmpty()){
-            item(key="video-empty"){HomeEmptyShelf(homeLoading,"No recent videos in the retained catalogue"){onRoute("Videos")}}
+            item(key="video-empty"){HomeEmptyShelf(homeLoading,"No recent videos in the retained catalogue"){onRoute("Folders")}}
         }else{
             val entries=cloudVideos.map{it to null}+recentVideos.take((4-cloudVideos.size).coerceAtLeast(0)).map{null to it}
             entries.chunked(2).forEachIndexed{row,tiles->
@@ -291,9 +298,9 @@ internal fun NexusLibraryHome(
                 }
             }
         }
-        item(key="reading-heading"){HomeShelfHeader("Books & comics","Browse"){onRoute("Books")}}
+        item(key="reading-heading"){HomeShelfHeader("Books & comics","Browse"){onRoute("Folders")}}
         if(cloudBooks.isEmpty()&&recentBooks.isEmpty()){
-            item(key="reading-empty"){HomeEmptyShelf(homeLoading,"No recent books in the retained catalogue"){onRoute("Books")}}
+            item(key="reading-empty"){HomeEmptyShelf(homeLoading,"No recent books in the retained catalogue"){onRoute("Folders")}}
         }else{
             val entries=cloudBooks.map{it to null}+recentBooks.take((6-cloudBooks.size).coerceAtLeast(0)).map{null to it}
             entries.chunked(3).forEachIndexed{row,tiles->

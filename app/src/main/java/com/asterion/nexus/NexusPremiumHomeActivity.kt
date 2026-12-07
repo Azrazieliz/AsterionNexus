@@ -670,7 +670,7 @@ private fun NexusHome(
                     onRoute={route->
                         when(route){
                             "Folders"->select("Library","Folders")
-                            "Images","Videos","Books"->{select("Library","Folders");onCategory(route)}
+                            "Images","Videos","Books"->select("Library","Folders")
                             "Suggestions"->select("Downloading","Suggestions")
                             "Review"->select("Organising","Review")
                             else->onRoute(route)
@@ -823,9 +823,6 @@ private fun NexusHome(
                         if(!cloudMedia)DropdownMenuItem(text={Text("Cloud library")},onClick={
                             showStorage=false;libraryContext="Folders";onStorage(true,cloudAccountScope)
                         })
-                        if(cloudMedia)DropdownMenuItem(text={Text("On device")},onClick={
-                            showStorage=false;libraryContext="Folders";onStorage(false,cloudAccountScope)
-                        })
                         DropdownMenuItem(text={Text("Open file")},onClick={showStorage=false;onOpenFile()})
                     }
                 }
@@ -846,14 +843,6 @@ private fun NexusHome(
                         }
                         when(toolGroup){
                             "storage"->{
-                                DropdownMenuItem(text={Text("All connected cloud libraries")},onClick={
-                                    done{libraryContext="Folders";onStorage(true,"")}
-                                })
-                                sourceAccounts.forEach{account->
-                                    DropdownMenuItem(text={Text(account.label)},onClick={
-                                        done{libraryContext="Folders";onStorage(true,account.scope)}
-                                    })
-                                }
                                 DropdownMenuItem(text={Text("Cloud account settings")},onClick={done{openSpecialist("CloudConnect")}})
                             }
                             "filters"->{
