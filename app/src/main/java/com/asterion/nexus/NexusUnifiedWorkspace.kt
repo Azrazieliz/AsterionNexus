@@ -437,6 +437,8 @@ private fun NexusUnifiedSearch(
     var acquiring by remember{mutableStateOf(false)}
     var acquisitionStatus by remember{mutableStateOf("")}
     var providerCursor by remember{mutableStateOf<String?>(null)}
+    var providerSource by remember{mutableStateOf<String?>(null)}
+    var providerVisited by remember{mutableStateOf<Set<String>>(emptySet())}
     var providerArea by remember{mutableStateOf<String?>(null)}
     var activeSearch by remember{mutableStateOf<Job?>(null)}
     val generation=remember{AtomicInteger()}
@@ -444,7 +446,7 @@ private fun NexusUnifiedSearch(
     suspend fun providerPage(query:String,mode:Int,page:Int,token:Int){
         if (AdaptiveProviderActions.supports(query)) {
             val cursor = providerCursor
-            val provider = hits.firstOrNull()?.origin
+            val provider = providerSource
             val main = Handler(Looper.getMainLooper())
             val discovery = runInterruptible(Dispatchers.IO) {
                 if(page==0)AdaptiveProviderActions.enroll(ctx,query,
@@ -456,13 +458,18 @@ private fun NexusUnifiedSearch(
             val before=hits.size
             hits = (hits + discovery.entries.map { it.nexusEntry() }).distinctBy { it.web }
             autoContinue=hits.size>before
-            providerCursor = discovery.next
+            providerSource = discovery.source
+            providerVisited = providerVisited + (if(page==0)discovery.source else requireNotNull(cursor))
+            val repeated = discovery.next?.let { it in providerVisited } == true
+            providerCursor = discovery.next.takeUnless { repeated }
             providerCount = 1
-            moreOnline = discovery.next != null
+            moreOnline = providerCursor != null
             searchPage = page
             completedQuery = query
             completedMode = mode
-            status = "${discovery.area} · ${hits.size} originals indexed"
+            status = "${discovery.area} · ${hits.size} originals indexed" +
+                if(repeated)" · repeated catalogue cursor; coverage incomplete"
+                else if(moreOnline)" · more catalogue pages available" else ""
             return
         }
         val response=runInterruptible(Dispatchers.IO){AsterionSearchHub.searchForNexus(ctx as Activity,query,mode,page)}
@@ -571,6 +578,8 @@ private fun NexusUnifiedSearch(
         val token=generation.incrementAndGet()
         activeSearch?.cancel()
         providerCursor = null
+        providerSource = null
+        providerVisited = emptySet()
         loading=true;hits=emptyList();providerErrors=emptyList();coverageByPage=emptyMap();routePages=emptyMap();autoContinue=false;providerCount=0;searchPage=-1;moreOnline=false;nextPageFailed=false;providerFilter="";creatorFilter="";completedQuery="";completedMode=-1;status=if(providerUrl)"Discovering provider" else "Searching external providers"
         if(directAddress && !providerUrl){
             loading=false
@@ -649,6 +658,8 @@ private fun NexusUnifiedSearch(
     fun invalidateSearch(){
         generation.incrementAndGet();activeSearch?.cancel();loading=false;hits=emptyList();providerErrors=emptyList();coverageByPage=emptyMap();routePages=emptyMap();autoContinue=false;providerCount=0
         providerCursor = null
+        providerSource = null
+        providerVisited = emptySet()
         moreOnline=false;nextPageFailed=false;providerFilter="";creatorFilter="";completedQuery="";completedMode=-1;status=""
     }
     val focus=LocalFocusManager.current

@@ -59,6 +59,8 @@ internal object AdaptiveProviderActions {
         val verifiedSelections: Int,
         val next: String?,
         val area:String,
+        // Registration identity is independent of the visible/admitted rows.
+        val source:String,
         val areas:Set<String> = entries.map{it.area}.toSet()
     )
 
@@ -118,7 +120,7 @@ internal object AdaptiveProviderActions {
             // Preserve the owner's existing site Sync choice, but no longer
             // schedule the superseded site-level native acquisition route.
             SiteControls.applyToEngines(context,current.url)
-            return Enrollment(entries,catalog.version,catalog.samples,catalog.next,current.area)
+            return Enrollment(entries,catalog.version,catalog.samples,catalog.next,current.area,current.url)
         }finally{
             repairing.remove(site.url)
         }
@@ -149,7 +151,7 @@ internal object AdaptiveProviderActions {
         // is the transfer engine only, and is recreated from the committed
         // provider record if the process dies between these databases.
         ensureTransferEntity(context,entity)
-        return Enrollment(entries, catalog.version, catalog.samples, catalog.next,area)
+        return Enrollment(entries, catalog.version, catalog.samples, catalog.next,area,entity.canonicalUrl)
     }
 
     fun continueCatalogue(context:Context,source:String):Enrollment {
@@ -164,15 +166,21 @@ internal object AdaptiveProviderActions {
         val site = SourceIndexDb(context).use { db ->
             db.sources().firstOrNull { it.url == source && it.adapter == ADAPTER }
         } ?: error("The provider is no longer registered")
+        check(AdaptiveProviderUrl.sameProvider(site.url,address)){
+            "Provider pagination left its registered origin"
+        }
         val page=AdaptiveGalleryAdapter(context.applicationContext).catalog(site.url,address,
             requestedArea=site.area)
+        check(page.entity.canonicalUrl==site.url){"Provider registration changed during pagination"}
+        check(page.next==null || (page.next!=address && AdaptiveProviderUrl.sameProvider(site.url,page.next))){
+            "Provider catalogue returned an invalid continuation"
+        }
         val step=if(!site.historyComplete&&(site.cursor?:site.url)==address)
             SourceIndexDb.AdaptiveHistoryStep(site.historyEpoch,address,page.next) else null
         val entries = index(context,page,site.area,
             history=step,allowDisabledHistory=true)
             ?: error("The provider changed during pagination; reopen the catalogue")
-        return Enrollment(entries,page.version,page.samples,page.next,
-            entries.firstOrNull()?.area?:site.area)
+        return Enrollment(entries,page.version,page.samples,page.next,site.area,site.url)
     }
 
     fun scan(context: Context, source: IndexedSource, stop: () -> Boolean,

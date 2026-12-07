@@ -28,6 +28,8 @@ internal object NexusAdaptiveProviderSimulation {
     fun live(context: Context, status: (String) -> Unit) {
         val source = "https://commons.wikimedia.org/wiki/File:NASA-Apollo8-Dec24-Earthrise.jpg"
         val found = AdaptiveProviderActions.enroll(context,source,"ARTWORK",status)
+        check(found.source==AdaptiveProviderUrl.parse(source).toString())
+        check(found.area=="ARTWORK")
         val card = found.entries.single { it.url == source }
         val providerId = AdaptiveGalleryAdapter.entityId(source)
         check(SourceIndexDb(context).use { db -> db.sources().any { it.url == source && it.adapter == "adaptive" } })
