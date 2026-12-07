@@ -37,10 +37,9 @@ final class NexusPlaybackHistory {
             return x>0&&x==y;
         }catch(NumberFormatException e){return false;}
     }
-    static Opened resolve(Context context,NexusFileOpen.PlaybackItem item,String restoredRevision) throws Exception {
+    static Binding bind(Context context,NexusFileOpen.PlaybackItem item,String restoredRevision) throws Exception {
         Uri uri=item.uri();
         String selected=item.identity();
-        NexusRegistry registry=new NexusRegistry(context);
         String sha=retainedSha(context,uri);
         Binding binding=null;
         if(sha!=null)binding=new Binding("local",sha);
@@ -66,6 +65,12 @@ final class NexusPlaybackHistory {
         if(restoredRevision!=null&&(binding==null||
             !(binding.kind().equals("cloud")?sameCloudRevision(restoredRevision,binding.identity()):restoredRevision.equals(binding.identity()))))
             throw new IOException("The original changed since this playback session.");
+        return binding;
+    }
+    static Opened resolve(Context context,NexusFileOpen.PlaybackItem item,String restoredRevision) throws Exception {
+        Binding binding=bind(context,item,restoredRevision);
+        Uri uri=item.uri();String selected=item.identity();
+        NexusRegistry registry=new NexusRegistry(context);
         long position=0L;
         if(binding!=null){
             try{

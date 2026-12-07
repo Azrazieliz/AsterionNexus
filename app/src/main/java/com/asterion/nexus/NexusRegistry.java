@@ -898,12 +898,13 @@ public final class NexusRegistry {
             helper.getWritableDatabase().insertWithOnConflict("cloud_progress",null,row,SQLiteDatabase.CONFLICT_REPLACE);
         }finally{helper.close();}
     }
-    public long cloudPlaybackPosition(Uri uri,String identity){
+    public long cloudPlaybackPosition(Uri uri,String identity){return cloudPosition(uri,identity,true);}
+    public long cloudPosition(Uri uri,String identity,boolean video){
         String scope=cloudScope(uri);
         if(scope==null)return -1L;
         Database helper=new Database(app);
         try(Cursor c=helper.getReadableDatabase().rawQuery(
-            "SELECT position FROM cloud_progress WHERE scope=? AND kind='watch' AND identity=?",new String[]{scope,identity})){
+            "SELECT position FROM cloud_progress WHERE scope=? AND kind=? AND identity=?",new String[]{scope,video?"watch":"read",identity})){
             return c.moveToFirst()?c.getLong(0):-1L;
         }finally{helper.close();}
     }
@@ -984,11 +985,13 @@ public final class NexusRegistry {
                 }
             }
             for(FgTeraboxClient.Account account:FgTeraboxClient.accounts(app)){
-                String cloudFilter=watching?"p.mime LIKE 'video/%' AND p.position>0 AND substr(p.identity,1,length(p.scope)+1)=p.scope||':'":"p.position<p.total-1";
+                String cloudFilter=(watching?"p.mime LIKE 'video/%' AND p.position>0":"p.position<p.total-1")+
+                    " AND substr(p.identity,1,length(p.scope)+1)=p.scope||':'";
                 try(Cursor c=db.rawQuery("SELECT p.uri,p.mime,p.name,p.identity,p.position,p.updated_at,p.total FROM cloud_progress p"+
                     " WHERE p.kind=? AND p.scope=? AND "+cloudFilter+
                     " AND (p.updated_at<? OR (p.updated_at=? AND ('cloud:'||p.uri)>?))"+
                     " AND NOT EXISTS (SELECT 1 FROM cloud_progress newer WHERE newer.scope=p.scope AND newer.kind=p.kind AND newer.uri=p.uri"+
+                    " AND substr(newer.identity,1,length(newer.scope)+1)=newer.scope||':'"+
                     " AND (newer.updated_at>p.updated_at OR (newer.updated_at=p.updated_at AND newer.rowid>p.rowid)))"+
                     " ORDER BY p.updated_at DESC,p.uri ASC LIMIT ?",
                     new String[]{watching?"watch":"read",account.scope,time,time,afterKey,size})){

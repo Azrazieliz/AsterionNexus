@@ -85,6 +85,8 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
     private String canonicalSha;
     private boolean scopedCloud;
     private volatile NexusDeviceRevision deviceRevision;
+    private volatile String cloudRevision;
+    private String restoredRevision;
     private static final class ReaderWebView extends WebView{
         ReaderWebView(Context context){super(context);}
         int extent(boolean horizontal){
@@ -132,6 +134,7 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
             restoredPage=saved.getInt("displayed-page",-1);
             restoredLayout=saved.getInt("reader-layout",-1);
             restoredTextFraction=saved.getDouble("text-fraction",-1);
+            restoredRevision=saved.getString("reader-revision");
         }
         source=getIntent().getData();
         if(source==null){finish();return;}
@@ -337,6 +340,8 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
         super.onSaveInstanceState(state);
         state.putInt("displayed-page",current);
         state.putInt("reader-layout",layoutMode);
+        String revision=cloudRevision!=null?cloudRevision:deviceRevision!=null?deviceRevision.identity():canonicalSha;
+        if(revision!=null)state.putString("reader-revision",revision);
         if(web!=null&&web.getVisibility()==View.VISIBLE&&current==requestedPage)
             state.putDouble("text-fraction",fraction());
     }
@@ -446,7 +451,25 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
 
     private void initialize(){
         try{
-            if(canonicalSha==null&&!scopedCloud)deviceRevision=NexusDeviceRevision.read(getApplicationContext(),source);
+            String selected=getIntent().getStringExtra("reader_selected_identity");
+            if(scopedCloud){
+                String mime=getIntent().getType()==null?"application/octet-stream":getIntent().getType();
+                var item=new NexusFileOpen.PlaybackItem(source,mime,heading.getText().toString(),
+                    selected==null?source.toString():selected);
+                var binding=NexusPlaybackHistory.bind(getApplicationContext(),item,restoredRevision);
+                cloudRevision=binding==null?null:binding.identity();
+            }else if(canonicalSha==null){
+                deviceRevision=NexusDeviceRevision.read(getApplicationContext(),source);
+                if((selected!=null&&selected.startsWith("device-revision:")&&
+                    (deviceRevision==null||!selected.equals(deviceRevision.identity())))||
+                    (restoredRevision!=null&&(deviceRevision==null||!restoredRevision.equals(deviceRevision.identity()))))
+                    throw new IOException("Selected document revision changed");
+            }else if(restoredRevision!=null&&!canonicalSha.equals(restoredRevision))
+                throw new IOException("Selected original changed");
+            String revision=cloudRevision!=null?cloudRevision:deviceRevision!=null?deviceRevision.identity():canonicalSha;
+            // URI-only legacy positions are retained for recovery, not
+            // applied to a different revision of a mutable provider path.
+            if(revision!=null)sourceKey=NexusOriginalStore.sourceKey("reader-revision:"+revision);
             if(mode==1){
                 count=UniversalReader.pdfPages(this,source);
             } else if(mode==6){
@@ -484,7 +507,12 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
                 else count=book.chapterCount();
             }
             if(count<=0)throw new IOException("No readable pages in this source");
-            int saved=getPreferences(Context.MODE_PRIVATE).getInt(sourceKey,0);
+            int saved=(scopedCloud&&cloudRevision==null)||(canonicalSha==null&&!scopedCloud&&deviceRevision==null)?
+                0:getPreferences(Context.MODE_PRIVATE).getInt(sourceKey,0);
+            if(cloudRevision!=null){
+                long retained=new NexusRegistry(this).cloudPosition(source,cloudRevision,false);
+                if(retained>=0&&retained<Integer.MAX_VALUE)saved=(int)retained;
+            }
             if(deviceRevision!=null){
                 long retained=new NexusRegistry(this).devicePosition(source,deviceRevision.identity(),false);
                 saved=retained>=0&&retained<Integer.MAX_VALUE?(int)retained:0;
@@ -497,20 +525,29 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
                 if(canonical>=0)saved=canonical;
                 else bookmark=registry.bookmark(canonicalSha);
             }
-            int requested=restoredSession?restoredPage:getIntent().getIntExtra("chapter",-1);
+            int requested=restoredSession?(restoredRevision!=null?restoredPage:-1):getIntent().getIntExtra("chapter",-1);
+            if((scopedCloud&&cloudRevision==null)||(canonicalSha==null&&!scopedCloud&&deviceRevision==null))requested=-1;
+            if(cloudRevision!=null){
+                var currentBinding=NexusPlaybackHistory.bind(getApplicationContext(),
+                    new NexusFileOpen.PlaybackItem(source,getIntent().getType()==null?"application/octet-stream":getIntent().getType(),
+                        "Reader",cloudRevision),cloudRevision);
+                if(currentBinding==null)throw new IOException("Cloud original changed during opening");
+            }
             final NexusRegistry.Bookmark initialBookmark=bookmark;
             final boolean useBookmark=requested<0&&canonical<0&&initialBookmark!=null&&initialBookmark.chapter<count;
             final int initial=Math.max(0,Math.min(count-1,requested>=0?requested:useBookmark?initialBookmark.chapter:saved));
             runOnUiThread(()->{
                 if(readerClosed||isDestroyed())return;
                 initializing=false;ready=true;
+                textScale=Math.max(80,Math.min(180,getPreferences(Context.MODE_PRIVATE).getInt(sourceKey+":text-scale",100)));
+                web.getSettings().setTextZoom(textScale);
                 int savedLayout=!supportsContinuous()?0:restoredLayout>=0?restoredLayout:
                     getPreferences(Context.MODE_PRIVATE).getInt(sourceKey+":layout",0);
                 layoutMode=NexusReaderPagePolicy.restoreLayout(savedLayout,landscape());
                 var preferences=getPreferences(Context.MODE_PRIVATE);
-                boolean samePosition=initial==preferences.getInt(sourceKey+":scroll-page",-1)&&
+                boolean samePosition=(canonicalSha!=null||cloudRevision!=null||deviceRevision!=null)&&initial==preferences.getInt(sourceKey+":scroll-page",-1)&&
                     (mode==0||layoutMode==preferences.getInt(sourceKey+":scroll-layout",-1));
-                if(restoredSession&&restoredPage==initial&&restoredTextFraction>=0&&!rasterMode()){
+                if(restoredSession&&restoredRevision!=null&&restoredPage==initial&&restoredTextFraction>=0&&!rasterMode()){
                     restoreChapter=initial;restoreFraction=restoredTextFraction;
                 }else if(useBookmark){restoreChapter=initial;restoreFraction=initialBookmark.fraction;}
                 else if(!rasterContinuous()&&samePosition){
@@ -605,15 +642,16 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
         progressHandler.postDelayed(pendingProgress,700L);
     }
     private void persistReadingPosition(){
-        if(mode==5||mode==7||current<0||count<=0||(canonicalSha==null&&!scopedCloud&&deviceRevision==null)||progressWriter.isShutdown())return;
+        if(mode==5||mode==7||current<0||count<=0||(canonicalSha==null&&cloudRevision==null&&deviceRevision==null)||progressWriter.isShutdown())return;
         final int p=current,n=count;
         final String mime=getIntent().getType(),title=heading.getText().toString();
+        final String cloud=cloudRevision;final NexusDeviceRevision device=deviceRevision;
         progressWriter.execute(()->{
             try{
                 NexusRegistry registry=new NexusRegistry(getApplicationContext());
                 if(canonicalSha!=null)registry.noteReadingProgress(canonicalSha,p,n);
-                else if(scopedCloud)registry.noteCloudProgress(source,mime,title,source.toString(),false,p,n);
-                else if(deviceRevision!=null)registry.noteDeviceProgress(source,mime,title,deviceRevision.identity(),false,p,n);
+                else if(cloud!=null)registry.noteCloudProgress(source,mime,title,cloud,false,p,n);
+                else if(device!=null)registry.noteDeviceProgress(source,mime,title,device.identity(),false,p,n);
             }catch(RuntimeException ignored){}
         });
     }

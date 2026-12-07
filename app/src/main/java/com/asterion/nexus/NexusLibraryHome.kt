@@ -351,7 +351,7 @@ internal fun NexusLibraryHome(
                                             if(video){
                                                 val original=NexusFileOpen.PlaybackItem(entry.uri(),entry.mime(),entry.name(),entry.identity())
                                                 NexusFileOpen.openPlaybackQueue(activity,listOf(original),0,entry.position())
-                                            }else onRead(entry.uri(),entry.mime(),entry.name(),entry.position().toInt())
+                                            }else NexusFileOpen.resumeReading(activity,entry)
                                         }catch(e:CancellationException){throw e}
                                         catch(e:Exception){status=e.message?:"Could not resume original"}
                                         finally{opening=false}
@@ -693,9 +693,9 @@ private fun ContinuationPreview(entry:NexusRegistry.Continuation,video:Boolean,e
 }
 
 internal fun checkPlaybackSource(context: Context, entry: NexusRegistry.Continuation) {
-    val opened=NexusPlaybackHistory.resolve(context,
+    val binding=NexusPlaybackHistory.bind(context,
         NexusFileOpen.PlaybackItem(entry.uri(),entry.mime(),entry.name(),entry.identity()),entry.identity().takeIf{
             entry.uri().authority==FgTeraboxDocumentsProvider.AUTHORITY||it.startsWith("device-revision:")
         })
-    check(opened.binding()!=null){"Playback history has no verified source revision. Open the original again."}
+    check(binding!=null){"Reading/playback history has no verified source revision. Open the original again."}
 }

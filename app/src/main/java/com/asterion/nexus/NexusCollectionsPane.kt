@@ -232,15 +232,18 @@ internal fun NexusCollectionsPane(onOpen:(Uri,String,String,Int)->Unit,onCoreRou
                     val preview by key(media.key){produceState<Bitmap?>(null,media.key){value=runInterruptible(Dispatchers.IO){collectionCover(ctx,media)}}}
                     Box(Modifier.fillMaxSize().background(NexusVisual.imageBackdrop).clickable(enabled=!busy){
                         val continuation=media.continuation
-                        if(continuation!=null&&media.mime.startsWith("video/")){
+                        if(continuation!=null){
                             busy=true;status=""
                             scope.launch{
                                 try{
                                     runInterruptible(Dispatchers.IO){checkPlaybackSource(ctx,continuation)}
-                                    if(selected?.id==chosen.id)NexusFileOpen.openPlaybackQueue(ctx as Activity,
-                                        listOf(NexusFileOpen.PlaybackItem(media.uri,media.mime,media.title,continuation.identity())),0,continuation.position())
+                                    if(selected?.id==chosen.id){
+                                        if(media.mime.startsWith("video/"))NexusFileOpen.openPlaybackQueue(ctx as Activity,
+                                            listOf(NexusFileOpen.PlaybackItem(media.uri,media.mime,media.title,continuation.identity())),0,continuation.position())
+                                        else NexusFileOpen.resumeReading(ctx as Activity,continuation)
+                                    }
                                 }catch(cancelled:CancellationException){throw cancelled}
-                                catch(failure:Exception){if(selected?.id==chosen.id)status=failure.message?:"Could not resume this video"}
+                                catch(failure:Exception){if(selected?.id==chosen.id)status=failure.message?:"Could not resume this original"}
                                 finally{busy=false}
                             }
                         }else onOpen(media.uri,media.mime,media.title,continuation?.position()?.coerceAtMost(Int.MAX_VALUE.toLong())?.toInt()?:-1)

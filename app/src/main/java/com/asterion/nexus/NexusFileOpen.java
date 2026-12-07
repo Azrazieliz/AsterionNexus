@@ -54,6 +54,16 @@ public final class NexusFileOpen {
         NexusFileDetails.show(activity,uri,resolved,title);
     }
 
+    /** Resume only the selected source revision, not an old path's page. */
+    public static void resumeReading(Activity activity,NexusRegistry.Continuation entry){
+        if(entry==null||entry.position()<0||entry.position()>Integer.MAX_VALUE)
+            throw new IllegalArgumentException("Invalid reading continuation");
+        Intent intent=new Intent(activity,NexusReaderActivity.class).setDataAndType(entry.uri(),entry.mime())
+            .putExtra("title",entry.name()).putExtra("chapter",(int)entry.position())
+            .putExtra("reader_selected_identity",entry.identity())
+            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        activity.startActivity(intent);
+    }
     /** Preserve the loaded selection without putting an unbounded queue in Binder. */
     public static void openPlaybackQueue(Activity activity, List<PlaybackItem> files, int index, long positionMs) {
         openPlaybackQueue(activity,files,index,positionMs,null);
