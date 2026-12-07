@@ -425,7 +425,7 @@ internal object NexusCorpusSnapshots {
             .put("grant",UUID.randomUUID().toString()+UUID.randomUUID().toString())
             .put("purposes",state.getJSONArray("purposes"))
             .put("expiresAtEpochMs",minOf(scope.expires,state.getLong("retainUntil"),now+P.LEASE))
-            .put("coverage","registered-verified-originals")
+            .put("coverage",if(scope.kind=="device-tree")"verified-device-source-receipts" else "registered-verified-originals")
         if(migrationRevision!=null)pin.put("migrationRevision",migrationRevision).put("migrationCount",migrationCount)
         if(historical!=null)pin.put("baselineRevision",historical.pin.getString("revision"))
         synchronized(this){

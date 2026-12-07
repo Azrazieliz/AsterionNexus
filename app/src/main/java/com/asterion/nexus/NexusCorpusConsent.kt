@@ -17,7 +17,7 @@ internal object NexusCorpusConsent {
         fun publicJson()=JSONObject().put("collectionId",id).put("kind",kind)
             .put("root",root).put("purposes",JSONArray(purposes))
             .put("canonicalRead",canonicalRead).put("expiresAtEpochMs",expires)
-            .put("coverage","registered-verified-originals")
+            .put("coverage",if(kind=="device-tree")"verified-device-source-receipts" else "registered-verified-originals")
     }
     private fun prefs(c:Context)=c.getSharedPreferences("nexus_corpus_consent_v1",Context.MODE_PRIVATE)
     private fun parse(raw:String):Scope{

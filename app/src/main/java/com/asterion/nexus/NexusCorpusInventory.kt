@@ -30,24 +30,31 @@ internal object NexusCorpusInventory{
     private const val MAX_JOURNALS=8
     private const val PROVIDER_PAGE=100
     private val worker=AtomicBoolean(false)
-    private class Journal(c:Context):SQLiteOpenHelper(c,"nexus_corpus_inventory_v1.sqlite",null,2){
+    private class Journal(c:Context):SQLiteOpenHelper(c,"nexus_corpus_inventory_v1.sqlite",null,3){
         override fun onConfigure(db:SQLiteDatabase){db.setForeignKeyConstraintsEnabled(true)}
         override fun onCreate(db:SQLiteDatabase){
             db.execSQL("CREATE TABLE inventory(id TEXT PRIMARY KEY,pkg TEXT NOT NULL,signer TEXT NOT NULL,collection_id TEXT NOT NULL,purpose TEXT NOT NULL,operation_key TEXT NOT NULL,secret TEXT NOT NULL,created INTEGER NOT NULL,expires INTEGER NOT NULL,state TEXT NOT NULL,error TEXT NOT NULL DEFAULT '',next_ordinal INTEGER NOT NULL DEFAULT 0,UNIQUE(pkg,signer,operation_key))")
-            db.execSQL("CREATE TABLE folders(id INTEGER PRIMARY KEY AUTOINCREMENT,inventory_id TEXT NOT NULL REFERENCES inventory(id) ON DELETE CASCADE,path TEXT NOT NULL,page INTEGER NOT NULL DEFAULT 1,complete INTEGER NOT NULL DEFAULT 0,UNIQUE(inventory_id,path))")
+            db.execSQL("CREATE TABLE folders(id INTEGER PRIMARY KEY AUTOINCREMENT,inventory_id TEXT NOT NULL REFERENCES inventory(id) ON DELETE CASCADE,path TEXT NOT NULL,page INTEGER NOT NULL DEFAULT 1,complete INTEGER NOT NULL DEFAULT 0,boundary TEXT NOT NULL DEFAULT '',UNIQUE(inventory_id,path))")
             db.execSQL("CREATE INDEX folders_work ON folders(inventory_id,complete,id)")
             db.execSQL("CREATE TABLE inventory_entries(inventory_id TEXT NOT NULL REFERENCES inventory(id) ON DELETE CASCADE,ordinal INTEGER NOT NULL,asset_id TEXT NOT NULL,fs_id INTEGER NOT NULL,path TEXT NOT NULL,bytes INTEGER NOT NULL,md5 TEXT NOT NULL,mime TEXT NOT NULL,revision TEXT NOT NULL,display_name TEXT NOT NULL DEFAULT '',modified INTEGER NOT NULL DEFAULT -1,PRIMARY KEY(inventory_id,ordinal),UNIQUE(inventory_id,asset_id),UNIQUE(inventory_id,path))")
             db.execSQL("CREATE TABLE verification(id TEXT PRIMARY KEY,inventory_id TEXT NOT NULL REFERENCES inventory(id) ON DELETE CASCADE,ordinal INTEGER NOT NULL,state TEXT NOT NULL,sha TEXT,error TEXT NOT NULL DEFAULT '',updated INTEGER NOT NULL,UNIQUE(inventory_id,ordinal),FOREIGN KEY(inventory_id,ordinal) REFERENCES inventory_entries(inventory_id,ordinal) ON DELETE CASCADE)")
             db.execSQL("CREATE INDEX verification_work ON verification(state,updated)")
         }
         override fun onUpgrade(db:SQLiteDatabase,oldVersion:Int,newVersion:Int){
-            check(oldVersion==1&&newVersion==2)
-            db.execSQL("ALTER TABLE inventory_entries ADD COLUMN display_name TEXT NOT NULL DEFAULT ''")
-            db.execSQL("ALTER TABLE inventory_entries ADD COLUMN modified INTEGER NOT NULL DEFAULT -1")
+            check(oldVersion in 1..2&&newVersion==3)
+            if(oldVersion<2){
+                db.execSQL("ALTER TABLE inventory_entries ADD COLUMN display_name TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE inventory_entries ADD COLUMN modified INTEGER NOT NULL DEFAULT -1")
+            }
+            db.execSQL("ALTER TABLE folders ADD COLUMN boundary TEXT NOT NULL DEFAULT ''")
+            // Existing partial offsets have no observed boundary receipt.
+            // Retain them as failed history rather than silently skip entries.
+            db.execSQL("UPDATE inventory SET state='FAILED',error='STALE' WHERE state IN ('PENDING','SCANNING') AND EXISTS(SELECT 1 FROM folders WHERE inventory_id=inventory.id AND complete=0 AND page>1)")
         }
     }
     private data class Inventory(val id:String,val pkg:String,val signer:String,val collection:String,val purpose:String,
         val operationKey:String,val secret:String,val expires:Long,val state:String,val error:String,val count:Long)
+    private data class Folder(val id:Long,val path:String,val page:Int,val boundary:String)
     private data class Entry(val ordinal:Long,val id:String,val fsId:Long,val path:String,val bytes:Long,
         val md5:String,val mime:String,val revision:String,val name:String,val modified:Long)
     private fun inventory(row:Cursor)=Inventory(row.getString(0),row.getString(1),row.getString(2),row.getString(3),
@@ -113,7 +120,8 @@ internal object NexusCorpusInventory{
     }
     fun status(c:Context,p:NexusPartnerBridge.Partner,id:String):JSONObject=Journal(c).use{h->
         val i=get(h.readableDatabase,id);scope(c,p,i)
-        if(i.state in setOf("PENDING","SCANNING"))schedule(c)
+        val pending=h.readableDatabase.rawQuery("SELECT 1 FROM verification WHERE inventory_id=? AND state IN ('PENDING','VERIFYING') LIMIT 1",arrayOf(id)).use{it.moveToFirst()}
+        if(i.state in setOf("PENDING","SCANNING")||pending)schedule(c)
         JSONObject().put("inventory",summary(i))
     }
     @Synchronized fun resume(c:Context,p:NexusPartnerBridge.Partner,id:String):JSONObject{
@@ -213,18 +221,34 @@ internal object NexusCorpusInventory{
     }
     /** One provider page and its next-folder position commit together. On
      * interruption, the uncommitted page is read again, never skipped. */
+    private fun cloudBoundary(folder:String,rows:JSONArray):String{
+        val basic=NexusCloudPlaybackCursor.providerFingerprint(folder,rows)
+        val checksums=JSONArray()
+        for(n in 0 until rows.length())checksums.put(rows.getJSONObject(n).optString("md5"))
+        return P.digest(basic+":"+P.canonical(checksums))
+    }
+    private fun deviceBoundary(page:NexusCorpusDevice.Page):String=P.digest(P.canonical(JSONArray(page.entries.map{
+        JSONArray().put(it.id).put(it.name).put(it.mime).put(it.bytes).put(it.modified)
+    })))
     private fun scanPage(c:Context,db:SQLiteDatabase,i:Inventory,stop:()->Boolean):Boolean{
         val p=partner(i);val s=scope(c,p,i)
-        val folder=db.rawQuery("SELECT id,path,page FROM folders WHERE inventory_id=? AND complete=0 ORDER BY id LIMIT 1",arrayOf(i.id)).use{
-            if(!it.moveToFirst())null else Triple(it.getLong(0),it.getString(1),it.getInt(2))
+        val folder=db.rawQuery("SELECT id,path,page,boundary FROM folders WHERE inventory_id=? AND complete=0 ORDER BY id LIMIT 1",arrayOf(i.id)).use{
+            if(!it.moveToFirst())null else Folder(it.getLong(0),it.getString(1),it.getInt(2),it.getString(3))
         }
         if(folder==null){
             db.execSQL("UPDATE inventory SET state='READY',error='' WHERE id=? AND state IN ('PENDING','SCANNING')",arrayOf(i.id));return false
         }
         if(s.kind=="device-tree")return scanDevicePage(c,db,i,s,folder,stop)
-        P.require(folder.third in 1..100000&&P.inside(s.root,folder.second),"INTEGRITY","Invalid provider traversal continuation")
+        P.require(folder.page in 1..100000&&P.inside(s.root,folder.path),"INTEGRITY","Invalid provider traversal continuation")
         val client=FgTeraboxClient.forScope(c,s.account);client.requireScope(s.account)
-        val rows=client.listPage(folder.second,folder.third)
+        if(folder.page>1){
+            P.require(P.sha.matches(folder.boundary),"STALE","Retained traversal has no previous page receipt")
+            val previous=client.listPage(folder.path,folder.page-1)
+            P.require(cloudBoundary(folder.path,previous)==folder.boundary,"STALE","Cloud directory changed at the retained traversal boundary; begin a new inventory")
+        }
+        val rows=client.listPage(folder.path,folder.page)
+        val boundary=cloudBoundary(folder.path,rows)
+        P.require(rows.length()==0||boundary!=folder.boundary,"STALE","Provider repeated the previous directory page")
         client.requireScope(s.account)
         if(stop()||Thread.currentThread().isInterrupted)throw InterruptedIOException()
         P.require(rows.length()<=PROVIDER_PAGE,"INTEGRITY","Provider returned an oversized directory page")
@@ -237,7 +261,7 @@ internal object NexusCorpusInventory{
             for(n in 0 until rows.length()){
                 if(stop())throw InterruptedIOException()
                 val raw=rows.getJSONObject(n);val path=P.root(raw.getString("path"))
-                P.require(P.inside(s.root,path)&&path.substringBeforeLast('/')==folder.second,"INTEGRITY","Provider returned an out-of-scope directory entry")
+                P.require(P.inside(s.root,path)&&path.substringBeforeLast('/')==folder.path,"INTEGRITY","Provider returned an out-of-scope directory entry")
                 if(raw.optInt("isdir")!=0){
                     P.require(folderCount++<MAX_FOLDERS,"RESOURCE","Folder budget exceeded")
                     // Repeated paths indicate page drift or provider loops;
@@ -256,15 +280,22 @@ internal object NexusCorpusInventory{
                 }
             }
             P.require(c.filesDir.usableSpace>64L*1024*1024,"RESOURCE","Inventory storage budget exhausted")
-            db.execSQL("UPDATE folders SET page=?,complete=? WHERE id=? AND inventory_id=?",arrayOf(folder.third+1,if(rows.length()<PROVIDER_PAGE)1 else 0,folder.first,i.id))
+            db.execSQL("UPDATE folders SET page=?,complete=?,boundary=? WHERE id=? AND inventory_id=?",arrayOf(folder.page+1,if(rows.length()<PROVIDER_PAGE)1 else 0,boundary,folder.id,i.id))
             db.execSQL("UPDATE inventory SET state='SCANNING',next_ordinal=?,error='' WHERE id=?",arrayOf(ordinal,i.id))
             db.setTransactionSuccessful()
         }finally{db.endTransaction()}
         return true
     }
     private fun scanDevicePage(c:Context,db:SQLiteDatabase,i:Inventory,s:NexusCorpusConsent.Scope,
-                               folder:Triple<Long,String,Int>,stop:()->Boolean):Boolean{
-        val page=NexusCorpusDevice.children(c,s.root,folder.second,folder.third,PROVIDER_PAGE,stop)
+                               folder:Folder,stop:()->Boolean):Boolean{
+        if(folder.page>1){
+            P.require(P.sha.matches(folder.boundary),"STALE","Retained traversal has no previous page receipt")
+            val previous=NexusCorpusDevice.children(c,s.root,folder.path,folder.page-1,PROVIDER_PAGE,stop)
+            P.require(deviceBoundary(previous)==folder.boundary,"STALE","Device directory changed at the retained traversal boundary; begin a new inventory")
+        }
+        val page=NexusCorpusDevice.children(c,s.root,folder.path,folder.page,PROVIDER_PAGE,stop)
+        val boundary=deviceBoundary(page)
+        P.require(page.entries.isEmpty()||boundary!=folder.boundary,"STALE","Device provider repeated the previous directory page")
         db.beginTransaction()
         try{
             val current=get(db,i.id);scope(c,partner(i),current)
@@ -285,7 +316,7 @@ internal object NexusCorpusInventory{
                 }
             }
             P.require(c.filesDir.usableSpace>64L*1024*1024,"RESOURCE","Inventory storage budget exhausted")
-            db.execSQL("UPDATE folders SET page=?,complete=? WHERE id=? AND inventory_id=?",arrayOf(folder.third+1,if(page.more)0 else 1,folder.first,i.id))
+            db.execSQL("UPDATE folders SET page=?,complete=?,boundary=? WHERE id=? AND inventory_id=?",arrayOf(folder.page+1,if(page.more)0 else 1,boundary,folder.id,i.id))
             db.execSQL("UPDATE inventory SET state='SCANNING',next_ordinal=?,error='' WHERE id=?",arrayOf(ordinal,i.id))
             db.setTransactionSuccessful()
         }finally{db.endTransaction()}

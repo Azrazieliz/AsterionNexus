@@ -22,7 +22,7 @@ internal object NexusCorpusOperations{
                     .put("canonicalOperations",JSONArray())
                     .put("canonicalRole","legacy-read-only-migration-source")
                     .put("embeddedHost",p.pkg==c.packageName)
-                    .put("canonicalMode","single-authority").put("canonicalAuthority",P.AUTHORITY)
+                    .put("canonicalMode","migration-source-only").put("canonicalAuthority",P.AUTHORITY)
                     .put("authorityEpoch",NexusCorpusConsent.epoch(c))
                     .put("immutableSnapshots",true).put("idempotentCanonicalTransactions",false)
                     .put("coverage","registered-verified-originals-and-device-proof-receipts")
