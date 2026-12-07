@@ -138,6 +138,12 @@ internal class AdaptiveProviderTransport(
                 if (end != size - 1L || end >= length || body.contentLength() in 0L until size) return null
                 length
             } else body.contentLength().takeIf { it > 0 }
+            if(candidate.kind==MediaKind.FILE){
+                val name=com.azrael.pixivdumpsync.AuthorizedEndpointInspector.filename(
+                    response.header("Content-Disposition"),response.request.url.toString())
+                val format=AdaptiveFileFormat.evidenceFormat(candidate.fileFormat,type,name,bytes)?:return null
+                return AdaptiveOriginal(candidate.copy(fileFormat=format),format.mime,expectedBytes=total)
+            }
             if (!runCatching {
                     OriginalPayloadVerifier.verify(candidate.kind, size, bytes, bytes.size)
                 }.isSuccess) return null
@@ -288,6 +294,13 @@ internal class AdaptiveProviderTransport(
                     }
                 }
                 MediaKind.ARCHIVE -> Unit
+                MediaKind.FILE -> {
+                    val format=AdaptiveFileFormat.fromMime(media.mimeHint)
+                        ?:throw AdapterException("Missing specialist file format")
+                    if(media.expectedOriginalBytes!=null&&file.length()!=media.expectedOriginalBytes)
+                        throw AdapterException("Specialist original length changed")
+                    format.verifyFile(file)
+                }
             }
         }
     }

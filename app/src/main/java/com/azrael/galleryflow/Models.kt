@@ -35,7 +35,7 @@ enum class TransferState(val dbValue: String) {
 }
 
 enum class SyncMode { LIVE, BACKFILL }
-enum class MediaKind { IMAGE, VIDEO, ARCHIVE }
+enum class MediaKind { IMAGE, VIDEO, ARCHIVE, FILE }
 
 data class SourceEntity(
     val source: SourceId,

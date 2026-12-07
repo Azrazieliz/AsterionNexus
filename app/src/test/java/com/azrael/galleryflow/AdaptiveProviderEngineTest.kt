@@ -169,6 +169,33 @@ class AdaptiveProviderEngineTest {
         assertTrue(evidence.probed.none { it.contains("advert") })
     }
 
+    @Test fun specialistFilesUseVerifiedModuleRatherThanCoverOrGenericArchive(){
+        evidence.pages[first]="""<main><h1>Digital edition</h1>
+            <img data-full="/cover.png">
+            <a download="edition.epub" href="/download?id=1">EPUB</a>
+            <a rel="original" type="application/pdf" href="/download?id=2">PDF</a>
+            <aside><a download="advert.apk" href="/advert.apk">Ad</a></aside></main>"""
+        val result=engine.catalog(first,emptyList())
+        assertEquals(MediaKind.FILE,result.recipe.kind)
+        assertEquals("BOOKS",result.recipe.fileArea)
+        val album=engine.album(first,first,listOf(result.recipe))
+        assertEquals(setOf(AdaptiveFileFormat.EPUB,AdaptiveFileFormat.PDF),
+            album.originals.map{it.candidate.fileFormat}.toSet())
+        assertFalse(evidence.probed.any{it.contains("advert")||it.contains("cover")})
+        assertEquals("books",com.azrael.pixivdumpsync.AdaptiveProviderRouting.publicationCategory(MediaKind.FILE,"application/epub+zip"))
+        assertEquals("assets",com.azrael.pixivdumpsync.AdaptiveProviderRouting.publicationCategory(MediaKind.FILE,"model/gltf-binary"))
+        assertEquals("audio",com.azrael.pixivdumpsync.AdaptiveProviderRouting.publicationCategory(MediaKind.FILE,"audio/flac"))
+    }
+
+    @Test fun typedSpecialistEvidenceRejectsConflictingAndAmbiguousContainers(){
+        val zip=byteArrayOf(0x50,0x4b,3,4,0,0,0,0)
+        assertNull(AdaptiveFileFormat.evidenceFormat(null,"application/zip","original",zip))
+        assertNull(AdaptiveFileFormat.evidenceFormat(AdaptiveFileFormat.EPUB,"application/vnd.android.package-archive","book.epub",zip))
+        assertEquals(AdaptiveFileFormat.EPUB,AdaptiveFileFormat.evidenceFormat(
+            AdaptiveFileFormat.EPUB,"application/octet-stream","original",zip))
+        assertNull(AdaptiveFileFormat.evidenceFormat(AdaptiveFileFormat.PDF,"application/pdf","book.pdf","<html>bad</html>".toByteArray()))
+    }
+
     private inner class Publisher : AdaptiveEvidence {
         val pages = mutableMapOf<String, String>()
         val invalid = mutableSetOf<String>()
@@ -210,6 +237,10 @@ class AdaptiveProviderEngineTest {
         override fun verify(candidate: AdaptiveCandidate): AdaptiveOriginal? {
             probed += candidate.url
             if (candidate.url in invalid) return null
+            if(candidate.kind==MediaKind.FILE){
+                val format=candidate.fileFormat?:return null
+                return AdaptiveOriginal(candidate,format.mime,expectedBytes=10_000)
+            }
             return AdaptiveOriginal(candidate, "image/jpeg", 1600, 1000, 10_000)
         }
     }

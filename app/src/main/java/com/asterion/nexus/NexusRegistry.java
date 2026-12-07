@@ -365,7 +365,7 @@ public final class NexusRegistry {
      * A later account selection or folder mapping cannot redirect this item. */
     public GalleryRoute reserveGalleryRoute(String source,String category,String scope,String destination){
         if(source==null||source.isBlank()||!scope.matches("[0-9a-f-]{36}")||destination==null||!destination.startsWith("/")||
-                !Set.of("kyora","images","videos","originals").contains(category))
+                !Set.of("kyora","images","videos","originals","books","comics","assets","games","audio").contains(category))
             throw new IllegalArgumentException("Invalid gallery publication route");
         String origin=NexusOriginalStore.sourceKey(source);
         Database helper=new Database(app);

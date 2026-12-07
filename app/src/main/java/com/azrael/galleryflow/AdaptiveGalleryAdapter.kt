@@ -18,7 +18,8 @@ internal class AdaptiveGalleryAdapter(private val context: Context) : SourceAdap
         val next: String?,
         val kind: MediaKind,
         val version: Long,
-        val samples: Int
+        val samples: Int,
+        val fileArea: String? = null
     )
 
     fun catalog(
@@ -45,7 +46,7 @@ internal class AdaptiveGalleryAdapter(private val context: Context) : SourceAdap
             AdaptiveRecipeHistory.verified(context, id, canonical, snapshot, result.recipe, result.samples)
         else checkNotNull(snapshot) { "Verify the provider's first page before pagination" }
         val entity = SourceEntity(source, id, result.title, canonical, "site")
-        return IndexedCatalog(entity, result.entries, result.next, result.recipe.kind, stored.revision, result.samples)
+        return IndexedCatalog(entity, result.entries, result.next, result.recipe.kind, stored.revision, result.samples,result.recipe.fileArea)
     }
 
     override fun enumerateGalleries(entity: SourceEntity): Sequence<GalleryRef> = sequence {
@@ -150,10 +151,12 @@ internal object AdaptiveRecipeHistory {
     private fun encode(recipe: AdaptiveRecipe): JSONObject = JSONObject()
         .put("listing", recipe.listingSelector.orEmpty())
         .put("original", recipe.originalSelector).put("kind", recipe.kind.name)
+        .put("fileArea",recipe.fileArea.orEmpty())
 
     private fun decode(value: JSONObject): AdaptiveRecipe = AdaptiveRecipe(
         value.getString("listing").takeIf(String::isNotBlank),
-        value.getString("original"), MediaKind.valueOf(value.getString("kind"))
+        value.getString("original"), MediaKind.valueOf(value.getString("kind")),
+        value.optString("fileArea").takeIf{it.isNotBlank()}
     )
 }
 

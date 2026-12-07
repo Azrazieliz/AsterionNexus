@@ -13,7 +13,8 @@ internal data class AdaptiveCandidate(
     val page: String,
     val kind: MediaKind,
     val advertisedWidth: Int? = null,
-    val responsive: Boolean = false
+    val responsive: Boolean = false,
+    val fileFormat: AdaptiveFileFormat? = null
 )
 internal data class AdaptiveOriginal(
     val candidate: AdaptiveCandidate,
@@ -25,7 +26,8 @@ internal data class AdaptiveOriginal(
 internal data class AdaptiveRecipe(
     val listingSelector: String?,
     val originalSelector: String,
-    val kind: MediaKind
+    val kind: MediaKind,
+    val fileArea: String? = null
 )
 internal data class AdaptiveCatalog(
     val title: String,
@@ -128,7 +130,7 @@ internal class AdaptiveProviderEngine(
             val recipe = detail(samples.first()).flatMap(::learnOriginal).firstOrNull { candidate ->
                 samples.drop(1).all { card -> detail(card).any { findVerified(it, candidate) != null } }
             } ?: continue
-            if (saved.isNotEmpty() && saved.none { it.kind == recipe.kind }) continue
+            if (saved.isNotEmpty() && saved.none { it.kind == recipe.kind && it.fileArea == recipe.fileArea }) continue
             return AdaptiveCatalog(title, recipe.copy(listingSelector = selector),
                 cards, next(page), samples.size)
         }
@@ -167,8 +169,12 @@ internal class AdaptiveProviderEngine(
             }
             entries.firstOrNull { it.url != page.location() }?.let { detailPage(it.url) }
         }
-        for (candidate in candidateRules(page)) {
-            if (saved.isNotEmpty() && saved.none { it.kind == candidate.kind }) continue
+        for (raw in candidateRules(page)) {
+            val candidate=if(raw.kind==MediaKind.FILE&&raw.fileArea==null){
+                val verified=findVerified(page,raw)?:continue
+                raw.copy(fileArea=verified.candidate.fileFormat?.area)
+            }else raw
+            if (saved.isNotEmpty() && saved.none { it.kind == candidate.kind && it.fileArea == candidate.fileArea }) continue
             if (corroborating != null && findVerified(corroborating, candidate) == null) continue
             // A replacement detail selector from only one unusual album
             // may serve that album but must not overwrite the site recipe.
@@ -196,6 +202,8 @@ internal class AdaptiveProviderEngine(
                 if (originals.size == MAX_ALBUM_ORIGINALS)
                     throw AdapterException("Album exceeds the original verification limit")
                 val verified = verify(candidate) ?: return null
+                if(recipe.kind==MediaKind.FILE && verified.candidate.fileFormat?.area!=recipe.fileArea)
+                    return null
                 originals[identity] = verified
             }
             val next = if (recipe.kind == MediaKind.IMAGE) next(page) else null
@@ -233,13 +241,37 @@ internal class AdaptiveProviderEngine(
     private fun sample(cards: List<AdaptiveCard>): List<AdaptiveCard> =
         if (cards.size <= 2) cards else listOf(cards.first(), cards[cards.size / 2], cards.last())
 
-    private fun findVerified(page: Document, rule: AdaptiveRecipe): AdaptiveOriginal? =
-        originals(page, rule).firstOrNull()?.let(::verify)
+    private fun findVerified(page: Document, rule: AdaptiveRecipe): AdaptiveOriginal? {
+        val candidates=originals(page,rule)
+        if(rule.kind!=MediaKind.FILE)return candidates.firstOrNull()?.let(::verify)
+        if(candidates.isEmpty()||candidates.size>MAX_ALBUM_ORIGINALS)return null
+        val verified=candidates.map{verify(it)?:return null}
+        val areas=verified.map{it.candidate.fileFormat?.area}.distinct()
+        if(areas.size!=1||areas.single()==null||
+            rule.fileArea!=null&&rule.fileArea!=areas.single())return null
+        return verified.first()
+    }
 
     private fun learnOriginal(page: Document): Sequence<AdaptiveRecipe> =
-        candidateRules(page).filter { findVerified(page, it) != null }
+        candidateRules(page).mapNotNull{rule->
+            val verified=findVerified(page,rule)?:return@mapNotNull null
+            if(rule.kind==MediaKind.FILE)rule.copy(fileArea=verified.candidate.fileFormat?.area)
+            else rule
+        }
 
     private fun candidateRules(page: Document): Sequence<AdaptiveRecipe> = sequence {
+        val links=page.select(FILE_LINKS).filterNot(::ignored)
+        val hints=links.mapNotNull{fileHints(it,page.location()).singleOrNull()}
+        if(hints.isNotEmpty()){
+            // A book's cover is not a replacement for a failed EPUB.
+            // Mixed specialist areas need independent catalogue evidence.
+            if(hints.map{it.area}.distinct().size==1)
+                yield(AdaptiveRecipe(null,FILE_LINKS,MediaKind.FILE,hints.first().area))
+            return@sequence
+        }
+        if(links.any{it.hasAttr("download")||it.hasAttr("data-download-url")||
+            it.hasAttr("data-file-url")||it.attr("rel")=="original"})
+            yield(AdaptiveRecipe(null,FILE_LINKS,MediaKind.FILE))
         val imageScopes = page.select("img").asSequence()
             .filter { image(it, page.location()) != null }
             .take(32)
@@ -315,6 +347,7 @@ internal class AdaptiveProviderEngine(
         val found = page.select(rule.originalSelector).asSequence().filterNot(::ignored)
             .mapNotNull { node ->
                 when (rule.kind) {
+                    MediaKind.FILE -> explicitFile(node,url)
                     MediaKind.IMAGE -> if (node.normalName() == "a") explicitImage(node, url) else image(node, url)
                     MediaKind.ARCHIVE -> media(node.attr("href"), url, rule.kind)
                         ?.takeIf { ARCHIVE.containsMatchIn(URI(it.url).path.orEmpty()) ||
@@ -328,7 +361,32 @@ internal class AdaptiveProviderEngine(
                     }
                 }
             }.distinctBy { mediaIdentity(it.url) }.take(MAX_ALBUM_ORIGINALS + 1).toList()
-        return if (rule.kind == MediaKind.IMAGE) found else found.singleOrNull()?.let(::listOf).orEmpty()
+        return if (rule.kind in setOf(MediaKind.IMAGE,MediaKind.FILE)) found else found.singleOrNull()?.let(::listOf).orEmpty()
+    }
+
+    private fun fileLink(node:Element):String=node.attr("href").ifBlank{
+        node.attr("data-download-url")}.ifBlank{node.attr("data-file-url")}
+
+    private fun fileHints(node:Element,page:String):List<AdaptiveFileFormat>{
+        val url=AdaptiveProviderUrl.resolve(page,fileLink(node))?:return emptyList()
+        return listOfNotNull(AdaptiveFileFormat.fromUrl(url),
+            AdaptiveFileFormat.fromName(node.attr("download").ifBlank{node.attr("data-filename")}),
+            AdaptiveFileFormat.fromMime(node.attr("type"))).distinct()
+    }
+
+    private fun explicitFile(node:Element,page:String):AdaptiveCandidate?{
+        val link=fileLink(node)
+        val url=AdaptiveProviderUrl.resolve(page,link)?:return null
+        val hints=fileHints(node,page)
+        if(hints.size>1)return null
+        val hint=hints.singleOrNull()
+        val explicit=node.hasAttr("download")||node.attr("rel").split(Regex("\\s+")).contains("original")||
+            node.hasAttr("data-download-url")||node.hasAttr("data-file-url")
+        if(hint==null&&!explicit)return null
+        if(hint==null&&(IMAGE.containsMatchIn(URI(url).path.orEmpty())||
+            VIDEO.containsMatchIn(URI(url).path.orEmpty())||ARCHIVE.containsMatchIn(URI(url).path.orEmpty())||
+            node.attr("type").startsWith("image/")||node.attr("type").startsWith("video/")))return null
+        return media(link,page,MediaKind.FILE)?.copy(fileFormat=hint)
     }
 
     private fun video(node: Element, link: String, page: String): AdaptiveCandidate? =
@@ -458,6 +516,7 @@ internal class AdaptiveProviderEngine(
         private const val MAX_DISCOVERY_CARDS = 160
         private const val MAX_INDEXED_CARDS = 12_000
         private const val EXPLICIT_LINKS = "a[download][href], a[rel~=original][href]"
+        private const val FILE_LINKS = EXPLICIT_LINKS + ",main a[href],article a[href],main [data-download-url],article [data-file-url]"
         private const val MAX_CATALOG_SAMPLES = 8
         private const val MAX_ALBUM_PAGES = 20
         private const val MAX_ALBUM_ORIGINALS = 160
@@ -473,7 +532,8 @@ internal class AdaptiveProviderEngine(
         private val PAGE_PATH = Regex("""/(?:(?:page|p)/)\d+$""", RegexOption.IGNORE_CASE)
         private val PAGE_PARAMETERS = setOf("page", "paged", "p", "offset", "cursor", "start")
         private fun mediaFile(url: String): Boolean = URI(url).path.orEmpty().let {
-            IMAGE.containsMatchIn(it) || VIDEO.containsMatchIn(it) || ARCHIVE.containsMatchIn(it)
+            IMAGE.containsMatchIn(it) || VIDEO.containsMatchIn(it) || ARCHIVE.containsMatchIn(it) ||
+                AdaptiveFileFormat.fromName(it)!=null
         }
         fun mediaIdentity(url: String): String {
             val uri = URI(url)

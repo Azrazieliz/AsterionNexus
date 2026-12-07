@@ -73,6 +73,7 @@ internal object OriginalPayloadVerifier {
             MediaKind.IMAGE->setOf("jpeg","png","gif","webp","avif")
             MediaKind.VIDEO->setOf("mp4","webm","flv")
             MediaKind.ARCHIVE->setOf("zip","rar","7z")
+            MediaKind.FILE->throw AdapterException("Specialist originals require their typed format verifier")
         }
         if(detected !in allowed)
             throw AdapterException("Original payload signature is not valid "+

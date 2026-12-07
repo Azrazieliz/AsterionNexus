@@ -13,15 +13,18 @@ import com.azrael.galleryflow.SyncMode
 
 /** Route only verified media kinds, not provider names or URL guesses. */
 internal object AdaptiveProviderRouting {
-    fun area(kind:MediaKind):String=when(kind){
+    val areas=setOf("ARTWORK","VIDEOS","CREATORS")+com.azrael.galleryflow.AdaptiveFileFormat.areas
+    fun area(kind:MediaKind,fileArea:String?=null):String=when(kind){
         MediaKind.VIDEO -> "VIDEOS"
         MediaKind.IMAGE -> "ARTWORK"
-        else -> "CREATORS"
+        MediaKind.ARCHIVE -> "CREATORS"
+        MediaKind.FILE -> requireNotNull(fileArea).also{require(it in com.azrael.galleryflow.AdaptiveFileFormat.areas)}
     }
-    fun publicationCategory(kind:MediaKind):String=when(kind){
+    fun publicationCategory(kind:MediaKind,mime:String?=null):String=when(kind){
         MediaKind.VIDEO -> "videos"
         MediaKind.IMAGE -> "images"
-        else -> "originals"
+        MediaKind.ARCHIVE -> "originals"
+        MediaKind.FILE -> requireNotNull(com.azrael.galleryflow.AdaptiveFileFormat.fromMime(mime)).category
     }
 }
 
@@ -29,6 +32,7 @@ internal object AdaptiveProviderActions {
     const val ADAPTER = "adaptive"
     private const val ALBUM = "provider_album"
     private const val VIDEO = "provider_video"
+    private const val FILE = "provider_file"
 
     data class Enrollment(
         val entries: List<IndexedItem>,
@@ -43,7 +47,8 @@ internal object AdaptiveProviderActions {
         return !ProviderRetirement.isRetired(address) &&
             AlohaSources.all.none { SiteControls.key(it.url) == site } &&
             !com.asterion.videoflow.VideoSiteProfiles.isVideoPage(address) &&
-            (!DIRECT_FILE.containsMatchIn(url.encodedPath) || isMediaDescription(address))
+            (!(DIRECT_FILE.containsMatchIn(url.encodedPath)||
+                com.azrael.galleryflow.AdaptiveFileFormat.fromName(url.encodedPath)!=null) || isMediaDescription(address))
     }
 
     /** A file-namespaced document can describe an original while being HTML itself. */
@@ -52,14 +57,14 @@ internal object AdaptiveProviderActions {
         return name.startsWith("File:", true) || name.startsWith("Image:", true)
     }
 
-    fun isItem(kind: String): Boolean = kind == ALBUM || kind == VIDEO
+    fun isItem(kind: String): Boolean = kind in setOf(ALBUM,VIDEO,FILE)
 
     fun enroll(context: Context, address: String, progress: (String) -> Unit = {}): Enrollment {
         check(AppPower.enabled(context)) { "Resume downloads first" }
         require(supports(address)) { "Use this website's existing Nexus module" }
         val catalog = AdaptiveGalleryAdapter(context.applicationContext).catalog(address, progress = progress)
         val entity = catalog.entity
-        val area = AdaptiveProviderRouting.area(catalog.kind)
+        val area = AdaptiveProviderRouting.area(catalog.kind,catalog.fileArea)
         GalleryDb(context).use { it.addEntity(entity, liveByDefault = false) }
         val entries = index(context, catalog, area, register = true)
             ?: error("The provider registration was not saved")
@@ -71,7 +76,7 @@ internal object AdaptiveProviderActions {
             db.sources().firstOrNull { it.url == source && it.adapter == ADAPTER }
         } ?: error("The provider is no longer registered")
         val page = AdaptiveGalleryAdapter(context.applicationContext).catalog(site.url, address)
-        val entries = index(context, page, AdaptiveProviderRouting.area(page.kind))
+        val entries = index(context, page, AdaptiveProviderRouting.area(page.kind,page.fileArea))
             ?: error("The provider is no longer registered")
         return Enrollment(entries, page.version, page.samples, page.next)
     }
@@ -97,7 +102,7 @@ internal object AdaptiveProviderActions {
                 check(AdaptiveProviderUrl.sameProvider(source.url,next)) { "Provider pagination left its registered origin" }
             }
             val step = if(history) SourceIndexDb.AdaptiveHistoryStep(source.historyEpoch,current,next) else null
-            if(index(context,page,AdaptiveProviderRouting.area(page.kind),history=step)==null)return
+            if(index(context,page,AdaptiveProviderRouting.area(page.kind,page.fileArea),history=step)==null)return
             if (next == null || !history) return
             address = next
         }
@@ -110,7 +115,7 @@ internal object AdaptiveProviderActions {
         val stamp = System.currentTimeMillis()
         val items = page.entries.map { item ->
             IndexedItem(item.url, item.title, null, provider, area,
-                if (page.kind == MediaKind.VIDEO) VIDEO else ALBUM, stamp, false)
+                when(page.kind){MediaKind.VIDEO->VIDEO;MediaKind.FILE->FILE;else->ALBUM}, stamp, false)
         }
         val committed=SourceIndexDb(context).use { db ->
             db.commitAdaptivePage(provider,page.entity.displayName,area,items,register,history)

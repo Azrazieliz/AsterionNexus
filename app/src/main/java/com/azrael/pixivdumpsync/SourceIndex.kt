@@ -290,7 +290,7 @@ class SourceIndexDb(context:Context):
     /** Enrollment is allowed to promote only generic or already adaptive sources.
      * Never touch the download ledger, receipt, selection or history state. */
     internal fun classifyAdaptiveProvider(url:String,area:String){
-        require(area in setOf("ARTWORK","VIDEOS","CREATORS"))
+        require(area in AdaptiveProviderRouting.areas)
         val db=writableDatabase
         db.beginTransactionNonExclusive()
         try{
@@ -303,7 +303,7 @@ class SourceIndexDb(context:Context):
             // actual media kind and queued state while repairing the UI module.
             db.execSQL("""UPDATE entries SET area=CASE kind
                 WHEN 'provider_video' THEN 'VIDEOS' ELSE ? END
-                WHERE source=? AND kind IN ('provider_album','provider_video')""",arrayOf(area,url))
+                WHERE source=? AND kind IN ('provider_album','provider_video','provider_file')""",arrayOf(area,url))
             db.setTransactionSuccessful()
         }finally{db.endTransaction()}
     }
@@ -339,9 +339,9 @@ class SourceIndexDb(context:Context):
         url:String,name:String,area:String,items:List<IndexedItem>,
         register:Boolean=false,history:AdaptiveHistoryStep?=null
     ):Boolean{
-        require(area in setOf("ARTWORK","VIDEOS","CREATORS"))
+        require(area in AdaptiveProviderRouting.areas)
         require(items.all{it.source==url && it.area==area &&
-            it.kind in setOf("provider_album","provider_video")})
+            it.kind in setOf("provider_album","provider_video","provider_file")})
         if(ProviderRetirement.isRetired(url))return false
         val db=writableDatabase
         db.beginTransactionNonExclusive()
@@ -376,7 +376,7 @@ class SourceIndexDb(context:Context):
             if(state.area!=area || state.adapter!=AdaptiveProviderActions.ADAPTER){
                 db.execSQL("""UPDATE sources SET area=?,adapter='adaptive' WHERE url=?""",arrayOf(area,url))
                 db.execSQL("""UPDATE entries SET area=CASE kind WHEN 'provider_video' THEN 'VIDEOS' ELSE ? END
-                    WHERE source=? AND kind IN ('provider_album','provider_video')""",arrayOf(area,url))
+                    WHERE source=? AND kind IN ('provider_album','provider_video','provider_file')""",arrayOf(area,url))
             }
             var fresh=0
             for(item in items){
@@ -400,7 +400,7 @@ class SourceIndexDb(context:Context):
                         // canonical route. Retain its queued/retry receipts.
                         route.remove("source");route.remove("discovery_only")
                         db.update("entries",route,
-                            "url=? AND source=? AND kind IN ('provider_album','provider_video')",
+                            "url=? AND source=? AND kind IN ('provider_album','provider_video','provider_file')",
                             arrayOf(item.url,url))
                     }
                 }

@@ -52,7 +52,7 @@ class MediaStoreFiles(private val context: Context, private val http: HttpClient
 
     private fun sourceIdentity(media:MediaRef)=media.source.wireName+":"+media.galleryStableId+":"+media.stableId
     private fun category(media:MediaRef)=if(media.source==SourceId.ADAPTIVE)
-        com.azrael.pixivdumpsync.AdaptiveProviderRouting.publicationCategory(media.kind)
+        com.azrael.pixivdumpsync.AdaptiveProviderRouting.publicationCategory(media.kind,media.mimeHint)
     else "kyora"
 
     private fun route(media:MediaRef,parent:NexusRegistry.GalleryRoute?=null)=
@@ -223,16 +223,19 @@ class MediaStoreFiles(private val context: Context, private val http: HttpClient
                 }
                 if (bytes <= 0L || (response.contentLength > 0L && bytes != response.contentLength))
                     throw java.io.IOException("Incomplete download: " + bytes + " of " + response.contentLength)
-                OriginalPayloadVerifier.verify(media.kind,bytes,signature,signatureSize)
+                val specialistFormat=if(media.kind==MediaKind.FILE)
+                    AdaptiveFileFormat.fromMime(media.mimeHint)
+                        ?:throw AdapterException("Unknown specialist original format") else null
+                if(specialistFormat==null)OriginalPayloadVerifier.verify(media.kind,bytes,signature,signatureSize)
                 if (media.source == SourceId.ADAPTIVE) AdaptiveProviderTransport.verifyFile(file, media)
                 // A download endpoint may be extensionless or claim
                 // application/octet-stream/force-download. File naming must
                 // follow the verified container, never the URL path.
-                val detected=OriginalPayloadVerifier.detectedMime(signature.copyOf(signatureSize))
+                val detected=specialistFormat?.mime?:OriginalPayloadVerifier.detectedMime(signature.copyOf(signatureSize))
                     ?:throw AdapterException("Verified original MIME unavailable")
                 val declared=chooseMime(media,response.contentType,dispositionName,response.finalUrl)
                 val mime=if(detected=="video/mp4"&&declared=="video/quicktime")declared else detected
-                val ext=extensionFor(mime,dispositionName?:response.finalUrl,media.kind)
+                val ext=specialistFormat?.extension?:extensionFor(mime,dispositionName?:response.finalUrl,media.kind)
                 val filename=FlatStoragePolicy.filename(media,ext)
                 val primary=StagedFile(file,filename,mime,bytes,
                     digest.digest().joinToString(""){byte->"%02x".format(byte)},
