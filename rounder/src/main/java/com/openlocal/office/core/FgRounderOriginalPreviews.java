@@ -126,7 +126,7 @@ public final class FgRounderOriginalPreviews {
         int remaining=MAX_ENCODED_BYTES,n;
         while(remaining>0&&(n=input.read(block,0,Math.min(block.length,remaining)))!=-1){
             if(Thread.currentThread().isInterrupted())throw new java.io.InterruptedIOException();
-            if(n==0)continue;
+            if(n==0)throw new IOException("Incomplete zero-length preview read");
             output.write(block,0,n);
             remaining-=n;
         }
@@ -148,6 +148,7 @@ public final class FgRounderOriginalPreviews {
                 if(ratio<1.0)decoder.setTargetSize(Math.max(1,(int)Math.floor(width*ratio)),
                     Math.max(1,(int)Math.floor(height*ratio)));
                 decoder.setAllocator(ImageDecoder.ALLOCATOR_SOFTWARE);
+                decoder.setOnPartialImageListener(error->false);
             });
     }
     /** Exact source-derived preview; never substitute an unrelated thumbnail. */
@@ -181,19 +182,22 @@ public final class FgRounderOriginalPreviews {
         }
     }
     private FgDerivedPreviewCache.Produced produce(String path,long size,long modified,String objectId,
-            String parent,int page,boolean allowOriginal)throws Exception{
+            String parent,int page,boolean allowOriginal,Bitmap retainedQuick)throws Exception{
         String scope=cloud.metadataScope();cloud.requireScope(scope);
         boolean still=FgTeraboxClient.image(path)&&!path.toLowerCase(Locale.ROOT).endsWith(".gif");
         boolean video=FgRounderVideoPreviews.isVideo(path);
         String revision=modified>0&&size>=0?
             FgDerivedPreviewCache.identity("0".equals(objectId)?"":objectId,Long.toString(size),
                 Long.toString(FgCloudRevision.canonicalMillis(modified))):"";
-        Bitmap quick=null;
+        // A visible upgrade must reuse the attributable already cached
+        // server preview, not fetch it again. Own any bitmap we may recycle.
+        Bitmap quick=retainedQuick==null||retainedQuick.isRecycled()?null:
+            retainedQuick.copy(Bitmap.Config.ARGB_8888,false);
         boolean versioned=modified>0&&size>=0;
         String upgradeIdentity=previewIdentity(scope,path,objectId,size,modified,true);
         long retryAt=0L;
         try{
-            for(int attempt=0;attempt<2;attempt++){
+            for(int attempt=0;quick==null&&attempt<2;attempt++){
                 try(InputStream thumbnail=cloud.openVersionedThumbnail(path,parent,page,revision)){
                     quick=decodePreview(thumbnail);
                     if(video&&!FgRounderVideoPreviews.usableFrame(quick)){
@@ -277,7 +281,7 @@ public final class FgRounderOriginalPreviews {
             else{
                 boolean sourceAllowed=!onlyQuick;
                 result=FgDerivedPreviewCache.load(context,sourceAllowed?fullIdentity:quickIdentity,
-                    ()->produce(path,size,modified,objectId,parent,page,sourceAllowed),!sourceAllowed);
+                    ()->produce(path,size,modified,objectId,parent,page,sourceAllowed,quick),!sourceAllowed);
             }
         }
         cloud.requireScope(scope);return result;
@@ -293,8 +297,9 @@ public final class FgRounderOriginalPreviews {
         if(result==null){
             Bitmap quick=allowOriginal?FgDerivedPreviewCache.loadCached(context,quickIdentity):null;
             boolean sourceAllowed=allowOriginal&&!hd(quick)&&!upgradeDeferred(fullIdentity);
-            result=FgDerivedPreviewCache.open(context,sourceAllowed?fullIdentity:quickIdentity,
-                ()->produce(path,size,modified,objectId,parent,page,sourceAllowed),!sourceAllowed);
+            if(!sourceAllowed&&quick!=null)result=FgDerivedPreviewCache.openCached(context,quickIdentity);
+            if(result==null)result=FgDerivedPreviewCache.open(context,sourceAllowed?fullIdentity:quickIdentity,
+                ()->produce(path,size,modified,objectId,parent,page,sourceAllowed,quick),!sourceAllowed);
         }
         try{cloud.requireScope(scope);return result;}catch(Exception changed){result.close();throw changed;}
     }

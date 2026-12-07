@@ -153,24 +153,10 @@ public final class FgDerivedPreviewCache {
         }
         return null;
     }
-    /** Only unverified, expiring representations are subject to a disk budget.
-     * Durable previews are never evicted by age, entry count or preferences. */
-    private static void pruneTemporary(Context context,File directory,File keep){
-        File[] files=directory.listFiles((d,n)->n.endsWith(".webp")||n.endsWith(".part"));
-        if(files==null)return;
-        Arrays.sort(files,Comparator.comparingLong(File::lastModified).reversed());
-        long used=keep.length();int count=1;
-        for(File f:files){
-            if(f.equals(keep))continue;
-            if(f.getName().endsWith(".part")){f.delete();continue;}
-            String[] parts=f.getName().split("\\.");
-            long expires;
-            try{expires=Long.parseLong(parts[1]);}catch(RuntimeException invalid){continue;}
-            if(expires==0)continue;
-            if(!current(expires)||count>=1200||used+f.length()>budget(context)){
-                if(f.delete())evictions.incrementAndGet();
-            }else{used+=f.length();count++;}
-        }
+    /** Enforce the configured per-shard capacity on actual committed
+     * representations. Valid durable previews do not expire by age. */
+    private static void pruneShard(Context context,File directory,File keep){
+        evictions.addAndGet(FgDerivedPreviewRetention.prune(directory,keep,budget(context),System.currentTimeMillis()));
     }
     private static void requireCapacity(File directory)throws IOException{
         if(directory.getUsableSpace()<FREE_RESERVE+MAX_ENCODED){
@@ -203,7 +189,7 @@ public final class FgDerivedPreviewCache {
             File target=new File(targetDir,key+"."+expires+"."+checksum(partial)+".webp");
             if(!partial.renameTo(target))throw new IOException("WebP preview atomic commit failed");
             writes.incrementAndGet();encodedBytes.addAndGet(target.length());
-            if(expires!=0)pruneTemporary(context,targetDir,target);
+            pruneShard(context,directory,target);
             return new Entry(target,expires);
         }finally{if(partial.exists())partial.delete();}
     }
@@ -263,6 +249,7 @@ public final class FgDerivedPreviewCache {
             File target=new File(bucket,key+".0."+checksum(old.file)+".webp");
             if(old.file.renameTo(target)){
                 migrations.incrementAndGet();
+                pruneShard(context,targetDir,target);
                 return new Entry(target,0);
             }
         }catch(InterruptedIOException interrupted){throw interrupted;}
@@ -306,6 +293,16 @@ public final class FgDerivedPreviewCache {
         return underFileLock(generationLock,generationFile,()->{
             T raced=lookup(context,key,alias,reader);
             if(raced!=null)return raced;
+            // Reclaim only disposable derived representations on low disk.
+            // Never strand a warm cache hit behind the write-capacity gate.
+            if(directory.getUsableSpace()<FREE_RESERVE+MAX_ENCODED){
+                underFileLock(locks[shard],shardFile,()->{
+                    long shortage=Math.max(0,FREE_RESERVE+MAX_ENCODED-directory.getUsableSpace());
+                    evictions.addAndGet(FgDerivedPreviewRetention.prune(directory,null,
+                        Math.max(0,budget(context)-shortage),System.currentTimeMillis()));
+                    return null;
+                });
+            }
             requireCapacity(directory);
             Semaphore admission=quick?thumbnailDecoders:decoders;
             admission.acquire();
