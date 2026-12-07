@@ -17,7 +17,7 @@ class NexusIncomingFileActivity:ComponentActivity(){
     override fun onCreate(savedInstanceState:Bundle?){
         super.onCreate(savedInstanceState)
         val uri=intent?.data
-        if(intent?.action!=Intent.ACTION_VIEW||uri?.scheme!="content"){
+        if(intent?.action!=Intent.ACTION_VIEW||uri==null||uri.scheme!="content"){
             finish();return
         }
         val progress=android.widget.ProgressBar(this)

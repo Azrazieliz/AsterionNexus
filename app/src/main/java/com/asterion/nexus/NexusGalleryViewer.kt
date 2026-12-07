@@ -44,6 +44,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.composed
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.asImageBitmap
@@ -286,10 +287,11 @@ internal fun NexusGalleryDialog(
 
 /** A single-pointer cross-axis gesture reveals metadata without taking the
  * reading-axis scroll or a zoom gesture. System gesture edges remain free. */
-internal fun Modifier.nexusMetadataGesture(horizontalBrowsing:Boolean,enabled:Boolean,onReveal:()->Unit):Modifier {
-    if(!enabled)return this
-    return this.semantics{customActions=listOf(CustomAccessibilityAction("Show file metadata"){onReveal();true})}
-        .pointerInput(horizontalBrowsing,onReveal){
+internal fun Modifier.nexusMetadataGesture(horizontalBrowsing:Boolean,enabled:Boolean,onReveal:()->Unit):Modifier = composed {
+    val reveal by rememberUpdatedState(onReveal)
+    if(!enabled)return@composed this
+    this.semantics{customActions=listOf(CustomAccessibilityAction("Show file metadata"){reveal();true})}
+        .pointerInput(horizontalBrowsing){
             awaitEachGesture{
                 val down=awaitFirstDown(requireUnconsumed=false,pass=PointerEventPass.Initial)
                 val edge=24.dp.toPx()
@@ -304,7 +306,7 @@ internal fun Modifier.nexusMetadataGesture(horizontalBrowsing:Boolean,enabled:Bo
                     val along=kotlin.math.abs(if(horizontalBrowsing)offset.x else offset.y)
                     if(along>24.dp.toPx()&&along>=cross)break
                     if(cross>64.dp.toPx()&&cross>along*1.5f&&change.pressed){
-                        change.consume();onReveal();break
+                        change.consume();reveal();break
                     }
                 }while(event.changes.any{it.pressed})
             }

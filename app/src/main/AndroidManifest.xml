@@ -130,8 +130,7 @@
                 <data android:mimeType="application/zip"/>
                 <data android:mimeType="application/vnd.comicbook+zip"/>
                 <data android:mimeType="application/vnd.comicbook-rar"/>
-                <data android:mimeType="application/vnd.rar"/>
-                <data android:mimeType="application/x-rar-compressed"/>
+                <data android:mimeType="application/x-cbr"/>
                 <data android:mimeType="application/msword"/>
                 <data android:mimeType="application/vnd.ms-excel"/>
                 <data android:mimeType="application/vnd.openxmlformats-officedocument.wordprocessingml.document"/>

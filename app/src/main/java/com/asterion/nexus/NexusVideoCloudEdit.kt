@@ -27,7 +27,7 @@ object NexusVideoCloudEdit{
         }
         val inferred=if(assemble)NexusEpisodeOrder.plan(files.map{it.name()}) else null
         val ordered=if(inferred?.recognized==true)inferred.indices.map{files[it]} else files
-        val title=if(assemble)inferred?.title?:files.first().name().substringBeforeLast('.')+" — compilation" else files.first().name()
+        val title=if(assemble)inferred?.title?:"Assembled episodes" else files.first().name()
         fun prepare(autoExport:Boolean){
                 val stop=AtomicBoolean(false)
                 val dialog=AlertDialog.Builder(a).setTitle("Verifying video").setMessage("Checking cloud identity…").setCancelable(false).setNegativeButton("Stop",null).show()

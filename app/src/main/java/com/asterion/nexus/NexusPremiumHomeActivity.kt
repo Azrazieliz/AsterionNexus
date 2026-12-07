@@ -172,7 +172,7 @@ class NexusPremiumHomeActivity : ComponentActivity() {
             runCatching{contentResolver.takePersistableUriPermission(uri,Intent.FLAG_GRANT_READ_URI_PERMISSION)}
             // Metadata queries on document providers may block; the same
             // bounded lifecycle dispatch is used by external file opening.
-            NexusIncomingFileActivity.openSelected(this,uri,null){message->error=message}
+            NexusIncomingFileActivity.openSelected(this,uri,null,onFailure={message->error=message})
         }
     }
 

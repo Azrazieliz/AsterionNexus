@@ -116,9 +116,25 @@ internal fun NexusLibraryHome(
         }catch(cancelled:CancellationException){throw cancelled}catch(_:Exception){emptyList()}
     }
     val downloadActivity by produceState<Map<String,com.azrael.pixivdumpsync.UnifiedDownloadsUi.NexusQueueTotals>>(emptyMap(),refresh,resumeEpoch){
-        value=try{
-            kotlinx.coroutines.runInterruptible(Dispatchers.IO){com.azrael.pixivdumpsync.UnifiedDownloadsUi.totalsForNexus(activity)}
-        }catch(cancelled:CancellationException){throw cancelled}catch(_:Exception){emptyMap()}
+        // Coalesce the existing cross-process invalidation signal rather than
+        // rebuild Home at every transfer byte checkpoint.
+        val updates=kotlinx.coroutines.channels.Channel<Unit>(kotlinx.coroutines.channels.Channel.CONFLATED)
+        val observer=object:android.database.ContentObserver(android.os.Handler(android.os.Looper.getMainLooper())){
+            override fun onChange(selfChange:Boolean){updates.trySend(Unit)}
+        }
+        try{
+            activity.contentResolver.registerContentObserver(
+                com.azrael.pixivdumpsync.DownloadStateSignals.uri(activity),false,observer)
+            updates.trySend(Unit)
+            for(signal in updates){
+                value=try{
+                    kotlinx.coroutines.runInterruptible(Dispatchers.IO){com.azrael.pixivdumpsync.UnifiedDownloadsUi.totalsForNexus(activity)}
+                }catch(cancelled:CancellationException){throw cancelled}catch(_:Exception){emptyMap()}
+                kotlinx.coroutines.delay(2000L)
+            }
+        }finally{
+            updates.close();runCatching{activity.contentResolver.unregisterContentObserver(observer)}
+        }
     }
     val reading by produceState(emptyList<NexusRegistry.Continuation>(), refresh, continuation,resumeEpoch) {
         value = if (continuation) withContext(Dispatchers.IO) {

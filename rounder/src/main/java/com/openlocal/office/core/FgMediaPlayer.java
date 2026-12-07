@@ -590,7 +590,7 @@ public final class FgMediaPlayer implements AutoCloseable {
                     // state listener. A late completion must not navigate
                     // after the owner has sought, switched files or closed.
                     root.post(()->{
-                        if(closed||!completed||!endHandled||player.getPlaybackState()!=Player.STATE_ENDED)return;
+                        if(closed||!completed||!endHandled||!player.getPlayWhenReady()||player.getPlaybackState()!=Player.STATE_ENDED)return;
                         if(modeAtEnd==1){
                             if(player.isCommandAvailable(Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM)){
                                 requestSeek(0);player.play();
