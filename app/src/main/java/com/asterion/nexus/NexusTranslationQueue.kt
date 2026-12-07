@@ -22,16 +22,22 @@ class NexusTranslationQueue(context:Context){
     private val app=context.applicationContext
     private val registry=NexusRegistry(app)
     private val lore=NexusLoreStore(app)
-    private class DB(c:Context):SQLiteOpenHelper(c,"nexus_translation_v1.db",null,1){
+    private class DB(c:Context):SQLiteOpenHelper(c,"nexus_translation_v1.db",null,2){
         override fun onCreate(db:SQLiteDatabase){
-            db.execSQL("CREATE TABLE jobs(sha TEXT PRIMARY KEY,mime TEXT NOT NULL,language TEXT NOT NULL,state TEXT NOT NULL,error TEXT,next INTEGER NOT NULL DEFAULT 0,total INTEGER NOT NULL DEFAULT 0,model TEXT,output TEXT,updated INTEGER NOT NULL)")
+            db.execSQL("CREATE TABLE jobs(sha TEXT PRIMARY KEY,mime TEXT NOT NULL,language TEXT NOT NULL,state TEXT NOT NULL,error TEXT,next INTEGER NOT NULL DEFAULT 0,total INTEGER NOT NULL DEFAULT 0,model TEXT,output TEXT,updated INTEGER NOT NULL,run_token TEXT)")
             db.execSQL("CREATE INDEX translation_pending ON jobs(state,updated)")
         }
-        override fun onUpgrade(db:SQLiteDatabase,old:Int,new:Int){error("No destructive migration")}
+        override fun onUpgrade(db:SQLiteDatabase,old:Int,new:Int){
+            require(old==1&&new==2){"Unsupported translation schema migration"}
+            db.execSQL("ALTER TABLE jobs ADD COLUMN run_token TEXT")
+        }
     }
-    private data class Work(val sha:String,val mime:String,val language:String,val next:Int,val model:String?)
+    private data class Work(val sha:String,val mime:String,val language:String,val next:Int,val model:String?,val token:String)
     companion object{
         const val JOB_ID=28173
+        // The JobService may be recreated while its previous native inference
+        // is unwinding. One process-local writer owns checkpoint files at a time.
+        private val runLock=java.util.concurrent.locks.ReentrantLock(true)
         internal fun language(text:String):String?{
             var kana=0;var hangul=0;var han=0
             text.codePoints().forEach{c->
@@ -114,7 +120,7 @@ class NexusTranslationQueue(context:Context){
                 if(c.moveToFirst()&&c.getString(1)!="und"&&(NexusRasterEdition.supports(c.getString(0))||c.getString(0)==NexusDocxEdition.MIME))
                     db.execSQL("UPDATE jobs SET state='queued',error=NULL,updated=? WHERE sha=? AND state='blocked_layout'",arrayOf(System.currentTimeMillis(),sha))
             }
-            db.execSQL("UPDATE jobs SET state='queued',error=NULL,updated=? WHERE sha=? AND language IN ('ja','ko') AND state IN ('blocked_engine','failed','paused','waiting_remote')",arrayOf(System.currentTimeMillis(),sha))
+            db.execSQL("UPDATE jobs SET state='queued',error=NULL,run_token=NULL,updated=? WHERE sha=? AND language IN ('ja','ko') AND state IN ('blocked_engine','failed','paused','waiting_remote')",arrayOf(System.currentTimeMillis(),sha))
         }
         finally{helper.close()}
         schedule()
@@ -129,34 +135,52 @@ class NexusTranslationQueue(context:Context){
     }
     fun regenerate(sha:String){
         val helper=DB(app)
-        try{helper.writableDatabase.execSQL("UPDATE jobs SET state='queued',next=0,total=0,model=NULL,output=NULL,error=NULL,updated=? WHERE sha=? AND language IN ('ja','ko') AND state NOT IN ('running','queued')",arrayOf(System.currentTimeMillis(),sha))}
+        try{helper.writableDatabase.execSQL("UPDATE jobs SET state='queued',next=0,total=0,model=NULL,output=NULL,error=NULL,run_token=NULL,updated=? WHERE sha=? AND language IN ('ja','ko') AND state NOT IN ('running','queued')",arrayOf(System.currentTimeMillis(),sha))}
         finally{helper.close()}
         schedule()
     }
     fun pause(sha:String){
         val helper=DB(app)
-        try{helper.writableDatabase.execSQL("UPDATE jobs SET state='paused',updated=? WHERE sha=? AND state IN ('queued','running')",arrayOf(System.currentTimeMillis(),sha))}
+        try{helper.writableDatabase.execSQL("UPDATE jobs SET state='paused',run_token=NULL,updated=? WHERE sha=? AND state IN ('queued','running')",arrayOf(System.currentTimeMillis(),sha))}
         finally{helper.close()}
     }
-    private fun pending():Work?{
+    private fun hasPending():Boolean{
         val helper=DB(app)
-        try{val db=helper.writableDatabase
-            db.execSQL("UPDATE jobs SET state='deferred_language',error='Chinese translation deferred' WHERE language='zh' AND state<>'draft_verified'")
-            db.rawQuery("SELECT sha,mime,language,next,model FROM jobs WHERE language IN ('ja','ko') AND state IN ('queued','running') ORDER BY updated ASC LIMIT 1",null).use{c->
-            return if(c.moveToFirst())Work(c.getString(0),c.getString(1),c.getString(2),c.getInt(3),c.getString(4))else null
-        }}finally{helper.close()}
-    }
-    private fun paused(sha:String):Boolean{
-        val helper=DB(app)
-        try{helper.readableDatabase.rawQuery("SELECT state FROM jobs WHERE sha=?",arrayOf(sha)).use{return !it.moveToFirst()||it.getString(0)=="paused"}}
+        try{return helper.readableDatabase.rawQuery("SELECT 1 FROM jobs WHERE language IN ('ja','ko') AND state IN ('queued','running') LIMIT 1",null).use{it.moveToFirst()}}
         finally{helper.close()}
     }
-    private fun update(sha:String,state:String,error:String?=null,next:Int?=null,total:Int?=null,model:String?=null,output:String?=null){
+    private fun claim():Work?{
+        val helper=DB(app)
+        try{
+            val db=helper.writableDatabase
+            db.beginTransaction()
+            try{
+                db.execSQL("UPDATE jobs SET state='deferred_language',error='Chinese translation deferred',run_token=NULL WHERE language='zh' AND state<>'draft_verified'")
+                val token=java.util.UUID.randomUUID().toString()
+                val job=db.rawQuery("SELECT sha,mime,language,next,model FROM jobs WHERE language IN ('ja','ko') AND state IN ('queued','running') ORDER BY updated ASC LIMIT 1",null).use{c->
+                    if(c.moveToFirst())Work(c.getString(0),c.getString(1),c.getString(2),c.getInt(3),c.getString(4),token)else null
+                }
+                if(job!=null){
+                    check(db.update("jobs",ContentValues().apply{put("state","running");put("run_token",token);put("updated",System.currentTimeMillis())},
+                        "sha=? AND state IN ('queued','running')",arrayOf(job.sha))==1){"Translation claim changed"}
+                }
+                db.setTransactionSuccessful()
+                return job
+            }finally{db.endTransaction()}
+        }finally{helper.close()}
+    }
+    private fun owns(job:Work):Boolean{
+        val helper=DB(app)
+        try{return helper.readableDatabase.rawQuery("SELECT 1 FROM jobs WHERE sha=? AND state='running' AND run_token=?",arrayOf(job.sha,job.token)).use{it.moveToFirst()}}
+        finally{helper.close()}
+    }
+    private fun update(job:Work,state:String,error:String?=null,next:Int?=null,total:Int?=null,model:String?=null,output:String?=null):Boolean{
         val helper=DB(app)
         try{val row=ContentValues().apply{
             put("state",state);put("error",error);put("updated",System.currentTimeMillis())
             next?.let{put("next",it)};total?.let{put("total",it)};model?.let{put("model",it)};output?.let{put("output",it)}
-        };helper.writableDatabase.update("jobs",row,"sha=? AND state<>'paused'",arrayOf(sha))}
+            if(state!="running")putNull("run_token")
+        };return helper.writableDatabase.update("jobs",row,"sha=? AND state='running' AND run_token=?",arrayOf(job.sha,job.token))==1}
         finally{helper.close()}
     }
     private fun utf8(bytes:ByteArray):String=Charsets.UTF_8.newDecoder()
@@ -165,7 +189,7 @@ class NexusTranslationQueue(context:Context){
     private fun translated(text:String,engine:NexusMarianEngine,memory:NexusLoreStore.Snapshot,stop:()->Boolean):String{
         return NexusTranslationParagraphs.translate(text, engine::fitsContext) { passage ->
             checkStop(stop)
-            lore.translate(memory, engine.identity + ":paragraph-v1", passage) { engine.translate(passage, stop) }
+            lore.translate(memory, engine.identity + ":paragraph-v2", passage) { engine.translate(passage, stop) }
         }
     }
     private fun atomicText(file:File,text:String){
@@ -184,7 +208,7 @@ class NexusTranslationQueue(context:Context){
         for(i in p.next until limit){
             checkStop(stop)
             atomicText(File(work,"part-"+i),translated(paragraphs[i],engine,memory,stop))
-            update(p.sha,"running",next=i+1,total=paragraphs.size,model=p.model)
+            update(p,"running",next=i+1,total=paragraphs.size,model=p.model)
         }
         if(limit<paragraphs.size)return null
         val out=File(work,"edition.txt")
@@ -239,7 +263,7 @@ class NexusTranslationQueue(context:Context){
                     if(hasCjk(value))node.text(translated(value,engine,memory,stop))
                 }
                 atomicText(File(work,"part-"+i),doc.outerHtml())
-                update(p.sha,"running",next=i+1,total=content.size,model=p.model)
+                update(p,"running",next=i+1,total=content.size,model=p.model)
             }
             if(limit<content.size)return null
             val out=File(work,"edition.epub")
@@ -274,34 +298,46 @@ class NexusTranslationQueue(context:Context){
         }
     }
     fun next(stop:AtomicBoolean):Boolean{
-        val job=pending()?:return false
-        val shouldStop={stop.get()||Thread.currentThread().isInterrupted||paused(job.sha)}
+        if(stop.get())return false
+        if(!runLock.tryLock())return true
+        try{return processNext(stop)}finally{runLock.unlock()}
+    }
+    private fun processNext(stop:AtomicBoolean):Boolean{
+        if(stop.get()||Thread.currentThread().isInterrupted)return false
+        val job=claim()?:return false
+        val shouldStop={stop.get()||Thread.currentThread().isInterrupted||!owns(job)}
         val item=registry.find(job.sha)
-        if(item==null){update(job.sha,"failed","Verified source missing");return pending()!=null}
-        val engine=try{NexusMarianEngine.open(app,job.language)}
-        catch(e:Exception){update(job.sha,"blocked_engine","Pinned offline model unavailable or failed initialization");return pending()!=null}
-        catch(e:LinkageError){update(job.sha,"blocked_engine","Native tokenizer unavailable");return pending()!=null}
+        if(item==null){update(job,"failed","Verified source missing");return hasPending()}
+        val engine=try{
+            checkStop(shouldStop)
+            NexusMarianEngine.open(app,job.language)
+        }
+        catch(e:InterruptedException){update(job,"queued","Interrupted safely; will resume");return hasPending()}
+        catch(e:InterruptedIOException){update(job,"queued","Interrupted safely; will resume");return hasPending()}
+        catch(e:Exception){update(job,"blocked_engine","Pinned offline model unavailable or failed initialization");return hasPending()}
+        catch(e:LinkageError){update(job,"blocked_engine","Native tokenizer unavailable");return hasPending()}
         try{engine.use{
             checkStop(shouldStop)
             NexusCloudRetention.requireProcessingSource(app,item)
             val memory=lore.snapshot(job.sha)
-            val revision=engine.identity+":lore-v1:"+memory.policy+(if(NexusComicEdition.supports(job.mime))":comic-paragraph-v2" else ":prose-paragraph-v3")
+            val revision=engine.identity+":lore-v1:"+memory.policy+(if(NexusComicEdition.supports(job.mime))":comic-paragraph-v3" else ":prose-paragraph-v4")
             // Revision-specific checkpoints prevent mixing old terminology or old layouts.
             val current=if(job.model==revision)job else job.copy(next=0,model=revision)
             val work=File(app.noBackupFilesDir,"nexus-translations/"+job.sha+"/"+NexusLorePolicy.digest(revision)).apply{check(isDirectory||mkdirs()||isDirectory)}
-            update(job.sha,"running",next=current.next,model=revision)
+            checkStop(shouldStop)
+            if(!update(job,"running",next=current.next,model=revision))return hasPending()
             val output=when(job.mime){
                 "text/plain","application/epub+zip",NexusDocxEdition.MIME->
                     NexusCloudRetention.processingFile(app,item,shouldStop).use{input->
                         when(job.mime){
                             "text/plain"->txt(input.file,work,current,engine,memory,shouldStop)
                             "application/epub+zip"->epub(input.file,work,current,engine,memory,shouldStop)
-                            else->NexusDocxEdition.step(input.file,work,current.next,job.sha,revision,shouldStop,{translated(it,engine,memory,shouldStop)},{next,total->update(job.sha,"running",next=next,total=total,model=revision)})
+                            else->NexusDocxEdition.step(input.file,work,current.next,job.sha,revision,shouldStop,{translated(it,engine,memory,shouldStop)},{next,total->update(job,"running",next=next,total=total,model=revision)})
                         }
                     }
-                "application/pdf"->NexusPdfTextEdition.step(app,item,work,current.next,job.language,revision,shouldStop,{translated(it,engine,memory,shouldStop)},{next,total->update(job.sha,"running",next=next,total=total,model=revision)})
-                else->if(NexusComicEdition.supports(job.mime))NexusComicEdition.step(app,item,work,current.next,job.language,revision,shouldStop,{translated(it,engine,memory,shouldStop)},{next,total->update(job.sha,"running",next=next,total=total,model=revision)})
-                    else if(NexusRasterEdition.supports(job.mime))NexusRasterEdition.step(app,item,work,current.next,job.language,revision,shouldStop,{translated(it,engine,memory,shouldStop)},{next,total->update(job.sha,"running",next=next,total=total,model=revision)}) else error("Unsupported layout adapter")
+                "application/pdf"->NexusPdfTextEdition.step(app,item,work,current.next,job.language,revision,shouldStop,{translated(it,engine,memory,shouldStop)},{next,total->update(job,"running",next=next,total=total,model=revision)})
+                else->if(NexusComicEdition.supports(job.mime))NexusComicEdition.step(app,item,work,current.next,job.language,revision,shouldStop,{translated(it,engine,memory,shouldStop)},{next,total->update(job,"running",next=next,total=total,model=revision)})
+                    else if(NexusRasterEdition.supports(job.mime))NexusRasterEdition.step(app,item,work,current.next,job.language,revision,shouldStop,{translated(it,engine,memory,shouldStop)},{next,total->update(job,"running",next=next,total=total,model=revision)}) else error("Unsupported layout adapter")
             }
             if(output!=null){
                 checkStop(shouldStop)
@@ -316,23 +352,29 @@ class NexusTranslationQueue(context:Context){
                 require(registry.verifyOriginal(edition))
                 registry.linkDerivative(edition.sha256,item.sha256,"translated_from",revision)
                 val review=if(NexusComicEdition.supports(job.mime))ZipFile(output).use{zip->val report=org.json.JSONObject(zip.getInputStream(zip.getEntry("nexus-review.json")).bufferedReader().use{it.readText()});"Lettering draft: "+report.getInt("replaced_bubbles")+" bubbles replaced; "+report.getInt("unresolved")+" unresolved records; visual QA required"} else "English draft; native fidelity and layout QA pending"
-                update(job.sha,"draft_verified",review,output=edition.sha256)
+                checkStop(shouldStop)
+                // A stale invocation must not publish or remove checkpoints
+                // belonging to a newer resume of the same original.
+                if(!update(job,"draft_verified",review,output=edition.sha256))return hasPending()
                 // Publish the independent, visibly labelled draft through the
                 // established verified cloud ledger. This is not a quality
                 // acceptance claim and never overwrites the original edition.
                 NexusCloudPublication.enqueueIfConnected(app,edition)
                 work.deleteRecursively()
-            }else update(job.sha,"queued")
-        }}catch(e:InterruptedException){update(job.sha,"queued","Interrupted safely; will resume")}
-        catch(e:InterruptedIOException){update(job.sha,"queued","Interrupted safely; will resume")}
-        catch(e:NexusCloudRetention.SourceUnavailable){update(job.sha,"waiting_remote","Waiting for the verified TeraBox original")}
+            }else update(job,"queued")
+        }}catch(e:InterruptedException){update(job,"queued","Interrupted safely; will resume")}
+        catch(e:InterruptedIOException){update(job,"queued","Interrupted safely; will resume")}
+        catch(e:NexusCloudRetention.SourceUnavailable){update(job,"waiting_remote","Waiting for the verified TeraBox original")}
         catch(e:OutOfMemoryError){
             // Preserve the last completed page/checkpoint instead of losing
             // the entire worker. Do not retry the same allocation in a loop.
-            update(job.sha,"failed","Insufficient working memory for this page; original and completed checkpoints retained")
+            update(job,"failed","Insufficient working memory for this page; original and completed checkpoints retained")
             return false
         }
-        catch(e:Exception){update(job.sha,"failed",e.message?.take(160)?:e.javaClass.simpleName)}
-        return pending()!=null
+        catch(e:Exception){
+            if(shouldStop())update(job,"queued","Interrupted safely; will resume")
+            else update(job,"failed",e.message?.take(160)?:e.javaClass.simpleName)
+        }
+        return hasPending()
     }
 }
