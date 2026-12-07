@@ -183,6 +183,7 @@ object AsterionAccountPanels {
         val options=ui.action(a,"Options",false){}
         primary.addView(options,LinearLayout.LayoutParams(-2,-2))
         add(a,account,primary)
+        if(connected)PixivUnifiedFeatures.importControl(a,account,refresh)
         val advanced=LinearLayout(a).apply{orientation=LinearLayout.VERTICAL;visibility=View.GONE}
         var prepared=false
         fun prepareAccountOptions(){
@@ -249,7 +250,7 @@ object AsterionAccountPanels {
             }
         }
         showSection(panelState.feedExpanded)
-        if(artists.isEmpty())add(a,artistList,ui.text(a,"No tracked artists. Add an artist from Options.",13f,ui.secondary))
+        if(artists.isEmpty())add(a,artistList,ui.text(a,"No followed artists imported",13f,ui.secondary))
         val pixivUi=a.getSharedPreferences("asterion_pixiv_unified",0)
         val page=snapshot.page
         val pages=((page.total-1).coerceAtLeast(0)/page.size)+1
@@ -284,32 +285,9 @@ object AsterionAccountPanels {
             }
             profile.addView(ui.text(a,artist.label?.takeIf{it.isNotBlank()}
                 ?: "Artist ${artist.userId}",16f,ui.white,true))
-            profile.addView(ui.text(a,"Pixiv ID ${artist.userId}",
-                12f,ui.secondary),ui.lp(a,4))
             head.addView(profile,LinearLayout.LayoutParams(0,-2,1f))
             c.addView(head)
-            val artworks=ArtworkPreviewCodec.decode(artist.previewJson)
-            if(artworks.isNotEmpty()){
-                val strip=LinearLayout(a).apply{orientation=LinearLayout.HORIZONTAL}
-                for(art in artworks.take(5)){
-                    val thumb=ImageView(a).apply{
-                        scaleType=ImageView.ScaleType.CENTER_CROP
-                        setBackgroundColor(ui.raised)
-                        contentDescription=art.title
-                    }
-                    strip.addView(thumb,LinearLayout.LayoutParams(ui.px(a,85),ui.px(a,85))
-                        .apply{rightMargin=ui.px(a,7)})
-                    RemoteImageLoader.load(a,thumb,art.thumbnailUrl,
-                        "https://www.pixiv.net/artworks/${art.id}")
-                }
-                c.addView(HorizontalScrollView(a).apply{
-                    isHorizontalScrollBarEnabled=false;addView(strip)
-                },ui.lp(a,9))
-            }
-            add(a,c,ui.text(a,
-                "ID ${artist.userId} · ${artist.archiveStatus}"+
-                (if(artist.knownTotal>0)" · ${artist.knownTotal} artworks" else ""),
-                12f,ui.secondary),3)
+            PixivUnifiedFeatures.artworkStrip(a,c,artist)
             if(!artist.lastError.isNullOrBlank())
                 add(a,c,ui.text(a,artist.lastError.take(130),12f,ui.danger),5)
             val artistActions=LinearLayout(a).apply{orientation=LinearLayout.VERTICAL;visibility=View.GONE}

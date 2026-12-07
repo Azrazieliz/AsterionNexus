@@ -186,6 +186,20 @@ class AppDb(context: Context) : SQLiteOpenHelper(context.applicationContext, "pi
         )
     }
 
+    /** Import only this verified page. Existing artist settings, archive
+     * cursors and previously acquired originals are retained. */
+    fun mergeFollowedArtists(page:List<PixivApi.UserProfile>){
+        val db=writableDatabase
+        db.beginTransactionNonExclusive()
+        try{
+            page.forEach{artist->
+                addArtist(artist.userId,artist.name,avatarUrl=artist.imageUrl,
+                    previewJson=artist.previews.takeIf{it.isNotEmpty()}?.let(ArtworkPreviewCodec::encode))
+            }
+            db.setTransactionSuccessful()
+        }finally{db.endTransaction()}
+    }
+
     fun updateArtistIdentity(
         userId: String,
         label: String?,

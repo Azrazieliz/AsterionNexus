@@ -21,7 +21,13 @@ import java.util.concurrent.atomic.AtomicBoolean
 internal object PixivUnifiedFeatures {
     private val ui=NocturneDesign
     private val importing=AtomicBoolean(false)
+    private val stopImport=AtomicBoolean(false)
+    @Volatile private var importStatus=""
     private val feedLoading=AtomicBoolean(false)
+    @Volatile private var feedAccount=""
+    @Volatile private var feedAttempted=false
+    @Volatile private var feedProblem=""
+    private val artistPreviews=java.util.concurrent.Executors.newFixedThreadPool(2)
     private val savedCopies=LatestSuggestionWork()
     @Volatile private var feedPreview:List<PixivApi.ArtworkPreview> = emptyList()
 
@@ -143,39 +149,34 @@ internal object PixivUnifiedFeatures {
             }
         }
         p.addView(feedSwitch,ui.lp(a,7))
-        action(a,p,if(importing.get())"IMPORTING FOLLOWED ARTISTS..." else
-            "IMPORT ARTISTS I FOLLOW",false){
-            importFollows(a,refresh)
+        action(a,p,"Excluded Pixiv tags",false){editExcludedTags(a)}
+    }
+
+    /** Keep import accessible independently of the collapsed sync settings.
+     * Attached views observe real committed counts, not a blocking toast. */
+    fun importControl(a:Activity,p:LinearLayout,refresh:()->Unit){
+        val state=ui.text(a,importStatus,12f,ui.secondary)
+        val button=ui.action(a,"Import followed artists",false){
+            if(importing.get())stopImport.set(true)
+            else importFollows(a,refresh)
         }
-        pair(a,p,"EXCLUDED PIXIV TAGS","SYNC FOLLOWING NOW",
-            {editExcludedTags(a)},
-            {if(SessionStore.followingFeedEnabled(a))
-                service(a,SyncMode.LIVE,feedOnly=true)
-             else notice(a,"Enable the Pixiv Following feed first")})
-        pair(a,p,"TERABOX SETTINGS","CLOUD UPLOAD",
-            {TeraboxSettingsDialog.show(a)},
-            {
-                if(TeraboxSettings.enabled(a)&&TeraboxSettings.isConfigured(a)){
-                    val target=TeraboxSettings.session(a)
-                    if(target==null){notice(a,"Connect and enable the Open Platform target first");return@pair}
-                    kotlin.concurrent.thread(name="asterion-pixiv-cloud-queue"){
-                        runCatching{
-                            CloudUploadQueue(a.applicationContext).use{queue->
-                                FileStore.listArtworkFiles(a.applicationContext).forEach{
-                                    queue.enqueueAuthorized(it,target.scope,target.directory)
-                                }
-                            }
-                        }.onSuccess{a.runOnUiThread{service(a,SyncMode.CLOUD)}}
-                         .onFailure{a.runOnUiThread{notice(a,"Cloud queue: "+it.message)}}
-                    }
-                }else notice(a,"Configure and enable TeraBox first")
-            })
-        pair(a,p,"DIRECT TERABOX SETTINGS","UPLOAD NDUS QUEUE",
-            {NduSettingsDialog.show(a)},
-            {NduSettingsDialog.start(a)})
-        action(a,p,"QUEUE EXISTING PIXIV / COSPLAY FOR NDUS",false){
-            NduSettingsDialog.start(a,true)
+        p.addView(button,ui.lp(a,5))
+        p.addView(state,ui.lp(a,3))
+        val tick=object:Runnable{
+            override fun run(){
+                if(!state.isAttachedToWindow||a.isFinishing||a.isDestroyed)return
+                val active=importing.get()
+                button.text=if(active)"Stop import" else "Import followed artists"
+                state.text=importStatus
+                state.visibility=if(importStatus.isBlank())View.GONE else View.VISIBLE
+                state.postDelayed(this,450L)
+            }
         }
+        state.addOnAttachStateChangeListener(object:View.OnAttachStateChangeListener{
+            override fun onViewAttachedToWindow(view:View){state.post(tick)}
+            override fun onViewDetachedFromWindow(view:View){state.removeCallbacks(tick)}
+        })
+        if(state.isAttachedToWindow)state.post(tick)
     }
 
     private fun editExcludedTags(a:Activity){
@@ -200,33 +201,153 @@ internal object PixivUnifiedFeatures {
 
     private fun importFollows(a:Activity,refresh:()->Unit){
         if(!SessionStore.isLoggedIn(a)){notice(a,"Connect Pixiv first");return}
-        if(importing.get()){notice(a,"Follow import is already running");return}
-        AlertDialog.Builder(a).setTitle("Import artists followed on Pixiv?")
-            .setMessage("Add your actual followed accounts to the existing artist database. Existing artist records and downloaded artwork are retained.")
+        if(importing.get())return
+        AlertDialog.Builder(a).setTitle("Import followed Pixiv artists?")
+            .setMessage("Add your actual followed accounts. Existing records, settings and artwork are retained.")
             .setNegativeButton("Cancel",null)
             .setPositiveButton("Import"){_,_->
                 if(!importing.compareAndSet(false,true))return@setPositiveButton
+                stopImport.set(false)
+                importStatus="Reading your Pixiv Following list"
+                val app=a.applicationContext
                 kotlin.concurrent.thread(name="asterion-pixiv-follow-import"){
-                    var imported=0
+                    val committed=hashSetOf<String>()
                     val result=runCatching{
-                        val followed=PixivApi(a.applicationContext).followingUsers()
-                        AppDb(a.applicationContext).use{db->
-                            for(artist in followed){
-                                db.addArtist(artist.userId,artist.name,
-                                    avatarUrl=artist.imageUrl)
-                                imported++
-                            }
+                        val cookie=SessionStore.cookie(app)
+                        val api=PixivApi(app)
+                        AppDb(app).use{db->
+                            api.followingUsers({page,visibility,position,total->
+                                check(SessionStore.cookie(app)==cookie){"Pixiv account changed"}
+                                db.mergeFollowedArtists(page)
+                                committed.addAll(page.map{it.userId})
+                                val extent=if(total>=0)"$position / $total" else position.toString()
+                                importStatus="Saved ${committed.size} followed artists · "+
+                                    (if(visibility=="show")"public " else "private ")+extent
+                            },{stopImport.get()})
                         }
+                    }
+                    importStatus=when{
+                        result.isSuccess->"Imported ${committed.size} followed artists"
+                        stopImport.get()->"Import stopped · ${committed.size} accounts retained"
+                        else->"Import incomplete · ${committed.size} retained · "+(result.exceptionOrNull()?.message?:"request failed")
                     }
                     importing.set(false)
                     a.runOnUiThread{
                         if(a.isFinishing||a.isDestroyed)return@runOnUiThread
-                        result.onSuccess{notice(a,"Imported $imported followed artists; existing data preserved")}
-                            .onFailure{notice(a,"Pixiv follow import failed: "+it.message)}
+                        notice(a,importStatus)
                         refresh()
                     }
                 }
             }.show()
+    }
+
+    /** The artist page must show artworks before any download/backfill is
+     * started. Only visible cards with missing previews initiate a request. */
+    fun artworkStrip(a:Activity,p:LinearLayout,artist:ArtistRecord){
+        val strip=LinearLayout(a).apply{orientation=LinearLayout.HORIZONTAL}
+        val scroller=android.widget.HorizontalScrollView(a).apply{
+            isHorizontalScrollBarEnabled=false
+            addView(strip)
+        }
+        val state=ui.text(a,"",12f,ui.secondary)
+        p.addView(scroller,ui.lp(a,7))
+        p.addView(state,ui.lp(a,3))
+        fun display(items:List<PixivApi.ArtworkPreview>){
+            strip.removeAllViews()
+            for(art in items.filter{!it.thumbnailUrl.isNullOrBlank()}.take(5)){
+                val image=ImageView(a).apply{
+                    scaleType=ImageView.ScaleType.FIT_CENTER
+                    contentDescription=art.title.ifBlank{"Artwork "+art.id}
+                    setOnClickListener{showArtwork(a,art)}
+                }
+                strip.addView(image,LinearLayout.LayoutParams(ui.px(a,104),ui.px(a,126)).apply{
+                    rightMargin=ui.px(a,6)
+                })
+                RemoteImageLoader.load(a,image,art.thumbnailUrl,"https://www.pixiv.net/artworks/"+art.id)
+            }
+            scroller.visibility=if(strip.childCount>0)View.VISIBLE else View.GONE
+        }
+        val cached=ArtworkPreviewCodec.decode(artist.previewJson)
+        display(cached)
+        if(!ArtworkPreviewCodec.needsThumbnailRecovery(cached))return
+        if(!SessionStore.isLoggedIn(a)){
+            if(strip.childCount==0)state.text="Connect Pixiv to view artist artwork"
+            return
+        }
+        var task:java.util.concurrent.Future<*>?=null
+        var attempted=false
+        var generation=0
+        fun requestIfVisible(){
+            if(attempted||!p.isAttachedToWindow||a.isDestroyed||a.isFinishing)return
+            if(!p.getGlobalVisibleRect(android.graphics.Rect()))return
+            attempted=true
+            val token=++generation
+            val app=a.applicationContext
+            state.text="Loading artist artwork"
+            task=artistPreviews.submit{
+                val result=runCatching{
+                    val cookie=SessionStore.cookie(app)
+                    val found=PixivApi(app).userArtworkSnapshot(artist.userId,5,true)
+                    check(SessionStore.cookie(app)==cookie){"Pixiv account changed"}
+                    val actual=found.previews.filter{it.userId==artist.userId&&!it.thumbnailUrl.isNullOrBlank()}
+                    if(actual.isNotEmpty())AppDb(app).use{
+                        it.updateArtistPresentation(artist.userId,previewJson=ArtworkPreviewCodec.encode(actual))
+                    }
+                    actual to found.ids.isEmpty()
+                }
+                p.post{
+                    if(token!=generation||!p.isAttachedToWindow||a.isDestroyed)return@post
+                    result.onSuccess{(items,empty)->
+                        if(items.isNotEmpty())display(items)
+                        state.text=when{
+                            items.isNotEmpty()->""
+                            empty->"No accessible artworks"
+                            else->"Artwork previews unavailable · tap to retry"
+                        }
+                    }.onFailure{state.text="Artwork previews unavailable · tap to retry"}
+                }
+            }
+        }
+        val listener=android.view.ViewTreeObserver.OnScrollChangedListener{requestIfVisible()}
+        fun attach(){
+            if(p.viewTreeObserver.isAlive)p.viewTreeObserver.addOnScrollChangedListener(listener)
+            p.post{requestIfVisible()}
+        }
+        p.addOnAttachStateChangeListener(object:View.OnAttachStateChangeListener{
+            override fun onViewAttachedToWindow(view:View){attach()}
+            override fun onViewDetachedFromWindow(view:View){
+                generation++
+                if(p.viewTreeObserver.isAlive)p.viewTreeObserver.removeOnScrollChangedListener(listener)
+                task?.cancel(true);task=null;attempted=false
+            }
+        })
+        state.setOnClickListener{if(task?.isDone!=false){attempted=false;requestIfVisible()}}
+        if(p.isAttachedToWindow)attach()
+    }
+
+    private fun showArtwork(a:Activity,preview:PixivApi.ArtworkPreview){
+        if(a.isDestroyed||a.isFinishing)return
+        val body=LinearLayout(a).apply{orientation=LinearLayout.VERTICAL}
+        val image=ImageView(a).apply{
+            adjustViewBounds=true
+            scaleType=ImageView.ScaleType.FIT_CENTER
+            contentDescription=preview.title
+        }
+        body.addView(image,LinearLayout.LayoutParams(-1,(a.resources.displayMetrics.heightPixels*.55f).toInt()))
+        val state=ui.text(a,"Loading artwork",12f,ui.secondary)
+        body.addView(state,ui.lp(a,5))
+        RemoteImageLoader.load(a,image,preview.thumbnailUrl,
+            "https://www.pixiv.net/artworks/"+preview.id,requestedPx=a.resources.displayMetrics.widthPixels,
+            onState={status->
+                state.text=when(status){
+                    RemotePreviewState.READY->""
+                    RemotePreviewState.LOADING->"Loading artwork"
+                    RemotePreviewState.UNAVAILABLE->"Artwork preview unavailable"
+                }
+            })
+        AlertDialog.Builder(a).setTitle(preview.title.ifBlank{"Artwork "+preview.id}).setView(body)
+            .setPositiveButton("Download"){_,_->service(a,SyncMode.DIRECT,artist=preview.userId,artwork=preview.id)}
+            .setNegativeButton("Close",null).show()
     }
 
     fun artistExtras(a:Activity,p:LinearLayout,artist:ArtistRecord,refresh:()->Unit){
@@ -261,9 +382,31 @@ internal object PixivUnifiedFeatures {
             }
         }
         val row=ui.row(a)
-        row.addView(ui.action(a,"Open artist",false){
-            a.startActivity(Intent(Intent.ACTION_VIEW,
-                Uri.parse("https://www.pixiv.net/users/"+artist.userId)))
+        row.addView(ui.action(a,"View artwork",false){
+            val progress=android.app.ProgressDialog(a).apply{
+                setMessage("Reading artist artwork")
+                setCancelable(true)
+                show()
+            }
+            val app=a.applicationContext
+            val job=artistPreviews.submit{
+                val result=runCatching{PixivApi(app).userArtworkSnapshot(artist.userId,24,true).previews}
+                a.runOnUiThread{
+                    if(!progress.isShowing||a.isDestroyed||a.isFinishing)return@runOnUiThread
+                    progress.dismiss()
+                    result.onSuccess{items->
+                        if(items.isEmpty()){notice(a,"No accessible artwork");return@onSuccess}
+                        val list=LinearLayout(a).apply{orientation=LinearLayout.VERTICAL}
+                        for(art in items){
+                            list.addView(ui.action(a,art.title.ifBlank{"Artwork "+art.id},false){showArtwork(a,art)},ui.lp(a,4))
+                        }
+                        AlertDialog.Builder(a).setTitle(artist.label?:artist.userId)
+                            .setView(android.widget.ScrollView(a).apply{addView(list)})
+                            .setNegativeButton("Close",null).show()
+                    }.onFailure{notice(a,it.message?:"Artwork unavailable")}
+                }
+            }
+            progress.setOnCancelListener{job.cancel(true)}
         },LinearLayout.LayoutParams(0,-2,1f))
         row.addView(ui.action(a,"Remove",false){
             AlertDialog.Builder(a).setTitle("Remove followed Pixiv artist?")
@@ -285,13 +428,23 @@ internal object PixivUnifiedFeatures {
             refreshFeed(a,refresh)
         },LinearLayout.LayoutParams(-1,-2))
         p.addView(opts,ui.lp(a,6))
+        val account=SessionStore.pixivUserIdFromCookie(a).orEmpty()
+        if(feedAccount!=account){
+            feedAccount=account;feedPreview=emptyList();feedAttempted=false;feedProblem=""
+        }
         val previews=feedPreview.ifEmpty{
             ArtworkPreviewCodec.decode(SessionStore.followingPreviewJson(a))
         }
         if(previews.isEmpty()){
-            p.addView(ui.text(a,if(feedLoading.get())"Loading feed..."
-                else "No cached following feed. Refresh after connecting Pixiv.",
-                12f,ui.secondary),ui.lp(a,5))
+            p.addView(ui.text(a,when{
+                feedLoading.get()->"Loading followed artwork"
+                feedProblem.isNotBlank()->feedProblem
+                else->"No followed artwork loaded"
+            },12f,ui.secondary),ui.lp(a,5))
+            if(SessionStore.isLoggedIn(a)&&!feedAttempted&&!feedLoading.get()){
+                feedAttempted=true
+                p.post{if(p.isAttachedToWindow)refreshFeed(a,refresh)}
+            }
             return
         }
         val prefs=a.getSharedPreferences("asterion_pixiv_unified",0)
@@ -299,33 +452,25 @@ internal object PixivUnifiedFeatures {
         val shown=previews.take(limit)
         val savedLabels=linkedMapOf<String,TextView>()
         for(preview in shown){
-            val card=ui.card(a,10)
-            val row=ui.row(a)
+            val card=ui.card(a,8)
             val image=ImageView(a).apply{
-                scaleType=ImageView.ScaleType.CENTER_CROP
-                contentDescription="Pixiv artwork "+preview.id
+                scaleType=ImageView.ScaleType.FIT_CENTER
+                contentDescription=preview.title.ifBlank{"Artwork "+preview.id}
+                setOnClickListener{showArtwork(a,preview)}
             }
-            row.addView(image,LinearLayout.LayoutParams(ui.px(a,68),ui.px(a,68)).apply{
-                rightMargin=ui.px(a,9)
-            })
+            card.addView(image,LinearLayout.LayoutParams(-1,ui.px(a,220)))
             RemoteImageLoader.load(a,image,preview.thumbnailUrl,
-                "https://www.pixiv.net/artworks/"+preview.id)
-            val texts=LinearLayout(a).apply{orientation=LinearLayout.VERTICAL}
-            texts.addView(ui.text(a,preview.title.ifBlank{"Artwork "+preview.id},
-                13f,ui.white,true))
-            val savedLabel=ui.text(a,"Artist "+preview.userId+" · #"+preview.id+" · Checking saved copies",11f,ui.secondary)
+                "https://www.pixiv.net/artworks/"+preview.id,requestedPx=ui.px(a,220))
+            card.addView(ui.text(a,preview.title.ifBlank{"Artwork "+preview.id},13f,ui.white,true),ui.lp(a,4))
+            val savedLabel=ui.text(a,"Checking saved copy",11f,ui.secondary)
             savedLabels[preview.id]=savedLabel
-            texts.addView(savedLabel,ui.lp(a,4))
-            row.addView(texts,LinearLayout.LayoutParams(0,-2,1f))
-            card.addView(row)
-            pair(a,card,"OPEN","DOWNLOAD",
-                {a.startActivity(Intent(Intent.ACTION_VIEW,
-                    Uri.parse("https://www.pixiv.net/artworks/"+preview.id)))},
-                {
-                    service(a,SyncMode.DIRECT,
-                        artist=preview.userId,artwork=preview.id)
-                })
-            p.addView(card,ui.lp(a,8))
+            val controls=ui.row(a)
+            controls.addView(savedLabel,LinearLayout.LayoutParams(0,-2,1f))
+            controls.addView(ui.action(a,"Download",false){
+                service(a,SyncMode.DIRECT,artist=preview.userId,artwork=preview.id)
+            },LinearLayout.LayoutParams(-2,-2))
+            card.addView(controls,ui.lp(a,4))
+            ui.appendTwoColumn(p,card)
         }
         val scope=NduSettings.currentAccountScope(a)
         savedCopies.submit(work={AppDb(a.applicationContext).use{db->
@@ -333,8 +478,7 @@ internal object PixivUnifiedFeatures {
         }},deliver={token,result->a.runOnUiThread{
             if(savedCopies.isCurrent(token)&&!a.isFinishing&&!a.isDestroyed&&NduSettings.currentAccountScope(a)==scope){
                 for(preview in shown)savedLabels[preview.id]?.takeIf{it.isAttachedToWindow}?.text=
-                    "Artist "+preview.userId+" · #"+preview.id+" · "+
-                    if(result.getOrNull()?.get(preview.id)==true)"Saved to TeraBox" else if(result.isFailure)"Saved copy unavailable" else "Awaiting verified save"
+                    if(result.getOrNull()?.get(preview.id)==true)"Saved to TeraBox" else if(result.isFailure)"Saved copy unavailable" else "Not saved"
             }
         }})
         if(previews.size>limit)action(a,p,"SHOW MORE FOLLOWING ARTWORK",false){
@@ -346,6 +490,9 @@ internal object PixivUnifiedFeatures {
     private fun refreshFeed(a:Activity,refresh:()->Unit){
         if(!SessionStore.isLoggedIn(a)){notice(a,"Connect Pixiv first");return}
         if(!feedLoading.compareAndSet(false,true))return
+        val cookie=SessionStore.cookie(a)
+        val account=SessionStore.pixivUserIdFromCookie(a).orEmpty()
+        feedAttempted=true;feedProblem=""
         kotlin.concurrent.thread(name="asterion-pixiv-feed-load"){
             val result=runCatching{
                 val api=PixivApi(a.applicationContext)
@@ -361,10 +508,11 @@ internal object PixivUnifiedFeatures {
                 seen.values.take(40)
             }
             result.onSuccess{
-                feedPreview=it
-                SessionStore.setFollowingPreviewJson(a.applicationContext,
-                    ArtworkPreviewCodec.encode(it.take(10)))
-            }
+                if(SessionStore.cookie(a)==cookie&&feedAccount==account){
+                    feedPreview=it
+                    SessionStore.setFollowingPreviewJson(a.applicationContext,ArtworkPreviewCodec.encode(it))
+                }
+            }.onFailure{feedProblem=it.message?:"Following artwork unavailable"}
             feedLoading.set(false)
             a.runOnUiThread{
                 if(a.isFinishing||a.isDestroyed)return@runOnUiThread
