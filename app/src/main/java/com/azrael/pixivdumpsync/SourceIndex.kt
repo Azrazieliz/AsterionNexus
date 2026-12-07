@@ -335,7 +335,7 @@ class SourceIndexDb(context:Context):
     }
 
     fun setAdapter(url:String,adapter:String){
-        require(adapter in SourceIndex.catalogAdapters || adapter=="native")
+        require(adapter in setOf("native","generic",AdultGalleryActions.INDEX_ADAPTER))
         writableDatabase.update("sources",ContentValues().apply{
             put("adapter",adapter)
         },"url=? AND adapter<>'adaptive'",arrayOf(url))

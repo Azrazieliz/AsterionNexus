@@ -92,6 +92,10 @@ class XFollowingImportActivity:Activity(){
                     // replaces the document. Already committed rows remain.
                     generation++
                     evaluating=false
+                    if(!writing){
+                        account="";requested="";firstDigest="";declaredTotal=null
+                        seen.clear();consumed.clear();newlySaved=0;sentNext=false
+                    }
                 }
             }
         }
@@ -139,7 +143,7 @@ class XFollowingImportActivity:Activity(){
         writer.execute{
             runOnUiThread{
                 if(!isDestroyed&&!isFinishing){
-                    XPhotoScheduler.ensure(applicationContext)
+                    runCatching{XPhotoScheduler.ensure(applicationContext)}
                     setResult(RESULT_OK)
                     finish()
                 }
@@ -209,8 +213,11 @@ class XFollowingImportActivity:Activity(){
             if(problem.isNotBlank()){
                 fail(problem);return
             }
-            if(requested.isNotEmpty()&&!packet.optBoolean("pending")&&!sentNext)requestNext(requested)
-            if(seen.isEmpty())label("Reading verified Following list for @"+owner)
+            if(requested.isNotEmpty()&&!packet.optBoolean("pending")){
+                if(!sentNext)requestNext(requested)
+                else fail("Following continuation returned no verified page")
+            }
+            if(seen.isEmpty()&&!stopped)label("Reading verified Following list for @"+owner)
             return
         }
         acceptPage(page)
@@ -233,6 +240,7 @@ class XFollowingImportActivity:Activity(){
         val pageOwner=page.optString("owner")
         if(!id.matches(Regex("[0-9]+"))||(account.isNotEmpty()&&account!=id)||
             (pageOwner.isNotEmpty()&&!pageOwner.equals(owner,true))||
+            !XFollowingImportPolicy.isOwnFollowingPage(page.optString("path"),owner)||
             page.optString("cursor")!=requested){
             fail("Following page identity changed");return
         }
@@ -311,7 +319,7 @@ class XFollowingImportActivity:Activity(){
                             if(complete){
                                 finished=true
                                 label("Imported "+seen.size+" followed accounts · "+newlySaved+" new")
-                                XPhotoScheduler.ensure(app)
+                                runCatching{XPhotoScheduler.ensure(app)}
                                 stop.text="Done"
                             }else fail("Following ended before its reported account count")
                         }else{

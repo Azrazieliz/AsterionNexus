@@ -28,7 +28,12 @@
       const variables=JSON.parse(target.searchParams.get("variables")||"null");
       if(!variables||!/^[0-9]+$/.test(String(variables.userId||"")))return null;
       if(variables.cursor!=null&&typeof variables.cursor!=="string")return null;
-      return {url:target.href,variables,headers:new Headers(headers),cursor:variables.cursor||""};
+      // Record the actual document route at request initiation. A result
+      // requested on another person's Following route may not be reused
+      // after navigating back to the signed-in owner's list.
+      const path=location.pathname.replace(/\/$/,"").toLowerCase();
+      if(!/^\/[a-z0-9_]{1,15}\/following$/.test(path))return null;
+      return {url:target.href,variables,headers:new Headers(headers),cursor:variables.cursor||"",path};
     }catch(_){return null;}
   };
   let template=null, problem="", active=null, requested=null;
@@ -83,13 +88,13 @@
     }
     if(!recognized)throw Error("Following page did not contain timeline instructions");
     const count=Number(target.legacy?.friends_count);
-    return {account:id,owner:name,cursor:desc.cursor,
+    return {account:id,owner:name,cursor:desc.cursor,path:desc.path,
       users:Array.from(users.values()),next:bottom||"",
       terminal:terminated||bottom===null||bottom==="",
       total:Number.isInteger(count)&&count>=0?count:null};
   }
   function received(desc,status,body){
-    if(!desc)return;
+    if(!desc||desc.path!==location.pathname.replace(/\/$/,"").toLowerCase())return;
     if(status!==200){problem="Following request returned HTTP "+status;return;}
     try{
       const packet=decode(desc,body);
@@ -149,13 +154,18 @@
     const result={profile,path:location.pathname,owner,problem,pending:!!active};
     if(owner&&pages.has(cursor)){
       const packet=pages.get(cursor);
-      if(!packet.owner||packet.owner.toLowerCase()===owner.toLowerCase())result.page=packet;
+      if(packet.path===("/"+owner+"/following").toLowerCase()&&
+         (!packet.owner||packet.owner.toLowerCase()===owner.toLowerCase()))result.page=packet;
       else result.problem="Authenticated profile and Following response differ";
     }
     return JSON.stringify(result);
   }
   async function next(cursor){
-    if(!pageOwner()||!template||typeof cursor!=="string"||!cursor)return false;
+    const owner=pageOwner();
+    if(!owner||!template||template.path!==("/"+owner+"/following").toLowerCase()||
+        typeof cursor!=="string"||!cursor){
+      problem="The verified Following request is no longer available";return false;
+    }
     if(active)return false;
     requested=cursor;problem="";
     if(pages.has(cursor))return true;
@@ -163,7 +173,7 @@
     const variables=Object.assign({},template.variables,{cursor});
     target.searchParams.set("variables",JSON.stringify(variables));
     const desc=describe(target.href,"GET",template.headers);
-    if(!desc)return false;
+    if(!desc){problem="Following continuation request changed";return false;}
     const controller=new AbortController();
     active=controller;
     try{
@@ -171,6 +181,7 @@
         credentials:"include",mode:"same-origin",redirect:"error",signal:controller.signal});
       if(!response.ok){problem="Following request returned HTTP "+response.status;return false;}
       received(desc,response.status,await response.json());
+      if(!pages.has(cursor))problem=problem||"The continuation returned no verified page";
       return pages.has(cursor);
     }catch(error){
       if(!controller.signal.aborted)problem="Following continuation failed";
