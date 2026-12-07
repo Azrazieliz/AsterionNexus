@@ -51,6 +51,19 @@ internal object NexusAsterionPackageSimulation {
             }
             check(runCatching { NexusAsterionPackage.read(bytes.inputStream(), bytes.size + 1L) }.isFailure)
         }
+        // Header classification is deliberately distinct from acceptance.
+        // A neutral header without a complete signed commit must be rejected.
+        val header=ByteArray(32).apply{
+            "ASTERION".toByteArray(Charsets.US_ASCII).copyInto(this)
+            this[8]=1;this[16]=32
+        }
+        check(NexusAsterionPackage.wire(header.inputStream().buffered())==NexusAsterionPackage.Wire.NEUTRAL)
+        check(NexusAsterionPackage.wire(header.copyOf(12).inputStream().buffered())==null)
+        val incomplete=java.io.File(context.cacheDir,"neutral-incomplete-"+java.util.UUID.randomUUID()+".asterion")
+        try{
+            incomplete.writeBytes(header)
+            check(runCatching{NexusAsterionPackage.validateImport(incomplete)}.isFailure)
+        }finally{incomplete.delete()}
         status("ASTERION_WIRE_IMPORT_AND_LAZY_HASH_OK")
 
         val indexedBytes = directory.open("asterion-format/Cells.asterion").use { it.readBytes() }

@@ -171,6 +171,16 @@ val buildAsterionSdk by tasks.registering(Exec::class) {
         workingDir(root.asFile)
         commandLine("git", "rev-parse", "HEAD:vendor/asterion-format")
     }.standardOutput.asText.map { it.trim() })
+    // The pinned revision and actual installed accelerator/toolchain
+    // selections are part of the artifact identity.
+    for (name in listOf("ANDROID_HOME","ANDROID_SDK_ROOT","NEXUS_ANDROID_NDK_HOME","QNN_SDK_ROOT","QNN_ANDROID_LIB_DIR","QNN_DSP_LIB_DIR","GLSLC")) {
+        inputs.property(name, providers.environmentVariable(name).orElse(""))
+    }
+    for (name in listOf("QNN_SDK_ROOT","QNN_ANDROID_LIB_DIR","QNN_DSP_LIB_DIR")) {
+        providers.environmentVariable(name).orNull?.takeIf { it.isNotBlank() }?.let {
+            inputs.files(fileTree(it) { include("**/*.so","**/*.h","**/*.hpp") })
+        }
+    }
     outputs.file(asterionSdk.map { it.file("asterion-runtime.aar") })
     commandLine("bash", script.asFile, asterionSdk.get().asFile)
 }

@@ -28,7 +28,7 @@ internal object NexusAsterionPackage {
     private const val MAX_INDEX = 100_000
     private const val SAFE_INTEGER = 9_007_199_254_740_991L
 
-    enum class Wire { LEGACY, INDEXED }
+    enum class Wire { LEGACY, INDEXED, NEUTRAL }
 
     data class Block(val offset: Long, val length: Long)
     data class Entry(val id: String, val hash: String, val type: String)
@@ -56,11 +56,19 @@ internal object NexusAsterionPackage {
         try {
             while (available < header.size) {
                 val count = input.read(header, available, header.size - available)
-                if (count <= 0) break
+                if (count < 0) break
+                if (count == 0) throw IOException("Package header read made no progress")
                 available += count
             }
         } finally { input.reset() }
-        if (available >= MAGIC.size && header.copyOf(MAGIC.size).contentEquals(MAGIC)) return Wire.LEGACY
+        if (available >= 8 && header.copyOf(8).contentEquals(MAGIC)) {
+            // Dispatch only; the shared native reader validates versions,
+            // signatures, directory extents and actual computational semantics.
+            // Matches native/src/neutral/container.rs::is_neutral_header.
+            if (available >= 20 && !header.copyOfRange(8,12).contentEquals(VERSION) &&
+                header.copyOfRange(16,20).contentEquals(byteArrayOf(32,0,0,0))) return Wire.NEUTRAL
+            return if(available>=16&&header.copyOfRange(8,12).contentEquals(VERSION)) Wire.LEGACY else null
+        }
         if (available < 72 || !header.copyOf(SQLITE.size).contentEquals(SQLITE)) return null
         val page = ByteBuffer.wrap(header).order(ByteOrder.BIG_ENDIAN)
         return if (page.getInt(68) == APPLICATION_ID) Wire.INDEXED else null
@@ -70,14 +78,20 @@ internal object NexusAsterionPackage {
         staged.inputStream().buffered().use { input ->
             when (wire(input)) {
                 Wire.LEGACY -> read(input, staged.length())
-                Wire.INDEXED -> {
-                    requireRuntime()
-                    org.asterion.runtime.NativePackage(staged).use { runtime ->
-                        runtime.request("{\"method\":\"inspect\"}")
-                    }
-                }
+                Wire.INDEXED -> validateNative(staged,false)
+                Wire.NEUTRAL -> validateNative(staged,true)
                 null -> throw IOException("Invalid Asterion package header")
             }
+        }
+    }
+
+    /** Verified-origin inspection is not execution or publisher authorization.
+     * The runtime, not Nexus, interprets the neutral container. */
+    private fun validateNative(staged:File,neutral:Boolean){
+        requireRuntime()
+        val options=if(neutral)"{\"inspectUntrusted\":true}" else "{}"
+        org.asterion.runtime.NativePackage(staged,options).use { runtime ->
+            runtime.request("{\"method\":\"inspect\"}")
         }
     }
 

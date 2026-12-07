@@ -36,10 +36,14 @@ class NexusAsterionPackageActivity : ComponentActivity() {
             ?.use { cursor -> if (cursor.moveToFirst() && !cursor.isNull(0)) cursor.getLong(0) else -1L } ?: -1L
         val source = contentResolver.openInputStream(uri) ?: error("Cannot read the selected package")
         return source.buffered().use { input ->
-            if (NexusAsterionPackage.wire(input) == NexusAsterionPackage.Wire.INDEXED) {
-                NexusAsterionPackage.requireRuntime()
-                null
-            } else NexusAsterionPackage.read(input, length)
+            when(NexusAsterionPackage.wire(input)){
+                NexusAsterionPackage.Wire.INDEXED,NexusAsterionPackage.Wire.NEUTRAL->{
+                    NexusAsterionPackage.requireRuntime()
+                    null
+                }
+                NexusAsterionPackage.Wire.LEGACY->NexusAsterionPackage.read(input,length)
+                null->throw java.io.IOException("Invalid Asterion package header")
+            }
         }
     }
 
