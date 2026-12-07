@@ -28,6 +28,9 @@ public final class NexusRounderPlaybackActivity extends Activity {
     private String queueToken;
     private NexusCloudPlaybackCursor continuation;
     private final ExecutorService queueIO=Executors.newSingleThreadExecutor();
+    private final ExecutorService progressIO=Executors.newSingleThreadExecutor();
+    private static final class OpenedRevision { volatile NexusDeviceRevision value; }
+    private OpenedRevision openedRevision;
     private Future<?> pageWork;
     private AlertDialog pageDialog;
     private int pageGeneration;
@@ -126,6 +129,11 @@ public final class NexusRounderPlaybackActivity extends Activity {
         NexusFileOpen.PlaybackItem item = queue.get(index);
         lastSavedOffset = -1L;
         lastSavedDuration = -1L;
+        OpenedRevision revision=new OpenedRevision();
+        openedRevision=revision;
+        if(retainedSha(item.uri())==null&&!FgTeraboxDocumentsProvider.AUTHORITY.equals(item.uri().getAuthority())){
+            progressIO.execute(()->revision.value=NexusDeviceRevision.read(getApplicationContext(),item.uri()));
+        }
         long offset = start >= 0 ? start : resumePosition(item);
         player = new FgMediaPlayer(this, item.uri(), item.name(), !item.mime().startsWith("audio/"),
             this::finish, hasQueueNavigation() ? this::navigate : null,
@@ -279,6 +287,18 @@ public final class NexusRounderPlaybackActivity extends Activity {
         } catch (RuntimeException unavailable) {
             // Keep playback usable during database recovery.
         }
+        if(sha==null&&!FgTeraboxDocumentsProvider.AUTHORITY.equals(item.uri().getAuthority())){
+            final OpenedRevision revision=openedRevision;
+            final android.content.Context app=getApplicationContext();
+            // The serial writer follows the opening revision lookup and
+            // cannot accidentally attribute this checkpoint to another file.
+            if(revision!=null&&offset<duration&&!progressIO.isShutdown())progressIO.execute(()->{
+                NexusDeviceRevision value=revision.value;
+                if(value!=null)try{
+                    new NexusRegistry(app).noteDeviceProgress(item.uri(),item.mime(),item.name(),value.identity(),true,offset,duration);
+                }catch(RuntimeException ignored){}
+            });
+        }
         getSharedPreferences("nexus_reader_playback", MODE_PRIVATE).edit()
             .putLong(NexusOriginalStore.sourceKey(item.identity()), offset).apply();
         lastSavedOffset=offset;lastSavedDuration=duration;
@@ -323,7 +343,7 @@ public final class NexusRounderPlaybackActivity extends Activity {
     }
 
     @Override public void onDestroy() {
-        cancelPages();queueIO.shutdownNow();
+        cancelPages();queueIO.shutdownNow();progressIO.shutdown();
         handler.removeCallbacks(checkpoint);
         if (player != null) player.close();
         super.onDestroy();

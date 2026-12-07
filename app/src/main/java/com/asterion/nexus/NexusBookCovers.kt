@@ -30,6 +30,13 @@ internal object NexusBookCovers{
     fun load(context:Context,uri:Uri,name:String,size:Long,modified:Long,objectId:String):Bitmap{
         if(!name.endsWith(".cbr",true)&&!name.endsWith(".rar",true))
             return ReaderCovers.load(context,uri,name,size,modified,objectId)
+        if(uri.authority!=FgTeraboxDocumentsProvider.AUTHORITY){
+            val key=FgDerivedPreviewCache.identity("device-rar-cover",uri.toString(),size.toString(),modified.toString())
+            return FgDerivedPreviewCache.load(context,key){
+                FgDerivedPreviewCache.Produced(NexusRarBook.scopedDocument(context,uri).use(::raster),
+                    size>=0&&modified>0)
+            }
+        }
         val file=FgTeraboxDocumentsProvider.scopedFile(uri)
         val client=FgTeraboxClient.forScope(context,file.scope)
         client.requireScope(file.scope)

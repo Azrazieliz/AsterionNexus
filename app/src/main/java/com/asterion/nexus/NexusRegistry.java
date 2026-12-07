@@ -19,7 +19,7 @@ public final class NexusRegistry {
     private static final String DB_NAME="nexus_registry_v1.sqlite";
 
     private static final class Database extends SQLiteOpenHelper {
-        Database(Context app){super(app,DB_NAME,null,13);setWriteAheadLoggingEnabled(true);}
+        Database(Context app){super(app,DB_NAME,null,14);setWriteAheadLoggingEnabled(true);}
         @Override public void onConfigure(SQLiteDatabase db){
             super.onConfigure(db);db.setForeignKeyConstraintsEnabled(true);
         }
@@ -29,7 +29,7 @@ public final class NexusRegistry {
             db.execSQL("CREATE INDEX idx_nexus_library_names ON locations(display_name COLLATE NOCASE)");
             db.execSQL("CREATE INDEX idx_nexus_library_sources ON locations(source_kind,account_key)");
             db.execSQL("CREATE TABLE jobs(job_key TEXT PRIMARY KEY,stage TEXT NOT NULL,received INTEGER NOT NULL DEFAULT 0,created_at INTEGER NOT NULL,updated_at INTEGER NOT NULL,error_code TEXT)");
-            createFileRatings(db);createRemoteLocations(db);createCollections(db);createEvictions(db);createPlayback(db);createBookmarks(db);createCloudProofs(db);createPublicationStaging(db);createCloudProgress(db);createOrganizationReview(db);createCleanupAttempts(db);createGalleryRoutes(db);
+            createFileRatings(db);createRemoteLocations(db);createCollections(db);createEvictions(db);createPlayback(db);createBookmarks(db);createCloudProofs(db);createPublicationStaging(db);createCloudProgress(db);createOrganizationReview(db);createCleanupAttempts(db);createGalleryRoutes(db);createDeviceProgress(db);
         }
         private void createOrganizationReview(SQLiteDatabase db){
             db.execSQL("CREATE TABLE IF NOT EXISTS organization_review(account TEXT NOT NULL,path TEXT NOT NULL,fs_id INTEGER NOT NULL,bytes INTEGER NOT NULL,reason TEXT NOT NULL,proposed_folder TEXT NOT NULL,state TEXT NOT NULL DEFAULT 'pending',updated_at INTEGER NOT NULL,PRIMARY KEY(account,path))");
@@ -58,11 +58,15 @@ public final class NexusRegistry {
             db.execSQL("CREATE TABLE IF NOT EXISTS local_evictions(sha256 TEXT PRIMARY KEY REFERENCES originals(sha256),account TEXT NOT NULL,fs_id INTEGER NOT NULL,remote_md5 TEXT NOT NULL,bytes INTEGER NOT NULL,verified_at INTEGER NOT NULL,state TEXT NOT NULL CHECK(state IN ('PREPARED','EVICTED')))");
         }
         @Override public void onUpgrade(SQLiteDatabase db,int old,int current){
-            if(old<1||current!=13||old>=current)throw new IllegalStateException("Unsupported Nexus registry migration");
+            if(old<1||current!=14||old>=current)throw new IllegalStateException("Unsupported Nexus registry migration");
             if(old==1)createFileRatings(db);
             if(old<3)createRemoteLocations(db);
             if(old<4)createCollections(db);
-            createEvictions(db);createPlayback(db);createBookmarks(db);createCloudProofs(db);createPublicationStaging(db);createCloudProgress(db);createOrganizationReview(db);createCleanupAttempts(db);createGalleryRoutes(db);
+            createEvictions(db);createPlayback(db);createBookmarks(db);createCloudProofs(db);createPublicationStaging(db);createCloudProgress(db);createOrganizationReview(db);createCleanupAttempts(db);createGalleryRoutes(db);createDeviceProgress(db);
+        }
+        private void createDeviceProgress(SQLiteDatabase db){
+            db.execSQL("CREATE TABLE IF NOT EXISTS device_progress(uri TEXT NOT NULL,kind TEXT NOT NULL,identity TEXT NOT NULL,mime TEXT NOT NULL,name TEXT NOT NULL,position INTEGER NOT NULL,total INTEGER NOT NULL,updated_at INTEGER NOT NULL,PRIMARY KEY(uri,kind),CHECK(position>=0 AND position<total))");
+            db.execSQL("CREATE INDEX IF NOT EXISTS idx_device_progress_recent ON device_progress(kind,updated_at DESC,uri)");
         }
         private void createGalleryRoutes(SQLiteDatabase db){
             db.execSQL("CREATE TABLE IF NOT EXISTS gallery_routes(origin_key TEXT PRIMARY KEY,category TEXT NOT NULL,account_scope TEXT NOT NULL,destination TEXT NOT NULL)");
@@ -869,7 +873,35 @@ public final class NexusRegistry {
 
     public record ContinuationPage(List<Continuation> items,long nextUpdatedAt,String nextKey,boolean hasMore) {}
     private static String continuationKey(Continuation item){
-        return cloudScope(item.uri())==null?"local:"+item.uri().getLastPathSegment():"cloud:"+item.uri();
+        if(cloudScope(item.uri())!=null)return "cloud:"+item.uri();
+        if(item.identity().startsWith("device-revision:"))return "device:"+item.uri();
+        return "local:"+item.uri().getLastPathSegment();
+    }
+
+    /** Persist only a previously opened, still-authorized document with the
+     * same provider revision; this is reading history, not a local library. */
+    public void noteDeviceProgress(Uri uri,String mime,String name,String identity,boolean video,long position,long total){
+        if(position<0||position>=total||identity==null||!identity.startsWith("device-revision:"))return;
+        NexusDeviceRevision actual=NexusDeviceRevision.read(app,uri);
+        if(actual==null||!identity.equals(actual.identity()))return;
+        Database helper=new Database(app);
+        try{
+            ContentValues row=new ContentValues();
+            row.put("uri",uri.toString());row.put("kind",video?"watch":"read");row.put("identity",identity);
+            row.put("mime",mime==null?"application/octet-stream":mime);row.put("name",label(name,"File"));
+            row.put("position",position);row.put("total",total);row.put("updated_at",System.currentTimeMillis());
+            helper.getWritableDatabase().insertWithOnConflict("device_progress",null,row,SQLiteDatabase.CONFLICT_REPLACE);
+        }finally{helper.close();}
+    }
+
+    public long devicePosition(Uri uri,String identity,boolean video){
+        if(identity==null||!identity.startsWith("device-revision:"))return -1L;
+        Database helper=new Database(app);
+        try(Cursor c=helper.getReadableDatabase().rawQuery(
+            "SELECT position FROM device_progress WHERE uri=? AND identity=? AND kind=?",
+            new String[]{uri.toString(),identity,video?"watch":"read"})){
+            return c.moveToFirst()?c.getLong(0):-1L;
+        }finally{helper.close();}
     }
 
     /** Bounded keyset paging across registered originals and every connected cloud account.
@@ -893,6 +925,21 @@ public final class NexusRegistry {
                 while(c.moveToNext()){
                     Uri uri=NexusLibraryProvider.uriFor(app,c.getString(0));
                     result.add(new Continuation(uri,c.getString(1),c.getString(2),uri.toString(),c.getLong(3),c.getLong(4),c.getLong(5)));
+                }
+            }
+            // No new provider scan: inspect the small retained continuation
+            // list, and omit revoked grants or changed device originals.
+            String deviceFilter=watching?"mime LIKE 'video/%' AND position>0":"position<total-1";
+            try(Cursor c=db.rawQuery("SELECT uri,mime,name,identity,position,updated_at,total FROM device_progress WHERE kind=? AND "+
+                deviceFilter+" AND (updated_at<? OR (updated_at=? AND ('device:'||uri)>?))"+
+                " ORDER BY updated_at DESC,uri ASC",new String[]{watching?"watch":"read",time,time,afterKey})){
+                int admitted=0;
+                while(admitted<=limit&&c.moveToNext()){
+                    Uri uri=Uri.parse(c.getString(0));
+                    NexusDeviceRevision revision=NexusDeviceRevision.read(app,uri);
+                    if(revision==null||!revision.identity().equals(c.getString(3)))continue;
+                    result.add(new Continuation(uri,c.getString(1),c.getString(2),c.getString(3),c.getLong(4),c.getLong(5),c.getLong(6)));
+                    admitted++;
                 }
             }
             for(FgTeraboxClient.Account account:FgTeraboxClient.accounts(app)){

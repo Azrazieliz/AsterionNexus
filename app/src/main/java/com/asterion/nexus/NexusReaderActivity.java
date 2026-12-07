@@ -84,6 +84,7 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
     private int restoreGeneration=-1;
     private String canonicalSha;
     private boolean scopedCloud;
+    private volatile NexusDeviceRevision deviceRevision;
     private static final class ReaderWebView extends WebView{
         ReaderWebView(Context context){super(context);}
         int extent(boolean horizontal){
@@ -445,6 +446,7 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
 
     private void initialize(){
         try{
+            if(canonicalSha==null&&!scopedCloud)deviceRevision=NexusDeviceRevision.read(getApplicationContext(),source);
             if(mode==1){
                 count=UniversalReader.pdfPages(this,source);
             } else if(mode==6){
@@ -483,6 +485,10 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
             }
             if(count<=0)throw new IOException("No readable pages in this source");
             int saved=getPreferences(Context.MODE_PRIVATE).getInt(sourceKey,0);
+            if(deviceRevision!=null){
+                long retained=new NexusRegistry(this).devicePosition(source,deviceRevision.identity(),false);
+                saved=retained>=0&&retained<Integer.MAX_VALUE?(int)retained:0;
+            }
             NexusRegistry.Bookmark bookmark=null;
             int canonical=-1;
             if(canonicalSha!=null){
@@ -599,14 +605,15 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
         progressHandler.postDelayed(pendingProgress,700L);
     }
     private void persistReadingPosition(){
-        if(mode==5||mode==7||current<0||count<=0||(canonicalSha==null&&!scopedCloud)||progressWriter.isShutdown())return;
+        if(mode==5||mode==7||current<0||count<=0||(canonicalSha==null&&!scopedCloud&&deviceRevision==null)||progressWriter.isShutdown())return;
         final int p=current,n=count;
         final String mime=getIntent().getType(),title=heading.getText().toString();
         progressWriter.execute(()->{
             try{
                 NexusRegistry registry=new NexusRegistry(getApplicationContext());
                 if(canonicalSha!=null)registry.noteReadingProgress(canonicalSha,p,n);
-                else registry.noteCloudProgress(source,mime,title,source.toString(),false,p,n);
+                else if(scopedCloud)registry.noteCloudProgress(source,mime,title,source.toString(),false,p,n);
+                else if(deviceRevision!=null)registry.noteDeviceProgress(source,mime,title,deviceRevision.identity(),false,p,n);
             }catch(RuntimeException ignored){}
         });
     }

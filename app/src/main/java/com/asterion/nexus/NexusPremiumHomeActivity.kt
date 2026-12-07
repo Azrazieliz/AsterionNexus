@@ -804,7 +804,7 @@ private fun NexusHome(
             }
             workspaceStates.SaveableStateProvider(section+":"+cloudMedia+":"+effectiveCloudScope){
             if(section=="Home"){
-                NexusLibraryHome(Modifier.weight(1f).fillMaxWidth().statusBarsPadding().navigationBarsPadding(),previewEnabled,
+                NexusLibraryHome(Modifier.weight(1f).fillMaxWidth(),previewEnabled,
                     onRoute={route->
                         when(route){
                             "Folders"->select("Library","Folders")

@@ -104,10 +104,10 @@ internal fun NexusLibraryHome(
         onDispose{lifecycle.removeObserver(observer)}
     }
     val locations by produceState(emptyList<NexusFolderVisit>(),refresh,resumeEpoch){
-        value=withContext(Dispatchers.IO){
+        value=try{withContext(Dispatchers.IO){
             val connected=FgTeraboxClient.accounts(activity).map{it.scope}.toSet()
             NexusFolderVisits.recent(activity,connected)
-        }
+        }}catch(cancelled:CancellationException){throw cancelled}catch(_:Exception){emptyList()}
     }
     val recommendations by produceState(emptyList<AsterionContentSuggestions.Pick>(),refresh,resumeEpoch,showRecommendations,suggestionEpoch){
         value=if(!showRecommendations)emptyList() else try{
@@ -137,8 +137,8 @@ internal fun NexusLibraryHome(
             override fun onChange(selfChange:Boolean){updates.trySend(Unit)}
         }
         try{
-            activity.contentResolver.registerContentObserver(
-                com.azrael.pixivdumpsync.DownloadStateSignals.uri(activity),false,observer)
+            runCatching{activity.contentResolver.registerContentObserver(
+                com.azrael.pixivdumpsync.DownloadStateSignals.uri(activity),false,observer)}
             updates.trySend(Unit)
             for(signal in updates){
                 value=try{
@@ -229,8 +229,9 @@ internal fun NexusLibraryHome(
                         if(now-prefs.getLong(key,0L) in 0 until 10*60_000L)
                             emptyList()
                         else{
-                            prefs.edit().putLong(key,now).apply()
+                            // A failed probe must not suppress a later retry.
                             FgTeraboxSearchIndex.homeDirectoryMedia(account.client,account.paths,true,missing)
+                                .also{if(it.isNotEmpty())prefs.edit().putLong(key,now).apply()}
                         }
                     }
                     value=ordered(value+available)
@@ -293,14 +294,48 @@ internal fun NexusLibraryHome(
     LazyColumn(modifier=modifier,
         contentPadding=PaddingValues(start=10.dp,end=10.dp,top=8.dp,bottom=12.dp),
         verticalArrangement=Arrangement.spacedBy(12.dp)){
-        item(key="locations"){
-            Column{
-                Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
-                    Text(if(locations.isEmpty())"Library" else "Frequently opened",Modifier.weight(1f),
-                        color=NexusVisual.text,fontSize=19.sp,fontWeight=FontWeight.SemiBold)
-                    TextButton(onClick=onOpenFile){Text("Open file")}
-                    TextButton(onClick={onRoute("Folders")}){Text("Browse")}
+        item(key="open-entry"){
+            Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
+                Text("Home",Modifier.weight(1f),color=NexusVisual.text,fontSize=24.sp,fontWeight=FontWeight.SemiBold)
+                TextButton(onClick=onOpenFile){Text("Open file")}
+                TextButton(onClick={onRoute("Folders")}){Text("Library")}
+            }
+        }
+        if(status.isNotBlank())item(key="home-action-status"){
+            Text(status,color=NexusVisual.muted,fontSize=12.sp)
+        }
+        if(reading.isNotEmpty()||watching.isNotEmpty()){
+            item(key="continuing"){
+                Column{
+                    HomeShelfHeader("Continue",null,{})
+                    val entries=(reading.map{it to false}+watching.map{it to true})
+                        .sortedByDescending{it.first.updatedAt()}
+                    LazyRow(horizontalArrangement=Arrangement.spacedBy(8.dp)){
+                        items(entries,key={(entry,video)->"$video:${entry.uri()}"}){(entry,video)->
+                            ContinuationPreview(entry,video,!opening){
+                                if(!opening){
+                                    opening=true;status=""
+                                    tasks.launch{
+                                        try{
+                                            withContext(Dispatchers.IO){checkPlaybackSource(activity,entry)}
+                                            if(video){
+                                                val original=NexusFileOpen.PlaybackItem(entry.uri(),entry.mime(),entry.name(),entry.identity())
+                                                NexusFileOpen.openPlaybackQueue(activity,listOf(original),0,entry.position())
+                                            }else onRead(entry.uri(),entry.mime(),entry.name(),entry.position().toInt())
+                                        }catch(e:CancellationException){throw e}
+                                        catch(e:Exception){status=e.message?:"Could not resume original"}
+                                        finally{opening=false}
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
+            }
+        }
+        if(locations.isNotEmpty())item(key="locations"){
+            Column{
+                HomeShelfHeader("Frequently opened","Browse"){onRoute("Folders")}
                 if(locations.isNotEmpty())LazyRow(horizontalArrangement=Arrangement.spacedBy(8.dp)){
                     items(locations,key={it.target.scope+":"+it.target.path}){entry->
                         Surface(Modifier.width(150.dp).clickable{onOpenFolder(entry.target)},
@@ -357,81 +392,32 @@ internal fun NexusLibraryHome(
                 }
             }
         }
-        if(reading.isNotEmpty()||watching.isNotEmpty()){
-            item(key="continuing"){
-                Column{
-                    HomeShelfHeader("Continue",null,{})
-                    val entries=(reading.map{it to false}+watching.map{it to true})
-                        .sortedByDescending{it.first.updatedAt()}
-                    LazyRow(horizontalArrangement=Arrangement.spacedBy(8.dp)){
-                        items(entries,key={(entry,video)->"$video:${entry.uri()}"}){(entry,video)->
-                            ContinuationPreview(entry,video,!video||!opening){
-                                if(!video)onRead(entry.uri(),entry.mime(),entry.name(),entry.position().toInt())
-                                else{
-                                    opening=true;status=""
-                                    tasks.launch{
-                                        try{
-                                            withContext(Dispatchers.IO){checkPlaybackSource(activity,entry)}
-                                            val original=NexusFileOpen.PlaybackItem(entry.uri(),entry.mime(),entry.name(),entry.identity())
-                                            NexusFileOpen.openPlaybackQueue(activity,listOf(original),0,entry.position())
-                                        }catch(e:CancellationException){throw e}
-                                        catch(e:Exception){status=e.message?:"Could not resume video"}
-                                        finally{opening=false}
-                                    }
+        if(showRecent){
+            val art=cloudArtwork.map{it to null}+recentArtwork
+                .filter{cloudArtwork.isEmpty()||it.sourceKind!="cloud-verified"}
+                .take((6-cloudArtwork.size).coerceAtLeast(0)).map{null to it}
+            val video=cloudVideos.map{it to null}+recentVideos.take((4-cloudVideos.size).coerceAtLeast(0)).map{null to it}
+            val books=cloudBooks.map{it to null}+recentBooks.take((6-cloudBooks.size).coerceAtLeast(0)).map{null to it}
+            // A Home shelf contains actual media, not a second gallery with
+            // blank cells inserted to complete rows. Preserve stable card slots
+            // and all source aspect ratios until the user opens a folder.
+            for((label,entries,width) in listOf(
+                Triple("Recent artwork",art,132.dp),
+                Triple("Recent videos",video,164.dp),
+                Triple("Recent books & comics",books,112.dp)
+            )){
+                if(entries.isEmpty())continue
+                item(key="home-shelf:"+label){
+                    Column{
+                        HomeShelfHeader(label,null,{})
+                        LazyRow(horizontalArrangement=Arrangement.spacedBy(6.dp)){
+                            items(entries,key={(cloud,local)->cloud?.let(::homeMediaKey)?:"registry:"+local!!.locationId}){(cloud,local)->
+                                Box(Modifier.width(width)){
+                                    if(cloud!=null)HomeCloudMediaTile(cloud,onRead)
+                                    else if(local!=null)HomeRegistryMediaTile(local,onRead)
                                 }
                             }
                         }
-                    }
-                }
-            }
-        }
-        if(showRecent&&(cloudArtwork.isNotEmpty()||recentArtwork.isNotEmpty()))
-            item(key="art-heading"){HomeShelfHeader("Recent artwork",null,{})}
-        if(showRecent&&cloudArtwork.isNotEmpty()){
-            cloudArtwork.chunked(3).forEachIndexed{row,entries->
-                item(key="art-row:"+row){
-                    Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(4.dp)){
-                        entries.forEach{entry->Box(Modifier.weight(1f)){HomeCloudMediaTile(entry,onRead)}}
-                        repeat(3-entries.size){Spacer(Modifier.weight(1f))}
-                    }
-                }
-            }
-        }else if(showRecent&&recentArtwork.isNotEmpty()){
-            recentArtwork.chunked(3).forEachIndexed{row,entries->
-                item(key="device-art-row:"+row){
-                    Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(4.dp)){
-                        entries.forEach{entry->Box(Modifier.weight(1f)){HomeRegistryMediaTile(entry,onRead)}}
-                        repeat(3-entries.size){Spacer(Modifier.weight(1f))}
-                    }
-                }
-            }
-        }
-        if(showRecent&&(cloudVideos.isNotEmpty()||recentVideos.isNotEmpty())){
-            item(key="video-heading"){HomeShelfHeader("Recent videos",null,{})}
-            val entries=cloudVideos.map{it to null}+recentVideos.take((4-cloudVideos.size).coerceAtLeast(0)).map{null to it}
-            entries.chunked(2).forEachIndexed{row,tiles->
-                item(key="videos:"+row){
-                    Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(6.dp)){
-                        tiles.forEach{(cloud,local)->Box(Modifier.weight(1f)){
-                            if(cloud!=null)HomeCloudMediaTile(cloud,onRead)
-                            else if(local!=null)HomeRegistryMediaTile(local,onRead)
-                        }}
-                        if(tiles.size==1)Spacer(Modifier.weight(1f))
-                    }
-                }
-            }
-        }
-        if(showRecent&&(cloudBooks.isNotEmpty()||recentBooks.isNotEmpty())){
-            item(key="reading-heading"){HomeShelfHeader("Recent books & comics",null,{})}
-            val entries=cloudBooks.map{it to null}+recentBooks.take((6-cloudBooks.size).coerceAtLeast(0)).map{null to it}
-            entries.chunked(3).forEachIndexed{row,tiles->
-                item(key="books:"+row){
-                    Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(6.dp)){
-                        tiles.forEach{(cloud,local)->Box(Modifier.weight(1f)){
-                            if(cloud!=null)HomeCloudMediaTile(cloud,onRead)
-                            else if(local!=null)HomeRegistryMediaTile(local,onRead)
-                        }}
-                        repeat(3-tiles.size){Spacer(Modifier.weight(1f))}
                     }
                 }
             }
@@ -469,7 +455,6 @@ internal fun NexusLibraryHome(
                 }
             }
         }
-        if(status.isNotBlank())item(key="home-status"){Text(status,color=NexusVisual.muted,fontSize=12.sp)}
         if(unavailableAccounts>0||localMediaFailed)item(key="home-unavailable"){
             Text("Some library media could not be loaded. Existing originals are retained.",
                 color=NexusVisual.muted,fontSize=12.sp,modifier=Modifier.padding(6.dp))
@@ -584,7 +569,7 @@ private fun HomeMediaFrame(preview:Bitmap?,name:String,kind:String,loading:Boole
     Box(modifier.background(NexusVisual.imageBackdrop),contentAlignment=Alignment.Center){
         if(preview!=null){
             Image(preview.asImageBitmap(),name,Modifier.fillMaxSize(),
-                contentScale=if(kind in setOf("image","video"))ContentScale.Crop else ContentScale.Fit)
+                contentScale=ContentScale.Fit)
             if(kind=="video")Text("▶",color=androidx.compose.ui.graphics.Color.White,fontSize=24.sp)
         }else{
             Column(Modifier.fillMaxWidth().padding(8.dp),horizontalAlignment=Alignment.CenterHorizontally,
@@ -629,7 +614,15 @@ private fun ContinuationPreview(entry:NexusRegistry.Continuation,video:Boolean,e
                 value=withContext(Dispatchers.IO){
                     try{
                         if(cloudFile!=null)NexusBookCovers.load(context,uri,entry.name(),cloudFile.size,modified,objectId)
-                        else NexusRegistry(context).find(uri.lastPathSegment)?.let{NexusContentThumbnail.load(context,it)}
+                        else if(uri.authority==context.packageName+".library"){
+                            NexusRegistry(context).find(uri.lastPathSegment)?.let{NexusContentThumbnail.load(context,it)}
+                        }else{
+                            val actual=NexusDeviceRevision.read(context,uri)
+                            if(actual==null||actual.identity()!=entry.identity())null
+                            else if(video)com.openlocal.office.core.FgRounderVideoPreviews.local(context,uri,actual.size(),actual.modified()).use{
+                                BitmapFactory.decodeStream(it)
+                            } else NexusBookCovers.load(context,uri,entry.name(),actual.size(),actual.modified(),"")
+                        }
                     }catch(cancelled:kotlinx.coroutines.CancellationException){throw cancelled}
                     catch(_:Exception){null}
                 }
@@ -651,6 +644,12 @@ private fun ContinuationPreview(entry:NexusRegistry.Continuation,video:Boolean,e
 
 internal fun checkPlaybackSource(context: Context, entry: NexusRegistry.Continuation) {
     val uri = entry.uri()
+    if(entry.identity().startsWith("device-revision:")){
+        check(NexusDeviceRevision.read(context,uri)?.identity()==entry.identity()){
+            "The opened document changed or its access was revoked. Open the file again."
+        }
+        return
+    }
     if (uri.authority != FgTeraboxDocumentsProvider.AUTHORITY) return
     val file = FgTeraboxDocumentsProvider.scopedFile(uri)
     val client = FgTeraboxClient.forScope(context, file.scope)
