@@ -317,8 +317,21 @@ object ResourceDownloads {
             .onFailure { note(a,"Acquisition could not be queued") }
     }
 
-    fun openTorrentSource(a:Activity,url:String,folder:String="Games"){
-        if(!SearchRanking.validUrl(url)){note(a,"Invalid torrent page URL");return}
+    /** File inspection only: never route a release listing as an ordinary
+     * media download or open an external browser on resolution failure. */
+    internal fun inspectTorrent(a:Activity,raw:String,folder:String,onState:(String)->Unit){
+        when{
+            raw.startsWith("magnet:?",true)->TorrentMetadataBridge.prepareMagnet(a,raw,folder,onState=onState)
+            !SearchRanking.validUrl(raw)->onState("Invalid torrent link")
+            URI(raw).path.orEmpty().endsWith(".torrent",true)||XXXClubTorrentSource.isDescriptor(raw)->
+                fetchTorrent(a,raw,folder,onState)
+            else->openTorrentSource(a,raw,folder,onState)
+        }
+    }
+
+    fun openTorrentSource(a:Activity,url:String,folder:String="Games",onState:(String)->Unit={}){
+        if(!SearchRanking.validUrl(url)){onState("Invalid torrent page URL");note(a,"Invalid torrent page URL");return}
+        onState("Resolving selected release")
         thread(name="asterion-torrent-resolver"){
             val failure=runCatching{
                 val page=Jsoup.connect(url).userAgent("Mozilla/5.0 (Linux; Android 17) Chrome/131.0")
@@ -330,17 +343,20 @@ object ResourceDownloads {
                     .map{it.absUrl("href")}.filter{SearchRanking.validUrl(it)}
                 val chosen=exact?:magnets.firstOrNull()?:files.firstOrNull()
                 if(chosen?.startsWith("magnet:?",true)==true)
-                    a.runOnUiThread{openMagnet(a,chosen,folder)}
+                    a.runOnUiThread{if(!a.isDestroyed&&!a.isFinishing)
+                        TorrentMetadataBridge.prepareMagnet(a,chosen,folder,onState=onState)}
                 else if(!chosen.isNullOrBlank())
-                    a.runOnUiThread{fetchTorrent(a,chosen,folder)}
+                    a.runOnUiThread{if(!a.isDestroyed&&!a.isFinishing)fetchTorrent(a,chosen,folder,onState)}
                 else a.runOnUiThread {
-                    note(a,"No magnet or torrent descriptor was found on that page. Opening original listing.")
-                    a.startActivity(Intent(Intent.ACTION_VIEW,Uri.parse(url)))
+                    if(a.isDestroyed||a.isFinishing)return@runOnUiThread
+                    onState("No accessible file descriptor found in this release")
+                    note(a,"No accessible file descriptor found in this release")
                 }
             }.exceptionOrNull()
             if(failure!=null)a.runOnUiThread {
-                note(a,"Torrent page unavailable: "+failure.message)
-                runCatching{a.startActivity(Intent(Intent.ACTION_VIEW,Uri.parse(url)))}
+                if(a.isDestroyed||a.isFinishing)return@runOnUiThread
+                val message="Torrent page unavailable: "+failure.message
+                onState(message);note(a,message)
             }
         }
     }
@@ -400,7 +416,8 @@ object ResourceDownloads {
         error("Too many torrent descriptor redirects")
     }
 
-    private fun fetchTorrent(a:Activity,url:String,folder:String){
+    private fun fetchTorrent(a:Activity,url:String,folder:String,onState:(String)->Unit={}){
+        onState("Retrieving file descriptor")
         thread(name="asterion-torrent-metadata") {
             val result=runCatching{
                 val bytes=readTorrentDescriptor(url){address->
@@ -409,10 +426,15 @@ object ResourceDownloads {
                 BencodedTorrentManifest.parse(bytes)
                 a.runOnUiThread {
                     if(!a.isFinishing && !a.isDestroyed)
-                        TorrentTransfers.prepareDescriptor(a,bytes,folder)
+                        TorrentMetadataBridge.prepareDescriptor(a,bytes,folder,onState)
                 }
             }.exceptionOrNull()
-            if(result!=null)a.runOnUiThread{note(a,"Torrent metadata error: "+result.message)}
+            if(result!=null)a.runOnUiThread{
+                if(!a.isDestroyed&&!a.isFinishing){
+                    val message="Torrent metadata error: "+result.message
+                    onState(message);note(a,message)
+                }
+            }
         }
     }
 }

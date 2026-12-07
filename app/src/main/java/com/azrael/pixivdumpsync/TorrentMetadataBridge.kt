@@ -64,7 +64,7 @@ internal object TorrentMetadataBridge {
         require(idPattern.matches(value)){"Invalid torrent job identifier"}
         return value
     }
-    private fun callback(a:Activity,folder:String,request:String):ResultReceiver {
+    private fun callback(a:Activity,folder:String,request:String,onState:(String)->Unit):ResultReceiver {
         val activity=WeakReference(a)
         return object:ResultReceiver(Handler(Looper.getMainLooper())){
             override fun onReceiveResult(resultCode:Int,data:Bundle?){
@@ -74,13 +74,15 @@ internal object TorrentMetadataBridge {
                 if(resultCode==1){
                     runCatching{
                         showPreparedFiles(owner,
-                            checkId(data?.getString("job").orEmpty()),folder)
+                            checkId(data?.getString("job").orEmpty()),folder,onState)
                     }.onFailure{error->
+                        onState("File list unavailable: "+(error.message?:"invalid metadata"))
                         AlertDialog.Builder(owner).setTitle("Torrent metadata error")
                             .setMessage(error.message?:"Unable to read selected files")
                             .setPositiveButton("Close",null).show()
                     }
                 }else{
+                    onState(data?.getString("error")?:"Torrent metadata unavailable")
                     AlertDialog.Builder(owner)
                         .setTitle("Torrent metadata unavailable")
                         .setMessage(data?.getString("error")
@@ -164,15 +166,17 @@ internal object TorrentMetadataBridge {
         return null
     }
     fun prepareMagnet(a:Activity,magnet:String,folder:String,
-                      ownerReviewed:Boolean=false) {
+                      ownerReviewed:Boolean=false,onState:(String)->Unit={}) {
         if(!(magnet.startsWith("magnet:?xt=urn:btih:",true) ||
                 magnet.startsWith("magnet:?xt=urn:btmh:",true))){
+            onState("Invalid magnet info hash")
             Toast.makeText(a,"Invalid magnet info hash",Toast.LENGTH_LONG).show()
             return
         }
         val hash=normalizedHexInfoHash(magnet)
         val request=requestKey(magnet)
         if(!claimRequest(request,android.os.SystemClock.elapsedRealtime())){
+            onState("Already retrieving this release's file list")
             Toast.makeText(a,"Already retrieving this release's file list",
                 Toast.LENGTH_SHORT).show()
             return
@@ -192,7 +196,7 @@ internal object TorrentMetadataBridge {
                         JSONObject(manifest.readText()).optString("id")==existing
                 }.getOrDefault(false)
                 if(validated){
-                    val opened=runCatching{showPreparedFiles(a,existing,folder)}
+                    val opened=runCatching{showPreparedFiles(a,existing,folder,onState)}
                     if(opened.isSuccess){
                         releaseRequest(request)
                         return
@@ -204,6 +208,7 @@ internal object TorrentMetadataBridge {
                 runCatching{pointer.delete()}
             }
         }
+        onState("Retrieving verified file metadata")
         Toast.makeText(a,"Checking authenticated torrent metadata cache first",
             Toast.LENGTH_LONG).show()
         kotlin.concurrent.thread(name="asterion-torrent-https-metadata"){
@@ -215,7 +220,7 @@ internal object TorrentMetadataBridge {
                 }
                 if(bytes!=null){
                     releaseRequest(request)
-                    prepareDescriptor(a,bytes,folder)
+                    prepareDescriptor(a,bytes,folder,onState)
                     val descriptorId=id(bytes)
                     if(hash!=null &&
                         File(root(a),"$descriptorId.manifest.json").isFile)
@@ -226,6 +231,7 @@ internal object TorrentMetadataBridge {
                 val safety=TorrentSafetyGate.assess(a)
                 if(!safety.allowed){
                     releaseRequest(request)
+                    onState("File list unavailable · "+safety.reason)
                     val dialog=AlertDialog.Builder(a)
                         .setTitle("Torrent device-safety hold")
                         .setMessage(safety.reason+
@@ -238,7 +244,7 @@ internal object TorrentMetadataBridge {
                             }.getOrElse{TorrentSafetyGate.Admission(
                                 false,it.message?:"Cannot acknowledge incident")}
                             if(reviewed.allowed)
-                                prepareMagnet(a,magnet,folder,ownerReviewed=true)
+                                prepareMagnet(a,magnet,folder,ownerReviewed=true,onState=onState)
                             else AlertDialog.Builder(a)
                                 .setTitle("Torrent remains paused")
                                 .setMessage(reviewed.reason)
@@ -253,14 +259,17 @@ internal object TorrentMetadataBridge {
                     putExtra("folder",folder)
                     putExtra(TorrentTransferService.OWNER_REVIEWED_RETRY,
                         ownerReviewed)
-                    putExtra(RECEIVER,callback(a,folder,request))
+                    putExtra(RECEIVER,callback(a,folder,request,onState))
                 }
                 runCatching{a.startForegroundService(intent)}
-                    .onSuccess{Toast.makeText(a,
-                        "Waiting for peer metadata (up to 100 seconds)",
-                        Toast.LENGTH_LONG).show()}
+                    .onSuccess{
+                        onState("Waiting for verified peer metadata")
+                        Toast.makeText(a,"Waiting for peer metadata (up to 100 seconds)",
+                            Toast.LENGTH_LONG).show()
+                    }
                     .onFailure{
                         releaseRequest(request)
+                        onState("Torrent metadata unavailable: "+(it.message?:"worker could not start"))
                         AlertDialog.Builder(a).setTitle("Torrent engine unavailable")
                             .setMessage(it.message?:"Android could not start torrent metadata")
                             .setPositiveButton("Close",null).show()
@@ -268,7 +277,7 @@ internal object TorrentMetadataBridge {
             }
         }
     }
-    fun prepareDescriptor(a:Activity,bytes:ByteArray,folder:String) {
+    fun prepareDescriptor(a:Activity,bytes:ByteArray,folder:String,onState:(String)->Unit={}) {
         // Descriptor inspection is ordinary bounded bencode parsing and
         // must not start libtorrent/JNI. A previous device-wide crash during
         // a native request cannot prevent safe local file-tree inspection.
@@ -294,7 +303,7 @@ internal object TorrentMetadataBridge {
                     }
             }.getOrDefault(false)
             if(reusable && runCatching{
-                showPreparedFiles(a,hash,folder)
+                showPreparedFiles(a,hash,folder,onState)
             }.isSuccess)return
             val inspected=BencodedTorrentManifest.parse(bytes)
             val names=inspected.files.map{it.path}
@@ -326,8 +335,9 @@ internal object TorrentMetadataBridge {
             }
             writeAtomic(File(root(a),"$hash.torrent"),bytes)
             writeAtomic(manifest,payload.toByteArray(Charsets.UTF_8))
-            showPreparedFiles(a,hash,folder)
+            showPreparedFiles(a,hash,folder,onState)
         }.onFailure{
+            onState("File list unavailable: "+(it.message?:"invalid metadata"))
             AlertDialog.Builder(a).setTitle("Torrent file-list error")
                 .setMessage(it.message?:"Unable to inspect selected torrent")
                 .setPositiveButton("Close",null).show()
@@ -408,7 +418,7 @@ internal object TorrentMetadataBridge {
         return hash
     }
     /** UI rendering is pure JSON; it never loads the native torrent library. */
-    private fun showPreparedFiles(a:Activity,hash:String,folder:String) {
+    private fun showPreparedFiles(a:Activity,hash:String,folder:String,onState:(String)->Unit) {
         val file=File(root(a),"${checkId(hash)}.manifest.json")
         val obj=JSONObject(file.readText())
         require(obj.getString("id")==hash){"Torrent manifest identity mismatch"}
@@ -429,13 +439,14 @@ internal object TorrentMetadataBridge {
         if(folder=="Games")require(GameTorrentPolicy.hasGamePayload(paths)){
             "This torrent contains no identifiable game files"
         }
-        // Rendering 20,000 CheckBox rows in one AlertDialog could freeze
-        // System UI under native memory pressure. Retain ALL 20,000 index
-        // choices in one small boolean array; render at most 80 rows at once.
+        // The platform dialog's message panel displaced the multi-choice
+        // list. Use a single recycled list with a separate live count.
         val selected=BooleanArray(paths.size){i->
             TorrentContentRisk.selectByDefault(folder,paths[i])
         }
         var ownerReviewed=false
+        var submitted=false
+        var closeChooser:()->Unit={}
         fun startSelected(){
             if(!selected.any{it}){
                 Toast.makeText(a,"Select at least one file",Toast.LENGTH_LONG).show()
@@ -449,6 +460,7 @@ internal object TorrentMetadataBridge {
             }
             val admission=TorrentSafetyGate.assess(a)
             if(!admission.allowed){
+                onState("Transfer paused · "+admission.reason)
                 val dialog=AlertDialog.Builder(a)
                     .setTitle("Torrent safety hold")
                     .setMessage(admission.reason)
@@ -512,9 +524,13 @@ internal object TorrentMetadataBridge {
                         ownerReviewed)
                 })
             }.onSuccess{
+                submitted=true
+                onState("Selected files queued · awaiting transfer")
+                closeChooser()
                 Toast.makeText(a,"Torrent request queued · check Transfers for actual bytes",
                     Toast.LENGTH_LONG).show()
             }.onFailure{error->
+                onState("Transfer could not start: "+(error.message?:"worker unavailable"))
                 TorrentTransfers.record(a,"job_$hash",
                     "FAILED: Torrent worker launch denied · "+
                     (error.message?:error.javaClass.simpleName).take(140))
@@ -523,35 +539,69 @@ internal object TorrentMetadataBridge {
                     .setPositiveButton("Close",null).show()
             }
         }
-        fun showPage(page:Int){
-            if(a.isFinishing || a.isDestroyed)return
-            val bounds=TorrentChooserPagination.bounds(paths.size,page)
-            val names=Array(bounds.last-bounds.first){offset->
-                val index=bounds.first+offset
-                val e=list.getJSONObject(index)
-                val risk=TorrentContentRisk.reviewReason(paths[index])
-                (if(risk!=null)"[REVIEW: $risk] " else "")+
-                    paths[index].take(230)+"  ("+(e.getLong("size")/1024)+" KiB)"
-            }
-            val checked=BooleanArray(names.size){selected[bounds.first+it]}
-            val heading=obj.optString("name").take(75)+" · "+
-                (page+1)+"/"+TorrentChooserPagination.pageCount(paths.size)
-            val builder=AlertDialog.Builder(a)
-                .setTitle(heading)
-                .setMessage(selected.count{it}.toString()+" / "+paths.size+
-                    " selected · files "+(bounds.first+1)+"–"+bounds.last)
-                .setMultiChoiceItems(names,checked){_,index,value->
-                    selected[bounds.first+index]=value
-                }
-                .setPositiveButton("DOWNLOAD SELECTED"){_,_->startSelected()}
-                .setNegativeButton(if(page==0)"CANCEL" else "PREVIOUS"){_,_->
-                    if(page>0)showPage(page-1)
-                }
-            if(TorrentChooserPagination.hasNext(paths.size,page)){
-                builder.setNeutralButton("NEXT PAGE"){_,_->showPage(page+1)}
-            }
-            builder.show()
+        if(a.isFinishing||a.isDestroyed)return
+        val body=android.widget.LinearLayout(a).apply{
+            orientation=android.widget.LinearLayout.VERTICAL
+            val pad=(18*resources.displayMetrics.density).toInt()
+            setPadding(pad,0,pad,0)
         }
-        showPage(0)
+        val count=android.widget.TextView(a).apply{
+            textSize=14f
+            setPadding(0,8,0,8)
+        }
+        fun refreshCount(){
+            val chosen=selected.count{it}
+            val size=selected.indices.fold(0L){total,i->
+                if(selected[i])Math.addExact(total,checked.files[i].size) else total
+            }
+            count.text="$chosen / ${paths.size} selected · "+android.text.format.Formatter.formatFileSize(a,size)
+        }
+        val files=android.widget.ListView(a).apply{
+            choiceMode=android.widget.AbsListView.CHOICE_MODE_MULTIPLE
+            dividerHeight=1
+            adapter=object:android.widget.BaseAdapter(){
+                override fun getCount()=paths.size
+                override fun getItem(position:Int)=paths[position]
+                override fun getItemId(position:Int)=position.toLong()
+                override fun hasStableIds()=true
+                override fun getView(position:Int,recycled:android.view.View?,parent:android.view.ViewGroup):android.view.View{
+                    val row=(recycled as? android.widget.CheckedTextView)
+                        ?:a.layoutInflater.inflate(android.R.layout.simple_list_item_multiple_choice,parent,false) as android.widget.CheckedTextView
+                    val risk=TorrentContentRisk.reviewReason(paths[position])
+                    row.text=(if(risk!=null)"Review: $risk\n" else "")+paths[position]+"\n"+
+                        android.text.format.Formatter.formatFileSize(a,checked.files[position].size)
+                    row.isChecked=selected[position]
+                    row.maxLines=Int.MAX_VALUE
+                    row.ellipsize=null
+                    return row
+                }
+            }
+            for(i in selected.indices)if(selected[i])setItemChecked(i,true)
+            setOnItemClickListener{_,_,index,_->
+                selected[index]=isItemChecked(index)
+                refreshCount()
+            }
+        }
+        body.addView(count,android.widget.LinearLayout.LayoutParams(-1,-2))
+        // Use the available screen extent rather than a message-only dialog.
+        val height=(a.resources.displayMetrics.heightPixels*.52f).toInt()
+        body.addView(files,android.widget.LinearLayout.LayoutParams(-1,height))
+        refreshCount()
+        val chooser=AlertDialog.Builder(a)
+            .setTitle(obj.optString("name").ifBlank{"Select torrent files"})
+            .setView(body)
+            .setPositiveButton("Download selected",null)
+            .setNegativeButton("Cancel",null)
+            .create()
+        closeChooser={chooser.dismiss()}
+        chooser.setOnShowListener{
+            onState("Verified file list · ${paths.size} files")
+            chooser.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener{startSelected()}
+        }
+        chooser.setOnDismissListener{
+            if(!submitted)onState("File selection closed · no transfer started")
+        }
+        chooser.show()
+
     }
 }

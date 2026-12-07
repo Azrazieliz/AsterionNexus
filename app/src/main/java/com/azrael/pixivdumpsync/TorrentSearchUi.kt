@@ -63,12 +63,11 @@ object TorrentSearchUi {
                     status.text="Enter a magnet or direct .torrent URL"
                     return@action
                 }
-                ResourceDownloads.route(a,value,when(area){
+                ResourceDownloads.inspectTorrent(a,value,when(area){
                     TorrentArea.GAMES->"Games"
                     TorrentArea.BOOKS->"Books"
                     TorrentArea.ADULT->"Videos"
-                })
-                status.text="Retrieving metadata; choose files before downloading"
+                }){message->if(status.isAttachedToWindow)status.text=message}
             },ui.lp(a,6))
         }
         // Metadata-only direct import is useful when a public magnet cache
@@ -116,13 +115,11 @@ object TorrentSearchUi {
                     orientation=LinearLayout.VERTICAL
                 }
                 details.addView(ui.text(a,hit.title,14f,ui.white,true).apply{
-                    maxLines=2
-                    ellipsize=android.text.TextUtils.TruncateAt.END
+                    maxLines=Int.MAX_VALUE
+                    ellipsize=null
                 })
                 details.addView(ui.text(a,hit.source+" · "+hit.details,
-                    11f,ui.secondary).apply{maxLines=1
-                        ellipsize=android.text.TextUtils.TruncateAt.END
-                    },ui.lp(a,4))
+                    11f,ui.secondary),ui.lp(a,4))
                 hit.coverUrl.takeIf{it.isNotBlank() &&
                     SearchRanking.validUrl(it)}?.let{cover->
                     val preview=android.widget.ImageView(a).apply{
@@ -140,14 +137,16 @@ object TorrentSearchUi {
                 }
                 item.addView(details,ui.lp(a,7))
                 item.addView(ui.action(a,"CHECK FILES",false){
-                    status.text="Checking this release's real torrent file tree"
-                    ResourceDownloads.route(a,hit.url,when(area){
+                    status.text="Resolving selected release"
+                    ResourceDownloads.inspectTorrent(a,hit.url,when(area){
                         TorrentArea.GAMES->"Games"
                         TorrentArea.BOOKS->"Books"
                         TorrentArea.ADULT->"Videos"
-                    })
+                    }){message->if(status.isAttachedToWindow)status.text=message}
                 },ui.lp(a,7))
-                ui.appendTwoColumn(results,item)
+                // Release identity and file-selection action must remain
+                // legible even when the real source has no cover.
+                results.addView(item,ui.lp(a,7))
             }
             if(shown.size>visibleCount){
                 results.addView(ui.action(a,
@@ -337,8 +336,10 @@ object TorrentSearchUi {
                                 target.onSuccess{link->
                                     if(link.isNullOrBlank())
                                         status.text="No accessible torrent file in this release"
-                                    else ResourceDownloads.route(a,link,
-                                        if(area==TorrentArea.ADULT)"Videos" else "Games")
+                                    else ResourceDownloads.inspectTorrent(a,link,
+                                        if(area==TorrentArea.ADULT)"Videos" else "Games"){message->
+                                            if(status.isAttachedToWindow)status.text=message
+                                        }
                                 }.onFailure{status.text="Torrent unavailable: "+it.message}
                             }
                         }
