@@ -23,6 +23,16 @@ internal class NexusEmbeddedCorpus(context:Context){
         P.require(P.utf8(response.toString()).size<=256*1024,"RESOURCE","Host metadata reply exceeds admitted extent")
         return response
     }
+    /** Trusted same-app host access: actual content is available without
+     * a prior registered SHA or an owner prompt. The descriptor may be a
+     * sequential stream if the real device provider cannot seek. */
+    fun openObserved(inventoryId:String,assetId:String,sourceRevision:String,signal:CancellationSignal):android.os.ParcelFileDescriptor{
+        val original=call("inventoryOriginal",JSONObject().put("inventoryId",inventoryId)
+            .put("assetId",assetId).put("sourceRevision",sourceRevision)).getJSONObject("original")
+        signal.throwIfCanceled()
+        return c.contentResolver.openFileDescriptor(Uri.parse(original.getString("uri")),"r",signal)
+            ?:throw NexusCorpusProtocol.Denied("UNAVAILABLE","Original content unavailable")
+    }
     /** Real shared-runtime input method, matching the inspected native
      * sourceReceipt admission schema. The caller owns an already admitted
      * trusted NativePackage session, never an arbitrary untrusted file.

@@ -55,7 +55,7 @@ internal object NexusCorpusInventory{
     private data class Inventory(val id:String,val pkg:String,val signer:String,val collection:String,val purpose:String,
         val operationKey:String,val secret:String,val expires:Long,val state:String,val error:String,val count:Long)
     private data class Folder(val id:Long,val path:String,val page:Int,val boundary:String)
-    private data class Entry(val ordinal:Long,val id:String,val fsId:Long,val path:String,val bytes:Long,
+    internal data class Entry(val ordinal:Long,val id:String,val fsId:Long,val path:String,val bytes:Long,
         val md5:String,val mime:String,val revision:String,val name:String,val modified:Long)
     private fun inventory(row:Cursor)=Inventory(row.getString(0),row.getString(1),row.getString(2),row.getString(3),
         row.getString(4),row.getString(5),row.getString(6),row.getLong(7),row.getString(8),row.getString(9),row.getLong(10))
@@ -154,12 +154,12 @@ internal object NexusCorpusInventory{
         P.require(ordinal in 0..i.count&&P.equalSecret(s,cursor(i,ordinal)),"CURSOR","Cursor does not bind this retained inventory")
         return ordinal
     }
-    private fun asset(e:Entry,s:NexusCorpusConsent.Scope)=JSONObject().put("assetId",e.id).put("sourceRevision",e.revision)
+    internal fun asset(e:Entry,s:NexusCorpusConsent.Scope)=JSONObject().put("assetId",e.id).put("sourceRevision",e.revision)
         .put("providerIdentity",if(s.kind=="device-tree")e.path else e.fsId.toString())
         .put("displayName",e.name.ifBlank{e.path.substringAfterLast('/')})
         .put("relativePath",if(s.kind=="device-tree")JSONObject.NULL else e.path.removePrefix(s.root).trimStart('/'))
         .put("modified",if(e.modified>0)e.modified else JSONObject.NULL)
-        .put("originalBytes",e.bytes).put("providerMd5",if(e.md5.isEmpty())JSONObject.NULL else e.md5)
+        .put("originalBytes",if(e.bytes>=0)e.bytes else JSONObject.NULL).put("providerMd5",if(e.md5.isEmpty())JSONObject.NULL else e.md5)
         .put("mime",e.mime).put("originalSha256",JSONObject.NULL).put("verificationStatus","not-verified-by-this-inventory")
     fun page(c:Context,p:NexusPartnerBridge.Partner,b:JSONObject,budget:Int):JSONObject=Journal(c).use{h->
         val db=h.readableDatabase;val i=get(db,P.text(b,"inventoryId",64));val s=scope(c,p,i)
@@ -167,8 +167,8 @@ internal object NexusCorpusInventory{
         if(i.state in setOf("PENDING","SCANNING"))schedule(c)
         val first=position(i,b.opt("cursor"));val limit=P.integer(b,"limit",1,P.MAX_PAGE.toLong()).toInt()
         val rows=JSONArray();var used=2048
-        db.rawQuery("SELECT "+ENTRY_COLUMNS+" FROM inventory_entries WHERE inventory_id=? AND ordinal>=? ORDER BY ordinal LIMIT ?",
-            arrayOf(i.id,first.toString(),limit.toString())).use{r->
+        db.rawQuery("SELECT "+ENTRY_COLUMNS+" FROM inventory_entries WHERE inventory_id=? AND ordinal>=? AND ordinal<? ORDER BY ordinal LIMIT ?",
+            arrayOf(i.id,first.toString(),i.count.toString(),limit.toString())).use{r->
             while(r.moveToNext()){
                 val e=entry(r);P.require(e.ordinal==first+rows.length(),"INTEGRITY","Inventory ordinal gap")
                 val a=asset(e,s)
@@ -177,7 +177,7 @@ internal object NexusCorpusInventory{
             }
         }
         val next=first+rows.length()
-        P.require(next==i.count||rows.length()>0,"RESOURCE","Reply cannot hold next complete inventory entry")
+        P.require(next<=i.count&&(next==i.count||rows.length()>0),"RESOURCE","Reply cannot hold next complete inventory entry")
         scope(c,p,get(db,i.id))
         JSONObject().put("inventory",summary(i)).put("first",first).put("assets",rows)
             .put("next",if(next==i.count&&i.state=="READY")JSONObject.NULL else cursor(i,next))
@@ -188,6 +188,53 @@ internal object NexusCorpusInventory{
         db.rawQuery("SELECT "+ENTRY_COLUMNS+" FROM inventory_entries WHERE inventory_id=? AND asset_id=?",arrayOf(i.id,id)).use{
             P.require(it.moveToFirst(),"PERMISSION","Asset is not in this inventory");entry(it)
         }
+    /** Original reads do not depend on verification or a completed scan.
+     * The issued token identifies an observed entry, not a byte digest. */
+    data class Observed(val inventoryId:String,val entry:Entry,val scope:NexusCorpusConsent.Scope,val expires:Long)
+    private fun readToken(i:Inventory,e:Entry,expires:Long)=P.signature(i.secret,
+        "observed:"+i.id+":"+e.ordinal+":"+e.revision+":"+expires)
+    private fun observed(c:Context,p:NexusPartnerBridge.Partner,b:JSONObject):Observed=Journal(c).use{h->
+        val db=h.readableDatabase;val i=get(db,P.text(b,"inventoryId",64));val s=scope(c,p,i)
+        val e=entryById(db,i,P.text(b,"assetId",256))
+        P.require(e.revision==P.text(b,"sourceRevision",64),"STALE","Observed source changed")
+        Observed(i.id,e,s,minOf(i.expires,System.currentTimeMillis()+P.LEASE))
+    }
+    fun original(c:Context,p:NexusPartnerBridge.Partner,b:JSONObject):JSONObject{
+        val selected=observed(c,p,b)
+        NexusObservedLibrary.check(c,selected)
+        return Journal(c).use{h->
+            val i=get(h.readableDatabase,selected.inventoryId);scope(c,p,i)
+            val e=selected.entry
+            val uri=android.net.Uri.Builder().scheme("content").authority(c.packageName+".corpus")
+                .appendPath("observed").appendPath(i.id).appendPath(e.ordinal.toString())
+                .appendPath(selected.expires.toString()).appendPath(readToken(i,e,selected.expires)).build()
+            JSONObject().put("original",asset(e,selected.scope).put("uri",uri.toString())
+                .put("expiresAtEpochMs",selected.expires).put("readOnly",true)
+                .put("contentDigestVerified",false))
+        }
+    }
+    fun resolveOriginal(c:Context,p:NexusPartnerBridge.Partner,uri:android.net.Uri):Observed=Journal(c).use{h->
+        val parts=uri.pathSegments
+        P.require(uri.scheme=="content"&&uri.authority==c.packageName+".corpus"&&uri.query==null&&uri.fragment==null&&
+            parts.size==5&&parts[0]=="observed","PERMISSION","Invalid observed original descriptor")
+        val db=h.readableDatabase;val i=get(db,parts[1]);val s=scope(c,p,i)
+        val ordinal=parts[2].toLongOrNull()?:-1L
+        val expires=parts[3].toLongOrNull()?:-1L
+        P.require(ordinal in 0 until i.count&&expires>System.currentTimeMillis()&&expires<=i.expires,"EXPIRED","Renew the observed original descriptor")
+        val e=db.rawQuery("SELECT "+ENTRY_COLUMNS+" FROM inventory_entries WHERE inventory_id=? AND ordinal=?",
+            arrayOf(i.id,ordinal.toString())).use{
+            P.require(it.moveToFirst(),"UNAVAILABLE","Observed original no longer retained");entry(it)
+        }
+        P.require(P.equalSecret(parts[4],readToken(i,e,expires)),"PERMISSION","Observed original descriptor was altered")
+        Observed(i.id,e,s,expires)
+    }
+    fun metadata(c:Context,p:NexusPartnerBridge.Partner,b:JSONObject):JSONObject{
+        val selected=observed(c,p,b)
+        val result=NexusObservedLibrary.metadata(c,selected,b.optBoolean("resolveContentRating",false))
+        // Recheck the live library source before returning any result.
+        observed(c,p,b)
+        return JSONObject().put("asset",result)
+    }
     @Synchronized fun verify(c:Context,p:NexusPartnerBridge.Partner,b:JSONObject):JSONObject{
         val result=Journal(c).use{h->
             val db=h.writableDatabase;val i=get(db,P.text(b,"inventoryId",64));val s=scope(c,p,i)

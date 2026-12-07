@@ -137,6 +137,7 @@ class NexusCorpusProvider:ContentProvider(){
         val identity=Binder.clearCallingIdentity()
         try{
             P.require(mode=="r","PERMISSION","Original descriptor is read-only")
+            if(uri.pathSegments.firstOrNull()=="observed")return openObserved(uri,uid,signal)
             val grant=resolve(uri,uid)
             P.require(readSlots.tryAcquire(),"RESOURCE","Concurrent original read limit reached")
             permit=true
@@ -216,21 +217,85 @@ class NexusCorpusProvider:ContentProvider(){
             throw FileNotFoundException(if(e is NexusCorpusProtocol.Denied)e.code+": "+e.safeReason else "Original unavailable")
         }finally{Binder.restoreCallingIdentity(identity)}
     }
+    private fun openObserved(uri:Uri,uid:Int,signal:CancellationSignal?):ParcelFileDescriptor{
+        val c=app();val p=caller(uid)
+        val original=NexusCorpusInventory.resolveOriginal(c,p,uri)
+        val source=NexusObservedLibrary.check(c,original)
+        // Do not impose a hashing or seekability gate on ordinary device
+        // access. Native consumers can read sequential content as needed.
+        if(source.cloud==null)return NexusObservedLibrary.openDevice(c,original,signal)
+        P.require(source.bytes>=0,"UNAVAILABLE","Cloud original length unavailable")
+        P.require(readSlots.tryAcquire(),"RESOURCE","Concurrent original read limit reached; retry after release")
+        val released=java.util.concurrent.atomic.AtomicBoolean(false)
+        fun release(){if(released.compareAndSet(false,true))readSlots.release()}
+        fun check():NexusObservedLibrary.Live{
+            signal?.throwIfCanceled()
+            val current=NexusCorpusInventory.resolveOriginal(c,caller(uid),uri)
+            return NexusObservedLibrary.check(c,current)
+        }
+        try{
+            val callback=object:ProxyFileDescriptorCallback(){
+                private var offsetAt=-1L
+                private var block:ByteArray?=null
+                override fun onGetSize():Long{
+                    return try{NexusCorpusInventory.resolveOriginal(c,caller(uid),uri);source.bytes}
+                    catch(_:Exception){throw ErrnoException("Original unavailable",OsConstants.EACCES)}
+                }
+                @Synchronized override fun onRead(offset:Long,size:Int,data:ByteArray):Int{
+                    try{
+                        signal?.throwIfCanceled()
+                        NexusCorpusInventory.resolveOriginal(c,caller(uid),uri)
+                        P.require(offset>=0&&size>=0&&size<=data.size,"SCHEMA","Invalid original range")
+                        if(offset>=source.bytes||size==0)return 0
+                        val n=minOf(size.toLong(),source.bytes-offset).toInt()
+                        var done=0
+                        while(done<n){
+                            val position=offset+done
+                            if(block==null||position<offsetAt||position>=offsetAt+block!!.size){
+                                val live=check()
+                                val fetch=minOf(2L*1024*1024,source.bytes-position).toInt()
+                                val bytes=checkNotNull(live.cloud).readRange(original.entry.path,position,fetch,source.bytes)
+                                P.require(bytes.size==fetch,"INTEGRITY","Original range incomplete")
+                                check();offsetAt=position;block=bytes
+                            }
+                            val start=(position-offsetAt).toInt()
+                            val count=minOf(n-done,block!!.size-start)
+                            System.arraycopy(block!!,start,data,done,count);done+=count
+                        }
+                        NexusCorpusInventory.resolveOriginal(c,caller(uid),uri)
+                        return done
+                    }catch(_:Exception){throw ErrnoException("Observed original unavailable",OsConstants.EIO)}
+                }
+                @Synchronized override fun onRelease(){block=null;release()}
+            }
+            return c.getSystemService(StorageManager::class.java).openProxyFileDescriptor(
+                ParcelFileDescriptor.MODE_READ_ONLY,callback,handler())
+        }catch(e:Exception){release();throw e}
+    }
     private fun resolveAsCaller(uri:Uri):OpenGrant{
         val uid=Binder.getCallingUid();val identity=Binder.clearCallingIdentity()
         try{return resolve(uri,uid)}finally{Binder.restoreCallingIdentity(identity)}
     }
-    override fun getType(uri:Uri):String=resolveAsCaller(uri).source.asset.getString("mime")
+    private fun assetAsCaller(uri:Uri):JSONObject{
+        if(uri.pathSegments.firstOrNull()!="observed")return resolveAsCaller(uri).source.asset
+        val uid=Binder.getCallingUid();val identity=Binder.clearCallingIdentity()
+        try{
+            val selected=NexusCorpusInventory.resolveOriginal(app(),caller(uid),uri)
+            val row=NexusCorpusInventory.asset(selected.entry,selected.scope)
+            return row.put("metadata",JSONObject().put("displayName",row.getString("displayName")))
+        }finally{Binder.restoreCallingIdentity(identity)}
+    }
+    override fun getType(uri:Uri):String=assetAsCaller(uri).getString("mime")
     override fun query(uri:Uri,projection:Array<out String>?,selection:String?,selectionArgs:Array<out String>?,sortOrder:String?):Cursor{
         P.require(selection==null&&selectionArgs==null&&sortOrder==null,"SCHEMA","Only exact original metadata can be queried")
-        val asset=resolveAsCaller(uri).source.asset
+        val asset=assetAsCaller(uri)
         val columns=projection?.toList()?.toTypedArray()?:arrayOf(OpenableColumns.DISPLAY_NAME,OpenableColumns.SIZE,"mime_type")
         P.require(columns.size in 1..3&&columns.all{it in setOf(OpenableColumns.DISPLAY_NAME,OpenableColumns.SIZE,"mime_type")},
             "SCHEMA","Unsupported original projection")
         val cursor=MatrixCursor(columns,1)
         cursor.addRow(columns.map{when(it){
             OpenableColumns.DISPLAY_NAME->asset.getJSONObject("metadata").getString("displayName")
-            OpenableColumns.SIZE->asset.getLong("originalBytes")
+            OpenableColumns.SIZE->if(asset.isNull("originalBytes"))null else asset.getLong("originalBytes")
             else->asset.getString("mime")
         }}.toTypedArray())
         return cursor

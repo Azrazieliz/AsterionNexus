@@ -18,7 +18,7 @@ internal object NexusCorpusOperations{
                 fields()
                 // Legacy records are a migration source, not a remotely writable authority.
                 JSONObject().put("operations",JSONArray(listOf("capabilities","collections","begin","page","taxonomy","migration",
-                    "original","renew","release","preparations","cancelPreparation","mutationStatus","inventoryBegin","inventoryStatus","inventoryPage","inventoryVerify","inventoryCancel","inventoryResume","changes")))
+                    "original","renew","release","preparations","cancelPreparation","mutationStatus","inventoryBegin","inventoryStatus","inventoryPage","inventoryMetadata","inventoryOriginal","inventoryVerify","inventoryCancel","inventoryResume","changes")))
                     .put("canonicalOperations",JSONArray())
                     .put("canonicalRole","legacy-read-only-migration-source")
                     .put("embeddedHost",p.pkg==c.packageName)
@@ -44,6 +44,8 @@ internal object NexusCorpusOperations{
             "inventoryBegin"->{fields("collectionId","purpose","inventoryKey");NexusCorpusInventory.begin(c,p,b)}
             "inventoryStatus"->{fields("inventoryId");NexusCorpusInventory.status(c,p,P.text(b,"inventoryId",64))}
             "inventoryPage"->{fields("inventoryId","cursor","limit");NexusCorpusInventory.page(c,p,b,budget-512)}
+            "inventoryMetadata"->{fields("inventoryId","assetId","sourceRevision","resolveContentRating");NexusCorpusInventory.metadata(c,p,b)}
+            "inventoryOriginal"->{fields("inventoryId","assetId","sourceRevision");NexusCorpusInventory.original(c,p,b)}
             "inventoryVerify"->{fields("inventoryId","assetId","sourceRevision","retry");NexusCorpusInventory.verify(c,p,b)}
             "inventoryCancel"->{fields("inventoryId");NexusCorpusInventory.cancel(c,p,P.text(b,"inventoryId",64))}
             "inventoryResume"->{fields("inventoryId");NexusCorpusInventory.resume(c,p,P.text(b,"inventoryId",64))}

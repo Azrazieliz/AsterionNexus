@@ -204,6 +204,19 @@ class NexusCorpusFusion(private val db:SQLiteDatabase) {
     /** Do not join visually equal or equal-hash files from different source
      * locations. Evidence is associated only through an exact registered URI
      * or a current authorized account+remote ID+path+digest binding. */
+    /** Exact active source binding permits reading an already observed
+     * digest/rating even before the registry has a separate SHA receipt. */
+    fun exactCloudDigest(account:String,remoteId:Long,path:String,checksum:String,bytes:Long):String?{
+        if(!checksum.matches(Regex("^[0-9a-f]{32}$")))return null
+        return db.rawQuery("SELECT f.sha256 FROM nexus_artwork_catalog_bindings b "+
+            "JOIN nexus_artwork_catalog_accounts a ON a.account=b.account JOIN images i ON i.image_id=b.image_id "+
+            "JOIN fusion_image_fingerprints f ON f.image_id=i.image_id "+
+            "WHERE b.account=? AND b.remote_id=? AND b.path=? AND b.checksum=? AND b.authorized=1 AND b.conflicted=0 "+
+            "AND a.authorized=1 AND i.active=1 AND f.source_size_bytes=? LIMIT 2",
+            arrayOf(account,remoteId.toString(),path,checksum,bytes.toString())).use{r->
+            if(!r.moveToFirst())null else r.getString(0)?.takeIf{it.matches(Regex("^[0-9a-f]{64}$"))&&!r.moveToNext()}
+        }
+    }
     fun imageEvidence(account:String,remoteId:Long,path:String,checksum:String,uri:String,sha:String,bytes:Long):JSONObject{
         val associations=JSONArray();val observations=JSONArray();val corrections=JSONArray()
         val out=JSONObject().put("canonicalAssociations",associations).put("observations",observations)

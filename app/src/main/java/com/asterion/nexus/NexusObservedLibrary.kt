@@ -1,0 +1,141 @@
+package com.asterion.nexus
+
+import android.content.Context
+import android.net.Uri
+import android.os.CancellationSignal
+import android.os.ParcelFileDescriptor
+import android.database.sqlite.SQLiteDatabase
+import android.os.Build
+import com.ailm.android.runtime.NexusCorpusFusion
+import com.openlocal.office.core.FgTeraboxClient
+import com.openlocal.office.core.FgTeraboxDocumentsProvider
+import org.json.JSONArray
+import org.json.JSONObject
+import java.security.MessageDigest
+import java.io.InterruptedIOException
+
+/** Actual live read access to observed originals. A prior full download or
+ * SHA registration is not a requirement. Unknown evidence stays unknown.
+ * Nothing here can mutate, classify or reorganize the media. */
+internal object NexusObservedLibrary{
+    private val P=NexusCorpusProtocol
+    data class Live(val uri:Uri,val bytes:Long,val cloud:FgTeraboxClient?,val details:JSONObject?)
+    fun check(c:Context,selected:NexusCorpusInventory.Observed):Live{
+        val e=selected.entry
+        val s=NexusCorpusConsent.requireScope(c,NexusPartnerBridge.embeddedOwner(c),selected.scope.id)
+        P.require(selected.expires>System.currentTimeMillis(),"EXPIRED","Renew original read handle")
+        if(s.kind=="device-tree"){
+            val actual=NexusCorpusDevice.stat(c,s.root,e.path)
+            P.require(!actual.directory&&NexusCorpusDevice.revision(s.root,actual)==e.revision,
+                "STALE","Device source changed; refresh the Library observation")
+            return Live(NexusCorpusDevice.document(c,s.root,e.path),actual.bytes,null,null)
+        }
+        P.require(s.kind=="terabox"&&P.inside(s.root,e.path),"PERMISSION","Source is outside Nexus Library")
+        val client=FgTeraboxClient.forScope(c,s.account)
+        client.requireScope(s.account)
+        val details=client.fileDetails(e.path)
+        val checksum=details.optString("md5").lowercase(java.util.Locale.ROOT)
+            .takeIf{it.matches(Regex("^[0-9a-f]{32}$"))}.orEmpty()
+        val modified=details.optLong("server_mtime",-1)
+        P.require(details.optString("path")==e.path&&details.optInt("isdir",0)==0&&
+            details.optLong("fs_id",-1)==e.fsId&&details.optLong("size",-1)==e.bytes&&
+            (e.md5.isEmpty()||e.md5==checksum)&&(e.modified<=0||modified==e.modified),
+            "STALE","Cloud source changed; refresh the Library observation")
+        client.requireScope(s.account)
+        return Live(FgTeraboxDocumentsProvider.uriForAccount(s.account,e.path,e.bytes),e.bytes,client,details)
+    }
+    /** For device providers, preserve their native descriptor/stream even
+     * when no size/mtime or seekable fd is available. Android's existing
+     * persisted grant is the authority. Cloud reads use the private proxy. */
+    fun openDevice(c:Context,selected:NexusCorpusInventory.Observed,signal:CancellationSignal?):ParcelFileDescriptor{
+        val source=check(c,selected)
+        P.require(source.cloud==null,"SCHEMA","Expected device source")
+        return c.contentResolver.openFileDescriptor(source.uri,"r",signal)
+            ?:throw NexusCorpusProtocol.Denied("UNAVAILABLE","Provider original cannot be opened")
+    }
+    private fun knownDigest(c:Context,selected:NexusCorpusInventory.Observed,source:Live):String?{
+        val e=selected.entry;val s=selected.scope
+        val registry=NexusRegistry(c)
+        if(source.cloud!=null){
+            if(e.md5.isEmpty())return null
+            val r=registry.remote(s.account,e.fsId)?:return null
+            return r.sha256.takeIf{r.path==e.path&&r.length==e.bytes&&r.md5==e.md5&&
+                registry.verifiedCloudLocations(it).any{p->p.account==s.account&&p.fsId==e.fsId}}
+        }
+        if(e.bytes<=0||e.modified<=0)return null
+        return registry.corpusReadHelper().use{h->
+            h.readableDatabase.rawQuery("SELECT sha256 FROM device_content_proofs WHERE tree_uri=? AND document_id=? AND bytes=? AND modified=?",
+                arrayOf(s.root,e.path,e.bytes.toString(),e.modified.toString())).use{if(it.moveToFirst())it.getString(0) else null}
+        }
+    }
+    private fun digest(c:Context,selected:NexusCorpusInventory.Observed,source:Live):String{
+        val md=MessageDigest.getInstance("SHA-256")
+        val providerMd=if(selected.entry.md5.isNotEmpty())MessageDigest.getInstance("MD5")else null
+        var count=0L
+        c.contentResolver.openInputStream(source.uri)?.use{input->
+            val buf=ByteArray(256*1024);var empty=0
+            while(true){
+                if(Thread.currentThread().isInterrupted)throw InterruptedIOException("Original read cancelled")
+                val n=input.read(buf)
+                if(n<0)break
+                if(n==0){if(++empty>8)throw InterruptedIOException("Original stream made no progress");continue}
+                empty=0;count=Math.addExact(count,n.toLong())
+                P.require(source.bytes<0||count<=source.bytes,"STALE","Original length changed")
+                md.update(buf,0,n);providerMd?.update(buf,0,n)
+            }
+        }?:throw NexusCorpusProtocol.Denied("UNAVAILABLE","Original stream unavailable")
+        P.require(source.bytes<0||source.bytes==count,"STALE","Original length changed")
+        if(providerMd!=null)P.require(P.hex(providerMd.digest())==selected.entry.md5,"STALE","Original checksum changed")
+        check(c,selected)
+        return P.hex(md.digest())
+    }
+    fun metadata(c:Context,selected:NexusCorpusInventory.Observed,resolveContentRating:Boolean):JSONObject{
+        val source=check(c,selected);val s=selected.scope;val e=selected.entry
+        var sha=knownDigest(c,selected,source)
+        val file=c.getDatabasePath("ailm_android.sqlite")
+        var evidence:JSONObject?=null
+        if(sha==null&&resolveContentRating)sha=digest(c,selected,source)
+        if(file.isFile&&e.mime.startsWith("image/")){
+            SQLiteDatabase.openDatabase(file.path,null,SQLiteDatabase.OPEN_READONLY or SQLiteDatabase.NO_LOCALIZED_COLLATORS).use{db->
+                val projection=NexusCorpusFusion(db)
+                if(sha==null&&source.cloud!=null&&e.md5.isNotEmpty())
+                    sha=projection.exactCloudDigest(s.account,e.fsId,e.path,e.md5,e.bytes)
+                val exact=sha
+                if(exact!=null)evidence=projection.imageEvidence(if(source.cloud!=null)s.account else "",
+                    e.fsId,e.path,e.md5,if(source.cloud==null)source.uri.toString() else "",exact,e.bytes)
+            }
+        }
+        val ratings=JSONArray()
+        val generic=sha?.let{hash->NexusRegistry(c).corpusReadHelper().use{h->
+            h.readableDatabase.rawQuery("SELECT score,updated_at FROM file_ratings WHERE sha256=?",arrayOf(hash)).use{
+                if(it.moveToFirst())JSONObject().put("score",it.getInt(0)).put("updatedAtEpochMs",it.getLong(1))
+                    .put("source","NexusRegistry.file_ratings").put("kind","owner") else null
+            }
+        }}
+        val core=evidence?.optJSONObject("ownerRating")
+        val artwork=evidence?.optBoolean("artworkRatingAuthority")==true
+        if(generic!=null)ratings.put(if(artwork)generic.put("kind","saved-content-rating")else generic)
+        if(core!=null)ratings.put(core)
+        val effective=if(artwork)core?.getInt("score") else generic?.getInt("score")
+        val out=NexusCorpusInventory.asset(e,s)
+            .put("originalSha256",sha?:JSONObject.NULL)
+            .put("verificationStatus",if(sha==null)"observed-not-byte-verified" else if(resolveContentRating)"content-identity-resolved" else "retained-source-bound-digest")
+            .put("ratings",ratings).put("effectiveOwnerRating",effective?:JSONObject.NULL)
+            .put("ratingStatus",when{effective!=null->"owner-rated";sha==null->"content-identity-unresolved";artwork||!e.mime.startsWith("image/")->"unrated";!file.isFile->"legacy-rating-unavailable";else->"no-bound-artwork-rating"})
+            .put("canonicalAssociations",evidence?.optJSONArray("canonicalAssociations")?:JSONArray())
+            .put("observations",evidence?.optJSONArray("observations")?:JSONArray())
+            .put("corrections",evidence?.optJSONArray("corrections")?:JSONArray())
+        evidence?.optJSONObject("fingerprintMetadata")?.let{out.put("fingerprintMetadata",it)}
+        // Provider metadata allowlist: never disclose download URLs, cookies,
+        // bearer credentials or raw response envelopes.
+        source.details?.let{d->
+            val meta=JSONObject()
+            for(key in listOf("fs_id","path","server_filename","size","server_mtime","server_ctime","local_mtime","local_ctime","md5","category","width","height","duration"))
+                if(d.has(key))meta.put(key,d.get(key))
+            out.put("providerMetadata",meta)
+        }
+        check(c,selected)
+        out.put("metadataRevision",P.digest(out))
+        return out
+    }
+}
