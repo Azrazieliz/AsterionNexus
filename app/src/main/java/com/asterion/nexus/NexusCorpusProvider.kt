@@ -33,7 +33,7 @@ class NexusCorpusProvider:ContentProvider(){
     private fun app()=requireNotNull(context).applicationContext
     override fun onCreate()=context!=null
     private fun caller(uid:Int):NexusPartnerBridge.Partner=try{NexusPartnerBridge.corpusCaller(app(),uid)}
-        catch(_:Exception){throw P.Denied("PERMISSION","Caller certificate is not locally approved")}
+        catch(_:Exception){throw NexusCorpusProtocol.Denied("PERMISSION","Caller certificate is not locally approved")}
     private fun base(op:String,id:String)=JSONObject().put("contract",P.CONTRACT).put("operation",op).put("requestId",id)
     override fun call(method:String,arg:String?,extras:Bundle?):Bundle{
         val operation=if(method.startsWith(P.PREFIX))method.removePrefix(P.PREFIX) else ""
@@ -42,7 +42,7 @@ class NexusCorpusProvider:ContentProvider(){
         val result=try{
             P.require(operation.isNotEmpty()&&arg==null&&extras!=null&&extras.getInt("protocol_version")==1,
                 "UNSUPPORTED","Expected versioned native corpus request")
-            val raw=extras!!.getString("request_json")?:throw P.Denied("SCHEMA","Missing request JSON")
+            val raw=extras!!.getString("request_json")?:throw NexusCorpusProtocol.Denied("SCHEMA","Missing request JSON")
             budget=extras.getInt("maximum_reply_bytes",0)
             P.require(budget in 4096..P.MAX_REPLY&&P.utf8(raw).size<=budget,"RESOURCE","Metadata message extent exceeded")
             val body=JSONObject(raw)
@@ -59,8 +59,8 @@ class NexusCorpusProvider:ContentProvider(){
             }finally{Binder.restoreCallingIdentity(identity)}
         }catch(e:Exception){
             base(operation,requestId).put("ok",false)
-                .put("code",if(e is P.Denied)e.code else if(e is SecurityException)"PERMISSION" else "UNAVAILABLE")
-                .put("reason",if(e is P.Denied)e.safeReason else "Nexus corpus operation could not be completed")
+                .put("code",if(e is NexusCorpusProtocol.Denied)e.code else if(e is SecurityException)"PERMISSION" else "UNAVAILABLE")
+                .put("reason",if(e is NexusCorpusProtocol.Denied)e.safeReason else "Nexus corpus operation could not be completed")
         }
         return Bundle().apply{putString("result_json",result.toString())}
     }
@@ -107,7 +107,7 @@ class NexusCorpusProvider:ContentProvider(){
                 P.require(purpose in P.purposes(l.pin.getJSONArray("purposes"))&&purpose in l.scope.purposes,
                     "PERMISSION","Purpose is outside approved snapshot")
                 val expires=l.pin.getLong("expiresAtEpochMs")
-                val token=token(l.pin,source.ordinal,purpose,expires)
+                val token=token(l,source.ordinal,purpose,expires)
                 val uri=Uri.Builder().scheme("content").authority(c.packageName+".corpus")
                     .appendPath("original").appendPath(l.pin.getString("id")).appendPath(source.ordinal.toString())
                     .appendPath(purpose).appendPath(expires.toString()).appendPath(token).build()
@@ -117,11 +117,11 @@ class NexusCorpusProvider:ContentProvider(){
                 original.put("uri",uri.toString()).put("purpose",purpose).put("expiresAtEpochMs",expires)
                 JSONObject().put("original",original)
             }
-            else->throw P.Denied("UNSUPPORTED","Operation not implemented by Nexus")
+            else->throw NexusCorpusProtocol.Denied("UNSUPPORTED","Operation not implemented by Nexus")
         }
     }
-    private fun token(pin:JSONObject,ordinal:Long,purpose:String,expires:Long)=P.signature(pin.getString("grant"),
-        pin.getString("id")+":"+pin.getString("revision")+":"+ordinal+":"+purpose+":"+expires)
+    private fun token(l:NexusCorpusSnapshots.Lease,ordinal:Long,purpose:String,expires:Long)=P.signature(l.state.getString("cursorSecret"),
+        l.pin.getString("id")+":"+l.pin.getString("revision")+":"+ordinal+":"+purpose+":"+expires)
     private data class OpenGrant(val lease:NexusCorpusSnapshots.Lease,val source:NexusCorpusSnapshots.Source,
                                  val expires:Long,val purpose:String,val uid:Int)
     private fun resolve(uri:Uri,uid:Int):OpenGrant{
@@ -129,11 +129,11 @@ class NexusCorpusProvider:ContentProvider(){
         P.require(uri.scheme=="content"&&uri.authority==c.packageName+".corpus"&&uri.query==null&&uri.fragment==null&&
             path.size==6&&path[0]=="original"&&P.uuid.matches(path[1]),"PERMISSION","Invalid original grant URI")
         val p=caller(uid);val l=NexusCorpusSnapshots.currentLease(c,p,path[1])
-        val ordinal=path[2].toLongOrNull()?:throw P.Denied("SCHEMA","Invalid original ordinal")
-        val expires=path[4].toLongOrNull()?:throw P.Denied("SCHEMA","Invalid original expiry")
+        val ordinal=path[2].toLongOrNull()?:throw NexusCorpusProtocol.Denied("SCHEMA","Invalid original ordinal")
+        val expires=path[4].toLongOrNull()?:throw NexusCorpusProtocol.Denied("SCHEMA","Invalid original expiry")
         P.require(ordinal>=0&&expires>System.currentTimeMillis()&&expires<=l.pin.getLong("expiresAtEpochMs")&&
             path[3] in P.purposes(l.pin.getJSONArray("purposes"))&&path[3] in l.scope.purposes&&
-            P.equalSecret(path[5],token(l.pin,ordinal,path[3],expires)),"PERMISSION","Original grant expired or altered")
+            P.equalSecret(path[5],token(l,ordinal,path[3],expires)),"PERMISSION","Original grant expired or altered")
         return OpenGrant(l,NexusCorpusSnapshots.sourceAt(c,l,ordinal),expires,path[3],uid)
     }
     private fun live(g:OpenGrant):NexusCorpusSnapshots.Lease{
@@ -247,13 +247,17 @@ class NexusCorpusProvider:ContentProvider(){
         }catch(e:Exception){
             runCatching{local?.close()}
             if(permit)readSlots.release()
-            throw FileNotFoundException(if(e is P.Denied)e.code+": "+e.safeReason else "Original unavailable")
+            throw FileNotFoundException(if(e is NexusCorpusProtocol.Denied)e.code+": "+e.safeReason else "Original unavailable")
         }finally{Binder.restoreCallingIdentity(identity)}
     }
-    override fun getType(uri:Uri):String=resolve(uri,Binder.getCallingUid()).source.asset.getString("mime")
+    private fun resolveAsCaller(uri:Uri):OpenGrant{
+        val uid=Binder.getCallingUid();val identity=Binder.clearCallingIdentity()
+        try{return resolve(uri,uid)}finally{Binder.restoreCallingIdentity(identity)}
+    }
+    override fun getType(uri:Uri):String=resolveAsCaller(uri).source.asset.getString("mime")
     override fun query(uri:Uri,projection:Array<out String>?,selection:String?,selectionArgs:Array<out String>?,sortOrder:String?):Cursor{
         P.require(selection==null&&selectionArgs==null&&sortOrder==null,"SCHEMA","Only exact original metadata can be queried")
-        val asset=resolve(uri,Binder.getCallingUid()).source.asset
+        val asset=resolveAsCaller(uri).source.asset
         val columns=projection?.toList()?.toTypedArray()?:arrayOf(OpenableColumns.DISPLAY_NAME,OpenableColumns.SIZE,"mime_type")
         P.require(columns.size in 1..3&&columns.all{it in setOf(OpenableColumns.DISPLAY_NAME,OpenableColumns.SIZE,"mime_type")},
             "SCHEMA","Unsupported original projection")

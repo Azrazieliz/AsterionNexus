@@ -79,17 +79,17 @@ internal object NexusCorpusProtocol {
         return hex(mac.doFinal(utf8(payload)))
     }
     fun equalSecret(a: String,b: String) = MessageDigest.isEqual(utf8(a),utf8(b))
-    fun cursor(pin: JSONObject,kind: String,ordinal: Long): String {
+    fun cursor(pin: JSONObject,secret: String,kind: String,ordinal: Long): String {
         val payload=pin.getString("id") + ":" + pin.getString("queryDigest") + ":" + kind + ":" + ordinal
-        return ordinal.toString() + "." + signature(pin.getString("grant"),payload)
+        return ordinal.toString() + "." + signature(secret,payload)
     }
-    fun ordinal(pin: JSONObject,kind: String,raw: Any?): Long {
+    fun ordinal(pin: JSONObject,secret: String,kind: String,raw: Any?): Long {
         if(raw==null || raw==JSONObject.NULL)return 0
         require(raw is String,"CURSOR","Invalid cursor")
         val s=raw as String
         require(s.matches(Regex("^[0-9]{1,18}\\.[0-9a-f]{64}$")),"CURSOR","Invalid cursor")
         val value=s.substringBefore('.').toLongOrNull() ?: throw Denied("CURSOR","Invalid cursor")
-        require(equalSecret(s,cursor(pin,kind,value)),"CURSOR","Cursor does not belong to this snapshot")
+        require(equalSecret(s,cursor(pin,secret,kind,value)),"CURSOR","Cursor does not belong to this snapshot")
         return value
     }
 }

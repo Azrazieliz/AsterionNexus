@@ -48,7 +48,7 @@ internal object NexusCorpusSnapshots {
     private fun buildingFile(c:Context,id:String):File{valid(id);return File(root(c),id+".building")}
     private fun load(c:Context,id:String):JSONObject{
         val raw=try{stateFile(c,id).readFully()}catch(_:java.io.FileNotFoundException){
-            throw P.Denied("UNAVAILABLE","Snapshot no longer retained")
+            throw NexusCorpusProtocol.Denied("UNAVAILABLE","Snapshot no longer retained")
         }
         P.require(raw.size<=128*1024,"INTEGRITY","Snapshot journal extent invalid")
         val state=JSONObject(String(raw,Charsets.UTF_8))
@@ -85,7 +85,7 @@ internal object NexusCorpusSnapshots {
             val expired=s.optLong("retainUntil")<=now
             val revoked=runCatching{authorized(c,s,ownerOf(s))}.exceptionOrNull()
             // Disconnected cloud accounts are transient, not revocation.
-            val noAuthority=revoked is P.Denied&&revoked.code in setOf("REVOKED","PERMISSION")
+            val noAuthority=revoked is NexusCorpusProtocol.Denied&&revoked.code in setOf("REVOKED","PERMISSION")
             if((expired||noAuthority)&&s.optString("state")!="BUILDING"){
                 deleteDb(c,id);stateFile(c,id).delete()
             }
@@ -140,9 +140,9 @@ internal object NexusCorpusSnapshots {
                 }
                 "PENDING","BUILDING"->{
                     schedule(c)
-                    throw P.Denied("PENDING","Snapshot preparation is pending; repeat the identical begin query")
+                    throw NexusCorpusProtocol.Denied("PENDING","Snapshot preparation is pending; repeat the identical begin query")
                 }
-                "FAILED"->throw P.Denied(old.optString("errorCode","UNAVAILABLE"),
+                "FAILED"->throw NexusCorpusProtocol.Denied(old.optString("errorCode","UNAVAILABLE"),
                     "Snapshot preparation failed; cancel this preparation before retrying")
             }
         }
@@ -153,9 +153,10 @@ internal object NexusCorpusSnapshots {
         val state=JSONObject().put("id",id).put("package",p.pkg).put("signer",p.signer)
             .put("collection",scope.id).put("requestKey",key).put("query",query)
             .put("purposes",purposes).put("queryDigest",queryDigest).put("created",now)
+            .put("cursorSecret",UUID.randomUUID().toString()+UUID.randomUUID().toString())
             .put("retainUntil",minOf(scope.expires,now+P.RETENTION)).put("state","PENDING")
         save(c,state);schedule(c)
-        throw P.Denied("PENDING","Snapshot preparation scheduled; repeat the identical begin query")
+        throw NexusCorpusProtocol.Denied("PENDING","Snapshot preparation scheduled; repeat the identical begin query")
     }
     @Synchronized fun preparation(c:Context,p:NexusPartnerBridge.Partner):JSONObject{
         val result=JSONArray()
@@ -178,7 +179,7 @@ internal object NexusCorpusSnapshots {
     private fun stopIfNeeded(c:Context,s:JSONObject,stop:()->Boolean){
         if(stop()||Thread.currentThread().isInterrupted)throw InterruptedIOException("Snapshot worker stopped")
         val current=load(c,s.getString("id"))
-        if(current.getString("state")!="BUILDING")throw P.Denied("REVOKED","Preparation cancelled")
+        if(current.getString("state")!="BUILDING")throw NexusCorpusProtocol.Denied("REVOKED","Preparation cancelled")
         authorized(c,current,ownerOf(current))
         P.require(System.currentTimeMillis()<current.getLong("retainUntil"),"EXPIRED","Preparation retention ended")
     }
@@ -206,7 +207,7 @@ internal object NexusCorpusSnapshots {
                                 current.put("state","PENDING");save(c,current)
                             }else{
                                 current.put("state","FAILED").put("errorCode",
-                                    if(e is P.Denied)e.code else "UNAVAILABLE")
+                                    if(e is NexusCorpusProtocol.Denied)e.code else "UNAVAILABLE")
                                 save(c,current)
                             }
                         }
@@ -229,7 +230,7 @@ internal object NexusCorpusSnapshots {
     private fun createSnapshotDb(file:File):SQLiteDatabase{
         SQLiteDatabase.deleteDatabase(file)
         val db=SQLiteDatabase.openOrCreateDatabase(file,null)
-        db.execSQL("PRAGMA journal_mode=DELETE")
+        db.rawQuery("PRAGMA journal_mode=DELETE",null).use{it.moveToFirst()}
         db.execSQL("PRAGMA synchronous=FULL")
         db.execSQL("CREATE TABLE assets(ordinal INTEGER PRIMARY KEY,asset_id TEXT NOT NULL UNIQUE,payload TEXT NOT NULL,kind TEXT NOT NULL,account TEXT NOT NULL,fs_id INTEGER NOT NULL,path TEXT NOT NULL,md5 TEXT NOT NULL,location_id INTEGER NOT NULL)")
         db.execSQL("CREATE TABLE taxonomy(ordinal INTEGER PRIMARY KEY,payload TEXT NOT NULL)")
@@ -301,8 +302,9 @@ internal object NexusCorpusSnapshots {
                         "AND NOT EXISTS(SELECT 1 FROM publication_staging s WHERE s.sha256=o.sha256) ORDER BY l.id",
                     arrayOf(scope.root))
                 rows.use{cursor->
+                    var scanned=0L
                     while(cursor.moveToNext()){
-                        if((assetCount%64L)==0L)stopIfNeeded(c,state,stop)
+                        if((scanned++%64L)==0L)stopIfNeeded(c,state,stop)
                         val cloud=scope.kind=="terabox"
                         val location=if(cloud)0L else cursor.getLong(0)
                         val fsId=if(cloud)cursor.getLong(0) else 0L
@@ -363,8 +365,8 @@ internal object NexusCorpusSnapshots {
             reg.setTransactionSuccessful()
             fusionDb?.setTransactionSuccessful()
         }finally{
-            if(fusionDb?.inTransaction()==true)fusionDb.endTransaction()
-            if(source?.inTransaction()==true)source.endTransaction()
+            fusionDb?.let{if(it.inTransaction())it.endTransaction()}
+            source?.let{if(it.inTransaction())it.endTransaction()}
             fusionHelper?.close();sourceHelper.close();snapshot?.close()
         }
         stopIfNeeded(c,state,stop)
@@ -442,7 +444,7 @@ internal object NexusCorpusSnapshots {
         val taxonomy=kind=="taxonomy"
         if(taxonomy)P.require(lease.scope.canonicalRead,"PERMISSION","Canonical read access was not approved")
         val count=if(taxonomy)lease.state.getLong("taxonomyCount") else pin.getLong("assetCount")
-        val first=P.ordinal(pin,kind,body.opt("cursor"))
+        val first=P.ordinal(pin,lease.state.getString("cursorSecret"),kind,body.opt("cursor"))
         val limit=P.integer(body,"limit",1,P.MAX_PAGE.toLong()).toInt()
         P.require(first<=count,"CURSOR","Cursor outside retained snapshot")
         val rows=JSONArray()
@@ -472,7 +474,7 @@ internal object NexusCorpusSnapshots {
         val next=first+rows.length()
         P.require(next==count||rows.length()>0,"RESOURCE","Reply budget cannot hold next complete record")
         P.require(next<=count,"INTEGRITY","Snapshot ordinal exceeds pinned count")
-        result.put("complete",next==count).put("next",if(next==count)JSONObject.NULL else P.cursor(pin,kind,next))
+        result.put("complete",next==count).put("next",if(next==count)JSONObject.NULL else P.cursor(pin,lease.state.getString("cursorSecret"),kind,next))
         // Recheck local grant before the Binder reply leaves the app.
         lease(c,lease.partner,pin)
         return result
