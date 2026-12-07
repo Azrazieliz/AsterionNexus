@@ -530,7 +530,7 @@ private fun NexusUnifiedSearch(
         // Do not automatically spin through empty pages; the next action stays usable.
         val added=hits.size-previous
         searchPage=maxOf(searchPage,page)
-        if(mode<=2)moreOnline=SearchPageCoverage.hasMore(routePages,searchPage)
+        if(mode<=2||mode==AsterionSearchHub.MODELS)moreOnline=SearchPageCoverage.hasMore(routePages,searchPage)
         else if(page==searchPage)moreOnline=response.optBoolean("has_more")
         autoContinue=added>0
         completedQuery=query;completedMode=mode

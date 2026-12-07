@@ -123,12 +123,12 @@ object AsterionSearchHub {
                 emptyList(),1,titles.hasMore)
         }
         if(mode==MODELS){
-            if(indexPage>0)return Reply(emptyList(),emptyList(),0,false)
-            val models=OpenWebModelSearch.findDetailed(term)
+            val models=OpenWebModelSearch.findPage(term,indexPage)
             val results=models.candidates.map{Found(it.title,it.url,it.host,it.thumbnail.orEmpty(),
                 CatalogDiscovery.safeFilename(it.title,it.format),it.format.uppercase(java.util.Locale.ROOT),
                 "model",it.referer.orEmpty())}
-            return Reply(results,models.errors,models.successful,false)
+            return Reply(results,models.errors,models.successful,
+                models.routePages.any{it.paged&&it.count>0},models.routePages)
         }
         if(mode>=3){
             val catalog=if(pagedCatalog)CatalogDiscovery.searchPage(term,mode==3,indexPage)

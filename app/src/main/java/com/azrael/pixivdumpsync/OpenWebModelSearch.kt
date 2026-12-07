@@ -19,8 +19,20 @@ import java.util.concurrent.TimeUnit
 internal object OpenWebModelSearch {
     data class Candidate(val title:String,val url:String,val format:String,
                          val host:String,val thumbnail:String?=null,
-                         val referer:String?=null)
-    data class Report(val candidates:List<Candidate>,val errors:List<String>,val successful:Int)
+                         val referer:String?=null,val tags:List<String> = emptyList())
+    data class Report(val candidates:List<Candidate>,val errors:List<String>,val successful:Int,
+                      val routePages:List<SearchRoutePage> = emptyList())
+    private data class IndexPage(val candidates:List<Candidate>,val observed:List<String>,val paged:Boolean)
+
+    private fun tags(item:JSONObject):List<String>{
+        val array=item.optJSONArray("tags")?:return emptyList()
+        return (0 until minOf(array.length(),200)).mapNotNull{array.opt(it) as? String}
+            .filter{it.isNotBlank()}.distinct()
+    }
+    private fun matches(term:String,hit:Candidate):Boolean=
+        SearchExactness.matches(term,hit.title+" "+
+            runCatching{URI(hit.url).path.orEmpty().substringAfterLast('/')}.getOrDefault("")
+                .replace('_',' ').replace('-',' ')+" "+hit.tags.joinToString(" "))
 
     private val modelExtensions=setOf(
         "blend","fbx","obj","stl","gltf","glb","dae",
@@ -39,9 +51,8 @@ internal object OpenWebModelSearch {
         val discovered=LinkedHashMap<String,Candidate>()
         for(anchor in anchors.take(120)){
             val raw=anchor.absUrl("href").ifBlank{anchor.attr("href")}
-            val url=KeywordSources.organicPublisherDestination(
-                raw,"Bing Web")
-                ?:continue
+            val selected=KeywordSources.organicPublisherDestination(raw,"Bing Web")?:continue
+            val url=OpenWebModelPageDiscovery.directOriginal(selected)?:continue
             val uri=runCatching{URI(url)}.getOrNull()?:continue
             val ext=extension(url)?:continue
             if(uri.scheme!="https" || uri.userInfo!=null || uri.port!=-1 ||
@@ -77,9 +88,9 @@ internal object OpenWebModelSearch {
                 formats.optString(it).equals("glb",true)})continue
             val title=entry.optString("title").trim().take(160)
             val id=entry.optString("id")
+            val keywords=tags(entry)
             if(!id.matches(Regex("[A-Za-z0-9_-]{2,45}:[A-Za-z0-9._-]{3,180}")) ||
-                !SearchExactness.matches(term,title+" "+
-                    entry.optJSONArray("tags").toString()))continue
+                !SearchExactness.matches(term,title+" "+keywords.joinToString(" ")))continue
             val page=entry.optString("url").takeIf{SearchRanking.validUrl(it)}
             val encoded=URLEncoder.encode(id,"UTF-8")
             val url="https://3d.shep.bot/v1/assets/"+encoded+"/download?format=glb"
@@ -88,7 +99,7 @@ internal object OpenWebModelSearch {
             val provider=entry.optString("provider").take(45).ifBlank{"federated"}
             out.putIfAbsent(SearchRanking.canonicalKey(url),
                 Candidate(title,url,"GLB","3d.shep.bot / "+provider,
-                    photo,page))
+                    photo,page,keywords))
             if(out.size>=90)break
         }
         return out.values.toList()
@@ -106,9 +117,9 @@ internal object OpenWebModelSearch {
             val name=item.optJSONObject("name")?.optString("en")
                 .orEmpty().trim().take(160)
             val slug=item.optString("slug")
+            val keywords=tags(item)
             if(!slug.matches(Regex("[A-Za-z0-9_-]{2,180}")) ||
-                !SearchExactness.matches(term,name+" "+
-                    item.optJSONArray("tags").toString()))continue
+                !SearchExactness.matches(term,name+" "+keywords.joinToString(" ")))continue
             val files=item.optJSONArray("files")?:continue
             val file=(0 until files.length()).mapNotNull{
                 files.optJSONObject(it)
@@ -128,8 +139,7 @@ internal object OpenWebModelSearch {
                 ?.takeIf{SearchRanking.validUrl(it)}
             out.putIfAbsent(SearchRanking.canonicalKey(url),
                 Candidate(name,url,"GLB","grab3d.com",
-                    poster,"https://grab3d.com/models/"+slug))
-            if(out.size>=90)break
+                    poster,"https://grab3d.com/models/"+slug,keywords))
         }
         return out.values.toList()
     }
@@ -155,7 +165,7 @@ internal object OpenWebModelSearch {
     // Published catalog is a multi-megabyte immutable JSON snapshot;
     // cache it rather than redownloading ~2,500 records on every query.
     @Volatile private var cachedCatalog:Pair<Long,String>?=null
-    private fun grab3d(term:String):List<Candidate>{
+    private fun grab3d(term:String,page:Int):IndexPage{
         val now=System.currentTimeMillis()
         val existing=cachedCatalog
         val json=if(existing!=null && now-existing.first<12L*3600_000L)
@@ -166,16 +176,19 @@ internal object OpenWebModelSearch {
                 else publicJson("https://grab3d.com/api/v1/models.json",12_000_000)
                     .also{cachedCatalog=System.currentTimeMillis() to it}
             }
-        return parseGrab3DModels(json,term)
+        val rows=parseGrab3DModels(json,term)
+        val offset=(page.toLong()*90L).coerceAtMost(rows.size.toLong()).toInt()
+        val slice=rows.drop(offset).take(90)
+        return IndexPage(slice,slice.map{it.url},offset+slice.size<rows.size)
     }
 
-    private fun searchOne(term:String,engine:String,mode:Int):List<Candidate> {
+    private fun searchOne(term:String,engine:String,mode:Int,page:Int):IndexPage {
         val phrase=if(mode==0)
             term.trim()+" 3d model filetype:glb OR filetype:fbx OR filetype:obj OR filetype:blend"
         else term.trim()+" free 3d model download original glb fbx obj"
         val q=URLEncoder.encode(phrase,"UTF-8")
         require(engine=="Bing"){"Unsupported search index"}
-        val target="https://www.bing.com/search?q="+q+"&count=50"
+        val target="https://www.bing.com/search?q="+q+"&count=50&first="+(page.toLong()*50L+1L)
         val response=Jsoup.connect(target)
             .userAgent("Mozilla/5.0 (Linux; Android 17; Mobile)")
             .timeout(9_000).maxBodySize(2_000_000)
@@ -184,7 +197,11 @@ internal object OpenWebModelSearch {
             "$engine search returned HTTP "+response.statusCode()
         }
         val html=response.body()
-        val direct=parseWebIndex(html,response.url().toString(),engine)
+        val base=response.url().toString()
+        val observed=Jsoup.parse(html,base).select("li.b_algo h2 a[href]").mapNotNull{
+            KeywordSources.organicPublisherDestination(it.absUrl("href").ifBlank{it.attr("href")},"Bing Web")
+        }.distinct()
+        val direct=parseWebIndex(html,base,engine)
         // Search engines generally return HTML model detail pages, not
         // URLs ending .glb/.obj. Inspect only a few independently indexed
         // pages for actual linked originals; never present the page itself
@@ -213,81 +230,64 @@ internal object OpenWebModelSearch {
                 it.get(9,TimeUnit.SECONDS)
             }.getOrDefault(emptyList())}
         }finally{pool.shutdownNow()}
-        return (direct+recovered).distinctBy{
+        return IndexPage((direct+recovered).distinctBy{
             SearchRanking.canonicalKey(it.url)
-        }
+        },observed,true)
     }
 
     /** Errors stay visible, never substituted with paid pages or fake assets. */
     fun find(term:String,onFound:((List<Candidate>)->Unit)?=null):
         Pair<List<Candidate>,List<String>> = findDetailed(term,onFound).let{it.candidates to it.errors}
 
-    fun findDetailed(term:String,onFound:((List<Candidate>)->Unit)?=null):Report{
+    fun findDetailed(term:String,onFound:((List<Candidate>)->Unit)?=null):Report =
+        findPage(term,0,onFound)
+
+    fun findPage(term:String,page:Int,onFound:((List<Candidate>)->Unit)?=null):Report{
         require(term.trim().length>=2){"Enter a model name"}
-        // Public web index plus independent federated and CC0 catalogs.
-        // Keep genuine downloadable files only, not landing-page results.
-        val names=listOf("Bing")
+        require(page>=0){"Negative search page"}
         val errors=ArrayList<String>()
-        val gathered=ArrayList<Candidate>()
+        val gathered=LinkedHashMap<String,Candidate>()
+        val routePages=ArrayList<SearchRoutePage>()
         var successful=0
-        val pool=Executors.newFixedThreadPool(6)
+        val tasks=LinkedHashMap<String,()->IndexPage>()
+        if(page==0)tasks["Federated 3D"]={
+            val rows=federated(term)
+            IndexPage(rows,rows.map{it.url},false)
+        }
+        tasks["Grab3D CC0 originals"]={grab3d(term,page)}
+        for(mode in 0..1)tasks["Bing models-"+mode]={searchOne(term,"Bing",mode,page)}
+        val pool=Executors.newFixedThreadPool(tasks.size)
+        val completion=java.util.concurrent.ExecutorCompletionService<Pair<String,Result<IndexPage>>>(pool)
+        val pending=tasks.keys.toMutableSet()
         try{
-            val completion=java.util.concurrent.ExecutorCompletionService<
-                Triple<String,List<Candidate>,String?>>(pool)
-            var submitted=0
-            val independent=listOf(
-                "Federated 3D (27 indexed providers)" to {federated(term)},
-                "Grab3D CC0 originals" to {grab3d(term)})
-            for((name,task) in independent){
-                submitted++
-                completion.submit(java.util.concurrent.Callable{
-                    runCatching{task()}.fold(
-                        {Triple(name,it,null)},
-                        {Triple(name,emptyList<Candidate>(),
-                            (it.message?:it.javaClass.simpleName).take(120))})
-                })
-            }
-            for(engine in names)for(mode in 0..1){
-                submitted++
-                completion.submit(java.util.concurrent.Callable{
-                    val label=engine+"-"+mode
-                    runCatching{searchOne(term,engine,mode)}
-                        .fold({Triple(label,it,null)},{
-                            Triple(label,emptyList<Candidate>(),
-                                (it.message?:it.javaClass.simpleName).take(120))
-                        })
-                })
-            }
-            // Collect independent catalog and index results under one
-            // interactive deadline rather than waiting per source.
+            for((label,task) in tasks)completion.submit(java.util.concurrent.Callable{
+                label to runCatching{task()}
+            })
             val deadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(22)
-            var finished=0
-            while(finished<submitted){
+            while(pending.isNotEmpty()){
                 val remaining=deadline-System.nanoTime()
                 if(remaining<=0L)break
                 val result=completion.poll(remaining,TimeUnit.NANOSECONDS)?:break
-                finished++
-                val (label,candidates,error)=result.get()
-                gathered.addAll(candidates)
-                if(onFound!=null && candidates.isNotEmpty()){
-                    // Apply the same literal relevance check used for the
-                    // completed search; never publish unrelated cards early.
-                    val matching=candidates.filter{
-                        SearchExactness.matches(term,it.title+" "+
-                            URI(it.url).path.substringAfterLast('/')
-                                .replace('_',' ').replace('-',' '))
+                val (label,outcome)=result.get()
+                pending.remove(label)
+                outcome.onSuccess{index->
+                    successful++
+                    routePages.add(SearchRoutePage.observed(label,index.paged,index.observed))
+                    val matching=index.candidates.filter{matches(term,it)}
+                    for(hit in matching){
+                        val key=SearchRanking.canonicalKey(hit.url)
+                        val prior=gathered[key]
+                        gathered[key]=prior?.copy(
+                            thumbnail=prior.thumbnail?:hit.thumbnail,
+                            referer=prior.referer?:hit.referer,
+                            tags=(prior.tags+hit.tags).distinct()
+                        )?:hit
                     }
-                    if(matching.isNotEmpty())runCatching{onFound(matching)}
-                }
-                if(error!=null)errors.add(label+": "+error) else successful++
+                    if(matching.isNotEmpty()&&onFound!=null)runCatching{onFound(matching)}
+                }.onFailure{errors.add(label+": "+(it.message?:it.javaClass.simpleName).take(120))}
             }
-            if(finished<submitted)errors.add(
-                (submitted-finished).toString()+" model-index requests timed out")
+            for(label in pending)errors.add(label+": model-index request timed out")
         }finally{pool.shutdownNow()}
-        val result=gathered.asSequence().filter{
-            SearchExactness.matches(term,it.title+" "+
-                URI(it.url).path.substringAfterLast('/').replace('_',' ').replace('-',' '))
-        }.distinctBy{SearchRanking.canonicalKey(it.url)}.take(120).toList()
-        return Report(result,errors,successful)
+        return Report(gathered.values.toList(),errors,successful,routePages)
     }
 }

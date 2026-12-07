@@ -51,7 +51,7 @@ internal object OpenWebModelPageDiscovery {
         return path.substringAfterLast('.',missingDelimiterValue="")
             .lowercase(Locale.ROOT).takeIf{it in formats}
     }
-    private fun directOriginal(raw:String):String?{
+    internal fun directOriginal(raw:String):String?{
         val address=uri(raw)?:return null
         val extension=fileExtension(raw)?:return null
         if(!approved(raw))return null
