@@ -14,6 +14,7 @@ internal object NexusCorpusProtocol {
     const val PREFIX = "asterion.corpus.v1."
     const val MAX_REPLY = 512 * 1024
     const val MAX_PAGE = 256
+    // Transitional read-only source label, never the final computational authority.
     const val AUTHORITY = "Nexus/Core/Fusion"
     const val MAX_SCOPE_AGE = 30L * 24 * 60 * 60 * 1000
     const val LEASE = 60L * 60 * 1000

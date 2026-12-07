@@ -1,0 +1,80 @@
+package com.asterion.nexus
+
+import android.content.Context
+import android.net.Uri
+import org.json.JSONArray
+import org.json.JSONObject
+
+/** Operational source broker shared by the embedded host and optional
+ * external transport. It never interprets or executes Asterion semantics. */
+internal object NexusCorpusOperations{
+    private val P=NexusCorpusProtocol
+    fun dispatch(c:Context,op:String,p:NexusPartnerBridge.Partner,b:JSONObject,budget:Int):JSONObject{
+        NexusPartnerBridge.requireCorpusApproval(c,p)
+        fun fields(vararg names:String)=P.keys(b,setOf("contract","requestId")+names)
+        fun lease()=NexusCorpusSnapshots.lease(c,p,b.getJSONObject("snapshot"))
+        return when(op){
+            "capabilities"->{
+                fields()
+                // Legacy records are a migration source, not a remotely writable authority.
+                JSONObject().put("operations",JSONArray(listOf("capabilities","collections","begin","page","taxonomy",
+                    "original","renew","release","preparations","cancelPreparation","mutationStatus","inventoryBegin","inventoryStatus","inventoryPage","inventoryVerify","inventoryCancel","inventoryResume","changes")))
+                    .put("canonicalOperations",JSONArray())
+                    .put("canonicalRole","legacy-read-only-migration-source")
+                    .put("embeddedHost",p.pkg==c.packageName)
+                    .put("canonicalMode","single-authority").put("canonicalAuthority",P.AUTHORITY)
+                    .put("authorityEpoch",NexusCorpusConsent.epoch(c))
+                    .put("immutableSnapshots",true).put("idempotentCanonicalTransactions",false)
+                    .put("coverage","registered-verified-originals")
+                    .put("maximumPageRows",P.MAX_PAGE).put("maximumReplyBytes",256*1024)
+                    .put("endpoint","content://"+c.packageName+".corpus")
+            }
+            "collections"->{
+                fields()
+                JSONObject().put("collections",JSONArray(NexusCorpusConsent.scopes(c,p).map{it.publicJson()}))
+            }
+            "begin"->{fields("query","purposes");NexusCorpusSnapshots.begin(c,p,b)}
+            "page","taxonomy"->{
+                fields("snapshot","cursor","limit")
+                NexusCorpusSnapshots.page(c,lease(),b,op,budget-512)
+            }
+            "changes"->{fields("snapshot","cursor","limit");NexusCorpusSnapshots.changes(c,lease(),b,budget-512)}
+            "inventoryBegin"->{fields("collectionId","purpose","inventoryKey");NexusCorpusInventory.begin(c,p,b)}
+            "inventoryStatus"->{fields("inventoryId");NexusCorpusInventory.status(c,p,P.text(b,"inventoryId",64))}
+            "inventoryPage"->{fields("inventoryId","cursor","limit");NexusCorpusInventory.page(c,p,b,budget-512)}
+            "inventoryVerify"->{fields("inventoryId","assetId","sourceRevision","retry");NexusCorpusInventory.verify(c,p,b)}
+            "inventoryCancel"->{fields("inventoryId");NexusCorpusInventory.cancel(c,p,P.text(b,"inventoryId",64))}
+            "inventoryResume"->{fields("inventoryId");NexusCorpusInventory.resume(c,p,P.text(b,"inventoryId",64))}
+            "canonical"->throw NexusCorpusProtocol.Denied("UNSUPPORTED","Canonical effects belong to the native Asterion authority; legacy Fusion is read-only through this interface")
+            "mutationStatus"->{fields("idempotencyKey","canonicalAuthority","authorityEpoch","mutationDigest");NexusCorpusWriteback.status(c,p,b)}
+            "renew"->{fields("snapshot");NexusCorpusSnapshots.renew(c,p,b.getJSONObject("snapshot"))}
+            "release"->{fields("snapshot");NexusCorpusSnapshots.release(c,p,b.getJSONObject("snapshot"))}
+            "preparations"->{fields();NexusCorpusSnapshots.preparation(c,p)}
+            "cancelPreparation"->{fields("snapshotId");NexusCorpusSnapshots.cancelPreparation(c,p,P.text(b,"snapshotId",64))}
+            "original"->{
+                fields("snapshot","assetId","assetRevision","originalSha256","purpose")
+                val l=lease();val source=NexusCorpusSnapshots.sourceById(c,l,P.text(b,"assetId",256))
+                val asset=source.asset
+                P.require(asset.getString("assetRevision")==P.text(b,"assetRevision",128)&&
+                    asset.getString("originalSha256")==P.text(b,"originalSha256",64),
+                    "STALE","Original differs from pinned revision")
+                val purpose=P.text(b,"purpose",80)
+                P.require(purpose in P.purposes(l.pin.getJSONArray("purposes"))&&purpose in l.scope.purposes,
+                    "PERMISSION","Purpose is outside approved snapshot")
+                val expires=l.pin.getLong("expiresAtEpochMs")
+                val token=token(l,source.ordinal,purpose,expires)
+                val uri=Uri.Builder().scheme("content").authority(c.packageName+".corpus")
+                    .appendPath("original").appendPath(l.pin.getString("id")).appendPath(source.ordinal.toString())
+                    .appendPath(purpose).appendPath(expires.toString()).appendPath(token).build()
+                val original=JSONObject()
+                for(key in listOf("assetId","assetRevision","metadataRevision","originalSha256","originalBytes","mime"))
+                    original.put(key,asset.get(key))
+                original.put("uri",uri.toString()).put("purpose",purpose).put("expiresAtEpochMs",expires)
+                JSONObject().put("original",original)
+            }
+            else->throw NexusCorpusProtocol.Denied("UNSUPPORTED","Operation not implemented by Nexus")
+        }
+    }
+    fun token(l:NexusCorpusSnapshots.Lease,ordinal:Long,purpose:String,expires:Long)=P.signature(l.state.getString("cursorSecret"),
+        l.pin.getString("id")+":"+l.pin.getString("revision")+":"+ordinal+":"+purpose+":"+expires)
+}

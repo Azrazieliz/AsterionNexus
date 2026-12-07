@@ -80,33 +80,6 @@ internal object NexusCorpusConsent {
         check(s.pkg==p.pkg&&s.signer==p.signer)
         check(prefs(c).edit().remove("scope:"+id).commit()){"Permission could not be revoked"}
     }
-    private fun writeKey(p:NexusPartnerBridge.Partner)="canonical-write:"+p.pkg
-    /** Only the foreground owner can issue a write grant. The presently
-     * implemented write surface is limited to Fusion tag names and aliases. */
-    @Synchronized fun approveCanonicalTags(c:Context,p:NexusPartnerBridge.Partner):String{
-        NexusPartnerBridge.requireCorpusApproval(c,p)
-        val token=UUID.randomUUID().toString()+UUID.randomUUID().toString()
-        val data=JSONObject().put("signer",p.signer).put("token",token)
-            .put("expires",System.currentTimeMillis()+MAX_WRITE_AGE)
-        check(prefs(c).edit().putString(writeKey(p),data.toString()).commit())
-        return token
-    }
-    fun canonicalTagToken(c:Context,p:NexusPartnerBridge.Partner):String?{
-        NexusPartnerBridge.requireCorpusApproval(c,p)
-        val raw=prefs(c).getString(writeKey(p),null)?:return null
-        val data=JSONObject(raw)
-        if(data.getString("signer")!=p.signer||data.getLong("expires")<=System.currentTimeMillis())return null
-        return data.getString("token")
-    }
-    fun requireCanonicalTags(c:Context,p:NexusPartnerBridge.Partner,token:String){
-        val actual=canonicalTagToken(c,p)
-        NexusCorpusProtocol.require(actual!=null&&NexusCorpusProtocol.equalSecret(actual,token),
-            "PERMISSION","Separate owner-approved canonical tag authority required")
-    }
-    @Synchronized fun revokeCanonicalTags(c:Context,p:NexusPartnerBridge.Partner){
-        check(prefs(c).edit().remove(writeKey(p)).commit())
-    }
-    private const val MAX_WRITE_AGE=24L*60*60*1000
     @Synchronized fun revokePartner(c:Context,pkg:String){
         val edit=prefs(c).edit().remove("canonical-write:"+pkg)
         prefs(c).all.entries.filter{it.key.startsWith("scope:")}.forEach{(key,value)->

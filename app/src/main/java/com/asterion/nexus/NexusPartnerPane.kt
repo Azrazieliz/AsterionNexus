@@ -43,13 +43,27 @@ internal fun NexusPartnerPane(){
     LaunchedEffect(Unit){refresh()}
     Column(Modifier.fillMaxSize().padding(12.dp)){
         Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween){
-            Text("Asterion Bridges",style=MaterialTheme.typography.titleLarge)
+            Text("Optional ecosystem bridges",style=MaterialTheme.typography.titleLarge)
             TextButton(onClick={refresh()},enabled=!busy){Text("Refresh")}
         }
         if(busy)LinearProgressIndicator(Modifier.fillMaxWidth())
         if(message.isNotEmpty())Text(message,color=MaterialTheme.colorScheme.error)
         LazyColumn(verticalArrangement=Arrangement.spacedBy(8.dp)){
-            if(partners.isEmpty())item{Text("No compatible installed specialist providers discovered.")}
+            item{
+                Card(Modifier.fillMaxWidth()){
+                    Column(Modifier.padding(12.dp)){
+                        Text("Embedded Asterion",style=MaterialTheme.typography.titleMedium)
+                        Text("Runs inside Nexus. No separate specialist app is required.")
+                        TextButton(onClick={
+                            corpusPartner=NexusPartnerBridge.embeddedOwner(ctx.applicationContext)
+                        },enabled=!busy){Text("Embedded data permissions")}
+                        TextButton(onClick={
+                            ctx.startActivity(android.content.Intent(ctx,NexusAsterionWorkspaceActivity::class.java))
+                        },enabled=!busy){Text("Open Asterion workspace")}
+                    }
+                }
+            }
+            if(partners.isEmpty())item{Text("No optional external partners discovered.")}
             items(partners,key={it.pkg}){p->
                 Card(Modifier.fillMaxWidth()){
                     Column(Modifier.padding(12.dp)){

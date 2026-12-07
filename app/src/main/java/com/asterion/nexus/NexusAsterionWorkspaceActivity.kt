@@ -14,6 +14,12 @@ import com.azrael.pixivdumpsync.NocturneDesign
  * semantics are replaced here. */
 class NexusAsterionWorkspaceActivity : org.asterion.runtime.DocumentWorkspaceActivity() {
     private var heading:TextView?=null
+    override fun home(){
+        super.home()
+        action("Embedded data and migration source"){
+            startActivity(android.content.Intent(this,NexusEmbeddedDataActivity::class.java))
+        }
+    }
     override fun setTitle(title:CharSequence?){
         super.setTitle(title)
         heading?.text=title

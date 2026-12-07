@@ -52,7 +52,7 @@ class NexusCorpusProvider:ContentProvider(){
             val p=caller(Binder.getCallingUid())
             val identity=Binder.clearCallingIdentity()
             try{
-                val payload=dispatch(operation,p,body,budget)
+                val payload=NexusCorpusOperations.dispatch(app(),operation,p,body,budget)
                 val response=base(operation,requestId).put("ok",true)
                 payload.keys().forEach{response.put(it,payload.get(it))}
                 P.require(P.utf8(response.toString()).size<=budget,"RESOURCE","Metadata reply exceeds admitted budget")
@@ -65,73 +65,6 @@ class NexusCorpusProvider:ContentProvider(){
         }
         return Bundle().apply{putString("result_json",result.toString())}
     }
-    private fun dispatch(op:String,p:NexusPartnerBridge.Partner,b:JSONObject,budget:Int):JSONObject{
-        val c=app()
-        fun fields(vararg names:String)=P.keys(b,setOf("contract","requestId")+names)
-        fun lease()=NexusCorpusSnapshots.lease(c,p,b.getJSONObject("snapshot"))
-        return when(op){
-            "capabilities"->{
-                fields()
-                // The currently supported canonical effects are real but limited.
-                // Full contract admission remains disabled until all canonical effects and semantics are implemented.
-                JSONObject().put("operations",JSONArray(listOf("capabilities","collections","begin","page","taxonomy",
-                    "original","renew","release","preparations","cancelPreparation","canonical","mutationStatus","inventoryBegin","inventoryStatus","inventoryPage","inventoryVerify","inventoryCancel","inventoryResume","changes")))
-                    .put("canonicalOperations",JSONArray(listOf("add-tag","add-entity (existing tag family only)","update-entity (tag rename/add aliases only)")))
-                    .put("canonicalMode","single-authority").put("canonicalAuthority",P.AUTHORITY)
-                    .put("authorityEpoch",NexusCorpusConsent.epoch(c))
-                    .put("immutableSnapshots",true).put("idempotentCanonicalTransactions",false)
-                    .put("coverage","registered-verified-originals")
-                    .put("maximumPageRows",P.MAX_PAGE).put("maximumReplyBytes",256*1024)
-                    .put("endpoint","content://"+c.packageName+".corpus")
-            }
-            "collections"->{
-                fields()
-                JSONObject().put("collections",JSONArray(NexusCorpusConsent.scopes(c,p).map{it.publicJson()}))
-            }
-            "begin"->{fields("query","purposes");NexusCorpusSnapshots.begin(c,p,b)}
-            "page","taxonomy"->{
-                fields("snapshot","cursor","limit")
-                NexusCorpusSnapshots.page(c,lease(),b,op,budget-512)
-            }
-            "changes"->{fields("snapshot","cursor","limit");NexusCorpusSnapshots.changes(c,lease(),b,budget-512)}
-            "inventoryBegin"->{fields("collectionId","purpose","inventoryKey");NexusCorpusInventory.begin(c,p,b)}
-            "inventoryStatus"->{fields("inventoryId");NexusCorpusInventory.status(c,p,P.text(b,"inventoryId",64))}
-            "inventoryPage"->{fields("inventoryId","cursor","limit");NexusCorpusInventory.page(c,p,b,budget-512)}
-            "inventoryVerify"->{fields("inventoryId","assetId","sourceRevision","retry");NexusCorpusInventory.verify(c,p,b)}
-            "inventoryCancel"->{fields("inventoryId");NexusCorpusInventory.cancel(c,p,P.text(b,"inventoryId",64))}
-            "inventoryResume"->{fields("inventoryId");NexusCorpusInventory.resume(c,p,P.text(b,"inventoryId",64))}
-            "canonical"->{fields("mutation");NexusCorpusWriteback.mutate(c,p,b.getJSONObject("mutation"))}
-            "mutationStatus"->{fields("idempotencyKey","canonicalAuthority","authorityEpoch","mutationDigest");NexusCorpusWriteback.status(c,p,b)}
-            "renew"->{fields("snapshot");NexusCorpusSnapshots.renew(c,p,b.getJSONObject("snapshot"))}
-            "release"->{fields("snapshot");NexusCorpusSnapshots.release(c,p,b.getJSONObject("snapshot"))}
-            "preparations"->{fields();NexusCorpusSnapshots.preparation(c,p)}
-            "cancelPreparation"->{fields("snapshotId");NexusCorpusSnapshots.cancelPreparation(c,p,P.text(b,"snapshotId",64))}
-            "original"->{
-                fields("snapshot","assetId","assetRevision","originalSha256","purpose")
-                val l=lease();val source=NexusCorpusSnapshots.sourceById(c,l,P.text(b,"assetId",256))
-                val asset=source.asset
-                P.require(asset.getString("assetRevision")==P.text(b,"assetRevision",128)&&
-                    asset.getString("originalSha256")==P.text(b,"originalSha256",64),
-                    "STALE","Original differs from pinned revision")
-                val purpose=P.text(b,"purpose",80)
-                P.require(purpose in P.purposes(l.pin.getJSONArray("purposes"))&&purpose in l.scope.purposes,
-                    "PERMISSION","Purpose is outside approved snapshot")
-                val expires=l.pin.getLong("expiresAtEpochMs")
-                val token=token(l,source.ordinal,purpose,expires)
-                val uri=Uri.Builder().scheme("content").authority(c.packageName+".corpus")
-                    .appendPath("original").appendPath(l.pin.getString("id")).appendPath(source.ordinal.toString())
-                    .appendPath(purpose).appendPath(expires.toString()).appendPath(token).build()
-                val original=JSONObject()
-                for(key in listOf("assetId","assetRevision","metadataRevision","originalSha256","originalBytes","mime"))
-                    original.put(key,asset.get(key))
-                original.put("uri",uri.toString()).put("purpose",purpose).put("expiresAtEpochMs",expires)
-                JSONObject().put("original",original)
-            }
-            else->throw NexusCorpusProtocol.Denied("UNSUPPORTED","Operation not implemented by Nexus")
-        }
-    }
-    private fun token(l:NexusCorpusSnapshots.Lease,ordinal:Long,purpose:String,expires:Long)=P.signature(l.state.getString("cursorSecret"),
-        l.pin.getString("id")+":"+l.pin.getString("revision")+":"+ordinal+":"+purpose+":"+expires)
     private data class OpenGrant(val lease:NexusCorpusSnapshots.Lease,val source:NexusCorpusSnapshots.Source,
                                  val expires:Long,val purpose:String,val uid:Int)
     private fun resolve(uri:Uri,uid:Int):OpenGrant{
@@ -143,7 +76,7 @@ class NexusCorpusProvider:ContentProvider(){
         val expires=path[4].toLongOrNull()?:throw NexusCorpusProtocol.Denied("SCHEMA","Invalid original expiry")
         P.require(ordinal>=0&&expires>System.currentTimeMillis()&&expires<=l.pin.getLong("expiresAtEpochMs")&&
             path[3] in P.purposes(l.pin.getJSONArray("purposes"))&&path[3] in l.scope.purposes&&
-            P.equalSecret(path[5],token(l,ordinal,path[3],expires)),"PERMISSION","Original grant expired or altered")
+            P.equalSecret(path[5],NexusCorpusOperations.token(l,ordinal,path[3],expires)),"PERMISSION","Original grant expired or altered")
         return OpenGrant(l,NexusCorpusSnapshots.sourceAt(c,l,ordinal),expires,path[3],uid)
     }
     private fun live(g:OpenGrant):NexusCorpusSnapshots.Lease{

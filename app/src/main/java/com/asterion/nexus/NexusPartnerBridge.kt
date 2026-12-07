@@ -78,11 +78,18 @@ object NexusPartnerBridge {
     }
     /** A separate collection authorization still has to be present. Reuse
      * the owner's actual installed-certificate approval, never payload identity. */
+    /** The embedded runtime is this application, not an installed partner.
+     * Each actual collection still requires an independent owner grant. */
+    internal fun embeddedOwner(c:Context):Partner =
+        Partner(c.packageName,"Embedded Asterion",signer(c,c.packageName),true)
     internal fun requireCorpusApproval(c:Context,p:Partner){
         check(p.approved)
-        approved(c,p.pkg,p.signer)
+        if(p.pkg==c.packageName){
+            check(p.signer==signer(c,c.packageName)){"Embedded host certificate changed"}
+        }else approved(c,p.pkg,p.signer)
     }
     internal fun corpusCaller(c:Context,uid:Int):Partner{
+        if(uid==android.os.Process.myUid())return embeddedOwner(c)
         val packages=c.packageManager.getPackagesForUid(uid).orEmpty()
         check(packages.size==1){"Unambiguous Binder caller required"}
         val pkg=packages.single()
