@@ -19,6 +19,7 @@ public final class NexusRounderPlaybackActivity extends Activity {
     private FgMediaPlayer player;
     private List<NexusFileOpen.PlaybackItem> queue = List.of();
     private int index;
+    private boolean resumed;
     private long lastSavedOffset = -1L;
     private long lastSavedDuration = -1L;
     private final Handler handler = new Handler(Looper.getMainLooper());
@@ -80,11 +81,17 @@ public final class NexusRounderPlaybackActivity extends Activity {
         long offset = start >= 0 ? start : resumePosition(item);
         player = new FgMediaPlayer(this, item.uri(), item.name(), !item.mime().startsWith("audio/"),
             this::finish, queue.size() > 1 ? this::navigate : null,
-            () -> NexusFileDetails.show(this, item.uri(), item.mime(), item.name()),Math.max(0L,offset));
+            () -> NexusFileDetails.show(this, item.uri(), item.mime(), item.name()),Math.max(0L,offset),
+            queue.size()>1?this::continueAfterEnd:null);
         setContentView(player.getView());
     }
 
-    private void navigate(int direction, boolean shuffle) {
+    private void continueAfterEnd(int direction,boolean shuffle){
+        saveProgress();
+        if(resumed)navigate(direction,shuffle,true);
+    }
+    private void navigate(int direction, boolean shuffle) {navigate(direction,shuffle,false);}
+    private void navigate(int direction, boolean shuffle,boolean completed) {
         if (queue.size() <= 1 || isFinishing() || isDestroyed()) return;
         int destination = index + direction;
         if (shuffle) {
@@ -98,7 +105,9 @@ public final class NexusRounderPlaybackActivity extends Activity {
         saveProgress();
         player.close();
         index = destination;
-        open(-1L);
+        // Automatic continuation starts the next original at its beginning;
+        // manual navigation retains the previously confirmed resume position.
+        open(completed?0L:-1L);
     }
 
     private String retainedSha(Uri uri) {
@@ -151,11 +160,13 @@ public final class NexusRounderPlaybackActivity extends Activity {
 
     @Override public void onResume() {
         super.onResume();
+        resumed=true;
         handler.removeCallbacks(checkpoint);
         handler.postDelayed(checkpoint, 15000L);
     }
 
     @Override public void onPause() {
+        resumed=false;
         handler.removeCallbacks(checkpoint);
         saveProgress();
         if (player != null) player.pausePlayback();

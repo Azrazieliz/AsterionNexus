@@ -133,7 +133,16 @@ fun NexusEpisodeAssemblyPane(onRefresh: () -> Unit) {
                     singleLine = true, modifier = Modifier.fillMaxWidth(), enabled = !busy)
             }
             if (chosen.isNotEmpty()) item {
-                Text("Playback order · ${chosen.size} episodes", style = MaterialTheme.typography.titleMedium)
+                Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
+                    Text("Playback order · ${chosen.size} episodes",Modifier.weight(1f),style=MaterialTheme.typography.titleMedium)
+                    if(selectionReady&&chosen.size>=2){
+                        val plan=NexusEpisodeOrder.plan(chosen.map{selected.getValue(it).displayName})
+                        if(plan.recognized)TextButton(enabled=!busy,onClick={
+                            chosen=ArrayList(plan.indices.map{chosen[it]})
+                            if(title.isBlank())title=plan.title.orEmpty()
+                        }){Text("Episode order")}
+                    }
+                }
             }
             items(chosen, key = { "selected:$it" }) { sha ->
                 val index = chosen.indexOf(sha)

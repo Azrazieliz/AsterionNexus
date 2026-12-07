@@ -36,6 +36,7 @@ public final class FgMediaPlayer implements AutoCloseable {
         void navigate(int direction,boolean random);
     }
     private final MediaNavigator mediaNavigator;
+    private final MediaNavigator completionNavigator;
     private final Activity activity;
     private final FrameLayout root;
     private final TextView status;
@@ -65,7 +66,7 @@ public final class FgMediaPlayer implements AutoCloseable {
     private final Runnable onExit;
     // Persistent player mode survives switching to the next video.
     // 0 = Play Next, 1 = Replay, 2 = Shuffle without immediate repetition.
-    private static volatile int playbackMode=0;
+    private int playbackMode;
     private boolean endHandled=false;
 
     public FgMediaPlayer(Activity activity,Uri original,String filename,
@@ -78,7 +79,14 @@ public final class FgMediaPlayer implements AutoCloseable {
     }
     public FgMediaPlayer(Activity activity,Uri original,String filename,
                          boolean video,Runnable onExit,MediaNavigator mediaNavigator,Runnable onDetails,long initialPosition){
+        this(activity,original,filename,video,onExit,mediaNavigator,onDetails,initialPosition,mediaNavigator);
+    }
+    public FgMediaPlayer(Activity activity,Uri original,String filename,
+                         boolean video,Runnable onExit,MediaNavigator mediaNavigator,Runnable onDetails,long initialPosition,
+                         MediaNavigator completionNavigator){
         this.activity=activity;this.original=original;this.filename=filename;
+        this.completionNavigator=completionNavigator;
+        playbackMode=Math.max(0,Math.min(2,activity.getSharedPreferences("nexus_playback_mode",Activity.MODE_PRIVATE).getInt("mode",0)));
         this.video=video;this.onExit=onExit;
         this.mediaNavigator=mediaNavigator;
         teraboxDirect=FgTeraboxDocumentsProvider.AUTHORITY.equals(original.getAuthority());
@@ -366,6 +374,7 @@ public final class FgMediaPlayer implements AutoCloseable {
             modeSymbol.setOnClickListener(v->{
                 lastChromeInteraction[0]=android.os.SystemClock.uptimeMillis();
                 playbackMode=(playbackMode+1)%3;
+                activity.getSharedPreferences("nexus_playback_mode",Activity.MODE_PRIVATE).edit().putInt("mode",playbackMode).apply();
                 modeSymbol.invalidate();
                 modeSymbol.setContentDescription("Playback mode: "+playbackModeName()+". Tap to change.");
                 android.widget.Toast.makeText(activity,playbackModeName(),
@@ -576,11 +585,21 @@ public final class FgMediaPlayer implements AutoCloseable {
                     }
                     completed=true;
                     confirmedPosition=Math.max(0L,player.getDuration());
-                    if(playbackMode==1){
-                        requestSeek(0);player.play();
-                    }else if(mediaNavigator!=null){
-                        mediaNavigator.navigate(playbackMode==2?0:1,playbackMode==2);
-                    }else showMessage("Playback finished");
+                    final int modeAtEnd=playbackMode;
+                    // Do not release/recreate ExoPlayer from within its own
+                    // state listener. A late completion must not navigate
+                    // after the owner has sought, switched files or closed.
+                    root.post(()->{
+                        if(closed||!completed||!endHandled||player.getPlaybackState()!=Player.STATE_ENDED)return;
+                        if(modeAtEnd==1){
+                            if(player.isCommandAvailable(Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM)){
+                                requestSeek(0);player.play();
+                            }else if(teraboxDirect)playTeraboxRanges(0,true);
+                            else play(original,0,true);
+                        }else if(completionNavigator!=null){
+                            completionNavigator.navigate(modeAtEnd==2?0:1,modeAtEnd==2);
+                        }else showMessage("Playback finished");
+                    });
                 }
             }
             @Override public void onPositionDiscontinuity(Player.PositionInfo oldPosition,
@@ -650,14 +669,14 @@ public final class FgMediaPlayer implements AutoCloseable {
         return String.format(java.util.Locale.ROOT,"%02d:%02d",
             seconds/60L,seconds%60L);
     }
-    private static String playbackModeName(){
-        return playbackMode==0?"Play Next":playbackMode==1?"Replay":"Shuffle";
+    private String playbackModeName(){
+        return playbackMode==0?"Next":playbackMode==1?"Cycle":"Random";
     }
-    private static String playbackSymbol(){
+    private String playbackSymbol(){
         // Drawable Unicode monochrome glyphs, not a word-sized button row.
         return playbackMode==0?"⇥":playbackMode==1?"↻":"⤨";
     }
-    private static void refreshPlaybackMode(Button[] buttons){
+    private void refreshPlaybackMode(Button[] buttons){
         for(int i=0;i<buttons.length;i++){
             boolean selected=i==playbackMode;
             buttons[i].setTextColor(android.graphics.Color.WHITE);
@@ -944,6 +963,7 @@ public final class FgMediaPlayer implements AutoCloseable {
         });
     }
     @Override public void close(){
+        if(closed)return;
         closed=true;session++;
         if(frameDeadline!=null)frameHandler.removeCallbacks(frameDeadline);
         if(growing!=null){growing.cancelled=true;growing.wake();}

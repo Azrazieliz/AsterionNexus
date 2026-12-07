@@ -25,12 +25,15 @@ object NexusVideoCloudEdit{
                 .setPositiveButton("Close",null).show()
             return
         }
+        val inferred=if(assemble)NexusEpisodeOrder.plan(files.map{it.name()}) else null
+        val ordered=if(inferred?.recognized==true)inferred.indices.map{files[it]} else files
+        val title=if(assemble)inferred?.title?:files.first().name().substringBeforeLast('.')+" — compilation" else files.first().name()
         fun prepare(autoExport:Boolean){
                 val stop=AtomicBoolean(false)
                 val dialog=AlertDialog.Builder(a).setTitle("Verifying video").setMessage("Checking cloud identity…").setCancelable(false).setNegativeButton("Stop",null).show()
                 val worker=Thread{
                     val result=runCatching{
-                        files.mapIndexed{index,item->
+                        ordered.mapIndexed{index,item->
                             val cancelled={stop.get()||a.isDestroyed||a.isFinishing}
                             check(!cancelled())
                             NexusCloudIdentity.known(a.applicationContext,item.uri())
@@ -44,7 +47,6 @@ object NexusVideoCloudEdit{
                         if(stop.get()||a.isDestroyed||a.isFinishing)return@runOnUiThread
                         dialog.dismiss()
                         result.onSuccess{ids->
-                            val title=if(assemble)files.first().name().substringBeforeLast('.')+" — compilation" else files.first().name()
                             NexusVideoEditActivity.open(a,ids,title,assemble,autoExport)
                         }.onFailure{AlertDialog.Builder(a).setMessage(it.message?:"Cloud verification failed")
                             .setPositiveButton("Close",null).show()}
@@ -53,12 +55,15 @@ object NexusVideoCloudEdit{
                 dialog.getButton(AlertDialog.BUTTON_NEGATIVE).setOnClickListener{stop.set(true);worker.interrupt();dialog.dismiss()}
                 worker.start()
         }
-        val choices=AlertDialog.Builder(a).setTitle(if(assemble)"Assemble selected episodes" else "Edit cloud original")
-            .setMessage(if(assemble)"Use the selected episode order. Remove only verified redundant edges; keep uncertain footage and original files."
+        val orderText=if(assemble)ordered.take(12).mapIndexed{index,item->"${index+1}. ${item.name()}"}.joinToString("\n")+
+            if(ordered.size>12)"\n… ${ordered.size-12} more; review complete order in the timeline." else "" else ""
+        val choices=AlertDialog.Builder(a).setTitle(if(assemble)title else "Edit cloud original")
+            .setMessage(if(assemble)(if(inferred?.recognized==true)"Suggested episode order" else "Selected playback order")+
+                "\n\n"+orderText+"\n\nVerify each source. Only confirmed repeated edges may be removed; originals remain unchanged."
                 else "Verify the original and open the editing timeline.")
             .setNegativeButton("Cancel",null)
-            .setPositiveButton(if(assemble)"Assemble" else "Continue"){_,_->prepare(assemble)}
-        if(assemble)choices.setNeutralButton("Edit timeline"){_,_->prepare(false)}
+            .setPositiveButton(if(assemble)"Edit timeline" else "Continue"){_,_->prepare(false)}
+        if(assemble)choices.setNeutralButton("Assemble now"){_,_->prepare(true)}
         choices.show()
     }
 }

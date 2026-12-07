@@ -98,9 +98,8 @@ class NexusVideoEditActivity:Activity(){
         codec=choices(listOf("H.264 / AAC MP4","HEVC / AAC MP4"));layout.addView(codec)
         mute=CheckBox(this).apply{text="Remove audio";setTextColor(-1)};layout.addView(mute)
         layout.addView(heading("MP4 uses the main audio track. Original files stay unchanged."))
-        status=heading("Verifying sources…");layout.addView(status)
-        exportButton=Button(this).apply{text="Export independent MP4";isEnabled=false;setOnClickListener{startExport()}}
-        layout.addView(exportButton)
+        status=heading("Verifying sources…")
+        exportButton=Button(this).apply{text="Export MP4";isEnabled=false;setOnClickListener{startExport()}}
         highlightButton=Button(this).apply{text="Suggest motion montage";isEnabled=false;setOnClickListener{suggestHighlights()}}
         layout.addView(highlightButton)
         repeatsButton=Button(this).apply{text="Review similar episode-edge scenes";isEnabled=false;setOnClickListener{reviewRepeats()}}
@@ -109,11 +108,26 @@ class NexusVideoEditActivity:Activity(){
             cancel.set(true);isEnabled=false
             if(!ready){initialTask?.cancel(true);status.text="Preparation cancelled; originals unchanged"}
         }}
-        layout.addView(cancelButton)
-        setContentView(ScrollView(this).apply{isFillViewport=true;addView(layout)})
+        val root=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL;setBackgroundColor(0xff101216.toInt())}
+        root.addView(ScrollView(this).apply{isFillViewport=true;addView(layout)},LinearLayout.LayoutParams(-1,0,1f))
+        val footer=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL;setPadding(16,8,16,8)}
+        footer.addView(status)
+        val controls=LinearLayout(this).apply{orientation=LinearLayout.HORIZONTAL}
+        controls.addView(exportButton,LinearLayout.LayoutParams(0,-2,1f))
+        controls.addView(cancelButton,LinearLayout.LayoutParams(0,-2,1f))
+        footer.addView(controls);root.addView(footer)
+        androidx.core.view.WindowCompat.setDecorFitsSystemWindows(window,false)
+        androidx.core.view.ViewCompat.setOnApplyWindowInsetsListener(root){view,insets->
+            val bars=insets.getInsets(androidx.core.view.WindowInsetsCompat.Type.systemBars() or
+                androidx.core.view.WindowInsetsCompat.Type.displayCutout() or androidx.core.view.WindowInsetsCompat.Type.ime())
+            view.setPadding(bars.left,bars.top,bars.right,bars.bottom);insets
+        }
+        setContentView(root)
+        androidx.core.view.ViewCompat.requestApplyInsets(root)
         val autoExport=intent.getBooleanExtra("auto_export",false)&&state==null&&
             !getSharedPreferences("nexus-video-drafts",MODE_PRIVATE).contains(draftKey)
-        if(autoExport){status.text="Preparing automatic assembly…";cancelButton.isEnabled=true}
+        cancelButton.isEnabled=true
+        if(autoExport)status.text="Preparing automatic assembly…"
         val initialTitle=titleField.text.toString()
         initialTask=worker.submit{
             // Prefer a byte-preserving remux. Only a format/track mismatch
@@ -348,11 +362,17 @@ class NexusVideoEditActivity:Activity(){
         dialog.show()
     }
     private fun startExport(){
+        if(!ready||running||rows.isEmpty())return
         sync()
-        val clips=runCatching{rows.map{NexusVideoExport.Clip(it.source.item.sha256,it.start.toLong(),it.end.toLong(),it.audioTrack)}}.getOrElse{status.text="Enter valid millisecond boundaries";return}
+        val clips=runCatching{rows.map{
+            val start=it.start.toLong();val end=it.end.toLong()
+            require(start>=0&&end>start&&end<=it.source.duration)
+            NexusVideoExport.Clip(it.source.item.sha256,start,end,it.audioTrack)
+        }}.getOrElse{status.text="Correct clip boundaries before exporting";return}
         val dims=listOf(1280 to 720,1920 to 1080,1080 to 1920,3840 to 2160,854 to 480)[resolution.selectedItemPosition]
         val profile=NexusVideoExport.Profile(dims.first,dims.second,listOf(4000000,8000000,16000000,30000000)[bitrate.selectedItemPosition],codec.selectedItemPosition==1,mute.isChecked,true)
-        val name=titleField.text.toString()
+        val name=titleField.text.toString().trim()
+        if(name.isBlank()||name.length>150){titleField.error="Enter an output title (1–150 characters)";return}
         saveDraft()
         running=true;cancel.set(false);renderRows();exportButton.isEnabled=false;highlightButton.isEnabled=false;cancelButton.isEnabled=true
         status.text="Preparing export…"
