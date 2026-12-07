@@ -109,7 +109,20 @@ internal object NexusArtworkCatalogSimulation {
             index(b).use{fixture->
                 check(fixture.retainedDirectoryPage("/Art","",100,0)==null)
             }
-            status("DIRECTORY_RETAINED_KEYSET_OK 602 saved folder entries across reopened databases")
+            index(a).use{fixture->
+                val gen=fixture.queueRetainedDirectoryRefresh("/Art")
+                check(gen==retainedGeneration)
+                fixture.writableDatabase.execSQL("UPDATE pending SET page=4 WHERE scope=? AND generation=? AND path=?",
+                    arrayOf(a,gen,"/Art"))
+                check(fixture.queueRetainedDirectoryRefresh("/Art")==gen)
+                fixture.readableDatabase.rawQuery("SELECT page FROM pending WHERE scope=? AND generation=? AND path=?",
+                    arrayOf(a,gen.toString(),"/Art")).use{c->check(c.moveToFirst()&&c.getInt(0)==4)}
+                checkNotNull(fixture.retainedDirectoryPage("/Art","",100,0))
+                fixture.writableDatabase.execSQL("DELETE FROM pending WHERE scope=? AND generation=? AND path=?",
+                    arrayOf(a,gen,"/Art"))
+                fixture.writableDatabase.execSQL("UPDATE accounts SET building=0 WHERE scope=?",arrayOf(a))
+            }
+            status("DIRECTORY_RETAINED_KEYSET_OK 602 saved folder entries across reopened databases; refresh retains pending cursor and baseline")
             val initialRepository = LocalRepository(core)
             initialRepository.registerFolder(root(a, "/Hidden"), false)
             val oldDirect = android.net.Uri.parse(uri(a, "/Art/0000.jpg", 1000))

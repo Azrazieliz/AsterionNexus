@@ -198,7 +198,8 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
         db.execSQL("UPDATE pending SET page=1,epoch=epoch+1,retry_at=0,attempts=0,error=NULL WHERE scope=? AND generation=? AND path=?",new Object[]{scope,generation,path});
         db.execSQL("DELETE FROM scan_seen WHERE scope=? AND generation=? AND parent=?",new Object[]{scope,generation,path});
         db.execSQL("INSERT OR IGNORE INTO directory_checks(scope,path,checked_at) VALUES(?,?,0)",new Object[]{scope,path});
-        db.execSQL("UPDATE directory_checks SET checked_at=0 WHERE scope=? AND path=?",new Object[]{scope,path});
+        // A pending reconciliation does not erase the last successfully
+        // enumerated baseline. Browse it until new evidence is committed.
         db.execSQL("UPDATE accounts SET building=? WHERE scope=?",new Object[]{generation,scope});
     }
     private static String parentPath(String path){
@@ -1271,6 +1272,89 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
             throw new java.io.IOException("Directory catalogue generation changed");
         return new RetainedDirectoryPage(rows,more?rows.get(rows.size()-1).path:null,gen);
     }
+    /** Queue exactly this already indexed folder, retaining its last
+     * known baseline and any partially reconciled provider page cursor.
+     * The ordinary recursive scanner can consume the same durable task. */
+    public int queueRetainedDirectoryRefresh(String directory)throws java.io.IOException{
+        RetainedDirectoryPage baseline=retainedDirectoryPage(directory,"",1,0);
+        if(baseline==null)throw new java.io.IOException("No retained directory baseline");
+        String scope=connectedScope();
+        cloud.requireScope(scope);
+        SQLiteDatabase db=getWritableDatabase();
+        db.beginTransactionNonExclusive();
+        try{
+            State latest=state(db,scope);
+            if(latest.active!=baseline.generation)
+                throw new java.io.IOException("Directory catalogue changed");
+            int gen=latest.active;
+            db.execSQL("INSERT OR IGNORE INTO pending(scope,generation,path,page) VALUES(?,?,?,1)",
+                new Object[]{scope,gen,directory});
+            db.execSQL("UPDATE accounts SET building=? WHERE scope=?",
+                new Object[]{gen,scope});
+            cloud.requireScope(scope);
+            db.setTransactionSuccessful();
+            return gen;
+        }finally{db.endTransaction();}
+    }
+
+    /** Explicit folder refresh runs a bounded slice of the existing
+     * reconciler, not a second recursive scan or an offset-only display
+     * update. Completion means the selected directory's pagination ended;
+     * suspected absences still require the normal independent verification. */
+    public boolean refreshRetainedDirectory(String directory,int pageBudget)throws Exception{
+        if(pageBudget<1||pageBudget>32)throw new IllegalArgumentException("Invalid refresh budget");
+        int gen=queueRetainedDirectoryRefresh(directory);
+        String scope=connectedScope();
+        java.util.concurrent.locks.ReentrantLock lease=SCAN_LOCKS.computeIfAbsent(scope,k->new java.util.concurrent.locks.ReentrantLock());
+        if(!lease.tryLock(200,TimeUnit.MILLISECONDS))return false;
+        try{
+            SQLiteDatabase db=getWritableDatabase();
+            FgTeraboxClient scoped=FgTeraboxClient.forScope(context,scope);
+            long deadline=SystemClock.elapsedRealtime()+12_000L;
+            for(int i=0;i<pageBudget&&SystemClock.elapsedRealtime()<deadline;i++){
+                if(Thread.currentThread().isInterrupted())throw new java.io.InterruptedIOException("Folder refresh cancelled");
+                scoped.requireScope(scope);
+                State current=state(db,scope);
+                if(current.active!=gen)throw new java.io.IOException("Directory catalogue changed");
+                if(current.scanRetryAt>System.currentTimeMillis())
+                    throw new java.io.IOException("Catalogue temporarily deferred");
+                Task task;
+                try(Cursor cursor=db.rawQuery("SELECT path,page,attempts,epoch,retry_at FROM pending WHERE scope=? AND generation=? AND path=?",
+                    new String[]{scope,Integer.toString(gen),directory})){
+                    if(!cursor.moveToFirst())break;
+                    if(cursor.getLong(4)>System.currentTimeMillis())
+                        throw new java.io.IOException("Folder refresh awaiting its retry deadline");
+                    task=new Task(cursor.getString(0),cursor.getInt(1),cursor.getInt(2),cursor.getLong(3));
+                }
+                try{
+                    scoped.refreshDirectoryPageForIndex(directory,task.page,rows->{
+                        if(Thread.currentThread().isInterrupted())
+                            throw new java.io.InterruptedIOException("Folder refresh cancelled");
+                        scoped.requireScope(scope);
+                        if(rows==null)throw new IncompleteListing();
+                        writePage(db,scope,gen,task,rows);
+                    });
+                }catch(Exception failure){
+                    if(!Thread.currentThread().isInterrupted()&&folderFailure(failure))
+                        deferPage(db,scope,gen,task,failure);
+                    throw failure;
+                }
+            }
+            db.beginTransactionNonExclusive();
+            try{
+                scoped.requireScope(scope);
+                boolean done=android.database.DatabaseUtils.longForQuery(db,
+                    "SELECT COUNT(*) FROM pending WHERE scope=? AND generation=? AND path=?",
+                    new String[]{scope,Integer.toString(gen),directory})==0;
+                if(done&&pendingStatus(db,scope,gen).count==0)
+                    db.execSQL("UPDATE accounts SET building=0,error=NULL,scan_retry_at=0 WHERE scope=? AND building=?",
+                        new Object[]{scope,gen});
+                db.setTransactionSuccessful();
+                return done;
+            }finally{db.endTransaction();}
+        }finally{lease.unlock();}
+    }
+
     public static java.util.List<HomeMedia> cachedHomeMedia(Context context,FgTeraboxClient client,String kind,int limit)throws java.io.IOException{
         String scope=client.metadataScope();client.requireScope(scope);
         if(!java.util.Arrays.asList("image","video","book","comic","pdf").contains(kind))

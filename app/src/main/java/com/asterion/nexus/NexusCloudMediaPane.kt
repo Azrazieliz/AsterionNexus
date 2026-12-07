@@ -98,6 +98,24 @@ private class CloudDirectory(private val category: String) {
     data class IndexedCursor(val generation:Int,val after:String?)
     val indexed = mutableMapOf<String,IndexedCursor>()
     fun hasPage(account:String,page:Int)=pages.containsKey(account to page)
+    fun loadedPageCount(account:String)=pages.keys.count{it.first==account}.coerceAtLeast(1)
+    fun replaceIndexed(account:String,retained:List<com.openlocal.office.core.FgTeraboxSearchIndex.RetainedDirectoryPage>){
+        require(retained.isNotEmpty())
+        // Keep the entire previously loaded browsing window until its
+        // refreshed keyset is ready. Do not clear the gallery after page 1.
+        pages.keys.removeAll{it.first==account}
+        retained.forEachIndexed{i,page->
+            pages[account to i+1]=page.rows.map{row->
+                CloudMedia(account,row.name,row.path,row.parent,row.size,row.modified,row.page,
+                    row.kind=="folder",row.objectId)
+            }
+        }
+        val tail=retained.last()
+        indexed[account]=IndexedCursor(tail.generation,tail.nextAfter)
+        next[account]=if(tail.nextAfter==null)0 else retained.size+1
+        present.clear();folders.clear();files.clear()
+        pages.values.forEach(::append)
+    }
     var busy by mutableStateOf(false)
     val cachedRows get() = folders.size + files.size
 
@@ -278,14 +296,34 @@ internal fun NexusCloudMediaPane(
                                 clients.computeIfAbsent(id) { FgTeraboxClient.forScope(context, id) }
                             }
                             val savedCursor=directory.indexed[id]
+                            if(savedCursor!=null&&refresh){
+                                val loaded=directory.loadedPageCount(id)
+                                val (finished,retained)=runInterruptible(listingDispatcher){
+                                    com.openlocal.office.core.FgTeraboxSearchIndex(context,client,id,null).use{index->
+                                        val done=index.refreshRetainedDirectory(path,24)
+                                        val pages=mutableListOf<com.openlocal.office.core.FgTeraboxSearchIndex.RetainedDirectoryPage>()
+                                        var after=""
+                                        repeat(loaded){
+                                            val result=index.retainedDirectoryPage(path,after,FgTeraboxClient.pageSize(),savedCursor.generation)
+                                                ?:throw java.io.IOException("Retained directory unavailable")
+                                            pages+=result
+                                            after=result.nextAfter?:return@use done to pages
+                                        }
+                                        done to pages
+                                    }
+                                }
+                                directory.replaceIndexed(id,retained)
+                                directory.errors.remove(id)
+                                if(finished)directory.refreshErrors.remove(id)
+                                else directory.refreshErrors[id]=1
+                                return@launch
+                            }
                             // Fully indexed directories browse their retained
                             // SQLite catalogue, including pages never opened
                             // in this UI. Do not mix local keysets and remote
                             // offsets, which have different ordering.
                             val retained=if(savedCursor!=null || page==1&&!refresh)
                                 runInterruptible(listingDispatcher){
-                                    if(savedCursor!=null&&refresh&&page==1)
-                                        client.refreshDirectoryPage(path,1)
                                     val after=if(page==1)"" else savedCursor?.after
                                         ?:throw java.io.IOException("Missing retained directory cursor")
                                     com.openlocal.office.core.FgTeraboxSearchIndex(context,client,id,null).use{index->
@@ -390,7 +428,7 @@ internal fun NexusCloudMediaPane(
 
     // Avoid scanning an unrelated large directory just because this shelf is empty.
     LaunchedEffect(directory, busy, hasMore, rows.isEmpty(), folders.isEmpty(), directory.next.toMap()) {
-        if (!busy && hasMore && !failed && rows.isEmpty() && folders.isEmpty()) prefetch(0, 0, 1)
+        if (!busy && hasMore && rows.isEmpty() && folders.isEmpty()) prefetch(0, 0, 1)
     }
 
     folderStates.SaveableStateProvider(directoryKey) {
@@ -630,7 +668,10 @@ internal fun NexusCloudMediaPane(
         if(busy&&folderHasContent)LinearProgressIndicator(Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(2.dp),
             color=NexusVisual.silver,trackColor=NexusVisual.panel)
         if(failed)NexusFloatingPill(Modifier.align(Alignment.BottomStart).navigationBarsPadding().padding(start=8.dp,bottom=68.dp)){
-            TextButton(onClick={requestMore(refresh=true)}){Text("Retry folder")}
+            TextButton(onClick={requestMore(refresh=true)}){
+                Text(if(directory.errors.isEmpty()&&directory.refreshErrors.isNotEmpty())
+                    "Continue folder refresh" else "Retry folder")
+            }
         }
 
         }
