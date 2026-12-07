@@ -106,7 +106,7 @@ fun NexusEpisodeAssemblyPane(onRefresh: () -> Unit) {
     // Keep active progress and cancellation outside the scrollable form. The
     // bottom padding reserves the existing contextual navigation controls.
     Column(
-        Modifier.fillMaxSize().padding(start = 14.dp, end = 14.dp, top = 10.dp, bottom = 80.dp),
+        Modifier.fillMaxSize().padding(start = 10.dp, end = 10.dp, top = 6.dp, bottom = 8.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         if (activeJob != null) {

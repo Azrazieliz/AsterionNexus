@@ -187,9 +187,12 @@ internal fun <T> NexusAdaptiveGallery(
                 // An incomplete portrait row must not stretch to screen height.
                 // A single landscape can use the entire width.
                 val cap=if(count==1&&row.sum>=1.45f)width*.72f else width/density.coerceIn(2,5)*1.45f
-                val height=if(row.tail)naturalHeight.coerceAtMost(cap.coerceAtLeast(width*.44f))
-                    else naturalHeight.coerceAtMost(width*1.35f)
-                Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(1.dp,androidx.compose.ui.Alignment.CenterHorizontally)){
+                // A completed aspect-aware row fills its available width.
+                // Only an unfinished last row keeps the current density;
+                // do not shrink completed media merely to meet a height cap.
+                val height=if(row.tail&&count<density&&row.sum<1.45f)
+                    naturalHeight.coerceAtMost(cap) else naturalHeight
+                Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(1.dp,androidx.compose.ui.Alignment.Start)){
                     for(i in row.start until row.end){
                         val item=entries[i]
                         val id=keys[i]

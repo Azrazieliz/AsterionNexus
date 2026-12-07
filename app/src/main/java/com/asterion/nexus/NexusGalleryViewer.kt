@@ -12,6 +12,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -105,6 +106,7 @@ internal fun NexusGalleryDialog(
     var zoomed by remember { mutableStateOf<String?>(null) }
     var showLayouts by remember { mutableStateOf(false) }
     var scrolling by remember { mutableStateOf(false) }
+    var restoreChrome by remember { mutableStateOf(false) }
     var metadataKey by remember { mutableStateOf<String?>(null) }
     val horizontalContinuous=LocalConfiguration.current.orientation==android.content.res.Configuration.ORIENTATION_LANDSCAPE
     val navigationScope=rememberCoroutineScope()
@@ -124,10 +126,52 @@ internal fun NexusGalleryDialog(
             viewerWindow?.let(::configureNexusViewerWindow)
             onDispose{}
         }
-        Box(Modifier.fillMaxSize().background(Color.Black)
-            .nexusMetadataGesture(mode=="Pages"||horizontalContinuous,zoomed==null&&metadataKey==null&&current!=null){
-                metadataKey=current?.key;chrome=false
-            }){
+        val metadataItem=items.firstOrNull{it.key==metadataKey}
+        val horizontal=mode=="Pages"||horizontalContinuous
+        Column(Modifier.fillMaxSize().background(Color.Black).safeDrawingPadding()){
+            if(chrome&&!scrolling&&current!=null&&metadataItem==null){
+                Surface(Modifier.fillMaxWidth(),color=NexusVisual.panel){
+                Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
+                    Text("${(at+1).coerceIn(1,items.size)} / ${items.size}"+if(hasMore)"+" else "",
+                        Modifier.weight(1f).padding(start=12.dp),color=NexusVisual.text,fontSize=12.sp)
+                    NexusFloatingAction("Back","Close viewer",onClose)
+                    Box{
+                        NexusFloatingAction("Filter","Viewing mode"){showLayouts=true}
+                        DropdownMenu(expanded=showLayouts,onDismissRequest={showLayouts=false}){
+                            listOf("Pages","Continuous").forEach{layout->
+                                DropdownMenuItem(text={Text(layout)},onClick={
+                                    mode=layout;zoomed=null;showLayouts=false
+                                })
+                            }
+                        }
+                    }
+                    if(activity!=null){
+                        NexusFloatingAction("Info","File information and rating"){
+                            metadataKey=current.key;chrome=false
+                        }
+                        Box{
+                            var actions by remember{mutableStateOf(false)}
+                            NexusFloatingAction("More","Artwork actions"){actions=true}
+                            DropdownMenu(expanded=actions,onDismissRequest={actions=false}){
+                                DropdownMenuItem(text={Text(current.title,maxLines=2,overflow=TextOverflow.Ellipsis)},enabled=false,onClick={})
+                                DropdownMenuItem(text={Text("${at+1} / ${items.size}"+if(hasMore)"+" else "")},enabled=false,onClick={})
+                                DropdownMenuItem(text={Text("Artwork metadata")},onClick={
+                                    actions=false;NexusArtworkMetadataActivity.open(activity,current.uri,current.mime,current.title)
+                                })
+                                DropdownMenuItem(text={Text("Rate file")},onClick={
+                                    actions=false;NexusFileDetails.showRating(activity,current.uri,current.mime,current.title)
+                                })
+                            }
+                        }
+                    }
+                }
+                }
+            }
+            Row(Modifier.weight(1f).fillMaxWidth()){
+                Box(Modifier.weight(1f).fillMaxHeight().background(Color.Black)
+                    .nexusMetadataGesture(horizontal,zoomed==null&&metadataKey==null&&current!=null){
+                        metadataKey=current?.key;chrome=false
+                    }){
             if(mode=="Pages"){
                 val pager=rememberPagerState(initialPage=at.coerceIn(items.indices),pageCount={items.size})
                 LaunchedEffect(pager){
@@ -135,7 +179,8 @@ internal fun NexusGalleryDialog(
                 }
                 LaunchedEffect(pager.isScrollInProgress){
                     scrolling=pager.isScrollInProgress
-                    if(scrolling)chrome=false
+                    if(scrolling){restoreChrome=chrome;chrome=false;showLayouts=false}
+                    else if(restoreChrome){restoreChrome=false;if(metadataKey==null)chrome=true}
                 }
                 HorizontalPager(state=pager,modifier=Modifier.fillMaxSize(),
                     userScrollEnabled=false,key={items[it].key}){index->
@@ -175,7 +220,8 @@ internal fun NexusGalleryDialog(
                 }
                 LaunchedEffect(list.isScrollInProgress){
                     scrolling=list.isScrollInProgress
-                    if(scrolling)chrome=false
+                    if(scrolling){restoreChrome=chrome;chrome=false;showLayouts=false}
+                    else if(restoreChrome){restoreChrome=false;if(metadataKey==null)chrome=true}
                 }
                 // During a continuous fling do not repeatedly open complete
                 // originals for every image that briefly crosses the viewport.
@@ -207,72 +253,17 @@ internal fun NexusGalleryDialog(
                     items(items.size,key={items[it].key}){itemContent(it)}
                 }
             }
-            if((chrome||scrolling)&&items.size>1){
-                Surface(Modifier.align(Alignment.TopStart).statusBarsPadding().padding(start=8.dp,top=8.dp),
-                    color=NexusVisual.panel.copy(alpha=.90f),shape=RoundedCornerShape(18.dp)){
-                    Text("${(at+1).coerceIn(1,items.size)} / ${items.size}"+if(hasMore)"+" else "",
-                        Modifier.padding(horizontal=10.dp,vertical=5.dp),color=NexusVisual.text,fontSize=11.sp)
                 }
-                if(mode!="Pages"){
-                    val vertical=!horizontalContinuous
-                    val indicatorModifier=if(vertical)Modifier.align(Alignment.CenterEnd).padding(end=3.dp)
-                        .fillMaxHeight(.65f).width(4.dp)
-                    else Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom=6.dp)
-                        .fillMaxWidth(.65f).height(4.dp)
-                    Canvas(indicatorModifier){
-                        val fraction=at.coerceIn(0,items.lastIndex).toFloat()/items.lastIndex.coerceAtLeast(1)
-                        drawRoundRect(NexusVisual.panel.copy(alpha=.85f),cornerRadius=androidx.compose.ui.geometry.CornerRadius(3.dp.toPx()))
-                        val length=if(vertical)size.height else size.width
-                        val thumb=(length/items.size.coerceAtLeast(1)).coerceAtLeast(14.dp.toPx()).coerceAtMost(length)
-                        val offset=(length-thumb)*fraction
-                        drawRoundRect(NexusVisual.silver,
-                            topLeft=if(vertical)Offset(0f,offset) else Offset(offset,0f),
-                            size=if(vertical)androidx.compose.ui.geometry.Size(size.width,thumb) else androidx.compose.ui.geometry.Size(thumb,size.height),
-                            cornerRadius=androidx.compose.ui.geometry.CornerRadius(3.dp.toPx()))
-                    }
+                if(metadataItem!=null&&activity!=null&&!horizontal){
+                    NexusViewerMetadata(activity,metadataItem,Modifier.weight(.85f).fillMaxHeight(),false){metadataKey=null}
                 }
             }
-            if(chrome&&current!=null){
-                NexusFloatingPill(Modifier.align(Alignment.TopEnd).statusBarsPadding().padding(top=6.dp,end=8.dp)){
-                    NexusFloatingAction("Back","Close viewer",onClose)
-                    Box{
-                        NexusFloatingAction("Filter","Viewing mode"){showLayouts=true}
-                        DropdownMenu(expanded=showLayouts,onDismissRequest={showLayouts=false}){
-                            listOf("Pages","Continuous").forEach{layout->
-                                DropdownMenuItem(text={Text(layout)},onClick={
-                                    mode=layout;zoomed=null;showLayouts=false
-                                })
-                            }
-                        }
-                    }
-                    if(activity!=null){
-                        NexusFloatingAction("Info","File information and rating"){
-                            metadataKey=current.key;chrome=false
-                        }
-                        Box{
-                            var actions by remember{mutableStateOf(false)}
-                            NexusFloatingAction("More","Artwork actions"){actions=true}
-                            DropdownMenu(expanded=actions,onDismissRequest={actions=false}){
-                                DropdownMenuItem(text={Text(current.title,maxLines=2,overflow=TextOverflow.Ellipsis)},enabled=false,onClick={})
-                                DropdownMenuItem(text={Text("${at+1} / ${items.size}"+if(hasMore)"+" else "")},enabled=false,onClick={})
-                                DropdownMenuItem(text={Text("Artwork metadata")},onClick={
-                                    actions=false;NexusArtworkMetadataActivity.open(activity,current.uri,current.mime,current.title)
-                                })
-                                DropdownMenuItem(text={Text("Rate file")},onClick={
-                                    actions=false;NexusFileDetails.showRating(activity,current.uri,current.mime,current.title)
-                                })
-                            }
-                        }
-                    }
-                }
-            }
-            val metadataItem=items.firstOrNull{it.key==metadataKey}
-            if(metadataItem!=null&&activity!=null){
-                val horizontal=mode=="Pages"||horizontalContinuous
-                NexusViewerMetadata(activity,metadataItem,Modifier.align(if(horizontal)Alignment.BottomCenter else Alignment.CenterEnd),horizontal){metadataKey=null}
+            if(metadataItem!=null&&activity!=null&&horizontal){
+                NexusViewerMetadata(activity,metadataItem,
+                    Modifier.fillMaxWidth().heightIn(max=(LocalConfiguration.current.screenHeightDp*.45f).dp),true){metadataKey=null}
             }
             if(chrome&&(loading||failed)&&at>=items.lastIndex-1){
-                Surface(modifier=Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(12.dp),
+                Surface(modifier=Modifier.fillMaxWidth().padding(6.dp),
                     color=NexusVisual.panel,shape=RoundedCornerShape(20.dp)){
                     if(failed)TextButton(onClick=onRetry){Text("Retry next page")}
                     else Row(Modifier.padding(12.dp),verticalAlignment=Alignment.CenterVertically){
@@ -320,10 +311,10 @@ internal fun NexusViewerMetadata(activity:Activity,item:NexusGalleryItem,modifie
         catch(cancelled:CancellationException){throw cancelled}
         catch(_:Exception){ "Metadata unavailable" }
     }}
-    val extent=if(horizontalBrowsing)Modifier.fillMaxWidth().navigationBarsPadding()
-        else Modifier.widthIn(max=320.dp).fillMaxHeight().statusBarsPadding().navigationBarsPadding()
-    Surface(modifier.then(extent).padding(10.dp),color=NexusVisual.panel.copy(alpha=.97f),shape=RoundedCornerShape(16.dp)){
-        Column(Modifier.padding(16.dp)){
+    val extent=if(horizontalBrowsing)Modifier.fillMaxWidth()
+        else Modifier.fillMaxHeight()
+    Surface(modifier.then(extent),color=NexusVisual.panel){
+        Column(Modifier.verticalScroll(androidx.compose.foundation.rememberScrollState()).padding(12.dp)){
             Row(verticalAlignment=Alignment.CenterVertically){
                 Text(item.title,Modifier.weight(1f),color=NexusVisual.text,maxLines=2,overflow=TextOverflow.Ellipsis)
                 TextButton(onClick=onClose){Text("Close")}
@@ -348,7 +339,7 @@ private fun NexusPendingImage(item:NexusGalleryItem,modifier:Modifier){
 
 @Composable
 internal fun NexusImageChrome(item:NexusGalleryItem,index:Int,total:Int,hasMore:Boolean,modifier:Modifier,onClose:()->Unit){
-    NexusFloatingPill(modifier.wrapContentWidth(Alignment.Start)){
+    Row(modifier,verticalAlignment=Alignment.CenterVertically){
         NexusFloatingAction("Back","Close viewer",onClose)
         var details by remember{mutableStateOf(false)}
         Box{
@@ -370,7 +361,7 @@ internal fun NexusImageActions(item:NexusGalleryItem,modifier:Modifier=Modifier)
         while(candidate is android.content.ContextWrapper && candidate !is Activity)candidate=candidate.baseContext
         candidate as? Activity
     } ?: return
-    NexusFloatingPill(modifier){
+    Row(modifier,verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.End){
         NexusFloatingAction("Info","File and rating"){NexusFileDetails.show(activity,item.uri,item.mime,item.title)}
         NexusFloatingAction("More","Artwork metadata"){NexusArtworkMetadataActivity.open(activity,item.uri,item.mime,item.title)}
     }
@@ -392,12 +383,20 @@ private fun NexusImageSurfaceContent(item:NexusGalleryItem,modifier:Modifier,vie
     val context=LocalContext.current.applicationContext
     val lifecycle=LocalLifecycleOwner.current.lifecycle
     var reload by remember(item.key){mutableIntStateOf(0)}
-    val opened by key(item.key,item.uri,reload,viewport){produceState<ImageOpen>(ImageOpen.Loading,item.key,item.uri,reload,viewport){
+    // Showing a contextual row or metadata must not reopen the remote
+    // original. Decode once for the device viewport; layout and region
+    // zoom operate on that same verified source.
+    val configuration=LocalConfiguration.current
+    val density=LocalDensity.current
+    val decodeViewport=with(density){IntSize(
+        configuration.screenWidthDp.dp.roundToPx().coerceAtLeast(1),
+        configuration.screenHeightDp.dp.roundToPx().coerceAtLeast(1))}
+    val opened by key(item.key,item.uri,reload,decodeViewport){produceState<ImageOpen>(ImageOpen.Loading,item.key,item.uri,reload,decodeViewport){
         value=ImageOpen.Loading
         var active:NexusOriginalImage.Decoded?=null
         try{
             value=ImageOpen.Ready(runInterruptible(Dispatchers.IO){
-                NexusOriginalImage.decode(context,item.uri,viewport).also{active=it}
+                NexusOriginalImage.decode(context,item.uri,decodeViewport).also{active=it}
             })
             awaitDispose{}
         }catch(cancelled:CancellationException){throw cancelled}
@@ -438,6 +437,11 @@ private fun NexusImageSurfaceContent(item:NexusGalleryItem,modifier:Modifier,vie
         val fit=min(width.coerceAtLeast(1f)/intrinsicW,height.coerceAtLeast(1f)/intrinsicH)
         val fittedW=intrinsicW*fit
         val fittedH=intrinsicH*fit
+        LaunchedEffect(viewport,intrinsicW,intrinsicH){
+            val next=NexusImageTransform.apply(NexusImageTransform.Value(scale,pan.x,pan.y),
+                1f,0f,0f,width/2,height/2,width,height,fittedW,fittedH,max(6f,1f/fit))
+            scale=next.scale;pan=Offset(next.x,next.y)
+        }
         val applyTransform by rememberUpdatedState(newValue={zoom:Float,delta:Offset,anchor:Offset->
             val next=NexusImageTransform.apply(NexusImageTransform.Value(scale,pan.x,pan.y),
                 zoom,delta.x,delta.y,anchor.x,anchor.y,width,height,fittedW,fittedH,max(6f,1f/fit))

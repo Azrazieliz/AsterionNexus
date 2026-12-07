@@ -918,7 +918,7 @@ private fun NexusDonorModules(onRoute: (String) -> Unit){
             }
         }
     }
-    LazyVerticalGrid(columns=GridCells.Fixed(2),contentPadding=PaddingValues(start=14.dp,end=14.dp,top=12.dp,bottom=76.dp),
+    LazyVerticalGrid(columns=GridCells.Fixed(2),contentPadding=PaddingValues(start=14.dp,end=14.dp,top=8.dp,bottom=12.dp),
         horizontalArrangement=Arrangement.spacedBy(12.dp),verticalArrangement=Arrangement.spacedBy(12.dp)){
         items(AcquisitionModule.visible(adaptiveAreas),key={it.name}){ module ->
             Surface(modifier=Modifier.fillMaxWidth().heightIn(min=104.dp)
@@ -1049,96 +1049,15 @@ private fun NexusAcquisitionCatalog(suggestions:Boolean,onLibraryRefresh:()->Uni
         if(detail.isNotBlank()&&!busy&&!acquiring&&!refreshingOnline)
             android.widget.Toast.makeText(ctx,detail,android.widget.Toast.LENGTH_SHORT).show()
     }
-    Box(Modifier.fillMaxSize()){
-    Column(Modifier.fillMaxSize()){
-        if(!suggestions){
-            Row(Modifier.fillMaxWidth().padding(horizontal=12.dp,vertical=6.dp),
-                verticalAlignment=Alignment.CenterVertically){
-                Column(Modifier.weight(1f)){
-                    Text(modules.firstOrNull{it.first==area}?.second?:"All indexed sources",
-                        color=C_TEXT,fontSize=16.sp,fontWeight=FontWeight.Medium)
-                    Text(if(busy)"Reading catalogue" else "${providers.size} registered sources · ${rows.size} items on this page",
-                        color=C_MUTED,fontSize=12.sp)
-                }
-                TextButton(onClick={pendingAreaAction="";filtersOpen=true}){Text("Scope")}
-            }
-        }
-        if(message.isNotBlank()&&!busy&&!acquiring)Text(message,color=C_MUTED,fontSize=12.sp,
-            modifier=Modifier.padding(horizontal=12.dp,vertical=4.dp))
-        if(onlineMessage.isNotBlank()&&!refreshingOnline)Text(onlineMessage,color=C_MUTED,fontSize=12.sp,
-            modifier=Modifier.padding(horizontal=12.dp,vertical=4.dp))
-        if(!suggestions&&localSearch)UnifiedField(catalogQuery,{catalogQuery=it;catalogPage=0},"Find indexed source media")
-        val feed=key(feedKey){rememberLazyStaggeredGridState()}
-        val lastFeed by remember(feed){derivedStateOf{feed.layoutInfo.visibleItemsInfo.lastOrNull()?.index?:-1}}
-        LaunchedEffect(lastFeed,rows.size,discoveryHasMore,busy,feedKey){
-            if(suggestions&&discovery&&discoveryHasMore&&!busy&&loadedKey==feedKey&&
-                emptyPageCount<3&&(rows.isEmpty()||lastFeed>=rows.lastIndex-4&&lastFeed>=0))catalogPage++
-        }
-        LazyVerticalStaggeredGrid(state=feed,columns=StaggeredGridCells.Fixed(2),
-            modifier=Modifier.weight(1f).fillMaxWidth(),contentPadding=PaddingValues(top=6.dp,bottom=58.dp),
-            horizontalArrangement=Arrangement.spacedBy(4.dp),verticalItemSpacing=4.dp){
-            staggeredItems(rows,key={it.web?:it.title},span={entry->
-                if(entry.area=="VIDEOS"||entry.kind=="video")StaggeredGridItemSpan.FullLine else StaggeredGridItemSpan.SingleLane
-            }){entry->
-                val source=entry.web
-                val dismiss:(()->Unit)?=if(suggestions&&source!=null){
-                    {
-                        AsterionContentSuggestions.noteRecommendation(ctx,source,entry.title,false)
-                        rows=rows.filterNot{it.web==source}
-                    }
-                }else null
-                NexusSearchTile(entry,onDismissRecommendation=dismiss){
-                    if(!acquiring){
-                        acquiring=true;message="Resolving selected original"
-                        scope.launch{
-                            try{
-                                message=withContext(Dispatchers.IO){
-                                    if(suggestions&&source!=null)AsterionContentSuggestions.noteRecommendation(ctx,source,entry.title,true)
-                                    acquireNexusEntry(ctx,entry)
-                                }
-                                onLibraryRefresh()
-                                if(suggestions)refresh++
-                            }
-                            catch(cancelled:CancellationException){throw cancelled}
-                            catch(e:Exception){message="Not acquired: "+e.message.orEmpty().take(150)}
-                            finally{acquiring=false}
-                        }
-                    }
-                }
-            }
-            if(rows.isEmpty()&&!busy)item(span=StaggeredGridItemSpan.FullLine){
-                Column(Modifier.fillMaxWidth().padding(16.dp),verticalArrangement=Arrangement.spacedBy(8.dp)){
-                    Text(when{
-                        suggestions->if(discoveryHasMore)"No new recommendations on this page" else "No additional relevant suggestions"
-                        providers.isEmpty()->"No registered sources in this scope"
-                        discoveryHasMore->"No visible records on this page; more indexed records remain"
-                        catalogQuery.isNotBlank()->"No indexed files match this query"
-                        else->"No indexed files in this scope"
-                    },color=C_TEXT,fontSize=16.sp)
-                    if(!suggestions){
-                        Text("This is the saved source catalogue, not a live external search.",color=C_MUTED,fontSize=12.sp)
-                        TextButton(onClick={com.azrael.pixivdumpsync.SourceIndexPanel.showStatus(ctx,
-                            if(area=="ALL")modules.map{it.first} else listOf(area),"Sources")}){Text("Check sources")}
-                        if(catalogQuery.isNotBlank()||sourceFilter!=null)TextButton(onClick={
-                            catalogQuery="";sourceFilter=null;catalogPage=0
-                        }){Text("Clear filters")}
-                    }
-                }
-            }
-            if(suggestions&&discovery&&discoveryHasMore)item(span=StaggeredGridItemSpan.FullLine){
-                TextButton(enabled=!busy,onClick={emptyPageCount=0;catalogPage++},modifier=Modifier.fillMaxWidth()){
-                    Text(if(busy)"Loading more" else "More recommendations")
-                }
-            }else if(!suggestions&&(catalogPage>0||discoveryHasMore))item(span=StaggeredGridItemSpan.FullLine){
-                Row(Modifier.fillMaxWidth().padding(horizontal=12.dp),horizontalArrangement=Arrangement.SpaceBetween){
-                    UnifiedButton("Previous",!busy&&catalogPage>0){catalogPage--}
-                    Text("Page "+(catalogPage+1),color=C_MUTED,modifier=Modifier.align(Alignment.CenterVertically))
-                    UnifiedButton("Next",!busy&&discoveryHasMore){catalogPage++}
-                }
-            }
-        }
+    val chromeVisible=LocalNexusChromeVisible.current
+    LaunchedEffect(chromeVisible){
+        if(!chromeVisible){controls=false;filtersOpen=false;providerOptions=false;pendingAreaAction=""}
     }
-    if(LocalNexusChromeVisible.current)NexusFloatingPill(Modifier.align(Alignment.BottomStart).padding(6.dp)){
+    Column(Modifier.fillMaxSize()){
+        if(chromeVisible)Surface(Modifier.fillMaxWidth(),color=C_CARD){
+        Row(Modifier.fillMaxWidth().padding(horizontal=8.dp),verticalAlignment=Alignment.CenterVertically){
+            Text(if(suggestions)"Suggestions" else modules.firstOrNull{it.first==area}?.second?:"All sources",
+                color=C_TEXT,fontWeight=FontWeight.Medium,modifier=Modifier.weight(1f),maxLines=1,overflow=TextOverflow.Ellipsis)
         Box{
             NexusFloatingAction("Filter","Content filter"){pendingAreaAction="";filtersOpen=true}
             DropdownMenu(expanded=filtersOpen,onDismissRequest={filtersOpen=false;pendingAreaAction=""}){
@@ -1223,10 +1142,88 @@ private fun NexusAcquisitionCatalog(suggestions:Boolean,onLibraryRefresh:()->Uni
                 }
             }
         }
+        }
+        }
+        if(!suggestions&&chromeVisible){
+            Text(if(busy)"Reading catalogue" else "${providers.size} registered sources · ${rows.size} items on this page",
+                color=C_MUTED,fontSize=12.sp,modifier=Modifier.padding(horizontal=12.dp,vertical=4.dp))
+        }
+        if(message.isNotBlank()&&!busy&&!acquiring)Text(message,color=C_MUTED,fontSize=12.sp,
+            modifier=Modifier.padding(horizontal=12.dp,vertical=4.dp))
+        if(onlineMessage.isNotBlank()&&!refreshingOnline)Text(onlineMessage,color=C_MUTED,fontSize=12.sp,
+            modifier=Modifier.padding(horizontal=12.dp,vertical=4.dp))
+        if(!suggestions&&localSearch&&chromeVisible)UnifiedField(catalogQuery,{catalogQuery=it;catalogPage=0},"Find indexed source media")
+        val feed=key(feedKey){rememberLazyStaggeredGridState()}
+        val lastFeed by remember(feed){derivedStateOf{feed.layoutInfo.visibleItemsInfo.lastOrNull()?.index?:-1}}
+        LaunchedEffect(lastFeed,rows.size,discoveryHasMore,busy,feedKey){
+            if(suggestions&&discovery&&discoveryHasMore&&!busy&&loadedKey==feedKey&&
+                emptyPageCount<3&&(rows.isEmpty()||lastFeed>=rows.lastIndex-4&&lastFeed>=0))catalogPage++
+        }
+        LazyVerticalStaggeredGrid(state=feed,columns=StaggeredGridCells.Fixed(2),
+            modifier=Modifier.weight(1f).fillMaxWidth(),contentPadding=PaddingValues(top=4.dp,bottom=8.dp),
+            horizontalArrangement=Arrangement.spacedBy(4.dp),verticalItemSpacing=4.dp){
+            staggeredItems(rows,key={it.web?:it.title},span={entry->
+                if(entry.area=="VIDEOS"||entry.kind=="video")StaggeredGridItemSpan.FullLine else StaggeredGridItemSpan.SingleLane
+            }){entry->
+                val source=entry.web
+                val dismiss:(()->Unit)?=if(suggestions&&source!=null){
+                    {
+                        AsterionContentSuggestions.noteRecommendation(ctx,source,entry.title,false)
+                        rows=rows.filterNot{it.web==source}
+                    }
+                }else null
+                NexusSearchTile(entry,onDismissRecommendation=dismiss){
+                    if(!acquiring){
+                        acquiring=true;message="Resolving selected original"
+                        scope.launch{
+                            try{
+                                message=withContext(Dispatchers.IO){
+                                    if(suggestions&&source!=null)AsterionContentSuggestions.noteRecommendation(ctx,source,entry.title,true)
+                                    acquireNexusEntry(ctx,entry)
+                                }
+                                onLibraryRefresh()
+                                if(suggestions)refresh++
+                            }
+                            catch(cancelled:CancellationException){throw cancelled}
+                            catch(e:Exception){message="Not acquired: "+e.message.orEmpty().take(150)}
+                            finally{acquiring=false}
+                        }
+                    }
+                }
+            }
+            if(rows.isEmpty()&&!busy)item(span=StaggeredGridItemSpan.FullLine){
+                Column(Modifier.fillMaxWidth().padding(16.dp),verticalArrangement=Arrangement.spacedBy(8.dp)){
+                    Text(when{
+                        suggestions->if(discoveryHasMore)"No new recommendations on this page" else "No additional relevant suggestions"
+                        providers.isEmpty()->"No registered sources in this scope"
+                        discoveryHasMore->"No visible records on this page; more indexed records remain"
+                        catalogQuery.isNotBlank()->"No indexed files match this query"
+                        else->"No indexed files in this scope"
+                    },color=C_TEXT,fontSize=16.sp)
+                    if(!suggestions){
+                        Text("This is the saved source catalogue, not a live external search.",color=C_MUTED,fontSize=12.sp)
+                        TextButton(onClick={com.azrael.pixivdumpsync.SourceIndexPanel.showStatus(ctx,
+                            if(area=="ALL")modules.map{it.first} else listOf(area),"Sources")}){Text("Check sources")}
+                        if(catalogQuery.isNotBlank()||sourceFilter!=null)TextButton(onClick={
+                            catalogQuery="";sourceFilter=null;catalogPage=0
+                        }){Text("Clear filters")}
+                    }
+                }
+            }
+            if(suggestions&&discovery&&discoveryHasMore)item(span=StaggeredGridItemSpan.FullLine){
+                TextButton(enabled=!busy,onClick={emptyPageCount=0;catalogPage++},modifier=Modifier.fillMaxWidth()){
+                    Text(if(busy)"Loading more" else "More recommendations")
+                }
+            }else if(!suggestions&&(catalogPage>0||discoveryHasMore))item(span=StaggeredGridItemSpan.FullLine){
+                Row(Modifier.fillMaxWidth().padding(horizontal=12.dp),horizontalArrangement=Arrangement.SpaceBetween){
+                    UnifiedButton("Previous",!busy&&catalogPage>0){catalogPage--}
+                    Text("Page "+(catalogPage+1),color=C_MUTED,modifier=Modifier.align(Alignment.CenterVertically))
+                    UnifiedButton("Next",!busy&&discoveryHasMore){catalogPage++}
+                }
+            }
+        }
+        if(busy||refreshingOnline||acquiring)LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp))
     }
-    if(busy||refreshingOnline||acquiring)LinearProgressIndicator(Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(2.dp))
-    }
-
     if(directImport){
         var address by remember{mutableStateOf("")}
         var name by remember{mutableStateOf("")}
@@ -1388,8 +1385,44 @@ private fun NexusUnifiedTransfers(){
         else->null
     }
     var transferOptions by remember{mutableStateOf(false)}
-    Box(Modifier.fillMaxSize()){
+    val chromeVisible=LocalNexusChromeVisible.current
+    LaunchedEffect(chromeVisible){if(!chromeVisible)transferOptions=false}
     Column(Modifier.fillMaxSize().padding(horizontal=12.dp)){
+        if(chromeVisible)Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
+            Text(if(filter=="Board")"Downloads" else filter,color=C_TEXT,
+                fontWeight=FontWeight.Medium,modifier=Modifier.weight(1f))
+            Box{
+            NexusFloatingAction("Filter","Download options"){transferOptions=true}
+            DropdownMenu(expanded=transferOptions,onDismissRequest={transferOptions=false}){
+                listOf("Board","Active","Downloaded","Failed","Queued","Needs action","All","Publication").forEach{option->
+                    DropdownMenuItem(text={Text(option)},onClick={transferOptions=false;filter=option})
+                }
+                HorizontalDivider()
+                DropdownMenuItem(text={Text(if(powered)"Pause downloads" else "Resume downloads")},onClick={
+                    transferOptions=false
+                    val enabled=!powered
+                    powered=enabled;scope.launch{
+                        actionError=null
+                        try{withContext(Dispatchers.IO){com.azrael.pixivdumpsync.AppPower.set(ctx,enabled)}}
+                        catch(cancelled:CancellationException){throw cancelled}
+                        catch(error:Exception){
+                            powered=com.azrael.pixivdumpsync.AppPower.enabled(ctx)
+                            actionError="Could not change the download setting."
+                        }
+                    }
+                })
+                DropdownMenuItem(text={Text("Download destinations")},onClick={
+                    transferOptions=false
+                    val account=NexusCloudPublication.publicationScope(ctx)
+                    if(account.isBlank())actionError="Select a TeraBox download account in Library first."
+                    else NexusPublicationFolders.showMappings(ctx,account)
+                })
+                DropdownMenuItem(text={Text("Counts")},onClick={transferOptions=false;showCounts=true;refresh()})
+                DropdownMenuItem(text={Text("Refresh")},enabled=!refreshing,onClick={transferOptions=false;refresh()})
+                if(status.isNotBlank())DropdownMenuItem(text={Text(status)},enabled=false,onClick={})
+            }
+            }
+        }
         // Keep feedback in the viewport without jumping a scrolled history
         // back to the summary. Queue refreshes do not clear this message.
         actionError?.let{error->
@@ -1404,7 +1437,7 @@ private fun NexusUnifiedTransfers(){
                 }
             }
         }
-        LazyColumn(modifier=Modifier.weight(1f),contentPadding=PaddingValues(top=12.dp,bottom=80.dp),
+        LazyColumn(modifier=Modifier.weight(1f),contentPadding=PaddingValues(top=6.dp,bottom=8.dp),
             verticalArrangement=Arrangement.spacedBy(9.dp)){
             item(key="download-summary"){
                 Column(verticalArrangement=Arrangement.spacedBy(8.dp)){
@@ -1545,41 +1578,6 @@ private fun NexusUnifiedTransfers(){
                     modifier=Modifier.fillMaxWidth().padding(top=22.dp))
             }
         }
-    }
-    // Anchor secondary commands away from the top of the first download card.
-    if(LocalNexusChromeVisible.current)Box(Modifier.align(Alignment.BottomStart).padding(8.dp)){
-        NexusFloatingPill{
-            NexusFloatingAction("Filter","Download options"){transferOptions=true}
-            DropdownMenu(expanded=transferOptions,onDismissRequest={transferOptions=false}){
-                listOf("Board","Active","Downloaded","Failed","Queued","Needs action","All","Publication").forEach{option->
-                    DropdownMenuItem(text={Text(option)},onClick={transferOptions=false;filter=option})
-                }
-                HorizontalDivider()
-                DropdownMenuItem(text={Text(if(powered)"Pause downloads" else "Resume downloads")},onClick={
-                    transferOptions=false
-                    val enabled=!powered
-                    powered=enabled;scope.launch{
-                        actionError=null
-                        try{withContext(Dispatchers.IO){com.azrael.pixivdumpsync.AppPower.set(ctx,enabled)}}
-                        catch(cancelled:CancellationException){throw cancelled}
-                        catch(error:Exception){
-                            powered=com.azrael.pixivdumpsync.AppPower.enabled(ctx)
-                            actionError="Could not change the download setting."
-                        }
-                    }
-                })
-                DropdownMenuItem(text={Text("Download destinations")},onClick={
-                    transferOptions=false
-                    val account=NexusCloudPublication.publicationScope(ctx)
-                    if(account.isBlank())actionError="Select a TeraBox download account in Library first."
-                    else NexusPublicationFolders.showMappings(ctx,account)
-                })
-                DropdownMenuItem(text={Text("Counts")},onClick={transferOptions=false;showCounts=true;refresh()})
-                DropdownMenuItem(text={Text("Refresh")},enabled=!refreshing,onClick={transferOptions=false;refresh()})
-                if(status.isNotBlank())DropdownMenuItem(text={Text(status)},enabled=false,onClick={})
-            }
-        }
-    }
     }
 
     if(showCounts){
