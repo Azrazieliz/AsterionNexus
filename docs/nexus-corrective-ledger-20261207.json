@@ -3,12 +3,12 @@
   "recorded_date": "2026-12-07",
   "branch": "work/nexus-production-correction-20261206",
   "starting_checkpoint": "7b8e30bccc38824171794af904583e063e34c8f7",
-  "code_candidate": "867213f20e873b173317b32fb35bbd917b91a6f1",
+  "code_candidate": "5b4ef64cfbe49919887ee29958f5499e7023cfe4",
   "release_ready": false,
   "completion": false,
   "owner_accepted": false,
   "authority": "Asterion_Nexus_Complete_Corrective_Roadmap.md; newest explicit owner directive controls",
-  "status_note": "Source-only corrective continuation; prior nine commits and two further corrective commits reconciled. Preserve existing Core recognition, Review and organisation pending separately qualified Asterion Files and owner instructions. All implementation and physical acceptance requirements remain open. No build, test execution, APK or deployment in this continuation.",
+  "status_note": "Source-only corrective continuation; prior nine commits and five further source commits reconciled. Preserve existing Core recognition, Review and organisation pending separately qualified Asterion Files and owner instructions. Physical acceptance and remaining specialist parity requirements remain open. No build, test execution, APK or deployment in this continuation.",
   "source_registers": [
     {
       "path": "docs/nexus-execution-evidence-20261202.json",
@@ -144,7 +144,9 @@
         "C16",
         "C17",
         "C26",
-        "C27"
+        "C27",
+        "C29",
+        "C30"
       ],
       "remaining": "Home and native entry source corrections made; actual device visual acceptance, every local action route, backstack and reentry state audit remain open."
     },
@@ -160,7 +162,9 @@
         "C18",
         "C22",
         "C26",
-        "C28"
+        "C28",
+        "C29",
+        "C30"
       ],
       "remaining": "Durable measured gallery geometry and cache recency corrected at source. Cold/warm original detail, inherited renderer reconciliation, physical geometry and gesture verification, actual performance remain open. Recognition metadata held."
     },
@@ -178,7 +182,10 @@
         "C22",
         "C23",
         "C27",
-        "C28"
+        "C28",
+        "C29",
+        "C30",
+        "C31"
       ],
       "remaining": "Selective RAR4/CBR and EPUB covers, continuous orientation-aware EPUB, translation checkpointing, loaded playback queue and lifecycle corrections implemented at source. Actual format coverage, unseen-page playback continuation, assembly output, specialist integration and physical acceptance remain open."
     },
@@ -195,7 +202,8 @@
         "C24",
         "C25",
         "C27",
-        "C28"
+        "C28",
+        "C30"
       ],
       "remaining": "Verified transient media input, audio/conversion, 3D state, archive recovery and legacy package inspection corrections implemented at source. Remaining specialist parity, editor fidelity, bridges and actual production validation remain open."
     },
@@ -663,6 +671,53 @@
       ],
       "tests": [],
       "limits": "Native device recreation, partial cache eviction and package range/stream fallback require regression."
+    },
+    {
+      "id": "C29",
+      "commit": "dcfd0b955da575a7c508e8fa2284ecfd1af54ea8",
+      "scope": "Stationary contextual workspace navigation and safe layout slots; folder and selection actions moved out of media overlays; Home observes durable Episode Assembly work; native folder browsing retains actual mixed-format contents.",
+      "status": "implemented/unverified",
+      "files": [
+        "app/src/main/java/com/asterion/nexus/NexusCloudMediaPane.kt",
+        "app/src/main/java/com/asterion/nexus/NexusDeviceFolders.kt",
+        "app/src/main/java/com/asterion/nexus/NexusLibraryHome.kt",
+        "app/src/main/java/com/asterion/nexus/NexusPremiumHomeActivity.kt"
+      ],
+      "tests": [],
+      "limits": "Physical UI, gesture and backstack acceptance still pending."
+    },
+    {
+      "id": "C30",
+      "commit": "32e22a00b8ae5bc74e8661f158682606975aee0a",
+      "scope": "Revalidate the complete approved partner capability contract before dispatch, contain assembly observer failures, close hidden selection menus and bind queue snapshots to selected URI and identity; authored source and 121-item queue regressions.",
+      "status": "implemented/unverified",
+      "files": [
+        "app/src/androidTest/java/com/asterion/nexus/NexusPlaybackQueueSimulation.kt",
+        "app/src/androidTest/java/com/azrael/pixivdumpsync/NexusMediaSimulation.kt",
+        "app/src/main/java/com/asterion/nexus/NexusDeviceFolders.kt",
+        "app/src/main/java/com/asterion/nexus/NexusLibraryHome.kt",
+        "app/src/main/java/com/asterion/nexus/NexusPartnerBridge.kt",
+        "app/src/main/java/com/asterion/nexus/NexusPlaybackQueueStore.java",
+        "scripts/test_unified_nexus_contract.py"
+      ],
+      "tests": [
+        "app/src/androidTest/java/com/asterion/nexus/NexusPlaybackQueueSimulation.kt",
+        "app/src/androidTest/java/com/azrael/pixivdumpsync/NexusMediaSimulation.kt",
+        "scripts/test_unified_nexus_contract.py"
+      ],
+      "limits": "Partner integration requires actual authorized endpoints; regression authored, not executed."
+    },
+    {
+      "id": "C31",
+      "commit": "5b4ef64cfbe49919887ee29958f5499e7023cfe4",
+      "scope": "Pass the selected cloud identity through player launch and verify fallback queue binding, preventing valid full-queue restoration from degrading to a nearby window.",
+      "status": "implemented/unverified",
+      "files": [
+        "app/src/main/java/com/asterion/nexus/NexusFileOpen.java",
+        "app/src/main/java/com/asterion/nexus/NexusRounderPlaybackActivity.java"
+      ],
+      "tests": [],
+      "limits": "Device process recreation, queue fallback and cloud continuation require runtime verification."
     }
   ],
   "requirements": [
@@ -701,7 +756,8 @@
       "current_status": "open",
       "current_change_ids": [
         "C6",
-        "C7"
+        "C7",
+        "C30"
       ],
       "physical_device_accepted": false,
       "closed": false
@@ -772,7 +828,9 @@
         "C22",
         "C23",
         "C26",
-        "C27"
+        "C27",
+        "C29",
+        "C30"
       ],
       "physical_device_accepted": false,
       "closed": false
@@ -803,7 +861,8 @@
         "C14",
         "C18",
         "C22",
-        "C23"
+        "C23",
+        "C30"
       ],
       "physical_device_accepted": false,
       "closed": false
@@ -950,7 +1009,9 @@
         "C2",
         "C4",
         "C18",
-        "C27"
+        "C27",
+        "C29",
+        "C30"
       ],
       "physical_device_accepted": false,
       "closed": false
@@ -1089,7 +1150,8 @@
         "C4",
         "C18",
         "C26",
-        "C27"
+        "C27",
+        "C29"
       ],
       "physical_device_accepted": false,
       "closed": false
@@ -1123,7 +1185,8 @@
         "C4",
         "C18",
         "C26",
-        "C27"
+        "C27",
+        "C29"
       ],
       "physical_device_accepted": false,
       "closed": false
@@ -1164,7 +1227,8 @@
         "C14",
         "C18",
         "C22",
-        "C23"
+        "C23",
+        "C30"
       ],
       "physical_device_accepted": false,
       "closed": false
@@ -1186,7 +1250,9 @@
       "baseline_remaining": "Source implementation and historical partial evidence exist. Exact-candidate functional regression, owner data/state comparison and applicable physical/visual acceptance remain open.",
       "owner_evidence": "02:33–03:49",
       "current_status": "open",
-      "current_change_ids": [],
+      "current_change_ids": [
+        "C30"
+      ],
       "physical_device_accepted": false,
       "closed": false
     },
@@ -1228,7 +1294,9 @@
         "C4",
         "C18",
         "C26",
-        "C27"
+        "C27",
+        "C29",
+        "C30"
       ],
       "physical_device_accepted": false,
       "closed": false
@@ -1267,7 +1335,9 @@
         "C2",
         "C4",
         "C18",
-        "C27"
+        "C27",
+        "C29",
+        "C30"
       ],
       "physical_device_accepted": false,
       "closed": false
@@ -1291,7 +1361,8 @@
       "current_status": "open",
       "current_change_ids": [
         "C9",
-        "C13"
+        "C13",
+        "C30"
       ],
       "physical_device_accepted": false,
       "closed": false
@@ -1321,7 +1392,9 @@
         "C2",
         "C4",
         "C18",
-        "C27"
+        "C27",
+        "C29",
+        "C30"
       ],
       "physical_device_accepted": false,
       "closed": false
@@ -1361,7 +1434,9 @@
         "C4",
         "C11",
         "C18",
-        "C27"
+        "C27",
+        "C29",
+        "C30"
       ],
       "physical_device_accepted": false,
       "closed": false
@@ -1398,7 +1473,9 @@
         "C18",
         "C22",
         "C23",
-        "C27"
+        "C27",
+        "C29",
+        "C30"
       ],
       "physical_device_accepted": false,
       "closed": false
@@ -1428,7 +1505,9 @@
         "C2",
         "C4",
         "C18",
-        "C27"
+        "C27",
+        "C29",
+        "C30"
       ],
       "physical_device_accepted": false,
       "closed": false
@@ -1459,7 +1538,9 @@
         "C2",
         "C4",
         "C18",
-        "C27"
+        "C27",
+        "C29",
+        "C30"
       ],
       "physical_device_accepted": false,
       "closed": false
@@ -1499,7 +1580,9 @@
         "C2",
         "C18",
         "C26",
-        "C27"
+        "C27",
+        "C29",
+        "C30"
       ],
       "physical_device_accepted": false,
       "closed": false
@@ -1549,7 +1632,9 @@
       "baseline_remaining": "Existing native artistic models and taxonomy pipeline preserved. Candidate relationship graph and workbook review safeguards are additive; actual inference/classification/organisation still needs physical evidence.",
       "owner_evidence": "05:44, 07:56",
       "current_status": "open",
-      "current_change_ids": [],
+      "current_change_ids": [
+        "C30"
+      ],
       "physical_device_accepted": false,
       "closed": false
     },
@@ -1590,7 +1675,9 @@
       "baseline_remaining": "Source implementation and historical partial evidence exist. Exact-candidate functional regression, owner data/state comparison and applicable physical/visual acceptance remain open.",
       "owner_evidence": "04:25–04:39",
       "current_status": "open",
-      "current_change_ids": [],
+      "current_change_ids": [
+        "C30"
+      ],
       "physical_device_accepted": false,
       "closed": false
     },
@@ -1613,7 +1700,9 @@
       "baseline_remaining": "Historical approved Control diagnostic requests worked. Other peer asset-transfer operations and current ecosystem capability compatibility require actual receipts.",
       "owner_evidence": "08:10",
       "current_status": "open",
-      "current_change_ids": [],
+      "current_change_ids": [
+        "C30"
+      ],
       "physical_device_accepted": false,
       "closed": false
     },
@@ -1708,7 +1797,8 @@
       "owner_evidence": "07:38",
       "current_status": "open",
       "current_change_ids": [
-        "C3"
+        "C3",
+        "C30"
       ],
       "physical_device_accepted": false,
       "closed": false
@@ -1750,7 +1840,9 @@
       "baseline_remaining": "Source implementation and historical partial evidence exist. Exact-candidate functional regression, owner data/state comparison and applicable physical/visual acceptance remain open.",
       "owner_evidence": "08:02",
       "current_status": "open",
-      "current_change_ids": [],
+      "current_change_ids": [
+        "C30"
+      ],
       "physical_device_accepted": false,
       "closed": false
     },
@@ -1793,7 +1885,9 @@
         "C4",
         "C18",
         "C26",
-        "C27"
+        "C27",
+        "C29",
+        "C30"
       ],
       "physical_device_accepted": false,
       "closed": false
@@ -1823,7 +1917,9 @@
         "C2",
         "C4",
         "C18",
-        "C27"
+        "C27",
+        "C29",
+        "C30"
       ],
       "physical_device_accepted": false,
       "closed": false
@@ -1853,7 +1949,8 @@
         "C12",
         "C18",
         "C22",
-        "C23"
+        "C23",
+        "C30"
       ],
       "physical_device_accepted": false,
       "closed": false
@@ -1883,7 +1980,9 @@
       "baseline_remaining": "Source implementation and historical partial evidence exist. Exact-candidate functional regression, owner data/state comparison and applicable physical/visual acceptance remain open.",
       "owner_evidence": "1863 00:20; 1862 00:22–00:35",
       "current_status": "open",
-      "current_change_ids": [],
+      "current_change_ids": [
+        "C30"
+      ],
       "physical_device_accepted": false,
       "closed": false
     },
@@ -1912,7 +2011,9 @@
       "baseline_remaining": "Candidate shared bounded original preview and native tile work still requires original-size and rendered-pixel acceptance on the exact candidate.",
       "owner_evidence": "1863 00:52",
       "current_status": "open",
-      "current_change_ids": [],
+      "current_change_ids": [
+        "C30"
+      ],
       "physical_device_accepted": false,
       "closed": false
     },
@@ -1935,7 +2036,9 @@
       "baseline_remaining": "Source implementation and historical partial evidence exist. Exact-candidate functional regression, owner data/state comparison and applicable physical/visual acceptance remain open.",
       "owner_evidence": "1863 02:56–02:57",
       "current_status": "open",
-      "current_change_ids": [],
+      "current_change_ids": [
+        "C30"
+      ],
       "physical_device_accepted": false,
       "closed": false
     },
@@ -1980,7 +2083,8 @@
         "C18",
         "C20",
         "C26",
-        "C27"
+        "C27",
+        "C29"
       ],
       "physical_device_accepted": false,
       "closed": false
@@ -2023,7 +2127,9 @@
         "C4",
         "C18",
         "C20",
-        "C27"
+        "C27",
+        "C29",
+        "C30"
       ],
       "physical_device_accepted": false,
       "closed": false
@@ -2053,7 +2159,9 @@
         "C2",
         "C4",
         "C18",
-        "C27"
+        "C27",
+        "C29",
+        "C30"
       ],
       "physical_device_accepted": false,
       "closed": false
@@ -2082,7 +2190,8 @@
       "current_change_ids": [
         "C18",
         "C22",
-        "C23"
+        "C23",
+        "C30"
       ],
       "physical_device_accepted": false,
       "closed": false
@@ -2120,7 +2229,9 @@
         "C18",
         "C22",
         "C23",
-        "C27"
+        "C27",
+        "C29",
+        "C30"
       ],
       "physical_device_accepted": false,
       "closed": false
@@ -2150,7 +2261,9 @@
         "C2",
         "C4",
         "C18",
-        "C27"
+        "C27",
+        "C29",
+        "C30"
       ],
       "physical_device_accepted": false,
       "closed": false
@@ -2226,7 +2339,9 @@
         "C22",
         "C23",
         "C26",
-        "C27"
+        "C27",
+        "C29",
+        "C30"
       ],
       "physical_device_accepted": false,
       "closed": false
@@ -2260,7 +2375,9 @@
         "C2",
         "C4",
         "C18",
-        "C27"
+        "C27",
+        "C29",
+        "C30"
       ],
       "physical_device_accepted": false,
       "closed": false
@@ -2302,7 +2419,9 @@
       "baseline_remaining": "Rating remains an independent 0–100 appreciation score; canonical knowledge correctness is not a prerequisite. Owner acceptance remains open.",
       "owner_evidence": "Explicit owner correction, not an inferred cause",
       "current_status": "open",
-      "current_change_ids": [],
+      "current_change_ids": [
+        "C30"
+      ],
       "physical_device_accepted": false,
       "closed": false
     },
@@ -2351,7 +2470,9 @@
         "C2",
         "C4",
         "C18",
-        "C27"
+        "C27",
+        "C29",
+        "C30"
       ],
       "physical_device_accepted": false,
       "closed": false
@@ -2385,7 +2506,9 @@
         "C2",
         "C4",
         "C18",
-        "C27"
+        "C27",
+        "C29",
+        "C30"
       ],
       "physical_device_accepted": false,
       "closed": false
@@ -2425,7 +2548,9 @@
         "C4",
         "C18",
         "C26",
-        "C27"
+        "C27",
+        "C29",
+        "C30"
       ],
       "physical_device_accepted": false,
       "closed": false
@@ -2480,7 +2605,9 @@
         "C4",
         "C18",
         "C26",
-        "C27"
+        "C27",
+        "C29",
+        "C30"
       ],
       "physical_device_accepted": false,
       "closed": false
@@ -2511,7 +2638,9 @@
       "baseline_remaining": "Source implementation and historical partial evidence exist. Exact-candidate functional regression, owner data/state comparison and applicable physical/visual acceptance remain open.",
       "owner_evidence": "Inventory existing application-level restrictions, their source and actual effects; distinguish unsupported formats, provider/authentication limitations, platform requirements, safety and data-integrity safeguards from arbitrary product limitations. Resolve unapproved product restrictions within applicable obligations; do not silently bypass legitimate authorization.",
       "current_status": "open",
-      "current_change_ids": [],
+      "current_change_ids": [
+        "C30"
+      ],
       "physical_device_accepted": false,
       "closed": false
     },
@@ -2537,7 +2666,8 @@
       "owner_evidence": "Recover the originally specified compilation and translation workflows, engines, supported inputs/outputs and access points. Establish whether features are absent, inaccessible or incomplete. Validate actual end-to-end operation; a hidden implementation or CI pass does not satisfy discoverability or functionality.",
       "current_status": "open",
       "current_change_ids": [
-        "C19"
+        "C19",
+        "C30"
       ],
       "physical_device_accepted": false,
       "closed": false
@@ -2610,7 +2740,9 @@
         "C2",
         "C4",
         "C18",
-        "C27"
+        "C27",
+        "C29",
+        "C30"
       ],
       "physical_device_accepted": false,
       "closed": false
@@ -2644,7 +2776,9 @@
         "C2",
         "C4",
         "C18",
-        "C27"
+        "C27",
+        "C29",
+        "C30"
       ],
       "physical_device_accepted": false,
       "closed": false
@@ -2906,7 +3040,9 @@
         "NX-036"
       ],
       "current_status": "open",
-      "current_change_ids": [],
+      "current_change_ids": [
+        "C30"
+      ],
       "physical_device_accepted": false,
       "closed": false
     },
@@ -2951,7 +3087,9 @@
         "NX-047"
       ],
       "current_status": "open",
-      "current_change_ids": [],
+      "current_change_ids": [
+        "C30"
+      ],
       "physical_device_accepted": false,
       "closed": false
     },
@@ -2985,7 +3123,9 @@
         "NX-048"
       ],
       "current_status": "open",
-      "current_change_ids": [],
+      "current_change_ids": [
+        "C30"
+      ],
       "physical_device_accepted": false,
       "closed": false
     },
@@ -3018,7 +3158,9 @@
         "NX-045"
       ],
       "current_status": "open",
-      "current_change_ids": [],
+      "current_change_ids": [
+        "C30"
+      ],
       "physical_device_accepted": false,
       "closed": false
     },
@@ -3053,7 +3195,9 @@
         "C2",
         "C4",
         "C18",
-        "C27"
+        "C27",
+        "C29",
+        "C30"
       ],
       "physical_device_accepted": false,
       "closed": false
@@ -3096,7 +3240,9 @@
         "C2",
         "C4",
         "C18",
-        "C27"
+        "C27",
+        "C29",
+        "C30"
       ],
       "physical_device_accepted": false,
       "closed": false
@@ -3132,7 +3278,9 @@
         "C2",
         "C4",
         "C18",
-        "C27"
+        "C27",
+        "C29",
+        "C30"
       ],
       "physical_device_accepted": false,
       "closed": false
@@ -3175,7 +3323,9 @@
         "C2",
         "C4",
         "C18",
-        "C27"
+        "C27",
+        "C29",
+        "C30"
       ],
       "physical_device_accepted": false,
       "closed": false
@@ -3240,7 +3390,9 @@
         "NX-051"
       ],
       "current_status": "open",
-      "current_change_ids": [],
+      "current_change_ids": [
+        "C30"
+      ],
       "physical_device_accepted": false,
       "closed": false
     },
@@ -3611,7 +3763,8 @@
         "C4",
         "C18",
         "C26",
-        "C27"
+        "C27",
+        "C29"
       ],
       "physical_device_accepted": false,
       "closed": false
@@ -3644,7 +3797,8 @@
         "C4",
         "C18",
         "C26",
-        "C27"
+        "C27",
+        "C29"
       ],
       "physical_device_accepted": false,
       "closed": false
@@ -3676,7 +3830,9 @@
         "C2",
         "C4",
         "C18",
-        "C27"
+        "C27",
+        "C29",
+        "C30"
       ],
       "physical_device_accepted": false,
       "closed": false
@@ -3790,7 +3946,9 @@
       ],
       "baseline_remaining": "Source imported or adapted; donor-wide runtime/phone parity is not established by this register.",
       "current_status": "open",
-      "current_change_ids": [],
+      "current_change_ids": [
+        "C30"
+      ],
       "physical_device_accepted": false,
       "closed": false
     },
@@ -3814,7 +3972,9 @@
       ],
       "baseline_remaining": "Source imported or adapted; donor-wide runtime/phone parity is not established by this register.",
       "current_status": "open",
-      "current_change_ids": [],
+      "current_change_ids": [
+        "C30"
+      ],
       "physical_device_accepted": false,
       "closed": false
     },
@@ -3874,7 +4034,8 @@
         "C4",
         "C18",
         "C26",
-        "C27"
+        "C27",
+        "C29"
       ],
       "physical_device_accepted": false,
       "closed": false
@@ -3963,7 +4124,8 @@
         "C4",
         "C18",
         "C26",
-        "C27"
+        "C27",
+        "C29"
       ],
       "physical_device_accepted": false,
       "closed": false
@@ -4044,7 +4206,9 @@
       ],
       "baseline_remaining": "Source imported or adapted; donor-wide runtime/phone parity is not established by this register.",
       "current_status": "open",
-      "current_change_ids": [],
+      "current_change_ids": [
+        "C30"
+      ],
       "physical_device_accepted": false,
       "closed": false
     },
@@ -4074,7 +4238,9 @@
         "C2",
         "C4",
         "C18",
-        "C27"
+        "C27",
+        "C29",
+        "C30"
       ],
       "physical_device_accepted": false,
       "closed": false
@@ -4105,7 +4271,9 @@
         "C2",
         "C4",
         "C18",
-        "C27"
+        "C27",
+        "C29",
+        "C30"
       ],
       "physical_device_accepted": false,
       "closed": false
@@ -4205,7 +4373,8 @@
         "C4",
         "C18",
         "C26",
-        "C27"
+        "C27",
+        "C29"
       ],
       "physical_device_accepted": false,
       "closed": false
@@ -5139,7 +5308,9 @@
         "C2",
         "C4",
         "C18",
-        "C27"
+        "C27",
+        "C29",
+        "C30"
       ],
       "physical_device_accepted": false,
       "closed": false
@@ -5166,7 +5337,9 @@
         "C2",
         "C4",
         "C18",
-        "C27"
+        "C27",
+        "C29",
+        "C30"
       ],
       "physical_device_accepted": false,
       "closed": false
@@ -5193,7 +5366,9 @@
         "C2",
         "C4",
         "C18",
-        "C27"
+        "C27",
+        "C29",
+        "C30"
       ],
       "physical_device_accepted": false,
       "closed": false
@@ -5220,7 +5395,9 @@
         "C2",
         "C4",
         "C18",
-        "C27"
+        "C27",
+        "C29",
+        "C30"
       ],
       "physical_device_accepted": false,
       "closed": false
@@ -5247,7 +5424,9 @@
         "C2",
         "C4",
         "C18",
-        "C27"
+        "C27",
+        "C29",
+        "C30"
       ],
       "physical_device_accepted": false,
       "closed": false
@@ -5274,7 +5453,9 @@
         "C2",
         "C4",
         "C18",
-        "C27"
+        "C27",
+        "C29",
+        "C30"
       ],
       "physical_device_accepted": false,
       "closed": false
@@ -5301,7 +5482,9 @@
         "C2",
         "C4",
         "C18",
-        "C27"
+        "C27",
+        "C29",
+        "C30"
       ],
       "physical_device_accepted": false,
       "closed": false
@@ -5328,7 +5511,9 @@
         "C2",
         "C4",
         "C18",
-        "C27"
+        "C27",
+        "C29",
+        "C30"
       ],
       "physical_device_accepted": false,
       "closed": false
@@ -5355,7 +5540,9 @@
         "C2",
         "C4",
         "C18",
-        "C27"
+        "C27",
+        "C29",
+        "C30"
       ],
       "physical_device_accepted": false,
       "closed": false
@@ -5382,7 +5569,9 @@
         "C2",
         "C4",
         "C18",
-        "C27"
+        "C27",
+        "C29",
+        "C30"
       ],
       "physical_device_accepted": false,
       "closed": false
@@ -5409,7 +5598,9 @@
         "C2",
         "C4",
         "C18",
-        "C27"
+        "C27",
+        "C29",
+        "C30"
       ],
       "physical_device_accepted": false,
       "closed": false
@@ -5436,7 +5627,9 @@
         "C2",
         "C4",
         "C18",
-        "C27"
+        "C27",
+        "C29",
+        "C30"
       ],
       "physical_device_accepted": false,
       "closed": false
@@ -5463,7 +5656,9 @@
         "C2",
         "C4",
         "C18",
-        "C27"
+        "C27",
+        "C29",
+        "C30"
       ],
       "physical_device_accepted": false,
       "closed": false
@@ -5490,7 +5685,9 @@
         "C2",
         "C4",
         "C18",
-        "C27"
+        "C27",
+        "C29",
+        "C30"
       ],
       "physical_device_accepted": false,
       "closed": false
@@ -5517,7 +5714,9 @@
         "C2",
         "C4",
         "C18",
-        "C27"
+        "C27",
+        "C29",
+        "C30"
       ],
       "physical_device_accepted": false,
       "closed": false
@@ -5544,7 +5743,9 @@
         "C2",
         "C4",
         "C18",
-        "C27"
+        "C27",
+        "C29",
+        "C30"
       ],
       "physical_device_accepted": false,
       "closed": false
@@ -5571,7 +5772,9 @@
         "C2",
         "C4",
         "C18",
-        "C27"
+        "C27",
+        "C29",
+        "C30"
       ],
       "physical_device_accepted": false,
       "closed": false
@@ -5598,7 +5801,9 @@
         "C2",
         "C4",
         "C18",
-        "C27"
+        "C27",
+        "C29",
+        "C30"
       ],
       "physical_device_accepted": false,
       "closed": false
@@ -5625,7 +5830,9 @@
         "C2",
         "C4",
         "C18",
-        "C27"
+        "C27",
+        "C29",
+        "C30"
       ],
       "physical_device_accepted": false,
       "closed": false
@@ -5652,7 +5859,9 @@
         "C2",
         "C4",
         "C18",
-        "C27"
+        "C27",
+        "C29",
+        "C30"
       ],
       "physical_device_accepted": false,
       "closed": false
@@ -5679,7 +5888,9 @@
         "C2",
         "C4",
         "C18",
-        "C27"
+        "C27",
+        "C29",
+        "C30"
       ],
       "physical_device_accepted": false,
       "closed": false
@@ -5706,7 +5917,9 @@
         "C2",
         "C4",
         "C18",
-        "C27"
+        "C27",
+        "C29",
+        "C30"
       ],
       "physical_device_accepted": false,
       "closed": false
@@ -5733,7 +5946,9 @@
         "C2",
         "C4",
         "C18",
-        "C27"
+        "C27",
+        "C29",
+        "C30"
       ],
       "physical_device_accepted": false,
       "closed": false
@@ -5760,7 +5975,9 @@
         "C2",
         "C4",
         "C18",
-        "C27"
+        "C27",
+        "C29",
+        "C30"
       ],
       "physical_device_accepted": false,
       "closed": false
@@ -9428,7 +9645,7 @@
       "new_workflow_runs_observed": 0,
       "all_prior_branch_runs_completed": true,
       "validation_required_after_source_corrections": true,
-      "current_source_candidate": "867213f20e873b173317b32fb35bbd917b91a6f1"
+      "current_source_candidate": "5b4ef64cfbe49919887ee29958f5499e7023cfe4"
     }
   },
   "owner_dependencies": [
