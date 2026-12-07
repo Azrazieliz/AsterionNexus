@@ -29,8 +29,8 @@ public final class NexusRounderPlaybackActivity extends Activity {
     private NexusCloudPlaybackCursor continuation;
     private final ExecutorService queueIO=Executors.newSingleThreadExecutor();
     private final ExecutorService progressIO=Executors.newSingleThreadExecutor();
-    private static final class OpenedRevision { volatile NexusDeviceRevision value; }
-    private OpenedRevision openedRevision;
+    private NexusPlaybackHistory.Binding openedBinding;
+    private int openingGeneration;
     private Future<?> pageWork;
     private AlertDialog pageDialog;
     private int pageGeneration;
@@ -99,7 +99,11 @@ public final class NexusRounderPlaybackActivity extends Activity {
             }
         }
         long position=restored?state.getLong("playback_position",-1L):intent.getLongExtra("nexus_position_ms",-1L);
-        open(position, !restored || state.getBoolean("playback_requested",true));
+        String savedRevision=restored?state.getString("playback_revision"):null;
+        // An older bundle has no qualified revision. Use the validated
+        // durable source record instead of replaying its unbound offset.
+        if(restored&&savedRevision==null)position=-1L;
+        open(position,!restored||state.getBoolean("playback_requested",true),savedRevision);
     }
 
     private static List<NexusFileOpen.PlaybackItem> readQueue(Intent intent, NexusFileOpen.PlaybackItem single) {
@@ -124,22 +128,43 @@ public final class NexusRounderPlaybackActivity extends Activity {
         return entries;
     }
 
-    private void open(long start) { open(start,true); }
-    private void open(long start,boolean initiallyPlaying) {
-        NexusFileOpen.PlaybackItem item = queue.get(index);
-        lastSavedOffset = -1L;
-        lastSavedDuration = -1L;
-        OpenedRevision revision=new OpenedRevision();
-        openedRevision=revision;
-        if(retainedSha(item.uri())==null&&!FgTeraboxDocumentsProvider.AUTHORITY.equals(item.uri().getAuthority())){
-            progressIO.execute(()->revision.value=NexusDeviceRevision.read(getApplicationContext(),item.uri()));
-        }
-        long offset = start >= 0 ? start : resumePosition(item);
-        player = new FgMediaPlayer(this, item.uri(), item.name(), !item.mime().startsWith("audio/"),
-            this::finish, hasQueueNavigation() ? this::navigate : null,
-            () -> NexusFileDetails.show(this, item.uri(), item.mime(), item.name()),Math.max(0L,offset),
-            hasQueueNavigation()?this::continueAfterEnd:null,initiallyPlaying);
-        setContentView(player.getView());
+    private void open(long start) { open(start,true,null); }
+    private void open(long start,boolean initiallyPlaying,String restoredRevision) {
+        final NexusFileOpen.PlaybackItem item=queue.get(index);
+        final int request=++openingGeneration;
+        final android.content.Context app=getApplicationContext();
+        lastSavedOffset=-1L;lastSavedDuration=-1L;openedBinding=null;player=null;
+        android.widget.TextView loading=new android.widget.TextView(this);
+        loading.setText("Opening original…");loading.setTextColor(Color.WHITE);
+        loading.setBackgroundColor(Color.BLACK);loading.setGravity(android.view.Gravity.CENTER);
+        setContentView(loading);
+        // Serial ordering: the previous video's final checkpoint is saved
+        // before any resume lookup for this exact source.
+        progressIO.execute(()->{
+            try{
+                NexusPlaybackHistory.Opened opened=NexusPlaybackHistory.resolve(app,item,restoredRevision);
+                handler.post(()->{
+                    if(request!=openingGeneration||isFinishing()||isDestroyed())return;
+                    openedBinding=opened.binding();
+                    long offset=start>=0?start:opened.position();
+                    resumeAfterPause=!resumed&&initiallyPlaying;
+                    player=new FgMediaPlayer(this,item.uri(),item.name(),!item.mime().startsWith("audio/"),
+                        this::finish,hasQueueNavigation()?this::navigate:null,
+                        ()->NexusFileDetails.show(this,item.uri(),item.mime(),item.name()),Math.max(0L,offset),
+                        hasQueueNavigation()?this::continueAfterEnd:null,resumed&&initiallyPlaying);
+                    setContentView(player.getView());
+                });
+            }catch(Exception failure){
+                handler.post(()->{
+                    if(request!=openingGeneration||isFinishing()||isDestroyed())return;
+                    loading.setText("Original unavailable");
+                    new AlertDialog.Builder(this).setTitle("Could not open original")
+                        .setMessage(failure.getMessage()==null?"The source could not be verified.":failure.getMessage())
+                        .setNegativeButton("Close",(d,w)->finish())
+                        .setPositiveButton("Retry",(d,w)->open(start,initiallyPlaying,restoredRevision)).show();
+                });
+            }
+        });
     }
 
     private void continueAfterEnd(int direction,boolean shuffle){
@@ -244,64 +269,27 @@ public final class NexusRounderPlaybackActivity extends Activity {
         finishPages();
     }
 
-    private String retainedSha(Uri uri) {
-        if (!(getPackageName() + ".library").equals(uri.getAuthority()) || uri.getPathSegments().size() != 2 ||
-            !"original".equals(uri.getPathSegments().get(0))) return null;
-        String key = uri.getLastPathSegment();
-        return key != null && key.matches("[0-9a-f]{64}") ? key : null;
-    }
-
-    private long resumePosition(NexusFileOpen.PlaybackItem item) {
-        String sha = retainedSha(item.uri());
-        try {
-            NexusRegistry registry = new NexusRegistry(this);
-            if (sha != null) return Math.max(0L, registry.playbackPosition(sha));
-            if (FgTeraboxDocumentsProvider.AUTHORITY.equals(item.uri().getAuthority())) {
-                long position = registry.cloudPlaybackPosition(item.uri(), item.identity());
-                if (position >= 0L) return position;
-            }
-        } catch (RuntimeException unavailable) {
-            // Legacy URI progress remains available during database recovery.
-        }
-        return getSharedPreferences("nexus_reader_playback", MODE_PRIVATE)
-            .getLong(NexusOriginalStore.sourceKey(item.identity()), 0L);
-    }
-
     private void saveProgress() {
-        if (player == null || queue.isEmpty()) return;
-        long duration = player.durationMs(), position = player.checkpointPositionMs();
-        if (duration <= 0 || position < 0 || position > duration) return;
-        long offset = player.completedPlayback() ? 0L : position;
-        if (offset == lastSavedOffset && duration == lastSavedDuration) return;
-        NexusFileOpen.PlaybackItem item = queue.get(index);
-        String sha = retainedSha(item.uri());
-        try {
-            NexusRegistry registry = new NexusRegistry(this);
-            if (sha != null) {
-                registry.notePlaybackProgress(sha, offset, duration);
-                lastSavedOffset=offset;lastSavedDuration=duration;
-                return;
-            }
-            if (FgTeraboxDocumentsProvider.AUTHORITY.equals(item.uri().getAuthority()))
-                registry.noteCloudProgress(item.uri(), item.mime(), item.name(), item.identity(), true, offset, duration);
-        } catch (RuntimeException unavailable) {
-            // Keep playback usable during database recovery.
-        }
-        if(sha==null&&!FgTeraboxDocumentsProvider.AUTHORITY.equals(item.uri().getAuthority())){
-            final OpenedRevision revision=openedRevision;
-            final android.content.Context app=getApplicationContext();
-            // The serial writer follows the opening revision lookup and
-            // cannot accidentally attribute this checkpoint to another file.
-            if(revision!=null&&offset<duration&&!progressIO.isShutdown())progressIO.execute(()->{
-                NexusDeviceRevision value=revision.value;
-                if(value!=null)try{
-                    new NexusRegistry(app).noteDeviceProgress(item.uri(),item.mime(),item.name(),value.identity(),true,offset,duration);
-                }catch(RuntimeException ignored){}
-            });
-        }
-        getSharedPreferences("nexus_reader_playback", MODE_PRIVATE).edit()
-            .putLong(NexusOriginalStore.sourceKey(item.identity()), offset).apply();
+        if(player==null||queue.isEmpty()||openedBinding==null||progressIO.isShutdown())return;
+        long duration=player.durationMs(),position=player.checkpointPositionMs();
+        if(duration<=0||position<0||position>duration)return;
+        long offset=player.completedPlayback()?0L:position;
+        if(offset>=duration||(offset==lastSavedOffset&&duration==lastSavedDuration))return;
+        final NexusFileOpen.PlaybackItem item=queue.get(index);
+        final NexusPlaybackHistory.Binding binding=openedBinding;
+        final int request=openingGeneration;
+        final android.content.Context app=getApplicationContext();
         lastSavedOffset=offset;lastSavedDuration=duration;
+        progressIO.execute(()->{
+            try{NexusPlaybackHistory.save(app,item,binding,offset,duration);}
+            catch(RuntimeException failure){
+                handler.post(()->{
+                    if(request==openingGeneration&&lastSavedOffset==offset&&lastSavedDuration==duration){
+                        lastSavedOffset=-1L;lastSavedDuration=-1L;
+                    }
+                });
+            }
+        });
     }
 
     @Override public void onResume() {
@@ -336,13 +324,15 @@ public final class NexusRounderPlaybackActivity extends Activity {
         }
         // Rotation may preserve the in-flight request as transient session
         // intent; the durable resume record above remains confirmed only.
-        if(player!=null){
+        if(player!=null&&openedBinding!=null){
+            state.putString("playback_revision",openedBinding.identity());
             state.putLong("playback_position",player.completedPlayback()?0L:player.requestedPositionMs());
             state.putBoolean("playback_requested",resumed?player.playbackRequested():resumeAfterPause);
         }
     }
 
     @Override public void onDestroy() {
+        openingGeneration++;
         cancelPages();queueIO.shutdownNow();progressIO.shutdown();
         handler.removeCallbacks(checkpoint);
         if (player != null) player.close();

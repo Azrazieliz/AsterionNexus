@@ -984,7 +984,7 @@ public final class NexusRegistry {
                 }
             }
             for(FgTeraboxClient.Account account:FgTeraboxClient.accounts(app)){
-                String cloudFilter=watching?"p.mime LIKE 'video/%' AND p.position>0":"p.position<p.total-1";
+                String cloudFilter=watching?"p.mime LIKE 'video/%' AND p.position>0 AND substr(p.identity,1,length(p.scope)+1)=p.scope||':'":"p.position<p.total-1";
                 try(Cursor c=db.rawQuery("SELECT p.uri,p.mime,p.name,p.identity,p.position,p.updated_at,p.total FROM cloud_progress p"+
                     " WHERE p.kind=? AND p.scope=? AND "+cloudFilter+
                     " AND (p.updated_at<? OR (p.updated_at=? AND ('cloud:'||p.uri)>?))"+

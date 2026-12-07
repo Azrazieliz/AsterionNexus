@@ -693,26 +693,9 @@ private fun ContinuationPreview(entry:NexusRegistry.Continuation,video:Boolean,e
 }
 
 internal fun checkPlaybackSource(context: Context, entry: NexusRegistry.Continuation) {
-    val uri = entry.uri()
-    if(entry.identity().startsWith("device-revision:")){
-        check(NexusDeviceRevision.read(context,uri)?.identity()==entry.identity()){
-            "The opened document changed or its access was revoked. Open the file again."
-        }
-        return
-    }
-    if (uri.authority != FgTeraboxDocumentsProvider.AUTHORITY) return
-    val file = FgTeraboxDocumentsProvider.scopedFile(uri)
-    val client = FgTeraboxClient.forScope(context, file.scope)
-    val metadata = client.fileDetails(file.path)
-    val expected = entry.identity().split(':')
-    val revisionMatches = if (expected.size == 4 && expected[0] == file.scope) {
-        val modified = metadata.optLong("server_mtime", 0L)
-        metadata.optString("fs_id") == expected[1] &&
-            com.openlocal.office.core.FgCloudRevision.matchesProviderSeconds(modified,expected[3].toLongOrNull()?:-1L)
-    } else true
-    client.requireScope(file.scope)
-    check(metadata.optString("path") == file.path && metadata.optInt("isdir", 0) == 0 &&
-        metadata.optLong("size", -1L) == file.size && revisionMatches) {
-        "The original changed. Open the current file from Library."
-    }
+    val opened=NexusPlaybackHistory.resolve(context,
+        NexusFileOpen.PlaybackItem(entry.uri(),entry.mime(),entry.name(),entry.identity()),entry.identity().takeIf{
+            entry.uri().authority==FgTeraboxDocumentsProvider.AUTHORITY||it.startsWith("device-revision:")
+        })
+    check(opened.binding()!=null){"Playback history has no verified source revision. Open the original again."}
 }
