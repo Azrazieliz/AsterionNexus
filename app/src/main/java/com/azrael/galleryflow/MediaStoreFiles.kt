@@ -119,6 +119,23 @@ class MediaStoreFiles(private val context: Context, private val http: HttpClient
         }.getOrDefault(false)
     }
 
+    /** Completed acquisition rows must not open a remote byte stream merely
+     * to count their receipts. Legacy device URIs have no scoped route and
+     * keep the established existence check. */
+    internal fun hasSavedReceipt(record:MediaRecord,expected:MediaRef?=null):Boolean{
+        val raw=record.contentUri?:return false
+        val uri=Uri.parse(raw)
+        if(uri.scheme=="content"&&uri.authority==context.packageName+".library"&&
+            uri.pathSegments.size==2&&uri.pathSegments[0]=="original"){
+            val sha=record.sha256?:return false
+            if(uri.pathSegments[1]!=sha)return false
+            val source=record.source.wireName+":"+record.galleryId+":"+record.mediaId
+            val recorded=NexusCloudPublication.galleryReceiptRecorded(context,source,sha,expected?.expectedOriginalBytes)
+            if(recorded!=null)return recorded
+        }
+        return exists(raw)
+    }
+
     fun download(gallery: GalleryMeta, media: MediaRef): DownloadOutcome {
         if (!SyncControl.checkpoint()) throw SyncCancelledException()
         // Destination resolution and retained-file recovery precede any

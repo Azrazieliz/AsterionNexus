@@ -305,6 +305,36 @@ object NexusCloudPublication {
         return item.takeIf{recovered}
     }
 
+    /** Acquisition evidence is not a live network availability probe.
+     * Return null for legacy media without an immutable gallery route, so
+     * those records retain their existing content-provider validation.
+     * A scoped original must match its own source, SHA and outbox obligation;
+     * another equal-content item cannot satisfy a different reservation. */
+    internal fun galleryReceiptRecorded(context:Context,source:String,sha:String,
+                                        expectedBytes:Long?=null):Boolean?{
+        val registry=NexusRegistry(context)
+        val route=registry.galleryRoute(source)?:return null
+        val item=registry.findSourceIdentity("downloader/"+route.category,route.accountScope,source)
+            ?:return false
+        if(item.sha256!=sha||item.length<=0L||expectedBytes!=null&&expectedBytes!=item.length)return false
+        val uri=NexusLibraryProvider.uriFor(context,item.sha256).toString()
+        NduCloudQueue(context).use{queue->
+            if(!queue.hasPublicationObligation(uri,route.accountScope,route.category,item.displayName,route.destination))
+                return false
+            if(registry.localPresent(item)){
+                // The bytes were SHA-verified at ingestion. Check the
+                // immutable file/length without rereading gigabytes per scan.
+                return try{registry.original(item);true}catch(e:java.io.IOException){false}
+            }
+            // An independently verified upload remains an acquisition
+            // receipt when its account or network is temporarily offline.
+            // Actual reads still require NexusCloudRetention authorization
+            // and current remote object verification; no access is granted here.
+            val proof=queue.receiptForPublication(uri,route.accountScope,route.category,item.displayName,route.destination)
+            return proof!=null&&proof.size==item.length
+        }
+    }
+
     internal fun stageGalleryOriginal(context:Context,input:InputStream,name:String,mime:String,
                                      category:String,source:String,length:Long,sha:String,
                                      route:NexusRegistry.GalleryRoute?=null):NexusRegistry.Item {

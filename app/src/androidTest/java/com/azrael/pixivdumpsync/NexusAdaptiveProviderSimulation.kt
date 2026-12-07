@@ -100,6 +100,14 @@ internal object NexusAdaptiveProviderSimulation {
                 queue.relocateVerified(accountA,proof.fsId,firstPath,movedPath,selected.length)
                 check(queue.receiptForPublication(uri.toString(),accountA,"images",selected.displayName,firstRoute.destination)?.path==movedPath)
                 check(queue.publicationState(uri.toString(),accountA,"images",selected.displayName,otherFolder)=="PENDING")
+                val publication=com.asterion.nexus.NexusCloudPublication
+                // No account or network is configured in this fixture.
+                // The exact locally retained bytes and durable reservation
+                // can still establish acquisition completeness.
+                check(publication.galleryReceiptRecorded(context,origin,selected.sha256,selected.length)==true)
+                check(publication.galleryReceiptRecorded(context,origin,selected.sha256,selected.length+1)==false)
+                check(publication.galleryReceiptRecorded(context,origin,"0".repeat(64))==false)
+                check(publication.galleryReceiptRecorded(context,"unrelated:"+nonce,selected.sha256)==null)
                 val revision=(payload+byteArrayOf(42))
                 val changed=registry.ingestForPublication(revision.inputStream(),"selected.bin","application/octet-stream",
                     "downloader/images",accountA,origin,revision.size.toLong(),null)

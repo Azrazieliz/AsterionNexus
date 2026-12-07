@@ -531,6 +531,7 @@ class SyncEngine(private val context: Context) {
             }
             var allComplete = true
             var transferError:String?=null
+            val selectedById=mediaItems.associateBy{it.stableId}
             // Network transfers are independent; persistence and dedup commits
             // are not. Transfer three originals concurrently in bounded
             // batches, then write receipts on this one owner thread.
@@ -565,7 +566,7 @@ class SyncEngine(private val context: Context) {
                         if (blockedPost != null) {
                             val saved = db.media(media.source, media.stableId)
                             if (saved?.state != TransferState.COMPLETE ||
-                                !files.exists(saved.contentUri)) {
+                                !files.hasSavedReceipt(saved,media)) {
                                 db.setMediaState(media.source, media.stableId,
                                     TransferState.SKIPPED)
                             }
@@ -580,7 +581,7 @@ class SyncEngine(private val context: Context) {
                             continue
                         }
                         if (existing != null && existing.state == TransferState.COMPLETE &&
-                            files.exists(existing.contentUri)) {
+                            files.hasSavedReceipt(existing,media)) {
                             // A saved archive and its extracted member receipts
                             // are distinct. Repair missing members from the
                             // existing verified local archive, never download a
@@ -589,7 +590,7 @@ class SyncEngine(private val context: Context) {
                                 val records=db.galleryMedia(meta.source,meta.stableId)
                                 val valid=records.filter{
                                     it.state==TransferState.COMPLETE &&
-                                        files.exists(it.contentUri)
+                                        files.hasSavedReceipt(it,selectedById[it.mediaId])
                                 }.map{it.mediaId}.toSet()
                                 val manifest=db.archiveReceipt(media,existing.sha256)
                                 val currentMembers=if(manifest==null)records else records.filter{it.mediaId in manifest}
@@ -613,10 +614,10 @@ class SyncEngine(private val context: Context) {
                             }
                             continue
                         }
-                        if (existing != null && !files.exists(existing.contentUri)) {
-                            db.setMediaState(media.source, media.stableId,
-                                TransferState.PENDING)
-                        }
+                        // A completed record reached here only if its own
+                        // durable receipt is missing or no longer matches.
+                        // Do not open the remote file a second time before
+                        // entering the existing retained-original recovery.
                         SyncControl.updateMessage(meta.title + " • " +
                             (position + 1) + "/" + mediaItems.size)
                         db.markMediaDownloading(media)
@@ -706,7 +707,7 @@ class SyncEngine(private val context: Context) {
                         record.filename.orEmpty().matches(
                             Regex("""(?i)^.*\.(?:jpg|jpeg|png|gif|webp|avif)$""")) &&
                         record.state==TransferState.COMPLETE &&
-                        files.exists(record.contentUri)
+                        files.hasSavedReceipt(record,selectedById[record.mediaId])
                     }
                 if(extracted.size!=expected){
                     officialArchiveComplete=false
@@ -729,7 +730,7 @@ class SyncEngine(private val context: Context) {
             val validIds=records.asSequence().filter {
                 it.state==TransferState.SKIPPED ||
                     (it.state==TransferState.COMPLETE &&
-                        files.exists(it.contentUri))
+                        files.hasSavedReceipt(it,selectedById[it.mediaId]))
             }.map{it.mediaId}.toSet()
             val requiredIds=mediaItems.map{it.stableId}.toSet()
             val missingVideos=if(meta.source==SourceId.COSPLAYTELE){
