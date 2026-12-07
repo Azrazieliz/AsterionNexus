@@ -139,6 +139,36 @@ class AdaptiveProviderEngineTest {
             album.originals.map { it.candidate.url })
     }
 
+    @Test fun textCatalogueRetainsEveryEntryAndVerifiesTail() {
+        val count = 320
+        val urls = (0 until count).map { "${root}records/$it" }
+        evidence.pages[root] = "<main><ul id=records>" +
+            urls.mapIndexed { i, url -> "<li><a href='$url'>Record $i</a></li>" }.joinToString("") +
+            "</ul></main>"
+        for (i in listOf(0, count / 2, count - 1)) {
+            evidence.pages[urls[i]] = "<main><a rel=original href='/files/$i.png'>Original</a></main>"
+        }
+        val catalog = engine.catalog(root, emptyList())
+        assertEquals(urls, catalog.entries.map { it.url })
+        assertEquals(3, catalog.samples)
+        assertTrue(evidence.probed.contains("${root}files/319.png"))
+        assertEquals("${root}files/319.png",
+            engine.album(root, urls.last(), listOf(catalog.recipe)).originals.single().candidate.url)
+    }
+
+    @Test fun explicitlyLinkedImageDoesNotRequireAnImgElement() {
+        evidence.pages[first] = """
+            <main><h1>Selected image</h1>
+            <a rel="original" type="image/png" href="/file?id=700">Original</a>
+            <aside><a download href="/advert.png">Ad</a></aside></main>
+        """
+        val result = engine.catalog(first, emptyList())
+        assertEquals(MediaKind.IMAGE, result.recipe.kind)
+        val album = engine.album(first, first, listOf(result.recipe))
+        assertEquals("${root}file?id=700", album.originals.single().candidate.url)
+        assertTrue(evidence.probed.none { it.contains("advert") })
+    }
+
     private inner class Publisher : AdaptiveEvidence {
         val pages = mutableMapOf<String, String>()
         val invalid = mutableSetOf<String>()

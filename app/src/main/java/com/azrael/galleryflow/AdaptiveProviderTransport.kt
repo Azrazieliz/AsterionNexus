@@ -149,10 +149,14 @@ internal class AdaptiveProviderTransport(
                 BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
                 val width = bounds.outWidth
                 val height = bounds.outHeight
-                if (minOf(width, height) < 320 || maxOf(width, height) < 800 ||
+                // An explicitly published original can legitimately be a
+                // small icon, pixel-art asset or texture. Only inferred
+                // responsive variants require the large-image threshold.
+                if (width <= 0 || height <= 0 ||
+                    candidate.responsive && (minOf(width, height) < 320 || maxOf(width, height) < 800) ||
                     (candidate.advertisedWidth ?: 0) > width)
                     return null
-                AdaptiveOriginal(candidate, bounds.outMimeType ?: type, width, height, total)
+                AdaptiveOriginal(candidate, bounds.outMimeType ?: detected, width, height, total)
             } else AdaptiveOriginal(candidate, detected, expectedBytes = total)
         }
 

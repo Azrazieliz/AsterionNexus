@@ -231,7 +231,7 @@ internal class AdaptiveProviderEngine(
     }
 
     private fun sample(cards: List<AdaptiveCard>): List<AdaptiveCard> =
-        if (cards.size < 2) cards else listOf(cards.first(), cards[cards.size / 2])
+        if (cards.size <= 2) cards else listOf(cards.first(), cards[cards.size / 2], cards.last())
 
     private fun findVerified(page: Document, rule: AdaptiveRecipe): AdaptiveOriginal? =
         originals(page, rule).firstOrNull()?.let(::verify)
@@ -249,6 +249,8 @@ internal class AdaptiveProviderEngine(
         if (imageScopes.isNotEmpty()) yield(AdaptiveRecipe(null, "main img, article img", MediaKind.IMAGE))
         if (page.selectFirst(STRUCTURED) != null)
             yield(AdaptiveRecipe(null, STRUCTURED, MediaKind.IMAGE))
+        if (page.selectFirst(EXPLICIT_LINKS) != null)
+            yield(AdaptiveRecipe(null, EXPLICIT_LINKS, MediaKind.IMAGE))
         for (kind in listOf(MediaKind.ARCHIVE, MediaKind.VIDEO)) {
             val selector = if (kind == MediaKind.VIDEO) "video, a[download][href]" else "a[download][href], a[rel=original][href]"
             yield(AdaptiveRecipe(null, selector, kind))
@@ -257,7 +259,7 @@ internal class AdaptiveProviderEngine(
 
     private fun listingSelectors(page: Document): List<String> =
         page.select("a[href]").asSequence()
-            .filter { card(it, page.location()) != null }.take(MAX_CARDS)
+            .filter { card(it, page.location()) != null }.take(MAX_DISCOVERY_CARDS)
             .flatMap { scopes(it).asSequence() }
             .groupingBy { it }.eachCount().entries.sortedByDescending { it.value }
             .map { "${it.key} a[href]" }.take(8)
@@ -276,13 +278,27 @@ internal class AdaptiveProviderEngine(
             }
         }.distinct().toList()
 
-    private fun cards(page: Document, selector: String): List<AdaptiveCard> =
-        page.select(selector).asSequence().mapNotNull { card(it, page.location()) }
-            .distinctBy { it.url }.take(MAX_CARDS).toList()
+    private fun cards(page: Document, selector: String): List<AdaptiveCard> {
+        // Discovery sampling is bounded independently of catalogue emission.
+        // Never report a complete page after silently discarding its tail.
+        val entries = page.select(selector).asSequence().mapNotNull { card(it, page.location()) }
+            .distinctBy { it.url }.take(MAX_INDEXED_CARDS + 1).toList()
+        if (entries.size > MAX_INDEXED_CARDS)
+            throw AdapterException("Provider catalogue page exceeds the indexable page limit; no completion recorded")
+        return entries
+    }
 
     private fun card(anchor: Element, page: String): AdaptiveCard? {
-        if (ignored(anchor) || anchor.selectFirst("img, picture") == null ||
-            anchor.hasAttr("download") || anchor.hasAttr("rel") && anchor.attr("rel") in setOf("next", "prev", "original")) return null
+        val rel = anchor.attr("rel").lowercase().split(Regex("\\s+"))
+        if (ignored(anchor) || anchor.hasAttr("download") ||
+            rel.any { it in setOf("next", "prev", "original") }) return null
+        // Text catalogues are accepted only in repeated content records,
+        // never as arbitrary navigation or prose links. Media corroboration
+        // of the selected records is still mandatory.
+        val illustrated = anchor.selectFirst("img, picture") != null
+        val contentRecord = anchor.closest("article,li,tr,[itemprop=url]") != null &&
+            anchor.closest("main,section,article,[role=main]") != null
+        if (!illustrated && !contentRecord) return null
         val url = AdaptiveProviderUrl.resolve(page, anchor.attr("href")) ?: return null
         if (url == page || !sameProvider(url) || mediaFile(url) || paginationSibling(page, url))
             return null
@@ -299,7 +315,7 @@ internal class AdaptiveProviderEngine(
         val found = page.select(rule.originalSelector).asSequence().filterNot(::ignored)
             .mapNotNull { node ->
                 when (rule.kind) {
-                    MediaKind.IMAGE -> image(node, url)
+                    MediaKind.IMAGE -> if (node.normalName() == "a") explicitImage(node, url) else image(node, url)
                     MediaKind.ARCHIVE -> media(node.attr("href"), url, rule.kind)
                         ?.takeIf { ARCHIVE.containsMatchIn(URI(it.url).path.orEmpty()) ||
                             ARCHIVE.containsMatchIn(node.attr("download")) || node.attr("type") == "application/zip" }
@@ -367,6 +383,19 @@ internal class AdaptiveProviderEngine(
         return images
     }
 
+    private fun explicitImage(node: Element, page: String): AdaptiveCandidate? {
+        if (ignored(node)) return null
+        val declared = node.attr("type").substringBefore(';').lowercase()
+        val filename = node.attr("download")
+        val candidate = media(node.attr("href"), page, MediaKind.IMAGE) ?: return null
+        // An extensionless explicit original can still be an image if the
+        // publisher supplies its MIME. Payload verification remains required.
+        return candidate.takeIf {
+            IMAGE.containsMatchIn(URI(it.url).path.orEmpty()) ||
+                IMAGE.containsMatchIn(filename) || declared.startsWith("image/")
+        }
+    }
+
     private fun image(node: Element, page: String): AdaptiveCandidate? {
         if (ignored(node)) return null
         val link = node.closest("a[href]")
@@ -426,7 +455,9 @@ internal class AdaptiveProviderEngine(
     private class CandidateCountMismatch(message: String) : Exception(message)
 
     companion object {
-        private const val MAX_CARDS = 160
+        private const val MAX_DISCOVERY_CARDS = 160
+        private const val MAX_INDEXED_CARDS = 12_000
+        private const val EXPLICIT_LINKS = "a[download][href], a[rel~=original][href]"
         private const val MAX_CATALOG_SAMPLES = 8
         private const val MAX_ALBUM_PAGES = 20
         private const val MAX_ALBUM_ORIGINALS = 160
