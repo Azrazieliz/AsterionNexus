@@ -1,6 +1,6 @@
 {
   "contract": "asterion.nexus-corpus/1",
-  "implementationStatus": "partial-embedded-source-host",
+  "implementationStatus": "partial-embedded-full-library-read-host",
   "completeContractAdmission": false,
   "reviewedConsumer": {
     "repository": "Azrazieliz/.asterion",
@@ -55,10 +55,11 @@
   },
   "auth": {
     "caller": "Same actual Nexus UID; installed Nexus certificate binds owner-local grants. External callers cannot access corpus.",
-    "collection": "Embedded Data permissions: explicit registry collection, connected TeraBox account and non-root folder, or an already authorized Nexus SAF device tree; purpose list; separate legacy canonical-read checkbox; 30-day approval",
-    "snapshot": "one hour renewable lease, maximum 7-day retained snapshot and no extension beyond owner approval; private HMAC cursor and original URI signatures",
+    "collection": "Inherited from the actual Nexus Library: all registered non-staging originals, entire roots of connected TeraBox accounts, all existing authorized device trees. No separate file, folder, collection or purpose approval for embedded reads. Stable derived source UUIDs. Historical pins retained under their existing bounds.",
+    "snapshot": "Optional retained exact evidence snapshot, one hour renewable descriptor lease and bounded journal lifetime. No owner reapproval; ordinary live browsing and reading do not require a snapshot.",
     "canonical": "No canonical mutations through Nexus corpus. Native Asterion maintains authority after qualified transfer; retain legacy stores read-only through this interface.",
-    "revocation": "every operation rechecks package/certificate/scope; descriptor callbacks recheck lease and source; no grant of provider credentials"
+    "revocation": "Same Nexus UID only. Existing provider connections and Android source grants checked for new access; cloud proxy checks live scope and source; already-open native device descriptors follow the underlying Android provider's revocation semantics. No credentials or external disclosure.",
+    "ordinaryRead": "All admitted embedded Asterion files inherit read-only library access. Native computation, external transfer, file modifications, evidence sealing and candidate publication remain separate operations."
   },
   "methods": {
     "capabilities": {
@@ -75,16 +76,19 @@
         "maximumReplyBytes",
         "maximumPageRows",
         "canonicalRole",
-        "embeddedHost"
+        "embeddedHost",
+        "libraryRead",
+        "requiresCollectionApproval"
       ],
       "idempotentCanonicalTransactions": false,
-      "reason": "Read-only migration source, not a final remote canonical authority. Current upstream NexusCorpusClient still requires single-authority and remote mutations; strict admission is deliberately incompatible pending issue #2."
+      "reason": "Embedded source-only Library host; current upstream strict single-authority remote mutation/verified corpus consumer still requires adaptation (issue #2)."
     },
     "collections": {
       "request": [],
       "reply": [
         "collections"
-      ]
+      ],
+      "coverage": "Automatic sources, inheritedLibraryRead=true, canonicalRead=true; no owner prompt."
     },
     "begin": {
       "request": [
@@ -100,7 +104,7 @@
         "canonicalId": "optional exact existing ID",
         "tagId": "optional exact existing tag ID",
         "baselineSnapshotId": "optional retained same-query/same-scope/same-purpose snapshot ID",
-        "legacyMigration": "true only for explicitly canonical-read-authorized migration-only snapshot; no media or projected taxonomy; no baseline",
+        "legacyMigration": "true for native migration-only source preparation; inherited legacy read access; no media scan or baseline",
         "snapshotRequestId": "optional new UUID for explicitly fresh preparation; retries reuse the same UUID"
       },
       "reply": [
@@ -240,7 +244,7 @@
       "reply": [
         "inventory"
       ],
-      "coverage": "Explicit TeraBox folder or authorized SAF device tree; live observed BFS; persisted preceding-page fingerprint; boundary drift or repeated paths fail closed; not provider atomic snapshot"
+      "coverage": "Automatically inherited connected TeraBox entire root or existing authorized SAF device tree; live observed BFS with retained previous-page fingerprint; no per-collection approval"
     },
     "inventoryStatus": {
       "request": [
@@ -274,7 +278,8 @@
         "originalSha256=null",
         "verificationStatus"
       ],
-      "invariant": "retained observed traversal, not atomic live provider revision; no fabricated SHA; immutable entry pages"
+      "invariant": "retained observed traversal, not atomic live provider revision; no fabricated SHA; immutable entry pages",
+      "coverage": "Committed observed prefix is pageable during traversal, with awaitingMore and complete flags; observed prefix is not an immutable whole-provider revision"
     },
     "inventoryVerify": {
       "request": [
@@ -331,6 +336,65 @@
       "cellEncoding": "null, exact decimal integer string, real64 raw IEEE bits, text, base64 blob; TEXT/BLOB over 2048 bytes delivered as ordered hex byte chunks up to 32768 bytes, with original SQLite text encoding; manifest/table/row counts retained",
       "revision": "SHA-256 of ordered canonical-JSON records prefixed by four-byte big-endian UTF-8 extent",
       "limits": "bounded snapshot metadata; not cross-database atomic; historical migration is not active native authority"
+    },
+    "libraryChildren": {
+      "request": [
+        "collectionId",
+        "folderToken (optional)",
+        "cursor (optional)",
+        "limit (1..100)"
+      ],
+      "reply": [
+        "collectionId",
+        "entries",
+        "next",
+        "complete",
+        "consistency"
+      ],
+      "entries": "Folder token or file assetToken and observed identity/extent/type/name. Registered originals paged by retained location high-water mark; provider directories paged directly with previous boundary revalidation. No corpus traversal prerequisite; no media type filtering.",
+      "tokens": "Opaque HMAC-protected local source locators, not write authority."
+    },
+    "libraryMetadata": {
+      "request": [
+        "assetToken",
+        "resolveContentRating (optional boolean)"
+      ],
+      "reply": [
+        "asset"
+      ],
+      "coverage": "Live source-checked metadata, exact existing Fusion observations/associations/corrections, explicit personal rating and independent saved content rating. Retained digest may resolve existing rating; optional original stream digest to resolve unknown content identity. Explicit zero is distinct from unrated and unresolved."
+    },
+    "libraryOriginal": {
+      "request": [
+        "assetToken"
+      ],
+      "reply": [
+        "original"
+      ],
+      "coverage": "Private content://<applicationId>.corpus/live/... read-only original descriptor; no scan, prior hash or separate permission. Original cloud ranges bounded; device provider may return sequential stream; native consumer performs decoding. No external API credential or thumbnail substitute."
+    },
+    "inventoryOriginal": {
+      "request": [
+        "inventoryId",
+        "assetId",
+        "sourceRevision"
+      ],
+      "reply": [
+        "original"
+      ],
+      "coverage": "Private exact observed-original read descriptor before full traversal or SHA verification; unknown digest remains null."
+    },
+    "inventoryMetadata": {
+      "request": [
+        "inventoryId",
+        "assetId",
+        "sourceRevision",
+        "resolveContentRating (optional boolean)"
+      ],
+      "reply": [
+        "asset"
+      ],
+      "coverage": "Live source-checked metadata, exact existing Fusion observations/associations/corrections, explicit personal rating and independent saved content rating. Retained digest may resolve existing rating; optional original stream digest to resolve unknown content identity. Explicit zero is distinct from unrated and unresolved."
     }
   },
   "identities": {
@@ -364,7 +428,15 @@
     "relationships",
     "sourceTable"
   ],
-  "rating": "registry file_ratings owner score with explicit 0 valid, absent row unrated; full distinct Fusion rating provenance reconciliation open",
+  "rating": {
+    "scale": "0..100; null for absent/unresolved",
+    "sources": [
+      "exact bound Fusion precision_overall_set=true profile rating",
+      "NexusRegistry.file_ratings by exact content identity"
+    ],
+    "precedence": "Exact artwork owner rating follows existing opened-file UI; pending generic score kept separately; default zero not considered manual; non-artwork scores from content identity.",
+    "unknown": "Unknown digest or unresolved binding distinguished from genuinely unrated; no fabricated value."
+  },
   "limits": {
     "snapshotCount": 8,
     "metadataBudgetPerSnapshotBytes": 1073741824,
@@ -399,12 +471,10 @@
     "physicalAcceptance": false
   },
   "remaining": [
-    "Upstream issue #2: supported embedded source-only acquisition and native K07 migration/authority transfer, no external canonical dependency",
-    "Reconcile complete original installed Knowledge packs, source records, owner corrections/ratings and scoped evidence; no unreviewed normalization or ID reassignment",
-    "Qualify exact native knowledge migration, independent population/revision checks, exclusive authority cutover, rollback and all Asterion intelligence, including recognition and organization",
-    "Provider-native consistent whole-collection revisions where available; exact asset identity across registry recreation/provider relocation; all source kinds and permissions",
-    "Batch verification and durable byte-prefix resume beyond already verified originals",
-    "Physical phone workload, storage, signature, cancellation, process death, native accelerator, live cloud/device and operational effect acceptance",
-    "All earlier unresolved Nexus defects remain independently open"
+    "Upstream issue #2: general embedded host Library read dispatch from every admitted .asterion file, native source-only acquisition and K07 authority migration; current native consumer does not yet invoke these new host methods",
+    "Complete original Knowledge/source population, owner ratings, evidence and correction reconciliation; large individual evidence-record pagination and actual installed data readback",
+    "Native migration, independent population/revision comparison, exclusive authority cutover, rollback and qualified recognition/organization",
+    "Actual live TeraBox/device provider and nonseekable stream behavior, source drift, source revocation and phone throughput; full provider-wide atomic revision not claimed",
+    "Remaining Nexus operational/UI defects; full video review and actual device acceptance"
   ]
 }

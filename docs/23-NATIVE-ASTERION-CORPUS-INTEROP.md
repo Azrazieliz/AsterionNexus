@@ -1,6 +1,6 @@
 # Embedded Asterion in Nexus — actual operational source contract
 
-**Source-only candidate.** Latest explicit owner clarification: Asterion files
+**Source-only candidate.** Latest explicit owner clarification (2026-12-08): every embedded Asterion file inherits free read-only access to the entire Nexus Library, including original pixels/content, metadata and owner ratings. No separate per-file, folder, collection or purpose approvals. Earlier architectural clarification: Asterion files
 are part of Nexus directly. All intelligence, including canonical maintenance,
 recognition, classification, reasoning and intelligent organization, belongs to
 the shared Asterion computational architecture. Nexus owns the actual media,
@@ -25,22 +25,35 @@ specialist package, remote compute or credential export is required for the
 Nexus host path. The provider is not exported and requires the actual Nexus UID.
 The existing optional `asterion.asset-action.v1` peer exchange stays intact.
 
-The owner's Embedded data permissions screen controls exact existing registry
-collections, TeraBox folders or already authorized SAF device trees, permitted
-purposes and independent legacy Knowledge read access. Collection grants are
-not widened implicitly. Existing owner-approved legacy data is never deleted
-or modified by corpus access. Scoped native descriptors recheck the grant and
-source; the shared NativePackage host path imports the exact granted original
-and verifies the pinned SHA-256. It is not a recognition or intelligence
-implementation. The source preparation and actual runtime handoff are not yet
-qualified as an end-to-end acquisition loop.
+Ordinary read authority follows the actual existing Nexus Library sources:
+all registered non-staging local originals, all connected TeraBox account
+roots and all already accessible Nexus device trees. No second list of
+granted collections, no per-file confirmation, and no separate approval
+deadline. Existing Android/provider source permissions remain the Library
+boundary. External transfer and writes are separate operations.
+
+Use collections, libraryChildren, libraryMetadata and libraryOriginal
+for ordinary reads. Live folder and registered location pages are independent
+of a whole-corpus scan, and the next cursor identifies the same source
+and observed page boundary. An original can be opened as an actual private
+read-only file descriptor before SHA-256 verification. Cloud reads use
+bounded native proxy ranges; Android document providers may supply sequential
+streams. The shared runtime consumes actual original bytes, not thumbnails.
+Existing exact artwork and generic content ratings are available through
+metadata, preserving explicit zero, pending generic scores and unresolved
+identity separately. Optional content identity resolution streams the original
+when needed. There is no fabricated hash. The existing OS device descriptor
+semantics still apply after opening.
 
 The [machine-readable contract](../spec/nexus-corpus-contract.v1.json)
-records implemented operations, payloads, limits and errors.
+records implemented operations, payloads, limits and errors. The current
+upstream still lacks a supported general native file-to-host Library read
+binding; issue #2 includes this requirement. Nexus-side methods are not
+evidence of end-to-end file execution.
 
 ## Exact legacy migration source
 
-Use begin with a canonical-read-authorized collection, approved purposes and
+Use begin with an inherited Library source, declared purpose and
 `query.legacyMigration:true` (plus `verifiedOnly:true`). This prepares a
 migration-only snapshot without scanning media or requiring a large projected
 taxonomy record. The two existing installed databases, Fusion and
@@ -74,7 +87,7 @@ taxonomy semantics.
 ## Media acquisition
 
 For registered byte-verified assets, use an explicit `collectionId`,
-`verifiedOnly:true` and approved purposes. A durable OS worker prepares
+`verifiedOnly:true` and declared purposes. This is optional evidence preparation, not a read-access prerequisite. A durable OS worker prepares
 immutable metadata from existing source receipts. Page the asset/taxonomy
 records; open exact original descriptors, renew or release the snapshot.
 `snapshotRequestId` distinguishes a fresh preparation from recovery of an
@@ -89,11 +102,10 @@ skipping or repeating entries. Prior unfinished checkpoints without a boundary
 receipt are retained as stale failures. Transient failures may resume. This is
 observed traversal, not a provider-wide atomic revision.
 
-Unknown SHA stays null. Selected verification uses existing cloud streaming
+Observed inventory entries can be paged and read before full scan completion using inventoryPage, inventoryOriginal and inventoryMetadata. Unknown SHA stays null. Selected verification uses existing cloud streaming
 verification or reads a device original under its persisted SAF grant without
 copying media. The device receipt records actual provider document identity,
-extent, modification and digest; opening revalidates the original. Nonseekable
-or insufficiently revisioned providers fail explicitly. The existing original
+extent, modification and digest; opening revalidates the original. The evidence-verification path may require stable extent/revision and seekability; ordinary live reads preserve the real provider stream even without these features. The existing original
 registry stores source receipts rather than a second library. Full acquisition
 batching and byte-prefix crash recovery remain open.
 
@@ -103,7 +115,7 @@ The embedded source and migration implementations are committed but have not
 been executed on the installed database or live provider. No build, test
 execution, APK or deployment has been undertaken during this source-only hold.
 Regression source covers neutral-header routing, legacy read-only projection
-and exact playback-revision matching. Further qualification includes
+and exact playback-revision matching, root scope inheritance and explicit zero versus absent artwork rating. No regression execution yet. Further qualification includes
 complete migration and rollback, scope revocation, provider drift, large
 corpora, descriptor integrity, process death, native on-device intelligence,
 authorized effect execution and actual user-interface acceptance. The broader
