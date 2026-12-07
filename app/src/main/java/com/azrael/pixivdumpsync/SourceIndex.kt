@@ -466,6 +466,16 @@ class SourceIndexDb(context:Context):
         }
         return urls.distinct().mapNotNull{byUrl[it]}
     }
+    internal fun adaptiveBrowsePage(source:String,area:String,offset:Int,limit:Int):List<IndexedItem>{
+        val rows=mutableListOf<IndexedItem>()
+        readableDatabase.rawQuery("SELECT "+discoveryColumns+" FROM entries WHERE source=? AND area=? "+
+            "AND discovery_only=0 AND kind IN ('provider_album','provider_video','provider_file') "+
+            "ORDER BY discovered_at DESC,url ASC LIMIT ? OFFSET ?",
+            arrayOf(source,area,limit.coerceIn(1,100).toString(),offset.coerceAtLeast(0).toString())).use{c->
+            while(c.moveToNext())rows+=discoveryItem(c)
+        }
+        return rows
+    }
     fun update(url:String,cursor:String?,error:String?,count:Int,
                historyComplete:Boolean?=null){
         val v=ContentValues().apply{

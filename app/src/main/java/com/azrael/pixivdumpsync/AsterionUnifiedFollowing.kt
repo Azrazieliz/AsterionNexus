@@ -206,7 +206,7 @@ object AsterionUnifiedFollowing {
         val followed=GalleryDb(a).use{it.listEntities()}
             // Do not resurrect retired PornPics/Celeb collections from old
             // subscriptions, but leave their originals and history in place.
-            .filter{!ProviderRetirement.isRetired(it.canonicalUrl)}
+            .filter{!ProviderRetirement.isRetired(it.canonicalUrl)&&it.source!=com.azrael.galleryflow.SourceId.ADAPTIVE}
             .filter{!creatorsOnly || (it.selected && !CosplayGalleryVisibility.hasGalleryCards(it.kind))}
         if(creatorsOnly && followed.isEmpty()){
             put(a,p,ui.text(a,"No followed gallery creators. Provider subscriptions and saved albums are managed in Cosplay.",14f,ui.secondary),8)

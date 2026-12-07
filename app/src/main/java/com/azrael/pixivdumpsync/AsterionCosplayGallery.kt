@@ -50,6 +50,7 @@ object AsterionCosplayGallery {
             .distinctBy{SearchRanking.canonicalKey(it.url)}.toList()
         val bySite=indexed.groupBy{SiteControls.key(it.source)}
         val entities=GalleryDb(a).use{it.listEntities()}
+            .filter{it.source!=com.azrael.galleryflow.SourceId.ADAPTIVE}
         val queuedGalleryJobs=com.azrael.galleryflow.GalleryRequestLedger
             .pending(a)
         val snapshots=approved.associate{

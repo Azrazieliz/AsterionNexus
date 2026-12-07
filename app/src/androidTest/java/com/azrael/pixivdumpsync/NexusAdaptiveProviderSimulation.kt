@@ -161,7 +161,8 @@ internal object NexusAdaptiveProviderSimulation {
                 db.add(native,"Existing native","ARTWORK","native")
                 db.upsert(IndexedItem(foreign,"Native original",null,native,"ARTWORK","original",stamp,true))
                 db.add(seed,"Old generic route","ARTWORK")
-                db.upsert(IndexedItem(first,"Old row",null,seed,"ARTWORK","original",stamp,true))
+                db.upsert(IndexedItem(first,"Old row",null,seed,"ARTWORK","original",stamp,false))
+                db.markQueued(first)
                 db.commitAdaptivePage(seed,"Book provider","BOOKS",listOf(item(first),item(foreign)),
                     register=true,rootObserved=true,firstNext=next)
                 val registered=db.sources().single{it.url==seed}
@@ -169,6 +170,8 @@ internal object NexusAdaptiveProviderSimulation {
                 check(db.admittedAdaptiveItems(seed,listOf(first,foreign)).single().let{it.url==first&&it.queued})
                 check(runCatching{db.commitAdaptivePage(seed,"Book provider","ASSETS",listOf(item(seed+"model","ASSETS")))}.isFailure)
                 check(db.sources().single{it.url==seed}.area=="BOOKS")
+                check(db.adaptiveBrowsePage(seed,"BOOKS",0,25).single().url==first)
+                check(db.adaptiveBrowsePage(seed,"ARTWORK",0,25).isEmpty())
             }finally{
                 db.writableDatabase.delete("adaptive_history_pages","source=?",arrayOf(seed))
                 db.writableDatabase.delete("entries","source IN (?,?)",arrayOf(seed,native))

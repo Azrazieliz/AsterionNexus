@@ -22,6 +22,73 @@ object SourceIndexPanel {
      * layout or repeatedly load thumbnails on every source record.
      */
     fun render(a:Activity,parent:LinearLayout,areas:List<String>,label:String){
+        renderLive(a,parent){surface,refresh->renderSnapshot(a,surface,areas,label,refresh)}
+    }
+
+    /** The verified provider list lives in its specialist module, not a
+     * second generic provider directory. Each saved source has its own
+     * exact catalogue cursor and acquisition actions. */
+    internal fun renderAdaptive(a:Activity,parent:LinearLayout,areas:List<String>){
+        val open=mutableMapOf<String,Int>()
+        renderLive(a,parent){surface,refresh->
+            val sources=areas.flatMap{SourceIndex.status(a,it)}
+                .filter{it.adapter==AdaptiveProviderActions.ADAPTER}.distinctBy{it.url}
+            if(sources.isEmpty())return@renderLive
+            surface.addView(ui.text(a,"Registered websites",18f,ui.white,true),ui.lp(a,10))
+            for(site in sources){
+                val card=ui.card(a)
+                card.addView(ui.text(a,site.name,15f,ui.white,true))
+                card.addView(ui.text(a,site.area+" · "+site.discovered+" indexed · "+
+                    (site.error?:if(site.historyComplete)"History indexed" else "History pending"),
+                    12f,ui.secondary),ui.lp(a,4))
+                val commands=ui.row(a)
+                val page=open[site.url]
+                commands.addView(ui.action(a,if(page==null)"Browse originals" else "Hide originals",false){
+                    if(page==null)open[site.url]=0 else open.remove(site.url)
+                    refresh()
+                },LinearLayout.LayoutParams(0,-2,1f))
+                commands.addView(ui.action(a,"Backfill",false){
+                    thread(name="nexus-registered-provider"){
+                        val result=runCatching{AdaptiveProviderActions.backfill(a.applicationContext,site.url)}
+                            .getOrElse{it.message?:"Provider backfill unavailable"}
+                        a.runOnUiThread{if(!a.isFinishing&&!a.isDestroyed)
+                            Toast.makeText(a,result,Toast.LENGTH_LONG).show()}
+                    }
+                },LinearLayout.LayoutParams(0,-2,1f))
+                card.addView(commands,ui.lp(a,6))
+                val sync=Switch(a).apply{
+                    text="Sync new"
+                    textSize=12f;setTextColor(ui.secondary)
+                    isChecked=SiteControls.explicitlyEnabled(a,site.url)
+                    setOnCheckedChangeListener{_,enabled->
+                        SiteControls.setSync(a,site.url,enabled)
+                        thread(name="nexus-provider-sync"){
+                            SiteControls.applyToEngines(a.applicationContext,site.url)
+                        }
+                    }
+                }
+                card.addView(sync,ui.lp(a,4))
+                if(page!=null){
+                    val rows=SourceIndexDb(a).use{it.adaptiveBrowsePage(site.url,site.area,page*24,25)}
+                    for(item in rows.take(24))
+                        card.addView(ui.action(a,item.title.take(100),false){details(a,item)},ui.lp(a,5))
+                    if(rows.isEmpty())card.addView(ui.text(a,"No further registered originals",12f,ui.secondary),ui.lp(a,5))
+                    val navigation=ui.row(a)
+                    if(page>0)navigation.addView(ui.action(a,"Previous",false){
+                        open[site.url]=page-1;refresh()
+                    },LinearLayout.LayoutParams(0,-2,1f))
+                    if(rows.size>24)navigation.addView(ui.action(a,"Next",false){
+                        open[site.url]=page+1;refresh()
+                    },LinearLayout.LayoutParams(0,-2,1f))
+                    if(navigation.childCount>0)card.addView(navigation,ui.lp(a,5))
+                }
+                surface.addView(card,ui.lp(a,7))
+            }
+        }
+    }
+
+    private fun renderLive(a:Activity,parent:LinearLayout,
+                           content:(LinearLayout,()->Unit)->Unit){
         val surface=LinearLayout(a).apply{orientation=LinearLayout.VERTICAL}
         parent.addView(surface)
         fun redraw(){
@@ -30,7 +97,7 @@ object SourceIndexPanel {
                 .filterIsInstance<ScrollView>().firstOrNull()
             val scrollY=scroll?.scrollY
             surface.removeAllViews()
-            renderSnapshot(a,surface,areas,label,::redraw)
+            content(surface,::redraw)
             if(scroll!=null&&scrollY!=null)surface.post{if(surface.isAttachedToWindow)scroll.scrollTo(scroll.scrollX,scrollY)}
         }
         redraw()
@@ -92,9 +159,13 @@ object SourceIndexPanel {
     private fun renderSnapshot(
         a:Activity,parent:LinearLayout,areas:List<String>,label:String,refresh:()->Unit
     ){
-        val sources=areas.flatMap{SourceIndex.status(a,it)}.distinctBy{it.url}
+        // Adaptive providers are shown directly in Nexus's specialist
+        // module via renderAdaptive. Keep donor/native sections distinct.
+        val sources=areas.flatMap{SourceIndex.status(a,it)}
+            .filter{it.adapter!=AdaptiveProviderActions.ADAPTER}.distinctBy{it.url}
+        val sourceUrls=sources.mapTo(hashSetOf()){it.url}
         val items=areas.flatMap{SourceIndex.items(a,it,500)}
-            .filter{AsterionAdultHub.realMedia(it)}
+            .filter{it.source in sourceUrls&&AsterionAdultHub.realMedia(it)}
             .distinctBy{SearchRanking.canonicalKey(it.url)}
             .sortedByDescending{it.discoveredAt}.take(500)
         if(sources.isEmpty())return

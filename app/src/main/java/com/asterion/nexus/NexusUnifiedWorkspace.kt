@@ -844,9 +844,30 @@ internal suspend fun acquireNexusEntry(activity:Activity,item:NexusUnifiedEntry)
 
 @Composable
 private fun NexusDonorModules(onRoute: (String) -> Unit){
+    val context=LocalContext.current
+    var adaptiveAreas by remember{mutableStateOf(emptySet<String>())}
+    val changes=remember{Channel<Unit>(Channel.CONFLATED)}
+    DisposableEffect(context){
+        val observer=object:ContentObserver(Handler(Looper.getMainLooper())){
+            override fun onChange(selfChange:Boolean){changes.trySend(Unit)}
+        }
+        val registered=runCatching{
+            context.contentResolver.registerContentObserver(DownloadStateSignals.catalogUri(context),false,observer)
+        }.isSuccess
+        changes.trySend(Unit)
+        onDispose{if(registered)context.contentResolver.unregisterContentObserver(observer)}
+    }
+    LaunchedEffect(context){
+        for(event in changes){
+            adaptiveAreas=withContext(Dispatchers.IO){
+                SourceIndex.status(context,"ALL").filter{it.adapter==AdaptiveProviderActions.ADAPTER}
+                    .mapTo(hashSetOf()){it.area}
+            }
+        }
+    }
     LazyVerticalGrid(columns=GridCells.Fixed(2),contentPadding=PaddingValues(start=14.dp,end=14.dp,top=12.dp,bottom=76.dp),
         horizontalArrangement=Arrangement.spacedBy(12.dp),verticalArrangement=Arrangement.spacedBy(12.dp)){
-        items(AcquisitionModule.primary,key={it.name}){ module ->
+        items(AcquisitionModule.visible(adaptiveAreas),key={it.name}){ module ->
             Surface(modifier=Modifier.fillMaxWidth().heightIn(min=104.dp)
                 .clip(RoundedCornerShape(18.dp)).clickable { onRoute(module.route) },
                 shape=RoundedCornerShape(18.dp),color=C_CARD,border=BorderStroke(.7.dp,NexusVisual.border)){

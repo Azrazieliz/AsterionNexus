@@ -44,12 +44,15 @@ internal enum class AcquisitionModule(val title:String, val symbol:Int) {
     Assets("3D Assets",com.azrael.pixivdumpsync.R.drawable.ic_nexus_asset_cube),
     Video("Videos",com.azrael.pixivdumpsync.R.drawable.ic_videoflow),
     Creators("Creators",com.azrael.pixivdumpsync.R.drawable.ic_source_creator),
+    Artwork("Artwork",com.azrael.pixivdumpsync.R.drawable.ic_source_pixiv),
+    Audio("Audio",com.azrael.pixivdumpsync.R.drawable.ic_source_video),
     Sources("Monitored sources",com.azrael.pixivdumpsync.R.drawable.ic_source_site);
 
     val summary:String get()=when(this){
         AdultVideo,AnimatedVideo,Video->"Video sources and transfers"
         Models,Creators->"Creator archive and following"
-        Pixiv,Social->"Artwork and creator synchronisation"
+        Pixiv,Social,Artwork->"Artwork and creator synchronisation"
+        Audio->"Audio originals and sources"
         Cosplay->"Gallery sources and following"
         Books->"Reading sources and acquisitions"
         Torrents->"Torrent and game acquisitions"
@@ -59,12 +62,22 @@ internal enum class AcquisitionModule(val title:String, val symbol:Int) {
     val route: String get() = "Acquire:$name"
     val indexedArea:String? get()=when(this){
         AdultVideo->"ADULT";AnimatedVideo->"HENTAI";Cosplay->"COSPLAY";Pixiv->"ARTWORK"
-        Social->"X";Books->"BOOKS";Torrents->"GAMES";Assets->"ASSETS";else->null
+        Social->"X";Books->"BOOKS";Torrents->"GAMES";Assets->"ASSETS"
+        Artwork->"ARTWORK";Audio->"AUDIO";Video->"VIDEOS";Creators->"CREATORS";else->null
     }
 
     companion object {
         fun forRoute(route: String): AcquisitionModule? = entries.firstOrNull { it.route == route }
-        val primary:List<AcquisitionModule> get()=entries.filterNot{it in setOf(Video,Creators,Sources)}
+        val primary:List<AcquisitionModule> get()=entries.filterNot{it in setOf(Video,Creators,Artwork,Audio,Sources)}
+        fun forAdaptiveArea(area:String):AcquisitionModule?=when(area){
+            "ARTWORK"->Artwork;"VIDEOS"->Video;"CREATORS"->Creators;"AUDIO"->Audio
+            "BOOKS","COMICS"->Books;"GAMES"->Torrents;"ASSETS"->Assets
+            else->null
+        }
+        fun visible(adaptiveAreas:Set<String>):List<AcquisitionModule> =
+            primary+listOf(Video,Creators,Artwork,Audio).filter{module->
+                adaptiveAreas.any{forAdaptiveArea(it)==module}
+            }
     }
 }
 
@@ -179,8 +192,13 @@ private class AcquisitionPanelView(private val activity: Activity, private val m
             AcquisitionModule.Torrents -> panels.torrents()
             AcquisitionModule.Assets -> AssetsPanel.render(activity, body, ::refresh)
             AcquisitionModule.Creators -> CreatorArchiveUi.render(activity,body,ArchiveSection.ALL)
+            AcquisitionModule.Artwork,AcquisitionModule.Audio -> Unit
             AcquisitionModule.Sources -> panels.sources()
         }
+        val adaptiveAreas=com.azrael.pixivdumpsync.AdaptiveProviderRouting.areas
+            .filter{AcquisitionModule.forAdaptiveArea(it)==module}
+        if(adaptiveAreas.isNotEmpty())
+            com.azrael.pixivdumpsync.SourceIndexPanel.renderAdaptive(activity,body,adaptiveAreas)
         post { if(alive())scrollTo(0,position) }
         }catch(failure:Exception){renderFailure(failure)}
     }
