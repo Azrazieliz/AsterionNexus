@@ -25,13 +25,15 @@ object AuthorizedOriginalResolver {
         "audio" to setOf("mp3","flac","wav","ogg","opus","m4a"),
         "video" to setOf("mp4","webm","m4v","mov","mkv","avi"),
         "image" to setOf("jpg","jpeg","png","webp","gif","avif"),
-        "model" to setOf("blend","fbx","obj","glb","gltf","stl","unitypackage","pmx","pmd","vmd","vpd","vrm","moc3",
+        "model" to setOf("blend","fbx","obj","glb","gltf","stl","dae","usd","usdz","abc","ply","3mf","x3d","unitypackage","pmx","pmd","vmd","vpd","vrm","moc3",
             "gguf","safetensors","onnx","qnn","tflite","pte","ckpt","pt","pth"),
         "archive" to setOf("zip","7z","rar","cbz"),
         "game" to setOf("apk","torrent","zip","7z","rar")
     )
     internal fun mediaType(url:String):String {
-        val path=runCatching{URI(url).path.orEmpty().lowercase(Locale.ROOT)}.getOrDefault("")
+        val path=if(url.contains("://"))
+            runCatching{URI(url).path.orEmpty().lowercase(Locale.ROOT)}.getOrDefault("")
+            else url.lowercase(Locale.ROOT)
         val ext=path.substringAfterLast('.',missingDelimiterValue="")
         return extensions.entries.firstOrNull{ext in it.value}?.key.orEmpty()
     }
@@ -91,21 +93,26 @@ object AuthorizedOriginalResolver {
         val path=filenames[best.key].orEmpty().ifBlank{
             URI(best.key).path.substringAfterLast('/')
         }
-        val name=path.replace(Regex("[^A-Za-z0-9._-]"),"_").take(100)
-            .ifBlank{"original.bin"}
+        val name=AuthorizedEndpointInspector.safeName(path)
         return AccessibleOriginal(best.key,name,best.value.second,page)
     }
     fun resolve(pageOrFile:String,hint:String,context:Context?=null):AccessibleOriginal {
         require(SearchRanking.validUrl(pageOrFile)){"Invalid download source URL"}
         val kind=mediaType(pageOrFile)
         if(kindAccepts(hint,kind)){
-            val name=URI(pageOrFile).path.substringAfterLast('/').take(100)
+            val name=AuthorizedEndpointInspector.filename(null,pageOrFile)
             return AccessibleOriginal(pageOrFile,name,kind,pageOrFile)
         }
         // Session-authorized downloads may be signed URLs without an extension.
         // Inspect only response headers before treating them as HTML listings.
-        runCatching{AuthorizedEndpointInspector.inspect(pageOrFile,hint)}
-            .getOrNull()?.let{return it}
+        try{
+            AuthorizedEndpointInspector.inspect(pageOrFile,hint,context)?.let{return it}
+        }catch(access:OriginalAccessException){
+            throw access
+        }catch(_:java.io.IOException){
+            // A transport failure during a provisional probe does not establish
+            // an access denial. The ordinary selected-page resolver reports it.
+        }
         // Inspect each redirect explicitly. Preserve authorization only on
         // the approved first-party site; never forward account cookies to an
         // arbitrary destination or mislabel an unrelated provider as original.

@@ -29,7 +29,8 @@ internal object NexusDownloadStaging {
         }
 
     fun enqueue(context: Context, url: String, folder: String, filename: String, referer: String?,
-                cookie: String? = null, userAgent: String = HttpClient.USER_AGENT): Long? {
+                cookie: String? = null, userAgent: String = HttpClient.USER_AGENT,
+                uploadScope: String? = NexusCloudPublication.uploadScope(context)): Long? {
         require(SearchRanking.validUrl(url) && url.startsWith("https://")) { "A valid HTTPS original is required" }
         val name = NduTeraboxClient.safeFileName(filename)
         val manager = context.getSystemService(DownloadManager::class.java)
@@ -40,7 +41,7 @@ internal object NexusDownloadStaging {
                 id = manager.enqueue(request(context, url, name, referer, cookie, userAgent))
                 DirectDownloadTracker.record(context, id, name, folder, url, requiresPublication = true)
                 DirectDownloadRetry.remember(context, id, url, folder, name, referer, staged = true,
-                    uploadScope = NexusCloudPublication.uploadScope(context))
+                    uploadScope = uploadScope)
                 dedup.attach(url, id)
                 id
             } catch (problem: Exception) {

@@ -889,7 +889,9 @@ internal suspend fun acquireNexusEntry(activity:Activity,item:NexusUnifiedEntry)
             val destination=com.azrael.pixivdumpsync.SelectedOriginalDestination.areaForName(name,area)
                 ?:area
             val accepted=com.azrael.pixivdumpsync.NexusDownloadStaging.enqueue(
-                activity.applicationContext,url,destination,name,source.takeIf{it.isNotBlank()})
+                activity.applicationContext,url,
+                com.azrael.pixivdumpsync.ModuleOriginalAgents.folder(destination),
+                name,source.takeIf{it.isNotBlank()})
             return if(accepted!=null) "Acquisition queued for TeraBox" else "This original is already tracked"
         }
         NexusProviderDispatch.Route.AUTHORIZED_ITEM->{

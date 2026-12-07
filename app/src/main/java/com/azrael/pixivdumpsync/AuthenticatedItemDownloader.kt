@@ -15,7 +15,13 @@ import kotlin.concurrent.thread
 object AuthenticatedItemDownloader {
     private const val PREF="asterion_access_retry"
     private const val PENDING="pending_item"
-    private fun preferences(a:Activity)=a.getSharedPreferences(PREF,Activity.MODE_PRIVATE)
+    private fun preferences(a:android.content.Context)=a.getSharedPreferences(PREF,Activity.MODE_PRIVATE)
+    private fun clearPending(context:android.content.Context,url:String){
+        val prefs=preferences(context)
+        val pending=prefs.getString(PENDING,null)?:return
+        if(runCatching{JSONObject(pending).optString("url")==url}.getOrDefault(false))
+            prefs.edit().remove(PENDING).apply()
+    }
     /** A selected publisher watch page is NOT itself a direct video file.
      * The generic image/archive resolver previously looked for static <a
      * download> and emitted "No verified original" before VideoFlow was
@@ -83,12 +89,35 @@ object AuthenticatedItemDownloader {
             return
         }
         Toast.makeText(a,"Resolving accessible original…",Toast.LENGTH_SHORT).show()
-        val accepted=ModuleOriginalAgents.submitUser(a,item.area,item.url){
-            val found=runCatching{AuthorizedOriginalResolver.resolve(item.url,item.area,a)}
+        val app=a.applicationContext
+        val selectedScope=com.asterion.nexus.NexusCloudPublication.uploadScope(app)
+        val accepted=ModuleOriginalAgents.submitUser(app,item.area,item.url){
+            val found=runCatching{AuthorizedOriginalResolver.resolve(item.url,item.area,app)}
+            // Ordinary file submission belongs to the accepted request, not
+            // the Activity. Navigating away must not discard the resolved file.
+            val file=found.getOrNull()
+            if(file!=null&&file.kind!="video"&&!file.filename.endsWith(".torrent",true)){
+                val outcome=runCatching{
+                    val area=SelectedOriginalDestination.areaForName(file.filename,item.area)
+                        ?:item.area.takeIf{it in ModuleOriginalAgents.MODULES}
+                        ?:error("Original destination could not be verified")
+                    check(AppPower.enabled(app)){"Downloads paused"}
+                    val id=NexusDownloadStaging.enqueue(app,file.url,ModuleOriginalAgents.folder(area),
+                        file.filename,file.referer,uploadScope=selectedScope)
+                    clearPending(app,item.url)
+                    if(id!=null)"Acquisition queued for TeraBox" else "This original is already tracked"
+                }
+                a.runOnUiThread{
+                    if(!a.isDestroyed&&!a.isFinishing)Toast.makeText(a,
+                        outcome.getOrElse{"Acquisition could not be queued: "+it.message.orEmpty().take(120)},
+                        Toast.LENGTH_LONG).show()
+                }
+                return@submitUser
+            }
             a.runOnUiThread{
                 if(a.isDestroyed||a.isFinishing)return@runOnUiThread
                 found.onSuccess{file->
-                    preferences(a).edit().remove(PENDING).apply()
+                    clearPending(a,item.url)
                     val area=SelectedOriginalDestination.areaForName(file.filename,item.area)
                         ?:item.area.takeIf{it in ModuleOriginalAgents.MODULES}
                     if(area==null){
@@ -170,7 +199,6 @@ object AuthenticatedItemDownloader {
             preferences(a).edit().remove(PENDING).apply();return
         }
         if(!SiteSession.bound(a,item.source))return
-        preferences(a).edit().remove(PENDING).apply()
         AlertDialog.Builder(a).setTitle("Account connected")
             .setMessage("Retry original-file retrieval for "+item.title+"?")
             .setPositiveButton("RETRY"){_,_->download(a,item)}
