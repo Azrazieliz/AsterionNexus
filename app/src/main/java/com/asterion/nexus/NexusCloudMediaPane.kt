@@ -83,13 +83,23 @@ private data class CloudMedia(
     val version get() = "$key:$objectId:$size:$modified"
     val mime get() = FgTeraboxClient.mime(name)
     val uri get() = FgTeraboxDocumentsProvider.uriForAccount(scope, path, size)
-    fun playbackItem() = NexusFileOpen.PlaybackItem(uri, mime, name,
-        objectId.takeIf { it.isNotBlank() }?.let { "$scope:$it:$size:$modified" } ?: uri.toString())
+    fun playbackItem() = NexusCloudPlaybackCursor.playbackItem(scope,path,name,size,modified,objectId)
 }
 
 private class CloudDirectory {
     private val pages = linkedMapOf<Pair<String, Int>, List<CloudMedia>>()
     private val present = hashSetOf<String>()
+    private val providerBoundaries = mutableMapOf<Pair<String,Int>,String>()
+    fun playbackCursor(item:CloudMedia,path:String,query:String):NexusCloudPlaybackCursor?{
+        val page=errors[item.scope]?:next[item.scope]?:return null
+        if(page<=0)return null
+        val keyset=indexed[item.scope]
+        val boundary=if(keyset==null)providerBoundaries[item.scope to page-1] else ""
+        if(keyset==null&&(page<2||boundary.isNullOrBlank()))return null
+        if(keyset!=null&&keyset.after.isNullOrBlank())return null
+        return NexusCloudPlaybackCursor(item.scope,path,query,item.mime.substringBefore('/'),
+            page,keyset?.generation?:0,keyset?.after.orEmpty(),boundary.orEmpty())
+    }
     val folders = mutableStateListOf<CloudMedia>()
     val files = mutableStateListOf<CloudMedia>()
     val next = mutableStateMapOf<String, Int>()
@@ -104,6 +114,7 @@ private class CloudDirectory {
         // Keep the entire previously loaded browsing window until its
         // refreshed keyset is ready. Do not clear the gallery after page 1.
         pages.keys.removeAll{it.first==account}
+        providerBoundaries.keys.removeAll{it.first==account}
         retained.forEachIndexed{i,page->
             pages[account to i+1]=page.rows.map{row->
                 CloudMedia(account,row.name,row.path,row.parent,row.size,row.modified,row.page,
@@ -132,6 +143,9 @@ private class CloudDirectory {
             }
         }
     fun update(account:String,path:String,page:Int,raw:JSONArray,refresh:Boolean=false){
+        val boundary=NexusCloudPlaybackCursor.providerFingerprint(path,raw)
+        if(refresh&&page==1)providerBoundaries.keys.removeAll{it.first==account}
+        providerBoundaries[account to page]=boundary
         updateRecords(account,page,records(account,path,page,raw),raw.length()>=FgTeraboxClient.pageSize(),refresh)
     }
     /** Replace a provider window only after all of its refreshed pages have
@@ -139,8 +153,13 @@ private class CloudDirectory {
     fun replaceProvider(account:String,path:String,rawPages:List<JSONArray>){
         require(rawPages.isNotEmpty())
         val replacement=rawPages.mapIndexed{index,raw->records(account,path,index+1,raw)}
+        val boundaries=rawPages.map{NexusCloudPlaybackCursor.providerFingerprint(path,it)}
         pages.keys.removeAll{it.first==account}
-        replacement.forEachIndexed{index,entries->pages[account to index+1]=entries}
+        providerBoundaries.keys.removeAll{it.first==account}
+        replacement.forEachIndexed{index,entries->
+            pages[account to index+1]=entries
+            providerBoundaries[account to index+1]=boundaries[index]
+        }
         indexed.remove(account)
         val tail=rawPages.last()
         next[account]=if(tail.length()>=FgTeraboxClient.pageSize())rawPages.size+1 else 0
@@ -471,7 +490,8 @@ internal fun NexusCloudMediaPane(
             gallerySelection=item.key
         }else if(item.mime.startsWith("video/")||item.mime.startsWith("audio/")){
             val queue=rows.filter{it.scope==item.scope&&it.mime.substringBefore('/')==item.mime.substringBefore('/')}
-            NexusFileOpen.openPlaybackQueue(activity,queue.map{it.playbackItem()},queue.indexOf(item),position)
+            NexusFileOpen.openPlaybackQueue(activity,queue.map{it.playbackItem()},queue.indexOf(item),position,
+                directory.playbackCursor(item,path,query))
         }else onOpen(item.uri,item.mime,item.name,-1)
     }
     fun details(item: CloudMedia) { NexusFileDetails.show(activity, item.uri, item.mime, item.name) }
@@ -737,7 +757,8 @@ internal fun NexusCloudMediaPane(
                         !pager.isScrollInProgress && index == pager.settledPage
                     CloudVideo(item, cloudPreview(item, clients, previewDispatcher, book = false), active, onDetails = { details(item) }) { position ->
                         val queue = rows.filter { it.scope == item.scope && it.mime.startsWith("video/") }
-                        NexusFileOpen.openPlaybackQueue(activity, queue.map { it.playbackItem() }, queue.indexOf(item), position)
+                        NexusFileOpen.openPlaybackQueue(activity, queue.map { it.playbackItem() }, queue.indexOf(item), position,
+                            directory.playbackCursor(item,path,query))
                     }
                 }
             }

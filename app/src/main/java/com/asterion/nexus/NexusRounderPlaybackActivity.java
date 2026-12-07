@@ -1,6 +1,7 @@
 package com.asterion.nexus;
 
 import android.app.Activity;
+import android.app.AlertDialog;
 import android.content.Intent;
 import android.graphics.Color;
 import android.net.Uri;
@@ -14,11 +15,22 @@ import com.openlocal.office.core.FgTeraboxDocumentsProvider;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.ThreadLocalRandom;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.HashSet;
 
 public final class NexusRounderPlaybackActivity extends Activity {
     private FgMediaPlayer player;
     private List<NexusFileOpen.PlaybackItem> queue = List.of();
     private int index;
+    private int anchorIndex;
+    private String queueToken;
+    private NexusCloudPlaybackCursor continuation;
+    private final ExecutorService queueIO=Executors.newSingleThreadExecutor();
+    private Future<?> pageWork;
+    private AlertDialog pageDialog;
+    private int pageGeneration;
     private boolean resumed;
     private boolean resumeAfterPause;
     private long lastSavedOffset = -1L;
@@ -47,17 +59,36 @@ public final class NexusRounderPlaybackActivity extends Activity {
         NexusFileOpen.PlaybackItem single = new NexusFileOpen.PlaybackItem(
             uri, type == null ? "video/*" : type, label == null ? "Media" : label,
             selectedIdentity==null||selectedIdentity.isBlank()?uri.toString():selectedIdentity);
-        NexusPlaybackQueueStore.Snapshot snapshot=NexusPlaybackQueueStore.read(this,
-            intent.getStringExtra("playback_queue_token"),single);
+        queueToken=state!=null?state.getString("queue_token",intent.getStringExtra("playback_queue_token")):
+            intent.getStringExtra("playback_queue_token");
+        NexusPlaybackQueueStore.Snapshot snapshot=NexusPlaybackQueueStore.read(this,queueToken,single);
         queue=snapshot!=null?snapshot.items():readQueue(intent,single);
+        continuation=snapshot!=null?snapshot.continuation():null;
+        if(snapshot==null)queueToken=null;
         int first=snapshot!=null?snapshot.index():intent.getIntExtra("playback_queue_index",0);
-        index=Math.max(0,Math.min(first,queue.size()-1));
+        anchorIndex=Math.max(0,Math.min(first,queue.size()-1));
+        index=anchorIndex;
         boolean restored=false;
         if(state!=null){
             String identity=state.getString("queue_identity");
             if(identity!=null){
                 for(int i=0;i<queue.size();i++)if(identity.equals(queue.get(i).identity())){
                     index=i;restored=true;break;
+                }
+                // Cache pressure may evict an extended queue between process
+                // death and recreation. Never apply its offset to another file.
+                if(!restored){
+                    String savedUri=state.getString("queue_uri");
+                    String savedMime=state.getString("queue_mime");
+                    String savedName=state.getString("queue_name");
+                    if(savedUri!=null&&savedMime!=null&&savedName!=null&&
+                       (savedMime.startsWith("video/")||savedMime.startsWith("audio/"))){
+                        Uri current=Uri.parse(savedUri);
+                        if("content".equals(current.getScheme())){
+                            queue=List.of(new NexusFileOpen.PlaybackItem(current,savedMime,savedName,identity));
+                            index=anchorIndex=0;continuation=null;queueToken=null;restored=true;
+                        }
+                    }
                 }
             }else{
                 int saved=state.getInt("queue_position",first);
@@ -97,9 +128,9 @@ public final class NexusRounderPlaybackActivity extends Activity {
         lastSavedDuration = -1L;
         long offset = start >= 0 ? start : resumePosition(item);
         player = new FgMediaPlayer(this, item.uri(), item.name(), !item.mime().startsWith("audio/"),
-            this::finish, queue.size() > 1 ? this::navigate : null,
+            this::finish, hasQueueNavigation() ? this::navigate : null,
             () -> NexusFileDetails.show(this, item.uri(), item.mime(), item.name()),Math.max(0L,offset),
-            queue.size()>1?this::continueAfterEnd:null,initiallyPlaying);
+            hasQueueNavigation()?this::continueAfterEnd:null,initiallyPlaying);
         setContentView(player.getView());
     }
 
@@ -108,23 +139,104 @@ public final class NexusRounderPlaybackActivity extends Activity {
         if(resumed)navigate(direction,shuffle,true);
     }
     private void navigate(int direction, boolean shuffle) {navigate(direction,shuffle,false);}
+    private boolean hasQueueNavigation(){return queue.size()>1||continuation!=null;}
     private void navigate(int direction, boolean shuffle,boolean completed) {
-        if (queue.size() <= 1 || isFinishing() || isDestroyed()) return;
-        int destination = index + direction;
-        if (shuffle) {
-            destination = ThreadLocalRandom.current().nextInt(queue.size() - 1);
-            if (destination >= index) destination++;
-        }
-        if (destination < 0 || destination >= queue.size()) {
-            Toast.makeText(this, "End of this queue", Toast.LENGTH_SHORT).show();
+        if (isFinishing() || isDestroyed() || pageWork!=null) return;
+        if(continuation!=null&&(shuffle||index+direction>=queue.size())){
+            extendQueue(direction,shuffle,completed);
             return;
         }
+        int destination=index+direction;
+        if(shuffle&&queue.size()>1){
+            destination=ThreadLocalRandom.current().nextInt(queue.size()-1);
+            if(destination>=index)destination++;
+        }else if(shuffle)destination=-1;
+        if(destination<0||destination>=queue.size()){
+            Toast.makeText(this,"End of this queue",Toast.LENGTH_SHORT).show();
+            return;
+        }
+        if(destination==index)return;
         saveProgress();
         player.close();
         index = destination;
         // Automatic continuation starts the next original at its beginning;
         // manual navigation retains the previously confirmed resume position.
         open(completed?0L:-1L);
+    }
+
+    private void extendQueue(int direction,boolean shuffle,boolean completed){
+        final NexusCloudPlaybackCursor cursor=continuation;
+        if(cursor==null)return;
+        final List<NexusFileOpen.PlaybackItem> original=queue;
+        final int anchor=anchorIndex,request=++pageGeneration;
+        final android.content.Context app=getApplicationContext();
+        pageDialog=new AlertDialog.Builder(this).setTitle(shuffle?"Finding media in this folder":"Loading next media")
+            .setMessage("Reading folder metadata only. Originals are not downloaded.")
+            .setNegativeButton("Stop",(dialog,which)->cancelPages()).create();
+        pageDialog.setOnCancelListener(dialog->cancelPages());
+        pageDialog.show();
+        pageWork=queueIO.submit(()->{
+            try{
+                ArrayList<NexusFileOpen.PlaybackItem> extended=new ArrayList<>(original);
+                HashSet<String> seen=new HashSet<>();
+                for(NexusFileOpen.PlaybackItem entry:original)seen.add(entry.uri().toString());
+                NexusCloudPlaybackCursor next=cursor;
+                int pages=0;
+                while(next!=null&&(shuffle||extended.size()==original.size())){
+                    if(Thread.currentThread().isInterrupted())throw new java.io.InterruptedIOException();
+                    NexusCloudPlaybackCursor.Page loaded=next.read(app);
+                    for(NexusFileOpen.PlaybackItem entry:loaded.getItems()){
+                        if(!seen.add(entry.uri().toString()))
+                            throw new java.io.IOException("Folder listing changed; reopen the folder to preserve playback order");
+                        extended.add(entry);
+                    }
+                    next=loaded.getNext();
+                    final int count=++pages,media=extended.size();
+                    if(count==1||count%4==0)handler.post(()->{
+                        if(request==pageGeneration&&pageDialog!=null)
+                            pageDialog.setMessage(count+" additional metadata pages · "+media+" media files");
+                    });
+                    // A finite cancellable chunk keeps a pathological catalogue
+                    // from monopolizing a worker. Persist the exact next cursor.
+                    if(pages>=128)break;
+                }
+                if(Thread.currentThread().isInterrupted())throw new java.io.InterruptedIOException();
+                final List<NexusFileOpen.PlaybackItem> saved=List.copyOf(extended);
+                final NexusCloudPlaybackCursor tail=next;
+                final String token=NexusPlaybackQueueStore.writeSnapshot(app,saved,anchor,tail);
+                handler.post(()->{
+                    if(request!=pageGeneration||isDestroyed()||isFinishing())return;
+                    finishPages();
+                    queue=saved;continuation=tail;queueToken=token;
+                    getIntent().putExtra("playback_queue_token",token);
+                    if(!resumed)return;
+                    if((shuffle&&continuation!=null)||(queue.size()==original.size()&&continuation!=null)){
+                        // Explicit continuation avoids pretending a partial
+                        // catalogue is the entire random population.
+                        Toast.makeText(this,"More folder pages remain. Select Next or Random again to continue.",
+                            Toast.LENGTH_LONG).show();
+                    }else navigate(direction,shuffle,completed);
+                });
+            }catch(Exception failure){
+                handler.post(()->{
+                    if(request!=pageGeneration||isDestroyed()||isFinishing())return;
+                    finishPages();
+                    new AlertDialog.Builder(this).setTitle("Folder continuation unavailable")
+                        .setMessage(failure.getMessage()==null?"Could not read the next page":failure.getMessage())
+                        .setNegativeButton("Close",null).setPositiveButton("Retry",(dialog,which)->
+                            navigate(direction,shuffle,completed)).show();
+                });
+            }
+        });
+    }
+    private void finishPages(){
+        pageWork=null;
+        if(pageDialog!=null){pageDialog.dismiss();pageDialog=null;}
+    }
+    private void cancelPages(){
+        pageGeneration++;
+        if(pageWork!=null)pageWork.cancel(true);
+        finishPages();
     }
 
     private String retainedSha(Uri uri) {
@@ -186,6 +298,7 @@ public final class NexusRounderPlaybackActivity extends Activity {
 
     @Override public void onPause() {
         resumed=false;
+        cancelPages();
         resumeAfterPause=player!=null&&player.playbackRequested();
         handler.removeCallbacks(checkpoint);
         saveProgress();
@@ -196,7 +309,14 @@ public final class NexusRounderPlaybackActivity extends Activity {
     @Override public void onSaveInstanceState(Bundle state) {
         super.onSaveInstanceState(state);
         state.putInt("queue_position", index);
-        if(!queue.isEmpty())state.putString("queue_identity",queue.get(index).identity());
+        if(queueToken!=null)state.putString("queue_token",queueToken);
+        if(!queue.isEmpty()){
+            NexusFileOpen.PlaybackItem current=queue.get(index);
+            state.putString("queue_identity",current.identity());
+            state.putString("queue_uri",current.uri().toString());
+            state.putString("queue_mime",current.mime());
+            state.putString("queue_name",current.name());
+        }
         // Rotation may preserve the in-flight request as transient session
         // intent; the durable resume record above remains confirmed only.
         if(player!=null){
@@ -206,6 +326,7 @@ public final class NexusRounderPlaybackActivity extends Activity {
     }
 
     @Override public void onDestroy() {
+        cancelPages();queueIO.shutdownNow();
         handler.removeCallbacks(checkpoint);
         if (player != null) player.close();
         super.onDestroy();

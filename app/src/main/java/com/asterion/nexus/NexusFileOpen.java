@@ -56,6 +56,10 @@ public final class NexusFileOpen {
 
     /** Preserve the loaded selection without putting an unbounded queue in Binder. */
     public static void openPlaybackQueue(Activity activity, List<PlaybackItem> files, int index, long positionMs) {
+        openPlaybackQueue(activity,files,index,positionMs,null);
+    }
+    public static void openPlaybackQueue(Activity activity,List<PlaybackItem> files,int index,long positionMs,
+                                         NexusCloudPlaybackCursor continuation) {
         if (index < 0 || index >= files.size()) throw new IllegalArgumentException("Playback selection missing");
         int start = Math.max(0, index - 24);
         int end = Math.min(files.size(), index + 25);
@@ -81,11 +85,12 @@ public final class NexusFileOpen {
             .putStringArrayListExtra("playback_names", names)
             .putStringArrayListExtra("playback_ids", identities);
         List<PlaybackItem> snapshot=List.copyOf(files);
-        NexusPlaybackQueueStore.persist(activity.getApplicationContext(),snapshot,index,token->{
+        NexusPlaybackQueueStore.persist(activity.getApplicationContext(),snapshot,index,continuation,token->{
             if(activity.isFinishing()||activity.isDestroyed())return;
             if(token!=null)intent.putExtra("playback_queue_token",token);
-            else if(snapshot.size()>49)android.widget.Toast.makeText(activity,
-                "Full queue unavailable; opening nearby items",android.widget.Toast.LENGTH_SHORT).show();
+            else if(snapshot.size()>49||continuation!=null)android.widget.Toast.makeText(activity,
+                "Folder queue could not be retained; reopen the folder to continue",
+                android.widget.Toast.LENGTH_LONG).show();
             intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
             activity.startActivity(intent);
         });

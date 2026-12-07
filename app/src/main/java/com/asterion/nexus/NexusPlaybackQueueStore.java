@@ -22,13 +22,17 @@ final class NexusPlaybackQueueStore {
     private static final long RETENTION_MS=14L*24*60*60*1000;
     private static final long TOTAL_BYTES=64L*1024*1024;
     private static final ExecutorService IO=Executors.newSingleThreadExecutor();
-    record Snapshot(List<NexusFileOpen.PlaybackItem> items,int index){}
+    record Snapshot(List<NexusFileOpen.PlaybackItem> items,int index,NexusCloudPlaybackCursor continuation){}
     private static File directory(Context context){return new File(context.getCacheDir(),"nexus-playback-queues");}
     static void persist(Context context,List<NexusFileOpen.PlaybackItem> items,int index,Consumer<String> complete){
+        persist(context,items,index,null,complete);
+    }
+    static void persist(Context context,List<NexusFileOpen.PlaybackItem> items,int index,
+                        NexusCloudPlaybackCursor continuation,Consumer<String> complete){
         Context app=context.getApplicationContext();
         IO.execute(()->{
             String token=null;
-            try{token=write(app,items,index);}catch(Exception unavailable){}
+            try{token=writeSnapshot(app,items,index,continuation);}catch(Exception unavailable){}
             final String result=token;
             new Handler(Looper.getMainLooper()).post(()->complete.accept(result));
         });
@@ -38,7 +42,8 @@ final class NexusPlaybackQueueStore {
             &&!item.identity().isBlank()&&"content".equals(item.uri().getScheme())
             &&(item.mime().startsWith("video/")||item.mime().startsWith("audio/"));
     }
-    private static String write(Context context,List<NexusFileOpen.PlaybackItem> items,int index)throws Exception{
+    static synchronized String writeSnapshot(Context context,List<NexusFileOpen.PlaybackItem> items,int index,
+                                             NexusCloudPlaybackCursor continuation)throws Exception{
         if(index<0||index>=items.size())throw new IOException("Invalid queue");
         File dir=directory(context);
         if(!dir.isDirectory()&&!dir.mkdirs())throw new IOException("Queue directory unavailable");
@@ -51,8 +56,9 @@ final class NexusPlaybackQueueStore {
             rows.put(new JSONObject().put("uri",item.uri().toString()).put("mime",item.mime())
                 .put("name",item.name()).put("identity",item.identity()));
         }
-        byte[] bytes=new JSONObject().put("version",1).put("index",index).put("items",rows)
-            .toString().getBytes(StandardCharsets.UTF_8);
+        JSONObject snapshot=new JSONObject().put("version",2).put("index",index).put("items",rows);
+        if(continuation!=null)snapshot.put("continuation",continuation.encode());
+        byte[] bytes=snapshot.toString().getBytes(StandardCharsets.UTF_8);
         if(bytes.length>MAX_BYTES)throw new IOException("Queue snapshot exceeds cache limit");
         File[] retained=dir.listFiles(file->file.isFile()&&file.getName().endsWith(".json"));
         if(retained!=null){
@@ -79,7 +85,8 @@ final class NexusPlaybackQueueStore {
             byte[] raw=new AtomicFile(file).readFully();
             if(raw.length>MAX_BYTES)return null;
             JSONObject root=new JSONObject(new String(raw,StandardCharsets.UTF_8));
-            if(root.getInt("version")!=1)return null;
+            int version=root.getInt("version");
+            if(version!=1&&version!=2)return null;
             JSONArray rows=root.getJSONArray("items");
             int index=root.getInt("index");
             if(index<0||index>=rows.length())return null;
@@ -93,7 +100,9 @@ final class NexusPlaybackQueueStore {
             }
             if(!selected.uri().equals(items.get(index).uri())||!selected.identity().equals(items.get(index).identity()))return null;
             file.setLastModified(System.currentTimeMillis());
-            return new Snapshot(List.copyOf(items),index);
+            NexusCloudPlaybackCursor cursor=version==2&&root.has("continuation")?
+                NexusCloudPlaybackCursor.decode(root.getString("continuation")):null;
+            return new Snapshot(List.copyOf(items),index,cursor);
         }catch(Exception unavailable){return null;}
     }
 }
