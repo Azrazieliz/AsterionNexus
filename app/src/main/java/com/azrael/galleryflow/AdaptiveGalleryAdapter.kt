@@ -26,20 +26,26 @@ internal class AdaptiveGalleryAdapter(private val context: Context) : SourceAdap
     fun catalog(
         seed: String,
         page: String? = null,
+        requestedArea:String?=null,
         progress: (String) -> Unit = {}
-    ): IndexedCatalog = catalogInternal(seed, page, { !Thread.currentThread().isInterrupted }, progress)
+    ): IndexedCatalog = catalogInternal(seed,page,{!Thread.currentThread().isInterrupted},progress,requestedArea)
 
     private fun catalogInternal(
         seed: String,
         page: String?,
         checkpoint: () -> Boolean,
-        progress: (String) -> Unit
+        progress: (String) -> Unit,
+        requestedArea:String?=null
     ): IndexedCatalog {
         val canonical = AdaptiveProviderUrl.parse(seed)?.toString()
             ?: throw AdapterException("Enter a public HTTPS provider URL")
         val id = entityId(canonical)
         val snapshot = AdaptiveRecipeHistory.read(context, id)
-        val engine = engine(canonical, checkpoint)
+        val registered=com.azrael.pixivdumpsync.SourceIndexDb(context).use{db->
+            db.sources().firstOrNull{it.url==canonical&&it.adapter=="adaptive"}?.area
+        }
+        val area=requestedArea?:registered
+        val engine=engine(canonical,checkpoint,area)
         progress(if (snapshot == null) "Discovering publisher structure" else "Checking saved provider procedure")
         val address = page ?: canonical
         val result = engine.catalog(address, snapshot.candidates(), progress)
@@ -72,20 +78,23 @@ internal class AdaptiveGalleryAdapter(private val context: Context) : SourceAdap
     override fun fetchGallery(gallery: GalleryRef): Pair<GalleryMeta, List<MediaRef>> {
         val snapshot = AdaptiveRecipeHistory.read(context, gallery.entityStableId)
             ?: throw AdapterException("Provider discovery has not been verified")
-        val engine = engine(snapshot.seed, SyncControl::checkpoint)
-        val admitted=com.azrael.pixivdumpsync.SourceIndexDb(context).use{db->
-            db.admittedAdaptiveItems(snapshot.seed,listOf(gallery.canonicalUrl)).singleOrNull()
+        val (registered,admitted)=com.azrael.pixivdumpsync.SourceIndexDb(context).use{db->
+            db.sources().firstOrNull{it.url==snapshot.seed&&it.adapter=="adaptive"}?.area to
+                db.admittedAdaptiveItems(snapshot.seed,listOf(gallery.canonicalUrl)).singleOrNull()
         }
+        val area=registered?:throw AdapterException("Provider module is not registered")
+        if(admitted!=null)check(admitted.area==area){"Original does not belong to this provider module"}
+        val engine=engine(snapshot.seed,SyncControl::checkpoint,area)
         // Explicit and historical selections must use the exact registered
         // content family. Do not repair a book selection into an image.
-        val eligible=if(admitted==null)snapshot.candidates() else snapshot.candidates().filter{
-            com.azrael.pixivdumpsync.AdaptiveProviderRouting.area(it.kind,it.fileArea)==admitted.area&&
-                com.azrael.pixivdumpsync.AdaptiveProviderRouting.itemKind(it.kind)==admitted.kind
+        val eligible=snapshot.candidates().filter{
+            com.azrael.pixivdumpsync.AdaptiveProviderRouting.accepts(area,it.kind,it.fileArea)&&
+                (admitted==null||com.azrael.pixivdumpsync.AdaptiveProviderRouting.itemKind(it.kind)==admitted.kind)
         }
         check(eligible.isNotEmpty()){"No saved extraction procedure for the selected content module"}
         val album = engine.album(snapshot.seed, gallery.canonicalUrl,eligible)
-        if(admitted!=null)check(com.azrael.pixivdumpsync.AdaptiveProviderRouting.area(
-                album.recipe.kind,album.recipe.fileArea)==admitted.area&&
+        if(admitted!=null)check(com.azrael.pixivdumpsync.AdaptiveProviderRouting.accepts(
+                area,album.recipe.kind,album.recipe.fileArea)&&
             com.azrael.pixivdumpsync.AdaptiveProviderRouting.itemKind(album.recipe.kind)==admitted.kind){
             "Selected original changed content family; refresh the provider catalogue"
         }
@@ -103,13 +112,14 @@ internal class AdaptiveGalleryAdapter(private val context: Context) : SourceAdap
             MediaRef(source, digest(gallery.stableId + "|" + identity), gallery.stableId,
                 index, candidate.url, identity, candidate.page, original.mime, candidate.kind,
                 provider = publicationHost, expectedOriginalWidth = original.width,
-                expectedOriginalHeight = original.height, expectedOriginalBytes = original.expectedBytes)
+                expectedOriginalHeight=original.height,expectedOriginalBytes=original.expectedBytes,
+                publicationArea=area)
         }
         return meta to media
     }
 
-    private fun engine(seed: String, checkpoint: () -> Boolean) = AdaptiveProviderEngine(
-        AdaptiveProviderTransport(context, seed, checkpoint)
+    private fun engine(seed:String,checkpoint:()->Boolean,area:String?)=AdaptiveProviderEngine(
+        AdaptiveProviderTransport(context,seed,checkpoint),area
     ) { AdaptiveProviderUrl.sameProvider(seed, it) }
 
     companion object {

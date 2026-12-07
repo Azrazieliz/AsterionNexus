@@ -27,7 +27,7 @@ import java.io.File
 internal object NexusAdaptiveProviderSimulation {
     fun live(context: Context, status: (String) -> Unit) {
         val source = "https://commons.wikimedia.org/wiki/File:NASA-Apollo8-Dec24-Earthrise.jpg"
-        val found = AdaptiveProviderActions.enroll(context, source, status)
+        val found = AdaptiveProviderActions.enroll(context,source,"ARTWORK",status)
         val card = found.entries.single { it.url == source }
         val providerId = AdaptiveGalleryAdapter.entityId(source)
         check(SourceIndexDb(context).use { db -> db.sources().any { it.url == source && it.adapter == "adaptive" } })
@@ -172,25 +172,17 @@ internal object NexusAdaptiveProviderSimulation {
                 check(db.sources().single{it.url==seed}.area=="BOOKS")
                 check(db.adaptiveBrowsePage(seed,"BOOKS",0,25).single().url==first)
                 check(db.adaptiveBrowsePage(seed,"ARTWORK",0,25).isEmpty())
-                val model=seed+"model"
-                check(db.commitAdaptivePage(seed,"Book provider","ASSETS",listOf(item(model,"ASSETS")),
-                    history=SourceIndexDb.AdaptiveHistoryStep(registered.historyEpoch,next,null),
-                    allowAdditionalAreas=true))
+                val nextBook=seed+"next-book"
+                check(db.commitAdaptivePage(seed,"Book provider","BOOKS",listOf(item(nextBook)),
+                    history=SourceIndexDb.AdaptiveHistoryStep(registered.historyEpoch,next,null)))
                 check(db.sources().single{it.url==seed}.let{it.area=="BOOKS"&&it.historyComplete})
-                check(db.sourcesForArea("ASSETS").count{it.url==seed}==1)
-                check(db.adaptiveBrowsePage(seed,"BOOKS",0,25).single().url==first)
-                check(db.adaptiveBrowsePage(seed,"ASSETS",0,25).single().url==model)
-                check(db.adaptiveModuleCounts().getValue(seed)==mapOf("BOOKS" to 1,"ASSETS" to 1))
+                check(db.sourcesForArea("ASSETS").none{it.url==seed})
                 val work=db.pendingAdaptiveAcquisition(seed,10)
-                check(work.map{it.url}==listOf(first,model))
+                check(work.map{it.url}==listOf(first,nextBook))
                 check(db.acknowledgeAdaptiveAcquisition(seed,work.first()))
-                check(db.pendingAdaptiveAcquisition(seed,10).single().url==model)
-                // A new record sorts before existing ones in the publisher
-                // catalogue, but never changes the durable acquisition order.
                 val fresh=seed+"000-new-book"
-                check(db.commitAdaptivePage(seed,"Book provider","BOOKS",listOf(item(fresh)),
-                    allowAdditionalAreas=true))
-                check(db.pendingAdaptiveAcquisition(seed,10).map{it.url}==listOf(model,fresh))
+                check(db.commitAdaptivePage(seed,"Book provider","BOOKS",listOf(item(fresh))))
+                check(db.pendingAdaptiveAcquisition(seed,10).map{it.url}==listOf(nextBook,fresh))
                 check(!db.acknowledgeAdaptiveAcquisition(seed,work.first()))
             }finally{
                 db.writableDatabase.delete("adaptive_acquisition","source=?",arrayOf(seed))

@@ -394,7 +394,7 @@ class SourceIndexDb(context:Context):
                 throw IllegalStateException("Provider page belongs to a different content module; retained ownership unchanged")
             // Existing adaptive registrations have one physical identity and
             // history cursor. The primary area is not a blanket item label.
-            val promotedProvider=state.adapter!="adaptive"
+            val promotedProvider=state.adapter!="adaptive"||(register&&state.area!=area)
             if(promotedProvider){
                 // Old generic offsets or differently classified history
                 // cannot be resumed as the verified provider's page cursor.
@@ -513,7 +513,7 @@ class SourceIndexDb(context:Context):
         readableDatabase.rawQuery("""SELECT q.position,e.url,e.title FROM adaptive_acquisition q
             JOIN entries e ON e.source=q.source AND e.url=q.url
             JOIN sources s ON s.url=q.source AND s.adapter='adaptive'
-            WHERE q.source=? AND q.attempted=0 AND e.discovery_only=0
+            WHERE q.source=? AND q.attempted=0 AND e.area=s.area AND e.discovery_only=0
               AND e.kind IN ('provider_album','provider_video','provider_file')
             ORDER BY q.position LIMIT ?""",arrayOf(source,limit.coerceIn(1,100).toString())).use{c->
             while(c.moveToNext())rows+=AdaptiveAcquisitionRow(c.getLong(0),c.getString(1),c.getString(2))
@@ -545,9 +545,7 @@ class SourceIndexDb(context:Context):
     internal fun sourcesForArea(area:String?):List<IndexedSource>{
         val all=sources()
         if(area==null||area=="ALL")return all
-        val membership=adaptiveModuleCounts()
-        return all.filter{it.area==area||
-            (it.adapter==AdaptiveProviderActions.ADAPTER&&membership[it.url]?.containsKey(area)==true)}
+        return all.filter{it.area==area}
     }
 
     fun update(url:String,cursor:String?,error:String?,count:Int,
@@ -2187,8 +2185,7 @@ object SourceIndex {
     internal fun adaptiveAreas(context:Context):Set<String> = SourceIndexDb(context).use{db->
         val active=db.sources().filter{it.adapter==AdaptiveProviderActions.ADAPTER&&
             !ProviderRetirement.isRetired(it.url)}
-        val membership=db.adaptiveModuleCounts()
-        active.flatMap{listOf(it.area)+membership[it.url].orEmpty().keys}.toSet()
+        active.map{it.area}.toSet()
     }
     data class NexusBrowsePage(val entries:List<IndexedItem>,val hasMore:Boolean)
     /** A raw look-ahead row prevents "Next" from opening a known empty page.

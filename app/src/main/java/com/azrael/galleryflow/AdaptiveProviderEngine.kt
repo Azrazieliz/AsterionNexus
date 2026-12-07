@@ -57,16 +57,22 @@ internal interface AdaptiveEvidence {
  */
 internal class AdaptiveProviderEngine(
     private val evidence: AdaptiveEvidence,
+    private val requestedArea:String?=null,
     private val sameProvider: (String) -> Boolean
 ) {
+    private fun allowed(recipe:AdaptiveRecipe):Boolean=
+        requestedArea==null||com.azrael.pixivdumpsync.AdaptiveProviderRouting.accepts(
+            requestedArea,recipe.kind,recipe.fileArea)
+
     fun catalog(
         address: String,
         saved: List<AdaptiveRecipe>,
         progress: (String) -> Unit = {}
     ): AdaptiveCatalog {
         val page = evidence.page(address)
-        val attempted = findCatalog(page, saved, progress)
-            ?: evidence.rendered(page.location())?.let { findCatalog(it, saved, progress) }
+        val eligible=saved.filter(::allowed)
+        val attempted = findCatalog(page,eligible,progress)
+            ?: evidence.rendered(page.location())?.let { findCatalog(it,eligible,progress) }
         return attempted ?: throw AdapterException(
             "No catalog or selected media route could be verified. " +
                 "The provider may require a connected session or an explicitly marked original.")
@@ -80,7 +86,7 @@ internal class AdaptiveProviderEngine(
         val page = evidence.page(address)
         var incomplete: CandidateCountMismatch? = null
         fun verifyAlbum(document: Document): AdaptiveAlbum? = try {
-            findAlbum(root, document, saved)
+            findAlbum(root,document,saved.filter(::allowed))
         } catch (failure: CandidateCountMismatch) {
             incomplete = failure
             null
@@ -109,18 +115,6 @@ internal class AdaptiveProviderEngine(
             renderedDetails[card.url]?.let { yield(it) }
         }
         val title = title(page)
-        val selectors=(saved.mapNotNull{it.listingSelector}+listingSelectors(page)).distinct()
-        val groups=selectors.associateWith{cards(page,it)}.filterValues{it.isNotEmpty()}
-        val universe=groups.values.flatten().distinctBy{it.url}
-        if(universe.size>MAX_INDEXED_CARDS)
-            throw AdapterException("Provider catalogue exceeds the indexable page limit; no completion recorded")
-        val partitions=mutableListOf<AdaptiveCatalog>()
-        fun remember(selector:String,recipe:AdaptiveRecipe,rows:List<AdaptiveCard>,samples:Int):AdaptiveCatalog?{
-            val result=AdaptiveCatalog(title,recipe.copy(listingSelector=selector),rows,next(page),samples)
-            if(rows.size==universe.size)return result
-            partitions+=result
-            return null
-        }
         progress("Testing publisher media")
         for (recipe in saved) {
             val selector = recipe.listingSelector
@@ -128,58 +122,24 @@ internal class AdaptiveProviderEngine(
                 if (findVerified(page, recipe) != null)
                     return AdaptiveCatalog(title, recipe, listOf(AdaptiveCard(page.location(), title)), null, 1)
             } else {
-                val cards = groups[selector].orEmpty()
+                val cards = cards(page, selector)
                 val samples = sample(cards)
                 if (samples.isNotEmpty() && samples.all { card ->
                         detail(card).any { findVerified(it, recipe) != null }
                     })
-                    remember(selector,recipe,cards,samples.size)?.let{return it}
+                    return AdaptiveCatalog(title, recipe, cards, next(page), samples.size)
             }
         }
-        for ((selector,cards) in groups) {
-            if(partitions.any{it.recipe.listingSelector==selector})continue
+        for (selector in listingSelectors(page)) {
+            val cards = cards(page, selector)
             val samples = sample(cards)
             if (samples.isEmpty()) continue
             val recipe = detail(samples.first()).flatMap(::learnOriginal).firstOrNull { candidate ->
                 samples.drop(1).all { card -> detail(card).any { findVerified(it, candidate) != null } }
             } ?: continue
-            // A verified catalogue may acquire new content families, but
-            // an existing single-item recipe must never be replaced by an
-            // unrelated catalogue or cover.
-            if(saved.isNotEmpty()&&saved.all{it.listingSelector==null})continue
-            remember(selector,recipe,cards,samples.size)?.let{return it}
-        }
-        if(universe.isNotEmpty()&&(saved.isEmpty()||saved.any{it.listingSelector!=null})){
-            // Separate publisher sections may use different extraction
-            // procedures. Only admit the union if every record is covered
-            // unambiguously. Small heterogeneous sections are resolved
-            // individually rather than inheriting the first sample's type.
-            val routes=linkedMapOf<String,AdaptiveRecipe>()
-            val ambiguous=hashSetOf<String>()
-            for(partition in partitions.sortedBy{it.entries.size}){
-                for(card in partition.entries){
-                    val old=routes[card.url]
-                    if(old==null)routes[card.url]=partition.recipe
-                    else if(old.kind!=partition.recipe.kind||old.fileArea!=partition.recipe.fileArea)
-                        ambiguous.add(card.url)
-                }
-            }
-            val unresolved=universe.filter{it.url !in routes||it.url in ambiguous}
-            for(card in unresolved){
-                val recipe=detail(card).flatMap(::learnOriginal).firstOrNull()
-                    ?:break
-                val selector=groups.entries.firstOrNull{(_,rows)->rows.any{it.url==card.url}}?.key
-                    ?:break
-                routes[card.url]=recipe.copy(listingSelector=selector)
-                ambiguous.remove(card.url)
-            }
-            if(routes.size==universe.size&&ambiguous.isEmpty()){
-                val primary=routes.getValue(universe.first().url)
-                return AdaptiveCatalog(title,primary,universe,next(page),detailPages.size,routes)
-            }
-            // Never replace an unresolved listing with a single banner
-            // original or claim a verified subset constitutes the page.
-            return null
+            if (saved.isNotEmpty() && saved.none { it.kind == recipe.kind && it.fileArea == recipe.fileArea }) continue
+            return AdaptiveCatalog(title, recipe.copy(listingSelector = selector),
+                cards, next(page), samples.size)
         }
         // A catalog that has changed must still be a catalog. An unrelated
         // cover or video on the new home page must never replace its recipe.
@@ -218,11 +178,12 @@ internal class AdaptiveProviderEngine(
             }
             entries.firstOrNull { it.url != page.location() }?.let { detailPage(it.url) }
         }
-        for (raw in candidateRules(page)) {
+        for (raw in candidateRules(page).filter(::allowed)) {
             val candidate=if(raw.kind==MediaKind.FILE&&raw.fileArea==null){
                 val verified=findVerified(page,raw)?:continue
                 raw.copy(fileArea=verified.candidate.fileFormat?.area)
             }else raw
+            if(!allowed(candidate))continue
             if (saved.isNotEmpty() && saved.none { it.kind == candidate.kind && it.fileArea == candidate.fileArea }) continue
             if (corroborating != null && findVerified(corroborating, candidate) == null) continue
             // A replacement detail selector from only one unusual album
@@ -288,7 +249,7 @@ internal class AdaptiveProviderEngine(
     }
 
     private fun sample(cards: List<AdaptiveCard>): List<AdaptiveCard> =
-        if(cards.size<=16)cards else listOf(cards.first(),cards[cards.size/2],cards.last())
+        if(cards.size<=2)cards else listOf(cards.first(),cards[cards.size/2],cards.last())
 
     private fun findVerified(page: Document, rule: AdaptiveRecipe): AdaptiveOriginal? {
         val candidates=originals(page,rule)
@@ -302,10 +263,11 @@ internal class AdaptiveProviderEngine(
     }
 
     private fun learnOriginal(page: Document): Sequence<AdaptiveRecipe> =
-        candidateRules(page).mapNotNull{rule->
+        candidateRules(page).filter(::allowed).mapNotNull{rule->
             val verified=findVerified(page,rule)?:return@mapNotNull null
-            if(rule.kind==MediaKind.FILE)rule.copy(fileArea=verified.candidate.fileFormat?.area)
-            else rule
+            val learned=if(rule.kind==MediaKind.FILE)rule.copy(fileArea=verified.candidate.fileFormat?.area)
+                else rule
+            learned.takeIf(::allowed)
         }
 
     private fun candidateRules(page: Document): Sequence<AdaptiveRecipe> = sequence {
@@ -317,7 +279,7 @@ internal class AdaptiveProviderEngine(
             // from the evidence and allow a fallback to a cover image.
             if(declarations.none{it.size>1}&&hints.map{it.area}.distinct().size==1)
                 yield(AdaptiveRecipe(null,FILE_LINKS,MediaKind.FILE,hints.first().area))
-            return@sequence
+            if(requestedArea !in setOf("VIDEOS","ADULT","HENTAI"))return@sequence
         }
         if(links.any{it.hasAttr("download")||it.hasAttr("data-download-url")||
             it.hasAttr("data-file-url")||it.attr("rel")=="original"})
@@ -334,7 +296,9 @@ internal class AdaptiveProviderEngine(
         if (page.selectFirst(EXPLICIT_LINKS) != null)
             yield(AdaptiveRecipe(null, EXPLICIT_LINKS, MediaKind.IMAGE))
         for (kind in listOf(MediaKind.ARCHIVE, MediaKind.VIDEO)) {
-            val selector = if (kind == MediaKind.VIDEO) "video, a[download][href]" else "a[download][href], a[rel=original][href]"
+            val selector = if (kind == MediaKind.VIDEO)
+                "video, a[download][href], a[rel~=original][href], a[data-download-url], button[data-download-url]"
+                else "a[download][href], a[rel=original][href]"
             yield(AdaptiveRecipe(null, selector, kind))
         }
     }
@@ -397,7 +361,7 @@ internal class AdaptiveProviderEngine(
         // silently acquire the cover of a newly published specialist file.
         val declarations=page.select(FILE_LINKS).asSequence()
             .filterNot(::ignored).map{fileHints(it,url)}.filter{it.isNotEmpty()}.toList()
-        if(declarations.isNotEmpty()){
+        if(declarations.isNotEmpty()&&rule.kind!=MediaKind.VIDEO){
             if(rule.kind!=MediaKind.FILE||declarations.any{it.size>1})return emptyList()
             val areas=declarations.flatten().map{it.area}.distinct()
             if(areas.size!=1||rule.fileArea!=null&&rule.fileArea!=areas.single())return emptyList()
@@ -416,7 +380,7 @@ internal class AdaptiveProviderEngine(
                         val variants = if (node.normalName() == "video")
                             (listOf(node) + node.select("source[src]")).mapNotNull { source ->
                                 video(source, source.attr("src"), url)
-                            } else listOfNotNull(video(node, node.attr("href"), url))
+                            } else listOfNotNull(video(node,fileLink(node),url))
                         variants.distinctBy { it.url }.singleOrNull()
                     }
                 }
@@ -452,7 +416,10 @@ internal class AdaptiveProviderEngine(
     private fun video(node: Element, link: String, page: String): AdaptiveCandidate? =
         media(link, page, MediaKind.VIDEO)?.takeIf {
             VIDEO.containsMatchIn(URI(it.url).path.orEmpty()) ||
-                node.attr("type").substringBefore(';') in setOf("video/mp4", "video/webm", "video/quicktime")
+                node.attr("type").substringBefore(';') in setOf("video/mp4", "video/webm", "video/quicktime")||
+                requestedArea in setOf("VIDEOS","ADULT","HENTAI")&&
+                    (node.hasAttr("download")||node.hasAttr("data-download-url")||
+                        node.attr("rel").split(Regex("\\s+")).contains("original"))
         }
 
     private fun structuredImages(page: Document): List<AdaptiveCandidate> {
@@ -577,7 +544,7 @@ internal class AdaptiveProviderEngine(
         private const val MAX_INDEXED_CARDS = 12_000
         private const val EXPLICIT_LINKS = "a[download][href], a[rel~=original][href]"
         private const val FILE_LINKS = EXPLICIT_LINKS + ",main a[href],article a[href],main [data-download-url],article [data-file-url]"
-        private const val MAX_CATALOG_SAMPLES = 32
+        private const val MAX_CATALOG_SAMPLES = 8
         private const val MAX_ALBUM_PAGES = 20
         private const val MAX_ALBUM_ORIGINALS = 160
         private const val STRUCTURED = "script[type=application/ld+json]"

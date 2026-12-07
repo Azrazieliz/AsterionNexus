@@ -71,6 +71,7 @@ internal enum class AcquisitionModule(val title:String, val symbol:Int) {
         val primary:List<AcquisitionModule> get()=entries.filterNot{it in setOf(Video,Creators,Artwork,Audio,Sources)}
         fun forAdaptiveArea(area:String):AcquisitionModule?=when(area){
             "ARTWORK"->Artwork;"VIDEOS"->Video;"CREATORS"->Creators;"AUDIO"->Audio
+            "COSPLAY"->Cosplay;"ADULT"->AdultVideo;"HENTAI"->AnimatedVideo
             "BOOKS","COMICS"->Books;"GAMES"->Torrents;"ASSETS"->Assets
             else->null
         }

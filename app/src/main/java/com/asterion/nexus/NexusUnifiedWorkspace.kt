@@ -431,6 +431,7 @@ private fun NexusUnifiedSearch(
     var acquiring by remember{mutableStateOf(false)}
     var acquisitionStatus by remember{mutableStateOf("")}
     var providerCursor by remember{mutableStateOf<String?>(null)}
+    var providerArea by remember{mutableStateOf<String?>(null)}
     var activeSearch by remember{mutableStateOf<Job?>(null)}
     val generation=remember{AtomicInteger()}
     DisposableEffect(Unit){onDispose{generation.incrementAndGet();activeSearch?.cancel()}}
@@ -440,7 +441,8 @@ private fun NexusUnifiedSearch(
             val provider = hits.firstOrNull()?.origin
             val main = Handler(Looper.getMainLooper())
             val discovery = runInterruptible(Dispatchers.IO) {
-                if (page == 0) AdaptiveProviderActions.enroll(ctx, query) { phase ->
+                if(page==0)AdaptiveProviderActions.enroll(ctx,query,
+                    requireNotNull(providerArea){"Select a content module"}) { phase ->
                     main.post { if (token == generation.get()) status = phase }
                 } else AdaptiveProviderActions.next(ctx, requireNotNull(provider), requireNotNull(cursor))
             }
@@ -452,7 +454,7 @@ private fun NexusUnifiedSearch(
             searchPage = page
             completedQuery = query
             completedMode = mode
-            status = "${hits.map{it.area}.filter{it.isNotBlank()}.distinct().joinToString(" / ")} · ${hits.size} items · procedure v${discovery.revision} · ${discovery.verifiedSelections} tested"
+            status = "${discovery.area} · ${hits.size} originals indexed"
             return
         }
         val response=runInterruptible(Dispatchers.IO){AsterionSearchHub.searchForNexus(ctx as Activity,query,mode,page)}
@@ -526,12 +528,17 @@ private fun NexusUnifiedSearch(
             finally{if(token==generation.get())loading=false}
         }
     }
-    fun execute(){
+    fun execute(chosenModule:String?=null){
         val input=term.trim()
         val query=if(input.startsWith("www.",true))"https://$input" else input
         if(query!=input)term=query
         val providerUrl = AdaptiveProviderActions.supports(query)
         val directAddress = AsterionSearchHub.isDirectAddress(query)
+        if(providerUrl&&chosenModule==null){
+            AsterionSmartAdd.chooseProviderModule(ctx as Activity){selected->execute(selected)}
+            return
+        }
+        providerArea=chosenModule
         if(!providerUrl && !directAddress && query.length !in 2..180){status="Enter 2–180 characters";return}
         val token=generation.incrementAndGet()
         activeSearch?.cancel()
@@ -1120,7 +1127,9 @@ private fun NexusAcquisitionCatalog(suggestions:Boolean,onLibraryRefresh:()->Uni
                     })
                     DropdownMenuItem(text={Text("Register source")},onClick={
                         controls=false
-                        enrollment=true
+                        if(area=="ALL"||area !in AdaptiveProviderRouting.areas){
+                            pendingAreaAction="register";filtersOpen=true
+                        }else enrollment=true
                     })
                     DropdownMenuItem(text={Text("Acquire link")},onClick={
                         controls=false
@@ -1209,7 +1218,8 @@ private fun NexusAcquisitionCatalog(suggestions:Boolean,onLibraryRefresh:()->Uni
             text={Column{
                 UnifiedField(address,{address=it},"HTTPS source URL")
                 UnifiedField(name,{name=it},"Source name (optional for discovery)")
-                Text("New websites are classified by verified originals. Registration does not authorize bulk downloads.",color=C_MUTED,fontSize=12.sp)
+                Text("Module: "+(AdaptiveProviderRouting.modules[area]?:area)+
+                    ". Nexus finds the original download route in this module.",color=C_MUTED,fontSize=12.sp)
                 if(error.isNotBlank())Text(error,color=C_MUTED)
             }},
             confirmButton={TextButton(onClick={
@@ -1219,7 +1229,7 @@ private fun NexusAcquisitionCatalog(suggestions:Boolean,onLibraryRefresh:()->Uni
                 scope.launch{
                     runCatching{runInterruptible(Dispatchers.IO){
                         if(AdaptiveProviderActions.supports(url)){
-                            AdaptiveProviderActions.enroll(ctx,url).area
+                            AdaptiveProviderActions.enroll(ctx,url,area).area
                         }else{
                             // Do not register direct file links as websites,
                             // nor guess a module for an unrecognized source.

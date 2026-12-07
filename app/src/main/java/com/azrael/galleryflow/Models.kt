@@ -87,7 +87,8 @@ data class MediaRef(
     val expectedArchivePhotos: Int? = null,
     val expectedOriginalWidth: Int? = null,
     val expectedOriginalHeight: Int? = null,
-    val expectedOriginalBytes: Long? = null
+    val expectedOriginalBytes: Long? = null,
+    val publicationArea:String?=null
 )
 
 data class EntityRecord(

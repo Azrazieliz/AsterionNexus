@@ -52,7 +52,8 @@ class MediaStoreFiles(private val context: Context, private val http: HttpClient
 
     private fun sourceIdentity(media:MediaRef)=media.source.wireName+":"+media.galleryStableId+":"+media.stableId
     private fun category(media:MediaRef)=if(media.source==SourceId.ADAPTIVE)
-        com.azrael.pixivdumpsync.AdaptiveProviderRouting.publicationCategory(media.kind,media.mimeHint)
+        media.publicationArea?.let(com.azrael.pixivdumpsync.CloudOriginalRouting::category)
+            ?:com.azrael.pixivdumpsync.AdaptiveProviderRouting.publicationCategory(media.kind,media.mimeHint)
     else "kyora"
 
     private fun route(media:MediaRef,parent:NexusRegistry.GalleryRoute?=null)=

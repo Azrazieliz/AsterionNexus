@@ -13,7 +13,21 @@ import com.azrael.galleryflow.SyncMode
 
 /** Route only verified media kinds, not provider names or URL guesses. */
 internal object AdaptiveProviderRouting {
-    val areas=setOf("ARTWORK","VIDEOS","CREATORS")+com.azrael.galleryflow.AdaptiveFileFormat.areas
+    val modules=linkedMapOf("VIDEOS" to "Videos","ADULT" to "Adult videos","HENTAI" to "Animation",
+        "COSPLAY" to "Cosplay","ARTWORK" to "Artwork","BOOKS" to "Books","COMICS" to "Comics",
+        "ASSETS" to "3D assets","GAMES" to "Games","AUDIO" to "Audio","CREATORS" to "Creators")
+    val areas=modules.keys
+    /** Selection is the owner's decision; evidence only validates originals. */
+    fun accepts(area:String,kind:MediaKind,fileArea:String?):Boolean=when(area){
+        "VIDEOS","ADULT","HENTAI"->kind==MediaKind.VIDEO
+        "ARTWORK","COSPLAY"->kind==MediaKind.IMAGE||kind==MediaKind.ARCHIVE
+        "BOOKS","ASSETS","GAMES","AUDIO"->kind==MediaKind.ARCHIVE||
+            kind==MediaKind.FILE&&(fileArea==null||fileArea==area)
+        "COMICS"->kind in setOf(MediaKind.IMAGE,MediaKind.ARCHIVE)||
+            kind==MediaKind.FILE&&(fileArea==null||fileArea==area)
+        "CREATORS"->true
+        else->false
+    }
     fun area(kind:MediaKind,fileArea:String?=null):String=when(kind){
         MediaKind.VIDEO -> "VIDEOS"
         MediaKind.IMAGE -> "ARTWORK"
@@ -67,12 +81,16 @@ internal object AdaptiveProviderActions {
 
     fun isItem(kind: String): Boolean = kind in setOf(ALBUM,VIDEO,FILE)
 
-    fun enroll(context: Context, address: String, progress: (String) -> Unit = {}): Enrollment {
+    fun enroll(context:Context,address:String,area:String,progress:(String)->Unit={}):Enrollment {
         check(AppPower.enabled(context)) { "Resume downloads first" }
         require(supports(address)) { "Use this website's existing Nexus module" }
-        val catalog = AdaptiveGalleryAdapter(context.applicationContext).catalog(address, progress = progress)
-        val entity = catalog.entity
-        val area = AdaptiveProviderRouting.area(catalog.kind,catalog.fileArea)
+        require(area in AdaptiveProviderRouting.areas){"Select the provider's content module"}
+        val catalog=AdaptiveGalleryAdapter(context.applicationContext).catalog(address,
+            requestedArea=area,progress=progress)
+        val entity=catalog.entity
+        check(AdaptiveProviderRouting.accepts(area,catalog.kind,catalog.fileArea)){
+            "Provider did not expose a verified original for the selected module"
+        }
         val entries = index(context, catalog, area, register = true)
             ?: error("The provider registration was not saved")
         // SourceIndex is the authority for module ownership. GalleryFlow
@@ -86,10 +104,11 @@ internal object AdaptiveProviderActions {
         val site = SourceIndexDb(context).use { db ->
             db.sources().firstOrNull { it.url == source && it.adapter == ADAPTER }
         } ?: error("The provider is no longer registered")
-        val page = AdaptiveGalleryAdapter(context.applicationContext).catalog(site.url, address)
+        val page=AdaptiveGalleryAdapter(context.applicationContext).catalog(site.url,address,
+            requestedArea=site.area)
         val step=if(!site.historyComplete&&(site.cursor?:site.url)==address)
             SourceIndexDb.AdaptiveHistoryStep(site.historyEpoch,address,page.next) else null
-        val entries = index(context,page,AdaptiveProviderRouting.area(page.kind,page.fileArea),
+        val entries = index(context,page,site.area,
             history=step,allowDisabledHistory=true)
             ?: error("The provider changed during pagination; reopen the catalogue")
         return Enrollment(entries,page.version,page.samples,page.next,
@@ -109,7 +128,7 @@ internal object AdaptiveProviderActions {
             val current = address ?: return
             if (stop() || Thread.currentThread().isInterrupted || !AppPower.enabled(context)) return
             check(visited.add(current)) { "Provider catalog repeated its pagination cursor" }
-            val page = adapter.catalog(source.url, current)
+            val page=adapter.catalog(source.url,current,requestedArea=source.area)
             if (stop() || Thread.currentThread().isInterrupted) return
             val next = page.next
             if (next != null) {
@@ -117,7 +136,7 @@ internal object AdaptiveProviderActions {
                 check(AdaptiveProviderUrl.sameProvider(source.url,next)) { "Provider pagination left its registered origin" }
             }
             val step = if(history) SourceIndexDb.AdaptiveHistoryStep(source.historyEpoch,current,next) else null
-            if(index(context,page,AdaptiveProviderRouting.area(page.kind,page.fileArea),history=step,
+            if(index(context,page,source.area,history=step,
                     allowDisabledHistory=manual)==null)return
             if (next == null || !history) return
             address = next
@@ -132,14 +151,16 @@ internal object AdaptiveProviderActions {
         val stamp = System.currentTimeMillis()
         val items=page.entries.map{item->
             val recipe=page.routes.getValue(item.url)
-            IndexedItem(item.url,item.title,null,provider,
-                AdaptiveProviderRouting.area(recipe.kind,recipe.fileArea),
+            check(AdaptiveProviderRouting.accepts(area,recipe.kind,recipe.fileArea)){
+                "Provider selection does not match the registered module"
+            }
+            IndexedItem(item.url,item.title,null,provider,area,
                 AdaptiveProviderRouting.itemKind(recipe.kind),stamp,false)
         }
         return SourceIndexDb(context).use { db ->
             if(!db.commitAdaptivePage(provider,page.entity.displayName,area,items,register,history,
                     rootObserved=register,firstNext=page.next.takeIf{register},
-                    allowAdditionalAreas=true,allowDisabledHistory=allowDisabledHistory))null
+                    allowDisabledHistory=allowDisabledHistory))null
             else db.admittedAdaptiveItems(provider,items.map{it.url})
         }
     }
@@ -166,7 +187,7 @@ internal object AdaptiveProviderActions {
         val registration=SourceIndexDb(context).use{db->
             val site=db.sources().singleOrNull{it.url==seed&&it.adapter==ADAPTER}
                 ?:error("The provider is no longer registered")
-            if(target!=null)check(db.admittedAdaptiveItems(seed,listOf(target)).singleOrNull()!=null){
+            if(target!=null)check(db.admittedAdaptiveItems(seed,listOf(target)).singleOrNull()?.area==site.area){
                 "The selected original is not registered in this provider's module"
             }
             site

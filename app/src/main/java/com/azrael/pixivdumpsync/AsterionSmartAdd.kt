@@ -339,15 +339,16 @@ object AsterionSmartAdd {
             val proposed=guess(url)
             if(proposed!=null)register(a,url,proposed,report,done)
             else if (AdaptiveProviderActions.supports(url)) {
-                report("Discovering provider")
-                thread(name = "nexus-provider-discovery") {
-                    val result = runCatching { AdaptiveProviderActions.enroll(a.applicationContext, url) }
-                    a.runOnUiThread {
-                        if (a.isFinishing || a.isDestroyed) return@runOnUiThread
-                        result.onSuccess {
-                            report("${it.area} · ${it.entries.size} items · provider procedure v${it.revision}")
-                            done()
-                        }.onFailure { report(it.message ?: "Provider discovery failed") }
+                chooseProviderModule(a){area->
+                    report("Finding original download route")
+                    thread(name="nexus-provider-discovery"){
+                        val result=runCatching{AdaptiveProviderActions.enroll(a.applicationContext,url,area)}
+                        a.runOnUiThread{
+                            if(a.isFinishing||a.isDestroyed)return@runOnUiThread
+                            result.onSuccess{
+                                report("${it.area} · ${it.entries.size} items registered");done()
+                            }.onFailure{report(it.message?:"Provider route unavailable")}
+                        }
                     }
                 }
             }
@@ -358,6 +359,13 @@ object AsterionSmartAdd {
                     }.setNegativeButton("Cancel",null).show()
             }else report("Enter a valid site or profile URL")
     }
+    internal fun chooseProviderModule(a:Activity,onSelected:(String)->Unit){
+        val modules=AdaptiveProviderRouting.modules.entries.toList()
+        AlertDialog.Builder(a).setTitle("Add website to")
+            .setItems(modules.map{it.value}.toTypedArray()){_,which->onSelected(modules[which].key)}
+            .setNegativeButton("Cancel",null).show()
+    }
+
     fun render(a:Activity,p:LinearLayout,done:()->Unit){
         p.addView(ui.text(a,"Add a source",23f,ui.white,true),ui.lp(a,14))
         p.addView(ui.text(a,"Enter a creator or site URL. It stays in its category and syncs with that module.",
