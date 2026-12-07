@@ -43,7 +43,7 @@ internal object GalleryOriginalSetPolicy {
             it.url.startsWith("archive:"+archive.normalizedUrl+"#")}.associateBy{it.mediaId}
         return manifest.all{(id,sha)->
             val row=members[id]
-            id in valid&&row?.state==TransferState.COMPLETE&&row.sha256==sha
+            id in valid&&row!=null&&row.state==TransferState.COMPLETE&&row.sha256==sha
         }
     }
 
@@ -591,12 +591,13 @@ class SyncEngine(private val context: Context) {
                                     it.state==TransferState.COMPLETE &&
                                         files.exists(it.contentUri)
                                 }.map{it.mediaId}.toSet()
-                                if(GalleryOriginalSetPolicy.archiveRecoveryHeld(media,records)){
+                                val manifest=db.archiveReceipt(media,existing.sha256)
+                                val currentMembers=if(manifest==null)records else records.filter{it.mediaId in manifest}
+                                if(GalleryOriginalSetPolicy.archiveRecoveryHeld(media,currentMembers)){
                                     allComplete=false
                                     progress("Archive contains an owner-held member; saved files retained")
-                                }else if(!GalleryOriginalSetPolicy.archiveReceiptComplete(media,
-                                        db.archiveReceipt(media,existing.sha256),records,valid)||
-                                        GalleryOriginalSetPolicy.archiveNeedsRecovery(media,records,valid)){
+                                }else if(!GalleryOriginalSetPolicy.archiveReceiptComplete(media,manifest,records,valid)||
+                                        GalleryOriginalSetPolicy.archiveNeedsRecovery(media,currentMembers,valid)){
                                     try{
                                         val recovered=files.recoverArchiveMembers(media,existing)
                                         commitSaved(recovered,media,requireNotNull(existing.sha256))
@@ -696,8 +697,11 @@ class SyncEngine(private val context: Context) {
             val expected=officialArchive?.expectedArchivePhotos
             if(officialArchive!=null && expected!=null){
                 val memberPrefix="archive:"+officialArchive.normalizedUrl+"#"
-                val extracted=db.galleryMedia(meta.source,meta.stableId)
-                    .filter{record->
+                val archiveRows=db.galleryMedia(meta.source,meta.stableId)
+                val primary=archiveRows.firstOrNull{it.mediaId==officialArchive.stableId}
+                val memberManifest=db.archiveReceipt(officialArchive,primary?.sha256).orEmpty()
+                val extracted=archiveRows.filter{record->
+                        record.mediaId in memberManifest && record.sha256==memberManifest[record.mediaId] &&
                         record.url.startsWith(memberPrefix) &&
                         record.filename.orEmpty().matches(
                             Regex("""(?i)^.*\.(?:jpg|jpeg|png|gif|webp|avif)$""")) &&
@@ -713,9 +717,7 @@ class SyncEngine(private val context: Context) {
                     // advertised size can displace old webpage previews.
                     db.detachUnverifiedSelectedAlbumMedia(
                         meta.source,meta.stableId,
-                        db.galleryMedia(meta.source,meta.stableId)
-                            .filter { it.url.startsWith(memberPrefix) }
-                            .map { it.mediaId }.toSet()+officialArchive.stableId)
+                        memberManifest.keys+officialArchive.stableId)
                     db.updateGalleryMeta(meta,expected)
                 }
             }

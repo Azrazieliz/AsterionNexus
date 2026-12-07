@@ -52,6 +52,75 @@ internal object NexusAdaptiveProviderSimulation {
         status("ADAPTIVE_PUBLIC_ORIGINAL_REOPENED_OK")
     }
 
+    private fun durableAcquisition(context:Context){
+        // Isolated fixture: no provider, account connection or upload is used.
+        val registry=com.asterion.nexus.NexusRegistry(context)
+        val nonce=java.util.UUID.randomUUID().toString()
+        val accountA=java.util.UUID.randomUUID().toString()
+        val accountB=java.util.UUID.randomUUID().toString()
+        val origin="adaptive:fixture:$nonce"
+        val firstRoute=registry.reserveGalleryRoute(origin,"images",accountA,"/Fixture A/Artwork")
+        val laterRoute=registry.reserveGalleryRoute(origin,"images",accountB,"/Fixture B/Artwork")
+        check(laterRoute.accountScope==accountA&&laterRoute.destination==firstRoute.destination)
+        val payload=("fixture-"+nonce).toByteArray()
+        // The hash is already in the device library. The new location still
+        // requires a distinct publication obligation after a crash.
+        val original=registry.ingest(payload.inputStream(),"fixture.bin","application/octet-stream",
+            "local","device","local:"+nonce,payload.size.toLong(),null)
+        val selected=registry.ingestForPublication(payload.inputStream(),"selected.bin","application/octet-stream",
+            "downloader/images",accountA,origin,payload.size.toLong(),original.sha256)
+        check(selected.sha256==original.sha256&&selected.locationId!=original.locationId)
+        check(registry.pendingGalleryPublications(selected.locationId-1,10).any{it.locationId==selected.locationId})
+        val uri=com.asterion.nexus.NexusLibraryProvider.uriFor(context,selected.sha256)
+        NduCloudQueue(context).use{queue->
+            try{
+                // Crash after outbox commit but before the registry receipt.
+                repeat(2){queue.enqueueScoped("images",selected.displayName,uri,accountA,firstRoute.destination)}
+                val jobs=queue.nextBatchScoped(accountA,20,true)
+                check(jobs.size==1&&jobs.single().destination==firstRoute.destination)
+                check(queue.nextBatchScoped(accountB,20,true).isEmpty())
+                registry.markGalleryRouteQueued(firstRoute,selected.locationId)
+                check(registry.pendingGalleryPublications(selected.locationId-1,10).none{it.locationId==selected.locationId})
+                val revision=(payload+byteArrayOf(42))
+                val changed=registry.ingestForPublication(revision.inputStream(),"selected.bin","application/octet-stream",
+                    "downloader/images",accountA,origin,revision.size.toLong(),null)
+                check(changed.sha256!=selected.sha256)
+                check(registry.pendingGalleryPublications(selected.locationId,10).any{it.locationId==changed.locationId})
+                // Finish only this fixture's recovery marker; no actual transfer.
+                registry.markGalleryRouteQueued(firstRoute,changed.locationId)
+            }finally{
+                queue.writableDatabase.delete("jobs","account_scope=?",arrayOf(accountA))
+            }
+        }
+
+        val url="https://adaptive-receipt-fixture.example/$nonce.zip"
+        val parent=com.azrael.galleryflow.MediaRef(SourceId.ADAPTIVE,"archive:$nonce",nonce,0,
+            url,url,url,kind=MediaKind.ARCHIVE)
+        val child=parent.copy(stableId="member:$nonce",index=1,kind=MediaKind.IMAGE,
+            url="archive:$url#photo.png",normalizedUrl="archive:$url#photo.png")
+        fun receipt(media:MediaRef,name:String,bytes:Long)=com.azrael.galleryflow.ExtractedDownload(media,
+            com.azrael.galleryflow.DownloadResult(uri.toString(),name,"application/octet-stream",
+                bytes,selected.sha256,null))
+        GalleryDb(context).use{db->
+            try{
+                val bad=runCatching{db.commitVerifiedReceipts(nonce,
+                    listOf(receipt(parent,"archive.zip",1),receipt(child,"photo.png",0)),parent,selected.sha256)}
+                check(bad.isFailure&&db.media(parent.source,parent.stableId)==null&&db.archiveReceipt(parent,selected.sha256)==null)
+                val valid=db.commitVerifiedReceipts(nonce,
+                    listOf(receipt(parent,"archive.zip",1),receipt(child,"photo.png",1)),parent,selected.sha256)
+                check(valid.accepted.size==2&&valid.held.isEmpty())
+                check(db.archiveReceipt(parent,selected.sha256)==mapOf(child.stableId to selected.sha256))
+                check(db.media(child.source,child.stableId)?.filename=="photo.png")
+                db.setMediaState(child.source,child.stableId,TransferState.CANCELLED)
+                val held=db.commitVerifiedReceipts(nonce,listOf(receipt(child,"photo.png",1)),parent,selected.sha256)
+                check(held.held==setOf(child.stableId)&&db.media(child.source,child.stableId)?.state==TransferState.CANCELLED)
+            }finally{
+                db.writableDatabase.delete("archive_receipts","source=? AND media_id=?",arrayOf(parent.source.wireName,parent.stableId))
+                db.writableDatabase.delete("media","source=? AND gallery_id=?",arrayOf(parent.source.wireName,nonce))
+            }
+        }
+    }
+
     private fun durableHistory(context:Context){
         val seed="https://adaptive-history-fixture.example/"+java.util.UUID.randomUUID()+"/"
         val second=seed+"?page=2"
@@ -154,6 +223,7 @@ internal object NexusAdaptiveProviderSimulation {
                 recovered.recipe, recovered.samples)
             check(rolledBack.current == initial.recipe && rolledBack.previous == replacement.recipe)
             durableHistory(context)
+            durableAcquisition(context)
             status("ADAPTIVE_PROVIDER_RECIPE_AND_ORIGINAL_OK")
         } finally {
             prefs.edit().remove(id).commit()

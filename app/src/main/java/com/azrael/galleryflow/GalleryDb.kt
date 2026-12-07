@@ -764,7 +764,7 @@ class GalleryDb(context: Context) : SQLiteOpenHelper(context.applicationContext,
                 val media=entry.media
                 val result=entry.result
                 require(result.bytes>0&&result.sha256.matches(Regex("[0-9a-f]{64}"))&&result.contentUri.startsWith("content://"))
-                val previous=media(media.source,media.stableId)
+                val previous=this.media(media.source,media.stableId)
                 if(previous?.state in setOf(TransferState.CANCELLED,TransferState.SKIPPED)){
                     held+=media.stableId
                     continue
@@ -775,7 +775,7 @@ class GalleryDb(context: Context) : SQLiteOpenHelper(context.applicationContext,
                 val duplicateOf=duplicate?.let{it.source.wireName+":"+it.mediaId}
                 // Deduplicate bytes, not the receipt's filename or obligation.
                 writeMediaReceipt(media,result,duplicateOf)
-                val newlyRecorded=previous?.state!=TransferState.COMPLETE||previous.sha256!=result.sha256||
+                val newlyRecorded=previous==null||previous.state!=TransferState.COMPLETE||previous.sha256!=result.sha256||
                     previous.contentUri!=result.contentUri||previous.filename!=result.filename
                 accepted+=ReceiptAcceptance(entry,duplicateOf,newlyRecorded)
             }
