@@ -386,6 +386,9 @@ public final class BookArchive implements Closeable {
         catch(Exception e){return "";}
     }
     private byte[] readSmall(String path,int max) throws IOException{
+        return readSmall(zip,path,max);
+    }
+    private static byte[] readSmall(SeekableZip zip,String path,int max) throws IOException{
         ZipEntry e=zip.getEntry(path);
         if(e==null)throw new IOException("Book resource not found: "+path);
         if(e.getSize()>max)throw new IOException("A chapter is too large for one render section");
@@ -443,6 +446,42 @@ public final class BookArchive implements Closeable {
             return String.join("/",segments);
         }catch(Exception e){return "";}
     }
+    /** Read only container.xml and OPF to find the declared cover. This
+     * does not open the spine, chapter navigation, or a full-book spool. */
+    static String manifestCover(SeekableZip zip) throws IOException {
+        try{
+            org.w3c.dom.Document container=document(readSmall(zip,"META-INF/container.xml",MAX_METADATA_BYTES));
+            NodeList roots=container.getElementsByTagNameNS("*","rootfile");
+            if(roots.getLength()==0)return null;
+            String opf=field(element(roots.item(0)),"full-path");
+            if(opf.isBlank())return null;
+            org.w3c.dom.Document packageDoc=document(readSmall(zip,opf,MAX_METADATA_BYTES));
+            return manifestCover(packageDoc,opf,name->zip.getEntry(name)!=null);
+        }catch(InterruptedIOException interrupted){throw interrupted;}
+        catch(Exception malformed){return null;}
+    }
+    static String manifestCover(org.w3c.dom.Document packageDoc,String opf,java.util.function.Predicate<String> exists){
+        Map<String,String> byId=new LinkedHashMap<>();
+        NodeList manifest=packageDoc.getElementsByTagNameNS("*","item");
+        for(int i=0;i<manifest.getLength();i++){
+            Element item=element(manifest.item(i));
+            String id=field(item,"id"),href=field(item,"href");
+            if(id.isBlank()||href.isBlank())continue;
+            String name=normalPath(opf,href);
+            if(name.isBlank()||!isRaster(name)||!exists.test(name))continue;
+            byId.put(id,name);
+            if(Arrays.asList(field(item,"properties").split("\\s+")).contains("cover-image"))return name;
+        }
+        NodeList meta=packageDoc.getElementsByTagNameNS("*","meta");
+        for(int i=0;i<meta.getLength();i++){
+            Element item=element(meta.item(i));
+            if("cover".equalsIgnoreCase(field(item,"name"))){
+                String image=byId.get(field(item,"content"));
+                if(image!=null)return image;
+            }
+        }
+        return null;
+    }
     private void readPackage() throws Exception {
         org.w3c.dom.Document container=document(readSmall("META-INF/container.xml",MAX_METADATA_BYTES));
         NodeList roots=container.getElementsByTagNameNS("*","rootfile");
@@ -482,21 +521,11 @@ public final class BookArchive implements Closeable {
                 if(Arrays.asList(properties.split("\\s+")).contains("nav"))navPath=name;
                 if("application/x-dtbncx+xml".equalsIgnoreCase(field(item,"media-type")))
                     ncxPath=name;
-                if(Arrays.asList(properties.split("\\s+")).contains("cover-image")
-                   &&isRaster(name))preferredCoverName=name;
+                // The selective-cover reader and full reader share the same
+                // manifest cover choice below.
             }
         }
-        // EPUB2 identifies its cover by the OPF metadata id.
-        if(preferredCoverName==null){
-            NodeList meta=packageDoc.getElementsByTagNameNS("*","meta");
-            for(int i=0;i<meta.getLength();i++){
-                Element item=element(meta.item(i));
-                if("cover".equalsIgnoreCase(field(item,"name"))){
-                    String image=byId.get(field(item,"content"));
-                    if(image!=null&&isRaster(image)){preferredCoverName=image;break;}
-                }
-            }
-        }
+        preferredCoverName=manifestCover(packageDoc,opf,name->zip.getEntry(name)!=null);
         // Navigation documents supply real editorial chapter titles. Only use
         // filenames as a last resort for malformed or very old EPUBs.
         if(navPath!=null) {

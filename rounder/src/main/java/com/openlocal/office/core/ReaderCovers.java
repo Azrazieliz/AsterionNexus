@@ -84,8 +84,12 @@ public final class ReaderCovers {
         if(isArchive(name)&&size>64L*1024*1024&&
             !isExpensiveCloudCover(source,name)&&!seekable(ctx,source))
             throw new IOException("Archive needs a local/seekable copy before cover preview");
+        String lower=name.toLowerCase(Locale.ROOT);
+        if(FgTeraboxDocumentsProvider.AUTHORITY.equals(source.getAuthority())&&
+            (lower.endsWith(".rar")||lower.endsWith(".cbr")))
+            throw new IOException("Selective RAR cover extraction is not available for this cloud source");
         Bitmap bitmap=isExpensiveCloudCover(source,name)&&isArchive(name)?
-            decodeCloudArchiveCover(ctx,source,size):decode(ctx,source,name);
+            decodeCloudArchiveCover(ctx,source,size,lower.endsWith(".epub")):decode(ctx,source,name);
         if(bitmap==null)throw new IOException("No supported illustration/cover");
         // Consumers of the existing cover stream expect opaque color pixels.
         bitmap.setHasAlpha(false);
@@ -105,19 +109,30 @@ public final class ReaderCovers {
     /** Read a cloud ZIP through the existing random-access provider.
      * A cover can be anywhere in a ZIP or ZIP64, including a nested image
      * directory. No whole-book spool is created for browsing. */
-    private static Bitmap decodeSeekableCover(Context ctx,Uri uri,long size)throws IOException{
+    private static Bitmap decodeSeekableCover(Context ctx,Uri uri,long size,boolean epub)throws IOException{
         final long memberBudget=24L*1024*1024;
         try(ParcelFileDescriptor descriptor=ctx.getContentResolver().openFileDescriptor(uri,"r")){
             if(descriptor==null)return null;
+            return decodeIndexedCover(descriptor,size,epub);
+        }
+    }
+    private static Bitmap decodeIndexedCover(ParcelFileDescriptor descriptor,long size,boolean epub)throws IOException{
             try(SeekableZip zip=new SeekableZip(descriptor,30000,12L*1024*1024)){
                 if(size>=0&&zip.size()!=size)throw new IOException("Cloud archive length changed");
+                final String declared=epub?BookArchive.manifestCover(zip):null;
                 java.util.ArrayList<java.util.zip.ZipEntry> images=new java.util.ArrayList<>();
                 java.util.Enumeration<? extends java.util.zip.ZipEntry> all=zip.entries();
                 while(all.hasMoreElements()){
                     java.util.zip.ZipEntry entry=all.nextElement();
                     if(!entry.isDirectory()&&rasterEntry(entry.getName()))images.add(entry);
                 }
-                images.sort((left,right)->preferredImageName(left.getName(),right.getName()));
+                images.sort((left,right)->{
+                    if(declared!=null){
+                        boolean a=declared.equals(left.getName()),b=declared.equals(right.getName());
+                        if(a!=b)return a?-1:1;
+                    }
+                    return preferredImageName(left.getName(),right.getName());
+                });
                 // Only try the first few genuine pages/explicit covers.
                 // Do not scan or decode an entire archive for its thumbnail.
                 for(int i=0;i<Math.min(3,images.size());i++){
@@ -149,7 +164,6 @@ public final class ReaderCovers {
                 }
                 return null;
             }
-        }
     }
     private static InputStream boundedMember(InputStream source,long budget){
         return new FilterInputStream(source){
@@ -177,30 +191,20 @@ public final class ReaderCovers {
     }
     /** Prefer the actual archive index; keep the bounded sequential prefix
      * as a fallback for providers that cannot expose random access. */
-    private static Bitmap decodeCloudArchiveCover(Context ctx,Uri uri,long size)
+    private static Bitmap decodeCloudArchiveCover(Context ctx,Uri uri,long size,boolean epub)
         throws IOException {
         File local=RemoteBookSpool.completedFile(ctx,uri,size);
         if(local!=null){
-            try(java.util.zip.ZipFile zip=new java.util.zip.ZipFile(local)){
-                java.util.zip.ZipEntry selected=null;
-                java.util.Enumeration<? extends java.util.zip.ZipEntry> all=zip.entries();
-                while(all.hasMoreElements()){
-                    java.util.zip.ZipEntry item=all.nextElement();
-                    if(item.isDirectory()||!rasterEntry(item.getName()))continue;
-                    if(selected==null||preferredImageName(item.getName(),selected.getName())<0)
-                        selected=item;
-                }
-                if(selected!=null&&selected.getSize()<=7L*1024*1024){
-                    try(InputStream image=zip.getInputStream(selected)){
-                        return decodeBoundedCover(image,selected.getSize());
-                    }
-                }
-            }catch(Exception error){
-                throw new IOException("Cached cloud cover could not be decoded",error);
+            try(ParcelFileDescriptor fd=ParcelFileDescriptor.open(local,ParcelFileDescriptor.MODE_READ_ONLY)){
+                Bitmap indexed=decodeIndexedCover(fd,size,epub);
+                if(indexed!=null)return indexed;
+            }catch(InterruptedIOException cancelled){throw cancelled;}
+            catch(IOException unavailable){
+                android.util.Log.i("FG_COVER","Existing temporary book cover unavailable");
             }
         }
         try{
-            Bitmap indexed=decodeSeekableCover(ctx,uri,size);
+            Bitmap indexed=decodeSeekableCover(ctx,uri,size,epub);
             if(indexed!=null)return indexed;
         }catch(InterruptedIOException cancelled){throw cancelled;}
         catch(IOException unavailable){
@@ -232,6 +236,8 @@ public final class ReaderCovers {
                     java.io.ByteArrayOutputStream image=new java.io.ByteArrayOutputStream();
                     byte[] bytes=new byte[32768];int count;
                     while((count=zip.read(bytes))!=-1){
+                        if(Thread.currentThread().isInterrupted())throw new InterruptedIOException("Cover cancelled");
+                        if(count==0)throw new IOException("Incomplete archive cover read");
                         if(image.size()+count>7*1024*1024)return null;
                         image.write(bytes,0,count);
                     }
@@ -243,7 +249,8 @@ public final class ReaderCovers {
                     zip.closeEntry();
                 }
             }
-        }catch(IOException notAvailable){
+        }catch(InterruptedIOException cancelled){throw cancelled;}
+        catch(IOException notAvailable){
             android.util.Log.i("FG_COVER","No cover in first 4 MiB of cloud ZIP: "+
                 notAvailable.getMessage());
         }
