@@ -311,6 +311,11 @@ internal fun NexusViewerMetadata(activity:Activity,item:NexusGalleryItem,modifie
         catch(cancelled:CancellationException){throw cancelled}
         catch(_:Exception){ "Metadata unavailable" }
     }}
+    val rating by key(item.key,item.uri){produceState<String?>(null,item.uri,item.mime){
+        value=try{runInterruptible(Dispatchers.IO){NexusFileDetails.ratingSummary(activity,item.uri,item.mime)}}
+        catch(cancelled:CancellationException){throw cancelled}
+        catch(_:Exception){"Personal rating unavailable"}
+    }}
     val extent=if(horizontalBrowsing)Modifier.fillMaxWidth()
         else Modifier.fillMaxHeight()
     Surface(modifier.then(extent),color=NexusVisual.panel){
@@ -320,6 +325,7 @@ internal fun NexusViewerMetadata(activity:Activity,item:NexusGalleryItem,modifie
                 TextButton(onClick=onClose){Text("Close")}
             }
             Text(description?:"Reading source metadata…",color=NexusVisual.muted,fontSize=13.sp)
+            Text(rating?:"Reading personal rating…",color=NexusVisual.text,fontSize=13.sp)
             TextButton(onClick={NexusFileDetails.show(activity,item.uri,item.mime,item.title)}){Text("File actions and rating")}
         }
     }

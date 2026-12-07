@@ -97,7 +97,7 @@ object NexusFileDetails {
     private data class Target(val sha:String?,val coreId:Int?,val remote:NexusCloudOperations.Remote?=null,
                               val boundCloud:Boolean=false)
     private data class Scores(val manual:Int,val pending:Int?)
-    private fun identify(activity:Activity,uri:Uri,mime:String):Target {
+    private fun identify(activity:Activity,uri:Uri,mime:String,metadataOnly:Boolean=false):Target {
         val registry=NexusRegistry(activity)
         val remote=if(uri.authority==FgTeraboxDocumentsProvider.AUTHORITY)
             NexusCloudIdentity.selected(activity,uri,requireChecksum=false) else null
@@ -108,7 +108,7 @@ object NexusFileDetails {
             item.sha256
         }else if(remote!=null){
             NexusCloudIdentity.knownForSelected(activity,uri,remote)
-        }else if(uri.authority in setOf("com.android.externalstorage.documents",
+        }else if(!metadataOnly&&uri.authority in setOf("com.android.externalstorage.documents",
                 "com.android.providers.media.documents","media")){
             // Local authorized content only: no whole-cloud-file downloads for ratings.
             val digest=MessageDigest.getInstance("SHA-256")
@@ -128,8 +128,10 @@ object NexusFileDetails {
             digest.digest().joinToString(""){ "%02x".format(it.toInt() and 255) }
         }else null
         var bound=false
-        val core=if(mime.startsWith("image/")&&(remote==null||sha!=null||
-                com.ailm.android.startup.AppBootstrap.isRuntimeInitialized())){
+        val runtimeReady=com.ailm.android.startup.AppBootstrap.isRuntimeInitialized()
+        val core=if(mime.startsWith("image/")&&
+            (!metadataOnly||runtimeReady&&(sha!=null||remote!=null))&&
+            (remote==null||sha!=null||runtimeReady)){
             StandaloneRuntime.initialize(activity.applicationContext)
             val id=StandaloneRuntime.nexusArtworkId(uri.toString(),if(remote!=null)null else sha)
             if(remote!=null&&id!=null){
@@ -151,6 +153,16 @@ object NexusFileDetails {
         val core=target.coreId?:return Scores(local,null)
         val rating=StandaloneRuntime.manualArtworkRating(core)
         return Scores(rating,local.takeIf{it>=0})
+    }
+    /** Read an existing manual rating only. Revealing metadata must not
+     * hash an unindexed local file or start the recognition runtime. */
+    internal fun ratingSummary(activity:Activity,uri:Uri,mime:String):String{
+        val identity=identify(activity,uri,mime,metadataOnly=true)
+        if(identity.sha==null&&identity.coreId==null)return "Personal rating: open rating to verify identity"
+        val scores=read(activity,identity)
+        val manual=if(scores.manual>=0)"${scores.manual}/100" else "Unrated"
+        return if(scores.pending!=null)"Personal rating: $manual · saved content rating ${scores.pending}/100"
+            else "Personal rating: $manual"
     }
     private fun write(activity:Activity,uri:Uri,target:Target,score:Int){
         check(score in -1..100)

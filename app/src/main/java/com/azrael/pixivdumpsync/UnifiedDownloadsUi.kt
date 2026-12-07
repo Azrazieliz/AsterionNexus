@@ -1237,7 +1237,10 @@ object UnifiedDownloadsUi {
         val savedUri:String?,val mime:String,val receivingOriginal:Boolean=false
     ) {
         val isPublication:Boolean get()=NexusQueueRowLimiter.isPublication(key)
-        val isDownloading:Boolean get()=!isPublication&&state=="ACTIVE"&&receivingOriginal
+        // Direct TeraBox imports are downloads themselves. Other storage
+        // records represent a stage of an already selected download.
+        val isStorageStage:Boolean get()=isPublication&&!key.startsWith("terabox:")
+        val isDownloading:Boolean get()=!isStorageStage&&state=="ACTIVE"&&receivingOriginal
     }
     @JvmStatic
     fun snapshotForNexus(activity:Activity):List<NexusQueueEntry> {
@@ -1261,10 +1264,10 @@ object UnifiedDownloadsUi {
             val action=when{
                 account!=null&&pendingCleanup!=null->"Retry temporary cleanup"
                 complete||account==null||row.state=="CANCELLED"->null
-                row.state=="PAUSED"->"Resume publication"
+                row.state=="PAUSED"->"Resume saving"
                 mappingNeeded->"Map destination"
-                row.error!=null||row.state=="VERIFIED"->"Retry publication"
-                else->"Pause publication"
+                row.error!=null||row.state=="VERIFIED"->"Retry saving"
+                else->"Pause saving"
             }
             NexusQueueEntry("nexus-publication:"+row.scope+":"+row.uri+":"+row.obligationKey,"TeraBox · "+(account?.let{labels[it.browserScope]}?:"Account unavailable"),row.name,
                 if(complete&&pendingCleanup!=null)"Saved to TeraBox · temporary copy retained: "+pendingCleanup.error else if(complete)"Remote receipt verified · "+row.path.orEmpty() else if(account==null)"Original account authorization unavailable" else if(row.error=="Waiting for source authorization"&&row.obligationKey.startsWith("kuroha:"))"Waiting for Pixiv source authorization · restore its source settings or retry this work from Pixiv" else (row.error?:"Original retained; TeraBox publication pending")+(row.destination?.let{" · "+it}?:" · Destination not mapped"),
@@ -1276,11 +1279,11 @@ object UnifiedDownloadsUi {
                     com.asterion.nexus.NexusPublicationFolders.showMappings(activity,account.browserScope)
                 }) else ({
                     NduCloudQueue(activity).use{queue->when(action){
-                        "Pause publication"->queue.pausePublication(row.uri,row.scope,row.obligationKey)
-                        "Resume publication"->queue.resumePublication(row.uri,row.scope,row.obligationKey)
+                        "Pause saving"->queue.pausePublication(row.uri,row.scope,row.obligationKey)
+                        "Resume saving"->queue.resumePublication(row.uri,row.scope,row.obligationKey)
                         else->queue.retryNexusScoped(row.uri,row.scope)
                     }}
-                    if(action!="Pause publication")NduCloudScheduler.requestImmediate(activity);Unit
+                    if(action!="Pause saving")NduCloudScheduler.requestImmediate(activity);Unit
                 }),if(complete||row.state=="CANCELLED")null else ({
                     NduCloudQueue(activity).use{it.cancelPublication(row.uri,row.scope,row.obligationKey)};Unit
                 }),if(complete&&account!=null)com.openlocal.office.core.FgTeraboxDocumentsProvider.uriForAccount(account.browserScope,row.path,row.size).toString() else null,
