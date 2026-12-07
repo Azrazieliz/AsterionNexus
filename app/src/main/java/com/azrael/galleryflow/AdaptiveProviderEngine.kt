@@ -138,7 +138,9 @@ internal class AdaptiveProviderEngine(
         // cover or video on the new home page must never replace its recipe.
         if (saved.isEmpty() || saved.any { it.listingSelector == null }) {
             val original = learnOriginal(page).firstOrNull()
-            if (original != null)
+            if (original != null && (saved.isEmpty() || saved.any{
+                    it.kind==original.kind&&it.fileArea==original.fileArea
+                }))
                 return AdaptiveCatalog(title, original,
                     listOf(AdaptiveCard(page.location(), title)), null, 1)
         }
@@ -261,11 +263,12 @@ internal class AdaptiveProviderEngine(
 
     private fun candidateRules(page: Document): Sequence<AdaptiveRecipe> = sequence {
         val links=page.select(FILE_LINKS).filterNot(::ignored)
-        val hints=links.mapNotNull{fileHints(it,page.location()).singleOrNull()}
+        val declarations=links.map{fileHints(it,page.location())}
+        val hints=declarations.flatten()
         if(hints.isNotEmpty()){
-            // A book's cover is not a replacement for a failed EPUB.
-            // Mixed specialist areas need independent catalogue evidence.
-            if(hints.map{it.area}.distinct().size==1)
+            // Conflicting filename/MIME declarations must never disappear
+            // from the evidence and allow a fallback to a cover image.
+            if(declarations.none{it.size>1}&&hints.map{it.area}.distinct().size==1)
                 yield(AdaptiveRecipe(null,FILE_LINKS,MediaKind.FILE,hints.first().area))
             return@sequence
         }
@@ -342,6 +345,16 @@ internal class AdaptiveProviderEngine(
 
     private fun originals(page: Document, rule: AdaptiveRecipe): List<AdaptiveCandidate> {
         val url = page.location()
+        // Apply the same specialist evidence gate to cached and newly
+        // learned selectors. A previously valid image recipe may otherwise
+        // silently acquire the cover of a newly published specialist file.
+        val declarations=page.select(FILE_LINKS).asSequence()
+            .filterNot(::ignored).map{fileHints(it,url)}.filter{it.isNotEmpty()}.toList()
+        if(declarations.isNotEmpty()){
+            if(rule.kind!=MediaKind.FILE||declarations.any{it.size>1})return emptyList()
+            val areas=declarations.flatten().map{it.area}.distinct()
+            if(areas.size!=1||rule.fileArea!=null&&rule.fileArea!=areas.single())return emptyList()
+        }
         if (rule.originalSelector == STRUCTURED)
             return structuredImages(page).distinctBy { mediaIdentity(it.url) }.take(MAX_ALBUM_ORIGINALS + 1)
         val found = page.select(rule.originalSelector).asSequence().filterNot(::ignored)

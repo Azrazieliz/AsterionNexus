@@ -101,6 +101,30 @@ class AdaptiveProviderEngineTest {
         assertTrue(actions.supports("https://commons.wikimedia.org/wiki/File:NASA-Apollo8-Dec24-Earthrise.jpg"))
         assertTrue(actions.supports("https://publisher.example/wiki/Image%3Apublic-photo.png"))
         assertFalse(actions.supports("https://publisher.example/original/public-photo.png"))
+        for(ext in listOf("blend","fbx","obj","m4a","opus","psd","unitypackage")){
+            assertFalse(actions.supports("https://publisher.example/original/selected.$ext?access_token=example"))
+        }
+    }
+
+    @Test fun staleImageRecipeCannotAcquireASpecialistCover(){
+        evidence.pages[first]="<main><img data-full='/cover.png'></main>"
+        val saved=engine.catalog(first,emptyList()).recipe
+        assertEquals(MediaKind.IMAGE,saved.kind)
+        evidence.pages[first]="""<main><img data-full="/cover.png">
+            <a download="edition.epub" href="/download?id=1">Book</a></main>"""
+        evidence.probed.clear()
+        assertThrows(AdapterException::class.java){engine.catalog(first,listOf(saved))}
+        assertThrows(AdapterException::class.java){engine.album(root,first,listOf(saved))}
+        assertFalse(evidence.probed.any{it.endsWith("cover.png")})
+        assertEquals("BOOKS",engine.catalog(first,emptyList()).recipe.fileArea)
+    }
+
+    @Test fun conflictingSpecialistDeclarationsCannotFallBackToImages(){
+        evidence.pages[first]="""<main><img data-full="/cover.png">
+            <a download="edition.epub" type="application/pdf" href="/download?id=1">Book</a>
+            </main>"""
+        assertThrows(AdapterException::class.java){engine.catalog(first,emptyList())}
+        assertFalse(evidence.probed.any{it.endsWith("cover.png")})
     }
 
     @Test fun selectedStructuredGalleryIgnoresUnrelatedImageObjectsAndThumbnails() {

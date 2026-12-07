@@ -49,6 +49,7 @@ internal object AdaptiveProviderActions {
             AlohaSources.all.none { SiteControls.key(it.url) == site } &&
             !com.asterion.videoflow.VideoSiteProfiles.isVideoPage(address) &&
             (!(DIRECT_FILE.containsMatchIn(url.encodedPath)||
+                TeraBoxRemoteOriginals.hasKnownFileExtension(url.pathSegments.lastOrNull().orEmpty())||
                 com.azrael.galleryflow.AdaptiveFileFormat.fromName(url.encodedPath)!=null) || isMediaDescription(address))
     }
 

@@ -29,6 +29,12 @@ internal object TeraBoxRemoteOriginals {
     private val dnsName=Regex("""(?i)^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,30}$""")
     private val privateName=Regex("""(?i)(?:^localhost$|\.localhost$|\.local$|\.internal$|\.lan$|\.home$|\.test$|\.invalid$)""")
     private val authParameters=Regex("""(?i)(?:^|[&;])(?:username|password|passwd|access_token|cookie|authorization)=""")
+    /** Classification only, not permission to import a URL. Signed file
+     * links must also bypass website/HTML catalogue discovery. */
+    fun hasKnownFileExtension(path:String):Boolean=
+        path.substringAfterLast('/').substringAfterLast('.',missingDelimiterValue="")
+            .lowercase(Locale.ROOT) in extensions
+
     fun verifiedPublicFileLink(url:String):Boolean=runCatching {
         val value=URI(url)
         val host=value.host.orEmpty().lowercase(Locale.ROOT)
@@ -39,8 +45,7 @@ internal object TeraBoxRemoteOriginals {
             value.rawPath.orEmpty().contains("..") ||
             authParameters.containsMatchIn(value.rawQuery.orEmpty()))
             return@runCatching false
-        val extension=value.path.orEmpty().substringAfterLast('.').lowercase(Locale.ROOT)
-        extension in extensions && value.path.orEmpty().substringAfterLast('/')
+        hasKnownFileExtension(value.path.orEmpty()) && value.path.orEmpty().substringAfterLast('/')
             .length in 5..200
     }.getOrDefault(false)
     fun safeName(url:String,explicit:String?=null):String {
