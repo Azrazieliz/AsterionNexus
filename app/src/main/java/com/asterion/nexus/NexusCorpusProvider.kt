@@ -43,8 +43,9 @@ class NexusCorpusProvider:ContentProvider(){
             P.require(operation.isNotEmpty()&&arg==null&&extras!=null&&extras.getInt("protocol_version")==1,
                 "UNSUPPORTED","Expected versioned native corpus request")
             val raw=extras!!.getString("request_json")?:throw NexusCorpusProtocol.Denied("SCHEMA","Missing request JSON")
-            budget=extras.getInt("maximum_reply_bytes",0)
-            P.require(budget in 4096..P.MAX_REPLY&&P.utf8(raw).size<=budget,"RESOURCE","Metadata message extent exceeded")
+            val requested=extras.getInt("maximum_reply_bytes",0)
+            P.require(requested in 4096..P.MAX_REPLY&&P.utf8(raw).size<=minOf(requested,256*1024),"RESOURCE","Metadata message extent exceeded")
+            budget=minOf(requested,256*1024)
             val body=JSONObject(raw)
             requestId=P.text(body,"requestId",64)
             P.require(P.uuid.matches(requestId)&&body.optString("contract")==P.CONTRACT,"SCHEMA","Invalid contract or request identifier")
@@ -72,15 +73,15 @@ class NexusCorpusProvider:ContentProvider(){
             "capabilities"->{
                 fields()
                 // The currently supported canonical effects are real but limited.
-                // Full contract admission must remain disabled until all semantics and changes are implemented.
+                // Full contract admission remains disabled until all canonical effects and semantics are implemented.
                 JSONObject().put("operations",JSONArray(listOf("capabilities","collections","begin","page","taxonomy",
-                    "original","renew","release","preparations","cancelPreparation","canonical","mutationStatus","inventoryBegin","inventoryStatus","inventoryPage","inventoryVerify","inventoryCancel")))
+                    "original","renew","release","preparations","cancelPreparation","canonical","mutationStatus","inventoryBegin","inventoryStatus","inventoryPage","inventoryVerify","inventoryCancel","changes")))
                     .put("canonicalOperations",JSONArray(listOf("add-tag","add-entity (existing tag family only)","update-entity (tag rename/add aliases only)")))
                     .put("canonicalMode","single-authority").put("canonicalAuthority",P.AUTHORITY)
                     .put("authorityEpoch",NexusCorpusConsent.epoch(c))
                     .put("immutableSnapshots",true).put("idempotentCanonicalTransactions",false)
                     .put("coverage","registered-verified-originals")
-                    .put("maximumPageRows",P.MAX_PAGE).put("maximumReplyBytes",P.MAX_REPLY)
+                    .put("maximumPageRows",P.MAX_PAGE).put("maximumReplyBytes",256*1024)
                     .put("endpoint","content://"+c.packageName+".corpus")
             }
             "collections"->{
@@ -92,6 +93,7 @@ class NexusCorpusProvider:ContentProvider(){
                 fields("snapshot","cursor","limit")
                 NexusCorpusSnapshots.page(c,lease(),b,op,budget-512)
             }
+            "changes"->{fields("snapshot","cursor","limit");NexusCorpusSnapshots.changes(c,lease(),b,budget-512)}
             "inventoryBegin"->{fields("collectionId","purpose","inventoryKey");NexusCorpusInventory.begin(c,p,b)}
             "inventoryStatus"->{fields("inventoryId");NexusCorpusInventory.status(c,p,P.text(b,"inventoryId",64))}
             "inventoryPage"->{fields("inventoryId","cursor","limit");NexusCorpusInventory.page(c,p,b,budget-512)}

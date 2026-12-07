@@ -145,12 +145,6 @@ internal object NexusCorpusInventory{
             while(r.moveToNext()){
                 val e=entry(r);P.require(e.ordinal==first+rows.length(),"INTEGRITY","Inventory ordinal gap")
                 val a=asset(e,s)
-                // A proof is attached only after exact selected verification;
-                // directory metadata alone is never a SHA-256 attestation.
-                db.rawQuery("SELECT sha FROM verification WHERE inventory_id=? AND ordinal=? AND state='READY'",
-                    arrayOf(i.id,e.ordinal.toString())).use{v->
-                    if(v.moveToFirst())a.put("originalSha256",v.getString(0)).put("verificationStatus","verified-at-selection")
-                }
                 val size=P.utf8(a.toString()).size+1;if(used+size>budget)break
                 rows.put(a);used+=size
             }

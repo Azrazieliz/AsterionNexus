@@ -92,10 +92,11 @@ internal object NexusCorpusSnapshots {
         }
     }
     private fun validateQuery(scope:NexusCorpusConsent.Scope,query:JSONObject){
-        P.keys(query,setOf("collectionId","verifiedOnly","mime","minimumRating","maximumRating","canonicalId","tagId"))
+        P.keys(query,setOf("collectionId","verifiedOnly","mime","minimumRating","maximumRating","canonicalId","tagId","baselineSnapshotId"))
         P.require(P.text(query,"collectionId",64)==scope.id,"PERMISSION","Explicit collection selection required")
         P.require(query.opt("verifiedOnly")==true,"UNSUPPORTED",
             "This producer currently supports registered SHA-256-verified originals only")
+        if(query.has("baselineSnapshotId"))P.require(P.uuid.matches(P.text(query,"baselineSnapshotId",64)),"SCHEMA","Invalid historical baseline")
         if(query.has("mime"))P.require(P.text(query,"mime",128).matches(Regex("^[a-zA-Z0-9.+-]+/([a-zA-Z0-9.+-]+|\\*)$")),
             "SCHEMA","Invalid MIME filter")
         val min=if(query.has("minimumRating"))P.integer(query,"minimumRating",0,100) else 0
@@ -105,6 +106,17 @@ internal object NexusCorpusSnapshots {
             P.require(scope.canonicalRead,"PERMISSION","Knowledge filters require explicit knowledge access")
             P.text(query,key,256)
         }
+    }
+    private fun comparisonQuery(query:JSONObject)=P.copy(query).apply{remove("baselineSnapshotId")}
+    private fun baseline(c:Context,p:NexusPartnerBridge.Partner,scope:NexusCorpusConsent.Scope,query:JSONObject):Lease?{
+        if(!query.has("baselineSnapshotId"))return null
+        val old=currentLease(c,p,P.text(query,"baselineSnapshotId",64))
+        P.require(old.scope.id==scope.id&&old.scope.canonicalRead==scope.canonicalRead&&
+            P.same(comparisonQuery(old.state.getJSONObject("query")),comparisonQuery(query)),
+            "PERMISSION","Baseline must be the same authorized collection and filters")
+        P.require(old.state.getLong("retainUntil")>System.currentTimeMillis()&&databaseFile(c,old.pin.getString("id")).isFile,
+            "UNAVAILABLE","Historical baseline is no longer retained")
+        return old
     }
     private fun schedule(c:Context){
         val scheduler=c.getSystemService(JobScheduler::class.java)
@@ -120,8 +132,10 @@ internal object NexusCorpusSnapshots {
         val query=body.getJSONObject("query")
         val scope=NexusCorpusConsent.requireScope(c,p,P.text(query,"collectionId",64))
         validateQuery(scope,query)
+        val previous=baseline(c,p,scope,query)
         val purposes=body.getJSONArray("purposes")
         P.require(P.purposes(purposes).all{it in scope.purposes},"PERMISSION","Purpose is outside collection approval")
+        if(previous!=null)P.require(P.canonical(previous.pin.getJSONArray("purposes"))==P.canonical(purposes),"PERMISSION","Baseline purposes differ")
         val queryDigest=P.digest(query)
         val key=P.digest(scope.id+":"+queryDigest+":"+P.canonical(purposes))
         clean(c)
@@ -233,7 +247,8 @@ internal object NexusCorpusSnapshots {
         db.rawQuery("PRAGMA journal_mode=DELETE",null).use{it.moveToFirst()}
         db.execSQL("PRAGMA synchronous=FULL")
         db.execSQL("CREATE TABLE assets(ordinal INTEGER PRIMARY KEY,asset_id TEXT NOT NULL UNIQUE,payload TEXT NOT NULL,kind TEXT NOT NULL,account TEXT NOT NULL,fs_id INTEGER NOT NULL,path TEXT NOT NULL,md5 TEXT NOT NULL,location_id INTEGER NOT NULL)")
-        db.execSQL("CREATE TABLE taxonomy(ordinal INTEGER PRIMARY KEY,payload TEXT NOT NULL)")
+        db.execSQL("CREATE TABLE taxonomy(ordinal INTEGER PRIMARY KEY,entry_id TEXT NOT NULL UNIQUE,payload TEXT NOT NULL)")
+        db.execSQL("CREATE TABLE changes(ordinal INTEGER PRIMARY KEY,payload TEXT NOT NULL)")
         db.execSQL("CREATE TABLE metadata(key TEXT PRIMARY KEY,value TEXT NOT NULL)")
         return db
     }
@@ -252,7 +267,8 @@ internal object NexusCorpusSnapshots {
         var snapshot:SQLiteDatabase?=null
         var source:SQLiteDatabase?=null
         var fusionDb:SQLiteDatabase?=null
-        var assetCount=0L;var taxonomyCount=0L;var totalBytes=0L
+        var assetCount=0L;var taxonomyCount=0L;var totalBytes=0L;var changeCount=0L
+        val historical=baseline(c,ownerOf(state),scope,query)
         val assetDigest=MessageDigest.getInstance("SHA-256")
         val taxonomyDigest=MessageDigest.getInstance("SHA-256")
         var taxonomyRevision="not-authorized"
@@ -281,7 +297,7 @@ internal object NexusCorpusSnapshots {
                     out.execSQL("INSERT INTO metadata(key,value) VALUES('taxonomyHeader',?)",arrayOf(raw))
                     knowledge.forEachEntry{entry->
                         val encoded=P.canonical(entry);charge(encoded);feed(taxonomyDigest,encoded)
-                        out.execSQL("INSERT INTO taxonomy(ordinal,payload) VALUES(?,?)",arrayOf(taxonomyCount,encoded))
+                        out.execSQL("INSERT INTO taxonomy(ordinal,entry_id,payload) VALUES(?,?,?)",arrayOf(taxonomyCount,entry.getString("canonicalNamespace")+":"+entry.getString("canonicalId"),encoded))
                         taxonomyCount++
                     }
                     taxonomyRevision=P.hex(taxonomyDigest.digest())
@@ -359,6 +375,16 @@ internal object NexusCorpusSnapshots {
                         assetCount++
                     }
                 }
+                if(historical!=null){
+                    open(c,historical.pin.getString("id")).use{old->
+                        changeCount=compareSnapshots(old,out,0L){encoded,index->
+                            charge(encoded)
+                            if(index%128L==0L)stopIfNeeded(c,state,stop)
+                            out.execSQL("INSERT INTO changes(ordinal,payload) VALUES(?,?)",arrayOf(index,encoded))
+                        }
+                    }
+                    baseline(c,ownerOf(state),scope,query)
+                }
                 stopIfNeeded(c,state,stop)
                 out.setTransactionSuccessful()
             }finally{out.endTransaction()}
@@ -379,12 +405,65 @@ internal object NexusCorpusSnapshots {
             .put("purposes",state.getJSONArray("purposes"))
             .put("expiresAtEpochMs",minOf(scope.expires,state.getLong("retainUntil"),now+P.LEASE))
             .put("coverage","registered-verified-originals")
+        if(historical!=null)pin.put("baselineRevision",historical.pin.getString("revision"))
         synchronized(this){
             stopIfNeeded(c,state,stop)
+            if(historical!=null)baseline(c,ownerOf(state),scope,query)
             Files.move(temporary.toPath(),databaseFile(c,id).toPath(),StandardCopyOption.ATOMIC_MOVE,StandardCopyOption.REPLACE_EXISTING)
-            val next=load(c,id).put("state","READY").put("pin",pin).put("taxonomyCount",taxonomyCount)
+            val next=load(c,id).put("state","READY").put("pin",pin).put("taxonomyCount",taxonomyCount).put("changeCount",changeCount)
             save(c,next)
         }
+    }
+    /** Bounded merge of two actual immutable metadata indexes. Only IDs
+     * and revisions are returned for changes; full records remain pageable.
+     * Removals are tombstones for this query, never global file deletions. */
+    private fun compareSnapshots(old:SQLiteDatabase,current:SQLiteDatabase,first:Long,
+                                 emit:(String,Long)->Unit):Long{
+        var ordinal=first
+        for((table,key) in listOf("assets" to "asset_id","taxonomy" to "entry_id")){
+            old.rawQuery("SELECT "+key+",payload FROM "+table+" ORDER BY "+key+" COLLATE BINARY",null).use{a->
+                current.rawQuery("SELECT "+key+",payload FROM "+table+" ORDER BY "+key+" COLLATE BINARY",null).use{b->
+                    var left=a.moveToFirst();var right=b.moveToFirst()
+                    while(left||right){
+                        val aid=if(left)a.getString(0)else null
+                        val bid=if(right)b.getString(0)else null
+                        // IDs are ASCII for generated asset IDs and established
+                        // canonical namespaces. Use UTF-8 byte order for any
+                        // retained historical non-ASCII identifier.
+                        val cmp=if(aid==null)1 else if(bid==null)-1 else utf8Compare(aid,bid)
+                        val before=if(cmp<=0&&left)JSONObject(a.getString(1))else null
+                        val after=if(cmp>=0&&right)JSONObject(b.getString(1))else null
+                        if(before==null||after==null||!P.same(before,after)){
+                            val id=aid?.takeIf{cmp<=0}?:bid!!
+                            val revisionKey=if(table=="assets")"metadataRevision" else "revision"
+                            val changed=JSONArray()
+                            if(before!=null&&after!=null){
+                                val keys=(before.keys().asSequence().toSet()+after.keys().asSequence().toSet()).sorted()
+                                keys.forEach{k->if(P.canonical(before.opt(k))!=P.canonical(after.opt(k)))changed.put(k)}
+                            }
+                            val event=JSONObject().put("kind",if(table=="assets")"asset" else "canonical")
+                                .put("id",id).put("state",if(before==null)"added" else if(after==null)"tombstone" else "updated")
+                                .put("previousRevision",before?.getString(revisionKey)?:JSONObject.NULL)
+                                .put("revision",after?.getString(revisionKey)?:JSONObject.NULL)
+                                .put("changedFields",changed)
+                                .put("scope","snapshot-query")
+                            emit(P.canonical(event),ordinal++)
+                        }
+                        if(cmp<=0&&left)left=a.moveToNext()
+                        if(cmp>=0&&right)right=b.moveToNext()
+                    }
+                }
+            }
+        }
+        return ordinal
+    }
+    private fun utf8Compare(a:String,b:String):Int{
+        val x=P.utf8(a);val y=P.utf8(b)
+        for(i in 0 until minOf(x.size,y.size)){
+            val n=(x[i].toInt() and 255)-(y[i].toInt() and 255)
+            if(n!=0)return n
+        }
+        return x.size-y.size
     }
     private fun containsAssociation(rows:JSONArray,id:String):Boolean{
         val keys=listOf("series_code","character_id","outfit_id","weapon_id","artist_id")
@@ -478,6 +557,32 @@ internal object NexusCorpusSnapshots {
         // Recheck local grant before the Binder reply leaves the app.
         lease(c,lease.partner,pin)
         return result
+    }
+    fun changes(c:Context,lease:Lease,body:JSONObject,budget:Int):JSONObject{
+        val pin=lease.pin
+        P.require(pin.has("baselineRevision"),"BASELINE_REQUIRED","Begin a new snapshot with an explicit same-scope baselineSnapshotId")
+        val count=lease.state.getLong("changeCount")
+        val first=P.ordinal(pin,lease.state.getString("cursorSecret"),"changes",body.opt("cursor"))
+        val limit=P.integer(body,"limit",1,P.MAX_PAGE.toLong()).toInt()
+        P.require(first<=count,"CURSOR","Change cursor outside retained snapshot")
+        val rows=JSONArray();var used=P.utf8(pin.toString()).size+1024
+        open(c,pin.getString("id")).use{db->
+            db.rawQuery("SELECT ordinal,payload FROM changes WHERE ordinal>=? ORDER BY ordinal LIMIT ?",arrayOf(first.toString(),limit.toString())).use{r->
+                while(r.moveToNext()){
+                    P.require(r.getLong(0)==first+rows.length(),"INTEGRITY","Change ordinal gap")
+                    val encoded=r.getString(1);val size=P.utf8(encoded).size+1
+                    if(used+size>budget)break
+                    rows.put(JSONObject(encoded));used+=size
+                }
+            }
+        }
+        val next=first+rows.length()
+        P.require(next<=count&&(next==count||rows.length()>0),"RESOURCE","Change reply budget exceeded")
+        lease(c,lease.partner,pin)
+        return JSONObject().put("snapshot",pin).put("first",first).put("changes",rows)
+            .put("baselineRevision",pin.getString("baselineRevision"))
+            .put("next",if(next==count)JSONObject.NULL else P.cursor(pin,lease.state.getString("cursorSecret"),"changes",next))
+            .put("complete",next==count)
     }
     private fun source(cursor:Cursor)=Source(cursor.getLong(0),JSONObject(cursor.getString(1)),
         cursor.getString(2),cursor.getString(3),cursor.getLong(4),cursor.getString(5),cursor.getString(6),cursor.getLong(7))

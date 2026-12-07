@@ -69,7 +69,9 @@ internal fun NexusCorpusConsentDialog(partner:NexusPartnerBridge.Partner,onClose
                         Text("Grant active. Configure the token in the specialist's owner authorization setting.")
                         TextButton(onClick={
                             val clipboard=c.getSystemService(android.content.ClipboardManager::class.java)
-                            clipboard.setPrimaryClip(android.content.ClipData.newPlainText("Nexus canonical authorization",writeToken))
+                            val clip=android.content.ClipData.newPlainText("Nexus canonical authorization",writeToken)
+                            if(android.os.Build.VERSION.SDK_INT>=33)clip.description.extras=android.os.PersistableBundle().apply{putBoolean(android.content.ClipDescription.EXTRA_IS_SENSITIVE,true)}
+                            clipboard.setPrimaryClip(clip)
                         },enabled=!busy){Text("Copy authorization token")}
                         TextButton(onClick={execute{NexusCorpusConsent.revokeCanonicalTags(c,partner)}},enabled=!busy){Text("Revoke tag write permission")}
                     }else{
