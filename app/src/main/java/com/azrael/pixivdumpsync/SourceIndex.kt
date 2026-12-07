@@ -31,14 +31,15 @@ import kotlin.concurrent.thread
 
 data class IndexedSource(val url:String,val name:String,val area:String,val enabled:Boolean,
     val cursor:String?,val lastCheck:Long,val error:String?,val discovered:Int,
-    val adapter:String,val historyComplete:Boolean=false,val historyEpoch:Long=0L)
+    val adapter:String,val historyComplete:Boolean=false,val historyEpoch:Long=0L,
+    val moduleArea:String=area)
 data class IndexedItem(val url:String,val title:String,val preview:String?,val source:String,
     val area:String,val kind:String,val discoveredAt:Long,val queued:Boolean,
     val filename:String?=null,val referer:String?=null,val providerName:String?=null,
     val discoveryQuery:String?=null,val creators:List<String> = emptyList())
 
 class SourceIndexDb(context:Context):
-    SQLiteOpenHelper(context.applicationContext,"asterion_source_index.sqlite",null,9) {
+    SQLiteOpenHelper(context.applicationContext,"asterion_source_index.sqlite",null,10) {
     private val signalContext=context.applicationContext
     override fun onCreate(db:SQLiteDatabase){
         db.execSQL("""CREATE TABLE sources(
@@ -47,7 +48,7 @@ class SourceIndexDb(context:Context):
             error TEXT,discovered INTEGER NOT NULL DEFAULT 0,
             adapter TEXT NOT NULL DEFAULT 'generic',
             history_complete INTEGER NOT NULL DEFAULT 0,
-            history_epoch INTEGER NOT NULL DEFAULT 0)""")
+            history_epoch INTEGER NOT NULL DEFAULT 0,module_area TEXT)""")
         db.execSQL("""CREATE TABLE entries(
             url TEXT PRIMARY KEY,source TEXT NOT NULL,title TEXT NOT NULL,preview TEXT,
             area TEXT NOT NULL,kind TEXT NOT NULL,discovered_at INTEGER NOT NULL,
@@ -117,6 +118,7 @@ class SourceIndexDb(context:Context):
                   AND e.kind IN ('provider_album','provider_video','provider_file')
                 ORDER BY e.discovered_at,e.url""")
         }
+        if(a<10)db.execSQL("ALTER TABLE sources ADD COLUMN module_area TEXT")
     }
 
     private fun createAdaptiveAcquisition(db:SQLiteDatabase){
@@ -260,9 +262,9 @@ class SourceIndexDb(context:Context):
         try{
             val old=db.rawQuery(
                 "SELECT name,area,enabled,cursor,last_check,error,discovered,"+
-                    "adapter,history_complete FROM sources WHERE url=?",
+                    "adapter,history_complete,module_area FROM sources WHERE url=?",
                 arrayOf(oldUrl)).use{q->
-                if(q.moveToFirst())List(9){n->
+                if(q.moveToFirst())List(10){n->
                     if(q.isNull(n))null else q.getString(n)
                 }else null
             }?:run{db.setTransactionSuccessful();return}
@@ -277,9 +279,9 @@ class SourceIndexDb(context:Context):
                     "UPDATE sources SET enabled=?,cursor=COALESCE(cursor,?),"+
                     "last_check=MAX(last_check,?),"+
                     "discovered=MAX(discovered,?),"+
-                    "history_complete=MAX(history_complete,?) WHERE url=?",
+                    "history_complete=MAX(history_complete,?),module_area=COALESCE(module_area,?) WHERE url=?",
                     arrayOf(old[2]?: "1",old[3],old[4]?: "0",
-                        old[6]?: "0",old[8]?: "0",newUrl))
+                        old[6]?: "0",old[8]?: "0",old[9],newUrl))
                 db.delete("sources","url=?",arrayOf(oldUrl))
             }
             db.execSQL("UPDATE entries SET source=? WHERE source=?",
@@ -333,7 +335,7 @@ class SourceIndexDb(context:Context):
     }
 
     fun setAdapter(url:String,adapter:String){
-        require(adapter in setOf("native","generic"))
+        require(adapter in SourceIndex.catalogAdapters || adapter=="native")
         writableDatabase.update("sources",ContentValues().apply{
             put("adapter",adapter)
         },"url=? AND adapter<>'adaptive'",arrayOf(url))
@@ -611,13 +613,37 @@ class SourceIndexDb(context:Context):
         DownloadStateSignals.changed(signalContext)
         DownloadStateSignals.catalogChanged(signalContext)
     }
+    // A module is the owner's catalogue placement, not a transfer recipe.
+    // Keep original adapter, media kind, receipts, cursors and storage routing.
+    private val moduleExpression="COALESCE(module_area,CASE WHEN adapter='"+
+        AdultGalleryActions.INDEX_ADAPTER+"' THEN 'ARTWORK' ELSE area END)"
+    internal fun assignWebsiteModule(address:String,module:String):Int{
+        require(module in AdaptiveProviderRouting.areas || module in setOf("X","KOIKATSU","TORRENTS"))
+        val host=SiteControls.key(address)
+        require(host.isNotBlank())
+        val db=writableDatabase
+        var assigned=0
+        db.beginTransactionNonExclusive()
+        try{
+            val sites=sources().filter{SiteControls.key(it.url)==host&&!ProviderRetirement.isRetired(it.url)}
+            require(sites.isNotEmpty()){"Register the website first"}
+            for(site in sites){
+                assigned+=db.update("sources",ContentValues().apply{put("module_area",module)},
+                    "url=?",arrayOf(site.url))
+            }
+            db.setTransactionSuccessful()
+        }finally{db.endTransaction()}
+        DownloadStateSignals.catalogChanged(signalContext)
+        return assigned
+    }
     fun sources():List<IndexedSource>{
         val out=ArrayList<IndexedSource>()
-        readableDatabase.rawQuery("""SELECT url,name,area,enabled,cursor,last_check,error,
-                discovered,adapter,history_complete,history_epoch FROM sources ORDER BY area,name COLLATE NOCASE""",null).use{c->
+        readableDatabase.rawQuery("SELECT url,name,area,enabled,cursor,last_check,error,"+
+                "discovered,adapter,history_complete,history_epoch,"+moduleExpression+
+                " FROM sources ORDER BY name COLLATE NOCASE",null).use{c->
             while(c.moveToNext())out+=IndexedSource(c.getString(0),c.getString(1),
                 c.getString(2),c.getInt(3)==1,c.getString(4),c.getLong(5),
-                c.getString(6),c.getInt(7),c.getString(8),c.getInt(9)==1,c.getLong(10))
+                c.getString(6),c.getInt(7),c.getString(8),c.getInt(9)==1,c.getLong(10),c.getString(11))
         }
         return out
     }
@@ -861,13 +887,30 @@ class SourceIndexDb(context:Context):
         return out
     }
     /** Filter the actual index before paging; never search only the newest N rows. */
-    fun nexusPage(term:String,area:String?,source:String?,offset:Int,limit:Int,unqueuedOnly:Boolean):List<IndexedItem>{
+    fun nexusPage(term:String,area:String?,source:String?,offset:Int,limit:Int,unqueuedOnly:Boolean,
+                  registeredCatalogue:Boolean=false):List<IndexedItem>{
         val out=ArrayList<IndexedItem>()
         val where=ArrayList<String>()
         val args=ArrayList<String>()
         if(term.isNotBlank()){where.add("(instr(lower(title),lower(?))>0 OR instr(lower(COALESCE(discovery_creators,'')),lower(?))>0)");args.add(term);args.add(term)}
-        if(area!=null){where.add("area=?");args.add(area)}
-        if(source!=null){where.add("source=?");args.add(source)}
+        if(registeredCatalogue){
+            where.add("discovery_only=0 AND EXISTS (SELECT 1 FROM sources s WHERE s.url=entries.source)")
+        }
+        if(area!=null){
+            where.add(if(registeredCatalogue)
+                "(SELECT "+moduleExpression+" FROM sources WHERE sources.url=entries.source)=?"
+                else "area=?")
+            args.add(area)
+        }
+        if(source!=null){
+            if(registeredCatalogue){
+                val host=SiteControls.key(source)
+                val addresses=sources().filter{SiteControls.key(it.url)==host}.map{it.url}
+                if(addresses.isEmpty())return emptyList()
+                where.add("source IN ("+addresses.joinToString(","){"?"}+")")
+                args.addAll(addresses)
+            }else{where.add("source=?");args.add(source)}
+        }
         if(unqueuedOnly)where.add("queued=0")
         args.add(limit.coerceIn(1,250).toString());args.add(offset.coerceAtLeast(0).toString())
         val sql="SELECT "+discoveryColumns+" FROM entries "+
@@ -2197,12 +2240,13 @@ object SourceIndex {
     }.getOrDefault(false)
     fun status(context:Context,area:String):List<IndexedSource> =
         SourceIndexDb(context).use{db->
-            val membership=if(area=="ALL")emptyMap() else db.adaptiveModuleCounts()
-            db.sourcesForArea(area).filter{!ProviderRetirement.isRetired(it.url)}.map{src->
-                if(area!="ALL"&&src.adapter==AdaptiveProviderActions.ADAPTER)
-                    src.copy(area=area,discovered=membership[src.url]?.get(area)?:0)
-                else src
-            }
+            db.sources().filter{!ProviderRetirement.isRetired(it.url)&&
+                (area=="ALL"||it.moduleArea==area)}
+        }
+    /** Retain one registered website identity across all module views. */
+    fun assignWebsiteModule(context:Context,address:String,module:String):Int =
+        SourceIndexDb(context).use{db->db.assignWebsiteModule(address,module)
+
         }
     internal fun adaptiveAreas(context:Context):Set<String> = SourceIndexDb(context).use{db->
         val active=db.sources().filter{it.adapter==AdaptiveProviderActions.ADAPTER&&
@@ -2215,7 +2259,7 @@ object SourceIndex {
     fun nexusBrowsePage(context:Context,term:String,area:String,source:String?,offset:Int,limit:Int):NexusBrowsePage =
         SourceIndexDb(context).use{db->
             val count=limit.coerceIn(1,249)
-            val raw=db.nexusPage(term.trim().take(180),area.takeUnless{it=="ALL"},source,offset,count+1,false)
+            val raw=db.nexusPage(term.trim().take(180),area.takeUnless{it=="ALL"},source,offset,count+1,false,registeredCatalogue=true)
             NexusBrowsePage(raw.take(count).filter{entry->
                 !ProviderRetirement.isRetired(entry.url)&&!ProviderRetirement.isRetired(entry.source)
             },raw.size>count)

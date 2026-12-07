@@ -1042,6 +1042,7 @@ private fun NexusAcquisitionCatalog(suggestions:Boolean,onLibraryRefresh:()->Uni
     var localSearch by rememberSaveable{mutableStateOf(false)}
     var providerOptions by remember{mutableStateOf(false)}
     var chosenProvider by remember{mutableStateOf<String?>(null)}
+    var assignProvider by remember{mutableStateOf<IndexedSource?>(null)}
     val currentProvider=providers.firstOrNull{it.url==chosenProvider}
     val liveSync=currentProvider?.let{provider->remember(provider.url,refresh){mutableStateOf(SiteControls.sync(ctx,provider.url))}}
     LaunchedEffect(message,onlineMessage){
@@ -1111,12 +1112,18 @@ private fun NexusAcquisitionCatalog(suggestions:Boolean,onLibraryRefresh:()->Uni
             }
             DropdownMenu(expanded=providerOptions,onDismissRequest={providerOptions=false;chosenProvider=null}){
                 if(currentProvider==null){
-                    providers.forEach{provider->DropdownMenuItem(text={Text(provider.name)},onClick={chosenProvider=provider.url})}
+                    providers.groupBy{SiteControls.key(it.url)}.values.forEach{group->
+                        val provider=group.firstOrNull{it.adapter==AdaptiveProviderActions.ADAPTER}?:group.first()
+                        DropdownMenuItem(text={Text(provider.name)},onClick={chosenProvider=provider.url})
+                    }
                 }else{
                     val provider=currentProvider
                     DropdownMenuItem(text={Text("Back to providers")},onClick={chosenProvider=null})
                     DropdownMenuItem(text={Text(provider.name)},enabled=false,onClick={})
-                    DropdownMenuItem(text={Text("Browse items")},onClick={providerOptions=false;sourceFilter=provider.url;catalogPage=0})
+                    DropdownMenuItem(text={Text("Catalogue")},onClick={providerOptions=false;sourceFilter=provider.url;catalogPage=0;localSearch=true})
+                    DropdownMenuItem(text={Text("Change module")},onClick={
+                        providerOptions=false;assignProvider=provider
+                    })
                     DropdownMenuItem(text={Text("Account")},onClick={
                         providerOptions=false;ctx.startActivity(Intent(ctx,com.azrael.galleryflow.SiteLoginActivity::class.java).putExtra(com.azrael.galleryflow.SiteLoginActivity.EXTRA_URL,provider.url))
                     })
@@ -1250,41 +1257,63 @@ private fun NexusAcquisitionCatalog(suggestions:Boolean,onLibraryRefresh:()->Uni
             }){Text("Acquire")}},
             dismissButton={TextButton(onClick={directImport=false}){Text("Cancel")}})
     }
+    assignProvider?.let{provider->
+        AlertDialog(onDismissRequest={assignProvider=null},title={Text("Choose module for "+provider.name)},
+            text={Column(Modifier.heightIn(max=360.dp).verticalScroll(rememberScrollState())){
+                modules.forEach{(target,label)->
+                    TextButton(onClick={
+                        assignProvider=null
+                        scope.launch{
+                            runCatching{withContext(Dispatchers.IO){
+                                SourceIndex.assignWebsiteModule(ctx,provider.url,target)
+                            }}.onSuccess{
+                                area=target;sourceFilter=provider.url;catalogPage=0;refresh++
+                                message="Website assigned to "+label
+                            }.onFailure{message=it.message?:"Module assignment failed"}
+                        }
+                    }){Text(label)}
+                }
+            }},
+            confirmButton={TextButton(onClick={assignProvider=null}){Text("Cancel")}})
+    }
     if(enrollment){
         var address by remember{mutableStateOf("")}
-        var name by remember{mutableStateOf("")}
         var error by remember{mutableStateOf("")}
-        AlertDialog(onDismissRequest={enrollment=false},title={Text("Register source")},
+        var registering by remember{mutableStateOf(false)}
+        AlertDialog(onDismissRequest={if(!registering)enrollment=false},title={Text("Register website")},
             text={Column{
-                UnifiedField(address,{address=it},"HTTPS source URL")
-                UnifiedField(name,{name=it},"Source name (optional for discovery)")
+                UnifiedField(address,{address=it},"HTTPS website URL")
                 Text("Module: "+(AdaptiveProviderRouting.modules[area]?:area)+
                     ". Nexus finds the original download route in this module.",color=C_MUTED,fontSize=12.sp)
                 if(error.isNotBlank())Text(error,color=C_MUTED)
             }},
-            confirmButton={TextButton(onClick={
+            confirmButton={TextButton(enabled=!registering,onClick={
                 val url=address.trim()
-                val label=name.trim()
-                if(!SourceIndexParser.safe(url)||label.length>120){error="Enter a valid HTTPS address";return@TextButton}
+                if(!SourceIndexParser.safe(url)){error="Enter a valid HTTPS website";return@TextButton}
+                val target=area
+                registering=true
                 scope.launch{
                     runCatching{runInterruptible(Dispatchers.IO){
-                        if(AdaptiveProviderActions.supports(url)){
-                            AdaptiveProviderActions.enroll(ctx,url,area).area
-                        }else{
-                            // Do not register direct file links as websites,
-                            // nor guess a module for an unrecognized source.
-                            val known=SourceIndex.status(ctx,"ALL").firstOrNull{it.url==url||
-                                SiteControls.key(it.url)==SiteControls.key(url)}
-                                ?:error("Use the existing provider's specialist enrollment or Acquire link")
-                            known.area
+                        val known=SourceIndex.status(ctx,"ALL").firstOrNull{
+                            SiteControls.key(it.url)==SiteControls.key(url)
                         }
-                    }}.onSuccess{registeredArea->
-                        enrollment=false;area=registeredArea;sourceFilter=null;catalogPage=0;refresh++
-                        message="Source registered in "+registeredArea+" · configure sync separately"
+                        if(known!=null){
+                            SourceIndex.assignWebsiteModule(ctx,known.url,target)
+                            known.url
+                        }else{
+                            require(AdaptiveProviderActions.supports(url)){"Use a supported website address, not a file or post link"}
+                            val enrolled=AdaptiveProviderActions.enroll(ctx,url,target)
+                            SourceIndex.assignWebsiteModule(ctx,enrolled.source,target)
+                            enrolled.source
+                        }
+                    }}.onSuccess{registeredSource->
+                        enrollment=false;area=target;sourceFilter=registeredSource;catalogPage=0;refresh++
+                        message="Website registered in "+(modules.firstOrNull{it.first==target}?.second?:target)
                     }.onFailure{error=it.message.orEmpty().take(140)}
+                    registering=false
                 }
-            }){Text("Register")}},
-            dismissButton={TextButton(onClick={enrollment=false}){Text("Cancel")}})
+            }){Text(if(registering)"Registering…" else "Register")}},
+            dismissButton={TextButton(enabled=!registering,onClick={enrollment=false}){Text("Cancel")}})
     }
 }
 

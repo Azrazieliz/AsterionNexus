@@ -312,7 +312,16 @@ object SourceIndexPanel {
         val sources=moduleSources.filter{it.adapter!=AdaptiveProviderActions.ADAPTER&&
             SiteControls.key(it.url) !in adaptiveHosts}
         val sourceUrls=sources.mapTo(hashSetOf()){it.url}
-        val items=areas.flatMap{SourceIndex.items(a,it,500)}
+        val items=areas.flatMap{area->
+            val result=ArrayList<IndexedItem>()
+            var offset=0
+            do{
+                val page=SourceIndex.nexusBrowsePage(a,"",area,null,offset,100)
+                result.addAll(page.entries)
+                offset+=100
+            }while(page.hasMore&&offset<500)
+            result
+        }
             .filter{it.source in sourceUrls&&AsterionAdultHub.realMedia(it)}
             .distinctBy{SearchRanking.canonicalKey(it.url)}
             .sortedByDescending{it.discoveredAt}.take(500)
@@ -631,6 +640,25 @@ object SourceIndexPanel {
                 val root=convertView as? LinearLayout?:ui.card(a)
                 root.removeAllViews()
                 root.addView(ui.text(a,name,15f,ui.white,true),ui.lp(a,2))
+                root.addView(ui.action(a,"Module: "+(AdaptiveProviderRouting.modules[site.moduleArea]?:site.moduleArea),false){
+                    val modules=AdaptiveProviderRouting.modules.toList()
+                    AlertDialog.Builder(a).setTitle("Assign "+name+" to module")
+                        .setItems(modules.map{it.second}.toTypedArray()){_,position->
+                            thread(name="nexus-website-module"){
+                                val result=runCatching{SourceIndex.assignWebsiteModule(a.applicationContext,site.url,modules[position].first)}
+                                a.runOnUiThread{
+                                    if(!a.isDestroyed&&!a.isFinishing){
+                                        result.onSuccess{
+                                            statusDialog.dismiss()
+                                            showStatus(a,areas,label)
+                                        }.onFailure{
+                                            Toast.makeText(a,it.message?:"Could not change module",Toast.LENGTH_LONG).show()
+                                        }
+                                    }
+                                }
+                            }
+                        }.setNegativeButton("Cancel",null).show()
+                },ui.lp(a,3))
                 val issues=group.mapNotNull{it.error?.takeIf(String::isNotBlank)}
                 val checked=group.filter{it.adapter in SourceIndex.catalogAdapters && it.lastCheck>0}
                 val progress=when{
