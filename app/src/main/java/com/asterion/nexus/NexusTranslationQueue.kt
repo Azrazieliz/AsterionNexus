@@ -22,14 +22,18 @@ class NexusTranslationQueue(context:Context){
     private val app=context.applicationContext
     private val registry=NexusRegistry(app)
     private val lore=NexusLoreStore(app)
-    private class DB(c:Context):SQLiteOpenHelper(c,"nexus_translation_v1.db",null,2){
+    private class DB(c:Context):SQLiteOpenHelper(c,"nexus_translation_v1.db",null,3){
         override fun onCreate(db:SQLiteDatabase){
-            db.execSQL("CREATE TABLE jobs(sha TEXT PRIMARY KEY,mime TEXT NOT NULL,language TEXT NOT NULL,state TEXT NOT NULL,error TEXT,next INTEGER NOT NULL DEFAULT 0,total INTEGER NOT NULL DEFAULT 0,model TEXT,output TEXT,updated INTEGER NOT NULL,run_token TEXT)")
+            db.execSQL("CREATE TABLE jobs(sha TEXT PRIMARY KEY,mime TEXT NOT NULL,language TEXT NOT NULL,state TEXT NOT NULL,error TEXT,next INTEGER NOT NULL DEFAULT 0,total INTEGER NOT NULL DEFAULT 0,model TEXT,output TEXT,updated INTEGER NOT NULL,run_token TEXT,language_authority TEXT NOT NULL DEFAULT 'detected')")
             db.execSQL("CREATE INDEX translation_pending ON jobs(state,updated)")
         }
         override fun onUpgrade(db:SQLiteDatabase,old:Int,new:Int){
-            require(old==1&&new==2){"Unsupported translation schema migration"}
-            db.execSQL("ALTER TABLE jobs ADD COLUMN run_token TEXT")
+            require(old in 1..2&&new==3){"Unsupported translation schema migration"}
+            if(old<2)db.execSQL("ALTER TABLE jobs ADD COLUMN run_token TEXT")
+            db.execSQL("ALTER TABLE jobs ADD COLUMN language_authority TEXT NOT NULL DEFAULT 'detected'")
+            // A Han-only historical heuristic did not prove Chinese.
+            // Retain original/index/drafts and expose the uncertainty.
+            db.execSQL("UPDATE jobs SET language='und',state='language_review',error='Han script alone does not distinguish Japanese and Chinese' WHERE language='zh' AND state='deferred_language'")
         }
     }
     private data class Work(val sha:String,val mime:String,val language:String,val next:Int,val model:String?,val token:String)
@@ -39,18 +43,21 @@ class NexusTranslationQueue(context:Context){
         // is unwinding. One process-local writer owns checkpoint files at a time.
         private val runLock=java.util.concurrent.locks.ReentrantLock(true)
         internal fun language(text:String):String?{
-            var kana=0;var hangul=0;var han=0
+            var kana=0;var hangul=0
             text.codePoints().forEach{c->
                 when(Character.UnicodeScript.of(c)){
                     Character.UnicodeScript.HIRAGANA,Character.UnicodeScript.KATAKANA->kana++
                     Character.UnicodeScript.HANGUL->hangul++
-                    Character.UnicodeScript.HAN->han++
                     else->Unit
                 }
             }
             if(kana>0&&hangul>0)return null
-            return when{kana>0->"ja";hangul>0->"ko";han>=2->"zh";else->null}
+            return when{kana>0->"ja";hangul>0->"ko";else->null}
         }
+        internal fun supportsEdition(mime:String):Boolean=
+            mime in setOf("text/plain","application/epub+zip",NexusDocxEdition.MIME)||
+                NexusComicEdition.supports(mime)||NexusRasterEdition.supports(mime)
+
         internal fun hasCjk(text:String):Boolean=text.codePoints().anyMatch{
             Character.UnicodeScript.of(it) in setOf(Character.UnicodeScript.HAN,Character.UnicodeScript.HIRAGANA,
                 Character.UnicodeScript.KATAKANA,Character.UnicodeScript.HANGUL)
@@ -62,7 +69,7 @@ class NexusTranslationQueue(context:Context){
         val state=when{
             language=="zh"->"deferred_language"
             language==null->"language_review"
-            mime !in setOf("text/plain","application/epub+zip",NexusDocxEdition.MIME)&&!NexusRasterEdition.supports(mime)->"blocked_layout"
+            !supportsEdition(mime)->"blocked_layout"
             else->"queued"
         }
         val helper=DB(app)
@@ -72,9 +79,22 @@ class NexusTranslationQueue(context:Context){
                 put("state",state);put("updated",System.currentTimeMillis())
                 if(state=="blocked_layout")put("error","A layout-preserving native edition adapter is not yet validated")
                 if(state=="deferred_language")put("error","Chinese translation is deferred; original and OCR index retained")
-                if(state=="language_review")put("error","Mixed or ambiguous CJK language")
+                if(state=="language_review")put("error","Source language ambiguous; confirm Japanese, Korean or deferred Chinese")
             }
-            helper.writableDatabase.insertWithOnConflict("jobs",null,row,SQLiteDatabase.CONFLICT_IGNORE)
+            val db=helper.writableDatabase
+            db.beginTransactionNonExclusive()
+            try{
+                db.insertWithOnConflict("jobs",null,row,SQLiteDatabase.CONFLICT_IGNORE)
+                // A later actual text-index pass can resolve ambiguity,
+                // but must never override an explicit owner language.
+                if(language in setOf("ja","ko")&&state=="queued"){
+                    db.update("jobs",ContentValues().apply{
+                        put("language",language);put("state","queued");putNull("error")
+                        put("updated",System.currentTimeMillis())
+                    },"sha=? AND language_authority='detected' AND state='language_review'",arrayOf(sha))
+                }
+                db.setTransactionSuccessful()
+            }finally{db.endTransaction()}
         }finally{helper.close()}
         if(state=="queued")schedule()
     }
@@ -111,13 +131,56 @@ class NexusTranslationQueue(context:Context){
                 (c.getString(3)?.let{" · "+it}?:"")+(c.getString(4)?.let{" · Independent edition registered"}?:"")
         }}finally{helper.close()}
     }
+    /** Explicit language evidence applies to this exact verified original.
+     * Changing the choice cannot overwrite an accepted prior draft or an
+     * active job. Chinese remains deferred as required. */
+    fun confirmLanguage(sha:String,language:String){
+        require(language in setOf("ja","ko","zh")){"Unsupported source language"}
+        val item=registry.find(sha)?:throw IOException("Verified original unavailable")
+        require(item.sourceKind!="nexus-translation"&&NexusBookIndex.supported(item.mime)){"Choose an original book"}
+        val helper=DB(app)
+        try{
+            val db=helper.writableDatabase
+            db.beginTransactionNonExclusive()
+            try{
+                val existing=db.rawQuery("SELECT state,language FROM jobs WHERE sha=?",arrayOf(sha)).use{r->
+                    if(r.moveToFirst())r.getString(0) to r.getString(1) else null
+                }
+                require(existing?.first !in setOf("running","queued")){"Pause the active translation before changing language"}
+                val state=when{
+                    language=="zh"->"deferred_language"
+                    !supportsEdition(item.mime)->"blocked_layout"
+                    else->"queued"
+                }
+                val row=ContentValues().apply{
+                    put("sha",sha);put("mime",item.mime);put("language",language)
+                    put("language_authority","owner");put("state",state)
+                    put("updated",System.currentTimeMillis());putNull("run_token")
+                    put("error",when(state){
+                        "deferred_language"->"Chinese translation deferred; original and OCR index retained"
+                        "blocked_layout"->"Native edition adapter unavailable"
+                        else->null
+                    })
+                    if(existing==null||existing.second!=language){
+                        put("next",0);put("total",0);putNull("model");putNull("output")
+                    }
+                }
+                if(existing==null)db.insertOrThrow("jobs",null,row)
+                else if(existing.first=="draft_verified"&&existing.second==language)
+                    db.execSQL("UPDATE jobs SET language_authority='owner' WHERE sha=?",arrayOf(sha))
+                else check(db.update("jobs",row,"sha=?",arrayOf(sha))==1)
+                db.setTransactionSuccessful()
+            }finally{db.endTransaction()}
+        }finally{helper.close()}
+        if(language!="zh")schedule()
+    }
     fun retry(sha:String){
         val helper=DB(app)
         try{
             val db=helper.writableDatabase
             db.execSQL("UPDATE jobs SET state='deferred_language',error='Chinese translation deferred' WHERE language='zh' AND state<>'draft_verified'")
             db.rawQuery("SELECT mime,language FROM jobs WHERE sha=? AND state='blocked_layout'",arrayOf(sha)).use{c->
-                if(c.moveToFirst()&&c.getString(1)!="und"&&(NexusRasterEdition.supports(c.getString(0))||c.getString(0)==NexusDocxEdition.MIME))
+                if(c.moveToFirst()&&c.getString(1) in setOf("ja","ko")&&supportsEdition(c.getString(0)))
                     db.execSQL("UPDATE jobs SET state='queued',error=NULL,updated=? WHERE sha=? AND state='blocked_layout'",arrayOf(System.currentTimeMillis(),sha))
             }
             db.execSQL("UPDATE jobs SET state='queued',error=NULL,run_token=NULL,updated=? WHERE sha=? AND language IN ('ja','ko') AND state IN ('blocked_engine','failed','paused','waiting_remote')",arrayOf(System.currentTimeMillis(),sha))

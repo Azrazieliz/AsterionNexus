@@ -357,11 +357,50 @@ object NexusFileDetails {
                         val queue=NexusTranslationQueue(activity)
                         val state=runCatching{queue.status(sha)}.getOrDefault("Translation status unavailable")
                         activity.runOnUiThread{
-                            if(!activity.isFinishing&&!activity.isDestroyed)AlertDialog.Builder(activity)
-                                .setTitle("Private offline translation").setMessage(state)
-                                .setPositiveButton("Close",null)
-                                .setNeutralButton("Retry / resume"){_,_->worker.execute{queue.retry(sha)}}
-                                .setNegativeButton("Pause"){_,_->worker.execute{queue.pause(sha)}}.show()
+                            if(!activity.isFinishing&&!activity.isDestroyed){
+                                val panel=android.widget.LinearLayout(activity).apply{
+                                    orientation=android.widget.LinearLayout.VERTICAL;setPadding(24,12,24,12)
+                                }
+                                val status=android.widget.TextView(activity).apply{text=state}
+                                panel.addView(status)
+                                fun action(label:String,work:()->Unit){
+                                    panel.addView(android.widget.Button(activity).apply{
+                                        text=label
+                                        setOnClickListener{
+                                            isEnabled=false
+                                            worker.execute{
+                                                val result=runCatching{work();queue.status(sha)}
+                                                activity.runOnUiThread{
+                                                    if(!activity.isDestroyed&&!activity.isFinishing){
+                                                        isEnabled=true
+                                                        status.text=result.getOrElse{it.message?:"Translation action unavailable"}
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    })
+                                }
+                                action("Retry / resume"){queue.retry(sha)}
+                                action("Pause"){queue.pause(sha)}
+                                panel.addView(android.widget.Button(activity).apply{
+                                    text="Confirm source language"
+                                    setOnClickListener{
+                                        AlertDialog.Builder(activity).setTitle("Source language")
+                                            .setItems(arrayOf("Japanese","Korean","Chinese — defer translation")){_,which->
+                                                val language=listOf("ja","ko","zh")[which]
+                                                worker.execute{
+                                                    val result=runCatching{queue.confirmLanguage(sha,language);queue.status(sha)}
+                                                    activity.runOnUiThread{
+                                                        if(!activity.isDestroyed&&!activity.isFinishing)
+                                                            status.text=result.getOrElse{it.message?:"Language could not be retained"}
+                                                    }
+                                                }
+                                            }.setNegativeButton("Cancel",null).show()
+                                    }
+                                })
+                                AlertDialog.Builder(activity).setTitle("Private offline translation")
+                                    .setView(panel).setPositiveButton("Close",null).show()
+                            }
                         }
                     }
                 }
