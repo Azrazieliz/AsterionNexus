@@ -55,7 +55,7 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
         this(context,cloud,null,listener);
     }
     public FgTeraboxSearchIndex(Context context,FgTeraboxClient cloud,String scope,Listener listener) {
-        super(context.getApplicationContext(),"rounder-terabox-search-v1.db",null,12);
+        super(context.getApplicationContext(),"rounder-terabox-search-v1.db",null,13);
         this.cloud=cloud;
         this.context=context.getApplicationContext();
         this.boundScope=scope;
@@ -80,6 +80,10 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
         createIncrementalTables(db);
         createRemovalTable(db);
         createReconciliationTables(db);
+        createPreviewDeltaIndex(db);
+    }
+    private static void createPreviewDeltaIndex(SQLiteDatabase db){
+        db.execSQL("CREATE INDEX IF NOT EXISTS objects_preview_delta ON objects(scope,generation,intake_revision,path) WHERE folder=0 AND size>0 AND kind IN ('image','video','book','comic','pdf','archive','document')");
     }
     private static void createReconciliationTables(SQLiteDatabase db){
         db.execSQL("CREATE INDEX IF NOT EXISTS objects_parent ON objects(scope,generation,parent,path)");
@@ -161,6 +165,7 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
         }
         if(oldVersion<11)createRemovalTable(db);
         if(oldVersion<12)createReconciliationTables(db);
+        if(oldVersion<13)createPreviewDeltaIndex(db);
     }
     private static final class State {
         int active,building;
@@ -1283,6 +1288,48 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
             this.modified=modified;this.objectId=objectId;this.parent=parent;this.page=page;
         }
         public Uri uri(){return FgTeraboxDocumentsProvider.uriForAccount(scope,path,size);}
+    }
+    public static final class PreviewItem {
+        public final HomeMedia media;
+        public final long revision;
+        PreviewItem(String scope,Cursor c){media=new HomeMedia(scope,c);revision=c.getLong(8);}
+    }
+    public static final class PreviewFrontier {
+        public final int generation;
+        public final long revision;
+        public final boolean complete;
+        PreviewFrontier(int gen,long revision,boolean complete){this.generation=gen;this.revision=revision;this.complete=complete;}
+    }
+    /** Cache preparation only consumes the durable catalogue. No ensure(),
+     * listing request, reindex or original is triggered by these methods. */
+    public PreviewFrontier previewFrontier()throws java.io.IOException{
+        String scope=connectedScope();cloud.requireScope(scope);
+        State s=state(getReadableDatabase(),scope);
+        int gen=s.active>0?s.active:s.building;
+        return new PreviewFrontier(gen,s.intakeRevision,s.completedAt>0&&s.building==0&&s.error.isEmpty());
+    }
+    private static final String PREVIEW_ROWS="SELECT path,name,kind,size,modified,fs_id,parent,listing_page,intake_revision FROM objects WHERE scope=? AND generation=? AND folder=0 AND size>0 AND kind IN ('image','video','book','comic','pdf','archive','document')";
+    public java.util.List<PreviewItem> previewDeltaPage(String folder,int gen,long afterRevision,String afterPath,int limit)throws java.io.IOException{
+        String scope=connectedScope();cloud.requireScope(scope);
+        if(previewFrontier().generation!=gen)throw new java.io.IOException("Catalogue generation changed");
+        String prefix=folder.equals("/")?"/":folder+"/";
+        String upper=folder.equals("/")?"0":folder+"0";
+        java.util.ArrayList<PreviewItem> result=new java.util.ArrayList<>();
+        try(Cursor rows=getReadableDatabase().rawQuery(PREVIEW_ROWS+
+            " AND (intake_revision>? OR (intake_revision=? AND path>?)) AND path>=? AND path<? ORDER BY intake_revision,path COLLATE BINARY LIMIT ?",
+            new String[]{scope,Integer.toString(gen),Long.toString(afterRevision),Long.toString(afterRevision),afterPath,prefix,upper,Integer.toString(Math.max(1,Math.min(128,limit)))})){
+            while(rows.moveToNext())result.add(new PreviewItem(scope,rows));
+        }
+        cloud.requireScope(scope);return result;
+    }
+    public PreviewItem previewExact(int gen,String path)throws java.io.IOException{
+        String scope=connectedScope();cloud.requireScope(scope);
+        if(previewFrontier().generation!=gen)throw new java.io.IOException("Catalogue generation changed");
+        PreviewItem result=null;
+        try(Cursor rows=getReadableDatabase().rawQuery(PREVIEW_ROWS+" AND path=?",new String[]{scope,Integer.toString(gen),path})){
+            if(rows.moveToFirst())result=new PreviewItem(scope,rows);
+        }
+        cloud.requireScope(scope);return result;
     }
     /** A local directory page from the retained, previously enumerated
      * account catalogue. Keyset paging never consumes provider offsets.

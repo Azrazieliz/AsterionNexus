@@ -505,6 +505,13 @@ public final class FgDerivedPreviewCache {
             return null;
         });
     }
+    /** A durable entry is accepted only after the actual retained payload
+     * has passed the existing checksum/dimension check. No decode of the
+     * original and no network request takes place here. */
+    public static boolean hasVerifiedDurable(Context context,String identity)throws Exception{
+        Boolean found=resolve(context,identity,null,entry->entry.expires==0,false);
+        return Boolean.TRUE.equals(found);
+    }
     /** Existence hint only: load/open still verify the checksum under lock. */
     public static boolean hasCached(Context context,String identity){
         try{

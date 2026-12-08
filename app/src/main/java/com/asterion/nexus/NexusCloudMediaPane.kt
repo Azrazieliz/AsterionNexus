@@ -474,6 +474,8 @@ internal fun NexusCloudMediaPane(
             more()
         }
     }
+    var previewPreparation by remember(path,selectedIds){mutableStateOf(false)}
+    if(previewPreparation)NexusPreviewPreparationDialog(selectedIds,path){previewPreparation=false}
     var gallerySelection by rememberSaveable(path,selectedIds,query){mutableStateOf<String?>(null)}
     var selectedKeys by remember(path,selectedIds){mutableStateOf(emptyList<String>())}
     val selectedFiles=selectedKeys.mapNotNull{key->directory.files.firstOrNull{it.key==key}}
@@ -562,6 +564,7 @@ internal fun NexusCloudMediaPane(
                                 folderMenu=false;NexusPublicationFolders.choose(activity,activeAccount,path)
                             })
                             DropdownMenuItem(text={Text("Refresh folder")},onClick={folderMenu=false;requestMore(refresh=true)})
+                            DropdownMenuItem(text={Text("Prepare previews")},onClick={folderMenu=false;previewPreparation=true})
                         }
                     }
                     if(bookEligible||videoShelf||query.trim().length>=2)Box{
