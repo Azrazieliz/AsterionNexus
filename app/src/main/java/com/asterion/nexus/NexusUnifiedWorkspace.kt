@@ -198,7 +198,7 @@ fun NexusWorkspace(
         "Modules"->NexusDonorModules(onCoreRoute)
         "Suggestions"->NexusAcquisitionCatalog(true,onLibraryRefresh)
         "Indexed sources"->NexusAcquisitionCatalog(false,onLibraryRefresh,"ALL")
-        "Creators"->NexusFollowingPane("ALL",onManageSpecialist=onCoreRoute){onCoreRoute("Back")}
+        "Creators"->NexusAcquisitionModule(AcquisitionModule.Sources)
         "Search"->NexusUnifiedSearch(onLibraryRefresh)
         "Transfers"->NexusUnifiedTransfers()
         "Asterion Bridges"->NexusPartnerPane()
@@ -1020,7 +1020,7 @@ private fun NexusAcquisitionCatalog(suggestions:Boolean,onLibraryRefresh:()->Uni
     val scope=rememberCoroutineScope()
     val modules=listOf("ADULT" to "Adult videos","HENTAI" to "Animation","ARTWORK" to "Artwork","VIDEOS" to "Videos","BOOKS" to "Books",
         "COMICS" to "Comics","GAMES" to "Games","ASSETS" to "Assets",
-        "CREATORS" to "Creators","AUDIO" to "Audio","COSPLAY" to "Gallery sources","X" to "Social sources",
+        "AUDIO" to "Audio","COSPLAY" to "Gallery sources","X" to "Social sources",
         "KOIKATSU" to "Character assets")
     var area by rememberSaveable(initialArea){mutableStateOf(if(suggestions)"ALL" else initialArea)}
     var rows by remember{mutableStateOf<List<NexusUnifiedEntry>>(emptyList())}

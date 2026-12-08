@@ -15,7 +15,7 @@ import com.azrael.galleryflow.SyncMode
 internal object AdaptiveProviderRouting {
     val modules=linkedMapOf("VIDEOS" to "Videos","ADULT" to "Adult videos","HENTAI" to "Animation",
         "COSPLAY" to "Cosplay","ARTWORK" to "Artwork","BOOKS" to "Books","COMICS" to "Comics",
-        "ASSETS" to "3D assets","GAMES" to "Games","AUDIO" to "Audio","CREATORS" to "Creators")
+        "ASSETS" to "3D assets","GAMES" to "Games","AUDIO" to "Audio")
     val areas=modules.keys
     /** Selection is the owner's decision; evidence only validates originals. */
     fun accepts(area:String,kind:MediaKind,fileArea:String?):Boolean=when(area){
@@ -26,13 +26,12 @@ internal object AdaptiveProviderRouting {
             kind==MediaKind.FILE&&(fileArea==null||fileArea==area)
         "COMICS"->kind==MediaKind.IMAGE||
             kind==MediaKind.FILE&&(fileArea==null||fileArea==area)
-        "CREATORS"->true
         else->false
     }
     fun area(kind:MediaKind,fileArea:String?=null):String=when(kind){
         MediaKind.VIDEO -> "VIDEOS"
         MediaKind.IMAGE -> "ARTWORK"
-        MediaKind.ARCHIVE -> "CREATORS"
+        MediaKind.ARCHIVE -> requireNotNull(fileArea){"Choose the actual archive module"}.also{require(it in areas && accepts(it,kind,null))}
         MediaKind.FILE -> requireNotNull(fileArea).also{require(it in com.azrael.galleryflow.AdaptiveFileFormat.areas)}
     }
     fun itemKind(kind:MediaKind):String=when(kind){

@@ -35,7 +35,7 @@ internal fun NexusFollowingPane(area:String,onManageSpecialist:((String)->Unit)?
     val a=LocalContext.current as Activity
     val scope=rememberCoroutineScope()
     val providers=linkedMapOf("ARTWORK" to "Pixiv","X" to "X","COMICS" to "Comic series",
-        "COSPLAY" to "Gallery creators","CREATORS" to "Creator archives","PERFORMERS" to "Tracked names and profiles","KOIKATSU" to "Character assets")
+        "COSPLAY" to "Gallery accounts","PERFORMERS" to "Models","KOIKATSU" to "Character assets")
     var refresh by remember{mutableIntStateOf(0)}
     val lifecycle=androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
     DisposableEffect(lifecycle){
@@ -106,11 +106,7 @@ internal fun NexusFollowingPane(area:String,onManageSpecialist:((String)->Unit)?
             entity.selected && !CosplayGalleryVisibility.hasGalleryCards(entity.kind) &&
                 !ProviderRetirement.isRetired(entity.canonicalUrl)
         }.map{entity->
-            Subscription("gallery:"+entity.source+":"+entity.entityId,entity.displayName,"Gallery creator",provider,entity.liveEnabled)
-        }
-        "CREATORS"->CreatorArchiveStore.list(a).map{creator->
-            Subscription("archive:"+creator.url,creator.name.ifBlank{creator.id},
-                "Saved creator archive",provider,null)
+            Subscription("gallery:"+entity.source+":"+entity.entityId,entity.displayName,"Gallery account",provider,entity.liveEnabled)
         }
         "PERFORMERS"->NameWatchDb(a).use{it.list()}
             .distinctBy{it.name.trim().lowercase(java.util.Locale.ROOT) to it.source}.map{watch->
@@ -119,7 +115,7 @@ internal fun NexusFollowingPane(area:String,onManageSpecialist:((String)->Unit)?
                     provider,null,directoryVisible=false)
             }
         "KOIKATSU"->KoikatsuFollowDb(a).use{it.follows()}.map{follow->
-            Subscription("asset:"+follow.name,follow.name,"Character asset creator",provider,follow.enabled)
+            Subscription("asset:"+follow.name,follow.name,"Character asset account",provider,follow.enabled)
         }
         else->emptyList()
     }
@@ -151,7 +147,6 @@ internal fun NexusFollowingPane(area:String,onManageSpecialist:((String)->Unit)?
         when(provider){
             "COSPLAY"->if(onManageSpecialist!=null)onManageSpecialist(AcquisitionModule.Cosplay.route)
                 else specialist=provider
-            "CREATORS"->specialist=provider
             "KOIKATSU"->if(onManageSpecialist!=null)onManageSpecialist(AcquisitionModule.Assets.route) else specialist=provider
             "PERFORMERS"->if(onManageSpecialist!=null)onManageSpecialist(AcquisitionModule.Models.route) else specialist=provider
             "ARTWORK"->a.startActivity(Intent(a,LoginActivity::class.java))
@@ -164,7 +159,7 @@ internal fun NexusFollowingPane(area:String,onManageSpecialist:((String)->Unit)?
             Row(Modifier.fillMaxWidth().padding(horizontal=8.dp),verticalAlignment=Alignment.CenterVertically){
                 IconButton(onClick={back()}){NexusActionMark("Back",NexusVisual.silver,20,"Back to follows")}
                 Text(providers[specialist]?:specialist,modifier=Modifier.weight(1f),color=NexusVisual.text)
-                if(specialist in setOf("COSPLAY","CREATORS"))
+                if(specialist=="COSPLAY")
                     IconButton(onClick={refresh++}){NexusActionMark("More",NexusVisual.silver,20,"Refresh provider")}
             }
             Box(Modifier.weight(1f).fillMaxWidth()){
@@ -174,8 +169,7 @@ internal fun NexusFollowingPane(area:String,onManageSpecialist:((String)->Unit)?
                         "KOIKATSU"->NexusAcquisitionModule(AcquisitionModule.Assets)
                         else->AndroidView(factory={context->LinearLayout(context).apply{
                             orientation=LinearLayout.VERTICAL
-                            if(specialist=="COSPLAY")AsterionUnifiedFollowing.kyora(a,this,{refresh++},true)
-                            else CreatorArchiveUi.render(a,this)
+                            AsterionUnifiedFollowing.kyora(a,this,{refresh++},true)
                         }},modifier=Modifier.fillMaxSize().verticalScroll(rememberScrollState()))
                     }
                 }
@@ -188,12 +182,12 @@ internal fun NexusFollowingPane(area:String,onManageSpecialist:((String)->Unit)?
     Column(Modifier.fillMaxSize().padding(horizontal=12.dp,vertical=4.dp)){
         Row(verticalAlignment=Alignment.CenterVertically){
             IconButton(onClick={back()}){NexusActionMark("Back",NexusVisual.silver,20,"Back")}
-            OutlinedTextField(search,{search=it},placeholder={Text("Filter followed creators")},singleLine=true,
+            OutlinedTextField(search,{search=it},placeholder={Text("Filter following")},singleLine=true,
                 modifier=Modifier.weight(1f),shape=RoundedCornerShape(24.dp))
-            IconButton(onClick={options=true}){NexusActionMark("More",NexusVisual.silver,20,"Creator directory options")}
+            IconButton(onClick={options=true}){NexusActionMark("More",NexusVisual.silver,20,"Following options")}
             DropdownMenu(expanded=options,onDismissRequest={options=false}){
-                DropdownMenuItem(text={Text("Follow creator or series")},onClick={options=false;query="";addProvider=if(selectedProvider in setOf("ARTWORK","X","COMICS"))selectedProvider else "ARTWORK";add=true})
-                if(area=="ALL")DropdownMenuItem(text={Text("All followed creators")},onClick={options=false;selectedProvider="ALL"})
+                DropdownMenuItem(text={Text("Follow account or series")},onClick={options=false;query="";addProvider=if(selectedProvider in setOf("ARTWORK","X","COMICS"))selectedProvider else "ARTWORK";add=true})
+                if(area=="ALL")DropdownMenuItem(text={Text("All following")},onClick={options=false;selectedProvider="ALL"})
                 if(area=="ALL")providers.forEach{(id,label)->
                     DropdownMenuItem(text={Text("Show "+label)},onClick={options=false;selectedProvider=id})
                 }
@@ -221,12 +215,12 @@ internal fun NexusFollowingPane(area:String,onManageSpecialist:((String)->Unit)?
             }
             if(shown.isEmpty()&&!loading)item{
                 Column(Modifier.fillMaxWidth().padding(12.dp)){
-                    Text(if(search.isNotBlank())"No matching followed creators"
+                    Text(if(search.isNotBlank())"No matching accounts or series"
                         else if(selectedProvider=="PERFORMERS")"No saved names or profiles"
-                        else "No followed creators in this scope",color=NexusVisual.muted)
+                        else "Nothing followed in this source",color=NexusVisual.muted)
                     if(search.isNotBlank())TextButton(onClick={search=""}){Text("Clear filter")}
                     else TextButton(onClick={query="";addProvider=if(selectedProvider in providers)selectedProvider else "ARTWORK";add=true}){
-                        Text("Find or follow a creator")
+                        Text("Find or follow an account")
                     }
                 }
             }
@@ -236,7 +230,7 @@ internal fun NexusFollowingPane(area:String,onManageSpecialist:((String)->Unit)?
         fun open(action:()->Unit){sourceTools=false;action()}
         AlertDialog(onDismissRequest={sourceTools=false},title={Text("Source tools")},
             text={Column(Modifier.heightIn(max=360.dp).verticalScroll(rememberScrollState())){
-                Text("Accounts and specialist workflows are separate from followed creators.",
+                Text("Manage each source in its own specialist module.",
                     color=NexusVisual.muted,style=MaterialTheme.typography.bodySmall)
                 TextButton(onClick={open{manage("ARTWORK")}}){Text("Pixiv account")}
                 // Reuse the authorized, cancellable account-list importer.
@@ -260,7 +254,6 @@ internal fun NexusFollowingPane(area:String,onManageSpecialist:((String)->Unit)?
                     XPhotoScheduler.ensure(a);XPhotoEngine.start(a)
                 }}}){Text("Sync new X photos")}
                 TextButton(onClick={open{manage("COSPLAY")}}){Text("Gallery source settings")}
-                TextButton(onClick={open{manage("CREATORS")}}){Text("Creator archive search")}
                 TextButton(onClick={open{manage("PERFORMERS")}}){Text("Tracked names and profiles")}
                 TextButton(onClick={open{manage("KOIKATSU")}}){Text("Character asset settings")}
             }},confirmButton={TextButton(onClick={sourceTools=false}){Text("Close")}})
@@ -277,13 +270,13 @@ internal fun NexusFollowingPane(area:String,onManageSpecialist:((String)->Unit)?
                 if(row.backfill!=null)TextButton(enabled=!busy,onClick={
                     runAction{check(NexusCloudPublication.canPublish(a)){"Connect TeraBox first"};row.backfill.invoke()}
                 }){Text("Backfill existing works")}
-                if(row.provider in setOf("COSPLAY","CREATORS","KOIKATSU","PERFORMERS"))
+                if(row.provider in setOf("COSPLAY","KOIKATSU","PERFORMERS"))
                     TextButton(onClick={manage(row.provider)}){Text("Manage following")}
             }},confirmButton={TextButton(onClick={selectedKey=null}){Text("Close")}})
     }
     if(add){
         var sourceMenu by remember{mutableStateOf(false)}
-        AlertDialog(onDismissRequest={add=false},title={Text("Follow creator or series")},
+        AlertDialog(onDismissRequest={add=false},title={Text("Follow account or series")},
             text={Column(verticalArrangement=Arrangement.spacedBy(10.dp)){
                 Box{
                     TextButton(onClick={sourceMenu=true}){Text(providers[addProvider]?:addProvider)}
@@ -296,7 +289,7 @@ internal fun NexusFollowingPane(area:String,onManageSpecialist:((String)->Unit)?
                 if(addProvider in setOf("ARTWORK","X","COMICS"))OutlinedTextField(query,{query=it},
                     label={Text(when(addProvider){"ARTWORK"->"Artist ID / profile";"X"->"Handle / profile";else->"Complete comic series URL"})},
                     modifier=Modifier.fillMaxWidth(),singleLine=true)
-                else Text("Use the existing provider's creator search and follow controls.")
+                else Text("Use the selected source's search and follow controls.")
             }},confirmButton={TextButton(enabled=!busy&&(query.isNotBlank()||addProvider !in setOf("ARTWORK","X","COMICS")),onClick={
                 val provider=addProvider
                 val value=query.trim()

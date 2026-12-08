@@ -11,7 +11,7 @@ internal object SelectedOriginalDestination {
     private val assetAreas=setOf("ASSETS","KOIKATSU","STUDIO","MMD","LIVE2D","ANIMATION")
     private val imageAreas=setOf("ARTWORK","PIXIV","X","COSPLAY","REFERENCE","STUDY")
     private val videoAreas=setOf("VIDEOS","ADULT","HENTAI")
-    private val archiveAreas=assetAreas+setOf("BOOKS","COMICS","CREATORS","GAMES","MODS","AUDIO","VOICE")
+    private val archiveAreas=assetAreas+setOf("BOOKS","COMICS","GAMES","MODS","AUDIO","VOICE")
     fun exactFilename(url:String):String?{
         if(AdaptiveProviderActions.isMediaDescription(url))return null
         val parsed=AdaptiveProviderUrl.parse(url)?:return null

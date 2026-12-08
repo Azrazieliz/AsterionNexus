@@ -1422,16 +1422,16 @@ object SourceIndex {
         }
     }
     private val extra=listOf(
-        Triple("Patreon","https://www.patreon.com/","CREATORS"),
-        Triple("FANBOX","https://www.fanbox.cc/","CREATORS"),
-        Triple("Fantia","https://fantia.jp/","CREATORS"),
+
+
+
         Triple("Gumroad","https://gumroad.com/","ASSETS"),
-        Triple("OnlyFans","https://onlyfans.com/","CREATORS"),
-        Triple("Fansly","https://fansly.com/","CREATORS"),
+
+
         Triple("KoikatsuCards","https://koikatsucards.com/","ASSETS"),
-        Triple("Pawchive","https://pawchive.pw/","CREATORS"),
-        Triple("Kemono","https://kemono.cr/","CREATORS"),
-        Triple("Coomer","https://coomer.st/","CREATORS"),
+
+
+
         Triple("F95Zone","https://f95zone.to/","GAMES"),
         Triple("Shionlib","https://shionlib.com/","BOOKS"),
         Triple("Anna's Archive","https://annas-archive.org/","BOOKS")
@@ -1507,7 +1507,7 @@ object SourceIndex {
                     "COMICS"->"COMICS"
                     "TORRENTS"->"TORRENTS"
                     "ASSETS"->"ASSETS"
-                    else->"CREATORS"
+                    else->continue // Legacy records are retained, but do not assign unknown content to a catch-all module.
                 }
                 val publisherHost=SiteControls.key(url)
                 val actualArea=if (AdultGalleryActions.owns(url)) "ADULT" else if(publisherHost in setOf(

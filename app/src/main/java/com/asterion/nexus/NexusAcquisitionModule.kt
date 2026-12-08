@@ -22,10 +22,8 @@ import com.azrael.pixivdumpsync.AsterionAccountPanels
 import com.azrael.pixivdumpsync.AsterionAcquisitionPanels
 import com.azrael.pixivdumpsync.AsterionAdultHub
 import com.azrael.pixivdumpsync.AsterionCosplayGallery
-import com.azrael.pixivdumpsync.ArchiveSection
 import com.azrael.pixivdumpsync.AsterionUnifiedFollowing
 import com.azrael.pixivdumpsync.AssetsPanel
-import com.azrael.pixivdumpsync.CreatorArchiveUi
 import com.azrael.pixivdumpsync.NocturneDesign
 import com.azrael.pixivdumpsync.LatestSuggestionWork
 import com.azrael.pixivdumpsync.UnifiedVideoFlowFeatures
@@ -43,15 +41,14 @@ internal enum class AcquisitionModule(val title:String, val symbol:Int) {
     Torrents("Torrents & Games",com.azrael.pixivdumpsync.R.drawable.ic_source_video),
     Assets("3D Assets",com.azrael.pixivdumpsync.R.drawable.ic_nexus_asset_cube),
     Video("Videos",com.azrael.pixivdumpsync.R.drawable.ic_videoflow),
-    Creators("Creators",com.azrael.pixivdumpsync.R.drawable.ic_source_creator),
     Artwork("Artwork",com.azrael.pixivdumpsync.R.drawable.ic_source_pixiv),
     Audio("Audio",com.azrael.pixivdumpsync.R.drawable.ic_source_video),
     Sources("Monitored sources",com.azrael.pixivdumpsync.R.drawable.ic_source_site);
 
     val summary:String get()=when(this){
         AdultVideo,AnimatedVideo,Video->"Video sources and transfers"
-        Models,Creators->"Creator archive and following"
-        Pixiv,Social,Artwork->"Artwork and creator synchronisation"
+        Models->"Models and saved profiles"
+        Pixiv,Social,Artwork->"Artwork and account synchronisation"
         Audio->"Audio originals and sources"
         Cosplay->"Gallery sources and following"
         Books->"Reading sources and acquisitions"
@@ -63,20 +60,20 @@ internal enum class AcquisitionModule(val title:String, val symbol:Int) {
     val indexedArea:String? get()=when(this){
         AdultVideo->"ADULT";AnimatedVideo->"HENTAI";Cosplay->"COSPLAY";Pixiv->"ARTWORK"
         Social->"X";Books->"BOOKS";Torrents->"GAMES";Assets->"ASSETS"
-        Artwork->"ARTWORK";Audio->"AUDIO";Video->"VIDEOS";Creators->"CREATORS";else->null
+        Artwork->"ARTWORK";Audio->"AUDIO";Video->"VIDEOS";else->null
     }
 
     companion object {
-        fun forRoute(route: String): AcquisitionModule? = entries.firstOrNull { it.route == route }
-        val primary:List<AcquisitionModule> get()=entries.filterNot{it in setOf(Video,Creators,Artwork,Audio,Sources)}
+        fun forRoute(route: String): AcquisitionModule? = if(route=="Acquire:Creators") Sources else entries.firstOrNull { it.route == route }
+        val primary:List<AcquisitionModule> get()=entries.filterNot{it in setOf(Video,Artwork,Audio,Sources)}
         fun forAdaptiveArea(area:String):AcquisitionModule?=when(area){
-            "ARTWORK"->Artwork;"VIDEOS"->Video;"CREATORS"->Creators;"AUDIO"->Audio
+            "ARTWORK"->Artwork;"VIDEOS"->Video;"AUDIO"->Audio
             "COSPLAY"->Cosplay;"ADULT"->AdultVideo;"HENTAI"->AnimatedVideo
             "BOOKS","COMICS"->Books;"GAMES"->Torrents;"ASSETS"->Assets
             else->null
         }
         fun visible(adaptiveAreas:Set<String>):List<AcquisitionModule> =
-            primary+listOf(Video,Creators,Artwork,Audio)
+            primary+listOf(Video,Artwork,Audio)
     }
 }
 
@@ -190,7 +187,6 @@ private class AcquisitionPanelView(private val activity: Activity, private val m
             AcquisitionModule.Books -> panels.books()
             AcquisitionModule.Torrents -> panels.torrents()
             AcquisitionModule.Assets -> AssetsPanel.render(activity, body, ::refresh)
-            AcquisitionModule.Creators -> CreatorArchiveUi.render(activity,body,ArchiveSection.ALL)
             AcquisitionModule.Artwork,AcquisitionModule.Audio -> Unit
             AcquisitionModule.Sources -> panels.sources()
         }
