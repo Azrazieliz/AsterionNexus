@@ -224,6 +224,11 @@ internal object NexusLiveLibrary{
             "PERMISSION","Library locator was altered")
         return JSONObject(String(Base64.decode(raw,FLAGS),Charsets.UTF_8)).getString("kind")=="registered"
     }
+    fun registeredOriginal(c:Context,p:NexusPartnerBridge.Partner,s:NexusCorpusConsent.Scope,item:NexusRegistry.Item):JSONObject{
+        P.require(s.kind=="registry-all","PERMISSION","Expected registered Library source")
+        val token=sign(c,JSONObject().put("kind","registered").put("collectionId",s.id).put("location",item.locationId).put("sha",item.sha256))
+        return original(c,p,JSONObject().put("assetToken",token))
+    }
     fun original(c:Context,p:NexusPartnerBridge.Partner,b:JSONObject):JSONObject{
         val token=P.text(b,"assetToken",32833)
         val requestedExpiry=System.currentTimeMillis()+P.LEASE

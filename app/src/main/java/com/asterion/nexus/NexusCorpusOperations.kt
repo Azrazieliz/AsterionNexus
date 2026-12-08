@@ -19,7 +19,7 @@ internal object NexusCorpusOperations{
                 // Legacy records are a migration source, not a remotely writable authority.
                 val embedded=p.pkg==c.packageName
                 val operations=mutableListOf("capabilities","collections","libraryChildren","libraryMetadata","libraryOriginal","begin","page","migration",
-                    "original","renew","release","preparations","cancelPreparation","inventoryBegin","inventoryStatus","inventoryPage","inventoryMetadata","inventoryOriginal","inventoryVerify","inventoryCancel","inventoryResume","changes")
+                    "original","renew","release","preparations","cancelPreparation","inventoryBegin","inventoryStatus","inventoryPage","inventoryMetadata","inventoryOriginal","inventoryVerify","inventoryCancel","inventoryResume","inventoryReport","changes")
                 if(!embedded)operations.addAll(listOf("taxonomy","mutationStatus"))
                 JSONObject().put("operations",JSONArray(operations))
                     .put("canonicalOperations",JSONArray())
@@ -30,7 +30,9 @@ internal object NexusCorpusOperations{
                     .put("canonicalMode","migration-source-only").put("canonicalAuthority",P.AUTHORITY)
                     .put("authorityEpoch",NexusCorpusConsent.epoch(c))
                     .put("immutableSnapshots",true).put("idempotentCanonicalTransactions",false)
-                    .put("coverage","registered-verified-originals-and-device-proof-receipts")
+                    .put("coverage","live-provider-inventories-registered-originals-and-device-proof-receipts")
+                    .put("inventoryReport",true).put("inventoryReportUnit","observed-source-location")
+                    .put("registeredInventory",true).put("optionalAssetExperience",true)
                     .put("maximumPageRows",P.MAX_PAGE).put("maximumReplyBytes",256*1024)
                     .put("endpoint","content://"+c.packageName+".corpus")
             }
@@ -50,6 +52,7 @@ internal object NexusCorpusOperations{
             "changes"->{fields("snapshot","cursor","limit");NexusCorpusSnapshots.changes(c,lease(),b,budget-512)}
             "inventoryBegin"->{fields("collectionId","purpose","inventoryKey");NexusCorpusInventory.begin(c,p,b)}
             "inventoryStatus"->{fields("inventoryId");NexusCorpusInventory.status(c,p,P.text(b,"inventoryId",64))}
+            "inventoryReport"->{fields("inventoryId");NexusCorpusInventory.report(c,p,P.text(b,"inventoryId",64))}
             "inventoryPage"->{fields("inventoryId","cursor","limit");NexusCorpusInventory.page(c,p,b,budget-512)}
             "inventoryMetadata"->{fields("inventoryId","assetId","sourceRevision","resolveContentRating");NexusCorpusInventory.metadata(c,p,b)}
             "inventoryOriginal"->{fields("inventoryId","assetId","sourceRevision");NexusCorpusInventory.original(c,p,b)}

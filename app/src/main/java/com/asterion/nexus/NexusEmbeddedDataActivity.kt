@@ -36,6 +36,7 @@ class NexusEmbeddedDataActivity:ComponentActivity(){
         var nativeJobs by remember{mutableStateOf<List<JSONObject>>(emptyList())}
         var chooseSource by remember{mutableStateOf<NexusCorpusConsent.Scope?>(null)}
         var selectedTypes by remember{mutableStateOf(setOf("image/*"))}
+        var inventoryReports by remember{mutableStateOf<List<JSONObject>>(emptyList())}
         var evidenceFile by remember{mutableStateOf<android.net.Uri?>(null)}
         var importingEvidence by remember{mutableStateOf(false)}
         val selectEvidence=androidx.activity.compose.rememberLauncherForActivityResult(
@@ -102,6 +103,7 @@ class NexusEmbeddedDataActivity:ComponentActivity(){
                 NexusCorpusConsent.scopes(applicationContext,owner) to (0 until rows.length()).map{rows.getJSONObject(it)}
             }
             scopes=result.first;preparations=result.second
+            inventoryReports=withContext(Dispatchers.IO){NexusLibraryInventory.reports(applicationContext)}
         }
         fun work(block: suspend ()->Unit){jobs.launch{
             busy=true;error=""
@@ -129,6 +131,35 @@ class NexusEmbeddedDataActivity:ComponentActivity(){
             LazyColumn(verticalArrangement=Arrangement.spacedBy(8.dp)){
                 item{Text("Authorized sources",style=MaterialTheme.typography.titleMedium)}
                 if(scopes.isEmpty())item{Text("No connected library sources.")}
+                item{
+                    TextButton(enabled=!busy,onClick={work{
+                        withContext(Dispatchers.IO){NexusLibraryInventory.begin(applicationContext)}
+                    }}){Text("Inventory entire connected Library (metadata only)")}
+                    Text("Counts are observed locations, not automation candidates or unique images. No originals are downloaded.")
+                }
+                items(inventoryReports,key={it.getString("collectionId")}){report->
+                    Column(Modifier.fillMaxWidth().padding(8.dp)){
+                        Text(report.optString("sourceLabel"),style=MaterialTheme.typography.titleMedium)
+                        val actual=report.optJSONObject("report")
+                        if(actual==null)Text(report.optString("error","Waiting for enumeration"))
+                        else{
+                            val inv=actual.getJSONObject("inventory")
+                            Text(inv.getString("state")+" · "+inv.getLong("observedAssetCount")+" observed · "+actual.getLong("factCount")+" assessed")
+                            Text(if(actual.getBoolean("complete"))"Observed enumeration complete" else "Incomplete; refresh for retained progress")
+                            val dimensions=actual.getJSONObject("dimensions")
+                            for(key in listOf("modality","availability","integrity","provenance","acquisitionEligibility")){
+                                val counts=dimensions.getJSONObject(key)
+                                Text(key+": "+counts.keys().asSequence().joinToString(" · "){label->label+" "+counts.getLong(label)})
+                            }
+                            Text("Known distinct content in this source: "+actual.getLong("distinctKnownContentHashesWithinSource")+
+                                " · Locations with unresolved hash: "+actual.getLong("unknownContentHashLocations"))
+                            if(inv.getString("state")=="FAILED"&&inv.optString("errorCode") in setOf("RESOURCE","UNAVAILABLE"))
+                                TextButton(enabled=!busy,onClick={work{
+                                    withContext(Dispatchers.IO){NexusCorpusInventory.resume(applicationContext,owner,inv.getString("inventoryId"))}
+                                }}){Text("Resume retained enumeration")}
+                        }
+                    }
+                }
                 items(scopes,key={it.id}){s->
                     Card(Modifier.fillMaxWidth()){
                         Column(Modifier.padding(10.dp)){

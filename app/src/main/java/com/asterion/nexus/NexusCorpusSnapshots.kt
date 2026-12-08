@@ -30,9 +30,9 @@ import java.util.concurrent.atomic.AtomicBoolean
 internal object NexusCorpusSnapshots {
     private val P=NexusCorpusProtocol
     private const val JOB=0x4e435031
-    private const val MAX_SNAPSHOTS=8
-    private const val MAX_OWNER_SNAPSHOTS=3
-    private const val MAX_SNAPSHOT_BYTES=1024L*1024*1024
+    private const val MAX_SNAPSHOTS=64
+    private const val MAX_OWNER_SNAPSHOTS=64
+    private const val MAX_SNAPSHOT_BYTES=4L*1024*1024*1024
     private val running=AtomicBoolean(false)
     data class Source(val ordinal:Long,val asset:JSONObject,val kind:String,val account:String,
                       val fsId:Long,val path:String,val md5:String,val locationId:Long)

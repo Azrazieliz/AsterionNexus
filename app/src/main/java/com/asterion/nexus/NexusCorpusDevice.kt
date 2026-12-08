@@ -96,6 +96,13 @@ internal object NexusCorpusDevice{
         val before=stat(c,tree,id)
         P.require(!before.directory&&before.bytes>0&&before.modified>0&&revision(tree,before)==expectedRevision,
             "STALE","Device original changed or provider has no stable extent/revision")
+        // The exact existing device proof remains usable if all provider
+        // identity/extent/revision fields still match; no repeated full read.
+        val retained=NexusRegistry(c).corpusReadDatabase().use{db->
+            db.rawQuery("SELECT sha256 FROM device_content_proofs WHERE tree_uri=? AND document_id=? AND bytes=? AND modified=? AND mime=?",
+                arrayOf(tree,id,before.bytes.toString(),before.modified.toString(),before.mime)).use{if(it.moveToFirst())it.getString(0)else null}
+        }
+        if(retained!=null&&P.sha.matches(retained)&&!stop()&&stat(c,tree,id)==before)return retained
         val uri=document(c,tree,id)
         val sha=MessageDigest.getInstance("SHA-256")
         var count=0L

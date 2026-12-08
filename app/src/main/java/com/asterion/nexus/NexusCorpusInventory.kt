@@ -27,10 +27,10 @@ internal object NexusCorpusInventory{
     private const val JOB=0x4e435032
     private const val MAX_ENTRIES=1_000_000L
     private const val MAX_FOLDERS=100_000L
-    private const val MAX_JOURNALS=8
+    private const val MAX_JOURNALS=64
     private const val PROVIDER_PAGE=100
     private val worker=AtomicBoolean(false)
-    private class Journal(c:Context):SQLiteOpenHelper(c,"nexus_corpus_inventory_v1.sqlite",null,3){
+    private class Journal(c:Context):SQLiteOpenHelper(c,"nexus_corpus_inventory_v1.sqlite",null,4){
         override fun onConfigure(db:SQLiteDatabase){db.setForeignKeyConstraintsEnabled(true)}
         override fun onCreate(db:SQLiteDatabase){
             db.execSQL("CREATE TABLE inventory(id TEXT PRIMARY KEY,pkg TEXT NOT NULL,signer TEXT NOT NULL,collection_id TEXT NOT NULL,purpose TEXT NOT NULL,operation_key TEXT NOT NULL,secret TEXT NOT NULL,created INTEGER NOT NULL,expires INTEGER NOT NULL,state TEXT NOT NULL,error TEXT NOT NULL DEFAULT '',next_ordinal INTEGER NOT NULL DEFAULT 0,UNIQUE(pkg,signer,operation_key))")
@@ -39,9 +39,15 @@ internal object NexusCorpusInventory{
             db.execSQL("CREATE TABLE inventory_entries(inventory_id TEXT NOT NULL REFERENCES inventory(id) ON DELETE CASCADE,ordinal INTEGER NOT NULL,asset_id TEXT NOT NULL,fs_id INTEGER NOT NULL,path TEXT NOT NULL,bytes INTEGER NOT NULL,md5 TEXT NOT NULL,mime TEXT NOT NULL,revision TEXT NOT NULL,display_name TEXT NOT NULL DEFAULT '',modified INTEGER NOT NULL DEFAULT -1,PRIMARY KEY(inventory_id,ordinal),UNIQUE(inventory_id,asset_id),UNIQUE(inventory_id,path))")
             db.execSQL("CREATE TABLE verification(id TEXT PRIMARY KEY,inventory_id TEXT NOT NULL REFERENCES inventory(id) ON DELETE CASCADE,ordinal INTEGER NOT NULL,state TEXT NOT NULL,sha TEXT,error TEXT NOT NULL DEFAULT '',updated INTEGER NOT NULL,UNIQUE(inventory_id,ordinal),FOREIGN KEY(inventory_id,ordinal) REFERENCES inventory_entries(inventory_id,ordinal) ON DELETE CASCADE)")
             db.execSQL("CREATE INDEX verification_work ON verification(state,updated)")
+            createFacts(db)
+        }
+        private fun createFacts(db:SQLiteDatabase){
+            db.execSQL("CREATE TABLE inventory_facts(inventory_id TEXT NOT NULL, ordinal INTEGER NOT NULL, sha TEXT, availability TEXT NOT NULL, integrity TEXT NOT NULL, provenance TEXT NOT NULL, eligibility TEXT NOT NULL, modality TEXT NOT NULL, PRIMARY KEY(inventory_id,ordinal), FOREIGN KEY(inventory_id,ordinal) REFERENCES inventory_entries(inventory_id,ordinal) ON DELETE CASCADE)")
+            db.execSQL("CREATE INDEX inventory_facts_sha ON inventory_facts(inventory_id,sha)")
         }
         override fun onUpgrade(db:SQLiteDatabase,oldVersion:Int,newVersion:Int){
-            check(oldVersion in 1..2&&newVersion==3)
+            check(oldVersion in 1..3&&newVersion==4)
+            if(oldVersion<3){
             if(oldVersion<2){
                 db.execSQL("ALTER TABLE inventory_entries ADD COLUMN display_name TEXT NOT NULL DEFAULT ''")
                 db.execSQL("ALTER TABLE inventory_entries ADD COLUMN modified INTEGER NOT NULL DEFAULT -1")
@@ -50,6 +56,8 @@ internal object NexusCorpusInventory{
             // Existing partial offsets have no observed boundary receipt.
             // Retain them as failed history rather than silently skip entries.
             db.execSQL("UPDATE inventory SET state='FAILED',error='STALE' WHERE state IN ('PENDING','SCANNING') AND EXISTS(SELECT 1 FROM folders WHERE inventory_id=inventory.id AND complete=0 AND page>1)")
+            }
+            createFacts(db)
         }
     }
     private data class Inventory(val id:String,val pkg:String,val signer:String,val collection:String,val purpose:String,
@@ -73,7 +81,7 @@ internal object NexusCorpusInventory{
         P.require(i.pkg==p.pkg&&i.signer==p.signer,"PERMISSION","Inventory belongs to another partner")
         NexusPartnerBridge.requireCorpusApproval(c,p)
         val s=NexusCorpusConsent.requireScope(c,p,i.collection)
-        P.require(s.kind in setOf("terabox","device-tree")&&s.allowsPurpose(i.purpose)&&i.expires>System.currentTimeMillis()&&
+        P.require(s.kind in setOf("terabox","device-tree","registry-all")&&s.allowsPurpose(i.purpose)&&i.expires>System.currentTimeMillis()&&
             i.state!="CANCELLED","REVOKED","Inventory authorization ended")
         return s
     }
@@ -92,7 +100,7 @@ internal object NexusCorpusInventory{
     @Synchronized fun begin(c:Context,p:NexusPartnerBridge.Partner,b:JSONObject):JSONObject{
         val s=NexusCorpusConsent.requireScope(c,p,P.text(b,"collectionId",64))
         val purpose=P.purposes(JSONArray().put(P.text(b,"purpose",80))).single()
-        P.require(s.kind in setOf("terabox","device-tree")&&s.allowsPurpose(purpose),"PERMISSION","Authorize an exact provider folder and purpose")
+        P.require(s.kind in setOf("terabox","device-tree","registry-all")&&s.allowsPurpose(purpose),"PERMISSION","Authorize an exact provider folder and purpose")
         val key=P.text(b,"inventoryKey",128)
         P.require(key.matches(Regex("^[A-Za-z0-9._:-]+$")),"SCHEMA","Invalid inventory key")
         val i=Journal(c).use{h->
@@ -157,7 +165,7 @@ internal object NexusCorpusInventory{
     internal fun asset(e:Entry,s:NexusCorpusConsent.Scope)=JSONObject().put("assetId",e.id).put("sourceRevision",e.revision)
         .put("providerIdentity",if(s.kind=="device-tree")e.path else e.fsId.toString())
         .put("displayName",e.name.ifBlank{e.path.substringAfterLast('/')})
-        .put("relativePath",if(s.kind=="device-tree")JSONObject.NULL else e.path.removePrefix(s.root).trimStart('/'))
+        .put("relativePath",if(s.kind!="terabox")JSONObject.NULL else e.path.removePrefix(s.root).trimStart('/'))
         .put("modified",if(e.modified>0)e.modified else JSONObject.NULL)
         .put("originalBytes",if(e.bytes>=0)e.bytes else JSONObject.NULL).put("providerMd5",if(e.md5.isEmpty())JSONObject.NULL else e.md5)
         .put("mime",e.mime).put("originalSha256",JSONObject.NULL).put("verificationStatus","not-verified-by-this-inventory")
@@ -201,6 +209,12 @@ internal object NexusCorpusInventory{
     }
     fun original(c:Context,p:NexusPartnerBridge.Partner,b:JSONObject):JSONObject{
         val selected=observed(c,p,b)
+        if(selected.scope.kind=="registry-all"){
+            val item=registered(c,selected.entry)
+            val read=NexusLiveLibrary.registeredOriginal(c,p,selected.scope,item).getJSONObject("original")
+            return JSONObject().put("original",asset(selected.entry,selected.scope).put("uri",read.getString("uri"))
+                .put("expiresAtEpochMs",read.getLong("expiresAtEpochMs")).put("readOnly",true).put("contentDigestVerified",false))
+        }
         NexusObservedLibrary.check(c,selected)
         return Journal(c).use{h->
             val i=get(h.readableDatabase,selected.inventoryId);scope(c,p,i)
@@ -230,7 +244,13 @@ internal object NexusCorpusInventory{
     }
     fun metadata(c:Context,p:NexusPartnerBridge.Partner,b:JSONObject):JSONObject{
         val selected=observed(c,p,b)
-        val result=NexusObservedLibrary.metadata(c,selected,b.optBoolean("resolveContentRating",false))
+        val result=if(selected.scope.kind=="registry-all"){
+            val item=registered(c,selected.entry)
+            NexusObservedLibrary.registeredMetadata(c,item).apply{
+                remove("metadataRevision");put("sourceRevision",selected.entry.revision)
+                put("metadataRevision",P.digest(this))
+            }
+        }else NexusObservedLibrary.metadata(c,selected,b.optBoolean("resolveContentRating",false))
         // Recheck the live library source before returning any result.
         observed(c,p,b)
         return JSONObject().put("asset",result)
@@ -261,7 +281,11 @@ internal object NexusCorpusInventory{
             P.require(i.state in setOf("PENDING","SCANNING","READY","FAILED"),"STATE","Inventory is unavailable")
             val e=entryById(db,i,P.text(b,"assetId",256))
             P.require(e.revision==P.text(b,"sourceRevision",64),"STALE","Selected provider revision changed")
-            P.require(e.bytes>0&&(if(s.kind=="device-tree")e.modified>0 else e.md5.matches(Regex("^[0-9a-f]{32}$"))),"UNAVAILABLE","Provider lacks a stable original extent and revision")
+            P.require(e.bytes>0&&(when(s.kind){
+                "device-tree"->e.modified>0
+                "registry-all"->P.sha.matches(e.path.substringAfter(':',""))
+                else->e.md5.matches(Regex("^[0-9a-f]{32}$"))
+            }),"UNAVAILABLE","Provider lacks a stable original extent and revision")
             db.beginTransaction()
             try{
                 val existing=db.rawQuery("SELECT id,state,sha,error FROM verification WHERE inventory_id=? AND ordinal=?",
@@ -302,6 +326,149 @@ internal object NexusCorpusInventory{
     private fun deviceBoundary(page:NexusCorpusDevice.Page):String=P.digest(P.canonical(JSONArray(page.entries.map{
         JSONArray().put(it.id).put(it.name).put(it.mime).put(it.bytes).put(it.modified)
     })))
+    private fun registered(c:Context,e:Entry):NexusRegistry.Item {
+        val hash=e.path.substringAfter(':',"")
+        val item=NexusRegistry(c).corpusFindLocation(e.fsId,hash)
+        P.require(item!=null&&e.id=="registry-location:"+e.fsId&&item.length==e.bytes&&item.mime==e.mime&&
+            P.digest(e.id+":"+hash+":"+e.bytes+":")==e.revision,"STALE","Registered source changed")
+        return item!!
+    }
+    private fun registeredPage(reg:SQLiteDatabase,after:Long,ceiling:Long):List<Entry>{
+        val rows=ArrayList<Entry>()
+        reg.rawQuery("SELECT l.id,l.sha256,l.display_name,o.mime,o.byte_length,o.verified_at FROM locations l JOIN originals o ON o.sha256=l.sha256 WHERE l.id>? AND l.id<=? AND l.source_kind<>'cloud-verified' AND NOT EXISTS(SELECT 1 FROM publication_staging p WHERE p.sha256=l.sha256) ORDER BY l.id LIMIT ?",
+            arrayOf(after.toString(),ceiling.toString(),PROVIDER_PAGE.toString())).use{r->
+            while(r.moveToNext()){
+                val location=r.getLong(0);val sha=r.getString(1);val bytes=r.getLong(4)
+                val id="registry-location:"+location
+                rows.add(Entry(0,id,location,location.toString()+":"+sha,bytes,"",
+                    NexusRegistry.canonicalComicMime(r.getString(2),r.getString(3)),P.digest(id+":"+sha+":"+bytes+":"),r.getString(2),r.getLong(5)))
+            }
+        }
+        return rows
+    }
+    private fun registryBoundary(rows:List<Entry>)=P.digest(P.canonical(JSONArray(rows.map{e->
+        JSONArray().put(e.id).put(e.path).put(e.bytes).put(e.mime).put(e.revision).put(e.name).put(e.modified)
+    })))
+    private fun scanRegistryPage(c:Context,db:SQLiteDatabase,i:Inventory,s:NexusCorpusConsent.Scope,
+                                 folder:Folder,stop:()->Boolean):Boolean{
+        val state=folder.boundary.takeIf{it.isNotBlank()}?.let{JSONObject(it)}
+        val after=state?.getLong("after")?:0L
+        val rows:List<Entry>
+        val ceiling:Long
+        NexusRegistry(c).corpusReadDatabase().use{reg->
+            ceiling=state?.getLong("ceiling")?:reg.rawQuery("SELECT COALESCE(MAX(id),0) FROM locations",null).use{it.moveToFirst();it.getLong(0)}
+            if(state!=null){
+                val previous=registeredPage(reg,state.getLong("previousAfter"),ceiling)
+                P.require(registryBoundary(previous)==state.getString("digest"),"STALE","Registered Library changed at retained page boundary")
+            }
+            rows=registeredPage(reg,after,ceiling)
+        }
+        if(stop())throw InterruptedIOException()
+        db.beginTransaction()
+        try{
+            val current=get(db,i.id);scope(c,partner(i),current)
+            P.require(current.state in setOf("PENDING","SCANNING"),"REVOKED","Inventory cancelled")
+            var ordinal=current.count
+            for(e in rows){
+                if(stop())throw InterruptedIOException()
+                P.require(ordinal<MAX_ENTRIES,"RESOURCE","Inventory entry budget exceeded")
+                db.execSQL("INSERT INTO inventory_entries VALUES(?,?,?,?,?,?,?,?,?,?,?)",arrayOf(i.id,ordinal,e.id,e.fsId,e.path,e.bytes,e.md5,e.mime,e.revision,e.name,e.modified))
+                ordinal++
+            }
+            val next=JSONObject().put("ceiling",ceiling).put("previousAfter",after)
+                .put("after",rows.lastOrNull()?.fsId?:after).put("digest",registryBoundary(rows))
+            P.require(c.filesDir.usableSpace>64L*1024*1024,"RESOURCE","Inventory storage budget exhausted")
+            db.execSQL("UPDATE folders SET page=?,complete=?,boundary=? WHERE id=? AND inventory_id=?",arrayOf(folder.page+1,if(rows.size<PROVIDER_PAGE)1 else 0,next.toString(),folder.id,i.id))
+            db.execSQL("UPDATE inventory SET state='SCANNING',next_ordinal=?,error='' WHERE id=?",arrayOf(ordinal,i.id))
+            db.setTransactionSuccessful()
+        }finally{db.endTransaction()}
+        return true
+    }
+
+    /** Count only actual observed source rows. Report construction is a
+     * resumable metadata-only worker, independent of acquisition verification.
+     * Each fact row is pinned to its retained inventory ordinal and current
+     * exact registry proof. Unknown content is not classified as unavailable. */
+    private fun collectFacts(c:Context,db:SQLiteDatabase,i:Inventory,stop:()->Boolean):Boolean{
+        val s=scope(c,partner(i),i)
+        val first=db.rawQuery("SELECT COALESCE(MAX(ordinal)+1,0) FROM inventory_facts WHERE inventory_id=?",arrayOf(i.id)).use{it.moveToFirst();it.getLong(0)}
+        if(first>=i.count)return false
+        val rows=ArrayList<Entry>()
+        db.rawQuery("SELECT "+ENTRY_COLUMNS+" FROM inventory_entries WHERE inventory_id=? AND ordinal>=? AND ordinal<? ORDER BY ordinal LIMIT ?",arrayOf(i.id,first.toString(),i.count.toString(),PROVIDER_PAGE.toString())).use{r->
+            while(r.moveToNext())rows.add(entry(r))
+        }
+        P.require(rows.isNotEmpty()&&rows.first().ordinal==first,"INTEGRITY","Inventory facts lost ordinal continuity")
+        val registry=NexusRegistry(c)
+        registry.corpusReadDatabase().use{reg->NexusCorpusEvidence.Reader(c).use{evidence->
+            db.beginTransaction()
+            try{
+                val current=get(db,i.id);scope(c,partner(i),current)
+                for(e in rows){
+                    if(stop())throw InterruptedIOException()
+                    val sha=when(s.kind){
+                        "registry-all"->e.path.substringAfter(':',"").takeIf{P.sha.matches(it)}
+                        "device-tree"->reg.rawQuery("SELECT sha256 FROM device_content_proofs WHERE tree_uri=? AND document_id=? AND bytes=? AND modified=? AND mime=?",
+                            arrayOf(s.root,e.path,e.bytes.toString(),e.modified.toString(),e.mime)).use{if(it.moveToFirst())it.getString(0)else null}
+                        else->if(e.md5.isEmpty())null else reg.rawQuery("SELECT r.sha256 FROM remote_locations r JOIN remote_content_proofs p ON p.account=r.account AND p.fs_id=r.fs_id AND p.sha256=r.sha256 AND p.bytes=r.bytes AND p.md5=r.remote_md5 WHERE r.account=? AND r.fs_id=? AND r.path=? AND r.bytes=? AND r.remote_md5=?",
+                            arrayOf(s.account,e.fsId.toString(),e.path,e.bytes.toString(),e.md5)).use{if(it.moveToFirst())it.getString(0)else null}
+                    }
+                    val revision=sha?.let{P.digest(e.id+":"+it+":"+e.bytes+":"+e.md5+(if(s.kind=="device-tree")":"+e.modified else ""))}
+                    val assertion=if(sha!=null&&revision!=null)evidence.get(e.id,revision,sha)else null
+                    val work=assertion?.optJSONObject("provenance")?.optString("sourceWork")?.isNotBlank()==true
+                    val grouped=(assertion?.optJSONArray("groups")?.length()?:0)>0
+                    val rights=assertion?.optJSONObject("memoryRights")
+                    val stable=e.bytes>0&&when(s.kind){"registry-all"->sha!=null;"device-tree"->e.modified>0;else->e.md5.matches(Regex("^[0-9a-f]{32}$"))}
+                    val availability=if(s.kind=="registry-all"){
+                        val item=runCatching{registered(c,e)}.getOrNull()
+                        when{
+                            item==null->"source-changed"
+                            registry.localPresent(item)->"local-present-not-reopened"
+                            registry.corpusEvictedLocation(item)!=null->"recorded-cloud-backing-not-reopened"
+                            else->"no-retained-readable-backing"
+                        }
+                    }else "provider-listed-not-reopened"
+                    val provenance=when{work&&grouped->"work-and-groups-recorded";work->"work-only";grouped->"groups-only";else->"unknown"}
+                    val eligibility=when{
+                        availability in setOf("source-changed","no-retained-readable-backing")->"unavailable"
+                        !stable->"unstable-original-pin"
+                        rights?.optBoolean("learn")==true&&work&&grouped->"learning-rights-recorded"
+                        rights?.optBoolean("remember")==true&&work&&grouped->"retention-rights-only"
+                        rights!=null->"no-learning-rights"
+                        else->"authorization-unestablished"
+                    }
+                    db.execSQL("INSERT INTO inventory_facts VALUES(?,?,?,?,?,?,?,?)",arrayOf(i.id,e.ordinal,sha,availability,
+                        if(sha!=null)"retained-byte-proof" else "not-byte-verified",provenance,eligibility,NexusCorpusMedia.modality(e.name,e.mime)))
+                }
+                db.setTransactionSuccessful()
+            }finally{db.endTransaction()}
+        }}
+        return true
+    }
+    fun report(c:Context,p:NexusPartnerBridge.Partner,id:String):JSONObject=Journal(c).use{h->
+        val db=h.readableDatabase;val i=get(db,id);val s=scope(c,p,i)
+        if(i.state in setOf("PENDING","SCANNING","READY"))schedule(c)
+        val dimensions=JSONObject()
+        val queries=linkedMapOf(
+            "mime" to "SELECT mime,COUNT(*) FROM inventory_entries WHERE inventory_id=? GROUP BY mime ORDER BY mime",
+            "modality" to "SELECT modality,COUNT(*) FROM inventory_facts WHERE inventory_id=? GROUP BY modality ORDER BY modality",
+            "availability" to "SELECT availability,COUNT(*) FROM inventory_facts WHERE inventory_id=? GROUP BY availability ORDER BY availability",
+            "integrity" to "SELECT CASE WHEN v.state='READY' THEN 'verified-this-inventory' WHEN v.state='FAILED' THEN 'verification-failed' ELSE f.integrity END,COUNT(*) FROM inventory_facts f LEFT JOIN verification v ON v.inventory_id=f.inventory_id AND v.ordinal=f.ordinal WHERE f.inventory_id=? GROUP BY 1 ORDER BY 1",
+            "provenance" to "SELECT provenance,COUNT(*) FROM inventory_facts WHERE inventory_id=? GROUP BY provenance ORDER BY provenance",
+            "acquisitionEligibility" to "SELECT eligibility,COUNT(*) FROM inventory_facts WHERE inventory_id=? GROUP BY eligibility ORDER BY eligibility")
+        for((name,sql) in queries){
+            val values=JSONObject()
+            db.rawQuery(sql,arrayOf(id)).use{r->while(r.moveToNext())values.put(r.getString(0),r.getLong(1))}
+            dimensions.put(name,values)
+        }
+        val count=db.rawQuery("SELECT COUNT(*) FROM inventory_facts WHERE inventory_id=?",arrayOf(id)).use{it.moveToFirst();it.getLong(0)}
+        val distinct=db.rawQuery("SELECT COUNT(DISTINCT COALESCE(v.sha,f.sha)) FROM inventory_facts f LEFT JOIN verification v ON v.inventory_id=f.inventory_id AND v.ordinal=f.ordinal AND v.state='READY' WHERE f.inventory_id=?",arrayOf(id)).use{it.moveToFirst();it.getLong(0)}
+        val unknown=db.rawQuery("SELECT COUNT(*) FROM inventory_facts f LEFT JOIN verification v ON v.inventory_id=f.inventory_id AND v.ordinal=f.ordinal AND v.state='READY' WHERE f.inventory_id=? AND COALESCE(v.sha,f.sha) IS NULL",arrayOf(id)).use{it.moveToFirst();it.getLong(0)}
+        JSONObject().put("inventory",summary(i)).put("sourceKind",s.kind).put("dimensions",dimensions)
+            .put("factCount",count).put("complete",i.state=="READY"&&count==i.count)
+            .put("distinctKnownContentHashesWithinSource",distinct).put("unknownContentHashLocations",unknown)
+            .put("countUnit","observed-source-locations-not-unique-content").put("classification","metadata-and-retained-proof-only")
+            .put("acquisitionStarted",false).put("trainingStarted",false)
+    }
     private fun scanPage(c:Context,db:SQLiteDatabase,i:Inventory,stop:()->Boolean):Boolean{
         val p=partner(i);val s=scope(c,p,i)
         val folder=db.rawQuery("SELECT id,path,page,boundary FROM folders WHERE inventory_id=? AND complete=0 ORDER BY id LIMIT 1",arrayOf(i.id)).use{
@@ -311,6 +478,7 @@ internal object NexusCorpusInventory{
             db.execSQL("UPDATE inventory SET state='READY',error='' WHERE id=? AND state IN ('PENDING','SCANNING')",arrayOf(i.id));return false
         }
         if(s.kind=="device-tree")return scanDevicePage(c,db,i,s,folder,stop)
+        if(s.kind=="registry-all")return scanRegistryPage(c,db,i,s,folder,stop)
         P.require(folder.page in 1..100000&&P.inside(s.root,folder.path),"INTEGRITY","Invalid provider traversal continuation")
         val client=FgTeraboxClient.forScope(c,s.account);client.requireScope(s.account)
         if(folder.page>1){
@@ -412,7 +580,29 @@ internal object NexusCorpusInventory{
                     runCatching{scope(c,p,get(db,i.id))}.isFailure
                 }else false
             }
-            val sha=if(s.kind=="device-tree"){
+            val sha=if(s.kind=="registry-all"){
+                val item=registered(c,e)
+                val registry=NexusRegistry(c)
+                if(registry.localPresent(item)){
+                    val md=java.security.MessageDigest.getInstance("SHA-256")
+                    var count=0L
+                    registry.original(item).inputStream().use{input->
+                        val buffer=ByteArray(256*1024)
+                        while(true){
+                            if(stopped())throw InterruptedIOException()
+                            val n=input.read(buffer);if(n<0)break
+                            P.require(n>0&&n<=item.length-count,"INTEGRITY","Registered original extent changed")
+                            md.update(buffer,0,n);count+=n
+                        }
+                    }
+                    P.require(count==item.length&&P.hex(md.digest())==item.sha256,"INTEGRITY","Registered original changed")
+                }else{
+                    val backing=registry.corpusEvictedLocation(item)?:throw NexusCorpusProtocol.Denied("UNAVAILABLE","No original backing")
+                    val actual=NexusCloudOperations.inspect(c,backing.account,backing.path)
+                    P.require(actual.fsId==backing.fsId&&actual.bytes==backing.length&&actual.md5==backing.md5,"STALE","Registered original backing changed")
+                }
+                registered(c,e);item.sha256
+            }else if(s.kind=="device-tree"){
                 NexusCorpusDevice.verify(c,s.root,e.path,e.revision,stopped)
             }else{
                 val remote=NexusCloudOperations.inspect(c,s.account,e.path)
@@ -447,7 +637,19 @@ internal object NexusCorpusInventory{
                 if(verifyOne(c,db,stop))return@repeat
                 val i=db.rawQuery("SELECT "+COLUMNS+" FROM inventory WHERE state IN ('PENDING','SCANNING') ORDER BY created,id LIMIT 1",null).use{
                     if(it.moveToFirst())inventory(it)else null
-                }?:return@use false
+                }
+                if(i==null){
+                    val candidate=db.rawQuery("SELECT "+COLUMNS+" FROM inventory WHERE state='READY' AND next_ordinal>(SELECT COALESCE(MAX(f.ordinal)+1,0) FROM inventory_facts f WHERE f.inventory_id=inventory.id) ORDER BY created,id LIMIT 1",null).use{
+                        if(it.moveToFirst())inventory(it)else null
+                    }?:return@use false
+                    try{collectFacts(c,db,candidate,stop)}catch(e:Exception){
+                        if(e is InterruptedIOException||stop())return@use true
+                        // Keep the observed inventory and expose incomplete facts.
+                        // A later explicit report request can retry the metadata work.
+                        return@use false
+                    }
+                    return@repeat
+                }
                 try{scanPage(c,db,i,stop)}catch(e:Exception){
                     if(e is InterruptedIOException||stop())return@use true
                     db.execSQL("UPDATE inventory SET state='FAILED',error=? WHERE id=? AND state IN ('PENDING','SCANNING')",
