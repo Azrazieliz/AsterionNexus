@@ -32,7 +32,7 @@ internal object NexusCorpusInventory{
     private const val MAX_JOURNALS=64
     private const val PROVIDER_PAGE=100
     private val worker=AtomicBoolean(false)
-    private class Journal(c:Context):SQLiteOpenHelper(c,"nexus_corpus_inventory_v1.sqlite",null,6){
+    private class Journal(c:Context):SQLiteOpenHelper(c,"nexus_corpus_inventory_v1.sqlite",null,7){
         override fun onConfigure(db:SQLiteDatabase){db.setForeignKeyConstraintsEnabled(true)}
         override fun onCreate(db:SQLiteDatabase){
             db.execSQL("CREATE TABLE inventory(id TEXT PRIMARY KEY,pkg TEXT NOT NULL,signer TEXT NOT NULL,collection_id TEXT NOT NULL,purpose TEXT NOT NULL,operation_key TEXT NOT NULL,secret TEXT NOT NULL,created INTEGER NOT NULL,expires INTEGER NOT NULL,state TEXT NOT NULL,error TEXT NOT NULL DEFAULT '',next_ordinal INTEGER NOT NULL DEFAULT 0,UNIQUE(pkg,signer,operation_key))")
@@ -44,6 +44,10 @@ internal object NexusCorpusInventory{
             createFacts(db)
             createCapture(db)
             createFactProgress(db)
+            createFactFailures(db)
+        }
+        private fun createFactFailures(db:SQLiteDatabase){
+            db.execSQL("CREATE TABLE fact_failures(inventory_id TEXT PRIMARY KEY REFERENCES inventory(id) ON DELETE CASCADE,attempts INTEGER NOT NULL,retry_at INTEGER NOT NULL,error TEXT NOT NULL)")
         }
         private fun createFactProgress(db:SQLiteDatabase){
             db.execSQL("CREATE TABLE fact_progress(inventory_id TEXT PRIMARY KEY REFERENCES inventory(id) ON DELETE CASCADE,next_ordinal INTEGER NOT NULL DEFAULT 0,applied_evidence TEXT NOT NULL,target_evidence TEXT NOT NULL DEFAULT '',after_asset TEXT NOT NULL DEFAULT '')")
@@ -60,7 +64,7 @@ internal object NexusCorpusInventory{
             db.execSQL("CREATE INDEX inventory_facts_sha ON inventory_facts(inventory_id,sha)")
         }
         override fun onUpgrade(db:SQLiteDatabase,oldVersion:Int,newVersion:Int){
-            check(oldVersion in 1..5&&newVersion==6)
+            check(oldVersion in 1..6&&newVersion==7)
             if(oldVersion<3){
             if(oldVersion<2){
                 db.execSQL("ALTER TABLE inventory_entries ADD COLUMN display_name TEXT NOT NULL DEFAULT ''")
@@ -73,7 +77,8 @@ internal object NexusCorpusInventory{
             }
             if(oldVersion<4)createFacts(db)
             if(oldVersion<5)createCapture(db)
-            createFactProgress(db)
+            if(oldVersion<6)createFactProgress(db)
+            createFactFailures(db)
         }
     }
     private data class Inventory(val id:String,val pkg:String,val signer:String,val collection:String,val purpose:String,
@@ -517,6 +522,9 @@ internal object NexusCorpusInventory{
         val db=h.readableDatabase;val i=get(db,id);val s=scope(c,p,i)
         val evidenceRevision=NexusCorpusEvidence.revision(c)
         val pendingFacts=factPending(db,i,evidenceRevision)
+        val failure=db.rawQuery("SELECT attempts,retry_at,error FROM fact_failures WHERE inventory_id=?",arrayOf(i.id)).use{
+            if(it.moveToFirst())JSONObject().put("attempts",it.getInt(0)).put("retryAt",it.getLong(1)).put("errorCode",it.getString(2))else null
+        }
         if(i.state in setOf("PENDING","SCANNING")||i.state=="READY"&&pendingFacts)schedule(c)
         val dimensions=JSONObject()
         val queries=linkedMapOf(
@@ -541,6 +549,7 @@ internal object NexusCorpusInventory{
         JSONObject().put("inventory",summary(i,s)).put("sourceKind",s.kind).put("dimensions",dimensions)
             .put("capture",capture?:JSONObject().put("method","provider-enumeration"))
             .put("factCount",count).put("factsCurrent",!pendingFacts).put("evidenceRevision",evidenceRevision)
+            .put("assessmentFailure",failure?:JSONObject.NULL)
             .put("complete",i.state=="READY"&&count==i.count&&!pendingFacts)
             .put("distinctKnownContentHashesWithinSource",distinct).put("unknownContentHashLocations",unknown)
             .put("countUnit","observed-source-locations-not-unique-content").put("classification","metadata-and-retained-proof-only")
@@ -548,14 +557,17 @@ internal object NexusCorpusInventory{
     }
     /** Aggregate only the current authorized source selection. Historical
      * journals remain intact but are never added to current coverage. */
-    fun reconcile(c:Context,p:NexusPartnerBridge.Partner,selection:Map<String,String>):JSONObject=Journal(c).use{h->
+    fun reconcile(c:Context,p:NexusPartnerBridge.Partner,selection:Map<String,String>):JSONObject{
+        NexusPartnerBridge.requireCorpusApproval(c,p)
+        val expected=NexusCorpusConsent.scopes(c,p).map{it.id}.toSet()
+        // Never open the evidence database while holding the journal writer:
+        // assessment opens evidence first, then journal.
+        val evidenceRevision=NexusCorpusEvidence.revision(c)
+        val result=Journal(c).use{h->
         val db=h.readableDatabase
         if(android.os.Build.VERSION.SDK_INT>=35)db.beginTransactionReadOnly()
         else db.beginTransactionNonExclusive()
         try{
-            NexusPartnerBridge.requireCorpusApproval(c,p)
-            val expected=NexusCorpusConsent.scopes(c,p).map{it.id}.toSet()
-            val evidenceRevision=NexusCorpusEvidence.revision(c)
             val sources=JSONArray()
             val ids=ArrayList<String>()
             var enumerated=0
@@ -580,16 +592,21 @@ internal object NexusCorpusInventory{
                 sources.put(row)
             }
             val result=NexusInventoryReconciliation.summarize(db,ids)
-            val scopeCurrent=expected==NexusCorpusConsent.scopes(c,p).map{it.id}.toSet()
-            val evidenceCurrent=evidenceRevision==NexusCorpusEvidence.revision(c)
             result.put("sources",sources).put("authorizedSourceCount",expected.size)
                 .put("includedSourceCount",ids.size).put("enumeratedSourceCount",enumerated)
-                .put("assessedSourceCount",assessed).put("scopeCurrent",scopeCurrent)
-                .put("evidenceCurrent",evidenceCurrent).put("evidenceRevision",evidenceRevision)
-                .put("retainedCoverageComplete",scopeCurrent&&evidenceCurrent&&expected.isNotEmpty()&&assessed==expected.size)
+                .put("assessedSourceCount",assessed).put("evidenceRevision",evidenceRevision)
                 .put("consistency","retained-per-source-observations-not-one-live-provider-revision")
                 .put("thisReportStartsAcquisition",false).put("thisReportStartsTraining",false)
         }finally{db.endTransaction()}
+        }
+        NexusPartnerBridge.requireCorpusApproval(c,p)
+        val scopeCurrent=expected==NexusCorpusConsent.scopes(c,p).map{it.id}.toSet()
+        val evidenceCurrent=evidenceRevision==NexusCorpusEvidence.revision(c)
+        // Do not return old observations for revoked scopes, even labelled
+        // stale. The caller can repeat the report with current authorization.
+        P.require(scopeCurrent,"STALE","Authorized Library scope changed during reconciliation")
+        return result.put("scopeCurrent",true).put("evidenceCurrent",evidenceCurrent)
+            .put("retainedCoverageComplete",evidenceCurrent&&expected.isNotEmpty()&&result.getInt("assessedSourceCount")==expected.size)
     }
     /** Capture the existing complete search index in one consistent metadata
      * transaction. If no suitable retained catalogue exists, continue the
@@ -815,12 +832,26 @@ internal object NexusCorpusInventory{
                     val candidates=db.rawQuery("SELECT "+COLUMNS+" FROM inventory WHERE state='READY' AND (NOT EXISTS(SELECT 1 FROM fact_progress f WHERE f.inventory_id=inventory.id AND f.next_ordinal>=inventory.next_ordinal AND f.applied_evidence=? AND f.target_evidence='') OR EXISTS(SELECT 1 FROM fact_dirty d WHERE d.inventory_id=inventory.id)) ORDER BY created,id",arrayOf(evidenceRevision)).use{rows->
                         buildList{while(rows.moveToNext())add(inventory(rows))}
                     }
-                    val candidate=candidates.firstOrNull{runCatching{scope(c,partner(it),it)}.isSuccess}?:return@use false
-                    try{collectFacts(c,db,candidate,stop)}catch(e:Exception){
-                        if(e is InterruptedIOException||stop())return@use true
-                        // Keep the observed inventory and expose incomplete facts.
-                        // A later explicit report request can retry the metadata work.
-                        return@use false
+                    val authorized=candidates.filter{runCatching{scope(c,partner(it),it)}.isSuccess}
+                    val now=System.currentTimeMillis()
+                    val candidate=authorized.firstOrNull{i->
+                        db.rawQuery("SELECT retry_at FROM fact_failures WHERE inventory_id=?",arrayOf(i.id)).use{
+                            !it.moveToFirst()||it.getLong(0)<=now
+                        }
+                    }?:return@use authorized.isNotEmpty()
+                    try{
+                        collectFacts(c,db,candidate,stop)
+                        db.delete("fact_failures","inventory_id=?",arrayOf(candidate.id))
+                    }catch(e:Exception){
+                        if(e is InterruptedIOException||stop()||Thread.currentThread().isInterrupted)return@use true
+                        val prior=db.rawQuery("SELECT attempts FROM fact_failures WHERE inventory_id=?",arrayOf(candidate.id)).use{
+                            if(it.moveToFirst())it.getInt(0)else 0
+                        }
+                        val delay=minOf(60L*60_000L,30_000L*(1L shl prior.coerceIn(0,7)))
+                        val error=if(e is NexusCorpusProtocol.Denied)e.code else if(e is android.database.sqlite.SQLiteConstraintException)"INTEGRITY" else "UNAVAILABLE"
+                        db.execSQL("INSERT OR REPLACE INTO fact_failures VALUES(?,?,?,?)",arrayOf(candidate.id,minOf(prior+1,100),now+delay,error))
+                        // Other inventories remain eligible immediately; the
+                        // retained failed frontier is retried by JobScheduler.
                     }
                     return@repeat
                 }
