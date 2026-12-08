@@ -26,6 +26,10 @@ import java.util.concurrent.Future
 internal object NexusPreviewPreparation {
     private const val PERIODIC=9561
     private const val NOW=9562
+    private const val RETRY=9563
+    private val catalogueChanged=java.util.concurrent.atomic.AtomicBoolean(false)
+    private var running=false
+    private var followup=false
     private class Db(c:Context):SQLiteOpenHelper(c.applicationContext,"nexus-preview-preparation-v1.db",null,1){
         override fun onConfigure(db:SQLiteDatabase){db.setForeignKeyConstraintsEnabled(true)}
         override fun onCreate(db:SQLiteDatabase){
@@ -66,16 +70,52 @@ internal object NexusPreviewPreparation {
     fun configure(c:Context){
         val enabled=Db(c).use{h->h.readableDatabase.rawQuery("SELECT 1 FROM jobs WHERE enabled=1 LIMIT 1",null).use{it.moveToFirst()}}
         val scheduler=c.getSystemService(JobScheduler::class.java)
-        if(!enabled){scheduler.cancel(PERIODIC);scheduler.cancel(NOW);return}
+        if(!enabled){scheduler.cancel(PERIODIC);scheduler.cancel(NOW);scheduler.cancel(RETRY);return}
+        if(scheduler.getPendingJob(PERIODIC)!=null)return
         scheduler.schedule(JobInfo.Builder(PERIODIC,ComponentName(c,NexusPreviewPreparationJob::class.java))
             .setPersisted(true).setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY)
             .setRequiresBatteryNotLow(true).setRequiresStorageNotLow(true).setPeriodic(15*60_000L).build())
     }
-    fun request(c:Context,delay:Long){
-        c.getSystemService(JobScheduler::class.java).schedule(JobInfo.Builder(NOW,ComponentName(c,NexusPreviewPreparationJob::class.java))
+    private fun schedule(c:Context,id:Int,delay:Long){
+        val scheduler=c.getSystemService(JobScheduler::class.java)
+        check(scheduler.schedule(JobInfo.Builder(id,ComponentName(c,NexusPreviewPreparationJob::class.java))
             .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY).setRequiresBatteryNotLow(true).setRequiresStorageNotLow(true)
-            .setMinimumLatency(delay.coerceAtLeast(1000L)).build())
+            .setPersisted(true).setMinimumLatency(delay.coerceAtLeast(1000L)).build())==JobScheduler.RESULT_SUCCESS){
+            "Preview preparation wake could not be queued"
+        }
     }
+    @Synchronized fun request(c:Context,delay:Long){
+        if(running){followup=true;return}
+        val scheduler=c.getSystemService(JobScheduler::class.java)
+        if(scheduler.getPendingJob(NOW)==null)schedule(c,NOW,delay)
+    }
+    @Synchronized fun onCatalogueChanged(c:Context){
+        if(c.getSystemService(JobScheduler::class.java).getPendingJob(PERIODIC)==null)return
+        catalogueChanged.set(true)
+        request(c,1000L)
+    }
+    @Synchronized fun beginActivation():Boolean{
+        if(running){followup=true;return false}
+        running=true
+        return true
+    }
+    @Synchronized fun endActivation(c:Context,more:Boolean){
+        running=false
+        val again=more||followup||catalogueChanged.get()
+        followup=false
+        val scheduler=c.getSystemService(JobScheduler::class.java)
+        if(scheduler.getPendingJob(PERIODIC)==null)return
+        if(again)schedule(c,NOW,1000L)
+        else{
+            val next=Db(c).use{h->h.readableDatabase.rawQuery(
+                "SELECT MIN(next_at) FROM jobs WHERE enabled=1 AND state IN ('queued','preparing','previews awaiting retry','waiting for source','storage pressure')",null
+            ).use{if(it.moveToFirst()&&!it.isNull(0))it.getLong(0)else null}}
+            if(next==null)scheduler.cancel(RETRY)
+            else schedule(c,RETRY,next-System.currentTimeMillis())
+        }
+    }
+    @Synchronized fun interrupted(){running=false}
+
     private fun active(db:SQLiteDatabase,j:Job):Boolean=db.rawQuery("SELECT 1 FROM jobs WHERE scope=? AND folder=? AND enabled=1",arrayOf(j.scope,j.folder)).use{it.moveToFirst()}
     private fun checkActive(db:SQLiteDatabase,j:Job,stop:()->Boolean){
         if(stop()||Thread.currentThread().isInterrupted||!active(db,j))throw InterruptedIOException("Preview preparation paused")
@@ -114,6 +154,11 @@ internal object NexusPreviewPreparation {
      * disk backoff never restart the catalogue or a completed cursor. */
     fun slice(c:Context,stop:()->Boolean):Boolean=Db(c).use{h->
         val db=h.writableDatabase
+        if(catalogueChanged.getAndSet(false)){
+            // Wake only catalogue waiters. Individual retry_at values and
+            // provider/storage backoff are not bypassed by metadata changes.
+            db.execSQL("UPDATE jobs SET next_at=0 WHERE enabled=1 AND state IN ('indexed previews prepared','waiting for catalogue','previews awaiting retry')")
+        }
         val deadline=SystemClock.elapsedRealtime()+25_000L
         val jobs=db.rawQuery("SELECT scope,folder,generation,revision,path FROM jobs WHERE enabled=1 AND next_at<=? ORDER BY next_at,scope,folder LIMIT 16",arrayOf(System.currentTimeMillis().toString())).use{rows->
             buildList{while(rows.moveToNext())add(Job(rows.getString(0),rows.getString(1),rows.getInt(2),rows.getLong(3),rows.getString(4)))}
@@ -197,7 +242,7 @@ internal object NexusPreviewPreparation {
                             retries.first>0->"previews awaiting retry"
                             frontier.complete->"indexed previews prepared"
                             else->"waiting for catalogue"
-                        },if(retries.first>0)minOf(retries.second,now+60_000L) else now+60_000L)
+                        },if(retries.first>0)retries.second else now+60_000L)
                     }
                 }
             }catch(e:InterruptedException){Thread.currentThread().interrupt();return@use false}
@@ -215,7 +260,7 @@ class NexusPreviewPreparationJob:JobService(){
     @Volatile private var running:JobParameters?=null
     private var future:Future<*>?=null
     @Synchronized override fun onStartJob(params:JobParameters):Boolean{
-        if(running!=null)return false
+        if(!NexusPreviewPreparation.beginActivation())return false
         running=params
         future=worker.submit{
             var more=false
@@ -226,7 +271,8 @@ class NexusPreviewPreparationJob:JobService(){
                     if(running===params){
                         running=null
                         jobFinished(params,false)
-                        if(more)NexusPreviewPreparation.request(applicationContext,1000L)
+                        runCatching{NexusPreviewPreparation.endActivation(applicationContext,more)}
+                            .onFailure{android.util.Log.w("NexusPreview","Wake deferred to recovery watchdog",it)}
                     }
                 }
             }
@@ -234,8 +280,8 @@ class NexusPreviewPreparationJob:JobService(){
         return true
     }
     @Synchronized override fun onStopJob(params:JobParameters):Boolean{
-        if(running===params){running=null;future?.cancel(true)}
+        if(running===params){running=null;future?.cancel(true);NexusPreviewPreparation.interrupted()}
         return true
     }
-    override fun onDestroy(){running=null;future?.cancel(true);worker.shutdownNow();super.onDestroy()}
+    @Synchronized override fun onDestroy(){if(running!=null)NexusPreviewPreparation.interrupted();running=null;future?.cancel(true);worker.shutdownNow();super.onDestroy()}
 }

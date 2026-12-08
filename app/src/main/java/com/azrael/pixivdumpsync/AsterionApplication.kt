@@ -19,6 +19,8 @@ class AsterionApplication:Application() {
             val wake=Runnable{
                 runCatching{com.ailm.android.workers.LibraryAutomationWorker.requestLibraryDiscovery(applicationContext)}
                     .onFailure{Log.w("AsterionAutomation","Catalogue wake deferred",it)}
+                runCatching{com.asterion.nexus.NexusPreviewPreparation.onCatalogueChanged(applicationContext)}
+                    .onFailure{Log.w("NexusPreview","Catalogue wake deferred",it)}
             }
             val observer=object:android.database.ContentObserver(handler){
                 override fun onChange(selfChange:Boolean){
