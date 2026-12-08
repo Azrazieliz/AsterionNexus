@@ -125,7 +125,9 @@ internal class AdaptiveGalleryAdapter(private val context: Context) : SourceAdap
         val media = album.originals.mapIndexed { index, original ->
             val candidate = original.candidate
             val identity = AdaptiveProviderEngine.mediaIdentity(candidate.url)
-            MediaRef(source, digest(gallery.stableId + "|" + identity), gallery.stableId,
+            val derivedIdentity=if(candidate.fileFormat==AdaptiveFileFormat.PDF&&area in setOf("BOOKS","COMICS"))
+                identity+"|pdf-edition-v1|"+area else identity
+            MediaRef(source, digest(gallery.stableId + "|" + derivedIdentity), gallery.stableId,
                 index, candidate.url, identity, candidate.page, original.mime, candidate.kind,
                 provider = publicationHost, expectedOriginalWidth = original.width,
                 expectedOriginalHeight=original.height,expectedOriginalBytes=original.expectedBytes,

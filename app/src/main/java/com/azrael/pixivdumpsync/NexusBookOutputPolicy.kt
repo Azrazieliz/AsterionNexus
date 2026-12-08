@@ -23,12 +23,20 @@ internal object NexusBookOutputPolicy {
             }
         }
     }
+    /** A PDF may be an actual input to a verified conversion. It is
+     * never accepted as a completed EPUB or illustrated ZIP. */
+    fun requireInputName(category:String,name:String){
+        if(required(category)!=null&&name.endsWith(".pdf",true))return
+        requireName(category,name)
+    }
+    fun pdfInput(area:String?,mime:String?):Boolean=
+        required(area.orEmpty())!=null&&AdaptiveFileFormat.fromMime(mime)==AdaptiveFileFormat.PDF
     fun requireAdaptive(area:String?,kind:com.azrael.galleryflow.MediaKind,mime:String?){
         when(required(area.orEmpty())){
             "EPUB"->require(kind==com.azrael.galleryflow.MediaKind.FILE&&
-                AdaptiveFileFormat.fromMime(mime)==AdaptiveFileFormat.EPUB){"Written book output must be EPUB"}
+                AdaptiveFileFormat.fromMime(mime) in setOf(AdaptiveFileFormat.EPUB,AdaptiveFileFormat.PDF)){"Written book output must be EPUB"}
             "ZIP"->require(kind==com.azrael.galleryflow.MediaKind.FILE&&
-                AdaptiveFileFormat.fromMime(mime)==AdaptiveFileFormat.CBZ){"Illustrated book output must be a verified ZIP/CBZ"}
+                AdaptiveFileFormat.fromMime(mime) in setOf(AdaptiveFileFormat.CBZ,AdaptiveFileFormat.PDF)){"Illustrated book output must be a verified ZIP/CBZ"}
         }
     }
     fun verify(category:String,name:String,file:File):String?{

@@ -187,7 +187,7 @@ internal class AdaptiveProviderEngine(
         for (raw in candidateRules(page).filter(::allowed)) {
             val candidate=if(raw.kind==MediaKind.FILE&&raw.fileArea==null){
                 val verified=findVerified(page,raw)?:continue
-                raw.copy(fileArea=verified.candidate.fileFormat?.area)
+                raw.copy(fileArea=verified.candidate.fileFormat?.let(::selectedFileArea))
             }else raw
             if(!allowed(candidate))continue
             if (saved.isNotEmpty() && saved.none { it.kind == candidate.kind && it.fileArea == candidate.fileArea }) continue
@@ -220,7 +220,7 @@ internal class AdaptiveProviderEngine(
                     throw AdapterException("Album exceeds the original verification limit")
                 val verified = verify(candidate) ?: return null
                 if (recipe.kind == MediaKind.FILE) {
-                    val area = verified.candidate.fileFormat?.area ?: return null
+                    val area = verified.candidate.fileFormat?.let(::selectedFileArea) ?: return null
                     if (fileArea == null) fileArea = area
                     if (area != fileArea) return null
                 }
@@ -257,15 +257,17 @@ internal class AdaptiveProviderEngine(
         return evidence.rendered(page.location()) ?: page
     }
 
+    private fun selectedFileArea(format:AdaptiveFileFormat):String=
+        if(format==AdaptiveFileFormat.PDF&&requestedArea=="COMICS")"COMICS" else format.area
+
     private fun verify(candidate: AdaptiveCandidate): AdaptiveOriginal? = try {
         evidence.verify(candidate)?.takeIf{original->
-            // PDF remains a supported input/reader format, never an
-            // acquired book output. A selected comic ZIP must establish
-            // real image-archive semantics rather than generic archive magic.
+            // PDF is an input to actual conversion, not the book output.
+            // A selected comic ZIP still needs complete image-member evidence.
             when(requestedArea){
-                "BOOKS"->original.candidate.fileFormat==AdaptiveFileFormat.EPUB
+                "BOOKS"->original.candidate.fileFormat in setOf(AdaptiveFileFormat.EPUB,AdaptiveFileFormat.PDF)
                 "COMICS"->original.candidate.kind==MediaKind.IMAGE||
-                    original.candidate.fileFormat==AdaptiveFileFormat.CBZ
+                    original.candidate.fileFormat in setOf(AdaptiveFileFormat.CBZ,AdaptiveFileFormat.PDF)
                 else->true
             }
         }
@@ -294,7 +296,7 @@ internal class AdaptiveProviderEngine(
         if(rule.kind!=MediaKind.FILE)return candidates.firstOrNull()?.let(::verify)
         if(candidates.isEmpty()||candidates.size>MAX_ALBUM_ORIGINALS)return null
         val verified=candidates.map{verify(it)?:return null}
-        val areas=verified.map{it.candidate.fileFormat?.area}.distinct()
+        val areas=verified.map{it.candidate.fileFormat?.let(::selectedFileArea)}.distinct()
         if(areas.size!=1||areas.single()==null||
             rule.fileArea!=null&&rule.fileArea!=areas.single())return null
         return verified.first()
@@ -303,7 +305,7 @@ internal class AdaptiveProviderEngine(
     private fun learnOriginal(page: Document): Sequence<AdaptiveRecipe> =
         candidateRules(page).filter(::allowed).mapNotNull{rule->
             val verified=findVerified(page,rule,completeSelection=true)?:return@mapNotNull null
-            val learned=if(rule.kind==MediaKind.FILE)rule.copy(fileArea=verified.candidate.fileFormat?.area)
+            val learned=if(rule.kind==MediaKind.FILE)rule.copy(fileArea=verified.candidate.fileFormat?.let(::selectedFileArea))
                 else rule
             learned.takeIf(::allowed)
         }
@@ -315,8 +317,8 @@ internal class AdaptiveProviderEngine(
         if(hints.isNotEmpty()){
             // Conflicting filename/MIME declarations must never disappear
             // from the evidence and allow a fallback to a cover image.
-            if(declarations.none{it.size>1}&&hints.map{it.area}.distinct().size==1)
-                yield(AdaptiveRecipe(null,FILE_LINKS,MediaKind.FILE,hints.first().area))
+            if(declarations.none{it.size>1}&&hints.map(::selectedFileArea).distinct().size==1)
+                yield(AdaptiveRecipe(null,FILE_LINKS,MediaKind.FILE,selectedFileArea(hints.first())))
             if(requestedArea !in setOf("VIDEOS","ADULT","HENTAI"))return@sequence
         }
         if(links.any{it.hasAttr("download")||it.hasAttr("data-download-url")||
@@ -410,7 +412,7 @@ internal class AdaptiveProviderEngine(
             .filterNot(::ignored).map{fileHints(it,url)}.filter{it.isNotEmpty()}.toList()
         if(declarations.isNotEmpty()&&rule.kind!=MediaKind.VIDEO){
             if(rule.kind!=MediaKind.FILE||declarations.any{it.size>1})return emptyList()
-            val areas=declarations.flatten().map{it.area}.distinct()
+            val areas=declarations.flatten().map(::selectedFileArea).distinct()
             if(areas.size!=1||rule.fileArea!=null&&rule.fileArea!=areas.single())return emptyList()
         }
         if (rule.originalSelector == STRUCTURED)

@@ -39,7 +39,7 @@ internal object NexusDownloadStaging {
                 uploadScope: String? = NexusCloudPublication.uploadScope(context)): Long? {
         require(SearchRanking.validUrl(url) && url.startsWith("https://")) { "A valid HTTPS original is required" }
         val name = NduTeraboxClient.safeFileName(filename)
-        NexusBookOutputPolicy.requireName(folder,name)
+        NexusBookOutputPolicy.requireInputName(folder,name)
         val manager = context.getSystemService(DownloadManager::class.java)
         return CrossSourceDedup(context).use { dedup ->
             if (!dedup.reserve(url)) return@use null
@@ -67,7 +67,7 @@ internal object NexusDownloadStaging {
         if(length<=0L||manager.getUriForDownloadedFile(request.id)==null)
             throw IOException("Verified temporary download unavailable")
         val extension = request.name.substringAfterLast('.', "").lowercase(java.util.Locale.ROOT)
-        NexusBookOutputPolicy.requireName(request.folder,request.name)
+        NexusBookOutputPolicy.requireInputName(request.folder,request.name)
         var mime = com.azrael.galleryflow.AdaptiveFileFormat.fromName(request.name)?.mime
             ?:MimeTypeMap.getSingleton().getMimeTypeFromExtension(extension) ?: "application/octet-stream"
         // The downloaded file is already a private staging object. Verify
@@ -76,6 +76,30 @@ internal object NexusDownloadStaging {
             val file=java.io.File("/proc/self/fd/"+descriptor.fd)
             if(descriptor.statSize!=length||file.length()!=length)
                 throw IOException("Temporary download extent changed")
+            val category=CloudOriginalRouting.category(request.folder)
+            if(NexusBookOutputPolicy.pdfInput(category,mime)){
+                val output=NexusPdfBookConversion.convert(context,file,request.name.substringBeforeLast('.'),
+                    checkNotNull(NexusBookOutputPolicy.required(category))){
+                        Thread.currentThread().isInterrupted||!AppPower.enabled(context)
+                    }
+                try{
+                    val registry=com.asterion.nexus.NexusRegistry(context)
+                    val prior=registry.findSourceIdentity("downloader/"+category,request.uploadScope?:"device",request.url)
+                    if(prior!=null&&registry.hasDerivedPdfReceipt(prior.sha256,output.sourceSha,output.sourceBytes,output.format)){
+                        check(registry.localPresent(prior)&&registry.verifyOriginal(prior)){"Previously converted edition is not locally available"}
+                        check(NexusCloudPublication.enqueueIfConnected(context,prior)){"Converted edition awaits its publication account"}
+                    }else output.file.inputStream().use{input->
+                        NexusCloudPublication.stage(context,input,output.name,output.mime,category,request.url,
+                            output.file.length(),output.sha,requestedUploadScope=request.uploadScope,
+                            stop={Thread.currentThread().isInterrupted||!AppPower.enabled(context)},
+                            publicationGate={item,submit->
+                                registry.recordDerivedPdfReceipt(item.sha256,output.sourceSha,output.sourceBytes,output.format)
+                                submit()
+                            })
+                    }
+                }finally{output.file.delete()}
+                return
+            }
             val bookMime=NexusBookOutputPolicy.verify(request.folder,request.name,file)
             if(bookMime!=null)mime=bookMime
             val format=com.azrael.galleryflow.AdaptiveFileFormat.fromName(request.name)

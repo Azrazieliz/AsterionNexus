@@ -59,10 +59,15 @@ class MediaStoreFiles(private val context: Context, private val http: HttpClient
     private fun route(media:MediaRef,parent:NexusRegistry.GalleryRoute?=null)=
         NexusCloudPublication.reserveGalleryRoute(context,category(media),sourceIdentity(media),parent)
 
-    private fun stage(file:StagedFile,media:MediaRef,route:NexusRegistry.GalleryRoute?):DownloadResult {
+    private fun pdfFormat(media:MediaRef):String?=
+        if(com.azrael.pixivdumpsync.NexusBookOutputPolicy.pdfInput(media.publicationArea,media.mimeHint))
+            com.azrael.pixivdumpsync.NexusBookOutputPolicy.required(media.publicationArea.orEmpty()) else null
+
+    private fun stage(file:StagedFile,media:MediaRef,route:NexusRegistry.GalleryRoute?,
+                      beforePublication:(NexusRegistry.Item)->Unit={}):DownloadResult {
         val original=file.file.inputStream().use{input->
             NexusCloudPublication.stageGalleryOriginal(context,input,file.name,file.mime,category(media),
-                sourceIdentity(media),file.bytes,file.sha256,route)
+                sourceIdentity(media),file.bytes,file.sha256,route,beforePublication)
         }
         return DownloadResult(NexusLibraryProvider.uriFor(context,original.sha256).toString(),
             original.displayName,original.mime,original.length,original.sha256,file.averageHash)
@@ -71,10 +76,15 @@ class MediaStoreFiles(private val context: Context, private val http: HttpClient
     private fun retained(media:MediaRef,route:NexusRegistry.GalleryRoute?):DownloadResult?{
         val item=NexusCloudPublication.retainedGalleryOriginal(context,category(media),sourceIdentity(media),route)
             ?:return null
-        if(media.expectedOriginalBytes!=null&&media.expectedOriginalBytes!=item.length)return null
         val registry=NexusRegistry(context)
+        val edition=pdfFormat(media)
+        if(edition!=null){
+            if(!registry.hasDerivedPdfReceipt(item.sha256,null,media.expectedOriginalBytes,edition))return null
+        }else if(media.expectedOriginalBytes!=null&&media.expectedOriginalBytes!=item.length)return null
         val local=if(registry.localPresent(item))registry.original(item)else null
-        if(local!=null&&media.source==SourceId.ADAPTIVE&&!media.url.startsWith("archive:"))
+        if(local!=null&&edition!=null)
+            com.azrael.pixivdumpsync.NexusBookOutputPolicy.verify(category(media),item.displayName,local)
+        else if(local!=null&&media.source==SourceId.ADAPTIVE&&!media.url.startsWith("archive:"))
             AdaptiveProviderTransport.verifyFile(local,media)
         return DownloadResult(NexusLibraryProvider.uriFor(context,item.sha256).toString(),
             item.displayName,item.mime,item.length,item.sha256,
@@ -131,7 +141,10 @@ class MediaStoreFiles(private val context: Context, private val http: HttpClient
             val sha=record.sha256?:return false
             if(uri.pathSegments[1]!=sha)return false
             val source=record.source.wireName+":"+record.galleryId+":"+record.mediaId
-            val recorded=NexusCloudPublication.galleryReceiptRecorded(context,source,sha,expected?.expectedOriginalBytes)
+            val edition=expected?.let(::pdfFormat)
+            if(edition!=null&&!NexusRegistry(context).hasDerivedPdfReceipt(sha,null,expected?.expectedOriginalBytes,edition))return false
+            val recorded=NexusCloudPublication.galleryReceiptRecorded(context,source,sha,
+                if(edition!=null)null else expected?.expectedOriginalBytes)
             if(recorded!=null)return recorded
         }
         return exists(raw)
@@ -364,6 +377,20 @@ class MediaStoreFiles(private val context: Context, private val http: HttpClient
                         ?:throw AdapterException("Unknown specialist original format") else null
                 if(specialistFormat==null)OriginalPayloadVerifier.verify(media.kind,bytes,signature,signatureSize)
                 if (media.source == SourceId.ADAPTIVE) AdaptiveProviderTransport.verifyFile(file, media)
+                val edition=pdfFormat(media)
+                if(edition!=null){
+                    checkLease()
+                    SyncControl.updateMessage("Converting verified PDF to "+edition+" · "+gallery.title.take(70))
+                    val output=com.azrael.pixivdumpsync.NexusPdfBookConversion.convert(context,file,gallery.title,edition){
+                        checkLease();!SyncControl.checkpoint()
+                    }
+                    try{
+                        val result=stage(StagedFile(output.file,output.name,output.mime,output.file.length(),output.sha,null),media,destination){item->
+                            NexusRegistry(context).recordDerivedPdfReceipt(item.sha256,output.sourceSha,output.sourceBytes,edition)
+                        }
+                        return DownloadOutcome(result,emptyList())
+                    }finally{output.file.delete()}
+                }
                 // A download endpoint may be extensionless or claim
                 // application/octet-stream/force-download. File naming must
                 // follow the verified container, never the URL path.

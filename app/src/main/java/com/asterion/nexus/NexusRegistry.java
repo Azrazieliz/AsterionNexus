@@ -19,7 +19,7 @@ public final class NexusRegistry {
     private static final String DB_NAME="nexus_registry_v1.sqlite";
 
     private static final class Database extends SQLiteOpenHelper {
-        Database(Context app){super(app,DB_NAME,null,16);setWriteAheadLoggingEnabled(true);}
+        Database(Context app){super(app,DB_NAME,null,17);setWriteAheadLoggingEnabled(true);}
         @Override public void onConfigure(SQLiteDatabase db){
             super.onConfigure(db);db.setForeignKeyConstraintsEnabled(true);
         }
@@ -29,7 +29,7 @@ public final class NexusRegistry {
             db.execSQL("CREATE INDEX idx_nexus_library_names ON locations(display_name COLLATE NOCASE)");
             db.execSQL("CREATE INDEX idx_nexus_library_sources ON locations(source_kind,account_key)");
             db.execSQL("CREATE TABLE jobs(job_key TEXT PRIMARY KEY,stage TEXT NOT NULL,received INTEGER NOT NULL DEFAULT 0,created_at INTEGER NOT NULL,updated_at INTEGER NOT NULL,error_code TEXT)");
-            createFileRatings(db);createRemoteLocations(db);createCollections(db);createEvictions(db);createPlayback(db);createBookmarks(db);createCloudProofs(db);createPublicationStaging(db);createCloudProgress(db);createOrganizationReview(db);createCleanupAttempts(db);createGalleryRoutes(db);createDeviceProgress(db);createDeviceContentProofs(db);
+            createFileRatings(db);createRemoteLocations(db);createCollections(db);createEvictions(db);createPlayback(db);createBookmarks(db);createCloudProofs(db);createPublicationStaging(db);createCloudProgress(db);createOrganizationReview(db);createCleanupAttempts(db);createGalleryRoutes(db);createDeviceProgress(db);createDeviceContentProofs(db);createPdfSourceReceipts(db);
         }
         private void createOrganizationReview(SQLiteDatabase db){
             db.execSQL("CREATE TABLE IF NOT EXISTS organization_review(account TEXT NOT NULL,path TEXT NOT NULL,fs_id INTEGER NOT NULL,bytes INTEGER NOT NULL,reason TEXT NOT NULL,proposed_folder TEXT NOT NULL,state TEXT NOT NULL DEFAULT 'pending',updated_at INTEGER NOT NULL,PRIMARY KEY(account,path))");
@@ -59,12 +59,19 @@ public final class NexusRegistry {
             db.execSQL("CREATE TABLE IF NOT EXISTS local_evictions(sha256 TEXT PRIMARY KEY REFERENCES originals(sha256),account TEXT NOT NULL,fs_id INTEGER NOT NULL,remote_md5 TEXT NOT NULL,bytes INTEGER NOT NULL,verified_at INTEGER NOT NULL,state TEXT NOT NULL CHECK(state IN ('PREPARED','EVICTED')))");
         }
         @Override public void onUpgrade(SQLiteDatabase db,int old,int current){
-            if(old<1||current!=16||old>=current)throw new IllegalStateException("Unsupported Nexus registry migration");
+            if(old<1||current!=17||old>=current)throw new IllegalStateException("Unsupported Nexus registry migration");
             if(old==1)createFileRatings(db);
             if(old<3)createRemoteLocations(db);
             else db.execSQL("CREATE INDEX IF NOT EXISTS idx_content_relation_source ON content_relations(source_sha,output_sha)");
             if(old<4)createCollections(db);
-            createEvictions(db);createPlayback(db);createBookmarks(db);createCloudProofs(db);createPublicationStaging(db);createCloudProgress(db);createOrganizationReview(db);createCleanupAttempts(db);createGalleryRoutes(db);createDeviceProgress(db);createDeviceContentProofs(db);
+            createEvictions(db);createPlayback(db);createBookmarks(db);createCloudProofs(db);createPublicationStaging(db);createCloudProgress(db);createOrganizationReview(db);createCleanupAttempts(db);createGalleryRoutes(db);createDeviceProgress(db);createDeviceContentProofs(db);createPdfSourceReceipts(db);
+        }
+        private void createPdfSourceReceipts(SQLiteDatabase db){
+            // A converted edition does not invent a registered local copy
+            // of the downloaded PDF. Its actual original hash and extent
+            // are retained separately, even if the temporary input is gone.
+            db.execSQL("CREATE TABLE IF NOT EXISTS pdf_source_receipts(output_sha TEXT NOT NULL REFERENCES originals(sha256),source_sha TEXT NOT NULL CHECK(length(source_sha)=64),source_bytes INTEGER NOT NULL CHECK(source_bytes>0),format TEXT NOT NULL CHECK(format IN ('EPUB','ZIP')),created_at INTEGER NOT NULL,PRIMARY KEY(output_sha,source_sha,source_bytes,format))");
+            db.execSQL("CREATE INDEX IF NOT EXISTS pdf_source_input ON pdf_source_receipts(source_sha,output_sha)");
         }
         private void createDeviceContentProofs(SQLiteDatabase db){
             // Source receipts only: no location row pretending a SAF document is a copied local original.
@@ -723,6 +730,36 @@ public final class NexusRegistry {
             while(c.moveToNext())rows.add(new RemoteLocation(c));
         }finally{helper.close();}
         return rows;
+    }
+    public void recordDerivedPdfReceipt(String output,String source,long bytes,String format){
+        if(output==null||source==null||!output.matches("[0-9a-f]{64}")||!source.matches("[0-9a-f]{64}")||
+            bytes<=0||!Set.of("EPUB","ZIP").contains(format))throw new IllegalArgumentException("Invalid PDF conversion receipt");
+        Database helper=new Database(app);
+        try{
+            SQLiteDatabase db=helper.getWritableDatabase();
+            db.beginTransactionNonExclusive();
+            try{
+                db.execSQL("INSERT OR IGNORE INTO pdf_source_receipts(output_sha,source_sha,source_bytes,format,created_at) VALUES(?,?,?,?,?)",
+                    new Object[]{output,source,bytes,format,System.currentTimeMillis()});
+                // If the original is independently registered, preserve the
+                // ordinary relationship too. Otherwise the receipt is not a
+                // fake original row or a second editable catalogue.
+                db.execSQL("INSERT OR IGNORE INTO content_relations(output_sha,source_sha,kind,operation,created_at) "+
+                    "SELECT ?,sha256,'derived_from',?,? FROM originals WHERE sha256=?",
+                    new Object[]{output,NexusOriginalStore.sourceKey("pdf-edition-v1:"+format),System.currentTimeMillis(),source});
+                db.setTransactionSuccessful();
+            }finally{db.endTransaction();}
+        }finally{helper.close();}
+    }
+    public boolean hasDerivedPdfReceipt(String output,String source,Long bytes,String format){
+        Database helper=new Database(app);
+        try{
+            ArrayList<String> args=new ArrayList<>(Arrays.asList(output,format));
+            String sql="SELECT 1 FROM pdf_source_receipts WHERE output_sha=? AND format=?";
+            if(source!=null){sql+=" AND source_sha=?";args.add(source);}
+            if(bytes!=null){sql+=" AND source_bytes=?";args.add(Long.toString(bytes));}
+            try(Cursor c=helper.getReadableDatabase().rawQuery(sql+" LIMIT 1",args.toArray(new String[0]))){return c.moveToFirst();}
+        }finally{helper.close();}
     }
     public void linkDerivative(String output,String source,String kind,String operation){
         if(output==null||source==null||!output.matches("[0-9a-f]{64}")||!source.matches("[0-9a-f]{64}")||

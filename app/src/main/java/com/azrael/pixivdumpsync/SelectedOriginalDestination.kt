@@ -24,6 +24,7 @@ internal object SelectedOriginalDestination {
         val typed=AdaptiveFileFormat.fromName(name)
         return when{
             ext=="torrent"->area.takeIf{it in setOf("BOOKS","VIDEOS","GAMES","ASSETS","KOIKATSU")}?: "GAMES"
+            typed==AdaptiveFileFormat.PDF->area.takeIf{it in setOf("BOOKS","COMICS")}?: "BOOKS"
             typed?.area=="ASSETS"->area.takeIf{it in assetAreas}?:"ASSETS"
             typed?.area=="AUDIO"->area.takeIf{it=="VOICE"}?:"AUDIO"
             typed?.area=="GAMES"->area.takeIf{it=="MODS"}?:"GAMES"

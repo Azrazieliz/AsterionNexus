@@ -45,7 +45,7 @@ internal object CloudOriginalRouting {
         if(NexusBookOutputPolicy.required(module)!=null){
             val name=filename?:SelectedOriginalDestination.exactFilename(url)
                 ?:throw IllegalArgumentException("Select the complete EPUB or illustrated ZIP/CBZ")
-            NexusBookOutputPolicy.requireName(module,name)
+            NexusBookOutputPolicy.requireInputName(module,name)
             return NexusDownloadStaging.enqueue(context,url,module,name,null)!=null
         }
         require(TeraBoxRemoteOriginals.verifiedPublicFileLink(url)){

@@ -337,13 +337,15 @@ object NexusCloudPublication {
 
     internal fun stageGalleryOriginal(context:Context,input:InputStream,name:String,mime:String,
                                      category:String,source:String,length:Long,sha:String,
-                                     route:NexusRegistry.GalleryRoute?=null):NexusRegistry.Item {
+                                     route:NexusRegistry.GalleryRoute?=null,
+                                     beforePublication:(NexusRegistry.Item)->Unit={}):NexusRegistry.Item {
         val registry=NexusRegistry(context)
         if(route!=null){
             check(route.originKey==NexusOriginalStore.sourceKey(source)){"Gallery reservation identity changed"}
             check(route.category==category){"Gallery publication category changed"}
             val item=registry.ingestForPublication(input,name,mime,"downloader/"+route.category,
                 route.accountScope,source,length,sha)
+            beforePublication(item)
             // Do not return a newly staged file to GalleryDb until its exact
             // durable outbox obligation exists. Recovery retries only this step.
             if(!enqueueIfConnected(context,item))
@@ -361,6 +363,7 @@ object NexusCloudPublication {
         val restored=if(registry.localPresent(existing))existing else
             registry.ingestForPublication(input,existing.displayName,existing.mime,
                 existing.sourceKind,"device",source,length,sha)
+        beforePublication(restored)
         val uri=NexusLibraryProvider.uriFor(context,restored.sha256).toString()
         val scopes=NduCloudQueue(context).use{it.publicationScopes(uri,this.category(restored),restored.displayName)}
         if(scopes.isEmpty())enqueueIfConnected(context,restored)
