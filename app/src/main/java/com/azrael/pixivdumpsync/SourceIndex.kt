@@ -921,6 +921,53 @@ class SourceIndexDb(context:Context):
         }
         return out
     }
+    /** Walk the registered catalogue in a stable order, independent of how
+     * many rows match a query. The cursor is the last inspected row, not an
+     * offset into a changing list. Even a sparse slice can be continued.
+     * No publisher access or acquisition is performed by this local query. */
+    internal fun nexusCatalogueSlice(term:String,area:String?,source:String?,
+            after:SourceIndex.NexusCatalogueCursor?,limit:Int):SourceIndex.NexusCatalogueSlice{
+        val pageSize=limit.coerceIn(1,250)
+        val scanLimit=2048
+        val out=ArrayList<IndexedItem>(pageSize)
+        val where=ArrayList<String>()
+        val args=ArrayList<String>()
+        where.add("discovery_only=0 AND EXISTS (SELECT 1 FROM sources s WHERE s.url=entries.source)")
+        if(area!=null){
+            where.add("(SELECT "+moduleExpression+" FROM sources WHERE sources.url=entries.source)=?")
+            args.add(area)
+        }
+        if(source!=null){
+            val host=SiteControls.key(source)
+            val addresses=sources().filter{host.isNotBlank()&&SiteControls.key(it.url)==host}.map{it.url}
+            if(addresses.isEmpty())return SourceIndex.NexusCatalogueSlice(emptyList(),null,0)
+            where.add("source IN ("+addresses.joinToString(","){"?"}+")")
+            args.addAll(addresses)
+        }
+        if(after!=null){
+            where.add("(discovered_at<? OR (discovered_at=? AND url>?))")
+            args.add(after.discoveredAt.toString());args.add(after.discoveredAt.toString());args.add(after.url)
+        }
+        args.add((scanLimit+1).toString())
+        val sql="SELECT "+discoveryColumns+" FROM entries WHERE "+where.joinToString(" AND ")+
+            " ORDER BY discovered_at DESC,url ASC LIMIT ?"
+        var inspected=0
+        var last:SourceIndex.NexusCatalogueCursor?=null
+        var more=false
+        readableDatabase.rawQuery(sql,args.toTypedArray()).use{c->
+            while(c.moveToNext()){
+                if(Thread.currentThread().isInterrupted)throw InterruptedException("Catalogue query cancelled")
+                if(inspected>=scanLimit||out.size>=pageSize){more=true;break}
+                val row=discoveryItem(c)
+                inspected++
+                last=SourceIndex.NexusCatalogueCursor(row.discoveredAt,row.url)
+                if(!ProviderRetirement.isRetired(row.url)&&!ProviderRetirement.isRetired(row.source)&&
+                    SearchExactness.catalogueMatches(term,row.title,row.filename,row.creators))out.add(row)
+            }
+        }
+        return SourceIndex.NexusCatalogueSlice(out,if(more)last else null,inspected)
+    }
+
     /** Page the unsubmitted discovery ledger rather than sampling only its latest rows. */
     fun discoveryPage(areas:List<String>,offset:Int,limit:Int=100,
                       preferences:List<Pair<String,Int>> = emptyList()):List<IndexedItem>{
@@ -2253,6 +2300,13 @@ object SourceIndex {
             !ProviderRetirement.isRetired(it.url)}
         active.map{it.area}.toSet()
     }
+    data class NexusCatalogueCursor(val discoveredAt:Long,val url:String)
+    data class NexusCatalogueSlice(val entries:List<IndexedItem>,val next:NexusCatalogueCursor?,val scanned:Int)
+    fun nexusCatalogueSlice(context:Context,term:String,area:String,source:String?,
+                            after:NexusCatalogueCursor?,limit:Int=100):NexusCatalogueSlice =
+        SourceIndexDb(context).use{db->
+            db.nexusCatalogueSlice(term.trim().take(180),area.takeUnless{it=="ALL"},source,after,limit)
+        }
     data class NexusBrowsePage(val entries:List<IndexedItem>,val hasMore:Boolean)
     /** A raw look-ahead row prevents "Next" from opening a known empty page.
      * Retired records may leave a sparse page; they must never be shown. */

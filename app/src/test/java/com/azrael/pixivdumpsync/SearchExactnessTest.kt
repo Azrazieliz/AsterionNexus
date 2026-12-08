@@ -38,6 +38,16 @@ class SearchExactnessTest {
         assertTrue(SearchExactness.mediaMatches("Alice","Alice original scene"))
     }
 
+    @Test fun catalogueUsesWholeTokensAndIndependentCreatorNames() {
+        assertTrue(SearchExactness.catalogueMatches("Tina","Tina - Selected artwork",null,emptyList()))
+        assertFalse(SearchExactness.catalogueMatches("Tina","Christina collection",null,emptyList()))
+        assertTrue(SearchExactness.catalogueMatches("blue sky","Untitled","blue_sky.png",emptyList()))
+        assertTrue(SearchExactness.catalogueMatches("Tina Ito","Untitled",null,listOf("Tina Ito")))
+        assertFalse(SearchExactness.catalogueMatches("Tina Ito","Untitled",null,listOf("Tina Ray","Mika Ito")))
+        assertFalse(SearchExactness.catalogueMatches("Tina","Untitled",null,listOf("Christina")))
+        assertTrue(SearchExactness.catalogueMatches("","Untitled",null,emptyList()))
+    }
+
     @Test fun broadDescriptionCanReorderWordsWithoutInvitingWrongPerformers() {
         assertTrue(SearchExactness.mediaMatches("space documentary 2026",
             "2026 documentary about deep space"))

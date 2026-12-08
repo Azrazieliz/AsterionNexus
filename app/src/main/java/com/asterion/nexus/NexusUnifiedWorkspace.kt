@@ -979,7 +979,16 @@ private fun NexusAcquisitionCatalog(suggestions:Boolean,onLibraryRefresh:()->Uni
     var acquiring by remember{mutableStateOf(false)}
     var refresh by remember{mutableIntStateOf(0)}
     var catalogQuery by rememberSaveable{mutableStateOf("")}
+    var appliedQuery by remember{mutableStateOf(catalogQuery.trim().take(180))}
     var catalogPage by remember{mutableIntStateOf(0)}
+    var catalogueNext by remember{mutableStateOf<SourceIndex.NexusCatalogueCursor?>(null)}
+    var catalogueScanned by remember{mutableIntStateOf(0)}
+    var loadFailed by remember{mutableStateOf(false)}
+    var retryLoad by remember{mutableIntStateOf(0)}
+    LaunchedEffect(catalogQuery){
+        delay(300)
+        appliedQuery=catalogQuery.trim().take(180)
+    }
     var sourceFilter by rememberSaveable{mutableStateOf<String?>(null)}
     var discovery by rememberSaveable{mutableStateOf(true)}
     var onlineRefresh by remember{mutableStateOf<Job?>(null)}
@@ -994,7 +1003,9 @@ private fun NexusAcquisitionCatalog(suggestions:Boolean,onLibraryRefresh:()->Uni
     var pendingAreaAction by remember{mutableStateOf("")}
     var loadedKey by remember{mutableStateOf("")}
     var emptyPageCount by remember{mutableIntStateOf(0)}
-    val feedKey=listOf(area,refresh.toString(),catalogQuery,sourceFilter.orEmpty(),discovery.toString()).joinToString("|")
+    val feedKey=listOf(area,refresh.toString(),appliedQuery,sourceFilter.orEmpty(),discovery.toString()).joinToString("|")
+    data class FeedBatch(val entries:List<NexusUnifiedEntry>,val sources:List<IndexedSource>,
+        val more:Boolean,val next:SourceIndex.NexusCatalogueCursor?=null,val scanned:Int=0)
     val torrentFolder=when(area){"BOOKS"->"Books";"VIDEOS"->"Videos";"ASSETS","KOIKATSU"->"Assets";else->"Games"}
     val torrentPicker=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()){uri->
         if(uri!=null){
@@ -1003,39 +1014,42 @@ private fun NexusAcquisitionCatalog(suggestions:Boolean,onLibraryRefresh:()->Uni
             else ResourceDownloads.onTorrentPicked(ctx,uri,torrentFolder)
         }
     }
-    LaunchedEffect(feedKey,catalogPage){
+    LaunchedEffect(feedKey,catalogPage,retryLoad){
         if(loadedKey!=feedKey){
-            rows=emptyList();discoveryHasMore=false;emptyPageCount=0
+            rows=emptyList();providers=emptyList();discoveryHasMore=false;emptyPageCount=0
+            catalogueNext=null;catalogueScanned=0;loadFailed=false
             loadedKey=feedKey
             if(catalogPage!=0){catalogPage=0;return@LaunchedEffect}
         }
-        busy=true
+        if(catalogPage==0){catalogueNext=null;catalogueScanned=0}
+        busy=true;loadFailed=false
+        val first=catalogPage==0
+        val cursor=catalogueNext
+        val previousSources=providers
         try{
-        val (entries,sources,more)=withContext(Dispatchers.IO){
-            if(suggestions){
-                val page=AsterionContentSuggestions.discoveryPage(ctx,area,catalogPage)
-                Triple(page.picks.map{
-                    NexusUnifiedEntry(it.title,it.reason,it.source,web=it.url,
-                        preview=it.preview,area=it.area,kind=it.kind,origin=it.origin,
-                        filename=it.filename,creators=it.creators)
-                },emptyList<IndexedSource>(),page.hasMore)
-            }else{
-                val page=SourceIndex.nexusBrowsePage(ctx,catalogQuery,area,sourceFilter,catalogPage*100,100)
-                Triple(page.entries.map{it.nexusEntry()},SourceIndex.status(ctx,area),page.hasMore)
+            val batch=runInterruptible(Dispatchers.IO){
+                if(suggestions){
+                    val page=AsterionContentSuggestions.discoveryPage(ctx,area,catalogPage)
+                    FeedBatch(page.picks.map{
+                        NexusUnifiedEntry(it.title,it.reason,it.source,web=it.url,
+                            preview=it.preview,area=it.area,kind=it.kind,origin=it.origin,
+                            filename=it.filename,creators=it.creators)
+                    },emptyList(),page.hasMore)
+                }else{
+                    val page=SourceIndex.nexusCatalogueSlice(ctx,appliedQuery,area,sourceFilter,cursor)
+                    FeedBatch(page.entries.map{it.nexusEntry()},if(first)SourceIndex.status(ctx,area) else previousSources,
+                        page.next!=null,page.next,page.scanned)
+                }
             }
-        }
-        if(suggestions&&discovery&&catalogPage>0){
-            val before=rows.size
-            rows=(rows+entries).distinctBy{it.web?.let(SearchRanking::canonicalKey)?:it.title}
+            val before=if(first)0 else rows.size
+            val combined=if(first||suggestions&&!discovery)batch.entries else rows+batch.entries
+            rows=combined.distinctBy{if(suggestions)it.web?.let(SearchRanking::canonicalKey)?:it.title else it.web?:it.title}
             emptyPageCount=if(rows.size==before)emptyPageCount+1 else 0
-        }else{
-            rows=entries.distinctBy{it.web?.let(SearchRanking::canonicalKey)?:it.title}
-            emptyPageCount=if(rows.isEmpty())1 else 0
-        }
-        providers=sources;discoveryHasMore=more
-        message=""
+            providers=batch.sources;discoveryHasMore=batch.more
+            catalogueNext=batch.next;catalogueScanned+=batch.scanned
+            message=""
         }catch(e:CancellationException){throw e}
-        catch(e:Exception){message="Discovery unavailable: "+e.javaClass.simpleName;discoveryHasMore=false}
+        catch(e:Exception){message="Catalogue unavailable: "+e.javaClass.simpleName;loadFailed=true}
         finally{busy=false}
     }
     DisposableEffect(Unit){onDispose{onlineRefresh?.cancel()}}
@@ -1177,19 +1191,27 @@ private fun NexusAcquisitionCatalog(suggestions:Boolean,onLibraryRefresh:()->Uni
         }
         }
         if(!suggestions&&chromeVisible){
-            Text(if(busy)"Reading catalogue" else "${providers.size} registered sources · ${rows.size} items on this page",
-                color=C_MUTED,fontSize=12.sp,modifier=Modifier.padding(horizontal=12.dp,vertical=4.dp))
+            val scoped=providers.filter{sourceFilter==null||SiteControls.key(it.url)==SiteControls.key(sourceFilter.orEmpty())}
+            Text(when{
+                catalogQuery.trim().take(180)!=appliedQuery->"Updating search…"
+                busy->"Reading catalogue · ${rows.size} matches"
+                else->"${scoped.size} registered sources · ${rows.size} indexed matches · ${catalogueScanned} examined"
+            },color=C_MUTED,fontSize=12.sp,modifier=Modifier.padding(horizontal=12.dp,vertical=4.dp))
+            if(scoped.any{!it.historyComplete||it.error!=null})Text(
+                "Source indexing is incomplete; results cover the currently indexed catalogue.",
+                color=C_MUTED,fontSize=11.sp,modifier=Modifier.padding(horizontal=12.dp))
         }
         if(message.isNotBlank()&&!busy&&!acquiring)Text(message,color=C_MUTED,fontSize=12.sp,
             modifier=Modifier.padding(horizontal=12.dp,vertical=4.dp))
         if(onlineMessage.isNotBlank()&&!refreshingOnline)Text(onlineMessage,color=C_MUTED,fontSize=12.sp,
             modifier=Modifier.padding(horizontal=12.dp,vertical=4.dp))
-        if(!suggestions&&localSearch&&chromeVisible)UnifiedField(catalogQuery,{catalogQuery=it;catalogPage=0},"Find indexed source media")
+        if(!suggestions&&localSearch&&chromeVisible)UnifiedField(catalogQuery,{catalogQuery=it.take(180)},"Find indexed source media")
         val feed=key(feedKey){rememberLazyStaggeredGridState()}
         val lastFeed by remember(feed){derivedStateOf{feed.layoutInfo.visibleItemsInfo.lastOrNull()?.index?:-1}}
-        LaunchedEffect(lastFeed,rows.size,discoveryHasMore,busy,feedKey){
-            if(suggestions&&discovery&&discoveryHasMore&&!busy&&loadedKey==feedKey&&
-                emptyPageCount<3&&(rows.isEmpty()||lastFeed>=rows.lastIndex-4&&lastFeed>=0))catalogPage++
+        LaunchedEffect(lastFeed,rows.size,discoveryHasMore,busy,feedKey,loadFailed,appliedQuery,catalogQuery){
+            if((!suggestions||discovery)&&discoveryHasMore&&!busy&&!loadFailed&&loadedKey==feedKey&&
+                catalogQuery.trim().take(180)==appliedQuery&&emptyPageCount<3&&
+                (rows.isEmpty()||lastFeed>=rows.lastIndex-4&&lastFeed>=0))catalogPage++
         }
         LazyVerticalStaggeredGrid(state=feed,columns=StaggeredGridCells.Fixed(2),
             modifier=Modifier.weight(1f).fillMaxWidth(),contentPadding=PaddingValues(top=4.dp,bottom=8.dp),
@@ -1228,8 +1250,9 @@ private fun NexusAcquisitionCatalog(suggestions:Boolean,onLibraryRefresh:()->Uni
                     Text(when{
                         suggestions->if(discoveryHasMore)"No new recommendations on this page" else "No additional relevant suggestions"
                         providers.isEmpty()->"No registered sources in this scope"
-                        discoveryHasMore->"No visible records on this page; more indexed records remain"
-                        catalogQuery.isNotBlank()->"No indexed files match this query"
+                        loadFailed->"Catalogue read failed"
+                        discoveryHasMore->"No matches in the scanned portion; more indexed records remain"
+                        appliedQuery.isNotBlank()->"No files in the indexed catalogue match this query"
                         else->"No indexed files in this scope"
                     },color=C_TEXT,fontSize=16.sp)
                     if(!suggestions){
@@ -1246,11 +1269,12 @@ private fun NexusAcquisitionCatalog(suggestions:Boolean,onLibraryRefresh:()->Uni
                 TextButton(enabled=!busy,onClick={emptyPageCount=0;catalogPage++},modifier=Modifier.fillMaxWidth()){
                     Text(if(busy)"Loading more" else "More recommendations")
                 }
-            }else if(!suggestions&&(catalogPage>0||discoveryHasMore))item(span=StaggeredGridItemSpan.FullLine){
-                Row(Modifier.fillMaxWidth().padding(horizontal=12.dp),horizontalArrangement=Arrangement.SpaceBetween){
-                    UnifiedButton("Previous",!busy&&catalogPage>0){catalogPage--}
-                    Text("Page "+(catalogPage+1),color=C_MUTED,modifier=Modifier.align(Alignment.CenterVertically))
-                    UnifiedButton("Next",!busy&&discoveryHasMore){catalogPage++}
+            }else if(!suggestions&&(loadFailed||discoveryHasMore))item(span=StaggeredGridItemSpan.FullLine){
+                TextButton(enabled=!busy&&catalogQuery.trim().take(180)==appliedQuery,onClick={
+                    emptyPageCount=0
+                    if(loadFailed)retryLoad++ else catalogPage++
+                },modifier=Modifier.fillMaxWidth()){
+                    Text(when{busy->"Reading more";loadFailed->"Retry catalogue";else->"Load more indexed files"})
                 }
             }
         }

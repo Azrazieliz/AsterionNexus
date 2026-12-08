@@ -55,6 +55,15 @@ object SearchExactness {
         return matches(query,title)
     }
 
+    /** Match a catalogue record without joining unrelated creator names or
+     * interpreting JSON punctuation as searchable evidence. */
+    fun catalogueMatches(query:String,title:String,filename:String?,creators:List<String>):Boolean {
+        if(query.isBlank())return true
+        return matches(query,title) ||
+            (filename!=null&&matches(query,filename)) ||
+            creators.any{matchesPhrase(query,it)}
+    }
+
     fun matches(query:String,title:String):Boolean {
         val required=terms(query)
         val actual=terms(title)
