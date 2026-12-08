@@ -147,6 +147,8 @@
                 <data android:mimeType="text/csv"/>
                 <data android:mimeType="model/gltf-binary"/>
                 <data android:mimeType="model/gltf+json"/>
+                <data android:mimeType="model/x-pmx"/>
+                <data android:mimeType="model/x-pmd"/>
                 <data android:mimeType="model/obj"/>
                 <data android:mimeType="model/stl"/>
             </intent-filter>

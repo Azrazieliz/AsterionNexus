@@ -22,7 +22,8 @@ import java.util.concurrent.Executors
 class NexusGltfActivity : Activity() {
     companion object {
         @JvmStatic fun supports(mime:String?,name:String?):Boolean =
-            mime=="model/gltf-binary" || mime=="model/gltf+json" || name.orEmpty().lowercase(Locale.ROOT).let{it.endsWith(".glb")||it.endsWith(".gltf")||it.endsWith(".gltf.zip")||it.endsWith(".glb.zip")}
+            mime in setOf("model/gltf-binary","model/gltf+json","model/x-pmx","model/x-pmd") ||
+            name.orEmpty().lowercase(Locale.ROOT).let{n->listOf(".glb",".gltf",".pmx",".pmd",".gltf.zip",".glb.zip",".pmx.zip",".pmd.zip").any{n.endsWith(it)}}
     }
     private val worker=Executors.newSingleThreadExecutor()
     private lateinit var root:FrameLayout
@@ -49,6 +50,7 @@ class NexusGltfActivity : Activity() {
     private var renderBackend="unknown"
     private var lastRenderDiagnosticNs=0L
     private var resourceTree:Uri?=null
+    private var mmdStatic=false
     private var openingGeneration=0
     private lateinit var chooseFolder:Button
     private val callback=object:Choreographer.FrameCallback {
@@ -97,7 +99,7 @@ class NexusGltfActivity : Activity() {
                         " primed="+scenePrimed+
                         " backend="+renderBackend)
                 }
-                val label=if(v.progress<1f) "Loading model resources…" else if((animator?.animationCount?:0)>0) "Model · ${animator!!.animationCount} animation clips" else "Model"
+                val label=if(v.progress<1f) "Loading model resources…" else if((animator?.animationCount?:0)>0) "Model · ${animator!!.animationCount} animation clips" else if(mmdStatic) "Static MMD · base materials; rigging, morphs and MMD-specific shading not applied" else "Model"
                 if(status.text.toString()!=label)status.text=label
                 if(v.progress>=1f&&!renderReady){renderReady=true;updateChrome()}
                 Choreographer.getInstance().postFrameCallback(this)
@@ -113,6 +115,7 @@ class NexusGltfActivity : Activity() {
         super.onCreate(state)
         val uri=intent.data?:run{finish();return}
         val name=intent.getStringExtra("title")?:"Model"
+        mmdStatic=intent.type in setOf("model/x-pmx","model/x-pmd")||name.lowercase(Locale.ROOT).let{it.endsWith(".pmx")||it.endsWith(".pmd")||it.endsWith(".pmx.zip")||it.endsWith(".pmd.zip")}
         restoredAnimation=state?.getInt("animation",0)?:0
         restoredElapsed=(state?.getFloat("elapsed",0f)?:0f).takeIf{it.isFinite()&&it>=0f}?:0f
         playing=state?.getBoolean("playing",true)?:true

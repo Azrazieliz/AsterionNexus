@@ -249,6 +249,8 @@ public final class FgTeraboxClient {
         if(low.endsWith(".ogg")||low.endsWith(".opus"))return "audio/ogg";
         if(low.endsWith(".glb"))return "model/gltf-binary";
         if(low.endsWith(".gltf"))return "model/gltf+json";
+        if(low.endsWith(".pmx"))return "model/x-pmx";
+        if(low.endsWith(".pmd"))return "model/x-pmd";
         if(low.endsWith(".obj"))return "model/obj";
         if(low.endsWith(".stl"))return "model/stl";
         if(low.endsWith(".epub"))return "application/epub+zip";

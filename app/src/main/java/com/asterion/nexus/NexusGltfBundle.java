@@ -39,10 +39,14 @@ final class NexusGltfBundle {
             return safePath(String.join("/",parts));
         }catch(java.net.URISyntaxException ex){throw new IOException("Invalid packaged resource URI",ex);}
     }
+    private static byte[] model(byte[] input,NexusGltfEmbedded.Resource resources)throws IOException{
+        if(NexusMmdPreview.recognizes(input))return NexusMmdPreview.asGlb(input,resources);
+        return NexusGltfEmbedded.asGlb(input,resources);
+    }
     static byte[] normalize(byte[] input)throws IOException{return normalize(input,null);}
     static byte[] normalize(byte[] input,NexusGltfEmbedded.Resource sibling)throws IOException{
         if(input.length<4||input.length>LIMIT)throw new IOException("Model size invalid");
-        if(input[0]!='P'||input[1]!='K'||input[2]!=3||input[3]!=4)return NexusGltfEmbedded.asGlb(input,sibling);
+        if(input[0]!='P'||input[1]!='K'||input[2]!=3||input[3]!=4)return model(input,sibling);
         // Packaged dependencies never fall back to the surrounding folder:
         // the archive's own manifest and root are the complete authority.
         Map<String,byte[]> files=new HashMap<>();
@@ -65,15 +69,15 @@ final class NexusGltfBundle {
                 }
                 files.put(name,out.toByteArray());
                 String lower=name.toLowerCase(Locale.ROOT);
-                if(lower.endsWith(".gltf")||lower.endsWith(".glb")){
+                if(lower.endsWith(".gltf")||lower.endsWith(".glb")||lower.endsWith(".pmx")||lower.endsWith(".pmd")){
                     if(model!=null)throw new IOException("Package must contain exactly one model");
                     model=name;
                 }
             }
         }
-        if(model==null)throw new IOException("No glTF model in package");
+        if(model==null)throw new IOException("No supported model in package");
         final String selected=model;
-        return NexusGltfEmbedded.asGlb(files.get(selected),uri->{
+        return model(files.get(selected),uri->{
             String name=resolveResource(selected,uri);
             byte[] bytes=files.get(name);
             if(bytes==null)throw new IOException("Missing packaged model resource: "+name);
