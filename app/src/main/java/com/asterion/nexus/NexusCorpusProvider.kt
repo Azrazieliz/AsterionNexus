@@ -86,15 +86,15 @@ class NexusCorpusProvider:ContentProvider(){
     private fun checkLocal(g:OpenGrant):NexusRegistry.Item{
         val c=app();val registry=NexusRegistry(c)
         val sha=g.source.asset.getString("originalSha256")
-        val item=registry.findLocation(g.source.locationId,sha)
+        val item=registry.corpusFindLocation(g.source.locationId,sha)
         P.require(item!=null&&item.sourceKind!="cloud-verified"&&item.length==g.source.asset.getLong("originalBytes")&&
             item.mime==g.source.asset.getString("mime"),"STALE","Registered local original changed")
         val scope=live(g).scope
-        registry.corpusReadHelper().use{helper->
-            val allowed=if(scope.kind=="registry-all")helper.readableDatabase.rawQuery(
+        registry.corpusReadDatabase().use{helper->
+            val allowed=if(scope.kind=="registry-all")helper.rawQuery(
                 "SELECT 1 FROM locations WHERE id=? AND sha256=? AND source_kind<>'cloud-verified' AND NOT EXISTS(SELECT 1 FROM publication_staging WHERE sha256=?)",
                 arrayOf(g.source.locationId.toString(),sha,sha)).use{it.moveToFirst()}
-            else helper.readableDatabase.rawQuery("SELECT 1 FROM collection_members WHERE collection_id=? AND sha256=? "+
+            else helper.rawQuery("SELECT 1 FROM collection_members WHERE collection_id=? AND sha256=? "+
                 "AND NOT EXISTS(SELECT 1 FROM publication_staging WHERE sha256=?)",arrayOf(scope.root,sha,sha)).use{it.moveToFirst()}
             P.require(allowed,"REVOKED","Original no longer belongs to the authorized collection")
         }
@@ -104,8 +104,8 @@ class NexusCorpusProvider:ContentProvider(){
         val c=app();val s=g.source;val scope=live(g).scope
         P.require(scope.kind=="device-tree"&&scope.root==s.account,"PERMISSION","Device original is outside approved source")
         val modified=s.asset.getJSONObject("metadata").getLong("sourceModifiedEpochMs")
-        val exact=NexusRegistry(c).corpusReadHelper().use{h->
-            h.readableDatabase.rawQuery("SELECT 1 FROM device_content_proofs WHERE tree_uri=? AND document_id=? AND sha256=? AND bytes=? AND modified=?",
+        val exact=NexusRegistry(c).corpusReadDatabase().use{h->
+            h.rawQuery("SELECT 1 FROM device_content_proofs WHERE tree_uri=? AND document_id=? AND sha256=? AND bytes=? AND modified=?",
                 arrayOf(s.account,s.path,s.asset.getString("originalSha256"),s.asset.getLong("originalBytes").toString(),modified.toString())).use{it.moveToFirst()}
         }
         P.require(exact,"STALE","Device verification receipt changed")

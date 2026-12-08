@@ -114,17 +114,43 @@ public final class NexusRegistry {
         app=context.getApplicationContext();
         privateRoot=new File(app.getFilesDir(),"nexus-library");
     }
-    /** Existing database authority; the corpus broker receives a scoped, read-only
-     * transaction through this helper. It never writes registry data through it. */
-    SQLiteOpenHelper corpusReadHelper(){return new Database(app);}
+    /** Read the installed registry without SQLiteOpenHelper's implicit
+     * create/upgrade/onOpen path. An as-yet unused registry has no rows:
+     * use its existing schema in transient memory only, never create a second
+     * persisted source or claim that a missing installed database was migrated.
+     * API 35+ supports transactions on a physically read-only connection.
+     * Older Android needs an existing read/write handle for a snapshot read
+     * transaction; no CREATE flag or registry mutation is issued here. */
+    SQLiteDatabase corpusReadDatabase(){
+        File path=app.getDatabasePath(DB_NAME);
+        if(!path.isFile()){
+            SQLiteDatabase empty=SQLiteDatabase.create(null);
+            try{
+                Database schema=new Database(app);
+                try{schema.onCreate(empty);}finally{schema.close();}
+                return empty;
+            }catch(RuntimeException failure){empty.close();throw failure;}
+        }
+        int mode=android.os.Build.VERSION.SDK_INT>=35?SQLiteDatabase.OPEN_READONLY:SQLiteDatabase.OPEN_READWRITE;
+        return SQLiteDatabase.openDatabase(path.getPath(),null,mode|SQLiteDatabase.NO_LOCALIZED_COLLATORS);
+    }
     List<String> corpusCollectionIds(){
-        Database helper=new Database(app);
-        try(Cursor c=helper.getReadableDatabase().rawQuery(
+        try(SQLiteDatabase db=corpusReadDatabase();Cursor c=db.rawQuery(
                 "SELECT DISTINCT collection_id FROM collection_members ORDER BY collection_id",null)){
             List<String> ids=new ArrayList<>();
             while(c.moveToNext())ids.add(c.getString(0));
             return ids;
-        }finally{helper.close();}
+        }
+    }
+    Item corpusFindLocation(long id,String sha){
+        if(id<=0||sha==null||!sha.matches("[0-9a-f]{64}"))return null;
+        try(SQLiteDatabase db=corpusReadDatabase();Cursor c=db.rawQuery(
+            "SELECT l.id,l.sha256,l.display_name,o.mime,l.source_kind,l.account_key,o.byte_length FROM locations l JOIN originals o ON l.sha256=o.sha256 "+
+            "WHERE l.id=? AND l.sha256=? AND l.source_kind<>'cloud-verified' "+
+            "AND NOT EXISTS(SELECT 1 FROM publication_staging p WHERE p.sha256=l.sha256)",
+            new String[]{Long.toString(id),sha})){
+            return c.moveToFirst()?item(c):null;
+        }
     }
 
     /** Only the completed scoped streaming verifier may register this proof.

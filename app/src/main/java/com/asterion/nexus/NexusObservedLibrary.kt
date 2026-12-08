@@ -58,13 +58,18 @@ internal object NexusObservedLibrary{
         val registry=NexusRegistry(c)
         if(source.cloud!=null){
             if(e.md5.isEmpty())return null
-            val r=registry.remote(s.account,e.fsId)?:return null
-            return r.sha256.takeIf{r.path==e.path&&r.length==e.bytes&&r.md5==e.md5&&
-                registry.verifiedCloudLocations(it).any{p->p.account==s.account&&p.fsId==e.fsId}}
+            return registry.corpusReadDatabase().use{db->
+                db.rawQuery("SELECT r.sha256 FROM remote_locations r JOIN remote_content_proofs p ON "+
+                    "p.account=r.account AND p.fs_id=r.fs_id AND p.sha256=r.sha256 AND p.bytes=r.bytes AND p.md5=r.remote_md5 "+
+                    "WHERE r.account=? AND r.fs_id=? AND r.path=? AND r.bytes=? AND r.remote_md5=?",
+                    arrayOf(s.account,e.fsId.toString(),e.path,e.bytes.toString(),e.md5)).use{
+                        if(it.moveToFirst())it.getString(0)else null
+                    }
+            }
         }
         if(e.bytes<=0||e.modified<=0)return null
-        return registry.corpusReadHelper().use{h->
-            h.readableDatabase.rawQuery("SELECT sha256 FROM device_content_proofs WHERE tree_uri=? AND document_id=? AND bytes=? AND modified=?",
+        return registry.corpusReadDatabase().use{h->
+            h.rawQuery("SELECT sha256 FROM device_content_proofs WHERE tree_uri=? AND document_id=? AND bytes=? AND modified=?",
                 arrayOf(s.root,e.path,e.bytes.toString(),e.modified.toString())).use{if(it.moveToFirst())it.getString(0) else null}
         }
     }
@@ -93,8 +98,8 @@ internal object NexusObservedLibrary{
     fun registeredMetadata(c:Context,item:NexusRegistry.Item):JSONObject{
         val sha=item.sha256;val registry=NexusRegistry(c)
         val ratings=JSONArray();var generic:JSONObject?=null
-        registry.corpusReadHelper().use{h->
-            h.readableDatabase.rawQuery("SELECT score,updated_at FROM file_ratings WHERE sha256=?",arrayOf(sha)).use{
+        registry.corpusReadDatabase().use{h->
+            h.rawQuery("SELECT score,updated_at FROM file_ratings WHERE sha256=?",arrayOf(sha)).use{
                 if(it.moveToFirst())generic=JSONObject().put("score",it.getInt(0)).put("updatedAtEpochMs",it.getLong(1))
                     .put("source","NexusRegistry.file_ratings").put("kind","owner")
             }
@@ -144,8 +149,8 @@ internal object NexusObservedLibrary{
             }
         }
         val ratings=JSONArray()
-        val generic=sha?.let{hash->NexusRegistry(c).corpusReadHelper().use{h->
-            h.readableDatabase.rawQuery("SELECT score,updated_at FROM file_ratings WHERE sha256=?",arrayOf(hash)).use{
+        val generic=sha?.let{hash->NexusRegistry(c).corpusReadDatabase().use{h->
+            h.rawQuery("SELECT score,updated_at FROM file_ratings WHERE sha256=?",arrayOf(hash)).use{
                 if(it.moveToFirst())JSONObject().put("score",it.getInt(0)).put("updatedAtEpochMs",it.getLong(1))
                     .put("source","NexusRegistry.file_ratings").put("kind","owner") else null
             }

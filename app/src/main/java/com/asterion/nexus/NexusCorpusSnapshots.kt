@@ -9,7 +9,6 @@ import android.database.Cursor
 import android.database.sqlite.SQLiteDatabase
 import android.os.Build
 import android.util.AtomicFile
-import com.ailm.android.runtime.LocalDatabase
 import com.ailm.android.runtime.NexusCorpusFusion
 import org.json.JSONArray
 import org.json.JSONObject
@@ -266,8 +265,8 @@ internal object NexusCorpusSnapshots {
         stopIfNeeded(c,state,stop)
         val temporary=buildingFile(c,id)
         val sourceRegistry=NexusRegistry(c)
-        val sourceHelper=sourceRegistry.corpusReadHelper()
-        val fusionHelper=if(scope.allowsCanonicalRead()&&!migrationOnly&&c.getDatabasePath("ailm_android.sqlite").isFile)LocalDatabase(c) else null
+        val fusionFile=c.getDatabasePath("ailm_android.sqlite")
+        val fusionAvailable=scope.allowsCanonicalRead()&&fusionFile.isFile
         var snapshot:SQLiteDatabase?=null
         var source:SQLiteDatabase?=null
         var fusionDb:SQLiteDatabase?=null
@@ -276,21 +275,21 @@ internal object NexusCorpusSnapshots {
         val historical=baseline(c,ownerOf(state),scope,query)
         val assetDigest=MessageDigest.getInstance("SHA-256")
         val taxonomyDigest=MessageDigest.getInstance("SHA-256")
-        var taxonomyRevision=if(migrationOnly)"migration-source-only" else if(scope.allowsCanonicalRead()&&fusionHelper==null)"legacy-source-unavailable" else "not-authorized"
+        // A Library snapshot is not the canonical taxonomy mirror.
+        // Preserve the installed legacy associations and ratings as evidence,
+        // but only the explicit migration stream exports canonical records.
+        var taxonomyRevision=if(migrationOnly)"migration-source-only" else if(fusionAvailable)"legacy-observations-only" else "legacy-source-unavailable"
         try{
             val out=createSnapshotDb(temporary);snapshot=out
-            val reg=sourceHelper.readableDatabase;source=reg
+            val reg=sourceRegistry.corpusReadDatabase();source=reg
             readTransaction(reg)
-            val knowledge=fusionHelper?.let{
-                val db=it.readableDatabase;fusionDb=db;readTransaction(db);NexusCorpusFusion(db)
-            }
-            if(migrationOnly){
-                val file=c.getDatabasePath("ailm_android.sqlite")
-                P.require(file.isFile,"INCOMPLETE","Existing Fusion migration source unavailable")
+            if(migrationOnly)P.require(fusionAvailable,"INCOMPLETE","Existing Fusion migration source unavailable")
+            if(fusionAvailable){
                 val flags=if(Build.VERSION.SDK_INT>=35)SQLiteDatabase.OPEN_READONLY else SQLiteDatabase.OPEN_READWRITE
-                val db=SQLiteDatabase.openDatabase(file.path,null,flags or SQLiteDatabase.NO_LOCALIZED_COLLATORS)
+                val db=SQLiteDatabase.openDatabase(fusionFile.path,null,flags or SQLiteDatabase.NO_LOCALIZED_COLLATORS)
                 fusionDb=db;readTransaction(db)
             }
+            val knowledge=if(!migrationOnly)fusionDb?.let{NexusCorpusFusion(it)} else null
             out.beginTransaction()
             try{
                 fun charge(raw:String){
@@ -303,7 +302,9 @@ internal object NexusCorpusSnapshots {
                         P.require(temporary.parentFile!!.usableSpace>32L*1024*1024,"RESOURCE","Insufficient phone storage for pinned metadata")
                     }
                 }
-                if(knowledge!=null){
+                // The old external compatibility leases may still need the
+                // historical projection, never an embedded authority mirror.
+                if(knowledge!=null&&!scope.inherited){
                     val header=knowledge.header()
                     val raw=P.canonical(header);charge(raw);feed(taxonomyDigest,raw)
                     out.execSQL("INSERT INTO metadata(key,value) VALUES('taxonomyHeader',?)",arrayOf(raw))
@@ -443,8 +444,8 @@ internal object NexusCorpusSnapshots {
         }finally{
             fusionDb?.let{if(it.inTransaction())it.endTransaction()}
             source?.let{if(it.inTransaction())it.endTransaction()}
-            if(migrationOnly)fusionDb?.close() else fusionHelper?.close()
-            sourceHelper.close();snapshot?.close()
+            fusionDb?.close()
+            source?.close();snapshot?.close()
         }
         stopIfNeeded(c,state,stop)
         val revision=P.digest(P.hex(assetDigest.digest())+":"+taxonomyRevision+(migrationRevision?.let{":"+it}?:""))

@@ -54,7 +54,8 @@ internal class NexusNativeDocumentSession private constructor(
                 signal.throwIfCanceled()
                 return NexusNativeDocumentSession(client,opened,inspection,capabilities.optBoolean("compute"))
             }catch(failure:Throwable){
-                try{document?.close()}finally{client.close()}
+                try{document?.close()}catch(cleanup:Throwable){failure.addSuppressed(cleanup)}
+                try{client.close()}catch(cleanup:Throwable){failure.addSuppressed(cleanup)}
                 throw failure
             }
         }

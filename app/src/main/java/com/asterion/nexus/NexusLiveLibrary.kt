@@ -158,8 +158,7 @@ internal object NexusLiveLibrary{
         val registry=NexusRegistry(c)
         var more=false
         var ceiling=0L
-        registry.corpusReadHelper().use{h->
-            val db=h.readableDatabase
+        registry.corpusReadDatabase().use{db->
             ceiling=previous?.getLong("ceiling")?:db.rawQuery("SELECT COALESCE(MAX(id),0) FROM locations",null).use{it.moveToFirst();it.getLong(0)}
             P.require(after in 0..ceiling,"CURSOR","Invalid registered Library continuation")
             db.rawQuery("SELECT l.id,l.sha256,l.display_name,l.source_kind,o.byte_length,o.mime,f.score,f.updated_at,o.verified_at "+
@@ -193,8 +192,8 @@ internal object NexusLiveLibrary{
         val j=decode(c,token,"registered")
         P.require(scope(c,p,j.getString("collectionId")).kind=="registry-all","PERMISSION","Expected registered Library source")
         val registry=NexusRegistry(c)
-        val item=registry.findLocation(j.getLong("location"),j.getString("sha"))
-        P.require(item!=null&&item.sourceKind!="cloud-verified"&&!registry.isPublicationStaging(item.sha256),
+        val item=registry.corpusFindLocation(j.getLong("location"),j.getString("sha"))
+        P.require(item!=null,
             "UNAVAILABLE","Registered original no longer belongs to Library")
         return item!!
     }
