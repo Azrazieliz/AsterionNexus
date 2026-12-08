@@ -4,6 +4,14 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class GalleryBackfillBudgetTest {
+    @Test fun adaptiveCursorProgressIsIndependentOfPreviouslyRetainedFailure(){
+        assertTrue(GalleryBackfillBudget.continueAdaptive(true,true,true,false))
+        assertFalse(GalleryBackfillBudget.continueAdaptive(true,true,false,false))
+        assertFalse(GalleryBackfillBudget.continueAdaptive(true,true,true,true))
+        assertFalse(GalleryBackfillBudget.continueAdaptive(true,false,true,false))
+        assertFalse(GalleryBackfillBudget.continueAdaptive(false,true,true,false))
+    }
+
     @Test fun everyProviderIsBoundedBeforeTheNextOneStarts(){
         assertEquals(1,GalleryBackfillBudget.PRIOR_RETRIES)
         assertEquals(4,GalleryBackfillBudget.NEW_GALLERIES_PER_PASS)

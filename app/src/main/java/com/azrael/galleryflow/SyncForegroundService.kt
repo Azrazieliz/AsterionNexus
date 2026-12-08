@@ -168,7 +168,7 @@ class SyncForegroundService : Service() {
                         if(token!=workerGeneration)null
                         else {
                             if(job.siteSource=="adaptive"&&job.mode==SyncMode.BACKFILL&&
-                                job.albumUrl==null&&result.adaptiveContinuation&&result.errors==0&&
+                                job.albumUrl==null&&result.adaptiveContinuation&&
                                 pending.none{it.signature()==job.signature()})pending.addLast(job)
                             (if(pending.isEmpty())null else pending.removeFirst()).also{activeRequest=it}
                         }

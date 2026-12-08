@@ -13,6 +13,10 @@ internal object GalleryBackfillBudget {
     // of adding another large unsuccessful batch to the retry database.
     fun hasMore(visited:Int,previousFailure:Boolean=false):Boolean =
         visited>=if(previousFailure)1 else NEW_GALLERIES_PER_PASS
+    // Prior retry failures are already durable and must not prevent a
+    // distinct new catalogue slice. Newly failing work still yields promptly.
+    fun continueAdaptive(targeted:Boolean,more:Boolean,progressed:Boolean,newFailure:Boolean)=
+        targeted&&more&&progressed&&!newFailure
 }
 
 /** Persisted historical rows do not belong to a current publisher-selected
@@ -485,6 +489,7 @@ class SyncEngine(private val context: Context) {
             com.azrael.pixivdumpsync.SiteControls.backfill(context,source))
         var state=registration()
         var failed=false
+        var newFailure=false
         var progressed=false
         var attempted=0
         val visited=hashSetOf<String>()
@@ -500,7 +505,7 @@ class SyncEngine(private val context: Context) {
             }
         }
         var batch=pending(GalleryBackfillBudget.NEW_GALLERIES_PER_PASS)
-        if(batch.isEmpty()&&!state.historyComplete&&!failed){
+        if(batch.isEmpty()&&!state.historyComplete){
             if(!allowed())return
             val prior=state
             // One provider page per transfer slice; the catalogue cursor
@@ -525,7 +530,7 @@ class SyncEngine(private val context: Context) {
                 if(completed)db.clearRetry(ref) else {
                     // Retry MUST be durable before acknowledging the worklist.
                     db.queueRetry(ref,"Selected originals remain incomplete")
-                    failed=true
+                    failed=true;newFailure=true
                 }
             }
             // A retry already processed above may also be the first
@@ -545,7 +550,7 @@ class SyncEngine(private val context: Context) {
             // Requeue useful bounded work at the tail of the foreground
             // queue. Do not immediately spin on a failed or rate-limited
             // original, and never turn a manual job into automatic sync.
-            if(targeted&&more&&progressed&&!failed)stats.adaptiveContinuation=true
+            if(GalleryBackfillBudget.continueAdaptive(targeted,more,progressed,newFailure))stats.adaptiveContinuation=true
             db.setEntityError(SourceId.ADAPTIVE,entity.entityId,when{
                 retries>0->"$retries original selections need retry"
                 more->"Provider history acquisition pending"

@@ -92,7 +92,7 @@ object XCreatorProfiles {
                     .recoverCatching{fetch(endpoint+"/statuses?count=30")}.getOrThrow()
                 parseProfile(root,media,normalized,expectedId=user.userId)
             }.getOrElse{e->
-                val previous=cached(app,normalized,identity)
+                val previous=identity?.let{cached(app,normalized,it)}
                 // Never display another account's mutable-handle cache after
                 // a lookup failure. Only an independently bound identity can
                 // reuse previously attributed artwork.
