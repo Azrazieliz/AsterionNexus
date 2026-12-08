@@ -37,12 +37,48 @@ object TorrentTransfers {
     // manager through every torrent operation can re-enter a partially closed
     // alerts loop after a previous transfer or metadata timeout.
     @Volatile private var engine:SessionManager?=null
-    @Synchronized internal fun session():SessionManager {
-        engine?.let{return it}
-        val fresh=SessionManager()
-        fresh.start()
-        engine=fresh
-        return fresh
+    private var connectivity:android.net.ConnectivityManager?=null
+    private var priorNetwork:android.net.Network?=null
+    private var vpnNetwork:android.net.Network?=null
+    private var shutdownUncertain=false
+
+    /** Peer discovery and peer sockets share one Android network, including
+     * magnet metadata. Never bind the Activity/main process; the native
+     * engine is owned exclusively by the dedicated :torrent process.
+     * Android always-on VPN lockdown remains necessary for protection
+     * against native sockets that explicitly choose another interface. */
+    @Synchronized internal fun session(context:Context):SessionManager {
+        check(android.app.Application.getProcessName()==context.packageName+":torrent"){
+            "Native torrent networking must run in its dedicated process"
+        }
+        check(!shutdownUncertain){"Previous native session did not shut down cleanly"}
+        engine?.let{checkRoute(context);return it}
+        val cm=context.getSystemService(android.net.ConnectivityManager::class.java)
+            ?:error("Android network service unavailable")
+        val vpn=com.asterion.videoflow.NetworkRoute.activeVpnNetwork(context)
+        val prior=cm.boundNetworkForProcess
+        check(cm.bindProcessToNetwork(vpn)){"Unable to bind torrent engine to authorized VPN"}
+        connectivity=cm
+        priorNetwork=prior
+        vpnNetwork=vpn
+        try{
+            checkRoute(context)
+            val fresh=SessionManager()
+            engine=fresh
+            fresh.start()
+            return fresh
+        }catch(failure:Throwable){
+            try{stopSessionWhenIdle()}catch(cleanup:Throwable){failure.addSuppressed(cleanup)}
+            throw failure
+        }
+    }
+
+    @Synchronized internal fun checkRoute(context:Context) {
+        val pinned=vpnNetwork?:error("Native torrent route has not been admitted")
+        check(com.asterion.videoflow.NetworkRoute.activeVpnNetwork(context)==pinned &&
+            connectivity?.boundNetworkForProcess==pinned){
+            "Acquisition VPN changed; pause and resume retained torrent pieces"
+        }
     }
     /** libtorrent owns native threads, sockets and piece buffers. Android
      * does not reclaim them just because the foreground service stops.
@@ -50,9 +86,21 @@ object TorrentTransfers {
      * returned from JNI, and never from the Activity main thread.
      */
     @Synchronized internal fun stopSessionWhenIdle() {
-        val closing=engine?:return
-        engine=null
-        closing.stop()
+        try{
+            engine?.stop()
+            engine=null
+        }catch(failure:Throwable){
+            // Do not unbind a process that may still own live native sockets.
+            shutdownUncertain=true
+            throw failure
+        }
+        val cm=connectivity
+        if(cm!=null && cm.boundNetworkForProcess==vpnNetwork){
+            check(cm.bindProcessToNetwork(priorNetwork)){"Unable to release torrent network binding"}
+        }
+        connectivity=null
+        priorNetwork=null
+        vpnNetwork=null
     }
     private fun statusDir(context:Context)=
         File(context.filesDir,"torrent-jobs").apply{mkdirs()}
@@ -860,11 +908,12 @@ class TorrentTransferService : Service() {
                 "Unsafe torrent path"
             }
         }
-        val session = TorrentTransfers.session()
+        val session = TorrentTransfers.session(this)
         session.download(info, destination, null, priorities, null, torrent_flags_t())
         var handle = session.find(info.infoHash())
         var attempt = 0
         while (handle == null && attempt++ < 100) {
+            TorrentTransfers.checkRoute(this)
             Thread.sleep(300)
             handle = session.find(info.infoHash())
         }
@@ -874,11 +923,13 @@ class TorrentTransferService : Service() {
         // Previously our RESUME/ADD path could reconnect peers indefinitely
         // without requesting another piece. Explicitly reactivate the real
         // handle after restoring the user's file selection.
+        TorrentTransfers.checkRoute(this)
         if(session.isPaused)session.resume()
         handle.resume()
         var progressClock=TorrentPeerDiagnostics.ProgressClock(
             0L,android.os.SystemClock.elapsedRealtime())
         while (true) {
+            TorrentTransfers.checkRoute(this)
             if(stopRequests.contains(id) || Thread.currentThread().isInterrupted ||
                 TorrentTransfers.isMarkedCancelled(this,id))
                 throw InterruptedException("Torrent transfer stopped; pieces retained")
@@ -886,11 +937,13 @@ class TorrentTransferService : Service() {
                 handle.pause()
                 update(id, "Paused")
                 while (paused.contains(id)) {
+                    TorrentTransfers.checkRoute(this)
                     if(stopRequests.contains(id) || Thread.currentThread().isInterrupted ||
                         TorrentTransfers.isMarkedCancelled(this,id))
                         throw InterruptedException("Torrent paused or discarded")
                     Thread.sleep(500)
                 }
+                TorrentTransfers.checkRoute(this)
                 handle.resume()
                 progressClock=progressClock.resume(android.os.SystemClock.elapsedRealtime())
             }

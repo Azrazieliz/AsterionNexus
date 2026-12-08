@@ -119,7 +119,7 @@ internal object TorrentMetadataBridge {
      * UNTRUSTED. The exact SHA-1 of the raw info dictionary must match the
      * selected magnet before a file selection is offered.
      */
-    private fun cachedDescriptor(hash:String):ByteArray? {
+    private fun cachedDescriptor(context:Context,hash:String):ByteArray? {
         val urls=listOf(
             "https://torrage.info/torrent.php?h="+hash.uppercase(java.util.Locale.ROOT),
             "https://itorrents.net/torrent/"+
@@ -127,7 +127,7 @@ internal object TorrentMetadataBridge {
         )
         for(url in urls){
             val connection=runCatching{
-                java.net.URL(url).openConnection() as java.net.HttpURLConnection
+                com.asterion.videoflow.NetworkRoute.bindAcquisition(context,url).open(url)
             }.getOrNull()?:continue
             try{
                 connection.connectTimeout=7_000
@@ -212,7 +212,7 @@ internal object TorrentMetadataBridge {
         Toast.makeText(a,"Checking authenticated torrent metadata cache first",
             Toast.LENGTH_LONG).show()
         kotlin.concurrent.thread(name="asterion-torrent-https-metadata"){
-            val bytes=hash?.let{cachedDescriptor(it)}
+            val bytes=hash?.let{cachedDescriptor(a.applicationContext,it)}
             a.runOnUiThread {
                 if(a.isFinishing || a.isDestroyed){
                     releaseRequest(request)
@@ -356,8 +356,10 @@ internal object TorrentMetadataBridge {
                     magnet.startsWith("magnet:?xt=urn:btmh:",true)){
                     "Invalid magnet"
                 }
-                TorrentTransfers.session().fetchMagnet(magnet,100,context.cacheDir)
-                    ?:error("No reachable peers supplied torrent metadata")
+                val session=TorrentTransfers.session(context)
+                val result=session.fetchMagnet(magnet,100,context.cacheDir)
+                TorrentTransfers.checkRoute(context)
+                result?:error("No reachable peers supplied torrent metadata")
             }
             TorrentTransferService.PREPARE_DESCRIPTOR->{
                 val hash=checkId(intent.getStringExtra("job").orEmpty())
