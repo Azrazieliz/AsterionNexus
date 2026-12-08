@@ -36,6 +36,9 @@ public final class NexusRounderPlaybackActivity extends Activity {
     private int pageGeneration;
     private boolean resumed;
     private boolean resumeAfterPause;
+    private boolean pendingAdvance;
+    private int pendingDirection;
+    private boolean pendingShuffle;
     private long lastSavedOffset = -1L;
     private long lastSavedDuration = -1L;
     private final Handler handler = new Handler(Looper.getMainLooper());
@@ -104,7 +107,12 @@ public final class NexusRounderPlaybackActivity extends Activity {
         // An older bundle has no qualified revision. Use the validated
         // durable source record instead of replaying its unbound offset.
         if(restored&&savedRevision==null)position=-1L;
-        open(position,!restored||state.getBoolean("playback_requested",true),savedRevision);
+        if(restored&&savedRevision!=null&&state.getBoolean("pending_advance",false)){
+            pendingAdvance=true;
+            pendingDirection=state.getInt("pending_direction",1);
+            pendingShuffle=state.getBoolean("pending_shuffle");
+        }
+        open(position,!pendingAdvance&&(!restored||state.getBoolean("playback_requested",true)),savedRevision);
     }
 
     private static List<NexusFileOpen.PlaybackItem> readQueue(Intent intent, NexusFileOpen.PlaybackItem single) {
@@ -154,6 +162,7 @@ public final class NexusRounderPlaybackActivity extends Activity {
                         ()->NexusFileDetails.show(this,item.uri(),item.mime(),item.name()),Math.max(0L,offset),
                         hasQueueNavigation()?this::continueAfterEnd:null,resumed&&initiallyPlaying);
                     setContentView(player.getView());
+                    if(resumed&&pendingAdvance)navigate(pendingDirection,pendingShuffle,true);
                 });
             }catch(Exception failure){
                 handler.post(()->{
@@ -170,12 +179,17 @@ public final class NexusRounderPlaybackActivity extends Activity {
 
     private void continueAfterEnd(int direction,boolean shuffle){
         saveProgress();
+        pendingAdvance=true;pendingDirection=direction;pendingShuffle=shuffle;
         if(resumed)navigate(direction,shuffle,true);
     }
-    private void navigate(int direction, boolean shuffle) {navigate(direction,shuffle,false);}
+    private void navigate(int direction, boolean shuffle) {
+        pendingAdvance=false;
+        navigate(direction,shuffle,false);
+    }
     private boolean hasQueueNavigation(){return queue.size()>1||continuation!=null;}
     private void navigate(int direction, boolean shuffle,boolean completed) {
-        if (isFinishing() || isDestroyed() || pageWork!=null) return;
+        if (isFinishing() || isDestroyed() || pageWork!=null || player==null) return;
+        if(completed&&!resumed)return;
         if(continuation!=null&&(shuffle||index+direction>=queue.size())){
             extendQueue(direction,shuffle,completed);
             return;
@@ -186,10 +200,12 @@ public final class NexusRounderPlaybackActivity extends Activity {
             if(destination>=index)destination++;
         }else if(shuffle)destination=-1;
         if(destination<0||destination>=queue.size()){
+            pendingAdvance=false;
             Toast.makeText(this,"End of this queue",Toast.LENGTH_SHORT).show();
             return;
         }
-        if(destination==index)return;
+        if(destination==index){pendingAdvance=false;return;}
+        pendingAdvance=false;
         saveProgress();
         player.close();
         index = destination;
@@ -206,8 +222,8 @@ public final class NexusRounderPlaybackActivity extends Activity {
         final android.content.Context app=getApplicationContext();
         pageDialog=new AlertDialog.Builder(this).setTitle(shuffle?"Finding media in this folder":"Loading next media")
             .setMessage("Reading folder metadata only. Originals are not downloaded.")
-            .setNegativeButton("Stop",(dialog,which)->cancelPages()).create();
-        pageDialog.setOnCancelListener(dialog->cancelPages());
+            .setNegativeButton("Stop",(dialog,which)->{pendingAdvance=false;cancelPages();}).create();
+        pageDialog.setOnCancelListener(dialog->{pendingAdvance=false;cancelPages();});
         pageDialog.show();
         pageWork=queueIO.submit(()->{
             try{
@@ -254,8 +270,9 @@ public final class NexusRounderPlaybackActivity extends Activity {
                     finishPages();
                     new AlertDialog.Builder(this).setTitle("Folder continuation unavailable")
                         .setMessage(failure.getMessage()==null?"Could not read the next page":failure.getMessage())
-                        .setNegativeButton("Close",null).setPositiveButton("Retry",(dialog,which)->
-                            navigate(direction,shuffle,completed)).show();
+                        .setNegativeButton("Close",(dialog,which)->pendingAdvance=false)
+                        .setPositiveButton("Retry",(dialog,which)->navigate(direction,shuffle,completed))
+                        .setOnCancelListener(dialog->pendingAdvance=false).show();
                 });
             }
         });
@@ -296,7 +313,8 @@ public final class NexusRounderPlaybackActivity extends Activity {
     @Override public void onResume() {
         super.onResume();
         resumed=true;
-        if(resumeAfterPause&&player!=null)player.resumePlayback();
+        if(pendingAdvance&&player!=null)navigate(pendingDirection,pendingShuffle,true);
+        else if(resumeAfterPause&&player!=null)player.resumePlayback();
         resumeAfterPause=false;
         handler.removeCallbacks(checkpoint);
         handler.postDelayed(checkpoint, 15000L);
@@ -315,6 +333,9 @@ public final class NexusRounderPlaybackActivity extends Activity {
     @Override public void onSaveInstanceState(Bundle state) {
         super.onSaveInstanceState(state);
         state.putInt("queue_position", index);
+        state.putBoolean("pending_advance",pendingAdvance);
+        state.putInt("pending_direction",pendingDirection);
+        state.putBoolean("pending_shuffle",pendingShuffle);
         if(queueToken!=null)state.putString("queue_token",queueToken);
         if(!queue.isEmpty()){
             NexusFileOpen.PlaybackItem current=queue.get(index);

@@ -68,6 +68,10 @@ public final class FgMediaPlayer implements AutoCloseable {
     // 0 = Play Next, 1 = Replay, 2 = Shuffle without immediate repetition.
     private int playbackMode;
     private boolean endHandled=false;
+    // Keep an EOF event until it can be delivered in the foreground. An
+    // Activity pause is not the owner's decision to discard continuation.
+    private boolean lifecyclePaused=false,endDispatchPosted=false;
+    private int pendingEndMode=-1;
 
     public FgMediaPlayer(Activity activity,Uri original,String filename,
                          boolean video,Runnable onExit,MediaNavigator mediaNavigator){
@@ -299,7 +303,12 @@ public final class FgMediaPlayer implements AutoCloseable {
             }
             toggle.setOnClickListener(v->{
                 lastChromeInteraction[0]=android.os.SystemClock.uptimeMillis();
-                if(player.getPlayWhenReady())player.pause();else player.play();
+                if(completed&&player.getPlaybackState()==Player.STATE_ENDED){
+                    pendingEndMode=-1;
+                    replayFromStart();
+                }else if(player.getPlayWhenReady()){
+                    pendingEndMode=-1;player.pause();
+                }else player.play();
                 toggle.invalidate();
             });
             root.addView(transport,new FrameLayout.LayoutParams(-2,-2,Gravity.CENTER));
@@ -590,21 +599,10 @@ public final class FgMediaPlayer implements AutoCloseable {
                     }
                     completed=true;
                     confirmedPosition=Math.max(0L,player.getDuration());
-                    final int modeAtEnd=playbackMode;
-                    // Do not release/recreate ExoPlayer from within its own
-                    // state listener. A late completion must not navigate
-                    // after the owner has sought, switched files or closed.
-                    root.post(()->{
-                        if(closed||!completed||!endHandled||!player.getPlayWhenReady()||player.getPlaybackState()!=Player.STATE_ENDED)return;
-                        if(modeAtEnd==1){
-                            if(player.isCommandAvailable(Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM)){
-                                requestSeek(0);player.play();
-                            }else if(teraboxDirect)playTeraboxRanges(0,true);
-                            else play(original,0,true);
-                        }else if(completionNavigator!=null){
-                            completionNavigator.navigate(modeAtEnd==2?0:1,modeAtEnd==2);
-                        }else showMessage("Playback finished");
-                    });
+                    if(player.getPlayWhenReady()){
+                        pendingEndMode=playbackMode;
+                        dispatchEnd();
+                    }else showMessage("Playback finished");
                 }
             }
             @Override public void onPositionDiscontinuity(Player.PositionInfo oldPosition,
@@ -650,6 +648,35 @@ public final class FgMediaPlayer implements AutoCloseable {
         // activated only if the media decoder reports an actual failure.
         if(teraboxDirect)playTeraboxRanges(Math.max(0L,initialPosition),initiallyPlaying);
         else play(original,Math.max(0L,initialPosition),initiallyPlaying);
+    }
+
+    private void replayFromStart(){
+        if(closed)return;
+        // Restart the actual admitted media source. Seeking at EOF without a
+        // new prepare is not supported by all stream timelines.
+        if(player.isCommandAvailable(Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM)){
+            requestSeek(0);player.play();
+        }else if(teraboxDirect)playTeraboxRanges(0,true);
+        else if(growing!=null&&transientMediaFile!=null&&!growing.cancelled){
+            beginFrameWait(0,true);player.seekTo(0);player.prepare();player.play();
+        }else play(original,0,true);
+    }
+    private void dispatchEnd(){
+        if(closed||lifecyclePaused||pendingEndMode<0||endDispatchPosted)return;
+        endDispatchPosted=true;
+        final int generation=seekGeneration;
+        // Never dispose/recreate ExoPlayer inside its state listener.
+        root.post(()->{
+            endDispatchPosted=false;
+            if(closed||lifecyclePaused||pendingEndMode<0)return;
+            if(generation!=seekGeneration||!completed||!endHandled||
+                player.getPlaybackState()!=Player.STATE_ENDED)return;
+            int mode=pendingEndMode;pendingEndMode=-1;
+            if(mode==1)replayFromStart();
+            else if(completionNavigator!=null)
+                completionNavigator.navigate(mode==2?0:1,mode==2);
+            else{player.pause();showMessage("Playback finished");}
+        });
     }
 
     static ProgressiveMediaSource cloudMediaSource(android.content.Context context, Uri uri) {
@@ -698,6 +725,7 @@ public final class FgMediaPlayer implements AutoCloseable {
         // Callers capture the previous cursor BEFORE issuing a seek.
         // A discontinuity callback already sees the optimistic new position.
         pendingPosition=Math.max(0L,position);
+        pendingEndMode=-1;endHandled=false;
         completed=false;frameArrived=false;seekAcknowledged=acknowledged;
         final int generation=++seekGeneration;
         if(video)frameCurtain.setVisibility(View.VISIBLE);
@@ -747,9 +775,14 @@ public final class FgMediaPlayer implements AutoCloseable {
     public long positionMs(){return Math.max(0L,checkpointPositionMs());}
     public boolean completedPlayback(){return !closed&&completed;}
     public long durationMs(){return closed?0L:Math.max(0L,player.getDuration());}
-    public boolean playbackRequested(){return !closed&&!completed&&player.getPlayWhenReady();}
-    public void pausePlayback(){if(!closed)player.pause();}
-    public void resumePlayback(){if(!closed&&!completed)player.play();}
+    public boolean playbackRequested(){return !closed&&(pendingEndMode>=0||(!completed&&player.getPlayWhenReady()));}
+    public void pausePlayback(){if(!closed){lifecyclePaused=true;player.pause();}}
+    public void resumePlayback(){
+        if(closed)return;
+        lifecyclePaused=false;
+        if(pendingEndMode>=0)dispatchEnd();
+        else if(!completed)player.play();
+    }
     private static final class VideoTransport extends View{
         private final int role;
         private final float dp;
