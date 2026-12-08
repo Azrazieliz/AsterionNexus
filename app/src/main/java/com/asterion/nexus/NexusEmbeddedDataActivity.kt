@@ -151,6 +151,7 @@ class NexusEmbeddedDataActivity:ComponentActivity(){
                             actual.optJSONObject("capture")?.takeIf{it.optString("method")=="retained-terabox-catalogue"}?.let{capture->
                                 Text("Retained TeraBox catalogue revision "+capture.getLong("revision")+" · no new remote enumeration")
                             }
+                            if(!actual.optBoolean("factsCurrent",true))Text("Updating retained evidence assessment; displayed breakdowns may reflect earlier observations.")
                             val dimensions=actual.getJSONObject("dimensions")
                             for(key in listOf("modality","availability","integrity","provenance","acquisitionEligibility")){
                                 val counts=dimensions.getJSONObject(key)

@@ -24,12 +24,13 @@ internal object NexusCorpusEvidence {
     fun generation()=generation.get()
     internal val fields = listOf("provenance", "groups", "memoryRights")
 
-    private class Store(c: Context): SQLiteOpenHelper(c, DB, null, 3) {
+    private class Store(c: Context): SQLiteOpenHelper(c, DB, null, 4) {
         override fun onCreate(db: SQLiteDatabase) {
-            db.execSQL("CREATE TABLE evidence(asset_id TEXT NOT NULL, asset_revision TEXT NOT NULL, sha TEXT NOT NULL, payload TEXT NOT NULL, updated INTEGER NOT NULL, PRIMARY KEY(asset_id,asset_revision,sha))")
+            db.execSQL("CREATE TABLE evidence(asset_id TEXT NOT NULL, asset_revision TEXT NOT NULL, sha TEXT NOT NULL, payload TEXT NOT NULL, updated INTEGER NOT NULL, assertion_revision INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(asset_id,asset_revision,sha))")
             db.execSQL("CREATE INDEX evidence_sha ON evidence(sha)")
             history(db)
             keyIndex(db)
+            db.execSQL("CREATE INDEX evidence_asset_change ON evidence(asset_id,assertion_revision)")
         }
         private fun keyIndex(db:SQLiteDatabase){
             db.execSQL("CREATE TABLE evidence_epoch(epoch TEXT NOT NULL,revision INTEGER NOT NULL)")
@@ -44,7 +45,7 @@ internal object NexusCorpusEvidence {
             db.execSQL("CREATE INDEX evidence_history_pin ON evidence_history(asset_id,asset_revision,sha)")
         }
         override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int){
-            require(oldVersion in 1..2&&newVersion==3)
+            require(oldVersion in 1..3&&newVersion==4)
             if(oldVersion<2){
                 history(db)
                 // No fabricated checksum for previously imported assertions.
@@ -52,10 +53,15 @@ internal object NexusCorpusEvidence {
                 db.execSQL("INSERT INTO evidence_imports SELECT ?,NULL,0,COUNT(*),? FROM evidence",arrayOf(id,System.currentTimeMillis()))
                 db.execSQL("INSERT INTO evidence_history SELECT ?,asset_id,asset_revision,sha,payload FROM evidence",arrayOf(id))
             }
-            keyIndex(db)
-            db.rawQuery("SELECT asset_id,asset_revision,sha,payload FROM evidence",null).use{rows->
-                while(rows.moveToNext())indexKeys(db,rows.getString(0),rows.getString(1),rows.getString(2),JSONObject(rows.getString(3)))
+            if(oldVersion<3){
+                keyIndex(db)
+                db.rawQuery("SELECT asset_id,asset_revision,sha,payload FROM evidence",null).use{rows->
+                    while(rows.moveToNext())indexKeys(db,rows.getString(0),rows.getString(1),rows.getString(2),JSONObject(rows.getString(3)))
+                }
             }
+            db.execSQL("ALTER TABLE evidence ADD COLUMN assertion_revision INTEGER NOT NULL DEFAULT 0")
+            db.execSQL("UPDATE evidence SET assertion_revision=(SELECT revision FROM evidence_epoch)")
+            db.execSQL("CREATE INDEX evidence_asset_change ON evidence(asset_id,assertion_revision)")
         }
     }
 
@@ -142,6 +148,9 @@ internal object NexusCorpusEvidence {
                 var count=0L
                 var bytes=0L
                 val importId=java.util.UUID.randomUUID().toString()
+                val assertionRevision=db.rawQuery("SELECT revision FROM evidence_epoch",null).use{
+                    check(it.moveToFirst());Math.addExact(it.getLong(0),1L)
+                }
                 val manifestDigest=java.security.MessageDigest.getInstance("SHA-256")
                 val line=ByteArrayOutputStream()
                 fun admit() {
@@ -156,8 +165,8 @@ internal object NexusCorpusEvidence {
                     val rev=row.getString("assetRevision")
                     val sha=row.getString("originalSha256")
                     db.execSQL("INSERT INTO imported_evidence VALUES(?,?,?)",arrayOf(id,rev,sha))
-                    db.execSQL("INSERT OR REPLACE INTO evidence VALUES(?,?,?,?,?)",
-                        arrayOf(id,rev,sha,P.canonical(value),System.currentTimeMillis()))
+                    db.execSQL("INSERT OR REPLACE INTO evidence(asset_id,asset_revision,sha,payload,updated,assertion_revision) VALUES(?,?,?,?,?,?)",
+                        arrayOf(id,rev,sha,P.canonical(value),System.currentTimeMillis(),assertionRevision))
                     db.execSQL("INSERT INTO evidence_history VALUES(?,?,?,?,?)",arrayOf(importId,id,rev,sha,P.canonical(value)))
                     indexKeys(db,id,rev,sha,value)
                     count++
@@ -187,7 +196,7 @@ internal object NexusCorpusEvidence {
                 P.require(count>0 && !cancelled(),"SCHEMA","No complete owner evidence imported")
                 db.execSQL("INSERT INTO evidence_imports VALUES(?,?,?,?,?)",
                     arrayOf(importId,P.hex(manifestDigest.digest()),bytes,count,System.currentTimeMillis()))
-                db.execSQL("UPDATE evidence_epoch SET revision=revision+1")
+                db.execSQL("UPDATE evidence_epoch SET revision=?",arrayOf(assertionRevision))
                 db.setTransactionSuccessful()
                 changed=true
                 return count
@@ -214,6 +223,13 @@ internal object NexusCorpusEvidence {
         val revision:String=db?.rawQuery("SELECT epoch,revision FROM evidence_epoch",null)?.use{
             check(it.moveToFirst());it.getString(0)+":"+it.getLong(1)
         }?:"none"
+        fun changedAssets(afterRevision:Long,throughRevision:Long,afterAsset:String,limit:Int):List<String>{
+            if(db==null)return emptyList()
+            return db.rawQuery("SELECT DISTINCT asset_id FROM evidence WHERE asset_id>? AND assertion_revision>? AND assertion_revision<=? ORDER BY asset_id LIMIT ?",
+                arrayOf(afterAsset,afterRevision.toString(),throughRevision.toString(),limit.coerceIn(1,256).toString())).use{rows->
+                buildList{while(rows.moveToNext())add(rows.getString(0))}
+            }
+        }
         fun keysForShas(shas:List<String>,block:(String)->Unit){
             if(shas.isEmpty())return
             db?.rawQuery("SELECT DISTINCT key FROM evidence_keys WHERE sha IN ("+shas.joinToString(","){"?"}+")",shas.toTypedArray())?.use{

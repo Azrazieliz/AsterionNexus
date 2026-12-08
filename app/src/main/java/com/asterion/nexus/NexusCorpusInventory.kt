@@ -32,7 +32,7 @@ internal object NexusCorpusInventory{
     private const val MAX_JOURNALS=64
     private const val PROVIDER_PAGE=100
     private val worker=AtomicBoolean(false)
-    private class Journal(c:Context):SQLiteOpenHelper(c,"nexus_corpus_inventory_v1.sqlite",null,5){
+    private class Journal(c:Context):SQLiteOpenHelper(c,"nexus_corpus_inventory_v1.sqlite",null,6){
         override fun onConfigure(db:SQLiteDatabase){db.setForeignKeyConstraintsEnabled(true)}
         override fun onCreate(db:SQLiteDatabase){
             db.execSQL("CREATE TABLE inventory(id TEXT PRIMARY KEY,pkg TEXT NOT NULL,signer TEXT NOT NULL,collection_id TEXT NOT NULL,purpose TEXT NOT NULL,operation_key TEXT NOT NULL,secret TEXT NOT NULL,created INTEGER NOT NULL,expires INTEGER NOT NULL,state TEXT NOT NULL,error TEXT NOT NULL DEFAULT '',next_ordinal INTEGER NOT NULL DEFAULT 0,UNIQUE(pkg,signer,operation_key))")
@@ -43,6 +43,14 @@ internal object NexusCorpusInventory{
             db.execSQL("CREATE INDEX verification_work ON verification(state,updated)")
             createFacts(db)
             createCapture(db)
+            createFactProgress(db)
+        }
+        private fun createFactProgress(db:SQLiteDatabase){
+            db.execSQL("CREATE TABLE fact_progress(inventory_id TEXT PRIMARY KEY REFERENCES inventory(id) ON DELETE CASCADE,next_ordinal INTEGER NOT NULL DEFAULT 0,applied_evidence TEXT NOT NULL,target_evidence TEXT NOT NULL DEFAULT '',after_asset TEXT NOT NULL DEFAULT '')")
+            db.execSQL("CREATE TABLE fact_dirty(inventory_id TEXT NOT NULL,ordinal INTEGER NOT NULL,PRIMARY KEY(inventory_id,ordinal),FOREIGN KEY(inventory_id,ordinal) REFERENCES inventory_entries(inventory_id,ordinal) ON DELETE CASCADE)")
+            db.execSQL("""CREATE TRIGGER fact_verify_change AFTER UPDATE OF state,sha ON verification
+                WHEN NEW.state<>OLD.state OR COALESCE(NEW.sha,'')<>COALESCE(OLD.sha,'')
+                BEGIN INSERT OR IGNORE INTO fact_dirty VALUES(NEW.inventory_id,NEW.ordinal); END""")
         }
         private fun createCapture(db:SQLiteDatabase){
             db.execSQL("CREATE TABLE inventory_capture(inventory_id TEXT PRIMARY KEY REFERENCES inventory(id) ON DELETE CASCADE,method TEXT NOT NULL,generation INTEGER NOT NULL,revision INTEGER NOT NULL,completed_at INTEGER NOT NULL)")
@@ -52,7 +60,7 @@ internal object NexusCorpusInventory{
             db.execSQL("CREATE INDEX inventory_facts_sha ON inventory_facts(inventory_id,sha)")
         }
         override fun onUpgrade(db:SQLiteDatabase,oldVersion:Int,newVersion:Int){
-            check(oldVersion in 1..4&&newVersion==5)
+            check(oldVersion in 1..5&&newVersion==6)
             if(oldVersion<3){
             if(oldVersion<2){
                 db.execSQL("ALTER TABLE inventory_entries ADD COLUMN display_name TEXT NOT NULL DEFAULT ''")
@@ -64,7 +72,8 @@ internal object NexusCorpusInventory{
             db.execSQL("UPDATE inventory SET state='FAILED',error='STALE' WHERE state IN ('PENDING','SCANNING') AND EXISTS(SELECT 1 FROM folders WHERE inventory_id=inventory.id AND complete=0 AND page>1)")
             }
             if(oldVersion<4)createFacts(db)
-            createCapture(db)
+            if(oldVersion<5)createCapture(db)
+            createFactProgress(db)
         }
     }
     private data class Inventory(val id:String,val pkg:String,val signer:String,val collection:String,val purpose:String,
@@ -392,68 +401,122 @@ internal object NexusCorpusInventory{
         return true
     }
 
-    /** Count only actual observed source rows. Report construction is a
-     * resumable metadata-only worker, independent of acquisition verification.
-     * Each fact row is pinned to its retained inventory ordinal and current
-     * exact registry proof. Unknown content is not classified as unavailable. */
+    private data class FactProgress(val next:Long,val applied:String,val target:String,val after:String)
+    private fun factProgress(db:SQLiteDatabase,id:String):FactProgress?=
+        db.rawQuery("SELECT next_ordinal,applied_evidence,target_evidence,after_asset FROM fact_progress WHERE inventory_id=?",arrayOf(id)).use{
+            if(it.moveToFirst())FactProgress(it.getLong(0),it.getString(1),it.getString(2),it.getString(3))else null
+        }
+    private fun stampEpoch(stamp:String)=stamp.substringBefore(':')
+    private fun stampRevision(stamp:String)=stamp.substringAfter(':',"-1").toLong()
+    private fun factPending(db:SQLiteDatabase,i:Inventory,evidence:String):Boolean{
+        val state=factProgress(db,i.id)?:return true
+        return state.next<i.count||state.applied!=evidence||state.target.isNotEmpty()||
+            db.rawQuery("SELECT 1 FROM fact_dirty WHERE inventory_id=? LIMIT 1",arrayOf(i.id)).use{it.moveToFirst()}
+    }
+    private fun factEntry(db:SQLiteDatabase,id:String,asset:String):Entry?=
+        db.rawQuery("SELECT "+ENTRY_COLUMNS+" FROM inventory_entries WHERE inventory_id=? AND asset_id=?",arrayOf(id,asset)).use{
+            if(it.moveToFirst())entry(it)else null
+        }
+    private fun factsForRows(c:Context,db:SQLiteDatabase,reg:SQLiteDatabase,evidence:NexusCorpusEvidence.Reader,
+                            s:NexusCorpusConsent.Scope,i:Inventory,rows:List<Entry>,stop:()->Boolean){
+        val registry=NexusRegistry(c)
+        for(e in rows){
+            if(stop())throw InterruptedIOException()
+            val verified=db.rawQuery("SELECT sha FROM verification WHERE inventory_id=? AND ordinal=? AND state='READY'",arrayOf(i.id,e.ordinal.toString())).use{
+            if(it.moveToFirst()&&!it.isNull(0))it.getString(0)else null
+        }
+        val sha=verified?:when(s.kind){
+                "registry-all"->e.path.substringAfter(':',"").takeIf{P.sha.matches(it)}
+                "device-tree"->reg.rawQuery("SELECT sha256 FROM device_content_proofs WHERE tree_uri=? AND document_id=? AND bytes=? AND modified=? AND mime=?",
+                    arrayOf(s.root,e.path,e.bytes.toString(),e.modified.toString(),e.mime)).use{if(it.moveToFirst())it.getString(0)else null}
+                else->if(e.md5.isEmpty())null else reg.rawQuery("SELECT r.sha256 FROM remote_locations r JOIN remote_content_proofs p ON p.account=r.account AND p.fs_id=r.fs_id AND p.sha256=r.sha256 AND p.bytes=r.bytes AND p.md5=r.remote_md5 WHERE r.account=? AND r.fs_id=? AND r.path=? AND r.bytes=? AND r.remote_md5=?",
+                    arrayOf(s.account,e.fsId.toString(),e.path,e.bytes.toString(),e.md5)).use{if(it.moveToFirst())it.getString(0)else null}
+            }
+            val revision=sha?.let{P.digest(e.id+":"+it+":"+e.bytes+":"+e.md5+(if(s.kind=="device-tree")":"+e.modified else ""))}
+            val assertion=if(sha!=null&&revision!=null)evidence.get(e.id,revision,sha)else null
+            val work=assertion?.optJSONObject("provenance")?.optString("sourceWork")?.isNotBlank()==true
+            val grouped=(assertion?.optJSONArray("groups")?.length()?:0)>0
+            val rights=assertion?.optJSONObject("memoryRights")
+            val stable=e.bytes>0&&when(s.kind){"registry-all"->sha!=null;"device-tree"->e.modified>0;else->e.md5.matches(Regex("^[0-9a-f]{32}$"))}
+            val availability=if(s.kind=="registry-all"){
+                val item=reg.rawQuery("SELECT l.id,l.sha256,l.display_name,o.mime,l.source_kind,l.account_key,o.byte_length FROM locations l JOIN originals o ON o.sha256=l.sha256 WHERE l.id=? AND l.sha256=? AND l.source_kind<>'cloud-verified' AND NOT EXISTS(SELECT 1 FROM publication_staging p WHERE p.sha256=l.sha256)",arrayOf(e.fsId.toString(),sha.orEmpty())).use{
+                if(it.moveToFirst())NexusRegistry.Item(it.getLong(0),it.getString(1),it.getString(2),it.getString(3),it.getString(4),it.getString(5),it.getLong(6))else null
+            }
+                when{
+                    item==null||item.length!=e.bytes||NexusRegistry.canonicalComicMime(item.displayName,item.mime)!=e.mime->"source-changed"
+                    registry.localPresent(item)->"local-present-not-reopened"
+                    registry.corpusEvictedLocation(item)!=null->"recorded-cloud-backing-not-reopened"
+                    else->"no-retained-readable-backing"
+                }
+            }else "provider-listed-not-reopened"
+            val provenance=when{work&&grouped->"work-and-groups-recorded";work->"work-only";grouped->"groups-only";else->"unknown"}
+            val eligibility=when{
+                availability in setOf("source-changed","no-retained-readable-backing")->"unavailable"
+                !stable->"unstable-original-pin"
+                rights?.optBoolean("learn")==true&&work&&grouped->"learning-rights-recorded"
+                rights?.optBoolean("remember")==true&&work&&grouped->"retention-rights-only"
+                rights!=null->"no-learning-rights"
+                else->"authorization-unestablished"
+            }
+            db.execSQL("INSERT OR REPLACE INTO inventory_facts VALUES(?,?,?,?,?,?,?,?)",arrayOf(i.id,e.ordinal,sha,availability,
+                if(sha!=null)"retained-byte-proof" else "not-byte-verified",provenance,eligibility,NexusCorpusMedia.modality(e.name,e.mime)))
+        db.delete("fact_dirty","inventory_id=? AND ordinal=?",arrayOf(i.id,e.ordinal.toString()))
+        }
+    }
+
+    /** Baseline local assessment, followed by exact verification and owner
+     * assertion deltas. No provider enumeration or original reads. */
     private fun collectFacts(c:Context,db:SQLiteDatabase,i:Inventory,stop:()->Boolean):Boolean{
         val s=scope(c,partner(i),i)
-        val first=db.rawQuery("SELECT COALESCE(MAX(ordinal)+1,0) FROM inventory_facts WHERE inventory_id=?",arrayOf(i.id)).use{it.moveToFirst();it.getLong(0)}
-        if(first>=i.count)return false
-        val rows=ArrayList<Entry>()
-        db.rawQuery("SELECT "+ENTRY_COLUMNS+" FROM inventory_entries WHERE inventory_id=? AND ordinal>=? AND ordinal<? ORDER BY ordinal LIMIT ?",arrayOf(i.id,first.toString(),i.count.toString(),PROVIDER_PAGE.toString())).use{r->
-            while(r.moveToNext())rows.add(entry(r))
-        }
-        P.require(rows.isNotEmpty()&&rows.first().ordinal==first,"INTEGRITY","Inventory facts lost ordinal continuity")
-        val registry=NexusRegistry(c)
-        registry.corpusReadDatabase().use{reg->NexusCorpusEvidence.Reader(c).use{evidence->
-            db.beginTransaction()
-            try{
-                val current=get(db,i.id);scope(c,partner(i),current)
-                for(e in rows){
-                    if(stop())throw InterruptedIOException()
-                    val sha=when(s.kind){
-                        "registry-all"->e.path.substringAfter(':',"").takeIf{P.sha.matches(it)}
-                        "device-tree"->reg.rawQuery("SELECT sha256 FROM device_content_proofs WHERE tree_uri=? AND document_id=? AND bytes=? AND modified=? AND mime=?",
-                            arrayOf(s.root,e.path,e.bytes.toString(),e.modified.toString(),e.mime)).use{if(it.moveToFirst())it.getString(0)else null}
-                        else->if(e.md5.isEmpty())null else reg.rawQuery("SELECT r.sha256 FROM remote_locations r JOIN remote_content_proofs p ON p.account=r.account AND p.fs_id=r.fs_id AND p.sha256=r.sha256 AND p.bytes=r.bytes AND p.md5=r.remote_md5 WHERE r.account=? AND r.fs_id=? AND r.path=? AND r.bytes=? AND r.remote_md5=?",
-                            arrayOf(s.account,e.fsId.toString(),e.path,e.bytes.toString(),e.md5)).use{if(it.moveToFirst())it.getString(0)else null}
-                    }
-                    val revision=sha?.let{P.digest(e.id+":"+it+":"+e.bytes+":"+e.md5+(if(s.kind=="device-tree")":"+e.modified else ""))}
-                    val assertion=if(sha!=null&&revision!=null)evidence.get(e.id,revision,sha)else null
-                    val work=assertion?.optJSONObject("provenance")?.optString("sourceWork")?.isNotBlank()==true
-                    val grouped=(assertion?.optJSONArray("groups")?.length()?:0)>0
-                    val rights=assertion?.optJSONObject("memoryRights")
-                    val stable=e.bytes>0&&when(s.kind){"registry-all"->sha!=null;"device-tree"->e.modified>0;else->e.md5.matches(Regex("^[0-9a-f]{32}$"))}
-                    val availability=if(s.kind=="registry-all"){
-                        val item=runCatching{registered(c,e)}.getOrNull()
-                        when{
-                            item==null->"source-changed"
-                            registry.localPresent(item)->"local-present-not-reopened"
-                            registry.corpusEvictedLocation(item)!=null->"recorded-cloud-backing-not-reopened"
-                            else->"no-retained-readable-backing"
+        return NexusRegistry(c).corpusReadDatabase().use{reg->
+            NexusCorpusEvidence.Reader(c).use{evidence->
+                db.beginTransactionNonExclusive()
+                try{
+                    scope(c,partner(i),get(db,i.id))
+                    db.execSQL("INSERT OR IGNORE INTO fact_progress(inventory_id,applied_evidence) VALUES(?,?)",arrayOf(i.id,evidence.revision))
+                    val state=checkNotNull(factProgress(db,i.id))
+                    var didWork=true
+                    if(state.next<i.count){
+                        val rows=ArrayList<Entry>()
+                        db.rawQuery("SELECT "+ENTRY_COLUMNS+" FROM inventory_entries WHERE inventory_id=? AND ordinal>=? AND ordinal<? ORDER BY ordinal LIMIT ?",arrayOf(i.id,state.next.toString(),i.count.toString(),PROVIDER_PAGE.toString())).use{r->while(r.moveToNext())rows.add(entry(r))}
+                        P.require(rows.isNotEmpty()&&rows.first().ordinal==state.next&&rows.last().ordinal==state.next+rows.size-1,"INTEGRITY","Inventory facts lost ordinal continuity")
+                        factsForRows(c,db,reg,evidence,s,i,rows,stop)
+                        db.execSQL("UPDATE fact_progress SET next_ordinal=? WHERE inventory_id=?",arrayOf(state.next+rows.size,i.id))
+                    }else{
+                        val dirty=ArrayList<Entry>()
+                        db.rawQuery("SELECT "+ENTRY_COLUMNS+" FROM inventory_entries WHERE inventory_id=? AND ordinal IN (SELECT ordinal FROM fact_dirty WHERE inventory_id=? ORDER BY ordinal LIMIT ?) ORDER BY ordinal",
+                            arrayOf(i.id,i.id,PROVIDER_PAGE.toString())).use{r->while(r.moveToNext())dirty.add(entry(r))}
+                        if(dirty.isNotEmpty())factsForRows(c,db,reg,evidence,s,i,dirty,stop)
+                        else if(state.applied==evidence.revision&&state.target.isEmpty())didWork=false
+                        else if(evidence.revision=="none"||state.applied!="none"&&stampEpoch(state.applied)!=stampEpoch(evidence.revision)||
+                            state.target.isNotEmpty()&&stampEpoch(state.target)!=stampEpoch(evidence.revision)){
+                            // Replaced evidence database: old assertions may
+                            // have disappeared. Only local facts are rebuilt.
+                            db.execSQL("UPDATE fact_progress SET next_ordinal=0,applied_evidence=?,target_evidence='',after_asset='' WHERE inventory_id=?",
+                                arrayOf(evidence.revision,i.id))
+                        }else{
+                            val target=state.target.ifEmpty{evidence.revision}
+                            val changed=evidence.changedAssets(stampRevision(state.applied),stampRevision(target),state.after,PROVIDER_PAGE)
+                            val rows=changed.mapNotNull{factEntry(db,i.id,it)}
+                            factsForRows(c,db,reg,evidence,s,i,rows,stop)
+                            if(changed.size<PROVIDER_PAGE){
+                                db.execSQL("UPDATE fact_progress SET applied_evidence=?,target_evidence='',after_asset='' WHERE inventory_id=?",arrayOf(target,i.id))
+                            }else{
+                                db.execSQL("UPDATE fact_progress SET target_evidence=?,after_asset=? WHERE inventory_id=?",arrayOf(target,changed.last(),i.id))
+                            }
                         }
-                    }else "provider-listed-not-reopened"
-                    val provenance=when{work&&grouped->"work-and-groups-recorded";work->"work-only";grouped->"groups-only";else->"unknown"}
-                    val eligibility=when{
-                        availability in setOf("source-changed","no-retained-readable-backing")->"unavailable"
-                        !stable->"unstable-original-pin"
-                        rights?.optBoolean("learn")==true&&work&&grouped->"learning-rights-recorded"
-                        rights?.optBoolean("remember")==true&&work&&grouped->"retention-rights-only"
-                        rights!=null->"no-learning-rights"
-                        else->"authorization-unestablished"
                     }
-                    db.execSQL("INSERT INTO inventory_facts VALUES(?,?,?,?,?,?,?,?)",arrayOf(i.id,e.ordinal,sha,availability,
-                        if(sha!=null)"retained-byte-proof" else "not-byte-verified",provenance,eligibility,NexusCorpusMedia.modality(e.name,e.mime)))
-                }
-                db.setTransactionSuccessful()
-            }finally{db.endTransaction()}
-        }}
-        return true
+                    if(stop())throw InterruptedIOException()
+                    db.setTransactionSuccessful()
+                    didWork
+                }finally{db.endTransaction()}
+            }
+        }
     }
     fun report(c:Context,p:NexusPartnerBridge.Partner,id:String):JSONObject=Journal(c).use{h->
         val db=h.readableDatabase;val i=get(db,id);val s=scope(c,p,i)
-        val pendingFacts=db.rawQuery("SELECT COALESCE(MAX(ordinal)+1,0) FROM inventory_facts WHERE inventory_id=?",arrayOf(id)).use{it.moveToFirst();it.getLong(0)}<i.count
+        val evidenceRevision=NexusCorpusEvidence.revision(c)
+        val pendingFacts=factPending(db,i,evidenceRevision)
         if(i.state in setOf("PENDING","SCANNING")||i.state=="READY"&&pendingFacts)schedule(c)
         val dimensions=JSONObject()
         val queries=linkedMapOf(
@@ -477,7 +540,8 @@ internal object NexusCorpusInventory{
         }
         JSONObject().put("inventory",summary(i,s)).put("sourceKind",s.kind).put("dimensions",dimensions)
             .put("capture",capture?:JSONObject().put("method","provider-enumeration"))
-            .put("factCount",count).put("complete",i.state=="READY"&&count==i.count)
+            .put("factCount",count).put("factsCurrent",!pendingFacts).put("evidenceRevision",evidenceRevision)
+            .put("complete",i.state=="READY"&&count==i.count&&!pendingFacts)
             .put("distinctKnownContentHashesWithinSource",distinct).put("unknownContentHashLocations",unknown)
             .put("countUnit","observed-source-locations-not-unique-content").put("classification","metadata-and-retained-proof-only")
             .put("thisReportStartsAcquisition",false).put("thisReportStartsTraining",false)
@@ -702,9 +766,11 @@ internal object NexusCorpusInventory{
                     if(it.moveToFirst())inventory(it)else null
                 }
                 if(i==null){
-                    val candidate=db.rawQuery("SELECT "+COLUMNS+" FROM inventory WHERE state='READY' AND next_ordinal>(SELECT COALESCE(MAX(f.ordinal)+1,0) FROM inventory_facts f WHERE f.inventory_id=inventory.id) ORDER BY created,id LIMIT 1",null).use{
-                        if(it.moveToFirst())inventory(it)else null
-                    }?:return@use false
+                    val evidenceRevision=NexusCorpusEvidence.revision(c)
+                    val candidates=db.rawQuery("SELECT "+COLUMNS+" FROM inventory WHERE state='READY' AND (NOT EXISTS(SELECT 1 FROM fact_progress f WHERE f.inventory_id=inventory.id AND f.next_ordinal>=inventory.next_ordinal AND f.applied_evidence=? AND f.target_evidence='') OR EXISTS(SELECT 1 FROM fact_dirty d WHERE d.inventory_id=inventory.id)) ORDER BY created,id",arrayOf(evidenceRevision)).use{rows->
+                        buildList{while(rows.moveToNext())add(inventory(rows))}
+                    }
+                    val candidate=candidates.firstOrNull{runCatching{scope(c,partner(it),it)}.isSuccess}?:return@use false
                     try{collectFacts(c,db,candidate,stop)}catch(e:Exception){
                         if(e is InterruptedIOException||stop())return@use true
                         // Keep the observed inventory and expose incomplete facts.
