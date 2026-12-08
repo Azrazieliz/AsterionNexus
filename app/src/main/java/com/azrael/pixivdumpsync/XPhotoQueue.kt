@@ -19,7 +19,7 @@ internal data class XFollowedIdentity(val id:String,val handle:String)
 internal data class XFollowingPageReceipt(val count:Int,val added:Int,val next:String,val total:Int?,
     val exhausted:Boolean,val complete:Boolean)
 
-class XPhotoQueue(private val context:Context):SQLiteOpenHelper(context,"asterion_x_photos.sqlite",null,7) {
+class XPhotoQueue(private val context:Context):SQLiteOpenHelper(context,"asterion_x_photos.sqlite",null,8) {
     private fun createFollowingJournal(db:SQLiteDatabase){
         db.execSQL("CREATE INDEX IF NOT EXISTS x_sources_handle_lookup ON sources(lower(handle))")
         db.execSQL("""CREATE TABLE IF NOT EXISTS following_import(
@@ -29,6 +29,7 @@ class XPhotoQueue(private val context:Context):SQLiteOpenHelper(context,"asterio
         db.execSQL("""CREATE TABLE IF NOT EXISTS following_seen(
             account TEXT NOT NULL, user_id TEXT NOT NULL, handle TEXT NOT NULL,
             PRIMARY KEY(account,user_id)) WITHOUT ROWID""")
+        db.execSQL("CREATE INDEX IF NOT EXISTS x_following_seen_handle ON following_seen(account,lower(handle))")
         db.execSQL("""CREATE TABLE IF NOT EXISTS following_cursors(
             account TEXT NOT NULL, cursor TEXT NOT NULL,
             PRIMARY KEY(account,cursor)) WITHOUT ROWID""")
@@ -60,7 +61,7 @@ class XPhotoQueue(private val context:Context):SQLiteOpenHelper(context,"asterio
         if(oldVersion<4)db.execSQL("ALTER TABLE photos ADD COLUMN publication_scope TEXT")
         if(oldVersion<5)db.execSQL("ALTER TABLE photos ADD COLUMN acquisition_modes INTEGER NOT NULL DEFAULT 0")
         if(oldVersion<6)db.execSQL("ALTER TABLE photos ADD COLUMN automatic INTEGER NOT NULL DEFAULT 1")
-        if(oldVersion<7)createFollowingJournal(db)
+        if(oldVersion<8)createFollowingJournal(db)
         if(oldVersion<3){
             // Owner-confirmed false-positive X import from the previous
             // recommendations-blind importer. Preserve completed originals,
@@ -105,7 +106,9 @@ class XPhotoQueue(private val context:Context):SQLiteOpenHelper(context,"asterio
     private data class FollowingState(val owner:String,val first:String,val next:String,val total:Int?,
         val observed:Int,val added:Int)
     private fun followingState(db:SQLiteDatabase,account:String):FollowingState?=
-        db.rawQuery("SELECT owner,first_digest,next_cursor,declared_total,observed,newly_added FROM following_import WHERE account=?",
+        db.rawQuery("SELECT owner,first_digest,next_cursor,declared_total,"+
+            "(SELECT COUNT(*) FROM following_seen WHERE account=following_import.account),newly_added "+
+            "FROM following_import WHERE account=?",
             arrayOf(account)).use{c->if(!c.moveToFirst())null else FollowingState(c.getString(0),c.getString(1),
                 c.getString(2),if(c.isNull(3))null else c.getInt(3),c.getInt(4),c.getInt(5))}
     private fun clearFollowingJournal(db:SQLiteDatabase,account:String){
@@ -120,7 +123,8 @@ class XPhotoQueue(private val context:Context):SQLiteOpenHelper(context,"asterio
         users:List<XFollowedIdentity>,next:String,terminal:Boolean,total:Int?):XFollowingPageReceipt{
         require(account.matches(Regex("[0-9]+"))&&XFollowingImportPolicy.isFollowedAccount(owner,true))
         require(firstDigest.matches(Regex("[0-9a-f]{64}"))&&cursor.length<=8192&&next.length<=8192)
-        require(users.size<=2048&&users.map{it.id}.distinct().size==users.size&&users.all{
+        require(users.size<=2048&&users.map{it.id}.distinct().size==users.size&&
+            users.map{it.handle.lowercase(java.util.Locale.ROOT)}.distinct().size==users.size&&users.all{
             it.id.matches(Regex("[0-9]+"))&&XFollowingImportPolicy.isFollowedAccount(it.handle,true)
         })
         require(total==null||total>=0)
@@ -152,16 +156,30 @@ class XPhotoQueue(private val context:Context):SQLiteOpenHelper(context,"asterio
             var observed=prior?.observed?:0
             var added=prior?.added?:0
             for(user in users){
-                val row=ContentValues().apply{put("account",account);put("user_id",user.id);put("handle",user.handle)}
-                if(db.insertWithOnConflict("following_seen",null,row,SQLiteDatabase.CONFLICT_IGNORE)>=0)
+                // WITHOUT ROWID tables do not report the inserted identity
+                // through SQLite's last_insert_rowid(). Test membership under
+                // the same writer transaction and count only actual new IDs.
+                val existing=db.rawQuery("SELECT handle FROM following_seen WHERE account=? AND user_id=?",
+                    arrayOf(account,user.id)).use{if(it.moveToFirst())it.getString(0)else null}
+                val conflicting=db.rawQuery("SELECT 1 FROM following_seen WHERE account=? AND lower(handle)=? AND user_id<>? LIMIT 1",
+                    arrayOf(account,user.handle.lowercase(java.util.Locale.ROOT),user.id)).use{it.moveToFirst()}
+                require(!conflicting){"Following identity changed during import; reopen the authenticated list"}
+                if(existing==null){
+                    db.execSQL("INSERT INTO following_seen(account,user_id,handle) VALUES(?,?,?)",
+                        arrayOf(account,user.id,user.handle))
                     observed=Math.addExact(observed,1)
-                else db.update("following_seen",ContentValues().apply{put("handle",user.handle)},
-                    "account=? AND user_id=?",arrayOf(account,user.id))
+                }else if(!existing.equals(user.handle,true)){
+                    // A handle change is not authority to replace another
+                    // retained subscription or move its history. Restart the
+                    // observed enumeration and keep the existing follows.
+                    throw IllegalStateException("Following account changed its handle; reopen the authenticated list")
+                }
                 if(addSource("https://x.com/"+user.handle))added=Math.addExact(added,1)
             }
             if(cursor.isNotEmpty()){
                 db.insertOrThrow("following_cursors",null,ContentValues().apply{put("account",account);put("cursor",cursor)})
             }
+            require(known==null||observed<=known){"Following list exceeds its declared count; reopen the authenticated list"}
             val complete=terminal&&(known==null||observed==known)
             if(complete)clearFollowingJournal(db,account)
             else{
