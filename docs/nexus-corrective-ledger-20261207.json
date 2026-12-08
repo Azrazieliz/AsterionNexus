@@ -3,12 +3,12 @@
   "recorded_date": "2026-12-08",
   "branch": "work/nexus-production-correction-20261206",
   "starting_checkpoint": "7b8e30bccc38824171794af904583e063e34c8f7",
-  "code_candidate": "356f4103137cb3c52b6c903619ec3215e6b7f0df",
+  "code_candidate": "bc6ef50a6fa6668dfb27fd085acab4eb0952f70e",
   "release_ready": false,
   "completion": false,
   "owner_accepted": false,
   "authority": "Asterion_Nexus_Complete_Corrective_Roadmap.md; newest explicit owner directive controls",
-  "status_note": "78 corrective source changes retained; C71-C78 address Following identity counts, native transient verification retries, standalone cloud glTF dependencies, offline translation language choice, bound video/torrent acquisition, registered website reuse and preview account invalidation. All source-only, no builds/tests/physical/provider acquisition/training/migration. Exact remaining source, upstream and acceptance gaps retained; issue #8 open.",
+  "status_note": "Source-only corrective continuation through C83. New owner final native corpus interoperability requirements incorporated. No claim that all A–H requirements are closed.",
   "source_registers": [
     {
       "path": "docs/nexus-execution-evidence-20261202.json",
@@ -164,7 +164,10 @@
         "C70",
         "C72",
         "C75",
-        "C76"
+        "C76",
+        "C80",
+        "C81",
+        "C82"
       ],
       "remaining": "Exact transient native original-verification retry and admitted video/torrent route binding implemented. Actual unrestricted authorized egress, native/OS-service lockdown, TeraBox publication, interruption/retry and RC08 remain outstanding."
     },
@@ -233,7 +236,9 @@
         "C66",
         "C67",
         "C68",
-        "C78"
+        "C78",
+        "C81",
+        "C82"
       ],
       "remaining": "Preview account-change invalidation now cancels stale attached generations. Explicitly disconnected source previews require reconnection; no cookie deletion. Gallery cache/performance, visual behavior and broader original source revocation remain unqualified."
     },
@@ -300,7 +305,9 @@
         "C59",
         "C60",
         "C65",
-        "C73"
+        "C73",
+        "C80",
+        "C82"
       ],
       "remaining": "Native glTF external sibling resources resolved through exact authorized cloud directory and verified resource revisions. Remaining specialist editors, other 3D/import formats, explicit local directory grant, archive variants and native-child runtime integration open."
     },
@@ -325,9 +332,14 @@
         "C59",
         "C60",
         "C62",
-        "C72"
+        "C72",
+        "C79",
+        "C80",
+        "C81",
+        "C82",
+        "C83"
       ],
-      "remaining": "Exact transient per-asset native retry is wired to the existing native acquisition store. Current upstream inspected at b8b7ff2f50d851f56fc0aaafa3aaecdc05037504 still lacks the necessary embedded-child, mutable URI and complete host contracts. Pin retained; full query/delta, E08 results, E09 signed closure and K07 authority transition/rollback remain outstanding."
+      "remaining": "Exact transient per-asset native retry is wired to the existing native acquisition store. Current upstream inspected at b8b7ff2f50d851f56fc0aaafa3aaecdc05037504 still lacks the necessary embedded-child, mutable URI and complete host contracts. Pin retained; full query/delta, E08 results, E09 signed closure and K07 authority transition/rollback remain outstanding. Source-bound evidence, whole Library inventory, bounded stream reuse and protected-group audit now implemented in source. Remaining actual owner evidence, registered-native admission, complete multimodal preparation, one-pass orchestration and qualified authority transition are open."
     }
   ],
   "source_changes": [
@@ -1506,6 +1518,91 @@
       ],
       "tests": [],
       "limits": "Immediate worker epoch invalidation, attachment-bound refresh and cross-process signal; explicitly disconnected sites require reconnection for previews. Existing cookies and original data preserved; visual and actual account-change behavior unexecuted."
+    },
+    {
+      "id": "C79",
+      "commit": "fb1d9ba283d1006e9a521706c75dc63032678a08",
+      "scope": "Exact owner-attested source work, groups and memory rights through snapshot and original receipts",
+      "status": "implemented/unverified",
+      "files": [
+        "app/src/main/java/com/asterion/nexus/NexusCorpusEvidence.kt",
+        "app/src/main/java/com/asterion/nexus/NexusCorpusOperations.kt",
+        "app/src/main/java/com/asterion/nexus/NexusCorpusProvider.kt",
+        "app/src/main/java/com/asterion/nexus/NexusCorpusSnapshots.kt",
+        "app/src/main/java/com/asterion/nexus/NexusEmbeddedCorpus.kt",
+        "app/src/main/java/com/asterion/nexus/NexusEmbeddedDataActivity.kt",
+        "app/src/main/java/com/asterion/nexus/NexusObservedLibrary.kt",
+        "app/src/test/java/com/asterion/nexus/NexusCorpusEvidenceTest.kt"
+      ],
+      "tests": [
+        "app/src/test/java/com/asterion/nexus/NexusCorpusEvidenceTest.kt (authored, not executed)"
+      ],
+      "limits": "Owner evidence manifest and explicit source authority are required. No evidence or rights inferred from filenames, ratings or provider access."
+    },
+    {
+      "id": "C80",
+      "commit": "cc060f6f37dfa61d560cbbe98c0a42e97a808b35",
+      "scope": "Durable whole-connected-Library inventory, modality and provenance/eligibility reporting including registered originals",
+      "status": "implemented/unverified",
+      "files": [
+        "app/src/main/java/com/asterion/nexus/NexusCorpusDevice.kt",
+        "app/src/main/java/com/asterion/nexus/NexusCorpusInventory.kt",
+        "app/src/main/java/com/asterion/nexus/NexusCorpusMedia.kt",
+        "app/src/main/java/com/asterion/nexus/NexusCorpusOperations.kt",
+        "app/src/main/java/com/asterion/nexus/NexusCorpusSnapshots.kt",
+        "app/src/main/java/com/asterion/nexus/NexusEmbeddedDataActivity.kt",
+        "app/src/main/java/com/asterion/nexus/NexusLibraryInventory.kt",
+        "app/src/main/java/com/asterion/nexus/NexusLiveLibrary.kt",
+        "app/src/main/java/com/asterion/nexus/NexusRegistry.java"
+      ],
+      "tests": [],
+      "limits": "Counts are actual observed locations and known distinct content within each source; unknown hashes remain unknown. No phone inventory executed. Registered-local native admission still needs upstream consumer support."
+    },
+    {
+      "id": "C81",
+      "commit": "a79a80479f3b1b6ea4e00cbe37f6315519ebf8d4",
+      "scope": "Bounded verified-byte reuse, exact registered backing, native streaming without redundant provider prehash, sequential SAF",
+      "status": "implemented/unverified",
+      "files": [
+        "app/src/main/java/com/asterion/nexus/NexusCorpusDevice.kt",
+        "app/src/main/java/com/asterion/nexus/NexusCorpusEvidence.kt",
+        "app/src/main/java/com/asterion/nexus/NexusCorpusInventory.kt",
+        "app/src/main/java/com/asterion/nexus/NexusCorpusProvider.kt",
+        "app/src/main/java/com/asterion/nexus/NexusRegistry.java",
+        "app/src/main/java/com/asterion/nexus/NexusVerifiedOriginalCache.kt"
+      ],
+      "tests": [],
+      "limits": "Independent native verification retained. Cache is temporary and bounded; no promise of one remote retrieval across arbitrarily large corpus, no real provider or stream qualification."
+    },
+    {
+      "id": "C82",
+      "commit": "b49bc735feabeff0cc82fda9504136efbd20c1c4",
+      "scope": "Reuse retained discovery in native preparation, multimodal selection, cache reader lifetime",
+      "status": "implemented/unverified",
+      "files": [
+        "app/src/main/java/com/asterion/nexus/NexusCorpusInventory.kt",
+        "app/src/main/java/com/asterion/nexus/NexusCorpusProvider.kt",
+        "app/src/main/java/com/asterion/nexus/NexusEmbeddedDataActivity.kt",
+        "app/src/main/java/com/asterion/nexus/NexusLibraryInventory.kt",
+        "app/src/main/java/com/asterion/nexus/NexusNativeAcquisition.kt",
+        "app/src/main/java/com/asterion/nexus/NexusNativePreparation.kt",
+        "app/src/main/java/com/asterion/nexus/NexusVerifiedOriginalCache.kt"
+      ],
+      "tests": [],
+      "limits": "Observed inventory key and MIME policy remain immutable. Upstream native preparation still selects complete observed population; targeted incremental native selection remains outstanding. Three descriptor permits bound concurrent native originals."
+    },
+    {
+      "id": "C83",
+      "commit": "bc6ef50a6fa6668dfb27fd085acab4eb0952f70e",
+      "scope": "Exact native admitted partition audit, protected source-work and derivative graph closure, retained owner evidence history",
+      "status": "implemented/unverified",
+      "files": [
+        "app/src/main/java/com/asterion/nexus/NexusCorpusEvidence.kt",
+        "app/src/main/java/com/asterion/nexus/NexusCorpusPartition.kt",
+        "app/src/main/java/com/asterion/nexus/NexusNativeAcquisition.kt"
+      ],
+      "tests": [],
+      "limits": "Audits explicit protected groups against source assertions, duplicate SHA and recorded relation graph only; unknown relationships are not invented. Current assertion and native selection checked; source-only, no execution or qualification."
     }
   ],
   "requirements": [
@@ -10607,7 +10704,7 @@
       "new_workflow_runs_observed": 0,
       "all_prior_branch_runs_completed": true,
       "validation_required_after_source_corrections": true,
-      "current_source_candidate": "356f4103137cb3c52b6c903619ec3215e6b7f0df",
+      "current_source_candidate": "bc6ef50a6fa6668dfb27fd085acab4eb0952f70e",
       "training_started": false,
       "corpus_acquisition_executed": false,
       "migration_executed": false
@@ -10677,7 +10774,7 @@
     "authority": "Owner 2026-12-08: all embedded Asterion files inherit full Library read access, including metadata/rating/original content; Nexus actual operations; native Asterion intelligence and canonical authority",
     "consumer_checkpoint": "a198698bc555e6103b27a4c0e6107b3eccbe9b75",
     "starting_nexus_checkpoint": "a5e46e94807b6804cb6e6912dab1df363f21c9ae",
-    "code_candidate": "356f4103137cb3c52b6c903619ec3215e6b7f0df",
+    "code_candidate": "bc6ef50a6fa6668dfb27fd085acab4eb0952f70e",
     "contract": "spec/nexus-corpus-contract.v1.json",
     "complete": false,
     "commits": [
@@ -10714,7 +10811,12 @@
       "9b7d967142d9b19f1267da29698a616d580bdd24",
       "6f185a3a5a2bdfc042da1699f76477bc6403ffe1",
       "75be8c7a8ae8bfb1148b919c29beab553dfe3363",
-      "619bac109f9ad17537cca3790db29682491228b5"
+      "619bac109f9ad17537cca3790db29682491228b5",
+      "fb1d9ba283d1006e9a521706c75dc63032678a08",
+      "cc060f6f37dfa61d560cbbe98c0a42e97a808b35",
+      "a79a80479f3b1b6ea4e00cbe37f6315519ebf8d4",
+      "b49bc735feabeff0cc82fda9504136efbd20c1c4",
+      "bc6ef50a6fa6668dfb27fd085acab4eb0952f70e"
     ],
     "remaining": [
       "Upstream PackageView.openCreatedFile still constructs a NativePackage without the embedded Library client; no host extension hook at pinned revision. Must be corrected upstream, not by forking the runtime.",
@@ -10723,7 +10825,11 @@
       "Exact original Fusion archive, owner-approved projection/header/corrections and canonical ID/counter reconciliation inputs; actual signed K07 staging source now wired. No archive or migration executed.",
       "Exclusive qualified K07 authority cutover and rollback, synchronized Nexus indexes and independent population/revision comparison; actual legacy writer freeze and recovery receipts required. Legacy remains intact.",
       "Exact signed E09 source and separate owner resource/acquisition/construction configuration plus completed observed frontiers; no invented rights, no training or candidate acceptance.",
-      "Actual live TeraBox/device provider and nonseekable stream behavior, source drift/revocation, qualification of newly wired per-asset verification retry, phone throughput and all remaining December 7 operational/UI defects; full private video review and actual device acceptance remain outstanding."
+      "Actual live TeraBox/device provider and nonseekable stream behavior, source drift/revocation, qualification of newly wired per-asset verification retry, phone throughput and all remaining December 7 operational/UI defects; full private video review and actual device acceptance remain outstanding.",
+      "Owner-attested provenance and source rights import must be populated from actual evidence; no live inventory, manifest import, byte verification, acquisition or migration performed.",
+      "Embedded native NexusCorpusStore currently accepts observed reconciliation only for terabox and device-tree. Registry-all has Nexus-side live inventory/read/verified snapshot support but cannot honestly be admitted as those provider kinds.",
+      "Upstream whole-population verification precedes actual E09 acquisition; bounded cache reuse does not establish a fused single retrieval/decode/observation pass for a very large corpus. Native targeted incremental selection and modality/dependency preparation remain to integrate.",
+      "Independent partition audit checks recorded source-work, identity/session groups and derivative relationships; completeness of source evidence and independent qualification requires actual population evidence."
     ],
     "validation": {
       "sourceCommitted": true,
@@ -10741,5 +10847,27 @@
     "upstream_followup": "https://github.com/Azrazieliz/.asterion/issues/2#issuecomment-7501551046",
     "previous_consumer_checkpoint": "942e84e80a40a89a40c2707b5af51cc6b1de9e86",
     "latest_upstream_contract_inspection": "b8b7ff2f50d851f56fc0aaafa3aaecdc05037504"
+  },
+  "final_native_corpus_20261208": {
+    "authority": "Owner explicit final native corpus interoperability directive 2026-12-08",
+    "starting_checkpoint": "d3be825e065941acfbf7b91d18f1d0afd3dc1469",
+    "code_candidate": "bc6ef50a6fa6668dfb27fd085acab4eb0952f70e",
+    "complete": false,
+    "commits": [
+      "C79",
+      "C80",
+      "C81",
+      "C82",
+      "C83"
+    ],
+    "upstream_inspected": {
+      "implementation/checkpoint19-code-only": "b8b7ff2f50d851f56fc0aaafa3aaecdc05037504",
+      "implementation/wp08-06-intelligence": "42c114e266a25d30261df672b087766ed283b598",
+      "implementation/wp08-native-completion": "e17de98b6f69bfbeca0d5720e257ef5f10a1943d",
+      "implementation/sm8850-native-acceleration": "f8c02a67dfc044453fa11b64839b473c19bfce76"
+    },
+    "inventory_counts": "No actual connected Library inventory executed; 174909 automation candidates and owner estimate approximately 400000 images are not verified whole-Library counts.",
+    "classification_changes": false,
+    "source_only": true
   }
 }
