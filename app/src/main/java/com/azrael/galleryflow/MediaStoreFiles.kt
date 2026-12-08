@@ -319,9 +319,10 @@ class MediaStoreFiles(private val context: Context, private val http: HttpClient
                         val result=stage(StagedFile(output.file,output.name,output.mime,output.file.length(),output.sha,null),media,destination){item->
                             NexusRegistry(context).recordDerivedPdfReceipt(item.sha256,output.sourceSha,output.sourceBytes,edition)
                         }
+                        output.accepted()
                         journal.complete()
                         return DownloadOutcome(result,emptyList())
-                    }finally{output.file.delete()}
+                    }finally{output.close()}
                 }
                 val primary=StagedFile(file,received.name,received.mime,received.bytes,received.sha,
                     if(received.mime.startsWith("image/"))averageHash64(file) else null)

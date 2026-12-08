@@ -97,7 +97,8 @@ internal object NexusDownloadStaging {
                                 submit()
                             })
                     }
-                }finally{output.file.delete()}
+                    output.accepted()
+                }finally{output.close()}
                 return
             }
             val bookMime=NexusBookOutputPolicy.verify(request.folder,request.name,file)
