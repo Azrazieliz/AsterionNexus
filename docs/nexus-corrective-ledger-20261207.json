@@ -3,12 +3,12 @@
   "recorded_date": "2026-12-08",
   "branch": "work/nexus-production-correction-20261206",
   "starting_checkpoint": "7b8e30bccc38824171794af904583e063e34c8f7",
-  "code_candidate": "dac4ff09c162824a7cbfc35394273ac27459e231",
+  "code_candidate": "c03232eda62e2b90d79d776160c51f62984f5199",
   "release_ready": false,
   "completion": false,
   "owner_accepted": false,
   "authority": "Asterion_Nexus_Complete_Corrective_Roadmap.md; newest explicit owner directive controls",
-  "status_note": "Source-only corrective continuation through C84. Distinguish exact source-resolved subrequirements from outstanding parent obligations and physical acceptance; no complete A–H closure claimed.",
+  "status_note": "Source-only corrective continuation through C95. No complete A–H closure or physical acceptance claimed; source changes distinguished from actual operational qualification.",
   "source_registers": [
     {
       "path": "docs/nexus-execution-evidence-20261202.json",
@@ -144,9 +144,11 @@
         "C71",
         "C77",
         "C78",
-        "C89"
+        "C89",
+        "C94",
+        "C95"
       ],
-      "remaining": "Authenticated X identity count/continuation, registered catalogue reuse and preview account-generation invalidation are in source. Actual Pixiv/X following import, external search relevance, coverage and previews remain unqualified."
+      "remaining": "Account-bound Pixiv resumable following observation and X preserved completed identity receipts implemented (C94), with new follows saved metadata-only. Actual Pixiv/X following imports, external search relevance, coverage and previews remain unqualified. Offset pagination cannot prove an immutable provider snapshot."
     },
     {
       "scope": "C",
@@ -173,9 +175,10 @@
         "C82",
         "C84",
         "C86",
-        "C88"
+        "C88",
+        "C92"
       ],
-      "remaining": "Exact transient native original-verification retry and admitted video/torrent route binding implemented. Actual unrestricted authorized egress, native/OS-service lockdown, TeraBox publication, interruption/retry and RC08 remain outstanding."
+      "remaining": "Exact transient native original-verification retry, admitted video/torrent route binding and actual PDF derivative output routing implemented. Actual unrestricted authorized egress, native/OS-service lockdown, TeraBox publication, interruption/retry and RC08 remain outstanding."
     },
     {
       "scope": "D",
@@ -249,9 +252,12 @@
         "C82",
         "C85",
         "C87",
-        "C88"
+        "C88",
+        "C90",
+        "C91",
+        "C95"
       ],
-      "remaining": "Original-derived WebP lane, adaptive cache quota, durable gallery geometry, retained folder opening, incremental upload observation and automatic continuation are now implemented in source (C85/C87/C88). Complete background preview prewarming, external-source change discovery, all legacy route reconciliation, actual device performance and acceptance remain open."
+      "remaining": "Original-derived persistent WebP lane, adaptive cache quota, incremental shard accounting, retained folder opening and incremental upload observations implemented. Explicit background preview preparation over durable cloud revision frontiers (C91), fresh generation revision pin (C95). Actual cache population, local-source preparation, external-source change discovery, all legacy route reconciliation, device performance and acceptance remain open."
     },
     {
       "scope": "F",
@@ -282,9 +288,11 @@
         "C66",
         "C67",
         "C74",
-        "C86"
+        "C86",
+        "C92",
+        "C95"
       ],
-      "remaining": "Written EPUB and illustrated ZIP/CBZ acquisition policy, ordered page archive assembly, vertical reading and unchanged PDF reader support implemented in source (C86). PDF-only reconstruction, complete provider routing, actual format and assembly/translation qualification remain open."
+      "remaining": "Written EPUB and illustrated ZIP/CBZ acquisition policy, vertical reading and unchanged PDF reader retained. Native PDF source-to-edition conversion now implemented (C92) with real text extraction when supported, visual reference pages, SHA-256 source receipts and ordered raster pages. Scanned text remains raster; actual format/rendering/reading-order/provider and translation qualification, recovery efficiency and all specialist routes remain open."
     },
     {
       "scope": "G",
@@ -353,9 +361,10 @@
         "C82",
         "C83",
         "C87",
-        "C88"
+        "C88",
+        "C93"
       ],
-      "remaining": "Exact transient per-asset native retry is wired to the existing native acquisition store. Current upstream inspected at b8b7ff2f50d851f56fc0aaafa3aaecdc05037504 still lacks the necessary embedded-child, mutable URI and complete host contracts. Pin retained; full query/delta, E08 results, E09 signed closure and K07 authority transition/rollback remain outstanding. Source-bound evidence, whole Library inventory, bounded stream reuse and protected-group audit now implemented in source. Remaining actual owner evidence, registered-native admission, complete multimodal preparation, one-pass orchestration and qualified authority transition are open."
+      "remaining": "Native source evidence, whole Library inventory, bounded stream reuse and persistent transitive protected-group audit (C93) implemented in source. Upstream WP09 inspected at 2b2951e9ad53a0a911f1b5560aaab82a0c8065d5; native observed reconciliation remains limited to terabox and device-tree. Existing pinned runtime retained. Full registered-original native admission, one-pass orchestration, incremental target selection, complete multimodal preparation, embedded-child/mutable URI, query/delta, E08 results, E09 signed closure, K07 sole authority transition/rollback and actual evidence/qualification remain open."
     }
   ],
   "source_changes": [
@@ -1729,6 +1738,110 @@
       ],
       "tests": [],
       "limits": "Models and source-specific follows remain. Saved legacy data retained without silent reassignment; full legacy control/route reconciliation and visual acceptance remain open."
+    },
+    {
+      "id": "C90",
+      "commit": "c2abf42cc66cee113689f1091c20e7e7fdc29e89",
+      "scope": "Incremental crash-conservative WebP byte accounting",
+      "status": "implemented/unverified",
+      "files": [
+        "app/src/test/java/com/openlocal/office/core/FgPreviewReclamationPolicyTest.java",
+        "rounder/src/main/java/com/openlocal/office/core/FgDerivedPreviewCache.java",
+        "rounder/src/main/java/com/openlocal/office/core/FgDerivedPreviewRetention.java"
+      ],
+      "tests": [
+        "app/src/test/java/com/openlocal/office/core/FgPreviewReclamationPolicyTest.java (authored, not executed)"
+      ],
+      "limits": "Persistent per-shard accounting; bounded reclaim with headroom; retained legacy payloads. Storage pressure, concurrent generation and real device performance unqualified."
+    },
+    {
+      "id": "C91",
+      "commit": "938a1f95fe2dfe161e5c7d14a660484671115810",
+      "scope": "Explicit resumable preview preparation over retained catalogue revisions",
+      "status": "implemented/unverified",
+      "files": [
+        "app/src/main/AndroidManifest.xml",
+        "app/src/main/java/com/asterion/nexus/NexusCloudMediaPane.kt",
+        "app/src/main/java/com/asterion/nexus/NexusPreviewPreparationDialog.kt",
+        "app/src/main/java/com/asterion/nexus/NexusPreviewPreparationJob.kt",
+        "rounder/src/main/java/com/openlocal/office/core/FgDerivedPreviewCache.java",
+        "rounder/src/main/java/com/openlocal/office/core/FgTeraboxSearchIndex.java"
+      ],
+      "tests": [],
+      "limits": "Owner starts/pauses cloud folder jobs; persistent cursor, transient failure retries and local durable cache reuse. No job started or original retrieved during continuation; local-source preparation and actual cache coverage remain open."
+    },
+    {
+      "id": "C92",
+      "commit": "9a7ca6e9096f1bdcefe69879657cbd5739b8abd8",
+      "scope": "Native PDF-derived written EPUB and illustrated ZIP acquisition",
+      "status": "implemented/unverified",
+      "files": [
+        "app/src/main/java/com/asterion/nexus/NexusCloudPublication.kt",
+        "app/src/main/java/com/asterion/nexus/NexusRegistry.java",
+        "app/src/main/java/com/azrael/galleryflow/AdaptiveGalleryAdapter.kt",
+        "app/src/main/java/com/azrael/galleryflow/AdaptiveProviderEngine.kt",
+        "app/src/main/java/com/azrael/galleryflow/MediaStoreFiles.kt",
+        "app/src/main/java/com/azrael/pixivdumpsync/CloudOriginalRouting.kt",
+        "app/src/main/java/com/azrael/pixivdumpsync/NexusBookOutputPolicy.kt",
+        "app/src/main/java/com/azrael/pixivdumpsync/NexusDownloadStaging.kt",
+        "app/src/main/java/com/azrael/pixivdumpsync/NexusPdfBookConversion.kt",
+        "app/src/main/java/com/azrael/pixivdumpsync/SelectedOriginalDestination.kt",
+        "app/src/test/java/com/azrael/pixivdumpsync/NexusPdfEditionPolicyTest.kt"
+      ],
+      "tests": [
+        "app/src/test/java/com/azrael/pixivdumpsync/NexusPdfEditionPolicyTest.kt (authored, not executed)"
+      ],
+      "limits": "Native PDF rasterization, Android API 35+ text extraction, retained source hash/extent/page manifests, verified derivative receipts and output routing. Scanned pages retain readable raster rather than invented text; reading-order fidelity, retry efficiency and actual format/provider qualification remain open."
+    },
+    {
+      "id": "C93",
+      "commit": "685600d73334cbfc2441d6f840278f756a4a9f53",
+      "scope": "Persistent transitive source-work and independent partition audit",
+      "status": "implemented/unverified",
+      "files": [
+        "app/src/main/java/com/asterion/nexus/NexusCorpusEvidence.kt",
+        "app/src/main/java/com/asterion/nexus/NexusCorpusPartition.kt",
+        "app/src/main/java/com/asterion/nexus/NexusNativeAcquisition.kt",
+        "app/src/test/java/com/asterion/nexus/NexusEvidenceGroupingTest.kt"
+      ],
+      "tests": [
+        "app/src/test/java/com/asterion/nexus/NexusEvidenceGroupingTest.kt (authored, not executed)"
+      ],
+      "limits": "Indexed exact owner-evidence strings and durable revisions, bounded resumable SQLite graph closure including PDF derivative input receipts. Actual rights/evidence population, full native acquisition integration and independent qualification remain open."
+    },
+    {
+      "id": "C94",
+      "commit": "95539e068dadfddb11a3af9603ab5a42d50b7178",
+      "scope": "Durable account-bound Pixiv following cursor and X terminal identity receipts",
+      "status": "implemented/unverified",
+      "files": [
+        "app/src/main/java/com/azrael/pixivdumpsync/AppDb.kt",
+        "app/src/main/java/com/azrael/pixivdumpsync/PixivApi.kt",
+        "app/src/main/java/com/azrael/pixivdumpsync/PixivFollowImport.kt",
+        "app/src/main/java/com/azrael/pixivdumpsync/PixivUnifiedFeatures.kt",
+        "app/src/main/java/com/azrael/pixivdumpsync/XFollowingImportActivity.kt",
+        "app/src/main/java/com/azrael/pixivdumpsync/XPhotoQueue.kt",
+        "app/src/test/java/com/azrael/pixivdumpsync/PixivFollowImportTest.kt"
+      ],
+      "tests": [
+        "app/src/test/java/com/azrael/pixivdumpsync/PixivFollowImportTest.kt (authored, not executed)"
+      ],
+      "limits": "Pixiv resumes after boundary revalidation and preserves observed identities. X retains terminal evidence and requires a known matching total for completeness. New follows metadata-only until separately activated. Existing subscriptions and manually removed Pixiv sources preserved. Offset pagination not an immutable provider snapshot; real account import unqualified."
+    },
+    {
+      "id": "C95",
+      "commit": "c03232eda62e2b90d79d776160c51f62984f5199",
+      "scope": "Pin new original-derived previews and cloud book covers to actual provider revisions",
+      "status": "implemented/unverified",
+      "files": [
+        "app/src/main/java/com/asterion/nexus/NexusBookCovers.kt",
+        "app/src/main/java/com/azrael/pixivdumpsync/XPhotoQueue.kt",
+        "rounder/src/main/java/com/openlocal/office/core/FgCloudPreviewRevision.java",
+        "rounder/src/main/java/com/openlocal/office/core/FgRounderOriginalPreviews.java",
+        "rounder/src/main/java/com/openlocal/office/core/ReaderCovers.java"
+      ],
+      "tests": [],
+      "limits": "Fresh original image/video/cover generation checks path, identity, extent, modification and returned checksum metadata before/after decode; existing hits do not cause remote reads. Unknown revision cannot establish a durable new entry. X late first-page count retained atomically. Live provider and device behavior not executed."
     }
   ],
   "requirements": [
@@ -10852,7 +10965,7 @@
       "new_workflow_runs_observed": 0,
       "all_prior_branch_runs_completed": true,
       "validation_required_after_source_corrections": true,
-      "current_source_candidate": "dac4ff09c162824a7cbfc35394273ac27459e231",
+      "current_source_candidate": "c03232eda62e2b90d79d776160c51f62984f5199",
       "training_started": false,
       "corpus_acquisition_executed": false,
       "migration_executed": false
@@ -10922,7 +11035,7 @@
     "authority": "Owner 2026-12-08: all embedded Asterion files inherit full Library read access, including metadata/rating/original content; Nexus actual operations; native Asterion intelligence and canonical authority",
     "consumer_checkpoint": "a198698bc555e6103b27a4c0e6107b3eccbe9b75",
     "starting_nexus_checkpoint": "a5e46e94807b6804cb6e6912dab1df363f21c9ae",
-    "code_candidate": "dac4ff09c162824a7cbfc35394273ac27459e231",
+    "code_candidate": "c03232eda62e2b90d79d776160c51f62984f5199",
     "contract": "spec/nexus-corpus-contract.v1.json",
     "complete": false,
     "commits": [
@@ -10964,7 +11077,8 @@
       "cc060f6f37dfa61d560cbbe98c0a42e97a808b35",
       "a79a80479f3b1b6ea4e00cbe37f6315519ebf8d4",
       "b49bc735feabeff0cc82fda9504136efbd20c1c4",
-      "bc6ef50a6fa6668dfb27fd085acab4eb0952f70e"
+      "bc6ef50a6fa6668dfb27fd085acab4eb0952f70e",
+      "685600d73334cbfc2441d6f840278f756a4a9f53"
     ],
     "remaining": [
       "Upstream PackageView.openCreatedFile still constructs a NativePackage without the embedded Library client; no host extension hook at pinned revision. Must be corrected upstream, not by forking the runtime.",
@@ -10977,7 +11091,7 @@
       "Owner-attested provenance and source rights import must be populated from actual evidence; no live inventory, manifest import, byte verification, acquisition or migration performed.",
       "Embedded native NexusCorpusStore currently accepts observed reconciliation only for terabox and device-tree. Registry-all has Nexus-side live inventory/read/verified snapshot support but cannot honestly be admitted as those provider kinds.",
       "Upstream whole-population verification precedes actual E09 acquisition; bounded cache reuse does not establish a fused single retrieval/decode/observation pass for a very large corpus. Native targeted incremental selection and modality/dependency preparation remain to integrate.",
-      "Independent partition audit checks recorded source-work, identity/session groups and derivative relationships; completeness of source evidence and independent qualification requires actual population evidence."
+      "Persistent independent partition audit now expands exact recorded source-work, identity/session groups, duplicate hashes and transitive derivative relationships, including PDF input receipts, over indexed evidence revisions. Actual owner evidence completeness and independent qualification remain open."
     ],
     "validation": {
       "sourceCommitted": true,
@@ -10994,25 +11108,27 @@
     "upstream_issue": "https://github.com/Azrazieliz/.asterion/issues/2",
     "upstream_followup": "https://github.com/Azrazieliz/.asterion/issues/2#issuecomment-7501551046",
     "previous_consumer_checkpoint": "942e84e80a40a89a40c2707b5af51cc6b1de9e86",
-    "latest_upstream_contract_inspection": "b8b7ff2f50d851f56fc0aaafa3aaecdc05037504"
+    "latest_upstream_contract_inspection": "2b2951e9ad53a0a911f1b5560aaab82a0c8065d5"
   },
   "final_native_corpus_20261208": {
     "authority": "Owner explicit final native corpus interoperability directive 2026-12-08",
     "starting_checkpoint": "d3be825e065941acfbf7b91d18f1d0afd3dc1469",
-    "code_candidate": "dac4ff09c162824a7cbfc35394273ac27459e231",
+    "code_candidate": "c03232eda62e2b90d79d776160c51f62984f5199",
     "complete": false,
     "commits": [
       "C79",
       "C80",
       "C81",
       "C82",
-      "C83"
+      "C83",
+      "C93"
     ],
     "upstream_inspected": {
       "implementation/checkpoint19-code-only": "b8b7ff2f50d851f56fc0aaafa3aaecdc05037504",
-      "implementation/wp08-06-intelligence": "42c114e266a25d30261df672b087766ed283b598",
+      "implementation/wp08-06-intelligence": "e277ea7bfe432e910ec15dd884d502d8359ebab6",
       "implementation/wp08-native-completion": "e17de98b6f69bfbeca0d5720e257ef5f10a1943d",
-      "implementation/sm8850-native-acceleration": "f8c02a67dfc044453fa11b64839b473c19bfce76"
+      "implementation/sm8850-native-acceleration": "335bc41b99907da518b38d95b6189cdd13837def",
+      "implementation/checkpoint19-wp09-integration": "2b2951e9ad53a0a911f1b5560aaab82a0c8065d5"
     },
     "inventory_counts": "No actual connected Library inventory executed; 174909 automation candidates and owner estimate approximately 400000 images are not verified whole-Library counts.",
     "classification_changes": false,
@@ -11028,7 +11144,13 @@
       "C86",
       "C87",
       "C88",
-      "C89"
+      "C89",
+      "C90",
+      "C91",
+      "C92",
+      "C93",
+      "C94",
+      "C95"
     ],
     "acceptance": "Source implemented/unverified; no build, test execution, deployment, corpus acquisition, training or migration. Broad issue remains open."
   }
