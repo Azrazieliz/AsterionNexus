@@ -845,6 +845,257 @@ public final class FgTeraboxClient {
         if(details.optInt("errno",0)!=0)throw new IOException("TeraBox file is inaccessible");
         return details;
     }
+    private static final class GameRangeLink {
+        final String url, revision;
+        final long size, timestamp;
+        GameRangeLink(String url,String revision,long size,long timestamp){
+            this.url=url;this.revision=revision;this.size=size;this.timestamp=timestamp;
+        }
+    }
+    private final Map<String,GameRangeLink> gameRangeLinks=Collections.synchronizedMap(
+        new LinkedHashMap<String,GameRangeLink>(64,0.75f,true){
+            @Override protected boolean removeEldestEntry(Map.Entry<String,GameRangeLink> entry){
+                return size()>128;
+            }
+        });
+    private final Object[] gameRangeLocks=new Object[32];
+    { for(int i=0;i<gameRangeLocks.length;i++)gameRangeLocks[i]=new Object(); }
+    void requireRangeScope(String scope) throws IOException {
+        requireScope(scope);
+        if(accountSlot!=null&&!app.getSharedPreferences(ACCOUNTS_PREFS,Context.MODE_PRIVATE).contains(scope))
+            throw new IOException("Cloud account is no longer authorized");
+    }
+    private String rangeCookie(String scope) throws Exception {
+        requireRangeScope(scope);
+        String value=cookie();
+        requireRangeScope(scope);
+        return value;
+    }
+    private static String linkKey(String scope,String path){return scope+"\n"+path;}
+    private static String rangeRevision(JSONObject details){
+        String digest=details.optString("md5","").toLowerCase(Locale.ROOT);
+        String fsid=details.optString("fs_id","");
+        long modified=details.optLong("server_mtime",details.optLong("mtime",-1));
+        return digest.matches("[0-9a-f]{32}")?"md5:"+digest:
+            fsid.matches("[0-9]+")&&modified>0?"item:"+fsid+":"+modified:"";
+    }
+    void noteFreshRangeMetadata(String scope,JSONArray rows) throws IOException {
+        requireRangeScope(scope);
+        synchronized(gameRangeLinks){
+            for(int i=0;i<rows.length();i++){
+                JSONObject row=rows.optJSONObject(i);
+                if(row==null||row.optInt("isdir",1)!=0)continue;
+                String key=linkKey(scope,row.optString("path",""));
+                GameRangeLink known=gameRangeLinks.get(key);
+                if(known==null)continue;
+                long size=row.optLong("size",-1);
+                String revision=rangeRevision(row);
+                // Invalidate only on a demonstrated change; missing fields
+                // in one provider listing are not a new content identity.
+                if((size>=0&&known.size!=size)||
+                   (!revision.isEmpty()&&!known.revision.isEmpty()&&
+                    revision.substring(0,revision.indexOf(':')).equals(
+                        known.revision.substring(0,known.revision.indexOf(':')))&&
+                    !revision.equals(known.revision)))
+                    gameRangeLinks.remove(key);
+            }
+        }
+    }
+    private GameRangeLink scopedLink(String safe,String scope,GameRangeLink rejected) throws Exception {
+        requireRangeScope(scope);
+        String cacheKey=linkKey(scope,safe);
+        Object lock=gameRangeLocks[(cacheKey.hashCode()&Integer.MAX_VALUE)%gameRangeLocks.length];
+        synchronized(lock){
+            requireRangeScope(scope);
+            GameRangeLink cached=gameRangeLinks.get(cacheKey);
+            long now=android.os.SystemClock.elapsedRealtime();
+            if(cached!=null&&cached!=rejected&&now-cached.timestamp<180000)return cached;
+            JSONObject details=fileDetails(safe);
+            requireRangeScope(scope);
+            String link=details.optString("dlink","");
+            if(!link.startsWith("https://")||details.optInt("isdir",0)!=0)
+                throw new IOException("TeraBox has not supplied an HTTPS file stream");
+            long size=details.optLong("size",-1);
+            GameRangeLink fresh=new GameRangeLink(link,rangeRevision(details),size,android.os.SystemClock.elapsedRealtime());
+            gameRangeLinks.put(cacheKey,fresh);
+            return fresh;
+        }
+    }
+    /** Snapshot of one active proxy descriptor. On CDN expiry renew only
+     * against the same account, size and advertised content revision. */
+    final class PinnedFile {
+        final String path,scope,revision;
+        final long size;
+        private GameRangeLink link;
+        private String strongTag;
+        private GameRangeLink resolvedFor;
+        private URL resolvedRangeUrl;
+        PinnedFile(String path,String scope,long size,GameRangeLink link){
+            this.path=path;this.scope=scope;this.size=size;this.link=link;
+            revision=link.revision;
+        }
+        byte[] read(long offset,int requested) throws Exception {
+            return readPinnedGameRange(path,offset,requested,scope,this);
+        }
+        private synchronized String strongTag(){return strongTag;}
+        private synchronized URL startingRangeUrl(GameRangeLink forLink)throws IOException{
+            return resolvedFor==forLink&&resolvedRangeUrl!=null?resolvedRangeUrl:new URL(forLink.url);
+        }
+        private synchronized boolean hasVerifiedRangeUrl(GameRangeLink forLink){
+            return resolvedFor==forLink&&resolvedRangeUrl!=null;
+        }
+        private synchronized void recordRangeUrl(GameRangeLink forLink,URL verifiedUrl){
+            if(link==forLink&&"https".equalsIgnoreCase(verifiedUrl.getProtocol())){
+                resolvedFor=forLink;resolvedRangeUrl=verifiedUrl;
+            }
+        }
+        private synchronized void forgetRangeUrl(GameRangeLink forLink){
+            if(resolvedFor==forLink){resolvedFor=null;resolvedRangeUrl=null;}
+        }
+        private synchronized void acceptTag(String header) throws IOException {
+            String tag=header==null?"":header.trim();
+            boolean strong=tag.length()>=2&&tag.length()<=256&&tag.startsWith("\"")&&tag.endsWith("\"");
+            if(strongTag!=null&&(!strong||!strongTag.equals(tag)))
+                throw new IOException("TeraBox response revision changed");
+            if(strong&&strongTag==null)strongTag=tag;
+        }
+        private synchronized GameRangeLink current(GameRangeLink rejected) throws Exception {
+            requireRangeScope(scope);
+            if(rejected!=null&&link==rejected){
+                if(revision.isEmpty())throw new IOException("Cannot renew an unversioned TeraBox stream");
+                GameRangeLink next=scopedLink(path,scope,rejected);
+                if(next.size!=size||!revision.equals(next.revision))
+                    throw new IOException("TeraBox file changed; reopen the selected revision");
+                forgetRangeUrl(link);
+                link=next;
+            }
+            return link;
+        }
+    }
+    PinnedFile pinRangeFile(String path,String scope,long expectedSize,String expectedMd5) throws Exception {
+        String safe=safePath(path);
+        if(expectedMd5!=null&&!expectedMd5.matches("[0-9a-f]{32}"))
+            throw new IOException("Invalid indexed TeraBox digest");
+        String expectedRevision=expectedMd5==null?null:"md5:"+expectedMd5;
+        GameRangeLink link=scopedLink(safe,scope,null);
+        // A current catalogue can legitimately be newer than a cached CDN
+        // link. Re-resolve once before refusing the exact-snapshot request.
+        if(expectedRevision!=null&&(link.size!=expectedSize||!expectedRevision.equals(link.revision)))
+            link=scopedLink(safe,scope,link);
+        if(link.size<0||expectedSize<0||link.size!=expectedSize||
+            (expectedRevision!=null&&!expectedRevision.equals(link.revision)))
+            throw new IOException("TeraBox file does not match the indexed identity");
+        return new PinnedFile(safe,scope,expectedSize,link);
+    }
+
+    private static final java.util.regex.Pattern BYTE_RANGE=java.util.regex.Pattern
+        .compile("bytes ([0-9]+)-([0-9]+)/([0-9]+|\\*)");
+    private byte[] readPinnedGameRange(String safe,long offset,int requested,String scope,PinnedFile pinned) throws Exception {
+        if(offset<0||requested<1||requested>8*1024*1024)
+            throw new IllegalArgumentException("Invalid byte range");
+        final long last=Math.addExact(offset,requested-1L);
+        if(pinned!=null&&last>=pinned.size)throw new IOException("TeraBox range exceeds pinned length");
+        GameRangeLink rejected=null;
+        IOException retryFailure=null;
+        for(int attempt=0;attempt<2;attempt++){
+            GameRangeLink current=pinned==null?scopedLink(safe,scope,rejected):pinned.current(rejected);
+            boolean fromVerifiedRoute=pinned!=null&&pinned.hasVerifiedRangeUrl(current);
+            URL url=pinned==null?new URL(current.url):pinned.startingRangeUrl(current);
+            for(int redirect=0;redirect<7;redirect++){
+                if(!"https".equalsIgnoreCase(url.getProtocol()))
+                    throw new IOException("Insecure TeraBox range redirect");
+                FgProviderRateGate.admit(app);
+                HttpURLConnection c=(HttpURLConnection)url.openConnection();
+                c.setInstanceFollowRedirects(false);
+                c.setConnectTimeout(9000);c.setReadTimeout(30000);
+                c.setRequestProperty("User-Agent","Mozilla/5.0 (Linux; Android) AppleWebKit/537.36");
+                c.setRequestProperty("Referer","https://www.terabox.com/");
+                c.setRequestProperty("Range","bytes="+offset+"-"+last);
+                c.setRequestProperty("Accept-Encoding","identity");
+                String etag=pinned==null?null:pinned.strongTag();
+                if(etag!=null)c.setRequestProperty("If-Match",etag);
+                String host=url.getHost().toLowerCase(Locale.ROOT);
+                if(host.equals("terabox.com")||host.endsWith(".terabox.com")||
+                   host.equals("dubox.com")||host.endsWith(".dubox.com")||
+                   host.equals("freeterabox.com")||host.endsWith(".freeterabox.com"))
+                    c.setRequestProperty("Cookie",rangeCookie(scope));
+                boolean fullyConsumed=false;
+                try{
+                    int status=c.getResponseCode();
+                    if(status==429)throw FgProviderRateGate.throttle(app,c.getHeaderField("Retry-After"));
+                    if(status>=300&&status<400){
+                        String location=c.getHeaderField("Location");
+                        if(location==null||location.isEmpty())throw new IOException("Missing redirect");
+                        url=new URL(url,location);
+                        continue;
+                    }
+                    if(expiredLinkStatus(status)&&attempt==0){
+                        if(pinned!=null)pinned.forgetRangeUrl(current);
+                        rejected=current;
+                        break;
+                    }
+                    if(status!=206 && !(status==200&&offset==0)){
+                        IOException statusFailure=new IOException("TeraBox range unsupported (HTTP "+status+")");
+                        if(attempt==0&&(status==502||status==503||status==504)){
+                            if(pinned!=null)pinned.forgetRangeUrl(current);
+                            retryFailure=statusFailure;
+                            break;
+                        }
+                        throw statusFailure;
+                    }
+                    if(pinned!=null&&status!=206&&
+                        (offset!=0||requested!=pinned.size||c.getContentLengthLong()!=pinned.size))
+                        throw new IOException("TeraBox ignored a pinned byte range");
+                    int expected=requested;
+                    if(status==206){
+                        String range=c.getHeaderField("Content-Range");
+                        java.util.regex.Matcher identity=BYTE_RANGE.matcher(range==null?"":range);
+                        if(!identity.matches())throw new IOException("Missing TeraBox byte-range identity");
+                        long start=Long.parseLong(identity.group(1)),end=Long.parseLong(identity.group(2));
+                        long total="*".equals(identity.group(3))?-1:Long.parseLong(identity.group(3));
+                        if(start!=offset||end<offset||end>last||(total>=0&&end>=total)||
+                            (pinned!=null&&total!=pinned.size))
+                            throw new IOException("TeraBox returned an incorrect byte range");
+                        expected=(int)(end-offset+1);
+                    }
+                    byte[] bytes=new byte[expected];
+                    try(InputStream in=c.getInputStream()){
+                        int read=0;
+                        while(read<expected){
+                            int n=in.read(bytes,read,expected-read);
+                            if(n<=0)throw new IOException("Incomplete TeraBox byte range");
+                            read+=n;
+                        }
+                    }
+                    requireRangeScope(scope);
+                    if(pinned!=null){
+                        pinned.acceptTag(c.getHeaderField("ETag"));
+                        pinned.recordRangeUrl(current,url);
+                    }
+                    // Release to the pool only after the body has closed
+                    // and the verified response identity still matches.
+                    fullyConsumed=status==206&&c.getContentLengthLong()==expected;
+                    return bytes;
+                }catch(SocketTimeoutException|SocketException transientFailure){
+                    if(attempt!=0)throw transientFailure;
+                    if(pinned!=null)pinned.forgetRangeUrl(current);
+                    retryFailure=transientFailure;
+                    break;
+                }catch(IOException unusableRoute){
+                    // Some signed redirects are tied to the previous request
+                    // headers. Fall back once through the same pinned link,
+                    // never to a different content identity.
+                    if(attempt!=0||!fromVerifiedRoute)throw unusableRoute;
+                    pinned.forgetRangeUrl(current);
+                    retryFailure=unusableRoute;
+                    break;
+                }finally{if(!fullyConsumed)c.disconnect();}
+            }
+        }
+        if(retryFailure!=null)throw retryFailure;
+        throw new IOException("TeraBox access denied or too many redirects");
+    }
+
     private static final class Link {
         final String url;
         final long timestamp;
