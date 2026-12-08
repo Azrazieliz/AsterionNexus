@@ -1,0 +1,134 @@
+package com.asterion.nexus
+
+import android.net.Uri
+import android.os.Bundle
+import android.os.CancellationSignal
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
+import org.json.JSONObject
+
+/** The owner can resume the actual E09 native journal, not a second Nexus
+ * acquisition model. Preparation alone never starts learning. */
+class NexusNativeAcquisitionActivity:ComponentActivity(){
+    private var running:CancellationSignal?=null
+    override fun onCreate(savedInstanceState:Bundle?){
+        super.onCreate(savedInstanceState);setContent{NexusSkin{AcquisitionPane()}}
+    }
+    override fun onDestroy(){running?.cancel();super.onDestroy()}
+    @Composable private fun AcquisitionPane(){
+        val scope=rememberCoroutineScope()
+        var grant by remember{mutableStateOf<NexusNativeAcquisition.Grant?>(null)}
+        var key by remember{mutableStateOf<Uri?>(null)}
+        var dependencies by remember{mutableStateOf<List<Uri>>(emptyList())}
+        var local by remember{mutableStateOf<File?>(null)}
+        var files by remember{mutableStateOf<List<File>>(emptyList())}
+        var authorized by remember{mutableStateOf(false)}
+        var confirming by remember{mutableStateOf<String?>(null)}
+        var busy by remember{mutableStateOf(false)}
+        var receipt by remember{mutableStateOf<JSONObject?>(null)}
+        var error by remember{mutableStateOf("")}
+        fun run(action:suspend(CancellationSignal)->Unit){
+            if(busy)return
+            busy=true;error=""
+            val signal=CancellationSignal();running=signal
+            scope.launch{
+                try{action(signal)}
+                catch(e:Exception){error=e.message?:"Native acquisition interrupted"}
+                finally{if(running===signal)running=null;busy=false}
+            }
+        }
+        fun refresh(){run{_->files=withContext(Dispatchers.IO){NexusNativeMigration.workingPackages(applicationContext)}}}
+        fun execute(operation:String){
+            val g=grant?:return;val f=local?:return;val k=key?:return
+            if(!authorized)return
+            val selected=dependencies.toList()
+            run{signal->receipt=withContext(Dispatchers.IO){
+                NexusNativeAcquisition.operation(applicationContext,f,g,k,selected,operation,signal)
+            }}
+        }
+        val planPicker=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()){uri->
+            if(uri!=null)run{signal->
+                val g=withContext(Dispatchers.IO){NexusNativeAcquisition.parse(NexusNativeMigration.readText(applicationContext,uri,signal))
+                    .also{NexusNativeAcquisition.frontiers(applicationContext,it)}}
+                grant=g;authorized=false;receipt=null
+            }
+        }
+        val packagePicker=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()){uri->
+            val g=grant
+            if(uri!=null&&g!=null)run{signal->
+                local=withContext(Dispatchers.IO){NexusNativeAcquisition.importWorking(applicationContext,uri,g,signal)}
+                files=withContext(Dispatchers.IO){NexusNativeMigration.workingPackages(applicationContext)}
+                authorized=false;receipt=null
+            }
+        }
+        val keyPicker=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()){uri->
+            if(uri!=null){key=uri;authorized=false;receipt=null}
+        }
+        val depsPicker=rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()){uris->
+            if(uris.size<=256){dependencies=uris.distinct();authorized=false;receipt=null}
+            else error="Select at most 256 exact cooperating native files per session."
+        }
+        LaunchedEffect(Unit){refresh()}
+        confirming?.let{operation->
+            AlertDialog(onDismissRequest={confirming=null},title={Text(if(operation=="authorize")"Authorize native E09 acquisition?" else "Cancel retained native acquisition?")},
+                text={Text(if(operation=="authorize")
+                    "The exact signed E09 file, separately granted learning rights, admitted evidence populations, resource ceilings and native job will be used. No training runs merely by authorizing. Advance runs a bounded native slice on this phone; all results remain unaccepted."
+                    else "Cancel only the selected native job. No canonical authority or Library originals will be changed.")},
+                confirmButton={TextButton(onClick={confirming=null;if(operation=="authorize")authorized=true else execute(operation)}){Text("Confirm")}},
+                dismissButton={TextButton(onClick={confirming=null}){Text("Cancel")}})
+        }
+        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
+            verticalArrangement=Arrangement.spacedBy(8.dp)){
+            Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween){
+                Text("Native File Creator acquisition",style=MaterialTheme.typography.titleLarge)
+                TextButton(onClick={finish()}){Text("Done")}
+            }
+            Text("Ordinary Library reading is independent. Select the owner grant for the already prepared native evidence and exact E09 revision.")
+            Button(enabled=!busy,onClick={planPicker.launch(arrayOf("application/json","text/plain"))}){Text("Select exact owner acquisition grant")}
+            grant?.let{g->
+                Text("Native job: "+g.job)
+                Text("Source: "+g.namespace+" @ "+g.revision)
+                for(name in g.bindings.keys()){
+                    val b=g.bindings.getJSONObject(name)
+                    Text(name+": "+b.getLong("selectionCount")+" verified originals · "+b.getString("selectionDigest"))
+                }
+            }
+            Text("Native working package",style=MaterialTheme.typography.titleMedium)
+            files.forEach{f->Row{
+                RadioButton(selected=local==f,enabled=!busy,onClick={local=f;authorized=false;receipt=null})
+                Text(f.name,Modifier.padding(top=14.dp))
+            }}
+            TextButton(enabled=!busy,onClick={refresh()}){Text("Refresh working packages")}
+            TextButton(enabled=!busy&&grant!=null,onClick={packagePicker.launch(arrayOf("*/*"))}){Text("Adopt verified portable E09 as working package")}
+            Button(enabled=!busy,onClick={keyPicker.launch(arrayOf("*/*"))}){Text(if(key==null)"Select owner signing key" else "Change selected signing key")}
+            TextButton(enabled=!busy,onClick={depsPicker.launch(arrayOf("*/*"))}){Text("Cooperating native files ("+dependencies.size+")")}
+            Button(enabled=!busy&&!authorized&&grant!=null&&local!=null&&key!=null,onClick={confirming="authorize"}){Text("Authorize exact native acquisition")}
+            if(authorized){
+                Button(enabled=!busy,onClick={execute("inspect")}){Text("Inspect retained native job")}
+                Button(enabled=!busy,onClick={execute("start")}){Text("Start or reopen exact native job")}
+                Button(enabled=!busy,onClick={execute("advance")}){Text("Advance one native slice")}
+                TextButton(enabled=!busy,onClick={execute("candidate")}){Text("Inspect unaccepted candidate receipt")}
+                TextButton(enabled=!busy,onClick={confirming="cancel"}){Text("Cancel native job")}
+            }
+            receipt?.let{r->
+                Text("Native result",style=MaterialTheme.typography.titleMedium)
+                Text(r.toString(2).take(16000))
+            }
+            if(busy){LinearProgressIndicator(Modifier.fillMaxWidth());TextButton(onClick={running?.cancel()}){Text("Interrupt current slice")}}
+            if(error.isNotBlank())Text(error,color=MaterialTheme.colorScheme.error)
+        }
+    }
+}

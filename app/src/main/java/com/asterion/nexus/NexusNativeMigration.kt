@@ -82,17 +82,22 @@ internal object NexusNativeMigration {
     /** Explicitly adopt one portable native K07 file as a working package.
      * The original provider file is unchanged. This is not a copy of the
      * media corpus. The verified signed baseline is checked before publish. */
-    fun importWorking(c:Context,uri:Uri,grant:Grant,signal:CancellationSignal):File{
+    fun importWorking(c:Context,uri:Uri,grant:Grant,signal:CancellationSignal):File =
+        importWorkingPackage(c,uri,"K07",grant.namespace,grant.baseline,grant.trust,signal)
+
+    internal fun importWorkingPackage(c:Context,uri:Uri,profile:String,namespace:String,baseline:String,
+                                      trust:NexusNativeTaskOptions.Admission,signal:CancellationSignal):File{
+        require(profile in setOf("K07","E09")&&digest.matches(baseline))
         require(uri.scheme=="content")
         val dir=root(c)
         check(dir.isDirectory||dir.mkdirs()||dir.isDirectory)
-        val dest=File(dir,"K07-"+grant.baseline+".asterion")
+        val dest=File(dir,profile+"-"+baseline+".asterion")
         if(dest.exists())throw IOException("A working copy for this baseline exists; select it instead of overwriting it.")
         val tmp=File.createTempFile("native-k07-", ".part",dir)
         try{
             val max=dir.usableSpace/2
             require(max>0){"Insufficient working-package space"}
-            val fd=c.contentResolver.openFileDescriptor(uri,"r",signal)?:throw IOException("Selected K07 unavailable")
+            val fd=c.contentResolver.openFileDescriptor(uri,"r",signal)?:throw IOException("Selected native package unavailable")
             ParcelFileDescriptor.AutoCloseInputStream(fd).use{input->
                 tmp.outputStream().use{output->
                     val block=ByteArray(128*1024)
@@ -109,10 +114,10 @@ internal object NexusNativeMigration {
             }
             NexusNativeHost.initialize(c)
             NexusCorpusClient.embedded(c).use{client->
-                NativePackage.openEmbedded(tmp,grant.trust.trust.toString(),client).use{runtime->
+                NativePackage.openEmbedded(tmp,trust.trust.toString(),client).use{runtime->
                     val actual=JSONObject(runtime.request("{\"method\":\"capabilities\"}"))
-                    require(actual.getString("profile")=="K07"&&actual.getString("namespace")==grant.namespace&&
-                        actual.getString("revision")==grant.baseline){"Selected portable file is not the authorized signed K07 baseline"}
+                    require(actual.getString("profile")==profile&&actual.getString("namespace")==namespace&&
+                        actual.getString("revision")==baseline){"Selected portable file is not the authorized signed native baseline"}
                 }
             }
             signal.throwIfCanceled()
@@ -122,7 +127,7 @@ internal object NexusNativeMigration {
         }finally{if(tmp.exists())tmp.delete()}
     }
 
-    private fun <T> pinned(c:Context,uri:Uri,signal:CancellationSignal,max:Long,block:(File)->T):T{
+    internal fun <T> pinned(c:Context,uri:Uri,signal:CancellationSignal,max:Long,block:(File)->T):T{
         require(uri.scheme=="content")
         return (c.contentResolver.openFileDescriptor(uri,"r",signal)?:throw IOException("Selected original unavailable")).use{fd->
             val stat=Os.fstat(fd.fileDescriptor)

@@ -206,6 +206,7 @@
             android:exported="false" android:grantUriPermissions="true"/>
         <activity android:name="com.asterion.nexus.NexusEmbeddedDataActivity" android:exported="false"/>
         <activity android:name="com.asterion.nexus.NexusNativeMigrationActivity" android:exported="false"/>
+        <activity android:name="com.asterion.nexus.NexusNativeAcquisitionActivity" android:exported="false"/>
         <activity android:name=".AsterionHomeActivity" android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.SEND"/>

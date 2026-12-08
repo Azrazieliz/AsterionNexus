@@ -134,9 +134,9 @@ class NexusNativeMigrationActivity:ComponentActivity(){
                             operation{f,g,k,s->NexusNativeMigration.retainArchive(applicationContext,f,g,k,input,s)}
                         }){Text("Retain next original archive slice")}
                         val manifest=grant?.header?.getJSONObject("legacyMembers")
-                        val corrections=manifest?.keys()?.asSequence()?.filter{
-                            manifest.getJSONObject(it).optString("container")=="correction-file"
-                        }?.sorted()?.toList()?:emptyList()
+                        val corrections=manifest?.let{inventory->inventory.keys().asSequence().filter{
+                            inventory.getJSONObject(it).optString("container")=="correction-file"
+                        }.sorted().toList()}?:emptyList()
                         corrections.forEach{name->Row{
                             RadioButton(selected=member==name,enabled=!busy,onClick={member=name})
                             Text(name,Modifier.padding(top=14.dp))

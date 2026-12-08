@@ -1,0 +1,155 @@
+package com.asterion.nexus
+
+import android.content.Context
+import android.net.Uri
+import android.os.CancellationSignal
+import org.asterion.runtime.NativePackage
+import org.asterion.runtime.NexusAcquisition
+import org.asterion.runtime.NexusCorpusClient
+import org.asterion.runtime.NexusCorpusStore
+import org.json.JSONObject
+import java.io.File
+import java.io.IOException
+
+/** Actual E09 acquisition using the upstream durable observed admission and
+ * native acquisition continuation. The owner plan is a host grant, never a
+ * source of synthetic labels, rights, architecture or training results. */
+internal object NexusNativeAcquisition {
+    private val hash=Regex("[0-9a-f]{64}")
+    private val id=Regex("[A-Za-z0-9_-]{1,128}")
+    private const val METADATA_BYTES=2L*1024*1024*1024
+    data class Grant(val trust:NexusNativeTaskOptions.Admission,val namespace:String,val revision:String,
+        val configuration:JSONObject,val bindings:JSONObject,val job:String,val request:JSONObject,
+        val pageSize:Int,val chunkBytes:Long,val cacheBytes:Long,val readWork:Long,val originals:Int)
+
+    private fun positive(j:JSONObject,key:String):Long{
+        val value=j.get(key)
+        require(value is Number)
+        val n=value.toLong()
+        require(n>0&&value.toDouble()==n.toDouble()){"Invalid positive resource: "+key}
+        return n
+    }
+    fun parse(text:String):Grant{
+        val j=JSONObject(text)
+        require(j.keys().asSequence().toSet()==setOf("trust","namespace","revision","acquisition",
+            "preparedBindings","job","request","pageSize","sourceChunkBytes","maximumOriginalCacheBytes",
+            "maximumOriginalReadWork","maximumOpenOriginals")){"Exact owner E09 acquisition opening grant required"}
+        val trust=NexusNativeTaskOptions.parse(j.getJSONObject("trust").toString())
+        val namespace=j.getString("namespace");val revision=j.getString("revision")
+        val job=j.getString("job")
+        require(namespace.isNotBlank()&&namespace.length<=256&&hash.matches(revision)&&id.matches(job))
+        val config=j.getJSONObject("acquisition")
+        require(config.keys().asSequence().toSet().all{it in setOf("executionAuthorized","acquisitionAuthorized","constructionGrant",
+            "corpora","protectedGroups","graphAcquisition","derivatives","resourceCapabilities","maximumStateBytes","maximumJournalBytes")})
+        for(key in listOf("executionAuthorized","acquisitionAuthorized","constructionGrant"))
+            require(config.get(key)==true){"Explicit acquisition and construction authority required: "+key}
+        val stateBytes=positive(config,"maximumStateBytes")
+        require(stateBytes<=64L*1024*1024&&positive(config,"maximumJournalBytes")>=stateBytes)
+        config.getJSONArray("protectedGroups")
+        config.getJSONArray("derivatives")
+        config.getJSONObject("graphAcquisition")
+        val corpora=config.getJSONObject("corpora")
+        val bindings=j.getJSONObject("preparedBindings")
+        require(corpora.length() in 1..64&&corpora.keys().asSequence().toSet()==bindings.keys().asSequence().toSet()){
+            "Every granted Nexus corpus needs its exact completed observed admission"
+        }
+        for(name in corpora.keys()){
+            val declaration=corpora.getJSONObject(name)
+            require(name.isNotBlank()&&name.length<=256&&declaration.getString("kind")=="nexus-snapshot")
+            require(!declaration.has("source")&&!declaration.has("count")&&!declaration.has("indexDigest")){
+                "Nexus source pins must come from the retained native admission"
+            }
+            require(declaration.getString("rightsReceipt").isNotBlank()&&declaration.getJSONArray("preparations").length()>0)
+            val purposes=declaration.getJSONArray("purposes")
+            require((0 until purposes.length()).any{purposes.getString(it)=="train_owned_candidate"})
+            require(declaration.getLong("notBefore")<=System.currentTimeMillis()/1000&&declaration.getLong("expires")>System.currentTimeMillis()/1000)
+            val binding=bindings.getJSONObject(name)
+            require(binding.keys().asSequence().toSet()==setOf("jobId","inventoryId","snapshotId","selectionDigest","selectionCount","snapshotRevision"))
+            require(hash.matches(binding.getString("selectionDigest"))&&positive(binding,"selectionCount")>0)
+        }
+        val page=positive(j,"pageSize");val chunk=positive(j,"sourceChunkBytes")
+        val originals=positive(j,"maximumOpenOriginals")
+        require(page<=512&&chunk>=4096&&originals<=64)
+        return Grant(trust,namespace,revision,config,bindings,job,j.getJSONObject("request"),page.toInt(),
+            chunk,positive(j,"maximumOriginalCacheBytes"),positive(j,"maximumOriginalReadWork"),originals.toInt())
+    }
+    fun frontiers(c:Context,g:Grant):JSONObject{
+        val owner=NexusPartnerBridge.embeddedOwner(c)
+        val result=JSONObject()
+        for(name in g.bindings.keys()){
+            val binding=g.bindings.getJSONObject(name)
+            val record=NexusNativePreparation.read(c,binding.getString("jobId"))?:throw IOException("Prepared source unavailable: "+name)
+            require(record.getString("state")=="prepared"){"Evidence preparation is not complete: "+name}
+            NexusCorpusConsent.requireScope(c,owner,record.getString("collection"))
+            val f=record.getJSONObject("frontier")
+            val inventory=f.getJSONObject("inventory")
+            val admission=f.getJSONObject("admission")
+            require(f.getString("protocol")=="asterion.embedded-selection-frontier/1"&&f.getBoolean("complete")&&
+                f.getString("stage")=="selection-admitted"&&!f.getBoolean("intelligenceExecuted")&&
+                inventory.getString("inventoryId")==binding.getString("inventoryId")&&
+                f.getString("snapshotId")==binding.getString("snapshotId")&&
+                admission.getString("digest")==binding.getString("selectionDigest")&&
+                admission.getLong("count")==binding.getLong("selectionCount")&&
+                admission.getString("revision")==binding.getString("snapshotRevision")){
+                "Prepared evidence differs from the exact owner learning grant: "+name
+            }
+            result.put(name,f)
+        }
+        return result
+    }
+    fun importWorking(c:Context,uri:Uri,g:Grant,s:CancellationSignal)=
+        NexusNativeMigration.importWorkingPackage(c,uri,"E09",g.namespace,g.revision,g.trust,s)
+
+    /** Only the typed upstream acquisition methods are available here. Each
+     * activation reopens the signed source and the actual retained index;
+     * interruption does not start a different population or job. */
+    fun operation(c:Context,file:File,g:Grant,key:Uri,dependencies:List<Uri>,operation:String,
+                  signal:CancellationSignal):JSONObject{
+        require(operation in setOf("start","advance","inspect","candidate","cancel"))
+        val target=file.canonicalFile
+        require(target.parentFile==File(c.filesDir,"asterion-documents").canonicalFile&&target.isFile)
+        val prepared=frontiers(c,g)
+        NexusNativeHost.initialize(c)
+        return NexusNativeMigration.pinned(c,key,signal,32){keyPath->
+            require(keyPath.length()==32L){"Exact owner signing key required"}
+            val owner=NexusPartnerBridge.embeddedOwner(c)
+            val work=File(c.noBackupFilesDir,"asterion-native-acquisition-work/"+g.revision).canonicalFile
+            check(work.isDirectory||work.mkdirs()||work.isDirectory)
+            val config=JSONObject(g.configuration.toString()).put("journal",work.path)
+            val runtimeOptions=NexusNativeTaskOptions.durable(c,g.revision,g.trust)
+                .put("taskGrant",false).put("executionAuthorized",false).put("acquisition",config)
+            val options=JSONObject(g.trust.trust.toString()).put("compute",true).put("edit",true)
+                .put("revision",g.revision).put("signingKeyFile",keyPath.path).put("taskRuntime",runtimeOptions)
+            NexusNativeTaskOptions.DependencyPins.open(c,dependencies,signal).use{pins->
+                if(dependencies.isNotEmpty())options.put("dependencies",pins.bindings)
+                NexusCorpusClient.embedded(c).use{client->
+                    NexusCorpusStore(c,File(c.filesDir,"asterion-native-acquisition.sqlite"),METADATA_BYTES).use{store->
+                        NexusAcquisition.openPreparedEmbedded(target,options,client,store,prepared,
+                            owner.pkg,owner.signer,g.pageSize,g.chunkBytes,g.cacheBytes,g.readWork,g.originals).use{runtime->
+                            val actual=JSONObject(runtime.request("{\"method\":\"capabilities\"}"))
+                            require(actual.getString("profile")=="E09"&&actual.getString("namespace")==g.namespace&&
+                                actual.getString("revision")==g.revision&&actual.getBoolean("edit")&&actual.getBoolean("compute")){
+                                "Exact signed E09 source and separate construction capability required"
+                            }
+                            signal.throwIfCanceled()
+                            signal.setOnCancelListener(runtime::cancel)
+                            try{
+                                val q=JSONObject().put("method","nativeAcquisition").put("operation",operation).put("job",g.job)
+                                if(operation=="start")q.put("request",g.request)
+                                val result=JSONObject(runtime.request(q.toString()))
+                                if(operation=="candidate"){
+                                    require(result.optString("state")=="unaccepted-native-closure"&&
+                                        result.get("accepted")==false&&result.get("canonicalWrite")==false)
+                                    // Native candidate spans stay in the native durable work.
+                                    // Return only its actual receipt, not a second candidate file.
+                                    result.remove("nativeCandidate")
+                                }
+                                result
+                            }finally{signal.setOnCancelListener(null)}
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

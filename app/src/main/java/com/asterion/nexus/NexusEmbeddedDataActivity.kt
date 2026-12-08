@@ -97,6 +97,7 @@ class NexusEmbeddedDataActivity:ComponentActivity(){
             Row{
                 TextButton(onClick={work{}},enabled=!busy){Text("Refresh")}
                 TextButton(enabled=!busy,onClick={startActivity(android.content.Intent(this@NexusEmbeddedDataActivity,NexusNativeMigrationActivity::class.java))}){Text("Native K07 migration")}
+                TextButton(enabled=!busy,onClick={startActivity(android.content.Intent(this@NexusEmbeddedDataActivity,NexusNativeAcquisitionActivity::class.java))}){Text("Native E09 acquisition")}
             }
             if(busy)LinearProgressIndicator(Modifier.fillMaxWidth())
             if(error.isNotBlank())Text(error,color=MaterialTheme.colorScheme.onSurfaceVariant)
