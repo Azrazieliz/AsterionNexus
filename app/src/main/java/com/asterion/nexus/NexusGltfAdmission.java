@@ -35,6 +35,7 @@ final class NexusGltfAdmission {
                 long start=v.optLong("byteOffset",0),length=v.getLong("byteLength");
                 if(v.getInt("buffer")!=0||start<0||length<=0||start>declared||length>declared-start)throw new IOException("GLB buffer view invalid");
             }
+            NexusGltfStructure.verify(root,b.slice().order(ByteOrder.LITTLE_ENDIAN),declared);
         }catch(IOException e){throw e;}catch(Exception e){throw new IOException("Invalid GLB",e);}
     }
 }

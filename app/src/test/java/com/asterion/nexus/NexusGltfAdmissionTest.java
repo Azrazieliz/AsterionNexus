@@ -30,4 +30,18 @@ public class NexusGltfAdmissionTest {
         byte[] valid=glb(BASE+"}");
         assertThrows(java.io.IOException.class,()->NexusGltfAdmission.verify(java.util.Arrays.copyOf(valid,valid.length-1)));
     }
+    @Test public void rejectsAccessorOverrunAndInvalidHierarchy(){
+        assertThrows(java.io.IOException.class,()->NexusGltfAdmission.verify(glb(BASE+
+            ",\"accessors\":[{\"bufferView\":0,\"componentType\":5126,\"count\":2,\"type\":\"SCALAR\"}]}")));
+        assertThrows(java.io.IOException.class,()->NexusGltfAdmission.verify(glb(BASE+
+            ",\"nodes\":[{\"children\":[1]},{\"children\":[0]}]}")));
+        assertThrows(java.io.IOException.class,()->NexusGltfAdmission.verify(glb(BASE+
+            ",\"nodes\":[{\"children\":[2]},{\"children\":[2]},{}]}")));
+        assertThrows(java.io.IOException.class,()->NexusGltfAdmission.verify(glb(BASE+
+            ",\"images\":[{\"bufferView\":9,\"mimeType\":\"image/png\"}]}")));
+    }
+    @Test public void acceptsBoundedAccessorAndForest()throws Exception{
+        NexusGltfAdmission.verify(glb(BASE+
+            ",\"accessors\":[{\"bufferView\":0,\"componentType\":5126,\"count\":1,\"type\":\"SCALAR\"}],\"nodes\":[{\"children\":[1]},{}],\"scenes\":[{\"nodes\":[0]}],\"scene\":0}"));
+    }
 }
