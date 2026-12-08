@@ -48,6 +48,9 @@ class NexusGltfActivity : Activity() {
     private var scenePrimed=false
     private var renderBackend="unknown"
     private var lastRenderDiagnosticNs=0L
+    private var resourceTree:Uri?=null
+    private var openingGeneration=0
+    private lateinit var chooseFolder:Button
     private val callback=object:Choreographer.FrameCallback {
         override fun doFrame(now:Long) {
             if(!active)return
@@ -124,6 +127,15 @@ class NexusGltfActivity : Activity() {
         chrome.addView(header)
         status=TextView(this).apply{text="Reading model…";setTextColor(0xffcbd1db.toInt());setPadding(16,12,16,12)}
         chrome.addView(status)
+        resourceTree=state?.getString("resourceTree")?.let(Uri::parse)
+        chooseFolder=Button(this).apply{
+            text="Select model folder";visibility=View.GONE
+            setOnClickListener{
+                startActivityForResult(android.content.Intent(android.content.Intent.ACTION_OPEN_DOCUMENT_TREE)
+                    .addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION),913)
+            }
+        }
+        chrome.addView(chooseFolder)
         root.addView(chrome,FrameLayout.LayoutParams(-1,-2,Gravity.TOP))
         androidx.core.view.WindowCompat.setDecorFitsSystemWindows(window,false)
         androidx.core.view.ViewCompat.setOnApplyWindowInsetsListener(root){view,insets->
@@ -133,17 +145,38 @@ class NexusGltfActivity : Activity() {
         }
         setContentView(root)
         androidx.core.view.ViewCompat.requestApplyInsets(root)
+        openModel(uri)
+    }
+    private fun openModel(uri:Uri){
+        val generation=++openingGeneration
+        val selectedTree=resourceTree
+        chooseFolder.visibility=View.GONE
+        status.text="Reading model resources…"
         worker.execute {
             val result=runCatching {
-                val glb=NexusGltfSources.load(applicationContext,uri)
+                val glb=NexusGltfSources.load(applicationContext,uri,selectedTree)
                 NexusGltfAdmission.verify(glb)
                 ByteBuffer.allocateDirect(glb.size).apply{put(glb);flip()}
             }
             runOnUiThread {
-                if(isDestroyed||isFinishing)return@runOnUiThread
+                if(isDestroyed||isFinishing||generation!=openingGeneration)return@runOnUiThread
                 result.onSuccess{buffer->runCatching{showModel(buffer)}.onFailure{status.text="Model unavailable: "+it.message}}
-                    .onFailure{status.text="Model unavailable: "+it.message}
+                    .onFailure{
+                        status.text="Model unavailable: "+it.message
+                        if(uri.authority!=com.openlocal.office.core.FgTeraboxDocumentsProvider.AUTHORITY&&
+                            (it is NexusGltfEmbedded.MissingResource||selectedTree!=null))
+                            chooseFolder.visibility=View.VISIBLE
+                    }
             }
+        }
+    }
+    @Deprecated("Android activity result callback")
+    override fun onActivityResult(requestCode:Int,resultCode:Int,data:android.content.Intent?){
+        super.onActivityResult(requestCode,resultCode,data)
+        if(requestCode==913&&resultCode==RESULT_OK){
+            val tree=data?.data?:return
+            resourceTree=tree
+            intent.data?.let(::openModel)
         }
     }
     private fun showModel(buffer:ByteBuffer) {
@@ -303,6 +336,7 @@ class NexusGltfActivity : Activity() {
         super.onSaveInstanceState(state)
         state.putInt("animation",animation);state.putFloat("elapsed",elapsed)
         state.putBoolean("playing",playing);state.putBoolean("chrome",chromeVisible)
+        resourceTree?.let{state.putString("resourceTree",it.toString())}
     }
     private var lifecycleActive=false
     private fun startFrames(){if(viewer!=null&&!active){active=true;previous=0;Choreographer.getInstance().postFrameCallback(callback)}}

@@ -39,19 +39,19 @@ internal object NexusGltfSources {
         checkCancelled();return out.toByteArray()
     }
 
-    fun load(context:Context,uri:Uri):ByteArray{
+    fun load(context:Context,uri:Uri,chosenTree:Uri?=null):ByteArray{
         if(uri.authority!=FgTeraboxDocumentsProvider.AUTHORITY){
-            // A single external Android content URI does not grant access
-            // to sibling documents. Embedded models and packages still work.
-            return NexusGltfBundle.normalize(read(context,uri,LIMIT))
+            return NexusGltfLocalSources.load(context,uri,chosenTree,::read)
         }
         val selected=FgTeraboxDocumentsProvider.scopedFile(uri)
         val root=selected.path.substringBeforeLast('/',"").ifEmpty{"/"}
         val model=selected.path.substringAfterLast('/')
         val pins=linkedMapOf<String,NexusCloudOperations.Remote>()
+        val resources=hashMapOf<String,ByteArray>()
         var retained=0
         fun fetch(path:String,expected:Long=-1,dependency:Boolean=false):ByteArray{
             checkCancelled()
+            resources[path]?.let{return it}
             val pin=NexusCloudOperations.inspect(context,selected.scope,path)
             require(expected<0||pin.bytes==expected){"Selected model extent changed"}
             require(!dependency||pin.md5.matches(Regex("[0-9a-f]{32}"))){"Model dependency has no stable checksum"}
@@ -62,6 +62,7 @@ internal object NexusGltfSources {
             val previous=pins.put(path,pin)
             require(previous==null||previous==pin){"Model dependency changed during opening"}
             retained=Math.addExact(retained,actual.size)
+            resources[path]=actual
             return actual
         }
         val bytes=fetch(selected.path,selected.size)

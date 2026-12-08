@@ -16,8 +16,11 @@ final class NexusGltfEmbedded {
         try{return Base64.getDecoder().decode(uri.substring(prefix.length()));}
         catch(IllegalArgumentException ex){throw new IOException("Malformed embedded resource",ex);}
     }
+    static final class MissingResource extends IOException {
+        MissingResource(){super("Select the directory containing the model and its relative resources");}
+    }
     private static byte[] external(Resource resource,String uri)throws IOException{
-        if(resource==null)throw new IOException("External resource missing; open a .gltf.zip package");
+        if(resource==null)throw new MissingResource();
         return resource.read(uri);
     }
     private static void pad(ByteArrayOutputStream out)throws IOException{
@@ -31,9 +34,37 @@ final class NexusGltfEmbedded {
     static byte[] asGlb(byte[] input)throws IOException{return asGlb(input,null);}
     static byte[] asGlb(byte[] input,Resource resource)throws IOException{
         if(input.length<4||input.length>LIMIT)throw new IOException("Model size invalid");
-        if(ByteBuffer.wrap(input).order(ByteOrder.LITTLE_ENDIAN).getInt()==0x46546c67)return input;
         try{
-            JSONObject root=new JSONObject(new String(input,StandardCharsets.UTF_8));
+            JSONObject root;
+            byte[] embedded=null;
+            ByteBuffer source=ByteBuffer.wrap(input).order(ByteOrder.LITTLE_ENDIAN);
+            if(source.getInt(0)==0x46546c67){
+                if(source.remaining()<20||source.getInt()!=0x46546c67||source.getInt()!=2||source.getInt()!=input.length)
+                    throw new IOException("Invalid GLB header");
+                int length=source.getInt(),tag=source.getInt();
+                if(tag!=0x4e4f534a||length<=0||length>JSON_LIMIT||length%4!=0||length>source.remaining())
+                    throw new IOException("Invalid GLB JSON");
+                byte[] json=new byte[length];source.get(json);
+                root=new JSONObject(new String(json,StandardCharsets.UTF_8));
+                if(source.remaining()>0){
+                    if(source.remaining()<8)throw new IOException("Incomplete GLB binary chunk");
+                    length=source.getInt();tag=source.getInt();
+                    if(tag!=0x004e4942||length<=0||length%4!=0||length!=source.remaining())
+                        throw new IOException("Invalid GLB binary chunk");
+                    embedded=new byte[length];source.get(embedded);
+                }
+                boolean external=false;
+                for(String field:new String[]{"buffers","images"}){
+                    JSONArray list=root.optJSONArray(field);
+                    if(list!=null)for(int i=0;i<list.length();i++)external|=list.getJSONObject(i).has("uri");
+                }
+                // Do not rewrite an already self-contained native GLB or
+                // its extension-specific resources.
+                if(!external)return input;
+            }else{
+                if(input.length>JSON_LIMIT)throw new IOException("glTF JSON exceeds budget");
+                root=new JSONObject(new String(input,StandardCharsets.UTF_8));
+            }
             if(!"2.0".equals(root.getJSONObject("asset").getString("version")))throw new IOException("Unsupported glTF version");
             JSONArray buffers=root.getJSONArray("buffers"),views=root.optJSONArray("bufferViews");
             if(buffers.length()<1||buffers.length()>128)throw new IOException("Buffer count invalid");
@@ -42,9 +73,17 @@ final class NexusGltfEmbedded {
             int[] offsets=new int[buffers.length()],lengths=new int[buffers.length()];
             for(int i=0;i<buffers.length();i++){
                 JSONObject b=buffers.getJSONObject(i);
-                String uri=b.getString("uri");
-                String prefix=uri.startsWith("data:application/gltf-buffer;base64,")?"data:application/gltf-buffer;base64,":"data:application/octet-stream;base64,";
-                byte[] bytes=uri.startsWith("data:")?data(uri,prefix):external(resource,uri);
+                byte[] bytes;
+                if(!b.has("uri")){
+                    int declared=b.getInt("byteLength");
+                    if(i!=0||embedded==null||declared<=0||declared>embedded.length||embedded.length-declared>3)
+                        throw new IOException("Invalid embedded GLB buffer");
+                    bytes=java.util.Arrays.copyOf(embedded,declared);
+                }else{
+                    String uri=b.getString("uri");
+                    String prefix=uri.startsWith("data:application/gltf-buffer;base64,")?"data:application/gltf-buffer;base64,":"data:application/octet-stream;base64,";
+                    bytes=uri.startsWith("data:")?data(uri,prefix):external(resource,uri);
+                }
                 if(bytes.length<=0||bytes.length!=b.getInt("byteLength"))throw new IOException("Embedded buffer length mismatch");
                 offsets[i]=bin.size();lengths[i]=bytes.length;append(bin,bytes);
             }
