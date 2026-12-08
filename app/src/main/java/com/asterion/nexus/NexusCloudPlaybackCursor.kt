@@ -52,18 +52,13 @@ data class NexusCloudPlaybackCursor(
                 Page(rows,nextPage(next!=null,next.orEmpty(),""))
             }
         }else{
-            // A cached boundary is sufficient for a fully retained continuation.
-            // Crossing from retained offsets to fresh provider offsets requires
-            // rechecking the real boundary against the selected browsing window.
-            val cachedPrevious=client.cachedDirectoryPage(folder,page-1,true)
-            var raw=client.cachedDirectoryPage(folder,page,true)
-            if(cachedPrevious==null||providerFingerprint(folder,cachedPrevious)!=boundary||raw==null){
-                val previous=client.refreshDirectoryPage(folder,page-1)
-                if(providerFingerprint(folder,previous)!=boundary)
-                    throw IOException("Folder contents changed; reopen the folder to continue in the new order")
-                raw=client.refreshDirectoryPage(folder,page)
-            }
-            val rows=checkNotNull(raw)
+            // An unversioned provider offset is not a retained catalogue
+            // generation. Check the actual previous boundary even when a
+            // stale page exists on disk, then read the current continuation.
+            val previous=client.refreshDirectoryPage(folder,page-1)
+            if(providerFingerprint(folder,previous)!=boundary)
+                throw IOException("Folder contents changed; reopen the folder to continue in the new order")
+            val rows=client.refreshDirectoryPage(folder,page)
             val fingerprint=providerFingerprint(folder,rows)
             val items=buildList{
                 for(i in 0 until rows.length()){

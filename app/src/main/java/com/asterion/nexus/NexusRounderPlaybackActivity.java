@@ -74,14 +74,15 @@ public final class NexusRounderPlaybackActivity extends Activity {
         boolean restored=false;
         if(state!=null){
             String identity=state.getString("queue_identity");
-            if(identity!=null){
-                for(int i=0;i<queue.size();i++)if(identity.equals(queue.get(i).identity())){
+            String savedUri=state.getString("queue_uri");
+            if(identity!=null&&savedUri!=null){
+                for(int i=0;i<queue.size();i++)if(identity.equals(queue.get(i).identity())&&
+                    savedUri.equals(queue.get(i).uri().toString())){
                     index=i;restored=true;break;
                 }
                 // Cache pressure may evict an extended queue between process
                 // death and recreation. Never apply its offset to another file.
                 if(!restored){
-                    String savedUri=state.getString("queue_uri");
                     String savedMime=state.getString("queue_mime");
                     String savedName=state.getString("queue_name");
                     if(savedUri!=null&&savedMime!=null&&savedName!=null&&
@@ -93,10 +94,10 @@ public final class NexusRounderPlaybackActivity extends Activity {
                         }
                     }
                 }
-            }else{
-                int saved=state.getInt("queue_position",first);
-                if(saved>=0&&saved<queue.size()){index=saved;restored=true;}
             }
+            // Position alone cannot identify an item in a regenerated queue.
+            // Legacy state without a source binding opens the original anchor
+            // using its independently validated durable progress instead.
         }
         long position=restored?state.getLong("playback_position",-1L):intent.getLongExtra("nexus_position_ms",-1L);
         String savedRevision=restored?state.getString("playback_revision"):null;

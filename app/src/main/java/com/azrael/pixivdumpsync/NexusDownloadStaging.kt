@@ -57,16 +57,47 @@ internal object NexusDownloadStaging {
     }
 
     fun commitVerified(context: Context, manager: DownloadManager, request: DirectRetryVault.Request, length: Long) {
-        val uri = manager.getUriForDownloadedFile(request.id)
-            ?: throw IOException("Verified temporary download unavailable")
+        if(length<=0L||manager.getUriForDownloadedFile(request.id)==null)
+            throw IOException("Verified temporary download unavailable")
         val extension = request.name.substringAfterLast('.', "").lowercase(java.util.Locale.ROOT)
         val mime = com.azrael.galleryflow.AdaptiveFileFormat.fromName(request.name)?.mime
             ?:MimeTypeMap.getSingleton().getMimeTypeFromExtension(extension) ?: "application/octet-stream"
-        context.contentResolver.openInputStream(uri)?.use { input ->
-            NexusCloudPublication.stage(
-                context, input, request.name, mime, CloudOriginalRouting.category(request.folder),
-                request.url, length, requestedUploadScope = request.uploadScope
-            )
-        } ?: throw IOException("Temporary download cannot be opened")
+        // The downloaded file is already a private staging object. Verify
+        // the pinned descriptor directly; never copy it to a second catalog.
+        manager.openDownloadedFile(request.id).use { descriptor ->
+            val file=java.io.File("/proc/self/fd/"+descriptor.fd)
+            if(descriptor.statSize!=length||file.length()!=length)
+                throw IOException("Temporary download extent changed")
+            val format=com.azrael.galleryflow.AdaptiveFileFormat.fromName(request.name)
+            when{
+                format!=null->format.verifyFile(file)
+                extension in setOf("zip","rar","7z")->com.azrael.galleryflow.AdaptiveArchiveIntegrity.verify(file)
+                mime.startsWith("image/")->{
+                    val bounds=android.graphics.BitmapFactory.Options().apply{inJustDecodeBounds=true}
+                    android.graphics.BitmapFactory.decodeFile(file.path,bounds)
+                    if(bounds.outWidth<=0||bounds.outHeight<=0)throw IOException("Downloaded image is not decodable")
+                    android.graphics.ImageDecoder.decodeBitmap(android.graphics.ImageDecoder.createSource(file)){decoder,_,_->
+                        decoder.allocator=android.graphics.ImageDecoder.ALLOCATOR_SOFTWARE
+                        decoder.setTargetSampleSize(Integer.highestOneBit((maxOf(bounds.outWidth,bounds.outHeight)/512).coerceAtLeast(1)))
+                        decoder.setOnPartialImageListener{false}
+                    }.recycle()
+                }
+                mime.startsWith("video/")->{
+                    val media=android.media.MediaMetadataRetriever()
+                    try{
+                        media.setDataSource(descriptor.fileDescriptor)
+                        if((media.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull()?:0)<=0||
+                            (media.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull()?:0)<=0)
+                            throw IOException("Downloaded video has no playable video track")
+                    }finally{media.release()}
+                }
+            }
+            java.io.FileInputStream(file).use { input ->
+                NexusCloudPublication.stage(
+                    context,input,request.name,mime,CloudOriginalRouting.category(request.folder),
+                    request.url,length,requestedUploadScope=request.uploadScope
+                )
+            }
+        }
     }
 }

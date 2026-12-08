@@ -155,13 +155,26 @@ internal object NexusMediaPreviews {
             return bitmap
         }
         val file = if(uri.scheme=="file")uri.path?.let(::File) else null
-        val localRevision=if(file?.isFile==true) "${file.length()}:${file.lastModified()}" else version
-        val identity=com.openlocal.office.core.FgDerivedPreviewCache.identity("local-still",uri.toString(),localRevision)
-        return com.openlocal.office.core.FgDerivedPreviewCache.load(context,identity) {
-            com.openlocal.office.core.FgDerivedPreviewCache.Produced(
-                FgRounderOriginalPreviews.decodePreviewSource(ImageDecoder.createSource(context.contentResolver,uri)),
-                file?.isFile==true||version!=uri.toString())
+        fun revision():String?{
+            if(file?.isFile==true)return file.takeIf{it.lastModified()>0}?.let{"${it.length()}:${it.lastModified()}"}
+            if(uri.authority==context.packageName+".library")return uri.toString()
+            return NexusDeviceRevision.read(context,uri)?.identity()
         }
+        val localRevision=revision()
+        fun decode()=FgRounderOriginalPreviews.decodePreviewSource(ImageDecoder.createSource(context.contentResolver,uri))
+        // A URI is a location, not a revision. Do not retain decoded pixels
+        // for arbitrary mutable documents without an authoritative revision.
+        if(localRevision==null)return decode()
+        fun confirm(){if(revision()!=localRevision)throw java.io.IOException("Preview source changed")}
+        val identity=com.openlocal.office.core.FgDerivedPreviewCache.identity("local-still",uri.toString(),localRevision)
+        confirm()
+        val image=com.openlocal.office.core.FgDerivedPreviewCache.load(context,identity) {
+            val bitmap=decode()
+            try{confirm()}catch(failure:Exception){bitmap.recycle();throw failure}
+            com.openlocal.office.core.FgDerivedPreviewCache.Produced(bitmap,true)
+        }
+        confirm()
+        return image
     }
 }
 

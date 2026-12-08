@@ -117,7 +117,7 @@ internal fun NexusLibraryHome(
     val recommendations by produceState(emptyList<AsterionContentSuggestions.Pick>(),refresh,resumeEpoch,showRecommendations,suggestionEpoch){
         value=if(!showRecommendations)emptyList() else try{
             kotlinx.coroutines.runInterruptible(Dispatchers.IO){
-                AsterionContentSuggestions.homeRecommendations(activity).filter{!it.preview.isNullOrBlank()}.take(6)
+                AsterionContentSuggestions.homeRecommendations(activity).distinctBy{it.url}.take(6)
             }
         }catch(cancelled:CancellationException){throw cancelled}catch(_:Exception){emptyList()}
     }
@@ -134,6 +134,7 @@ internal fun NexusLibraryHome(
         }catch(cancelled:CancellationException){throw cancelled}
         catch(_:Exception){value=null;assemblyUnavailable=true}
     }
+    var downloadActivityUnavailable by remember{mutableStateOf(false)}
     val downloadActivity by produceState<Map<String,com.azrael.pixivdumpsync.UnifiedDownloadsUi.NexusQueueTotals>>(emptyMap(),refresh,resumeEpoch){
         // Coalesce the existing cross-process invalidation signal rather than
         // rebuild Home at every transfer byte checkpoint.
@@ -144,11 +145,17 @@ internal fun NexusLibraryHome(
         try{
             runCatching{activity.contentResolver.registerContentObserver(
                 com.azrael.pixivdumpsync.DownloadStateSignals.uri(activity),false,observer)}
+            // Also refresh periodically while Home is composed: a provider
+            // observer failure or missed cross-process notification must not
+            // leave a stale or falsely empty Downloads card indefinitely.
             updates.trySend(Unit)
-            for(signal in updates){
-                value=try{
-                    kotlinx.coroutines.runInterruptible(Dispatchers.IO){com.azrael.pixivdumpsync.UnifiedDownloadsUi.totalsForNexus(activity)}
-                }catch(cancelled:CancellationException){throw cancelled}catch(_:Exception){emptyMap()}
+            while(true){
+                kotlinx.coroutines.withTimeoutOrNull(15000L){updates.receive()}
+                try{
+                    value=kotlinx.coroutines.runInterruptible(Dispatchers.IO){com.azrael.pixivdumpsync.UnifiedDownloadsUi.totalsForNexus(activity)}
+                    downloadActivityUnavailable=false
+                }catch(cancelled:CancellationException){throw cancelled}
+                catch(_:Exception){downloadActivityUnavailable=true}
                 kotlinx.coroutines.delay(2000L)
             }
         }finally{
@@ -386,7 +393,10 @@ internal fun NexusLibraryHome(
         val active=downloadActivity.values.sumOf{it.active}
         val queued=downloadActivity.values.sumOf{it.queued}
         val paused=downloadActivity.values.sumOf{it.paused+it.held}
-        if(active+queued+paused>0)item(key="download-activity"){
+        if(downloadActivityUnavailable)item(key="download-unavailable"){
+            TextButton(onClick={onRoute("Transfers")}){Text("Download status unavailable — open queue")}
+        }
+        if(!downloadActivityUnavailable&&active+queued+paused>0)item(key="download-activity"){
             Surface(Modifier.fillMaxWidth().clickable{onRoute("Transfers")},color=NexusVisual.panel,shape=RoundedCornerShape(10.dp)){
                 Row(Modifier.padding(12.dp),verticalAlignment=Alignment.CenterVertically){
                     Column(Modifier.weight(1f)){

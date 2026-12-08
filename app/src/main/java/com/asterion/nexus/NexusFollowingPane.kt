@@ -37,6 +37,14 @@ internal fun NexusFollowingPane(area:String,onManageSpecialist:((String)->Unit)?
     val providers=linkedMapOf("ARTWORK" to "Pixiv","X" to "X","COMICS" to "Comic series",
         "COSPLAY" to "Gallery creators","CREATORS" to "Creator archives","PERFORMERS" to "Tracked names and profiles","KOIKATSU" to "Character assets")
     var refresh by remember{mutableIntStateOf(0)}
+    val lifecycle=androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
+    DisposableEffect(lifecycle){
+        val observer=androidx.lifecycle.LifecycleEventObserver{_,event->
+            if(event==androidx.lifecycle.Lifecycle.Event.ON_RESUME)refresh++
+        }
+        lifecycle.addObserver(observer)
+        onDispose{lifecycle.removeObserver(observer)}
+    }
     var message by remember{mutableStateOf("")}
     var search by rememberSaveable{mutableStateOf("")}
     var selectedProvider by rememberSaveable(area){mutableStateOf(if(area=="ALL")"ALL" else area)}
@@ -231,6 +239,12 @@ internal fun NexusFollowingPane(area:String,onManageSpecialist:((String)->Unit)?
                 Text("Accounts and specialist workflows are separate from followed creators.",
                     color=NexusVisual.muted,style=MaterialTheme.typography.bodySmall)
                 TextButton(onClick={open{manage("ARTWORK")}}){Text("Pixiv account")}
+                // Reuse the authorized, cancellable account-list importer.
+                // This does not start image acquisition or replace old follows.
+                AndroidView(factory={context->LinearLayout(context).apply{
+                    orientation=LinearLayout.VERTICAL
+                    PixivUnifiedFeatures.importControl(a,this){refresh++}
+                }},modifier=Modifier.fillMaxWidth())
                 TextButton(enabled=!busy,onClick={open{runAction{pixivSync(SyncMode.LIVE)}}}){
                     Text("Sync new Pixiv works")
                 }

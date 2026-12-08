@@ -586,7 +586,9 @@ internal object NexusOriginalImage {
         @Synchronized fun <T> withSource(read:(ImageDecoder.Source)->T):T{
             check(!closed){"Original viewer is closed"}
             authorized()
-            return read(source)
+            val result=read(source)
+            authorized()
+            return result
         }
         @Synchronized override fun close(){
             if(closed)return
@@ -600,67 +602,86 @@ internal object NexusOriginalImage {
         openDecoders.acquire()
         try{return open(context,uri,viewport)}finally{openDecoders.release()}
     }
+    private data class CloudRevision(val account:String,val path:String,val id:Long,val bytes:Long,
+                                     val modified:Long,val md5:String)
+    private fun cloudRevision(client:FgTeraboxClient,scope:String,path:String,hint:Long):CloudRevision{
+        client.requireScope(scope)
+        val data=client.fileDetails(path)
+        val id=data.optLong("fs_id",-1)
+        val bytes=data.optLong("size",-1)
+        val modified=data.optLong("server_mtime",-1)
+        val md5=data.optString("md5").lowercase(java.util.Locale.ROOT)
+            .takeIf{it.matches(Regex("[0-9a-f]{32}"))}.orEmpty()
+        if(data.optString("path")!=path||data.optInt("isdir",0)!=0||id<=0||bytes<=0||
+            (hint>=0&&bytes!=hint)||(modified<=0&&md5.isEmpty()))
+            throw IOException("Selected original has no matching file revision")
+        client.requireScope(scope)
+        return CloudRevision(scope,path,id,bytes,modified,md5)
+    }
     private fun open(context:android.content.Context,uri:Uri,viewport:IntSize):Decoded{
         val source=ImageDecoder.createSource(context.contentResolver,uri)
-        // The selected scoped image normally needs all of its encoded bytes
-        // for full decode anyway. Stream it once into the EXISTING bounded
-        // temporary source slot, verify the provider digest, and reuse that
-        // exact source for native zoom crops instead of replaying remote ranges.
-        // Large originals retain the existing ranged path.
-        if(uri.authority==FgTeraboxDocumentsProvider.AUTHORITY){
-            val scoped=runCatching{FgTeraboxDocumentsProvider.scopedFile(uri)}.getOrNull()
-            if(scoped!=null&&scoped.size in 1L..com.openlocal.office.core.FgRounderOriginalPreviews.MAX_ORIGINAL_PREVIEW_BYTES){
-                val remote=NexusCloudIdentity.selected(context,uri,requireChecksum=false)
-                if(remote.md5.isNotEmpty()){
-                    val client=FgTeraboxClient.forScope(context,remote.account)
-                    client.requireScope(remote.account)
-                    val digest=java.security.MessageDigest.getInstance("MD5")
-                    val lease=client.openRangeStream(remote.path,0).use{input->
-                        val checked=object:java.io.FilterInputStream(input){
-                            override fun read(bytes:ByteArray,offset:Int,length:Int):Int{
-                                client.requireScope(remote.account)
-                                return super.read(bytes,offset,length)
-                            }
-                        }
-                        java.security.DigestInputStream(checked,digest).use{
-                            com.openlocal.office.core.FgRounderOriginalPreviews.stageOriginal(context,it,remote.bytes)
-                        }
+        if(uri.authority!=FgTeraboxDocumentsProvider.AUTHORITY){
+            val revision=NexusDeviceRevision.read(context,uri)
+            fun confirm(){
+                if(revision!=null&&NexusDeviceRevision.read(context,uri)!=revision)
+                    throw IOException("Selected device original changed")
+            }
+            confirm()
+            val decoded=decode(source,viewport)
+            confirm()
+            return Decoded(decoded.drawable,decoded.width,decoded.height,decoded.source,authorized={confirm()})
+        }
+        // Pin both modern scoped and retained legacy documents to the real
+        // provider account, object ID, size, revision and checksum (if exposed).
+        val client=FgTeraboxDocumentsProvider.clientForUri(context,uri)
+        val scope=client.metadataScope()
+        val path=FgTeraboxDocumentsProvider.cloudPath(uri)
+        val hint=FgTeraboxDocumentsProvider.sizeHint(uri)
+        val selected=cloudRevision(client,scope,path,hint)
+        fun confirm(){
+            if(cloudRevision(client,scope,path,hint)!=selected)
+                throw IOException("Selected cloud original changed")
+        }
+        fun stage():Decoded{
+            confirm()
+            val digest=java.security.MessageDigest.getInstance("MD5")
+            val lease=client.openRangeStream(path,0,selected.bytes).use{input->
+                val checked=object:java.io.FilterInputStream(input){
+                    override fun read(bytes:ByteArray,offset:Int,length:Int):Int{
+                        client.requireScope(scope)
+                        if(Thread.currentThread().isInterrupted)throw java.io.InterruptedIOException()
+                        return super.read(bytes,offset,length)
                     }
-                    try{
-                        val actual=digest.digest().joinToString(""){"%02x".format(it.toInt() and 255)}
-                        check(actual==remote.md5){"Original image checksum mismatch"}
-                        check(NexusCloudIdentity.selected(context,uri)==remote){"Original image changed during opening"}
-                        val decoded=decode(lease.source(),viewport)
-                        client.requireScope(remote.account)
-                        return Decoded(decoded.drawable,decoded.width,decoded.height,decoded.source,lease){
-                            client.requireScope(remote.account)
-                        }
-                    }catch(problem:Throwable){lease.close();throw problem}
+                }
+                java.security.DigestInputStream(checked,digest).use{
+                    com.openlocal.office.core.FgRounderOriginalPreviews.stageOriginal(context,it,selected.bytes)
                 }
             }
-        }
-        try{
-            return decode(source,viewport)
-        }catch(failure:IOException){
-            // Prefer ranged originals of any supported size. Only a provider
-            // fallback occupies a bounded source slot shared with previews.
-            if(uri.authority!=FgTeraboxDocumentsProvider.AUTHORITY||Thread.currentThread().isInterrupted)throw failure
-            val client=FgTeraboxDocumentsProvider.clientForUri(context,uri)
-            val scope=client.metadataScope()
-            val path=FgTeraboxDocumentsProvider.cloudPath(uri)
-            val sizeHint=FgTeraboxDocumentsProvider.sizeHint(uri)
-            val size=if(sizeHint>=0)sizeHint else client.fileDetails(path).optLong("size",-1)
-            if(size>com.openlocal.office.core.FgRounderOriginalPreviews.MAX_ORIGINAL_PREVIEW_BYTES)
-                throw IOException("Original requires ranged access; 64 MiB temporary decoder limit exceeded",failure)
-            client.requireScope(scope)
-            val lease=client.open(path).use{com.openlocal.office.core.FgRounderOriginalPreviews.stageOriginal(context,it,size)}
             try{
-                client.requireScope(scope)
+                if(selected.md5.isNotEmpty()){
+                    val actual=digest.digest().joinToString(""){"%02x".format(it.toInt() and 255)}
+                    if(actual!=selected.md5)throw IOException("Original image checksum mismatch")
+                }
+                confirm()
                 val decoded=decode(lease.source(),viewport)
                 client.requireScope(scope)
-                return Decoded(decoded.drawable,decoded.width,decoded.height,decoded.source,lease){client.requireScope(scope)}
+                // The retained bounded private source is now independent of
+                // subsequent provider changes, but never of account revocation.
+                return Decoded(decoded.drawable,decoded.width,decoded.height,decoded.source,lease){
+                    client.requireScope(scope)
+                }
             }catch(problem:Throwable){lease.close();throw problem}
         }
+        val bounded=selected.bytes<=com.openlocal.office.core.FgRounderOriginalPreviews.MAX_ORIGINAL_PREVIEW_BYTES
+        if(bounded&&selected.md5.isNotEmpty())return stage()
+        val decoded=try{decode(source,viewport)}catch(failure:IOException){
+            if(!bounded||Thread.currentThread().isInterrupted)throw failure
+            return stage()
+        }
+        confirm()
+        // Each live ranged zoom checks before AND after reading. A changed
+        // original must never contribute pixels to the previous selection.
+        return Decoded(decoded.drawable,decoded.width,decoded.height,decoded.source,authorized={confirm()})
     }
 
     private fun decode(input:ImageDecoder.Source,viewport:IntSize):Decoded{
