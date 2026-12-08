@@ -34,17 +34,15 @@ internal object NexusCorpusPartition {
         }
         return values
     }
-    private fun relationRevision(db:SQLiteDatabase):String{
-        fun version(table:String)=db.rawQuery("SELECT COUNT(*),COALESCE(MAX(created_at),0) FROM "+table,null).use{
-            it.moveToFirst();it.getLong(0).toString()+":"+it.getLong(1)
-        }
-        return version("content_relations")+":"+
-            if(NexusCorpusEvidence.pdfReceiptsAvailable(db))version("pdf_source_receipts") else "none"
-    }
+    private fun relationRevision(db:SQLiteDatabase):String=NexusRelationRevision.stamp(db)
     fun assertCurrent(c:Context,stamp:Stamp){
         P.require(NexusCorpusEvidence.revision(c)==stamp.evidence,"STALE","Owner source assertions changed after partition audit")
         NexusRegistry(c).corpusReadDatabase().use{registry->
-            P.require(relationRevision(registry)==stamp.relations,"STALE","Source derivative graph changed after partition audit")
+            if(android.os.Build.VERSION.SDK_INT>=35)registry.beginTransactionReadOnly()
+            else registry.beginTransactionNonExclusive()
+            try{
+                P.require(relationRevision(registry)==stamp.relations,"STALE","Source derivative graph changed after partition audit")
+            }finally{registry.endTransaction()}
         }
     }
     private fun transaction(db:SQLiteDatabase,action:()->Unit){

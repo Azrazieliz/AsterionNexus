@@ -37,6 +37,34 @@ object NexusCorpusInteropSimulation{
         check(runCatching{P.root("/Authorized/../Other")}.isFailure)
         status("NEXUS_CORPUS_CURSOR_SCOPE_OK")
         val c=instrumentation.targetContext
+        // Replacing an edge at the same timestamp and population used to
+        // reuse a completed audit. Check legacy reads and the writer epoch.
+        val relationFile=java.io.File.createTempFile("corpus-relation-", ".sqlite",c.cacheDir)
+        try{
+            android.database.sqlite.SQLiteDatabase.openOrCreateDatabase(relationFile,null).use{ graph->
+                graph.execSQL("CREATE TABLE content_relations(output_sha TEXT,source_sha TEXT,kind TEXT,operation TEXT,created_at INTEGER)")
+                graph.execSQL("CREATE TABLE pdf_source_receipts(output_sha TEXT,source_sha TEXT,source_bytes INTEGER,format TEXT,created_at INTEGER)")
+                graph.execSQL("INSERT INTO content_relations VALUES('a','b','derived_from','fixture',10)")
+                val legacy=NexusRelationRevision.stamp(graph)
+                graph.execSQL("UPDATE content_relations SET source_sha='c'")
+                check(legacy!=NexusRelationRevision.stamp(graph))
+                NexusRelationRevision.install(graph)
+                val installed=NexusRelationRevision.stamp(graph)
+                check(installed==NexusRelationRevision.stamp(graph))
+                graph.execSQL("UPDATE content_relations SET source_sha='b'")
+                val changed=NexusRelationRevision.stamp(graph)
+                check(installed!=changed)
+                graph.beginTransaction()
+                try{graph.execSQL("DELETE FROM content_relations")}finally{graph.endTransaction()}
+                check(changed==NexusRelationRevision.stamp(graph))
+                graph.execSQL("INSERT INTO pdf_source_receipts VALUES('a','p',12,'EPUB',10)")
+                val pdf=NexusRelationRevision.stamp(graph)
+                check(pdf!=changed)
+                graph.execSQL("DELETE FROM pdf_source_receipts")
+                check(pdf!=NexusRelationRevision.stamp(graph))
+            }
+        }finally{android.database.sqlite.SQLiteDatabase.deleteDatabase(relationFile)}
+        status("NEXUS_CORPUS_RELATION_REVISION_OK")
         val dbName="corpus-contract-fixture-"+UUID.randomUUID()+".sqlite"
         try{
             LocalDatabase(c,dbName).use{h->
