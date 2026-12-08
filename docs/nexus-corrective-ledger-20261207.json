@@ -3,12 +3,12 @@
   "recorded_date": "2026-12-08",
   "branch": "work/nexus-production-correction-20261206",
   "starting_checkpoint": "7b8e30bccc38824171794af904583e063e34c8f7",
-  "code_candidate": "bc6ef50a6fa6668dfb27fd085acab4eb0952f70e",
+  "code_candidate": "962c094ffa0bfb45fcaaad16c87a7a64807987c0",
   "release_ready": false,
   "completion": false,
   "owner_accepted": false,
   "authority": "Asterion_Nexus_Complete_Corrective_Roadmap.md; newest explicit owner directive controls",
-  "status_note": "Source-only corrective continuation through C83. New owner final native corpus interoperability requirements incorporated. No claim that all A–H requirements are closed.",
+  "status_note": "Source-only corrective continuation through C84. Distinguish exact source-resolved subrequirements from outstanding parent obligations and physical acceptance; no complete A–H closure claimed.",
   "source_registers": [
     {
       "path": "docs/nexus-execution-evidence-20261202.json",
@@ -167,7 +167,8 @@
         "C76",
         "C80",
         "C81",
-        "C82"
+        "C82",
+        "C84"
       ],
       "remaining": "Exact transient native original-verification retry and admitted video/torrent route binding implemented. Actual unrestricted authorized egress, native/OS-service lockdown, TeraBox publication, interruption/retry and RC08 remain outstanding."
     },
@@ -200,7 +201,8 @@
         "C66",
         "C69",
         "C74",
-        "C77"
+        "C77",
+        "C84"
       ],
       "remaining": "Existing Home/navigation corrections retained; shared registered-site catalogue routing and offline translation language controls connected. Remaining Home and action-route/backstack audit plus visual/physical acceptance open."
     },
@@ -307,7 +309,8 @@
         "C65",
         "C73",
         "C80",
-        "C82"
+        "C82",
+        "C84"
       ],
       "remaining": "Native glTF external sibling resources resolved through exact authorized cloud directory and verified resource revisions. Remaining specialist editors, other 3D/import formats, explicit local directory grant, archive variants and native-child runtime integration open."
     },
@@ -1603,6 +1606,24 @@
       ],
       "tests": [],
       "limits": "Audits explicit protected groups against source assertions, duplicate SHA and recorded relation graph only; unknown relationships are not invented. Current assertion and native selection checked; source-only, no execution or qualification."
+    },
+    {
+      "id": "C84",
+      "commit": "962c094ffa0bfb45fcaaad16c87a7a64807987c0",
+      "scope": "Explicit native opening of completed Downloads rows, verified torrent exports and legacy Library selected-location records",
+      "status": "implemented/unverified",
+      "files": [
+        "app/src/main/java/com/asterion/nexus/NexusFileOpen.java",
+        "app/src/main/java/com/asterion/nexus/NexusIncomingFileActivity.kt",
+        "app/src/main/java/com/asterion/nexus/NexusLibraryActivity.java",
+        "app/src/main/java/com/azrael/pixivdumpsync/TorrentVerifiedExport.kt",
+        "app/src/main/java/com/azrael/pixivdumpsync/UnifiedDownloadsUi.kt",
+        "app/src/test/java/com/asterion/nexus/NexusNativeOpeningMimeTest.java"
+      ],
+      "tests": [
+        "NexusNativeOpeningMimeTest.java (authored, not executed)"
+      ],
+      "limits": "These three previously implicit dispatch routes now use one explicit same-app file entry, preserve exact selected location/title, resolve provider MIME/display name off the UI thread, and reject unsupported media without external viewer/installer launch. Other app-wide dispatch paths and specialist handler completeness still require reconciliation. No Android execution."
     }
   ],
   "requirements": [
@@ -9300,10 +9321,32 @@
       "authority": "Asterion_Nexus_Complete_Corrective_Roadmap.md section 2 and latest owner message",
       "current_status": "open",
       "current_change_ids": [
-        "C77"
+        "C77",
+        "C84"
       ],
       "physical_device_accepted": false,
-      "closed": false
+      "closed": false,
+      "source_resolved_subrequirements": [
+        {
+          "id": "OWNER-NATIVE/completed-download-dispatch",
+          "status": "source-implemented",
+          "commit": "962c094ffa0bfb45fcaaad16c87a7a64807987c0",
+          "scope": "Completed video, comic/novel, X/gallery, tracked device and TeraBox download original actions no longer invoke implicit ACTION_VIEW."
+        },
+        {
+          "id": "OWNER-NATIVE/torrent-export-dispatch",
+          "status": "source-implemented",
+          "commit": "962c094ffa0bfb45fcaaad16c87a7a64807987c0",
+          "scope": "Verified torrent export selections use native file entry; unsupported types remain exported without external launch."
+        },
+        {
+          "id": "OWNER-NATIVE/legacy-library-selection",
+          "status": "source-implemented",
+          "commit": "962c094ffa0bfb45fcaaad16c87a7a64807987c0",
+          "scope": "Legacy registry Library opening uses exact selected location rather than hash-only locator and routes through native entry."
+        }
+      ],
+      "source_remaining": "Reconcile all other inherited dispatch routes and complete specialist handler coverage. Physical acceptance remains separate."
     },
     {
       "namespace": "owner_roadmap_20261207",
@@ -10704,7 +10747,7 @@
       "new_workflow_runs_observed": 0,
       "all_prior_branch_runs_completed": true,
       "validation_required_after_source_corrections": true,
-      "current_source_candidate": "bc6ef50a6fa6668dfb27fd085acab4eb0952f70e",
+      "current_source_candidate": "962c094ffa0bfb45fcaaad16c87a7a64807987c0",
       "training_started": false,
       "corpus_acquisition_executed": false,
       "migration_executed": false
@@ -10774,7 +10817,7 @@
     "authority": "Owner 2026-12-08: all embedded Asterion files inherit full Library read access, including metadata/rating/original content; Nexus actual operations; native Asterion intelligence and canonical authority",
     "consumer_checkpoint": "a198698bc555e6103b27a4c0e6107b3eccbe9b75",
     "starting_nexus_checkpoint": "a5e46e94807b6804cb6e6912dab1df363f21c9ae",
-    "code_candidate": "bc6ef50a6fa6668dfb27fd085acab4eb0952f70e",
+    "code_candidate": "962c094ffa0bfb45fcaaad16c87a7a64807987c0",
     "contract": "spec/nexus-corpus-contract.v1.json",
     "complete": false,
     "commits": [
@@ -10851,7 +10894,7 @@
   "final_native_corpus_20261208": {
     "authority": "Owner explicit final native corpus interoperability directive 2026-12-08",
     "starting_checkpoint": "d3be825e065941acfbf7b91d18f1d0afd3dc1469",
-    "code_candidate": "bc6ef50a6fa6668dfb27fd085acab4eb0952f70e",
+    "code_candidate": "962c094ffa0bfb45fcaaad16c87a7a64807987c0",
     "complete": false,
     "commits": [
       "C79",
