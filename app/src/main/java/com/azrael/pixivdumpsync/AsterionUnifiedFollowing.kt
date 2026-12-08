@@ -136,12 +136,9 @@ object AsterionUnifiedFollowing {
             }else notice(a,"Invalid or already followed X account")
         }
         put(a,p,follow,10)
-        val recentByHandle=photos.groupBy{photo->
-            runCatching{Uri.parse(photo.source).pathSegments.firstOrNull().orEmpty()
-                .lowercase()}.getOrDefault("")
-        }
+        val recentBySource=photos.groupBy{it.source}
         for(source in sources.take(currentLimit(a,"x"))){
-            val found=recentByHandle[source.handle.lowercase()].orEmpty().take(5)
+            val found=recentBySource[source.url].orEmpty().take(5)
             val profile=XCreatorProfiles.cached(a,source.handle)
             val c=ui.card(a)
             val subtitle="@"+source.handle+" · "+(

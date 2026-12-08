@@ -79,77 +79,98 @@ object XPhotoEngine {
         }
         return total
     }
+    private data class TimelinePage(val route:String,val next:String?,val observations:List<XFollowIdentityStore.Observation>)
+    private fun timelinePage(root:JSONObject,route:String,identity:String):TimelinePage{
+        val list=root.optJSONArray("results")?:error("X media list missing")
+        val cursors=root.optJSONObject("cursor")?:error("X timeline continuation evidence missing")
+        require(cursors.has("bottom")){"X timeline bottom cursor missing"}
+        val next=if(cursors.isNull("bottom"))null else cursors.getString("bottom").takeIf{it.isNotBlank()}
+        val items=ArrayList<XFollowIdentityStore.Observation>()
+        for(i in 0 until list.length()){
+            val post=list.getJSONObject(i)
+            val photos=post.optJSONObject("media")?.optJSONArray("photos")?:continue
+            if(photos.length()==0)continue
+            val author=post.optJSONObject("author")?.optString("id").orEmpty()
+            require(XFollowIdentityStore.validId(author)){"X artwork author identity unavailable"}
+            if(author!=identity)continue // actual other-author repost, not this account's work
+            val id=post.getString("id")
+            require(id.matches(Regex("[0-9]+"))){"X artwork post identity unavailable"}
+            for(k in 0 until photos.length()){
+                val raw=photos.getJSONObject(k).getString("url")
+                val uri=URI(raw)
+                require(uri.scheme=="https"&&uri.host=="pbs.twimg.com"&&uri.userInfo==null&&uri.port in setOf(-1,443)&&uri.path.startsWith("/media/")){"Invalid original X photo URL"}
+                val original=Uri.parse(raw).buildUpon().clearQuery()
+                val parsed=Uri.parse(raw)
+                val format=parsed.getQueryParameter("format")
+                if(format in setOf("jpg","jpeg","png","webp"))original.appendQueryParameter("format",format)
+                original.appendQueryParameter("name","orig")
+                items.add(XFollowIdentityStore.Observation(id,original.build().toString(),author))
+            }
+        }
+        return TimelinePage(route,next,items)
+    }
     private fun scan(context:Context,db:XPhotoQueue,source:String,handle:String,
                      initialCursor:String?,live:Boolean,backfill:Boolean,
-                     historyComplete:Boolean,automatic:Boolean){
+                     historyComplete:Boolean,automatic:Boolean):Boolean{
         scanningSources.add(source)
         try{
-        fun liveAllowed()=live && db.allSources().any{it.url==source&&it.enabled&&it.liveEnabled} &&
-            (!automatic || context.getSharedPreferences("asterion_x_live",0).getBoolean(source,true))
-        fun backfillAllowed()=backfill && !historyComplete && !stoppedSources.contains(source) && db.wantsBackfill(source)
-        fun newestModes()=(if(liveAllowed())1 else 0) or (if(backfillAllowed())2 else 0)
-        val path=runCatching{URI(source).path.orEmpty()}.getOrDefault("")
-        val id=Regex("/status/([0-9]+)").find(path)?.groupValues?.get(1)
-        if(id!=null){
-            val root=json("https://api.fxtwitter.com/2/status/$id")
-            val post=root.optJSONObject("status")?:root.optJSONObject("tweet")
-                ?:error("Post metadata not returned")
-            enqueuePhotos(db,source,post,newestModes())
-            return
-        }
-        val visited=HashSet<String>()
-        fun getPage(cursor:String?):JSONObject{
-            val target="https://api.fxtwitter.com/2/profile/$handle/media?count=100"+
-                (if(cursor.isNullOrBlank())"" else
-                    "&cursor="+URLEncoder.encode(cursor,"UTF-8"))
-            // FxEmbed /media may return upstream HTTP 500 intermittently.
-            // Its documented /statuses timeline has the same results/cursor format,
-            // and enqueuePhotos filters entries to photos only.
-            return try { json(target) } catch(mediaError:Exception) {
-                val fallback="https://api.fxtwitter.com/2/profile/$handle/statuses?count=100"+
-                    (if(cursor.isNullOrBlank())"" else
-                        "&cursor="+URLEncoder.encode(cursor,"UTF-8"))
-                try { json(fallback) } catch(other:Exception) {
-                    throw IllegalStateException(
-                        "X media and timeline both failed: "+mediaError.message+
-                        " | "+other.message,other)
-                }
-            }
-        }
-        // Always examine the newest posts first. The saved cursor is exclusively
-        // the older-content backfill position and must not suppress live sync.
-        if(newestModes()==0)return
-        val latest=getPage(null)
-        val newest=latest.optJSONArray("results")
-        if(newest!=null){
-            for(i in 0 until newest.length()){
-                val post=newest.optJSONObject(i)?:continue
+            fun liveAllowed()=live && db.allSources().any{it.url==source&&it.enabled&&it.liveEnabled} &&
+                (!automatic||context.getSharedPreferences("asterion_x_live",0).getBoolean(source,true))
+            fun backfillAllowed()=backfill&&!historyComplete&&!stoppedSources.contains(source)&&db.wantsBackfill(source)
+            fun newestModes()=(if(liveAllowed())1 else 0) or (if(backfillAllowed())2 else 0)
+            val path=runCatching{URI(source).path.orEmpty()}.getOrDefault("")
+            val postId=Regex("/status/([0-9]+)").find(path)?.groupValues?.get(1)
+            if(postId!=null){
+                val root=json("https://api.fxtwitter.com/2/status/$postId")
+                val post=root.optJSONObject("status")?:root.optJSONObject("tweet")?:error("Post metadata not returned")
+                require(post.optString("id")==postId){"X post identity changed"}
                 enqueuePhotos(db,source,post,newestModes())
+                return false
             }
-        }
-        if(!backfillAllowed())return
-        var cursor=initialCursor?:latest.optJSONObject("cursor")
-            ?.optString("bottom")?.takeIf{it.isNotBlank()}
-        if(cursor.isNullOrBlank()){
-            db.cursor(source,handle,null)
-            return
-        }
-        while(AppPower.enabled(context) && !stoppedSources.contains(source) &&
-            db.wantsBackfill(source) &&
-            !Thread.currentThread().isInterrupted){
-            if(cursor.isNullOrBlank()||!visited.add(cursor))break
-            val root=getPage(cursor)
-            if(!backfillAllowed() || !AppPower.enabled(context))break
-            val list=root.optJSONArray("results")?:error("X media list missing")
-            for(i in 0 until list.length()){
-                val post=list.optJSONObject(i)?:continue
-                enqueuePhotos(db,source,post,2)
+            if(newestModes()==0)return false
+            val identity=db.identity(source)?:run{
+                require(XFollowingImportPolicy.isFollowedAccount(handle,true))
+                val profile=json("https://api.fxtwitter.com/2/profile/"+handle).getJSONObject("user")
+                val id=profile.getString("id");val actual=profile.getString("screen_name")
+                require(XFollowIdentityStore.validId(id)&&actual.equals(handle,true)){"X profile identity unavailable or changed"}
+                db.bindProfile(source,id,actual)
+                id
             }
-            val next=root.optJSONObject("cursor")?.optString("bottom")
-                ?.takeIf{it.isNotBlank()}
-            db.cursor(source,handle,next)
-            cursor=next
-        }
+            // The documented numeric endpoint prevents a renamed or recycled
+            // handle from redirecting this subscription. Never send account
+            // cookies or Following credentials to the public metadata service.
+            val endpoint="https://api.fxtwitter.com/2/profile/id:"+identity
+            fun getPage(route:String,cursor:String?):TimelinePage{
+                val url=endpoint+"/"+route+"?count=100"+(if(cursor==null)"" else "&cursor="+URLEncoder.encode(cursor,"UTF-8"))
+                return timelinePage(json(url),route,identity)
+            }
+            fun newest():TimelinePage=try{getPage("media",null)}catch(problem:Exception){
+                if(Thread.currentThread().isInterrupted)throw problem
+                getPage("statuses",null)
+            }
+            var frontier=db.frontier(source)
+            // A new exact route starts only when no durable route exists.
+            // Legacy unknown-route cursor is retained as history evidence.
+            val latest=newest()
+            val modes=newestModes()
+            if(modes==0)return false
+            val starting=backfillAllowed()&&frontier==null
+            db.commitTimelinePage(source,identity,latest.route,null,latest.next,starting,modes,latest.observations)
+            if(!backfillAllowed())return false
+            frontier=db.frontier(source)
+            val deadline=android.os.SystemClock.elapsedRealtime()+45_000L
+            var pages=0
+            while(frontier!=null&&pages<4&&android.os.SystemClock.elapsedRealtime()<deadline&&
+                AppPower.enabled(context)&&backfillAllowed()&&!Thread.currentThread().isInterrupted){
+                val pinned=frontier
+                require(pinned.userId==identity){"X history belongs to another identity"}
+                val page=getPage(pinned.route,pinned.next)
+                if(!backfillAllowed()||!AppPower.enabled(context))break
+                // No /statuses substitution for a /media cursor or vice versa.
+                db.commitTimelinePage(source,identity,pinned.route,pinned.next,page.next,true,2,page.observations)
+                frontier=db.frontier(source);pages++
+            }
+            return frontier!=null&&backfillAllowed()&&AppPower.enabled(context)
         }finally{scanningSources.remove(source)}
     }
     fun notice(context:Context,description:String):Notification {
@@ -254,6 +275,7 @@ object XPhotoEngine {
                         (source.backfillEnabled && !source.historyComplete)) &&
                     (targetSource==null || source.url==targetSource)
                 }
+                val unfinishedHistory=AtomicBoolean(false)
                 val tasks=(if(targetSource==null)
                     XPhotoScheduler.selectBatch(context,watchers,8) else watchers).map{source->
                     BackfillAgents.submit(context,"xphotos:"+source.url){
@@ -266,6 +288,7 @@ object XPhotoEngine {
                                             context.getSharedPreferences("asterion_x_live",0)
                                                 .getBoolean(source.url,true)),
                                     source.backfillEnabled,source.historyComplete,automatic)}
+                                    .onSuccess{if(it)unfinishedHistory.set(true)}
                                     .onFailure{worker.markSourceError(source.url,
                                         it.message?:"X scan failed")}
                             }
@@ -279,8 +302,8 @@ object XPhotoEngine {
                 drainQueued(60)
                 // Continue in a later durable worker pass, not as an endless
                 // foreground freeze when thousands of media jobs are pending.
-                if(!publicationDeferred && AppPower.enabled(context) && db.next(targetSource,automatic)!=null)
-                    XPhotoScheduler.requestImmediate(context,true,targetSource)
+                if(AppPower.enabled(context)&&(unfinishedHistory.get()||!publicationDeferred&&db.next(targetSource,automatic)!=null))
+                    XPhotoScheduler.requestImmediate(context,automatic,targetSource)
 
             }
         }finally{working.set(false)}

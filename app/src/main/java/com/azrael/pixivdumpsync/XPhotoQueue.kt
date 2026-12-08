@@ -10,7 +10,7 @@ data class XSourceRecord(
     val url:String,val handle:String,val cursor:String?,val enabled:Boolean,
     val state:String,val error:String?,val updated:Long,
     val liveEnabled:Boolean=true,val backfillEnabled:Boolean=true,
-    val historyComplete:Boolean=false
+    val historyComplete:Boolean=false,val userId:String?=null
 )
 data class XPhotoTask(val id:Long,val source:String,val photo:String,val state:String,
     val saved:String?,val attempts:Int,val error:String?,val updated:Long=0L)
@@ -19,7 +19,7 @@ internal data class XFollowedIdentity(val id:String,val handle:String)
 internal data class XFollowingPageReceipt(val count:Int,val added:Int,val next:String,val total:Int?,
     val exhausted:Boolean,val complete:Boolean)
 
-class XPhotoQueue(private val context:Context):SQLiteOpenHelper(context,"asterion_x_photos.sqlite",null,9) {
+class XPhotoQueue(private val context:Context):SQLiteOpenHelper(context,"asterion_x_photos.sqlite",null,10) {
     private fun createFollowingJournal(db:SQLiteDatabase){
         db.execSQL("CREATE INDEX IF NOT EXISTS x_sources_handle_lookup ON sources(lower(handle))")
         db.execSQL("""CREATE TABLE IF NOT EXISTS following_import(
@@ -52,6 +52,7 @@ class XPhotoQueue(private val context:Context):SQLiteOpenHelper(context,"asterio
         db.execSQL("CREATE INDEX photo_queue_idx ON photos(status,id)")
         createFollowingJournal(db)
         createFollowingReceipts(db)
+        XFollowIdentityStore.schema(db)
     }
     override fun onUpgrade(db:SQLiteDatabase,oldVersion:Int,newVersion:Int){
         if(oldVersion<2){
@@ -64,6 +65,10 @@ class XPhotoQueue(private val context:Context):SQLiteOpenHelper(context,"asterio
         if(oldVersion<6)db.execSQL("ALTER TABLE photos ADD COLUMN automatic INTEGER NOT NULL DEFAULT 1")
         if(oldVersion<8)createFollowingJournal(db)
         if(oldVersion<9)createFollowingReceipts(db)
+        if(oldVersion<10){
+            XFollowIdentityStore.schema(db)
+            XFollowIdentityStore.recoverLegacy(db)
+        }
         if(oldVersion<3){
             // Owner-confirmed false-positive X import from the previous
             // recommendations-blind importer. Preserve completed originals,
@@ -194,7 +199,7 @@ class XPhotoQueue(private val context:Context):SQLiteOpenHelper(context,"asterio
                     // observed enumeration and keep the existing follows.
                     throw IllegalStateException("Following account changed its handle; reopen the authenticated list")
                 }
-                if(addSource("https://x.com/"+user.handle,false))added=Math.addExact(added,1)
+                if(XFollowIdentityStore.import(db,user))added=Math.addExact(added,1)
             }
             if(cursor.isNotEmpty()){
                 db.insertOrThrow("following_cursors",null,ContentValues().apply{put("account",account);put("cursor",cursor)})
@@ -229,14 +234,37 @@ class XPhotoQueue(private val context:Context):SQLiteOpenHelper(context,"asterio
     fun allSources():List<XSourceRecord> {
         val out=ArrayList<XSourceRecord>()
         readableDatabase.rawQuery(
-            "SELECT url,handle,cursor,state,last_error,updated,live_enabled,backfill_enabled,history_complete FROM sources ORDER BY updated DESC",null
+            "SELECT s.url,s.handle,s.cursor,s.state,s.last_error,s.updated,s.live_enabled,s.backfill_enabled,s.history_complete,b.user_id FROM sources s LEFT JOIN x_source_identity b ON b.source=s.url ORDER BY s.updated DESC",null
         ).use{c->while(c.moveToNext()){
             val state=c.getString(3)
             out.add(XSourceRecord(c.getString(0),c.getString(1).orEmpty(),c.getString(2),
                 state!="disabled",state,c.getString(4),c.getLong(5),
-                c.getInt(6)==1,c.getInt(7)==1,c.getInt(8)==1))
+                c.getInt(6)==1,c.getInt(7)==1,c.getInt(8)==1,c.getString(9)))
         }}
         return out
+    }
+    internal fun identity(source:String):String?=XFollowIdentityStore.identity(readableDatabase,source)
+    internal fun frontier(source:String)=XFollowIdentityStore.frontier(readableDatabase,source)
+    internal fun bindProfile(source:String,id:String,handle:String){
+        val db=writableDatabase;db.beginTransactionNonExclusive()
+        try{XFollowIdentityStore.resolve(db,source,id,handle);db.setTransactionSuccessful()}
+        finally{db.endTransaction()}
+    }
+    internal fun commitTimelinePage(source:String,id:String,route:String,expected:String?,next:String?,
+                                    historical:Boolean,requestedModes:Int,observations:List<XFollowIdentityStore.Observation>){
+        val db=writableDatabase;db.beginTransactionNonExclusive()
+        try{
+            require(XFollowIdentityStore.identity(db,source)==id){"X subscription identity changed"}
+            val modes=db.rawQuery("SELECT state,live_enabled,backfill_enabled,history_complete FROM sources WHERE url=?",arrayOf(source)).use{
+                require(it.moveToFirst()&&it.getString(0)!="disabled"){"X source paused"}
+                requestedModes and ((if(it.getInt(1)==1)1 else 0) or (if(it.getInt(2)==1&&it.getInt(3)==0)2 else 0))
+            }
+            require(modes!=0&&(!historical||modes and 2!=0)){"X source authorization changed"}
+            XFollowIdentityStore.record(db,source,id,observations)
+            for(o in observations)addPhoto(source,o.postId,o.url,modes)
+            if(historical)XFollowIdentityStore.advance(db,source,id,route,expected,next)
+            db.setTransactionSuccessful()
+        }finally{db.endTransaction()}
     }
     /** Mode toggles persist independently and never erase the history cursor. */
     fun setMode(url:String,mode:String,enabled:Boolean){
