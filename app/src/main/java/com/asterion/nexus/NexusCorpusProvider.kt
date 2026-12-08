@@ -77,7 +77,9 @@ class NexusCorpusProvider:ContentProvider(){
         P.require(ordinal>=0&&expires>System.currentTimeMillis()&&expires<=l.pin.getLong("expiresAtEpochMs")&&
             path[3] in P.purposes(l.pin.getJSONArray("purposes"))&&l.scope.allowsPurpose(path[3])&&
             P.equalSecret(path[5],NexusCorpusOperations.token(l,ordinal,path[3],expires)),"PERMISSION","Original grant expired or altered")
-        return OpenGrant(l,NexusCorpusSnapshots.sourceAt(c,l,ordinal),expires,path[3],uid)
+        val source=NexusCorpusSnapshots.sourceAt(c,l,ordinal)
+        NexusCorpusEvidence.checkPinned(c,source.asset)
+        return OpenGrant(l,source,expires,path[3],uid)
     }
     private fun live(g:OpenGrant):NexusCorpusSnapshots.Lease{
         val current=caller(g.uid)

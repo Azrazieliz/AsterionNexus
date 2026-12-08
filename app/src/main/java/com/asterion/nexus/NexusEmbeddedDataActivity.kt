@@ -36,6 +36,30 @@ class NexusEmbeddedDataActivity:ComponentActivity(){
         var nativeJobs by remember{mutableStateOf<List<JSONObject>>(emptyList())}
         var chooseSource by remember{mutableStateOf<NexusCorpusConsent.Scope?>(null)}
         var selectedTypes by remember{mutableStateOf(setOf("image/*"))}
+        var evidenceFile by remember{mutableStateOf<android.net.Uri?>(null)}
+        var importingEvidence by remember{mutableStateOf(false)}
+        val selectEvidence=androidx.activity.compose.rememberLauncherForActivityResult(
+            androidx.activity.result.contract.ActivityResultContracts.OpenDocument()){uri->evidenceFile=uri}
+        evidenceFile?.let{uri->
+            AlertDialog(onDismissRequest={evidenceFile=null},title={Text("Import source evidence and memory rights")},
+                text={Text("Import an owner-verified UTF-8 JSON Lines manifest. Each record must identify an exact asset, revision and SHA-256. Only supply actual provenance, grouping evidence and retention or learning rights you are authorized to grant. An ordinary Library read does not grant these rights. Existing classifications will not be modified.")},
+                confirmButton={TextButton(enabled=!importingEvidence,onClick={
+                    evidenceFile=null; importingEvidence=true
+                    jobs.launch{
+                        try{
+                            val count=withContext(Dispatchers.IO){
+                                val job=kotlin.coroutines.coroutineContext[kotlinx.coroutines.Job]
+                                contentResolver.openInputStream(uri)?.use{input->
+                                    NexusCorpusEvidence.importOwnerManifest(applicationContext,input){job?.isCancelled==true}
+                                }?:throw java.io.IOException("Selected evidence manifest unavailable")
+                            }
+                            error="Imported "+count+" exact source evidence records. No acquisition started."
+                        }catch(e:Exception){error=e.message?:"Evidence import failed"}
+                        finally{importingEvidence=false}
+                    }
+                }){Text("Confirm authorized evidence import")}},
+                dismissButton={TextButton(onClick={evidenceFile=null}){Text("Cancel")}})
+        }
         val mediaTypes=linkedMapOf("image/*" to "Images","video/*" to "Video",
             "audio/*" to "Audio","model/*" to "3D models","application/*" to "Packages and documents","text/*" to "Text")
         LaunchedEffect(Unit){
@@ -96,6 +120,7 @@ class NexusEmbeddedDataActivity:ComponentActivity(){
             Text("Asterion has read access to the entire connected Nexus Library, including original content, metadata and personal ratings. Fusion remains a migration source.")
             Row{
                 TextButton(onClick={work{}},enabled=!busy){Text("Refresh")}
+                TextButton(enabled=!busy&&!importingEvidence,onClick={selectEvidence.launch(arrayOf("application/json","application/octet-stream","text/*"))}){Text("Import source evidence")}
                 TextButton(enabled=!busy,onClick={startActivity(android.content.Intent(this@NexusEmbeddedDataActivity,NexusNativeMigrationActivity::class.java))}){Text("Native K07 migration")}
                 TextButton(enabled=!busy,onClick={startActivity(android.content.Intent(this@NexusEmbeddedDataActivity,NexusNativeAcquisitionActivity::class.java))}){Text("Native E09 acquisition")}
             }

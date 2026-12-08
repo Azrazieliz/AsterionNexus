@@ -1,0 +1,183 @@
+package com.asterion.nexus
+
+import android.content.Context
+import android.database.sqlite.SQLiteDatabase
+import android.database.sqlite.SQLiteOpenHelper
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.InputStream
+import java.io.ByteArrayOutputStream
+import java.io.File
+
+/**
+ * Owner-attested source evidence, separate from canonical classifications.
+ * Records bind an actual original location, exact byte digest and revision.
+ * Neither a rating, a successful read, a filename nor an acquisition grant
+ * establishes source-work identity or permission to retain/learn.
+ */
+internal object NexusCorpusEvidence {
+    private val P = NexusCorpusProtocol
+    private const val DB = "nexus_source_evidence_v1.sqlite"
+    private const val MAX_ROW = 48 * 1024
+    private const val MAX_IMPORT = 512L * 1024 * 1024
+    internal val fields = listOf("provenance", "groups", "memoryRights")
+
+    private class Store(c: Context): SQLiteOpenHelper(c, DB, null, 1) {
+        override fun onCreate(db: SQLiteDatabase) {
+            db.execSQL("CREATE TABLE evidence(asset_id TEXT NOT NULL, asset_revision TEXT NOT NULL, sha TEXT NOT NULL, payload TEXT NOT NULL, updated INTEGER NOT NULL, PRIMARY KEY(asset_id,asset_revision,sha))")
+            db.execSQL("CREATE INDEX evidence_sha ON evidence(sha)")
+        }
+        override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) =
+            error("Unsupported evidence store upgrade")
+    }
+
+    /** Validate without altering any evidence string or synthesizing a grant. */
+    internal fun validate(row: JSONObject): JSONObject {
+        P.keys(row, setOf("assetId","assetRevision","originalSha256") + fields)
+        P.text(row,"assetId",256)
+        P.require(P.sha.matches(P.text(row,"assetRevision",64)) &&
+            P.sha.matches(P.text(row,"originalSha256",64)), "SCHEMA", "Exact source revision and SHA-256 required")
+        val evidence = JSONObject()
+        if (row.has("provenance")) {
+            val value = row.getJSONObject("provenance")
+            if(value.has("sourceWork")) P.text(value,"sourceWork",4096)
+            evidence.put("provenance", P.copy(value))
+        }
+        if (row.has("groups")) {
+            val value = row.getJSONArray("groups")
+            P.require(value.length() in 1..512, "SCHEMA", "Supply the actual source grouping evidence")
+            for (i in 0 until value.length()) {
+                val group = value.get(i)
+                P.require(group is String && group.isNotBlank() && group.length <= 4096,
+                    "SCHEMA","Invalid source group")
+            }
+            evidence.put("groups", JSONArray(value.toString()))
+        }
+        if (row.has("memoryRights")) {
+            val value = row.getJSONObject("memoryRights")
+            P.keys(value,setOf("remember","learn","rightsReceipt"))
+            P.require(value.opt("remember") is Boolean && value.opt("learn") is Boolean,
+                "SCHEMA","Explicit Boolean memory rights required")
+            P.text(value,"rightsReceipt",8192)
+            P.require(!value.getBoolean("learn") || value.getBoolean("remember"),
+                "PERMISSION","Learning requires retention authorization")
+            if(value.getBoolean("remember")) {
+                P.require(evidence.optJSONObject("provenance")?.optString("sourceWork")?.isNotBlank()==true &&
+                    (evidence.optJSONArray("groups")?.length() ?: 0)>0,
+                    "INCOMPLETE","Learning/retention rights require original work and actual grouping evidence")
+            }
+            evidence.put("memoryRights",P.copy(value))
+        }
+        P.require(evidence.length()>0 && P.utf8(P.canonical(evidence)).size<=MAX_ROW,
+            "RESOURCE","Evidence record is empty or exceeds its bound")
+        return evidence
+    }
+
+    /** Owner explicitly imports a UTF-8 JSON Lines manifest, with actual
+     * source/work/subject/session/derivative evidence and authorization
+     * receipts. No provider, embedded executable or automation may call this
+     * path. A cancelled or invalid import leaves the existing store intact.
+     * Omission replaces no fields: each row is the full assertion for a pin. */
+    @Synchronized fun importOwnerManifest(c: Context, input: InputStream, cancelled: ()->Boolean): Long {
+        Store(c).use { store ->
+            val db=store.writableDatabase
+            db.beginTransaction()
+            try {
+                // A temporary unique key detects conflicting duplicate pins
+                // within the same owner-selected manifest, not just last-wins.
+                db.execSQL("CREATE TEMP TABLE IF NOT EXISTS imported_evidence(asset_id TEXT, asset_revision TEXT, sha TEXT, PRIMARY KEY(asset_id,asset_revision,sha))")
+                db.execSQL("DELETE FROM imported_evidence")
+                var count=0L
+                var bytes=0L
+                val line=ByteArrayOutputStream()
+                fun admit() {
+                    if(line.size()==0)return
+                    val raw=line.toByteArray()
+                    line.reset()
+                    val decoded=Charsets.UTF_8.newDecoder().decode(java.nio.ByteBuffer.wrap(raw)).toString().trimEnd('\r')
+                    if(decoded.isBlank())return
+                    val row=JSONObject(decoded)
+                    val value=validate(row)
+                    val id=row.getString("assetId")
+                    val rev=row.getString("assetRevision")
+                    val sha=row.getString("originalSha256")
+                    db.execSQL("INSERT INTO imported_evidence VALUES(?,?,?)",arrayOf(id,rev,sha))
+                    db.execSQL("INSERT OR REPLACE INTO evidence VALUES(?,?,?,?,?)",
+                        arrayOf(id,rev,sha,P.canonical(value),System.currentTimeMillis()))
+                    count++
+                    P.require(count<=1_000_000L,"RESOURCE","Manifest row budget exceeded")
+                }
+                input.buffered(64*1024).use { stream ->
+                    val buffer=ByteArray(64*1024)
+                    while(true) {
+                        if(cancelled())throw java.io.InterruptedIOException("Evidence import cancelled")
+                        val n=stream.read(buffer)
+                        if(n<0)break
+                        if(n==0)throw java.io.IOException("Manifest stream made no progress")
+                        bytes=Math.addExact(bytes,n.toLong())
+                        P.require(bytes<=MAX_IMPORT && c.filesDir.usableSpace>64L*1024*1024,
+                            "RESOURCE","Evidence import storage bound exceeded")
+                        for(i in 0 until n) {
+                            if(buffer[i]==10.toByte()) admit()
+                            else {
+                                P.require(line.size()<MAX_ROW,"RESOURCE","Manifest line exceeds extent")
+                                line.write(buffer[i].toInt() and 255)
+                            }
+                        }
+                    }
+                    admit()
+                }
+                P.require(count>0 && !cancelled(),"SCHEMA","No complete owner evidence imported")
+                db.setTransactionSuccessful()
+                return count
+            } finally { db.endTransaction() }
+        }
+    }
+
+    /** One read transaction pins all assertions across an immutable snapshot. */
+    internal class Reader(c: Context): java.io.Closeable {
+        private val db:SQLiteDatabase? = c.getDatabasePath(DB).takeIf{it.isFile}?.let {
+            SQLiteDatabase.openDatabase(it.path,null,
+                (if(android.os.Build.VERSION.SDK_INT>=35) SQLiteDatabase.OPEN_READONLY else SQLiteDatabase.OPEN_READWRITE) or
+                    SQLiteDatabase.NO_LOCALIZED_COLLATORS).also { source ->
+                try {
+                    if(android.os.Build.VERSION.SDK_INT>=35)source.beginTransactionReadOnly()
+                    else source.beginTransactionNonExclusive()
+                } catch(error:Throwable){source.close();throw error}
+            }
+        }
+        fun get(id:String,revision:String,sha:String):JSONObject? =
+            db?.rawQuery("SELECT payload FROM evidence WHERE asset_id=? AND asset_revision=? AND sha=?",
+                arrayOf(id,revision,sha))?.use { if(it.moveToFirst())JSONObject(it.getString(0)) else null }
+        override fun close(){db?.let{try{it.endTransaction()}finally{it.close()}}}
+    }
+    fun append(reader:Reader, target:JSONObject, id:String, revision:String, sha:String) {
+        val record=reader.get(id,revision,sha) ?: return
+        for(key in fields)if(record.has(key))target.put(key,record.get(key))
+    }
+    /** The immutable snapshot's exact source grant cannot be silently renewed
+     * after the owner changes or withdraws its source-bound assertion. Normal
+     * non-snapshot Library browsing does not require these rights. */
+    fun checkPinned(c:Context, asset:JSONObject) {
+        if(fields.none{asset.has(it)})return
+        Reader(c).use { reader ->
+            val actual=reader.get(asset.getString("assetId"),asset.getString("assetRevision"),asset.getString("originalSha256"))
+            val expected=JSONObject()
+            for(key in fields)if(asset.has(key))expected.put(key,asset.get(key))
+            P.require(actual!=null && P.same(actual,expected),"REVOKED","Source evidence or memory rights changed; prepare a new snapshot")
+        }
+    }
+    /** Relationships are exact retained registry records, not inferred labels.
+     * They stay separate from the owner-supplied grouping strings. */
+    fun relations(db:SQLiteDatabase, sha:String):JSONArray {
+        val out=JSONArray()
+        db.rawQuery("SELECT output_sha,source_sha,kind,operation,created_at FROM content_relations WHERE output_sha=? UNION SELECT output_sha,source_sha,kind,operation,created_at FROM content_relations WHERE source_sha=? ORDER BY 1,2,3,4,5",arrayOf(sha,sha)).use {
+            while(it.moveToNext()){
+                P.require(out.length()<4096,"RESOURCE","Source has too many relationship records for one metadata page")
+                out.put(JSONObject().put("outputSha256",it.getString(0)).put("sourceSha256",it.getString(1))
+                    .put("kind",it.getString(2)).put("operation",it.getString(3)).put("createdAtEpochMs",it.getLong(4)))
+            }
+        }
+        return out
+    }
+}

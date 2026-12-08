@@ -270,6 +270,7 @@ internal object NexusCorpusSnapshots {
         var snapshot:SQLiteDatabase?=null
         var source:SQLiteDatabase?=null
         var fusionDb:SQLiteDatabase?=null
+        var sourceEvidence:NexusCorpusEvidence.Reader?=null
         var assetCount=0L;var taxonomyCount=0L;var totalBytes=0L;var changeCount=0L;var migrationCount=0L
         var migrationRevision:String?=null
         val historical=baseline(c,ownerOf(state),scope,query)
@@ -283,6 +284,7 @@ internal object NexusCorpusSnapshots {
             val out=createSnapshotDb(temporary);snapshot=out
             val reg=sourceRegistry.corpusReadDatabase();source=reg
             readTransaction(reg)
+            if(!migrationOnly)sourceEvidence=NexusCorpusEvidence.Reader(c)
             if(migrationOnly)P.require(fusionAvailable,"INCOMPLETE","Existing Fusion migration source unavailable")
             if(fusionAvailable){
                 val flags=if(Build.VERSION.SDK_INT>=35)SQLiteDatabase.OPEN_READONLY else SQLiteDatabase.OPEN_READWRITE
@@ -418,6 +420,9 @@ internal object NexusCorpusSnapshots {
                             .put("metadata",meta).put("canonicalAssociations",associations).put("observations",observations)
                             .put("ratings",ratings).put("corrections",evidence.getJSONArray("corrections"))
                             .put("sourceGroups",groups).put("generatedCanonicalTruth",false)
+                        val relations=NexusCorpusEvidence.relations(reg,sha)
+                        if(relations.length()>0)meta.put("contentRelations",relations)
+                        NexusCorpusEvidence.append(checkNotNull(sourceEvidence),asset,assetId,revision,sha)
                         asset.put("metadataRevision",P.digest(asset))
                         val encoded=P.canonical(asset);charge(encoded);feed(assetDigest,encoded)
                         out.execSQL("INSERT INTO assets VALUES(?,?,?,?,?,?,?,?,?)",arrayOf(assetCount,assetId,encoded,
@@ -445,7 +450,7 @@ internal object NexusCorpusSnapshots {
             fusionDb?.let{if(it.inTransaction())it.endTransaction()}
             source?.let{if(it.inTransaction())it.endTransaction()}
             fusionDb?.close()
-            source?.close();snapshot?.close()
+            try{sourceEvidence?.close()}finally{source?.close();snapshot?.close()}
         }
         stopIfNeeded(c,state,stop)
         val revision=P.digest(P.hex(assetDigest.digest())+":"+taxonomyRevision+(migrationRevision?.let{":"+it}?:""))

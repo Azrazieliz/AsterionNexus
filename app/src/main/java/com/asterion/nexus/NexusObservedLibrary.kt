@@ -128,6 +128,13 @@ internal object NexusObservedLibrary{
             .put("observations",evidence?.optJSONArray("observations")?:JSONArray())
             .put("corrections",evidence?.optJSONArray("corrections")?:JSONArray())
         evidence?.optJSONObject("fingerprintMetadata")?.let{out.put("fingerprintMetadata",it)}
+        val revision=P.digest(out.getString("assetId")+":"+sha+":"+item.length+":")
+        out.put("assetRevision",revision)
+        NexusCorpusEvidence.Reader(c).use{NexusCorpusEvidence.append(it,out,out.getString("assetId"),revision,sha)}
+        registry.corpusReadDatabase().use{db->
+            val relations=NexusCorpusEvidence.relations(db,sha)
+            if(relations.length()>0)out.put("contentRelations",relations)
+        }
         out.put("metadataRevision",P.digest(out))
         return out
     }
@@ -178,6 +185,16 @@ internal object NexusObservedLibrary{
             out.put("providerMetadata",meta)
         }
         check(c,selected)
+        if(sha!=null&&e.bytes>0){
+            val exact=sha!!
+            val revision=P.digest(e.id+":"+exact+":"+e.bytes+":"+e.md5+(if(s.kind=="device-tree")":"+e.modified else ""))
+            out.put("assetRevision",revision)
+            NexusCorpusEvidence.Reader(c).use{NexusCorpusEvidence.append(it,out,e.id,revision,exact)}
+            NexusRegistry(c).corpusReadDatabase().use{db->
+                val relations=NexusCorpusEvidence.relations(db,exact)
+                if(relations.length()>0)out.put("contentRelations",relations)
+            }
+        }
         out.put("metadataRevision",P.digest(out))
         return out
     }

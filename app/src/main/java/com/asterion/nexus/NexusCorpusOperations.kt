@@ -70,6 +70,7 @@ internal object NexusCorpusOperations{
                 fields("snapshot","assetId","assetRevision","originalSha256","purpose")
                 val l=lease();val source=NexusCorpusSnapshots.sourceById(c,l,P.text(b,"assetId",256))
                 val asset=source.asset
+                NexusCorpusEvidence.checkPinned(c,asset)
                 P.require(asset.getString("assetRevision")==P.text(b,"assetRevision",128)&&
                     asset.getString("originalSha256")==P.text(b,"originalSha256",64),
                     "STALE","Original differs from pinned revision")
@@ -84,6 +85,7 @@ internal object NexusCorpusOperations{
                 val original=JSONObject()
                 for(key in listOf("assetId","assetRevision","metadataRevision","originalSha256","originalBytes","mime"))
                     original.put(key,asset.get(key))
+                for(key in NexusCorpusEvidence.fields)if(asset.has(key))original.put(key,asset.get(key))
                 original.put("uri",uri.toString()).put("purpose",purpose).put("expiresAtEpochMs",expires)
                 JSONObject().put("original",original)
             }

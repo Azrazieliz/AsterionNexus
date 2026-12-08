@@ -69,6 +69,7 @@ internal class NexusEmbeddedCorpus(context:Context){
             put("snapshotId",pin.getString("id"));put("snapshotRevision",pin.getString("revision"))
             put("taxonomyRevision",pin.getString("taxonomyRevision"));put("claimsCanonicalTruth",false)
             for(key in listOf("metadata","canonicalAssociations","observations","ratings","corrections","sourceGroups"))put(key,source.get(key))
+            for(key in NexusCorpusEvidence.fields)if(source.has(key))put(key,source.get(key))
         }
         signal.throwIfCanceled()
         val fd=c.contentResolver.openFileDescriptor(Uri.parse(original.getString("uri")),"r",signal)
