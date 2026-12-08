@@ -1,14 +1,14 @@
 {
   "schema": "asterion.nexus.corrective-ledger.v1",
-  "recorded_date": "2026-12-08",
+  "recorded_date": "2026-12-09",
   "branch": "work/nexus-production-correction-20261206",
   "starting_checkpoint": "7b8e30bccc38824171794af904583e063e34c8f7",
-  "code_candidate": "28e9f82c54b4746a196b3193eeca9abad0d5b0a9",
+  "code_candidate": "d2543e300ee76e3575f17fd7ab41acbd25b28b11",
   "release_ready": false,
   "completion": false,
   "owner_accepted": false,
   "authority": "Asterion_Nexus_Complete_Corrective_Roadmap.md; newest explicit owner directive controls",
-  "status_note": "Corrective source continuation through C101; all broad A-H workstreams remain open. No build, test execution, deployment, corpus acquisition, training or migration performed.",
+  "status_note": "Corrective source continuation through C106. C102–C106 named subrequirements implemented awaiting testing; broad A–H and native interoperability remain open. No build/test execution, deployment, corpus acquisition, training or migration initiated in this continuation.",
   "source_registers": [
     {
       "path": "docs/nexus-execution-evidence-20261202.json",
@@ -105,7 +105,7 @@
     "total_samples": 6433,
     "recordings": "Historical private evidence retained; remaining annotations and donor-wide crosswalk not fully reconciled.",
     "continuation_full_roadmap_reread": false,
-    "continuation_specification_scope": "Selected governing sections and actual upstream APIs inspected; latest upstream contract inspection b8b7ff2f50d851f56fc0aaafa3aaecdc05037504. No new complete architecture reread or full private video review."
+    "continuation_specification_scope": "Selected governing sections and actual upstream APIs inspected; not a new complete architecture or recording reread. WP09 contract and actual relevant implementation inspected at 1682607deec030a3fd6dbe8dabcad02765bf2fdc."
   },
   "workstreams": [
     {
@@ -256,9 +256,12 @@
         "C90",
         "C91",
         "C95",
-        "C98"
+        "C98",
+        "C103",
+        "C104",
+        "C106"
       ],
-      "remaining": "Original-derived persistent WebP lane, adaptive cache quota, incremental shard accounting, retained folder opening and incremental upload observations implemented. Explicit background preview preparation over durable cloud revision frontiers (C91), fresh generation revision pin (C95). Actual cache population, local-source preparation, external-source change discovery, all legacy route reconciliation, device performance and acceptance remain open. C98 reuses complete retained TeraBox metadata for native inventories; live capture and lifecycle qualification remain outstanding."
+      "remaining": "Original-derived persistent WebP lane, adaptive cache quota, incremental shard accounting, retained folder opening and incremental upload observations implemented. Explicit background preview preparation over durable cloud revision frontiers (C91), fresh generation revision pin (C95). Actual cache population, local-source preparation, external-source change discovery, all legacy route reconciliation, device performance and acceptance remain open. C98 reuses complete retained TeraBox metadata for native inventories; live capture and lifecycle qualification remain outstanding. C103 reconciles known retained hashes across authorized source journals; C104 adds catalogue event and retry-deadline preview wake; C106 isolates failed assessments. Live counts, modality completeness and device qualification still open."
     },
     {
       "scope": "F",
@@ -369,9 +372,13 @@
         "C88",
         "C93",
         "C98",
-        "C99"
+        "C99",
+        "C102",
+        "C103",
+        "C105",
+        "C106"
       ],
-      "remaining": "C98 persists inherited inventory journals and captures complete retained TeraBox metadata; C99 updates provenance/eligibility assessments incrementally from exact source assertion and verification changes. Upstream WP09 inspected at 17146d593441712b0e28fba51314e9866bb01a23; registered-original native admission still outstanding. Pinned runtime retained. Native one-pass orchestration, incremental target selection, complete multimodal preparation, embedded-child/mutable URI, query/delta, E08 results, E09 signed closure, K07 sole authority transition/rollback and actual evidence/qualification remain open."
+      "remaining": "C98 persists inherited inventory journals and captures complete retained TeraBox metadata; C99 updates provenance/eligibility assessments incrementally from exact source assertion and verification changes. Upstream WP09 inspected at 17146d593441712b0e28fba51314e9866bb01a23; registered-original native admission still outstanding. Pinned runtime retained. Native one-pass orchestration, incremental target selection, complete multimodal preparation, embedded-child/mutable URI, query/delta, E08 results, E09 signed closure, K07 sole authority transition/rollback and actual evidence/qualification remain open. C102 exact derivative graph stamps, C103 cross-source reconciliation, C105 standalone pass continuation, C106 independent assessment backoff. Native WP09 checkpoint 1682607deec030a3fd6dbe8dabcad02765bf2fdc still rejects registry-all observed admission. Upstream issue #2 follow-up posted."
     }
   ],
   "source_changes": [
@@ -1943,6 +1950,75 @@
         "app/src/test/java/com/asterion/nexus/NexusEpubLanguageTest.kt (authored or extended, not executed)"
       ],
       "limits": "Mixed Japanese/Korean or explicit multilingual declarations require review, unspecified spans no longer falsely treated as other-language quotations, stale recovery errors cleared. Tests authored, no execution."
+    },
+    {
+      "id": "C102",
+      "commit": "3917dd4821f0a4339256bfb042bfeda74e722451",
+      "scope": "Exact independent evidence graph revision and partition invalidation",
+      "status": "implemented/unverified",
+      "files": [
+        "app/src/main/java/com/asterion/nexus/NexusRegistry.java",
+        "app/src/main/java/com/asterion/nexus/NexusRelationRevision.java",
+        "app/src/main/java/com/asterion/nexus/NexusCorpusPartition.kt",
+        "app/src/androidTest/java/com/asterion/nexus/NexusCorpusInteropSimulation.kt"
+      ],
+      "tests": [
+        "app/src/androidTest/java/com/asterion/nexus/NexusCorpusInteropSimulation.kt (authored/extended, not executed)"
+      ],
+      "limits": "Transactional derivative-relation revision triggers, exact legacy digest and same-timestamp replacement/rollback fixture; source only, independent qualification still open."
+    },
+    {
+      "id": "C103",
+      "commit": "b5628b58839e40f54d50da8396d63cb90947873d",
+      "scope": "Reconciled retained whole-Library inventory across authorized sources",
+      "status": "implemented/unverified",
+      "files": [
+        "app/src/main/java/com/asterion/nexus/NexusCorpusInventory.kt",
+        "app/src/main/java/com/asterion/nexus/NexusLibraryInventory.kt",
+        "app/src/main/java/com/asterion/nexus/NexusEmbeddedDataActivity.kt",
+        "app/src/main/java/com/asterion/nexus/NexusInventoryReconciliation.kt",
+        "app/src/androidTest/java/com/asterion/nexus/NexusCorpusInteropSimulation.kt"
+      ],
+      "tests": [
+        "app/src/androidTest/java/com/asterion/nexus/NexusCorpusInteropSimulation.kt (authored/extended, not executed)"
+      ],
+      "limits": "Distinct known SHA-256 across current selected source journals, unresolved locations and verified counts separated, source and modality/eligibility breakdown retained. No actual connected inventory or live unique total."
+    },
+    {
+      "id": "C104",
+      "commit": "e5aa94c3ea1f2e9e802c96923c2a41d64bb9606b",
+      "scope": "Catalogue-triggered preview preparation and deadline retries",
+      "status": "implemented/unverified",
+      "files": [
+        "app/src/main/java/com/asterion/nexus/NexusPreviewPreparationJob.kt",
+        "app/src/main/java/com/azrael/pixivdumpsync/AsterionApplication.kt"
+      ],
+      "tests": [],
+      "limits": "Enabled background preview work wakes on committed catalogue events and durable retry deadlines, with watchdog fallback; no local-source/all-modality closure or physical verification."
+    },
+    {
+      "id": "C105",
+      "commit": "f3b4c251934c00ad895d0c0504d60c9dadaf1b1f",
+      "scope": "Persisted bounded standalone organization continuation and pause recovery",
+      "status": "implemented/unverified",
+      "files": [
+        "app/src/main/java/com/asterion/nexus/NexusAutomaticOrganization.kt",
+        "app/src/main/java/com/asterion/nexus/NexusOrganizationJob.kt",
+        "app/src/main/java/com/azrael/pixivdumpsync/AsterionApplication.kt"
+      ],
+      "tests": [],
+      "limits": "Resume unchanged-root cursors, continue unfinished passes without watchdog delay, wake on catalogue changes; root failures deferred and completed sources skipped within a pass. Existing standalone traversal remains; final native intelligence routing and actual resource/device behavior open."
+    },
+    {
+      "id": "C106",
+      "commit": "d2543e300ee76e3575f17fd7ab41acbd25b28b11",
+      "scope": "Isolated inventory assessment failure frontiers and safe cross-journal locking",
+      "status": "implemented/unverified",
+      "files": [
+        "app/src/main/java/com/asterion/nexus/NexusCorpusInventory.kt"
+      ],
+      "tests": [],
+      "limits": "Retained per-inventory failures/backoff, unrelated candidate assessments continue, source coverage rechecked after releasing the journal lock; no live corpus scan or acquisition."
     }
   ],
   "requirements": [
@@ -5980,7 +6056,12 @@
       "required_evidence": [],
       "baseline_remaining": "Source imported or adapted; donor-wide runtime/phone parity is not established by this register.",
       "current_status": "open",
-      "current_change_ids": [],
+      "current_change_ids": [
+        "C103",
+        "C104",
+        "C105",
+        "C106"
+      ],
       "physical_device_accepted": false,
       "closed": false
     },
@@ -8874,7 +8955,8 @@
         "C10",
         "C11",
         "C66",
-        "C67"
+        "C67",
+        "C104"
       ],
       "physical_device_accepted": false,
       "closed": false
@@ -11066,10 +11148,11 @@
       "new_workflow_runs_observed": 0,
       "all_prior_branch_runs_completed": true,
       "validation_required_after_source_corrections": true,
-      "current_source_candidate": "28e9f82c54b4746a196b3193eeca9abad0d5b0a9",
+      "current_source_candidate": "d2543e300ee76e3575f17fd7ab41acbd25b28b11",
       "training_started": false,
       "corpus_acquisition_executed": false,
-      "migration_executed": false
+      "migration_executed": false,
+      "latest_workflow_observation_note": "No new workflow dispatch initiated; historical observations preserved, no new run qualification asserted."
     }
   },
   "owner_dependencies": [
@@ -11136,7 +11219,7 @@
     "authority": "Owner 2026-12-08: all embedded Asterion files inherit full Library read access, including metadata/rating/original content; Nexus actual operations; native Asterion intelligence and canonical authority",
     "consumer_checkpoint": "a198698bc555e6103b27a4c0e6107b3eccbe9b75",
     "starting_nexus_checkpoint": "a5e46e94807b6804cb6e6912dab1df363f21c9ae",
-    "code_candidate": "28e9f82c54b4746a196b3193eeca9abad0d5b0a9",
+    "code_candidate": "d2543e300ee76e3575f17fd7ab41acbd25b28b11",
     "contract": "spec/nexus-corpus-contract.v1.json",
     "complete": false,
     "commits": [
@@ -11181,7 +11264,10 @@
       "bc6ef50a6fa6668dfb27fd085acab4eb0952f70e",
       "685600d73334cbfc2441d6f840278f756a4a9f53",
       "ea267120fd6d936442ff81b2cc0fac0e591ba11f",
-      "e235b6c820ddab890c70deb3a44dd94ed40c35a1"
+      "e235b6c820ddab890c70deb3a44dd94ed40c35a1",
+      "3917dd4821f0a4339256bfb042bfeda74e722451",
+      "b5628b58839e40f54d50da8396d63cb90947873d",
+      "d2543e300ee76e3575f17fd7ab41acbd25b28b11"
     ],
     "remaining": [
       "Upstream PackageView.openCreatedFile still constructs a NativePackage without the embedded Library client; no host extension hook at pinned revision. Must be corrected upstream, not by forking the runtime.",
@@ -11210,14 +11296,14 @@
     },
     "pinned_runtime": "a198698bc555e6103b27a4c0e6107b3eccbe9b75",
     "upstream_issue": "https://github.com/Azrazieliz/.asterion/issues/2",
-    "upstream_followup": "https://github.com/Azrazieliz/.asterion/issues/2#issuecomment-7501551046",
+    "upstream_followup": "https://github.com/Azrazieliz/.asterion/issues/2#issuecomment-7534797800",
     "previous_consumer_checkpoint": "942e84e80a40a89a40c2707b5af51cc6b1de9e86",
-    "latest_upstream_contract_inspection": "17146d593441712b0e28fba51314e9866bb01a23"
+    "latest_upstream_contract_inspection": "1682607deec030a3fd6dbe8dabcad02765bf2fdc"
   },
   "final_native_corpus_20261208": {
     "authority": "Owner explicit final native corpus interoperability directive 2026-12-08",
     "starting_checkpoint": "d3be825e065941acfbf7b91d18f1d0afd3dc1469",
-    "code_candidate": "28e9f82c54b4746a196b3193eeca9abad0d5b0a9",
+    "code_candidate": "d2543e300ee76e3575f17fd7ab41acbd25b28b11",
     "complete": false,
     "commits": [
       "C79",
@@ -11227,18 +11313,33 @@
       "C83",
       "C93",
       "C98",
-      "C99"
+      "C99",
+      "C102",
+      "C103",
+      "C106"
     ],
     "upstream_inspected": {
       "implementation/checkpoint19-code-only": "b8b7ff2f50d851f56fc0aaafa3aaecdc05037504",
-      "implementation/wp08-06-intelligence": "34bcc18859a6b8db8cea87c67f2561686998d5d7",
+      "implementation/wp08-06-intelligence": "7085f1ae7c5828db4a55266caba1f8ff0d44afef",
       "implementation/wp08-native-completion": "e17de98b6f69bfbeca0d5720e257ef5f10a1943d",
       "implementation/sm8850-native-acceleration": "335bc41b99907da518b38d95b6189cdd13837def",
-      "implementation/checkpoint19-wp09-integration": "17146d593441712b0e28fba51314e9866bb01a23"
+      "implementation/checkpoint19-wp09-integration": "1682607deec030a3fd6dbe8dabcad02765bf2fdc"
     },
     "inventory_counts": "No actual connected Library inventory executed; 174909 automation candidates and owner estimate approximately 400000 images are not verified whole-Library counts.",
     "classification_changes": false,
-    "source_only": true
+    "source_only": true,
+    "external_dependencies": [
+      {
+        "status": "blocked by identified external dependency",
+        "source": "NexusCorpusStore.reconcileObservedOriginal at WP09 1682607deec030a3fd6dbe8dabcad02765bf2fdc",
+        "requirement": "Genuine registry-all collection admission preserving actual donor sourceKind and exact source/asset revision, no provider masquerade."
+      },
+      {
+        "status": "blocked by identified external dependency",
+        "source": "PackageView.openCreatedFile; DocumentPackage.openBounded; NexusAcquisition.openPreparedEmbedded at same checkpoint",
+        "requirement": "Inherited embedded corpus client for native-created child and mutable URI-backed prepared sessions with native authority and integrity."
+      }
+    ]
   },
   "owner_clarifications_20261208": {
     "scope": "Binding owner corrections, 8 December",
@@ -11259,8 +11360,50 @@
       "C95",
       "C98",
       "C100",
-      "C101"
+      "C101",
+      "C102",
+      "C103",
+      "C104",
+      "C105",
+      "C106"
     ],
     "acceptance": "Source implemented/unverified; no build, test execution, deployment, corpus acquisition, training or migration. Broad issue remains open."
-  }
+  },
+  "source_subrequirements_20261209": [
+    {
+      "id": "C102",
+      "commit": "3917dd4821f0a4339256bfb042bfeda74e722451",
+      "requirement": "Exact independent evidence graph revision and partition invalidation",
+      "status": "source implementation completed, awaiting testing",
+      "limits": "Transactional derivative-relation revision triggers, exact legacy digest and same-timestamp replacement/rollback fixture; source only, independent qualification still open."
+    },
+    {
+      "id": "C103",
+      "commit": "b5628b58839e40f54d50da8396d63cb90947873d",
+      "requirement": "Reconciled retained whole-Library inventory across authorized sources",
+      "status": "source implementation completed, awaiting testing",
+      "limits": "Distinct known SHA-256 across current selected source journals, unresolved locations and verified counts separated, source and modality/eligibility breakdown retained. No actual connected inventory or live unique total."
+    },
+    {
+      "id": "C104",
+      "commit": "e5aa94c3ea1f2e9e802c96923c2a41d64bb9606b",
+      "requirement": "Catalogue-triggered preview preparation and deadline retries",
+      "status": "source implementation completed, awaiting testing",
+      "limits": "Enabled background preview work wakes on committed catalogue events and durable retry deadlines, with watchdog fallback; no local-source/all-modality closure or physical verification."
+    },
+    {
+      "id": "C105",
+      "commit": "f3b4c251934c00ad895d0c0504d60c9dadaf1b1f",
+      "requirement": "Persisted bounded standalone organization continuation and pause recovery",
+      "status": "source implementation completed, awaiting testing",
+      "limits": "Resume unchanged-root cursors, continue unfinished passes without watchdog delay, wake on catalogue changes; root failures deferred and completed sources skipped within a pass. Existing standalone traversal remains; final native intelligence routing and actual resource/device behavior open."
+    },
+    {
+      "id": "C106",
+      "commit": "d2543e300ee76e3575f17fd7ab41acbd25b28b11",
+      "requirement": "Isolated inventory assessment failure frontiers and safe cross-journal locking",
+      "status": "source implementation completed, awaiting testing",
+      "limits": "Retained per-inventory failures/backoff, unrelated candidate assessments continue, source coverage rechecked after releasing the journal lock; no live corpus scan or acquisition."
+    }
+  ]
 }
