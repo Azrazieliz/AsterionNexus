@@ -46,10 +46,16 @@ when needed. There is no fabricated hash. The existing OS device descriptor
 semantics still apply after opening.
 
 The [machine-readable contract](../spec/nexus-corpus-contract.v1.json)
-records implemented operations, payloads, limits and errors. The current
-upstream still lacks a supported general native file-to-host Library read
-binding; issue #2 includes this requirement. Nexus-side methods are not
-evidence of end-to-end file execution.
+records implemented operations, payloads, limits and errors. Nexus pins native
+runtime `f77330ead926913364b229fb76b39750e62662af`. Neutral packages open in
+`NexusNativeAsterionActivity` through `NexusNativeDocumentSession`,
+`NexusCorpusClient.embedded` and `DocumentPackage.openEmbedded`, using the
+shared native `PackageView`. Inherited Library reads do not require new
+collection grants. Executable native requests remain subject to package trust
+and compute authority. Native-created child packages and the historical shared
+workspace still require consistent embedded host opening; native acquisition
+and migration are not qualified. See issue #2. Source integration is not evidence
+of end-to-end file execution.
 
 ## Exact legacy migration source
 
@@ -88,8 +94,12 @@ taxonomy semantics.
 
 For registered byte-verified assets, use an explicit `collectionId`,
 `verifiedOnly:true` and declared purposes. This is optional evidence preparation, not a read-access prerequisite. A durable OS worker prepares
-immutable metadata from existing source receipts. Page the asset/taxonomy
-records; open exact original descriptors, renew or release the snapshot.
+immutable metadata from existing source receipts. Page the asset records; open exact original descriptors, renew or release the snapshot.
+Inherited Library snapshots expose source metadata, ratings and associations,
+not a canonical taxonomy mirror. The legacy migration-only source is explicit.
+Installed database reads bypass schema-upgrading helpers. On API 35 and newer
+existing database handles are physically read-only; older devices use an existing
+handle for read transactions without issuing schema or data changes.
 `snapshotRequestId` distinguishes a fresh preparation from recovery of an
 identical request. For incremental changes use a retained same-query baseline.
 A query tombstone is not a global file deletion.

@@ -1,14 +1,14 @@
 {
   "schema": "asterion.nexus.corrective-ledger.v1",
-  "recorded_date": "2026-12-07",
+  "recorded_date": "2026-12-08",
   "branch": "work/nexus-production-correction-20261206",
   "starting_checkpoint": "7b8e30bccc38824171794af904583e063e34c8f7",
-  "code_candidate": "02565e3136d42d141f09d3dca844a9d6d7402caa",
+  "code_candidate": "dc68daacbd9065339f794de56c6d20f9bae40dcb",
   "release_ready": false,
   "completion": false,
   "owner_accepted": false,
   "authority": "Asterion_Nexus_Complete_Corrective_Roadmap.md; newest explicit owner directive controls",
-  "status_note": "Source-only corrective continuation; every embedded Asterion file inherits full Nexus Library read access. Direct live folder/file browsing, original read without pre-hash, actual owner rating projection and revision-bound reading continuation implemented in Nexus source. Upstream general native host dispatch remains open; no build, test execution, actual migration or phone acceptance.",
+  "status_note": "Five additional source commits on the current branch; inherited native host opening, provider acquisition, following, Home, gallery, playback and specialist source correctness addressed. All workstreams remain open; no qualification or acceptance claimed.",
   "source_registers": [
     {
       "path": "docs/nexus-execution-evidence-20261202.json",
@@ -111,18 +111,21 @@
       "changes": [
         "C1",
         "C3",
-        "C8"
+        "C8",
+        "C46",
+        "C49"
       ],
-      "remaining": "Full website-level automatic adaptation across authorized image/video/book/audio/3D/archive mechanisms, catalogue search/completeness, live routes and rollback."
+      "remaining": "Specialist FILE continuation and range/format consistency corrected; actual provider-specific complete catalogue discovery, live routes and rollback remain open."
     },
     {
       "scope": "B",
       "status": "open",
       "changes": [
         "C5",
-        "C8"
+        "C8",
+        "C47"
       ],
-      "remaining": "Discovery of cosplay models and source-specific artists/accounts, not a standalone Creators module. Prior Pixiv/X import means retrieving authorized existing followed accounts only, not account migration or login import. Full relevance, actual discovery coverage and source-specific following still unverified."
+      "remaining": "Existing authorized Pixiv import reused with resume refresh; actual cosplay-model/source discovery relevance and coverage, X and other provider following qualification remain open."
     },
     {
       "scope": "C",
@@ -130,9 +133,13 @@
       "changes": [
         "C3",
         "C34",
-        "C38"
+        "C38",
+        "C46",
+        "C47",
+        "C48",
+        "C49"
       ],
-      "remaining": "Download integrity including internal verified TeraBox storage and interruption recovery, not a separate publication feature. Remote original retrieval and RC08 outstanding; no new acquisition changes in current pass."
+      "remaining": "Original payload/extent/structural integrity and read-only corpus paths corrected; actual verified TeraBox publication, interruption recovery and RC08 remain open."
     },
     {
       "scope": "D",
@@ -149,9 +156,11 @@
         "C27",
         "C29",
         "C30",
-        "C43"
+        "C43",
+        "C45",
+        "C47"
       ],
-      "remaining": "Home and native entry source corrections made; actual device visual acceptance, every local action route, backstack and reentry state audit remain open."
+      "remaining": "Neutral Asterion file routing and Home status/recommendation recovery corrected; all action routes, backstack, visual acceptance and lifecycle remain open."
     },
     {
       "scope": "E",
@@ -171,9 +180,12 @@
         "C40",
         "C41",
         "C42",
-        "C44"
+        "C44",
+        "C47",
+        "C48",
+        "C49"
       ],
-      "remaining": "Durable measured gallery geometry and cache recency corrected at source. Cold/warm original detail, inherited renderer reconciliation, physical geometry and gesture verification, actual performance remain open. Recognition metadata held."
+      "remaining": "Source-revision-bound original decode/zoom and cache changes, exact metadata selection; actual geometry, cold/warm performance, gestures and native observations remain open."
     },
     {
       "scope": "F",
@@ -194,9 +206,11 @@
         "C30",
         "C31",
         "C37",
-        "C43"
+        "C43",
+        "C47",
+        "C49"
       ],
-      "remaining": "Selective RAR4/CBR and EPUB covers, continuous orientation-aware EPUB, translation checkpointing, loaded playback queue and lifecycle corrections implemented at source. Actual format coverage, unseen-page playback continuation, assembly output, specialist integration and physical acceptance remain open."
+      "remaining": "Exact selected URI playback restoration and live pagination boundary checks, selected CBR and generic archive listing/extraction corrected; assembly, translation, full reader/playback format coverage and device qualification remain open."
     },
     {
       "scope": "G",
@@ -216,9 +230,13 @@
         "C40",
         "C41",
         "C42",
-        "C44"
+        "C44",
+        "C45",
+        "C46",
+        "C48",
+        "C49"
       ],
-      "remaining": "Verified transient media input, audio/conversion, 3D state, archive recovery and legacy package inspection corrections implemented at source. Remaining specialist parity, editor fidelity, bridges and actual production validation remain open."
+      "remaining": "Selected source retention, generic archive operations, archive structural checks and native package opening corrected; complete editor and 3D parity, all archive variants, additional specialist operations, native owned acquisition and live qualification remain open."
     },
     {
       "scope": "H",
@@ -229,9 +247,11 @@
         "C32",
         "C35",
         "C36",
-        "C39"
+        "C39",
+        "C45",
+        "C48"
       ],
-      "remaining": "Transfer preserved exact canonical population and approved evidence into native Asterion; qualify all recognition, Review and intelligent organisation before retiring legacy functions."
+      "remaining": "Native runtime pin and same-APK neutral package host are corrected; original Fusion authority inputs, K07 migration, independent population comparison and qualification before legacy retirement remain open."
     }
   ],
   "source_changes": [
@@ -918,6 +938,90 @@
         "app/src/androidTest/java/com/asterion/nexus/NexusCorpusInteropSimulation.kt"
       ],
       "limits": "Source only; actual device/provider behavior and native Asterion general read dispatch not qualified."
+    },
+    {
+      "id": "C45",
+      "commit": "47c80ff3df102ea193de24f30a405d1217bd85c3",
+      "scope": "Pin current native runtime and open neutral packages through the same-APK embedded host and shared native package view",
+      "status": "implemented/unverified",
+      "files": [
+        "app/src/main/AndroidManifest.xml",
+        "app/src/main/java/com/asterion/nexus/NexusAsterionPackageActivity.kt",
+        "app/src/main/java/com/asterion/nexus/NexusAsterionWorkspaceActivity.kt",
+        "app/src/main/java/com/asterion/nexus/NexusCorpusOperations.kt",
+        "app/src/main/java/com/asterion/nexus/NexusEmbeddedCorpus.kt",
+        "app/src/main/java/com/asterion/nexus/NexusNativeAsterionActivity.kt",
+        "app/src/main/java/com/asterion/nexus/NexusNativeDocumentSession.kt",
+        "spec/nexus-corpus-contract.v1.json",
+        "vendor/asterion-format"
+      ],
+      "tests": [],
+      "limits": "Library read access inherited; actual native execution, selected acquisition, editable host and migration not qualified."
+    },
+    {
+      "id": "C46",
+      "commit": "e7e046ff9b85eaa0ffc8cb00e275ffe0ddd6dc82",
+      "scope": "Complete specialist catalogue continuation and validate acquisition range, format and archive structure",
+      "status": "implemented/unverified",
+      "files": [
+        "app/src/main/java/com/azrael/galleryflow/AdaptiveArchiveIntegrity.kt",
+        "app/src/main/java/com/azrael/galleryflow/AdaptiveFileFormat.kt",
+        "app/src/main/java/com/azrael/galleryflow/AdaptiveProviderEngine.kt",
+        "app/src/main/java/com/azrael/galleryflow/AdaptiveProviderTransport.kt"
+      ],
+      "tests": [],
+      "limits": "Structural archive validation is not full member decompression verification; actual provider pages and supported archive variants remain untested."
+    },
+    {
+      "id": "C47",
+      "commit": "761ed6dc7bd4c10a250014fcf7819b4a1fb5fd4e",
+      "scope": "Bind original gallery reads and previews to exact revisions; restore source following, download validation, Home status and playback",
+      "status": "implemented/unverified",
+      "files": [
+        "app/src/main/java/com/asterion/nexus/NexusCloudPlaybackCursor.kt",
+        "app/src/main/java/com/asterion/nexus/NexusFollowingPane.kt",
+        "app/src/main/java/com/asterion/nexus/NexusGalleryViewer.kt",
+        "app/src/main/java/com/asterion/nexus/NexusLibraryHome.kt",
+        "app/src/main/java/com/asterion/nexus/NexusMediaPreviews.kt",
+        "app/src/main/java/com/asterion/nexus/NexusRounderPlaybackActivity.java",
+        "app/src/main/java/com/azrael/pixivdumpsync/NexusDownloadStaging.kt"
+      ],
+      "tests": [],
+      "limits": "Live provider, image decoders, OS resume and physical gestures still need qualification."
+    },
+    {
+      "id": "C48",
+      "commit": "b7fc96cc7be5d0e003a42430a1cc938db9c0b1f0",
+      "scope": "Separate inherited read-only Library queries from legacy schema creation/upgrade and canonical taxonomy mirrors",
+      "status": "implemented/unverified",
+      "files": [
+        "app/src/main/java/com/asterion/nexus/NexusCorpusProvider.kt",
+        "app/src/main/java/com/asterion/nexus/NexusCorpusSnapshots.kt",
+        "app/src/main/java/com/asterion/nexus/NexusLiveLibrary.kt",
+        "app/src/main/java/com/asterion/nexus/NexusNativeDocumentSession.kt",
+        "app/src/main/java/com/asterion/nexus/NexusObservedLibrary.kt",
+        "app/src/main/java/com/asterion/nexus/NexusRegistry.java"
+      ],
+      "tests": [],
+      "limits": "Installed DB and native port remain untested; read transaction compatibility and large evidence payloads require qualification."
+    },
+    {
+      "id": "C49",
+      "commit": "dc68daacbd9065339f794de56c6d20f9bae40dcb",
+      "scope": "Preserve exact selected location in specialist operations, expose generic archive extraction and empty archive listing; add regression source",
+      "status": "implemented/unverified",
+      "files": [
+        "app/src/main/java/com/asterion/nexus/NexusArchiveOperation.java",
+        "app/src/main/java/com/asterion/nexus/NexusCloudIdentity.kt",
+        "app/src/main/java/com/asterion/nexus/NexusFileDetails.kt",
+        "app/src/main/java/com/asterion/nexus/NexusLibraryProvider.java",
+        "app/src/main/java/com/asterion/nexus/NexusReaderActivity.java",
+        "app/src/main/java/com/azrael/galleryflow/AdaptiveProviderTransport.kt"
+      ],
+      "tests": [
+        "app/src/test/java/com/azrael/galleryflow/AdaptiveArchiveIntegrityTest.kt"
+      ],
+      "limits": "Same-hash selected original no longer silently substituted in these entry points; full specialist parity, runtime behavior and regression execution remain open."
     }
   ],
   "requirements": [
@@ -986,7 +1090,8 @@
       "owner_evidence": "07:46.333",
       "current_status": "open",
       "current_change_ids": [
-        "C3"
+        "C3",
+        "C47"
       ],
       "physical_device_accepted": false,
       "closed": false
@@ -1063,7 +1168,8 @@
         "C22",
         "C23",
         "C30",
-        "C43"
+        "C43",
+        "C49"
       ],
       "physical_device_accepted": false,
       "closed": false
@@ -1097,7 +1203,9 @@
       "current_status": "open",
       "current_change_ids": [
         "C18",
-        "C20"
+        "C20",
+        "C46",
+        "C47"
       ],
       "physical_device_accepted": false,
       "closed": false
@@ -1140,7 +1248,10 @@
         "C1",
         "C3",
         "C18",
-        "C20"
+        "C20",
+        "C46",
+        "C47",
+        "C49"
       ],
       "physical_device_accepted": false,
       "closed": false
@@ -1212,7 +1323,8 @@
         "C18",
         "C27",
         "C29",
-        "C30"
+        "C30",
+        "C47"
       ],
       "physical_device_accepted": false,
       "closed": false
@@ -1278,7 +1390,8 @@
       "current_change_ids": [
         "C3",
         "C5",
-        "C8"
+        "C8",
+        "C46"
       ],
       "physical_device_accepted": false,
       "closed": false
@@ -1352,7 +1465,8 @@
         "C18",
         "C26",
         "C27",
-        "C29"
+        "C29",
+        "C46"
       ],
       "physical_device_accepted": false,
       "closed": false
@@ -1429,7 +1543,8 @@
         "C18",
         "C22",
         "C23",
-        "C30"
+        "C30",
+        "C47"
       ],
       "physical_device_accepted": false,
       "closed": false
@@ -1454,7 +1569,8 @@
       "current_change_ids": [
         "C30",
         "C37",
-        "C43"
+        "C43",
+        "C47"
       ],
       "physical_device_accepted": false,
       "closed": false
@@ -1540,7 +1656,8 @@
         "C18",
         "C27",
         "C29",
-        "C30"
+        "C30",
+        "C47"
       ],
       "physical_device_accepted": false,
       "closed": false
@@ -1566,7 +1683,8 @@
         "C9",
         "C13",
         "C30",
-        "C37"
+        "C37",
+        "C47"
       ],
       "physical_device_accepted": false,
       "closed": false
@@ -1930,7 +2048,9 @@
       "baseline_remaining": "Source implementation and historical partial evidence exist. Exact-candidate functional regression, owner data/state comparison and applicable physical/visual acceptance remain open.",
       "owner_evidence": "08:16",
       "current_status": "open",
-      "current_change_ids": [],
+      "current_change_ids": [
+        "C47"
+      ],
       "physical_device_accepted": false,
       "closed": false
     },
@@ -2091,7 +2211,8 @@
         "C26",
         "C27",
         "C29",
-        "C30"
+        "C30",
+        "C47"
       ],
       "physical_device_accepted": false,
       "closed": false
@@ -2216,7 +2337,8 @@
       "owner_evidence": "1863 00:52",
       "current_status": "open",
       "current_change_ids": [
-        "C30"
+        "C30",
+        "C47"
       ],
       "physical_device_accepted": false,
       "closed": false
@@ -2333,7 +2455,8 @@
         "C20",
         "C27",
         "C29",
-        "C30"
+        "C30",
+        "C47"
       ],
       "physical_device_accepted": false,
       "closed": false
@@ -2545,7 +2668,9 @@
         "C26",
         "C27",
         "C29",
-        "C30"
+        "C30",
+        "C45",
+        "C49"
       ],
       "physical_device_accepted": false,
       "closed": false
@@ -2628,7 +2753,9 @@
         "C40",
         "C41",
         "C42",
-        "C44"
+        "C44",
+        "C48",
+        "C49"
       ],
       "physical_device_accepted": false,
       "closed": false
@@ -2847,7 +2974,9 @@
       "owner_evidence": "Inventory existing application-level restrictions, their source and actual effects; distinguish unsupported formats, provider/authentication limitations, platform requirements, safety and data-integrity safeguards from arbitrary product limitations. Resolve unapproved product restrictions within applicable obligations; do not silently bypass legitimate authorization.",
       "current_status": "open",
       "current_change_ids": [
-        "C30"
+        "C30",
+        "C45",
+        "C48"
       ],
       "physical_device_accepted": false,
       "closed": false
@@ -2918,7 +3047,9 @@
         "C5",
         "C8",
         "C18",
-        "C20"
+        "C20",
+        "C46",
+        "C47"
       ],
       "physical_device_accepted": false,
       "closed": false
@@ -9908,13 +10039,13 @@
       "new_workflow_runs_observed": 0,
       "all_prior_branch_runs_completed": true,
       "validation_required_after_source_corrections": true,
-      "current_source_candidate": "02565e3136d42d141f09d3dca844a9d6d7402caa"
+      "current_source_candidate": "dc68daacbd9065339f794de56c6d20f9bae40dcb"
     }
   },
   "owner_dependencies": [
     "Exact authorized download IP/location policy.",
     "Explicit physical/visual acceptance after qualified signed candidate.",
-    "Upstream issue #2 and actual native K07 migration/embedded acquisition support; source-only host integration now active; qualify before removing legacy functionality."
+    "Upstream issue #2: supported embedded child/workspace dispatch and owned acquisition/canonical activation; actual original Fusion owner migration archive and approved corrections/authority required. Do not invent migration evidence or retire legacy functionality before qualification."
   ],
   "data_safety": {
     "no_issues_closed": true,
@@ -9945,9 +10076,9 @@
   },
   "interoperability_20261207": {
     "authority": "Owner 2026-12-08: all embedded Asterion files inherit full Library read access, including metadata/rating/original content; Nexus actual operations; native Asterion intelligence and canonical authority",
-    "consumer_checkpoint": "02654709ef3397bdfa49d08447afb79ffce9ecbd",
+    "consumer_checkpoint": "f77330ead926913364b229fb76b39750e62662af",
     "starting_nexus_checkpoint": "a5e46e94807b6804cb6e6912dab1df363f21c9ae",
-    "code_candidate": "02565e3136d42d141f09d3dca844a9d6d7402caa",
+    "code_candidate": "dc68daacbd9065339f794de56c6d20f9bae40dcb",
     "contract": "spec/nexus-corpus-contract.v1.json",
     "complete": false,
     "commits": [
@@ -9972,11 +10103,13 @@
       "aa1c7e64762c5f4fa85db45cccf5844565de9c8c",
       "7ccabfa22aca696e548f0809c673ff91fc7ab615",
       "b0718a6c7f99bcb3ba822b7b9ec737ba700796f4",
-      "02565e3136d42d141f09d3dca844a9d6d7402caa"
+      "02565e3136d42d141f09d3dca844a9d6d7402caa",
+      "47c80ff3df102ea193de24f30a405d1217bd85c3",
+      "b7fc96cc7be5d0e003a42430a1cc938db9c0b1f0"
     ],
     "remaining": [
-      "Upstream issue #2: general embedded host Library read dispatch from every admitted .asterion file, native source-only acquisition and K07 authority migration; current native consumer does not yet invoke these new host methods",
-      "Complete original Knowledge/source population, owner ratings, evidence and correction reconciliation; large individual evidence-record pagination and actual installed data readback",
+      "Upstream issue #2: neutral packages now open using embedded host, but legacy/shared workspace and native-created child packages require consistent embedded opening; complete native selected acquisition and canonical migration still require exact owner authority",
+      "Exact original Fusion migration archive, canonical IDs, approved corrections, evidence and authority counter reconciliation; installed raw SQLite table export is not a substitute for native migration input",
       "Native migration, independent population/revision comparison, exclusive authority cutover, rollback and qualified recognition/organization",
       "Actual live TeraBox/device provider and nonseekable stream behavior, source drift, source revocation and phone throughput; full provider-wide atomic revision not claimed",
       "Remaining Nexus operational/UI defects; full video review and actual device acceptance"
@@ -9992,7 +10125,8 @@
       "embeddedIntelligenceQualified": false,
       "physicalAcceptance": false
     },
-    "pinned_runtime": "9692ff0837343d355d1460063b1cec0bcd6eb305",
-    "upstream_issue": "https://github.com/Azrazieliz/.asterion/issues/2"
+    "pinned_runtime": "f77330ead926913364b229fb76b39750e62662af",
+    "upstream_issue": "https://github.com/Azrazieliz/.asterion/issues/2",
+    "upstream_followup": "https://github.com/Azrazieliz/.asterion/issues/2#issuecomment-7501551046"
   }
 }
