@@ -440,6 +440,8 @@ private fun NexusUnifiedSearch(
     var providerSource by remember{mutableStateOf<String?>(null)}
     var providerVisited by remember{mutableStateOf<Set<String>>(emptySet())}
     var providerArea by remember{mutableStateOf<String?>(null)}
+    var openedSource by rememberSaveable{mutableStateOf<String?>(null)}
+    var openedModule by rememberSaveable{mutableStateOf("ALL")}
     var activeSearch by remember{mutableStateOf<Job?>(null)}
     val generation=remember{AtomicInteger()}
     DisposableEffect(Unit){onDispose{generation.incrementAndGet();activeSearch?.cancel()}}
@@ -570,14 +572,45 @@ private fun NexusUnifiedSearch(
             finally{if(token==generation.get())loading=false}
         }
     }
-    fun execute(chosenModule:String?=null){
+    fun execute(chosenModule:String?=null,checkedRegistered:Boolean=false){
         val input=term.trim()
         val query=if(input.startsWith("www.",true))"https://$input" else input
         if(query!=input)term=query
+        if(!checkedRegistered&&com.azrael.galleryflow.AdaptiveProviderUrl.parse(query)!=null){
+            val token=generation.incrementAndGet()
+            activeSearch?.cancel()
+            loading=true;status="Checking registered website"
+            activeSearch=scope.launch{
+                try{
+                    val registered=runInterruptible(Dispatchers.IO){
+                        AdaptiveProviderActions.registeredWebsite(ctx,query)
+                    }
+                    if(token!=generation.get())return@launch
+                    loading=false
+                    if(registered!=null){
+                        openedModule=registered.moduleArea
+                        openedSource=registered.url
+                        status=""
+                    }else{
+                        // The completed lookup is no longer an active search.
+                        // Continue only the current, unchanged owner request.
+                        activeSearch=null
+                        execute(chosenModule,true)
+                    }
+                }catch(cancelled:CancellationException){throw cancelled}
+                catch(error:Exception){
+                    if(token==generation.get())status="Registered website check failed · "+(error.message?:"retry")
+                }finally{if(token==generation.get())loading=false}
+            }
+            return
+        }
         val providerUrl = AdaptiveProviderActions.supports(query)
         val directAddress = AsterionSearchHub.isDirectAddress(query)
         if(providerUrl&&chosenModule==null){
-            AsterionSmartAdd.chooseProviderModule(ctx as Activity){selected->execute(selected)}
+            val requested=query
+            AsterionSmartAdd.chooseProviderModule(ctx as Activity){selected->
+                if(term.trim()==requested)execute(selected,true)
+            }
             return
         }
         providerArea=chosenModule
@@ -676,6 +709,20 @@ private fun NexusUnifiedSearch(
         providerSource = null
         providerVisited = emptySet()
         moreOnline=false;nextPageFailed=false;providerFilter="";creatorFilter="";completedQuery="";completedMode=-1;status=""
+    }
+    if(openedSource!=null){
+        val source=openedSource!!
+        androidx.activity.compose.BackHandler{openedSource=null}
+        Column(Modifier.fillMaxSize()){
+            Row(Modifier.fillMaxWidth().padding(horizontal=8.dp),verticalAlignment=Alignment.CenterVertically){
+                TextButton(onClick={openedSource=null}){Text("Back to search")}
+                Text(SiteControls.key(source),modifier=Modifier.weight(1f),maxLines=1,overflow=TextOverflow.Ellipsis)
+            }
+            Box(Modifier.weight(1f)){
+                NexusAcquisitionCatalog(false,onLibraryRefresh,openedModule,source)
+            }
+        }
+        return
     }
     val focus=LocalFocusManager.current
     var modesOpen by remember{mutableStateOf(false)}
@@ -964,7 +1011,8 @@ private fun NexusDonorModules(onRoute: (String) -> Unit){
 }
 
 @Composable
-private fun NexusAcquisitionCatalog(suggestions:Boolean,onLibraryRefresh:()->Unit,initialArea:String="ALL"){
+private fun NexusAcquisitionCatalog(suggestions:Boolean,onLibraryRefresh:()->Unit,initialArea:String="ALL",
+                                    initialSource:String?=null){
     val ctx=LocalContext.current as Activity
     val scope=rememberCoroutineScope()
     val modules=listOf("ADULT" to "Adult videos","HENTAI" to "Animation","ARTWORK" to "Artwork","VIDEOS" to "Videos","BOOKS" to "Books",
@@ -989,7 +1037,7 @@ private fun NexusAcquisitionCatalog(suggestions:Boolean,onLibraryRefresh:()->Uni
         delay(300)
         appliedQuery=catalogQuery.trim().take(180)
     }
-    var sourceFilter by rememberSaveable{mutableStateOf<String?>(null)}
+    var sourceFilter by rememberSaveable(initialSource){mutableStateOf(initialSource)}
     var discovery by rememberSaveable{mutableStateOf(true)}
     var onlineRefresh by remember{mutableStateOf<Job?>(null)}
     var refreshingOnline by remember{mutableStateOf(false)}
@@ -1078,7 +1126,7 @@ private fun NexusAcquisitionCatalog(suggestions:Boolean,onLibraryRefresh:()->Uni
         return
     }
 
-    var localSearch by rememberSaveable{mutableStateOf(false)}
+    var localSearch by rememberSaveable(initialSource){mutableStateOf(initialSource!=null)}
     var providerOptions by remember{mutableStateOf(false)}
     var chosenProvider by remember{mutableStateOf<String?>(null)}
     var assignProvider by remember{mutableStateOf<IndexedSource?>(null)}
@@ -1163,6 +1211,14 @@ private fun NexusAcquisitionCatalog(suggestions:Boolean,onLibraryRefresh:()->Uni
                     DropdownMenuItem(text={Text("Change module")},onClick={
                         providerOptions=false;assignProvider=provider
                     })
+                    if(AdaptiveProviderActions.canRepair(provider)){
+                        DropdownMenuItem(text={Text("Adapt download procedure")},onClick={
+                            providerOptions=false
+                            com.azrael.pixivdumpsync.SourceIndexPanel.adaptRegistered(ctx,provider){
+                                catalogPage=0;refresh++
+                            }
+                        })
+                    }
                     DropdownMenuItem(text={Text("Account")},onClick={
                         providerOptions=false;ctx.startActivity(Intent(ctx,com.azrael.galleryflow.SiteLoginActivity::class.java).putExtra(com.azrael.galleryflow.SiteLoginActivity.EXTRA_URL,provider.url))
                     })

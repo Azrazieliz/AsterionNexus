@@ -205,7 +205,7 @@ object SourceIndexPanel {
         }
     }
 
-    private fun adaptRegistered(a:Activity,site:IndexedSource,onSuccess:()->Unit={}){
+    internal fun adaptRegistered(a:Activity,site:IndexedSource,onSuccess:()->Unit={}){
         if(!AdaptiveProviderActions.canRepair(site))return
         AlertDialog.Builder(a).setTitle("Adapt downloads")
             .setMessage("Verify a fresh extraction procedure for "+site.name+" in "+

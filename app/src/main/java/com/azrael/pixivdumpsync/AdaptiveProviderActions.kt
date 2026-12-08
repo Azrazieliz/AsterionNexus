@@ -73,6 +73,24 @@ internal object AdaptiveProviderActions {
                 com.azrael.galleryflow.AdaptiveFileFormat.fromName(url.encodedPath)!=null) || isMediaDescription(address))
     }
 
+    /** Resolve an existing registration without treating individual
+     * media/detail URLs as a website root. Exact registered paths take
+     * precedence; only a root URL may select an existing host registration. */
+    fun registeredWebsite(context:Context,address:String):IndexedSource?{
+        val candidate=AdaptiveProviderUrl.parse(address)?:return null
+        if(candidate.query!=null||candidate.fragment!=null)return null
+        val normalized=candidate.toString().trimEnd('/')
+        val host=SiteControls.key(normalized)
+        val sites=SourceIndex.status(context,"ALL").filter{SiteControls.key(it.url)==host}
+        val exact=sites.filter{
+            AdaptiveProviderUrl.parse(it.url)?.toString()?.trimEnd('/')==normalized
+        }
+        val choices=if(exact.isNotEmpty())exact
+            else if(candidate.encodedPath=="/"||candidate.encodedPath.isEmpty())sites
+            else emptyList()
+        return choices.firstOrNull{it.adapter==ADAPTER}?:choices.firstOrNull()
+    }
+
     /** Adding and repairing are deliberately different owner commands. */
     fun supports(address: String): Boolean = inspectable(address) &&
         AlohaSources.all.none { SiteControls.key(it.url)==SiteControls.key(address) } &&
