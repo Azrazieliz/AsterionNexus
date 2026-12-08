@@ -3,12 +3,12 @@
   "recorded_date": "2026-12-08",
   "branch": "work/nexus-production-correction-20261206",
   "starting_checkpoint": "7b8e30bccc38824171794af904583e063e34c8f7",
-  "code_candidate": "75be8c7a8ae8bfb1148b919c29beab553dfe3363",
+  "code_candidate": "8d7633f22536a26746bd69340314017d9da308b8",
   "release_ready": false,
   "completion": false,
   "owner_accepted": false,
   "authority": "Asterion_Nexus_Complete_Corrective_Roadmap.md; newest explicit owner directive controls",
-  "status_note": "C56–C62 source-only continuation after December 8 administrative consolidation. Exact EOF and reader metadata, trusted native task options, signed K07 staging, native prepared E09 continuations, X Following transactional recovery and contextual navigation corrections committed. Issue #8 remains open: administrative closure is not defect acceptance; outstanding December 7 and native integration obligations are preserved.",
+  "status_note": "70 corrective source changes retained; C63-C70 address acquisition egress, native PDF rendering, viewport/revision stability, creator preview lifecycle and registered catalogue continuation. Exact code candidate not built, executed or physically accepted. Latest owner clarified required egress location availability; actual route remains unverified. Issue #8 remains open.",
   "source_registers": [
     {
       "path": "docs/nexus-execution-evidence-20261202.json",
@@ -116,9 +116,13 @@
         "C3",
         "C8",
         "C46",
-        "C49"
+        "C49",
+        "C63",
+        "C64",
+        "C69",
+        "C70"
       ],
-      "remaining": "Specialist FILE continuation and range/format consistency corrected; actual provider-specific complete catalogue discovery, live routes and rollback remain open."
+      "remaining": "Registered catalogue continuation and authorized acquisition route enforcement implemented for supported paths; actual complete provider-specific discovery, unrestricted authorized exit, legacy transport coverage and rollback remain open."
     },
     {
       "scope": "B",
@@ -128,9 +132,12 @@
         "C8",
         "C47",
         "C61",
-        "C62"
+        "C62",
+        "C67",
+        "C68",
+        "C69"
       ],
-      "remaining": "Authenticated X Following page/identity/subscription/continuation journal implemented; actual provider following and schema-upgrade qualification, provider source discovery relevance and coverage remain open."
+      "remaining": "Authenticated X continuation, normalized registered catalogue matching and creator preview lifecycle corrected; actual provider following, schema upgrade, external-search relevance, source coverage and preview availability remain open."
     },
     {
       "scope": "C",
@@ -145,9 +152,12 @@
         "C49",
         "C51",
         "C52",
-        "C54"
+        "C54",
+        "C63",
+        "C64",
+        "C70"
       ],
-      "remaining": "Original payload/extent/structural integrity and read-only corpus paths corrected; actual verified TeraBox publication, interruption recovery and RC08 remain open."
+      "remaining": "Original payload/extent/structural integrity, read-only corpus paths and supported acquisition connection binding corrected; actual unrestricted authorized egress, VPN lockdown/legacy transport qualification, TeraBox publication, interruption recovery and RC08 remain open."
     },
     {
       "scope": "D",
@@ -174,9 +184,11 @@
         "C58",
         "C59",
         "C60",
-        "C62"
+        "C62",
+        "C66",
+        "C69"
       ],
-      "remaining": "Native file routing, Home recovery, consumed-motion contextual chrome restoration and accessible reveal implemented; full action-route/backstack audit and visual/physical acceptance remain open."
+      "remaining": "Native file routing, Home recovery, contextual chrome, stable catalogue append and fixed viewer overlay geometry implemented; full action-route/backstack audit and visual/physical acceptance remain open."
     },
     {
       "scope": "E",
@@ -205,9 +217,13 @@
         "C54",
         "C55",
         "C57",
-        "C62"
+        "C62",
+        "C65",
+        "C66",
+        "C67",
+        "C68"
       ],
-      "remaining": "Source-revision-bound decode/zoom/cache and exact perpendicular reader metadata gesture implemented; real geometry, cold/warm performance, gestures and native observations remain open."
+      "remaining": "Source-revision-bound decode/zoom/cache, stabilized viewer and preview subscriptions plus perpendicular metadata implemented; real geometry, cold/warm performance, source revocation and native observations remain open."
     },
     {
       "scope": "F",
@@ -233,9 +249,12 @@
         "C49",
         "C55",
         "C56",
-        "C57"
+        "C57",
+        "C65",
+        "C66",
+        "C67"
       ],
-      "remaining": "Selective book covers, exact URI playback, queue pagination and EOF/lifecycle continuation plus reader metadata corrected in source; assembly, translation, reader/playback format coverage and actual qualification remain open."
+      "remaining": "Selective book covers, exact URI playback, native PDF rendering, queue pagination and EOF/lifecycle continuation plus reader metadata corrected in source; assembly, translation, reader/playback format coverage and actual qualification remain open."
     },
     {
       "scope": "G",
@@ -266,7 +285,8 @@
         "C55",
         "C58",
         "C59",
-        "C60"
+        "C60",
+        "C65"
       ],
       "remaining": "Specialist native package opening and explicit signed K07/E09 host operations connected; full specialist editor and 3D parity, all archive variants, native child binding and live qualification remain open."
     },
@@ -1239,6 +1259,131 @@
       ],
       "tests": [],
       "limits": "400 ms quiet-motion restoration and explicit Back/accessibility reveal are source design choices, not owner visual acceptance. No swipe interception or floating navigation overlay. Evidence binding is not learning permission."
+    },
+    {
+      "id": "C63",
+      "commit": "2496b7a91a066b5a15d3301925d5c45088b53d73",
+      "scope": "Atomically persist and strictly validate acquisition route configuration; remove fixed country assumptions",
+      "status": "implemented/unverified",
+      "files": [
+        "app/src/main/java/com/asterion/videoflow/NetworkRoute.kt"
+      ],
+      "tests": [
+        "app/src/test/java/com/asterion/videoflow/NetworkRouteTest.kt"
+      ],
+      "limits": "Malformed configurations fail; no actual egress or publisher availability established."
+    },
+    {
+      "id": "C64",
+      "commit": "d9d7a1181513f4ee224553bb37f9a46cee6bef25",
+      "scope": "Require authorized alternative acquisition egress and bind supported original connections to admitted network",
+      "status": "implemented/unverified",
+      "files": [
+        "app/src/main/java/com/asterion/nexus/NexusNetworkRouteDialog.kt",
+        "app/src/main/java/com/asterion/nexus/NexusUnifiedWorkspace.kt",
+        "app/src/main/java/com/asterion/videoflow/MainActivity.kt",
+        "app/src/main/java/com/asterion/videoflow/NetworkRoute.kt",
+        "app/src/main/java/com/asterion/videoflow/TransferService.kt",
+        "app/src/main/java/com/asterion/videoflow/VideoFailurePolicy.kt",
+        "app/src/main/java/com/azrael/galleryflow/AdaptiveProviderTransport.kt",
+        "app/src/main/java/com/azrael/galleryflow/HttpClient.kt",
+        "app/src/main/java/com/azrael/pixivdumpsync/FileStore.kt",
+        "app/src/main/java/com/azrael/pixivdumpsync/NexusDownloadStaging.kt",
+        "app/src/main/java/com/azrael/pixivdumpsync/XPhotoEngine.kt"
+      ],
+      "tests": [],
+      "limits": "Default acquisition mode requires Android VPN; explicit per-site proxy only where supported. Adaptive transport retains network-address validation and rejects unsupported proxy. System DownloadManager and native extractor processes require device-level VPN lockdown for continuity; all legacy and torrent paths not yet qualified. VPN presence alone does not establish region suitability."
+    },
+    {
+      "id": "C65",
+      "commit": "621b0aa8ac60560d52a517e976cb98388f4bb5fe",
+      "scope": "Single seekable native PDF session and bounded direct bitmap rendering",
+      "status": "implemented/unverified",
+      "files": [
+        "app/src/main/java/com/asterion/nexus/NexusPdfSession.java",
+        "app/src/main/java/com/asterion/nexus/NexusReaderActivity.java",
+        "app/src/main/java/com/asterion/nexus/NexusReaderPagePolicy.java"
+      ],
+      "tests": [
+        "app/src/test/java/com/asterion/nexus/NexusReaderPagePolicyTest.java"
+      ],
+      "limits": "Actual provider descriptor behavior, rendering performance and format compatibility unverified."
+    },
+    {
+      "id": "C66",
+      "commit": "bb2af867f73cf5f5e8ffb296b624bc79721d3090",
+      "scope": "Fixed image viewport with contextual overlays, exact revision identity, deferred original-quality work and prewarmed layout geometry",
+      "status": "implemented/unverified",
+      "files": [
+        "app/src/main/java/com/asterion/nexus/NexusAdaptiveGallery.kt",
+        "app/src/main/java/com/asterion/nexus/NexusCloudMediaPane.kt",
+        "app/src/main/java/com/asterion/nexus/NexusGalleryViewer.kt",
+        "app/src/main/java/com/asterion/nexus/NexusImageViewerActivity.kt",
+        "app/src/main/java/com/asterion/nexus/NexusMediaPreviews.kt",
+        "app/src/main/java/com/azrael/pixivdumpsync/AsterionApplication.kt"
+      ],
+      "tests": [],
+      "limits": "Unknown geometry uses a stable initial fallback; real device fit, gesture and memory performance not qualified."
+    },
+    {
+      "id": "C67",
+      "commit": "4965b9f294a050e056389565030454bf9b547ab0",
+      "scope": "View-lifecycle-bound preview work, cancellation, reattachment, revision-safe selection and PDF close race correction",
+      "status": "implemented/unverified",
+      "files": [
+        "app/src/main/java/com/asterion/nexus/NexusAdaptiveGallery.kt",
+        "app/src/main/java/com/asterion/nexus/NexusCloudMediaPane.kt",
+        "app/src/main/java/com/asterion/nexus/NexusPdfSession.java",
+        "app/src/main/java/com/azrael/pixivdumpsync/RemoteImageLoader.kt",
+        "app/src/main/java/com/azrael/pixivdumpsync/VideoSearchPreviews.kt",
+        "app/src/main/java/com/azrael/pixivdumpsync/ViewPreviewRequests.kt",
+        "app/src/main/res/values/nexus_preview_ids.xml"
+      ],
+      "tests": [],
+      "limits": "Bounded rejection retry; source/account revocation while already attached and real provider preview availability still require qualification."
+    },
+    {
+      "id": "C68",
+      "commit": "a9695796566f62cf9f5d447ed12a188427198866",
+      "scope": "Coalesce in-flight creator metadata and distribute to recreated cards; bounded preview queue rejection handling",
+      "status": "implemented/unverified",
+      "files": [
+        "app/src/main/java/com/azrael/pixivdumpsync/CreatorPreviews.kt",
+        "app/src/main/java/com/azrael/pixivdumpsync/KyoraCreatorPreviews.kt",
+        "app/src/main/java/com/azrael/pixivdumpsync/PreviewSubscribers.kt",
+        "app/src/main/java/com/azrael/pixivdumpsync/XCreatorProfiles.kt"
+      ],
+      "tests": [],
+      "limits": "Fanout capped at 64 latest subscribers per key; actual authenticated provider data, reconnect and render behavior unverified."
+    },
+    {
+      "id": "C69",
+      "commit": "5421c8c3a7916320566cb922b7af79388510c51a",
+      "scope": "Registered-site catalogue keyset continuation, normalized independent field matching, debounced search and stable append",
+      "status": "implemented/unverified",
+      "files": [
+        "app/src/main/java/com/asterion/nexus/NexusUnifiedWorkspace.kt",
+        "app/src/main/java/com/azrael/pixivdumpsync/SearchExactness.kt",
+        "app/src/main/java/com/azrael/pixivdumpsync/SourceIndex.kt"
+      ],
+      "tests": [
+        "app/src/test/java/com/azrael/pixivdumpsync/SearchExactnessTest.kt"
+      ],
+      "limits": "Scans at most 2048 raw rows per slice; automatic continuation pauses after three empty slices with manual continuation. Live indexed traversal, not frozen snapshot or proof of complete provider history. Existing external search remains separate. No runtime database or network operation executed."
+    },
+    {
+      "id": "C70",
+      "commit": "8d7633f22536a26746bd69340314017d9da308b8",
+      "scope": "Explicit acquisition-exit diagnostic through admitted route, no ordinary-IP comparison, available in Downloads settings",
+      "status": "implemented/unverified",
+      "files": [
+        "app/src/main/java/com/asterion/nexus/NexusNetworkRouteDialog.kt",
+        "app/src/main/java/com/asterion/videoflow/NetworkRoute.kt"
+      ],
+      "tests": [
+        "app/src/test/java/com/asterion/videoflow/NetworkRouteTest.kt"
+      ],
+      "limits": "Diagnostic is user-initiated through existing public IP service; region is descriptive, not proof of actual source accessibility. Owner has specified usable unrestricted region, not a particular country/provider. No route service purchased, configured, connected or tested."
     }
   ],
   "requirements": [
@@ -8156,7 +8301,9 @@
       "current_status": "open",
       "current_change_ids": [
         "C10",
-        "C11"
+        "C11",
+        "C66",
+        "C67"
       ],
       "physical_device_accepted": false,
       "closed": false
@@ -8170,7 +8317,8 @@
       "authority": "https://github.com/Azrazieliz/AsterionNexus/issues/8",
       "current_status": "open",
       "current_change_ids": [
-        "C11"
+        "C11",
+        "C66"
       ],
       "physical_device_accepted": false,
       "closed": false
@@ -8197,7 +8345,8 @@
       "current_status": "open",
       "current_change_ids": [
         "C11",
-        "C12"
+        "C12",
+        "C66"
       ],
       "physical_device_accepted": false,
       "closed": false
@@ -8267,7 +8416,8 @@
       "authority": "https://github.com/Azrazieliz/AsterionNexus/issues/8",
       "current_status": "open",
       "current_change_ids": [
-        "C12"
+        "C12",
+        "C65"
       ],
       "physical_device_accepted": false,
       "closed": false
@@ -8307,7 +8457,9 @@
       "authority": "https://github.com/Azrazieliz/AsterionNexus/issues/8",
       "current_status": "open",
       "current_change_ids": [
-        "C3"
+        "C3",
+        "C67",
+        "C68"
       ],
       "physical_device_accepted": false,
       "closed": false
@@ -8335,7 +8487,9 @@
       "historical_links": "A04, NX-011",
       "authority": "https://github.com/Azrazieliz/AsterionNexus/issues/8",
       "current_status": "open",
-      "current_change_ids": [],
+      "current_change_ids": [
+        "C69"
+      ],
       "physical_device_accepted": false,
       "closed": false
     },
@@ -8718,7 +8872,12 @@
       "current_status": "open",
       "current_change_ids": [
         "C3",
-        "C4"
+        "C4",
+        "C65",
+        "C66",
+        "C67",
+        "C68",
+        "C69"
       ],
       "physical_device_accepted": false,
       "closed": false
@@ -8777,7 +8936,8 @@
       "current_status": "open",
       "current_change_ids": [
         "C11",
-        "C57"
+        "C57",
+        "C66"
       ],
       "physical_device_accepted": false,
       "closed": false
@@ -8850,7 +9010,10 @@
       "requirement": "Individual-page tap; no previous/next buttons; continuous portrait vertical, landscape horizontal.",
       "authority": "Asterion_Nexus_Complete_Corrective_Roadmap.md section 2 and latest owner message",
       "current_status": "open",
-      "current_change_ids": [],
+      "current_change_ids": [
+        "C65",
+        "C66"
+      ],
       "physical_device_accepted": false,
       "closed": false
     },
@@ -8871,12 +9034,17 @@
     {
       "namespace": "owner_roadmap_20261207",
       "id": "OWNER-IP",
-      "requirement": "Distinct acquisition public IP only through approved authorized configuration; exact mechanism/location policy not specified; no geographic restriction inference.",
-      "authority": "Asterion_Nexus_Complete_Corrective_Roadmap.md section 2 and latest owner message",
+      "requirement": "External acquisitions must use an authorized alternative public IP in a location where the requested source is not subject to the owner's current location-related restriction. A merely different IP or VPN presence does not satisfy this. No particular country, service or bypass of authentication or legal access requirements is authorized.",
+      "authority": "Owner clarification 2026-12-08: current IP is restricted due to location; use an IP in a region without the applicable source restriction.",
       "current_status": "open",
-      "current_change_ids": [],
+      "current_change_ids": [
+        "C63",
+        "C64",
+        "C70"
+      ],
       "physical_device_accepted": false,
-      "closed": false
+      "closed": false,
+      "owner_disposition": "Route implementation and diagnostic are source-only. The actual configured exit and authorized source availability remain unverified; supported transports fail on missing routes, and device VPN lockdown and legacy transport qualification remain required."
     },
     {
       "namespace": "owner_roadmap_20261207",
@@ -10266,14 +10434,14 @@
       "new_workflow_runs_observed": 0,
       "all_prior_branch_runs_completed": true,
       "validation_required_after_source_corrections": true,
-      "current_source_candidate": "75be8c7a8ae8bfb1148b919c29beab553dfe3363",
+      "current_source_candidate": "8d7633f22536a26746bd69340314017d9da308b8",
       "training_started": false,
       "corpus_acquisition_executed": false,
       "migration_executed": false
     }
   },
   "owner_dependencies": [
-    "Exact authorized alternative download public IP mechanism and any location-related requirement; no fixed geographic route, VPN provider or service invented.",
+    "Actual owner-authorized VPN/proxy egress in a location where the relevant source is available, Android configuration/lockdown as required by the transport, and actual source availability verification. Location objective clarified; no specific country, provider or service selected.",
     "Explicit physical/visual acceptance after qualified signed candidate; current source-only hold remains binding.",
     "Upstream issue #2: embedded native-created child/workspace dispatch and mutable URI-backed prepared sessions, plus remaining genuine search/recognition/result contracts. No upstream repository changes authorized.",
     "Exact owner-approved original Fusion archive, raw correction sources, header/projection pages and signed local K07 baseline; actual legacy-writer freeze/recovery receipts and qualification before authority activation.",
@@ -10319,7 +10487,8 @@
       "F/G: specialist readers and editors",
       "A/B/C: remaining operational website/provider/discovery/download corrections; intelligence decisions assigned to Asterion",
       "Embedded Asterion host and exact legacy migration source",
-      "All embedded Asterion files inherit ordinary read-only access to entire Nexus Library, including metadata, rating, original pixels/content; no separate approvals or prehash"
+      "All embedded Asterion files inherit ordinary read-only access to entire Nexus Library, including metadata, rating, original pixels/content; no separate approvals or prehash",
+      "External download egress must be in a region where the selected source is available; authorized acquisition route required, no fixed country/provider assumption."
     ],
     "hold": [
       "Do not activate replacement intelligence or retire legacy Core/Fusion until native Asterion migration and device qualification; no separate replacement engine"
@@ -10335,7 +10504,7 @@
     "authority": "Owner 2026-12-08: all embedded Asterion files inherit full Library read access, including metadata/rating/original content; Nexus actual operations; native Asterion intelligence and canonical authority",
     "consumer_checkpoint": "a198698bc555e6103b27a4c0e6107b3eccbe9b75",
     "starting_nexus_checkpoint": "a5e46e94807b6804cb6e6912dab1df363f21c9ae",
-    "code_candidate": "75be8c7a8ae8bfb1148b919c29beab553dfe3363",
+    "code_candidate": "8d7633f22536a26746bd69340314017d9da308b8",
     "contract": "spec/nexus-corpus-contract.v1.json",
     "complete": false,
     "commits": [
