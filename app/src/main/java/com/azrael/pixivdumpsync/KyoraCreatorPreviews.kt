@@ -8,8 +8,6 @@ import org.json.JSONArray
 import org.json.JSONObject
 import org.jsoup.Jsoup
 import java.net.URI
-import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.Executors
 
 /** Local cache of real, public gallery covers for unsynced Kyora creator listings.
  * The native GalleryFlow gallery DB remains authoritative once a site is backfilled.
@@ -18,44 +16,9 @@ object KyoraCreatorPreviews {
     data class Preview(val url:String,val cover:String,val title:String,val duration:String?=null)
     data class Snapshot(val entries:List<Preview>,val updated:Long,val error:String?)
     private const val PREF="asterion_kyora_site_previews"
-    private val inflight=ConcurrentHashMap.newKeySet<String>()
-    private val pool=Executors.newFixedThreadPool(5)
-    // A full provider sweep can finish dozens of previews almost together.
-    // Rebuilding the entire Android source grid for each completion causes
-    // repeated view allocation and can exhaust the UI heap. Coalesce only
-    // redraw callbacks; every provider's actual cache entry remains separate.
-    private class PendingRedraw(var snapshot:Snapshot,
-        var callback:(Snapshot)->Unit)
-    // Coalesce redraws BY PROVIDER, not only by Activity. The previous
-    // WeakHashMap<Activity,PendingRedraw> overwrote 4KHD's callback when
-    // BuonDua or any other Kyora source finished within the same 350ms.
-    // Those covers were cached but never painted until screen recreation.
-    private val pendingRedraws=java.util.WeakHashMap<Activity,
-        MutableMap<String,PendingRedraw>>()
-    private val main by lazy { android.os.Handler(android.os.Looper.getMainLooper()) }
-    private fun deliver(a:Activity,source:String,snapshot:Snapshot,
-                        onReady:(Snapshot)->Unit){
-        main.post {
-            if(a.isFinishing || a.isDestroyed)return@post
-            val bySource=pendingRedraws.getOrPut(a){LinkedHashMap()}
-            val pending=bySource[source]
-            if(pending!=null){
-                pending.snapshot=snapshot
-                pending.callback=onReady
-            }else{
-                val next=PendingRedraw(snapshot,onReady)
-                bySource[source]=next
-                main.postDelayed({
-                    if(pendingRedraws[a]?.get(source)===next){
-                        pendingRedraws[a]?.remove(source)
-                        if(pendingRedraws[a]?.isEmpty()==true)
-                            pendingRedraws.remove(a)
-                        if(!a.isFinishing && !a.isDestroyed)
-                            next.callback(next.snapshot)
-                    }
-                },350L)
-            }
-        }
+    private val inflight=PreviewSubscribers<Snapshot>()
+    private val pool=PreviewLoadExecutor.create(5).apply{
+        rejectedExecutionHandler=java.util.concurrent.ThreadPoolExecutor.AbortPolicy()
     }
     /**
      * A native video-provider preview MUST be its exact recording page.
@@ -326,14 +289,15 @@ object KyoraCreatorPreviews {
 
     fun load(a:Activity,url:String,force:Boolean=false,
              onReady:(Snapshot)->Unit){
-        if(!force)cached(a,url)?.let{onReady(it)}
         if(!SourceIndexParser.safe(url) ||
             ProviderRetirement.isRetired(url))return
         val stored=cached(a,url)
+        if(!force)stored?.let(onReady)
         val wait=retryDelayMs(url,stored?.error)
         if(!force && stored!=null && System.currentTimeMillis()-stored.updated<wait)return
-        if(!inflight.add(url))return
-        pool.execute{
+        if(!inflight.subscribe(url,a,onReady))return
+        val app=a.applicationContext
+        try{pool.execute{
             val snapshot=runCatching{
                 var current=url
                 var page:org.jsoup.nodes.Document?=null
@@ -347,7 +311,7 @@ object KyoraCreatorPreviews {
                         .followRedirects(false).ignoreHttpErrors(true)
                         .apply{
                             com.asterion.videoflow.NetworkRoute.javaProxy(
-                                a.applicationContext,current)?.let{proxy(it)}
+                                app,current)?.let{proxy(it)}
                             SiteSession.cookie(current)?.let{header("Cookie",it)}
                         }
                         .execute()
@@ -362,11 +326,11 @@ object KyoraCreatorPreviews {
                         current=next
                     }else{
                         if(response.statusCode() in setOf(401,403) &&
-                            (SiteSession.bound(a.applicationContext,current) ||
+                            (SiteSession.bound(app,current) ||
                                 BrowserPageFetch.publicEligible(current))){
                             // Only reuse a session the user already connected;
                             // browser verification must succeed legitimately.
-                            val html=BrowserPageFetch.html(a.applicationContext,current)
+                            val html=BrowserPageFetch.html(app,current)
                             page=Jsoup.parse(html,current)
                             break
                         }
@@ -385,9 +349,9 @@ object KyoraCreatorPreviews {
                 // gallery is rendered only in the user's authorized browser
                 // session. Do not call it a successful listing without cards.
                 if(items.isEmpty() &&
-                    (SiteSession.bound(a.applicationContext,url) ||
+                    (SiteSession.bound(app,url) ||
                         BrowserPageFetch.publicEligible(url))){
-                    val html=BrowserPageFetch.html(a.applicationContext,url)
+                    val html=BrowserPageFetch.html(app,url)
                     requirePublisherListing(url,200,html)
                     items=parse(html,url)
                 }
@@ -407,7 +371,7 @@ object KyoraCreatorPreviews {
                                 .followRedirects(false).ignoreHttpErrors(true)
                                 .apply{
                                     com.asterion.videoflow.NetworkRoute.javaProxy(
-                                        a.applicationContext,item.url)?.let{proxy(it)}
+                                        app,item.url)?.let{proxy(it)}
                                     SiteSession.cookie(item.url)?.let{header("Cookie",it)}
                                 }.execute()
                             require(response.statusCode() in 200..299){
@@ -445,7 +409,7 @@ object KyoraCreatorPreviews {
                     SiteControls.key(url)=="archivebate.com" &&
                     it.message.orEmpty().contains("no visible video cards",true))
                     runCatching{
-                        SourceIndexDb(a.applicationContext).use{db->
+                        SourceIndexDb(app).use{db->
                             db.forSource(url,5).any{entry->
                                 com.asterion.videoflow.ArchivebateSelectedMedia
                                     .isSelectedArticle(entry.url)
@@ -471,10 +435,13 @@ object KyoraCreatorPreviews {
                     })
                 })
             }
-            a.getSharedPreferences(PREF,0).edit().putString(url,obj.toString()).apply()
-            DownloadStateSignals.changed(a)
-            inflight.remove(url)
-            deliver(a,url,snapshot,onReady)
+            try{
+                app.getSharedPreferences(PREF,0).edit().putString(url,obj.toString()).apply()
+                DownloadStateSignals.changed(app)
+            }finally{inflight.complete(url,snapshot)}
+        }}catch(_:java.util.concurrent.RejectedExecutionException){
+            inflight.complete(url,Snapshot(stored?.entries.orEmpty(),stored?.updated?:System.currentTimeMillis(),
+                "Preview queue busy; retry"))
         }
     }
 }

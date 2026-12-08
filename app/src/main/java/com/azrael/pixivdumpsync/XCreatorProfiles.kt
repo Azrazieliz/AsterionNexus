@@ -6,8 +6,6 @@ import org.json.JSONArray
 import org.json.JSONObject
 import org.jsoup.Jsoup
 import java.net.URLEncoder
-import java.util.concurrent.Executors
-import java.util.concurrent.ConcurrentHashMap
 
 /** Cached per-creator X avatars and latest photo thumbnails.
  * Only public FxEmbed profile/media metadata is retrieved; X downloader remains authoritative.
@@ -17,8 +15,10 @@ object XCreatorProfiles {
                        val fetched:Long,val error:String?)
     private const val PREF="asterion_x_creator_profiles_v1"
     private const val DAY=24L*60L*60L*1000L
-    private val executor=Executors.newFixedThreadPool(2)
-    private val inflight=ConcurrentHashMap.newKeySet<String>()
+    private val executor=PreviewLoadExecutor.create(2).apply{
+        rejectedExecutionHandler=java.util.concurrent.ThreadPoolExecutor.AbortPolicy()
+    }
+    private val inflight=PreviewSubscribers<Profile>()
     private fun key(handle:String)=handle.trim().removePrefix("@").lowercase()
     fun cached(c:Context,handle:String):Profile?=runCatching{
         val s=c.getSharedPreferences(PREF,0).getString(key(handle),null)?:return null
@@ -65,12 +65,13 @@ object XCreatorProfiles {
     fun load(a:Activity,handle:String,onReady:(Profile)->Unit){
         val normalized=key(handle)
         if(!normalized.matches(Regex("[a-z0-9_]{1,15}")))return
-        cached(a,normalized)?.let{onReady(it)}
         val current=cached(a,normalized)
+        current?.let(onReady)
         if(current!=null && System.currentTimeMillis()-current.fetched<
             if(current.error==null)DAY else 2*60*60_000L)return
-        if(!inflight.add(normalized))return
-        executor.execute{
+        if(!inflight.subscribe(normalized,a,onReady))return
+        val app=a.applicationContext
+        try{executor.execute{
             val saved=runCatching{
                 val user=fetch("https://api.fxtwitter.com/2/profile/"+
                     URLEncoder.encode(normalized,"UTF-8"))
@@ -79,7 +80,7 @@ object XCreatorProfiles {
                     .getOrDefault(JSONObject())
                 parseProfile(user,media,normalized)
             }.getOrElse{e->
-                val previous=cached(a.applicationContext,normalized)
+                val previous=cached(app,normalized)
                 Profile(previous?.name?:("@"+normalized),previous?.avatar,
                     previous?.photos.orEmpty(),System.currentTimeMillis(),
                     (e.message?:"Metadata unavailable").take(120))
@@ -89,11 +90,11 @@ object XCreatorProfiles {
                 put("photos",JSONArray(saved.photos));put("fetched",saved.fetched)
                 put("error",saved.error?:"")
             }
-            a.getSharedPreferences(PREF,0).edit().putString(normalized,json.toString()).apply()
-            inflight.remove(normalized)
-            a.runOnUiThread{
-                if(!a.isDestroyed&&!a.isFinishing)onReady(saved)
-            }
+            try{app.getSharedPreferences(PREF,0).edit().putString(normalized,json.toString()).apply()}
+            finally{inflight.complete(normalized,saved)}
+        }}catch(_:java.util.concurrent.RejectedExecutionException){
+            inflight.complete(normalized,current?:Profile("@"+normalized,null,emptyList(),
+                System.currentTimeMillis(),"Preview queue busy; retry"))
         }
     }
 }

@@ -16,30 +16,49 @@ import java.net.URI
 /** Visual creator-following previews shared by X and Kyora, matching Pixiv's archive hierarchy. */
 object CreatorPreviews {
     private val ui=NocturneDesign
-    private val images=PreviewLoadExecutor.create(3)
+    private val images=PreviewLoadExecutor.create(3).apply{
+        rejectedExecutionHandler=java.util.concurrent.ThreadPoolExecutor.AbortPolicy()
+    }
     private fun <T> request(view:ImageView,key:String,work:()->T,render:(ImageView,T)->Unit){
         val target=java.lang.ref.WeakReference(view)
         val token=key to Any()
+        ViewPreviewRequests.clear(view)
         view.tag=token
         view.setImageDrawable(null)
         val generation=java.util.concurrent.atomic.AtomicInteger()
         var job:java.util.concurrent.Future<*>?=null
+        val main=android.os.Handler(android.os.Looper.getMainLooper())
+        fun submit(ticket:Int,attempt:Int){
+            val current=target.get()
+            if(current==null||!current.isAttachedToWindow||current.tag!==token||ticket!=generation.get())return
+            try{job=images.submit{
+                if(target.get()?.tag!==token||ticket!=generation.get())return@submit
+                val outcome=runCatching{work()}
+                main.post{
+                    val attached=target.get()
+                    if(attached!=null&&attached.isAttachedToWindow&&attached.tag===token&&ticket==generation.get()){
+                        outcome.onSuccess{render(attached,it)}
+                            .onFailure{attached.contentDescription="Preview unavailable"}
+                    }
+                }
+            }}catch(_:java.util.concurrent.RejectedExecutionException){
+                if(attempt<3)main.postDelayed({submit(ticket,attempt+1)},250L*(attempt+1))
+                else current.contentDescription="Preview unavailable · queue busy"
+            }
+        }
         fun start(){
             val ticket=generation.incrementAndGet()
             job?.cancel(true);images.purge()
-            job=images.submit{
-                if(target.get()?.tag!==token)return@submit
-                val outcome=runCatching{work()}
-                android.os.Handler(android.os.Looper.getMainLooper()).post{
-                    val current=target.get()
-                    if(current!=null&&current.isAttachedToWindow&&current.tag===token&&ticket==generation.get())
-                        outcome.onSuccess{render(current,it)}
-                }
-            }
+            submit(ticket,0)
         }
         view.addOnAttachStateChangeListener(object:android.view.View.OnAttachStateChangeListener{
-            override fun onViewAttachedToWindow(v:android.view.View){if(v.tag===token)start()}
-            override fun onViewDetachedFromWindow(v:android.view.View){generation.incrementAndGet();job?.cancel(true);images.purge()}
+            override fun onViewAttachedToWindow(v:android.view.View){
+                if(v.tag===token)start()else v.removeOnAttachStateChangeListener(this)
+            }
+            override fun onViewDetachedFromWindow(v:android.view.View){
+                generation.incrementAndGet();job?.cancel(true);images.purge()
+                if(v.tag!==token)v.removeOnAttachStateChangeListener(this)
+            }
         })
         if(view.isAttachedToWindow)start()
     }
