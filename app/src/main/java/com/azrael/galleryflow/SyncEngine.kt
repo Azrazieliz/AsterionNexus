@@ -595,7 +595,8 @@ class SyncEngine(private val context: Context) {
         db.upsertGallery(ref, TransferState.PENDING)
         return try {
             SyncControl.updateMessage("Reading album manifest · "+ref.title.take(90))
-            val (meta, mediaItems) = adapter.fetchGallery(ref)
+            val (meta, selectedOriginals) = adapter.fetchGallery(ref)
+            val mediaItems=IllustratedBookPlan.pack(meta,selectedOriginals)
             // The original 37-photo Cosplay selection had 54 media rows
             // because recommendation thumbnails were assigned to the album.
             // Reconcile only if the publisher's explicit image count agrees

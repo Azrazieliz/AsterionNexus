@@ -21,9 +21,10 @@ internal object AdaptiveProviderRouting {
     fun accepts(area:String,kind:MediaKind,fileArea:String?):Boolean=when(area){
         "VIDEOS","ADULT","HENTAI"->kind==MediaKind.VIDEO
         "ARTWORK","COSPLAY"->kind==MediaKind.IMAGE||kind==MediaKind.ARCHIVE
-        "BOOKS","ASSETS","GAMES","AUDIO"->kind==MediaKind.ARCHIVE||
+        "BOOKS"->kind==MediaKind.FILE&&(fileArea==null||fileArea==area)
+        "ASSETS","GAMES","AUDIO"->kind==MediaKind.ARCHIVE||
             kind==MediaKind.FILE&&(fileArea==null||fileArea==area)
-        "COMICS"->kind in setOf(MediaKind.IMAGE,MediaKind.ARCHIVE)||
+        "COMICS"->kind==MediaKind.IMAGE||
             kind==MediaKind.FILE&&(fileArea==null||fileArea==area)
         "CREATORS"->true
         else->false

@@ -258,7 +258,17 @@ internal class AdaptiveProviderEngine(
     }
 
     private fun verify(candidate: AdaptiveCandidate): AdaptiveOriginal? = try {
-        evidence.verify(candidate)
+        evidence.verify(candidate)?.takeIf{original->
+            // PDF remains a supported input/reader format, never an
+            // acquired book output. A selected comic ZIP must establish
+            // real image-archive semantics rather than generic archive magic.
+            when(requestedArea){
+                "BOOKS"->original.candidate.fileFormat==AdaptiveFileFormat.EPUB
+                "COMICS"->original.candidate.kind==MediaKind.IMAGE||
+                    original.candidate.fileFormat==AdaptiveFileFormat.CBZ
+                else->true
+            }
+        }
     } catch (e: HttpStatusException) {
         if (e.code !in setOf(404, 410)) throw e
         null
@@ -434,7 +444,15 @@ internal class AdaptiveProviderEngine(
         val url=AdaptiveProviderUrl.resolve(page,fileLink(node))?:return emptyList()
         val named = listOfNotNull(AdaptiveFileFormat.fromUrl(url),
             AdaptiveFileFormat.fromName(node.attr("download").ifBlank{node.attr("data-filename")}))
-        return AdaptiveFileFormat.declarations(named, node.attr("type"))
+        val declarations=AdaptiveFileFormat.declarations(named, node.attr("type"))
+        // A generic ZIP may be a comic only when the owner selected the
+        // comic module. Complete image-member validation follows transfer.
+        // Never globally turn game/asset ZIP archives into comic books.
+        return if(requestedArea=="COMICS"&&declarations.isEmpty()&&
+            (URI(url).path.orEmpty().endsWith(".zip",true)||
+                node.attr("download").endsWith(".zip",true)||
+                node.attr("type").substringBefore(';').equals("application/zip",true)))
+            listOf(AdaptiveFileFormat.CBZ) else declarations
     }
 
     private fun explicitFile(node:Element,page:String):AdaptiveCandidate?{

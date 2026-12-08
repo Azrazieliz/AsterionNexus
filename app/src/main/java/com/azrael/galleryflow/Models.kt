@@ -88,7 +88,11 @@ data class MediaRef(
     val expectedOriginalWidth: Int? = null,
     val expectedOriginalHeight: Int? = null,
     val expectedOriginalBytes: Long? = null,
-    val publicationArea:String?=null
+    val publicationArea:String?=null,
+    // Derived illustrated-book acquisition contains the actual ordered
+    // selected originals. Its manifest, not an invented publisher ZIP URL,
+    // defines the reproducible output and stable transfer identity.
+    val illustratedPages:List<MediaRef> = emptyList()
 )
 
 data class EntityRecord(

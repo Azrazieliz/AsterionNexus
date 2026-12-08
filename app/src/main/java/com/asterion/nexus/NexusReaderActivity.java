@@ -639,7 +639,7 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
                 textScale=Math.max(80,Math.min(180,getPreferences(Context.MODE_PRIVATE).getInt(sourceKey+":text-scale",100)));
                 web.getSettings().setTextZoom(textScale);
                 int savedLayout=!supportsContinuous()?0:restoredLayout>=0?restoredLayout:
-                    getPreferences(Context.MODE_PRIVATE).getInt(sourceKey+":layout",0);
+                    getPreferences(Context.MODE_PRIVATE).getInt(sourceKey+":layout",1);
                 layoutMode=NexusReaderPagePolicy.restoreLayout(savedLayout,landscape());
                 var preferences=getPreferences(Context.MODE_PRIVATE);
                 boolean samePosition=(canonicalSha!=null||cloudRevision!=null||deviceRevision!=null)&&initial==preferences.getInt(sourceKey+":scroll-page",-1)&&

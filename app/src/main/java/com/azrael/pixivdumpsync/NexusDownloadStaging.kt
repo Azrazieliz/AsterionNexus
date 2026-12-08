@@ -39,6 +39,7 @@ internal object NexusDownloadStaging {
                 uploadScope: String? = NexusCloudPublication.uploadScope(context)): Long? {
         require(SearchRanking.validUrl(url) && url.startsWith("https://")) { "A valid HTTPS original is required" }
         val name = NduTeraboxClient.safeFileName(filename)
+        NexusBookOutputPolicy.requireName(folder,name)
         val manager = context.getSystemService(DownloadManager::class.java)
         return CrossSourceDedup(context).use { dedup ->
             if (!dedup.reserve(url)) return@use null
@@ -66,7 +67,8 @@ internal object NexusDownloadStaging {
         if(length<=0L||manager.getUriForDownloadedFile(request.id)==null)
             throw IOException("Verified temporary download unavailable")
         val extension = request.name.substringAfterLast('.', "").lowercase(java.util.Locale.ROOT)
-        val mime = com.azrael.galleryflow.AdaptiveFileFormat.fromName(request.name)?.mime
+        NexusBookOutputPolicy.requireName(request.folder,request.name)
+        var mime = com.azrael.galleryflow.AdaptiveFileFormat.fromName(request.name)?.mime
             ?:MimeTypeMap.getSingleton().getMimeTypeFromExtension(extension) ?: "application/octet-stream"
         // The downloaded file is already a private staging object. Verify
         // the pinned descriptor directly; never copy it to a second catalog.
@@ -74,8 +76,11 @@ internal object NexusDownloadStaging {
             val file=java.io.File("/proc/self/fd/"+descriptor.fd)
             if(descriptor.statSize!=length||file.length()!=length)
                 throw IOException("Temporary download extent changed")
+            val bookMime=NexusBookOutputPolicy.verify(request.folder,request.name,file)
+            if(bookMime!=null)mime=bookMime
             val format=com.azrael.galleryflow.AdaptiveFileFormat.fromName(request.name)
             when{
+                bookMime!=null->Unit
                 format!=null->format.verifyFile(file)
                 extension in setOf("zip","rar","7z")->com.azrael.galleryflow.AdaptiveArchiveIntegrity.verify(file)
                 mime.startsWith("image/")->{

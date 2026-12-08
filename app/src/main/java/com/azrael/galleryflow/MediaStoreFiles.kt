@@ -137,8 +137,142 @@ class MediaStoreFiles(private val context: Context, private val http: HttpClient
         return exists(raw)
     }
 
+    /** Same transfer, verified receipt and TeraBox publication spine as
+     * other adaptive originals. Keep only private working page files until
+     * the complete derived archive is durably staged. */
+    private fun downloadIllustrated(gallery:GalleryMeta,media:MediaRef):DownloadOutcome{
+        val destination=route(media)
+        retained(media,destination)?.let{return DownloadOutcome(it,emptyList())}
+        val lease=NexusCloudPublication.requireGalleryTransfer(context,destination)
+        fun checkActive(){
+            if(!SyncControl.checkpoint())throw SyncCancelledException()
+            if(lease!=null&&!com.azrael.pixivdumpsync.NduSettings.stillAuthorized(context,lease))
+                throw GalleryDestinationDeferred("Reserved publication account was revoked")
+        }
+        val root=File(context.cacheDir,"nexus-illustrated-books")
+        val dir=File(root,media.stableId)
+        require(dir.isDirectory||dir.mkdirs()){"Illustrated book working storage unavailable"}
+        val owner=java.io.RandomAccessFile(File(dir,"transfer.lock"),"rw")
+        owner.use{handle->
+            val lock=handle.channel.tryLock()?:throw AdapterException("Illustrated selection already being processed")
+            lock.use{
+                val receipts=org.json.JSONArray()
+                val pages=ArrayList<File>()
+                fun sha(file:File):String{
+                    val digest=MessageDigest.getInstance("SHA-256")
+                    file.inputStream().buffered().use{input->
+                        val buffer=ByteArray(64*1024)
+                        while(true){
+                            checkActive()
+                            val n=input.read(buffer);if(n<0)break
+                            if(n>0)digest.update(buffer,0,n)
+                        }
+                    }
+                    return digest.digest().joinToString(""){"%02x".format(it)}
+                }
+                for((index,page) in media.illustratedPages.withIndex()){
+                    checkActive()
+                    SyncControl.updateMessage("Preparing illustrated page "+(index+1)+" / "+media.illustratedPages.size)
+                    val key="%06d".format(java.util.Locale.ROOT,index+1)
+                    val receiptFile=File(dir,key+".json")
+                    var stored:File?=null
+                    var receipt:org.json.JSONObject?=null
+                    if(receiptFile.isFile){
+                        val old=runCatching{org.json.JSONObject(receiptFile.readText())}.getOrNull()
+                        val name=old?.optString("name").orEmpty()
+                        if(old!=null&&old.optString("sourceId")==page.stableId&&
+                            name.matches(Regex("[0-9]{6}\\.(?:jpg|jpeg|png|webp|gif|avif)"))){
+                            val prior=File(dir,name)
+                            if(prior.isFile&&prior.length()==old.optLong("bytes",-1)&&sha(prior)==old.optString("sha256")){
+                                AdaptiveProviderTransport.verifyFile(prior,page)
+                                stored=prior;receipt=old
+                            }
+                        }
+                    }
+                    if(stored==null){
+                        val part=File(dir,key+".part")
+                        try{
+                            val digest=MessageDigest.getInstance("SHA-256")
+                            val prefix=ByteArray(40);var prefixSize=0;var extent=0L
+                            AdaptiveProviderTransport(context,gallery.canonicalUrl,SyncControl::checkpoint).open(page).use{response->
+                                part.outputStream().buffered().use{output->
+                                    val buffer=ByteArray(128*1024)
+                                    while(true){
+                                        checkActive();val count=response.input.read(buffer)
+                                        if(count<0)break
+                                        if(count==0)continue
+                                        if(dir.usableSpace<512L*1024*1024+count)throw java.io.IOException("Insufficient illustrated book working space")
+                                        output.write(buffer,0,count);digest.update(buffer,0,count)
+                                        if(prefixSize<prefix.size){
+                                            val amount=minOf(count,prefix.size-prefixSize)
+                                            buffer.copyInto(prefix,prefixSize,0,amount);prefixSize+=amount
+                                        }
+                                        extent=Math.addExact(extent,count.toLong())
+                                    }
+                                }
+                                require(extent>0&&(response.contentLength<=0||extent==response.contentLength)){"Incomplete illustrated page"}
+                            }
+                            OriginalPayloadVerifier.verify(MediaKind.IMAGE,extent,prefix,prefixSize)
+                            AdaptiveProviderTransport.verifyFile(part,page)
+                            val type=OriginalPayloadVerifier.detectedMime(prefix.copyOf(prefixSize))
+                            val ext=when(type){
+                                "image/jpeg"->"jpg";"image/png"->"png";"image/webp"->"webp"
+                                "image/gif"->"gif";"image/avif"->"avif"
+                                else->throw AdapterException("Unsupported verified illustrated page format")
+                            }
+                            val target=File(dir,key+"."+ext)
+                            if(!part.renameTo(target))throw java.io.IOException("Cannot retain illustrated page")
+                            val hash=digest.digest().joinToString(""){"%02x".format(it)}
+                            val next=org.json.JSONObject().put("sourceId",page.stableId).put("name",target.name)
+                                .put("bytes",extent).put("sha256",hash)
+                            val temporary=File(dir,key+".receipt.part")
+                            java.io.FileOutputStream(temporary).use{out->out.write(next.toString().toByteArray(Charsets.UTF_8));out.fd.sync()}
+                            if(!temporary.renameTo(receiptFile))throw java.io.IOException("Cannot retain illustrated page receipt")
+                            stored=target;receipt=next
+                        }finally{part.delete()}
+                    }
+                    pages.add(checkNotNull(stored));receipts.put(checkNotNull(receipt))
+                }
+                checkActive()
+                val archive=File(dir,"complete.zip.part")
+                try{
+                    java.util.zip.ZipOutputStream(java.io.FileOutputStream(archive)).use{zip->
+                        zip.setLevel(0)
+                        for(page in pages){
+                            checkActive()
+                            if(dir.usableSpace<512L*1024*1024+page.length())throw java.io.IOException("Insufficient archive working space")
+                            zip.putNextEntry(java.util.zip.ZipEntry(page.name))
+                            page.inputStream().buffered().use{input->
+                                val buffer=ByteArray(128*1024)
+                                while(true){checkActive();val n=input.read(buffer);if(n<0)break;if(n>0)zip.write(buffer,0,n)}
+                            }
+                            zip.closeEntry()
+                        }
+                        zip.putNextEntry(java.util.zip.ZipEntry("nexus-comic-manifest.json"))
+                        zip.write(org.json.JSONObject().put("version",1).put("galleryId",gallery.stableId)
+                            .put("pages",receipts).toString().toByteArray(Charsets.UTF_8))
+                        zip.closeEntry()
+                    }
+                    archive.inputStream().use{com.azrael.pixivdumpsync.ArchiveIntegrity.inspect(it,"ZIP",pages.size)}
+                    AdaptiveFileFormat.CBZ.verifyFile(archive)
+                    checkActive()
+                    val title=com.azrael.pixivdumpsync.NduTeraboxClient.safeFileName(gallery.title).take(100).ifBlank{"Illustrated book"}
+                    val accepted=stage(StagedFile(archive,title+".zip","application/vnd.comicbook+zip",
+                        archive.length(),sha(archive),null),media,destination)
+                    pages.forEach{it.delete()}
+                    for(index in pages.indices)File(dir,"%06d.json".format(java.util.Locale.ROOT,index+1)).delete()
+                    return DownloadOutcome(accepted,emptyList())
+                }finally{archive.delete()}
+            }
+        }
+    }
+
     fun download(gallery: GalleryMeta, media: MediaRef): DownloadOutcome {
         if (!SyncControl.checkpoint()) throw SyncCancelledException()
+        if(media.source==SourceId.ADAPTIVE){
+            com.azrael.pixivdumpsync.NexusBookOutputPolicy.requireAdaptive(media.publicationArea,media.kind,media.mimeHint)
+        }
+        if(media.illustratedPages.isNotEmpty())return downloadIllustrated(gallery,media)
         // Destination resolution and retained-file recovery precede any
         // provider network request. A stalled publication never restarts it.
         val destination=route(media)

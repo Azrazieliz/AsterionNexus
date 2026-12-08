@@ -69,6 +69,12 @@ internal enum class AdaptiveFileFormat(val extension:String,val mime:String,val 
     fun verifyFile(file:File){
         val bytes=file.inputStream().use{it.readNBytes(192*1024)}
         check(file.length()>=32&&matchesPrefix(bytes)){"Selected original does not match "+extension.uppercase(Locale.ROOT)}
+        if(this==EPUB||this==CBZ){
+            // Central-directory structure alone is insufficient: use the
+            // existing streaming CRC and required-member verification.
+            file.inputStream().use{com.azrael.pixivdumpsync.ArchiveIntegrity.inspect(
+                it,if(this==EPUB)"EPUB" else "ZIP")}
+        }
         when(this){
             EPUB,CBZ,APK->ZipFile(file).use{archive->
                 when(this){

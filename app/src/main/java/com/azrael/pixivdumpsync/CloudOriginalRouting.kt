@@ -39,6 +39,15 @@ internal object CloudOriginalRouting {
         check(NduSettings.configured(context)){
             "Connect TeraBox before queuing a cloud original"
         }
+        // A server-side URL receipt cannot verify actual EPUB/ZIP chapter
+        // structure. Reuse the existing private verified transfer path for
+        // book outputs, without storing a second permanent copy.
+        if(NexusBookOutputPolicy.required(module)!=null){
+            val name=filename?:SelectedOriginalDestination.exactFilename(url)
+                ?:throw IllegalArgumentException("Select the complete EPUB or illustrated ZIP/CBZ")
+            NexusBookOutputPolicy.requireName(module,name)
+            return NexusDownloadStaging.enqueue(context,url,module,name,null)!=null
+        }
         require(TeraBoxRemoteOriginals.verifiedPublicFileLink(url)){
             "This selected source is not a public original HTTPS file URL; "+
                 "it needs a cloud-capable source resolver, not a local fallback"

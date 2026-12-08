@@ -36,7 +36,9 @@ final class NexusReaderPagePolicy {
         float fraction=x/width;
         return fraction<0.25f?-1:fraction>0.75f?1:0;
     }
-    static int restoreLayout(int stored,boolean landscape){return stored==1||stored==2?(landscape?2:1):0;}
+    // Books are vertically continuous in either device orientation. Old
+    // persisted horizontal modes migrate without losing the selected page.
+    static int restoreLayout(int stored,boolean landscape){return stored==1||stored==2?1:0;}
     static int boundaryDelta(boolean horizontal,float dx,float dy,float threshold,boolean atStart,boolean atEnd){
         if(!Float.isFinite(dx)||!Float.isFinite(dy)||threshold<=0)return 0;
         float along=horizontal?dx:dy,cross=horizontal?dy:dx;
