@@ -500,7 +500,7 @@ public final class FgTeraboxDocumentsProvider extends DocumentsProvider {
                 long now=System.currentTimeMillis();
                 boolean stale=cache.isFile()&&(now<cache.lastModified()||now-cache.lastModified()>METADATA_FRESH_MS);
                 if(cached==null||stale){queuePage(selected,scope,documentId,folder,page,key,cache);fresh=false;}
-                if(cached==null||(stale&&requireFresh)){ready=false;break;}
+                if(cached==null||(stale&&requireFresh)){ready=false;continue;}
                 for(int j=0;j<cached.length();j++){
                     JSONObject item=cached.optJSONObject(j);
                     if(item==null)throw new IOException("Malformed cached metadata page");
