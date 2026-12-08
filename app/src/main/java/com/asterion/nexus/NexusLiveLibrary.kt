@@ -112,6 +112,14 @@ internal object NexusLiveLibrary{
         }
         return Listing(out,more,P.digest(P.canonical(fingerprint)))
     }
+    /** Size the actual serialized payload, including the signed continuation.
+     * The provider reserves its outer contract envelope separately. */
+    internal fun pagePayload(collectionId:String,rows:JSONArray,next:String?,consistency:String):JSONObject=
+        JSONObject().put("collectionId",collectionId).put("entries",rows)
+            .put("next",next?:JSONObject.NULL).put("complete",next==null).put("consistency",consistency)
+    internal fun fitsPage(collectionId:String,rows:JSONArray,next:String?,consistency:String,budget:Int):Boolean=
+        P.utf8(pagePayload(collectionId,rows,next,consistency).toString()).size<=budget
+
     fun children(c:Context,p:NexusPartnerBridge.Partner,b:JSONObject,budget:Int):JSONObject{
         val s=scope(c,p,P.text(b,"collectionId",64))
         val limit=P.integer(b,"limit",1,100).toInt()
@@ -123,7 +131,10 @@ internal object NexusLiveLibrary{
         }
         if(previous!=null)P.require(previous.getString("collectionId")==s.id&&previous.getString("path")==path,
             "CURSOR","Continuation belongs to another folder")
-        if(s.kind=="registry-all")return registered(c,s,path,previous,limit,budget)
+        if(s.kind=="registry-all"){
+            P.require(path==root,"CURSOR","Registered originals have no nested folders")
+            return registered(c,s,path,previous,limit,budget)
+        }
         val page=previous?.getInt("page")?:1;val offset=previous?.getInt("offset")?:0
         P.require(page in 1..100000&&offset in 0..256,"CURSOR","Invalid Library page")
         if(page>1&&offset==0){
@@ -135,25 +146,31 @@ internal object NexusLiveLibrary{
         if(page>1&&offset==0&&current.children.isNotEmpty())
             P.require(current.fingerprint!=previous?.getString("boundary"),"STALE","Provider repeated its previous page")
         P.require(offset<=current.children.size,"CURSOR","Offset outside observed page")
-        val rows=JSONArray();var used=4096
-        var position=offset
-        while(position<current.children.size&&rows.length()<limit){
-            val row=current.children[position].row;val n=P.utf8(row.toString()).size+1
-            if(used+n>budget)break
-            rows.put(row);position++;used+=n
-        }
-        P.require(position>offset||position==current.children.size,"RESOURCE","One Library record exceeds page budget")
-        val next=when{
+        val rows=JSONArray()
+        val consistency="live-observed-folder"
+        fun nextAt(position:Int):String?=when{
             position<current.children.size->cursor(c,s,path,page,position,current.fingerprint)
             current.more->cursor(c,s,path,page+1,0,current.fingerprint)
             else->null
         }
+        var position=offset
+        while(position<current.children.size&&rows.length()<limit){
+            rows.put(current.children[position].row)
+            if(!fitsPage(s.id,rows,nextAt(position+1),consistency,budget)){
+                rows.remove(rows.length()-1)
+                break
+            }
+            position++
+        }
+        P.require(position>offset||position==current.children.size,"RESOURCE","One Library record exceeds page budget")
+        val next=nextAt(position)
         scope(c,p,s.id)
-        return JSONObject().put("collectionId",s.id).put("entries",rows).put("next",next?:JSONObject.NULL)
-            .put("complete",next==null).put("consistency","live-observed-folder")
+        P.require(fitsPage(s.id,rows,next,consistency,budget),"RESOURCE","Library continuation exceeds page budget")
+        return pagePayload(s.id,rows,next,consistency)
     }
     private fun registered(c:Context,s:NexusCorpusConsent.Scope,path:String,previous:JSONObject?,limit:Int,budget:Int):JSONObject{
-        val rows=JSONArray();var used=4096
+        val rows=JSONArray()
+        val consistency="registered-location-high-water"
         var after=previous?.getLong("after")?:0L
         val registry=NexusRegistry(c)
         var more=false
@@ -177,16 +194,19 @@ internal object NexusLiveLibrary{
                         .put("sourceKind",r.getString(3)).put("verifiedAtEpochMs",r.getLong(8))
                         .put("ratingStatus",if(r.isNull(6))"unrated-or-artwork-rating-not-yet-resolved" else "saved-content-rating")
                         .put("savedContentRating",if(r.isNull(6))JSONObject.NULL else r.getInt(6))
-                    val n=P.utf8(row.toString()).size+1
-                    if(used+n>budget){more=true;break}
-                    rows.put(row);after=id;used+=n
+                    val continuation=if(r.isLast)null else cursor(c,s,path,1,0,"",ceiling,id)
+                    rows.put(row)
+                    if(!fitsPage(s.id,rows,continuation,consistency,budget)){
+                        rows.remove(rows.length()-1);more=true;break
+                    }
+                    after=id
                 }
             }
         }
         P.require(!more||rows.length()>0,"RESOURCE","One registered Library record exceeds page budget")
-        return JSONObject().put("collectionId",s.id).put("entries",rows).put("complete",!more)
-            .put("next",if(more)cursor(c,s,path,1,0,"",ceiling,after) else JSONObject.NULL)
-            .put("consistency","registered-location-high-water")
+        val next=if(more)cursor(c,s,path,1,0,"",ceiling,after) else null
+        P.require(fitsPage(s.id,rows,next,consistency,budget),"RESOURCE","Library continuation exceeds page budget")
+        return pagePayload(s.id,rows,next,consistency)
     }
     private fun registeredItem(c:Context,p:NexusPartnerBridge.Partner,token:String):NexusRegistry.Item{
         val j=decode(c,token,"registered")
@@ -206,18 +226,23 @@ internal object NexusLiveLibrary{
     }
     fun original(c:Context,p:NexusPartnerBridge.Partner,b:JSONObject):JSONObject{
         val token=P.text(b,"assetToken",32833)
-        val expires=System.currentTimeMillis()+P.LEASE
-        val uri=Uri.Builder().scheme("content").authority(c.packageName+".corpus").appendPath("live")
-            .appendPath(token).appendPath(expires.toString())
-            .appendPath(P.signature(secret(c),"read:"+token+":"+expires)).build()
-        val row=if(isRegistered(c,token)){
+        val requestedExpiry=System.currentTimeMillis()+P.LEASE
+        val registered=isRegistered(c,token)
+        val selected=if(registered)null else observed(c,p,token,requestedExpiry)
+        val expires=selected?.expires?:minOf(requestedExpiry,
+            scope(c,p,decode(c,token,"registered").getString("collectionId")).expires)
+        val row=if(registered){
             val item=registeredItem(c,p,token)
             JSONObject().put("assetId","registry-location:"+item.locationId).put("displayName",item.displayName)
                 .put("mime",item.mime).put("originalBytes",item.length).put("originalSha256",item.sha256)
         }else{
-            val entry=observed(c,p,token,expires);NexusObservedLibrary.check(c,entry)
+            val entry=checkNotNull(selected);NexusObservedLibrary.check(c,entry)
             NexusCorpusInventory.asset(entry.entry,entry.scope)
         }
+        P.require(expires>System.currentTimeMillis(),"EXPIRED","Renew original read handle")
+        val uri=Uri.Builder().scheme("content").authority(c.packageName+".corpus").appendPath("live")
+            .appendPath(token).appendPath(expires.toString())
+            .appendPath(P.signature(secret(c),"read:"+token+":"+expires)).build()
         return JSONObject().put("original",row.put("uri",uri.toString()).put("readOnly",true).put("expiresAtEpochMs",expires))
     }
     private fun readToken(c:Context,uri:Uri):Pair<String,Long>{
