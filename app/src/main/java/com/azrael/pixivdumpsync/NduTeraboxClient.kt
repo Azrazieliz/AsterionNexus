@@ -202,7 +202,8 @@ class NduTeraboxClient(private val ndus: String,
                 if(!NduRemoteProof.matches(path,size,localMd5,remotePath,
                     remoteSize,fsId,remoteMd5,requireRemoteHash))continue
                 return NduRemoteReceipt(path,size,fsId,
-                    remoteMd5.ifBlank{null},System.currentTimeMillis())
+                    remoteMd5.ifBlank{null},System.currentTimeMillis(),item.optLong("server_mtime",0),
+                    if(item.has("thumbs")) com.openlocal.office.core.FgTeraboxClient.previewUnavailable(item) else null)
             }
             if(attempt<3)Thread.sleep(1200L*(attempt+1))
         }
@@ -449,7 +450,8 @@ class NduTeraboxClient(private val ndus: String,
                 continue
             return NduRemoteReceipt(path,bytes,fsId,
                 item.optString("md5").trim().takeIf{it.isNotBlank()},
-                System.currentTimeMillis())
+                System.currentTimeMillis(),item.optLong("server_mtime",0),
+                if(item.has("thumbs")) com.openlocal.office.core.FgTeraboxClient.previewUnavailable(item) else null)
         }
         return null
     }

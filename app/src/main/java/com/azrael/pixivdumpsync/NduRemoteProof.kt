@@ -6,7 +6,9 @@ data class NduRemoteReceipt(
     val size:Long,
     val fsId:Long,
     val remoteMd5:String?,
-    val verifiedAt:Long
+    val verifiedAt:Long,
+    val remoteModifiedSeconds:Long=0,
+    val previewUnavailable:Boolean?=null
 ) {
     val hashVerified:Boolean get() = remoteMd5?.matches(Regex("[a-fA-F0-9]{32}"))==true
 }

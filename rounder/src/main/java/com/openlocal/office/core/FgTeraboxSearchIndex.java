@@ -1013,7 +1013,11 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
      * must never call this method. A listing is not proof of recursive coverage
      * or of deletion. Scanner tasks remain the sole authority on completion. */
     public int ingestIncoming(String directory,int page,JSONArray listing)throws Exception{
+        return ingestIncoming(directory,page,listing,null,false);
+    }
+    private int ingestIncoming(String directory,int page,JSONArray listing,String expectedScope,boolean receiptOnly)throws Exception{
         String scope=connectedScope();
+        if(expectedScope!=null&&!expectedScope.equals(scope))throw new java.io.IOException("Cloud account changed");
         if(scope.isEmpty()||listing==null)return 0;
         if(directory==null||!directory.startsWith("/")||listing.length()>FgTeraboxClient.pageSize())
             throw new IncompleteListing();
@@ -1061,7 +1065,8 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
                     String digest=raw.optString("md5","").toLowerCase(Locale.ROOT);
                     if(!digest.matches("[0-9a-f]{32}"))digest="";
                     long remoteId=Math.max(0L,raw.optLong("fs_id",0L));
-                    int missing=FgTeraboxClient.previewUnavailable(raw)?1:0;
+                    boolean previewKnown=!receiptOnly||raw.has("nexus_preview_unavailable");
+                    int missing=receiptOnly?(raw.optBoolean("nexus_preview_unavailable",false)?1:0):(FgTeraboxClient.previewUnavailable(raw)?1:0);
                     boolean exists=false,same=false;
                     int listingPage=page>0?page:0;
                     try(Cursor old=db.rawQuery("SELECT name,kind,folder,size,modified,parent,COALESCE(checksum,''),fs_id,listing_page,preview_missing FROM objects WHERE scope=? AND generation=? AND path=?",
@@ -1074,6 +1079,7 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
                                 if(digest.isEmpty())digest=old.getString(6);
                             }
                             if(page<=0)listingPage=old.getInt(8);
+                            if(!previewKnown)missing=old.getInt(9);
                             same=name.equals(old.getString(0))&&kind.equals(old.getString(1))&&
                                 (folder?1:0)==old.getInt(2)&&size==old.getLong(3)&&modified==old.getLong(4)&&
                                 directory.equals(old.getString(5))&&digest.equals(old.getString(6))&&remoteId==old.getLong(7);
@@ -1111,6 +1117,41 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
         }finally{db.endTransaction();}
         if(inserted+changed>0)notifyCatalogueChanged();
         return inserted+changed;
+    }
+    /** Verified upload readback is a positive observation, not a recursive scan. */
+    public void noteVerifiedFile(String expectedScope,String path,long size,long fsId,String md5,long modifiedSeconds,Boolean previewUnavailable)throws Exception{
+        if(expectedScope==null||!expectedScope.equals(connectedScope()))throw new java.io.IOException("Cloud account changed");
+        if(path==null||!path.startsWith("/")||path.endsWith("/")||size<=0||fsId<=0)throw new java.io.IOException("Invalid verified file identity");
+        int slash=path.lastIndexOf('/');
+        String directory=slash==0?"/":path.substring(0,slash);
+        String name=path.substring(slash+1);
+        if(modifiedSeconds>0){
+            JSONObject row=new JSONObject().put("path",path).put("server_filename",name).put("isdir",0)
+                .put("size",size).put("fs_id",fsId).put("md5",md5==null?"":md5).put("server_mtime",modifiedSeconds);
+            if(previewUnavailable!=null)row.put("nexus_preview_unavailable",previewUnavailable.booleanValue());
+            ingestIncoming(directory,-1,new JSONArray().put(row),expectedScope,true);
+            return;
+        }
+        // Missing provider mtime is not a content revision. Schedule only the affected parent.
+        cloud.requireScope(expectedScope);
+        SQLiteDatabase db=getWritableDatabase();
+        db.beginTransactionNonExclusive();
+        try{
+            State latest=state(db,expectedScope);
+            int gen=latest.active>0?latest.active:latest.building;
+            if(gen<=0){
+                gen=1;
+                db.execSQL("INSERT OR IGNORE INTO accounts(scope) VALUES(?)",new Object[]{expectedScope});
+                db.execSQL("UPDATE accounts SET active=?,building=?,next_probe_at=? WHERE scope=?",new Object[]{gen,gen,System.currentTimeMillis()+DIRECTORY_PROBE_INTERVAL_MS,expectedScope});
+                db.execSQL("INSERT OR IGNORE INTO pending(scope,generation,path,page) VALUES(?,?,?,1)",new Object[]{expectedScope,gen,"/"});
+            }
+            db.execSQL("INSERT OR IGNORE INTO pending(scope,generation,path,page) VALUES(?,?,?,1)",new Object[]{expectedScope,gen,directory});
+            db.execSQL("INSERT OR IGNORE INTO directory_checks(scope,path,checked_at) VALUES(?,?,0)",new Object[]{expectedScope,directory});
+            db.execSQL("UPDATE accounts SET building=? WHERE scope=?",new Object[]{gen,expectedScope});
+            cloud.requireScope(expectedScope);
+            db.setTransactionSuccessful();
+        }finally{db.endTransaction();}
+        notifyCatalogueChanged();
     }
     /** One private indexed lookup per page, never one SQLite query per image. */
     public java.util.Set<String> markedForPage(JSONArray page){

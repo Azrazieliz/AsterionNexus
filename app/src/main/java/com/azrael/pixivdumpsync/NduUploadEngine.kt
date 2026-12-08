@@ -10,6 +10,15 @@ object NduUploadEngine {
     private val inProgress=AtomicBoolean(false)
     private val recoveredStaging=AtomicBoolean(false)
     internal fun reconsiderUnassigned(){recoveredStaging.set(false)}
+    private fun observePublication(context:Context,scope:String,receipt:NduRemoteReceipt){
+        runCatching {
+            val cloud=com.openlocal.office.core.FgTeraboxClient.forScope(context,scope)
+            com.openlocal.office.core.FgTeraboxSearchIndex(context,cloud,scope,null).use { index ->
+                index.noteVerifiedFile(scope,receipt.path,receipt.size,receipt.fsId,receipt.remoteMd5,
+                    receipt.remoteModifiedSeconds,receipt.previewUnavailable)
+            }
+        }.onFailure { android.util.Log.w("NduUpload","Verified upload retained; incremental catalogue observation deferred",it) }
+    }
     data class Result(val uploaded:Int,val attempted:Int,val pending:Int,
                       val connectionError:String?=null)
 
@@ -84,6 +93,7 @@ object NduUploadEngine {
                             }
                             // Persist the exact remote identity BEFORE Rounder reconciliation.
                             if(!queue.completed(job,proof))continue
+                            boundAccount?.let{observePublication(context,it.browserScope,proof)}
                             if(!nexus)RounderOutbox(context).use{it.ack(uri,proof)}
                             if(job.state=="VERIFY_PENDING")reverified++ else uploaded++
                         } catch(t:Throwable) {
@@ -163,6 +173,7 @@ object NduUploadEngine {
                             continue
                         }
                         if(!queue.completed(job,proof))continue
+                        observePublication(context,account.browserScope,proof)
                         if(!nexus)RounderOutbox(context).use{it.ack(uri,proof)}
                         if(nexus&&job.category=="x")runCatching{XPhotoQueue(context).use{it.markPublished(job.uri,account.scope)}}
                         if(nexus&&job.category=="videos")

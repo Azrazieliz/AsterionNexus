@@ -320,9 +320,9 @@ class AutomationRecoveryWorker(
                 val workManager = WorkManager.getInstance(applicationContext)
                 fun activeWork() = workManager.getWorkInfosForUniqueWork(LibraryAutomationWorker.UNIQUE_WORK_NAME)
                     .get().any { !it.state.isFinished }
-                if (activeWork()) return@withAutomationAdmission
-                    if(inputData.getBoolean(LibraryAutomationWorker.LIBRARY_DELTA_KEY,false))
-                        Result.retry() else Result.success()
+                if (activeWork()) {
+                    return@withAutomationAdmission if(inputData.getBoolean(LibraryAutomationWorker.LIBRARY_DELTA_KEY,false)) Result.retry() else Result.success()
+                }
                 val readiness = AutomationStartPolicy.decide(StandaloneRuntime.automationReadiness())
                 // A missing model must not masquerade as an empty library.
                 // Keep the periodic watchdog so a subsequently installed model
@@ -333,7 +333,8 @@ class AutomationRecoveryWorker(
                 val fresh = StandaloneRuntime.automationStatus()
                 if (fresh["automation_generation"] != requestedGeneration ||
                     fresh["automation_status"] != priorStatus ||
-                    StandaloneRuntime.automationPauseRequested() || activeWork()) return@withAutomationAdmission Result.success()
+                    StandaloneRuntime.automationPauseRequested()) return@withAutomationAdmission Result.success()
+                if (activeWork()) return@withAutomationAdmission if(inputData.getBoolean(LibraryAutomationWorker.LIBRARY_DELTA_KEY,false)) Result.retry() else Result.success()
                 val priorTotal = (fresh["automation_total"] as? Number)?.toInt() ?: 0
                 val processed = if (plan.resetCheckpoint) 0 else (fresh["automation_processed"] as? Number)?.toInt() ?: 0
                 val forceAll = plan.forceAll
