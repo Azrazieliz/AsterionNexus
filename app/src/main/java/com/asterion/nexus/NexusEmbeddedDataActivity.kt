@@ -148,6 +148,9 @@ class NexusEmbeddedDataActivity:ComponentActivity(){
                             val inv=actual.getJSONObject("inventory")
                             Text(inv.getString("state")+" · "+inv.getLong("observedAssetCount")+" observed · "+actual.getLong("factCount")+" assessed")
                             Text(if(actual.getBoolean("complete"))"Observed enumeration complete" else "Incomplete; refresh for retained progress")
+                            actual.optJSONObject("capture")?.takeIf{it.optString("method")=="retained-terabox-catalogue"}?.let{capture->
+                                Text("Retained TeraBox catalogue revision "+capture.getLong("revision")+" · no new remote enumeration")
+                            }
                             val dimensions=actual.getJSONObject("dimensions")
                             for(key in listOf("modality","availability","integrity","provenance","acquisitionEligibility")){
                                 val counts=dimensions.getJSONObject(key)
@@ -155,6 +158,9 @@ class NexusEmbeddedDataActivity:ComponentActivity(){
                             }
                             Text("Known distinct content in this source: "+actual.getLong("distinctKnownContentHashesWithinSource")+
                                 " · Locations with unresolved hash: "+actual.getLong("unknownContentHashLocations"))
+                            if(inv.getString("state") in setOf("READY","FAILED"))TextButton(enabled=!busy,onClick={work{
+                                withContext(Dispatchers.IO){NexusLibraryInventory.refreshSource(applicationContext,report.getString("collectionId"))}
+                            }}){Text("Capture current source metadata")}
                             if(inv.getString("state")=="FAILED"&&inv.optString("errorCode") in setOf("RESOURCE","UNAVAILABLE"))
                                 TextButton(enabled=!busy,onClick={work{
                                     withContext(Dispatchers.IO){NexusCorpusInventory.resume(applicationContext,owner,inv.getString("inventoryId"))}

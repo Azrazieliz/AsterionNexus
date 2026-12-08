@@ -10,6 +10,8 @@ import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
 import com.openlocal.office.core.FgTeraboxClient
 import com.openlocal.office.core.FgTeraboxDocumentsProvider
+import com.openlocal.office.core.FgTeraboxSearchIndex
+import com.openlocal.office.core.FgCloudRevision
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.InterruptedIOException
@@ -30,7 +32,7 @@ internal object NexusCorpusInventory{
     private const val MAX_JOURNALS=64
     private const val PROVIDER_PAGE=100
     private val worker=AtomicBoolean(false)
-    private class Journal(c:Context):SQLiteOpenHelper(c,"nexus_corpus_inventory_v1.sqlite",null,4){
+    private class Journal(c:Context):SQLiteOpenHelper(c,"nexus_corpus_inventory_v1.sqlite",null,5){
         override fun onConfigure(db:SQLiteDatabase){db.setForeignKeyConstraintsEnabled(true)}
         override fun onCreate(db:SQLiteDatabase){
             db.execSQL("CREATE TABLE inventory(id TEXT PRIMARY KEY,pkg TEXT NOT NULL,signer TEXT NOT NULL,collection_id TEXT NOT NULL,purpose TEXT NOT NULL,operation_key TEXT NOT NULL,secret TEXT NOT NULL,created INTEGER NOT NULL,expires INTEGER NOT NULL,state TEXT NOT NULL,error TEXT NOT NULL DEFAULT '',next_ordinal INTEGER NOT NULL DEFAULT 0,UNIQUE(pkg,signer,operation_key))")
@@ -40,13 +42,17 @@ internal object NexusCorpusInventory{
             db.execSQL("CREATE TABLE verification(id TEXT PRIMARY KEY,inventory_id TEXT NOT NULL REFERENCES inventory(id) ON DELETE CASCADE,ordinal INTEGER NOT NULL,state TEXT NOT NULL,sha TEXT,error TEXT NOT NULL DEFAULT '',updated INTEGER NOT NULL,UNIQUE(inventory_id,ordinal),FOREIGN KEY(inventory_id,ordinal) REFERENCES inventory_entries(inventory_id,ordinal) ON DELETE CASCADE)")
             db.execSQL("CREATE INDEX verification_work ON verification(state,updated)")
             createFacts(db)
+            createCapture(db)
+        }
+        private fun createCapture(db:SQLiteDatabase){
+            db.execSQL("CREATE TABLE inventory_capture(inventory_id TEXT PRIMARY KEY REFERENCES inventory(id) ON DELETE CASCADE,method TEXT NOT NULL,generation INTEGER NOT NULL,revision INTEGER NOT NULL,completed_at INTEGER NOT NULL)")
         }
         private fun createFacts(db:SQLiteDatabase){
             db.execSQL("CREATE TABLE inventory_facts(inventory_id TEXT NOT NULL, ordinal INTEGER NOT NULL, sha TEXT, availability TEXT NOT NULL, integrity TEXT NOT NULL, provenance TEXT NOT NULL, eligibility TEXT NOT NULL, modality TEXT NOT NULL, PRIMARY KEY(inventory_id,ordinal), FOREIGN KEY(inventory_id,ordinal) REFERENCES inventory_entries(inventory_id,ordinal) ON DELETE CASCADE)")
             db.execSQL("CREATE INDEX inventory_facts_sha ON inventory_facts(inventory_id,sha)")
         }
         override fun onUpgrade(db:SQLiteDatabase,oldVersion:Int,newVersion:Int){
-            check(oldVersion in 1..3&&newVersion==4)
+            check(oldVersion in 1..4&&newVersion==5)
             if(oldVersion<3){
             if(oldVersion<2){
                 db.execSQL("ALTER TABLE inventory_entries ADD COLUMN display_name TEXT NOT NULL DEFAULT ''")
@@ -57,7 +63,8 @@ internal object NexusCorpusInventory{
             // Retain them as failed history rather than silently skip entries.
             db.execSQL("UPDATE inventory SET state='FAILED',error='STALE' WHERE state IN ('PENDING','SCANNING') AND EXISTS(SELECT 1 FROM folders WHERE inventory_id=inventory.id AND complete=0 AND page>1)")
             }
-            createFacts(db)
+            if(oldVersion<4)createFacts(db)
+            createCapture(db)
         }
     }
     private data class Inventory(val id:String,val pkg:String,val signer:String,val collection:String,val purpose:String,
@@ -81,14 +88,15 @@ internal object NexusCorpusInventory{
         P.require(i.pkg==p.pkg&&i.signer==p.signer,"PERMISSION","Inventory belongs to another partner")
         NexusPartnerBridge.requireCorpusApproval(c,p)
         val s=NexusCorpusConsent.requireScope(c,p,i.collection)
-        P.require(s.kind in setOf("terabox","device-tree","registry-all")&&s.allowsPurpose(i.purpose)&&i.expires>System.currentTimeMillis()&&
+        P.require(s.kind in setOf("terabox","device-tree","registry-all")&&s.allowsPurpose(i.purpose)&&(s.inherited||i.expires>System.currentTimeMillis())&&
             i.state!="CANCELLED","REVOKED","Inventory authorization ended")
         return s
     }
     private fun partner(i:Inventory)=NexusPartnerBridge.Partner(i.pkg,i.pkg,i.signer,true)
-    private fun summary(i:Inventory)=JSONObject().put("inventoryId",i.id).put("collectionId",i.collection)
+    private fun retention(i:Inventory,s:NexusCorpusConsent.Scope)=if(s.inherited)Long.MAX_VALUE else i.expires
+    private fun summary(i:Inventory,s:NexusCorpusConsent.Scope)=JSONObject().put("inventoryId",i.id).put("collectionId",i.collection)
         .put("purpose",i.purpose).put("state",i.state).put("errorCode",i.error).put("observedAssetCount",i.count)
-        .put("expiresAtEpochMs",i.expires).put("consistency","observed-provider-traversal-not-atomic-provider-revision")
+        .put("expiresAtEpochMs",retention(i,s)).put("consistency","observed-provider-traversal-not-atomic-provider-revision")
     private fun schedule(c:Context){
         val scheduler=c.getSystemService(JobScheduler::class.java)
         if(scheduler.getPendingJob(JOB)!=null)return
@@ -106,7 +114,6 @@ internal object NexusCorpusInventory{
         val i=Journal(c).use{h->
             val db=h.writableDatabase;db.beginTransaction()
             try{
-                db.delete("inventory","expires<=?",arrayOf(System.currentTimeMillis().toString()))
                 val existing=db.rawQuery("SELECT "+COLUMNS+" FROM inventory WHERE pkg=? AND signer=? AND operation_key=?",
                     arrayOf(p.pkg,p.signer,key)).use{if(it.moveToFirst())inventory(it)else null}
                 if(existing!=null){
@@ -117,27 +124,27 @@ internal object NexusCorpusInventory{
                     P.require(count<MAX_JOURNALS,"RESOURCE","Cancel an older inventory before starting another")
                     val now=System.currentTimeMillis();val id=UUID.randomUUID().toString()
                     db.execSQL("INSERT INTO inventory(id,pkg,signer,collection_id,purpose,operation_key,secret,created,expires,state) VALUES(?,?,?,?,?,?,?,?,?,'PENDING')",
-                        arrayOf(id,p.pkg,p.signer,s.id,purpose,key,UUID.randomUUID().toString()+UUID.randomUUID().toString(),now,minOf(s.expires,now+P.RETENTION)))
+                        arrayOf(id,p.pkg,p.signer,s.id,purpose,key,UUID.randomUUID().toString()+UUID.randomUUID().toString(),now,if(s.inherited)Long.MAX_VALUE else minOf(s.expires,now+P.RETENTION)))
                     db.execSQL("INSERT INTO folders(inventory_id,path) VALUES(?,?)",arrayOf(id,if(s.kind=="device-tree")NexusCorpusDevice.root(c,s.root) else s.root))
                     val created=get(db,id);db.setTransactionSuccessful();created
                 }
             }finally{db.endTransaction()}
         }
         if(i.state in setOf("PENDING","SCANNING"))schedule(c)
-        return JSONObject().put("inventory",summary(i))
+        return JSONObject().put("inventory",summary(i,s))
     }
     fun status(c:Context,p:NexusPartnerBridge.Partner,id:String):JSONObject=Journal(c).use{h->
-        val i=get(h.readableDatabase,id);scope(c,p,i)
+        val i=get(h.readableDatabase,id);val s=scope(c,p,i)
         val pending=h.readableDatabase.rawQuery("SELECT 1 FROM verification WHERE inventory_id=? AND state IN ('PENDING','VERIFYING') LIMIT 1",arrayOf(id)).use{it.moveToFirst()}
         if(i.state in setOf("PENDING","SCANNING")||pending)schedule(c)
-        JSONObject().put("inventory",summary(i))
+        JSONObject().put("inventory",summary(i,s))
     }
     @Synchronized fun resume(c:Context,p:NexusPartnerBridge.Partner,id:String):JSONObject{
         val result=Journal(c).use{h->
-            val db=h.writableDatabase;val i=get(db,id);scope(c,p,i)
+            val db=h.writableDatabase;val i=get(db,id);val s=scope(c,p,i)
             P.require(i.state=="FAILED"&&i.error in setOf("UNAVAILABLE","RESOURCE"),"STALE","Only a transient failed inventory may resume its retained checkpoint")
             db.execSQL("UPDATE inventory SET state='PENDING',error='' WHERE id=?",arrayOf(id))
-            JSONObject().put("inventory",summary(get(db,id)))
+            JSONObject().put("inventory",summary(get(db,id),s))
         }
         schedule(c);return result
     }
@@ -187,7 +194,7 @@ internal object NexusCorpusInventory{
         val next=first+rows.length()
         P.require(next<=i.count&&(next==i.count||rows.length()>0),"RESOURCE","Reply cannot hold next complete inventory entry")
         scope(c,p,get(db,i.id))
-        JSONObject().put("inventory",summary(i)).put("first",first).put("assets",rows)
+        JSONObject().put("inventory",summary(i,s)).put("first",first).put("assets",rows)
             .put("next",if(next==i.count&&i.state=="READY")JSONObject.NULL else cursor(i,next))
             .put("complete",next==i.count&&i.state=="READY")
             .put("awaitingMore",next==i.count&&i.state in setOf("PENDING","SCANNING"))
@@ -205,7 +212,7 @@ internal object NexusCorpusInventory{
         val db=h.readableDatabase;val i=get(db,P.text(b,"inventoryId",64));val s=scope(c,p,i)
         val e=entryById(db,i,P.text(b,"assetId",256))
         P.require(e.revision==P.text(b,"sourceRevision",64),"STALE","Observed source changed")
-        Observed(i.id,e,s,minOf(i.expires,System.currentTimeMillis()+P.LEASE))
+        Observed(i.id,e,s,minOf(retention(i,s),System.currentTimeMillis()+P.LEASE))
     }
     fun original(c:Context,p:NexusPartnerBridge.Partner,b:JSONObject):JSONObject{
         val selected=observed(c,p,b)
@@ -234,7 +241,7 @@ internal object NexusCorpusInventory{
         val db=h.readableDatabase;val i=get(db,parts[1]);val s=scope(c,p,i)
         val ordinal=parts[2].toLongOrNull()?:-1L
         val expires=parts[3].toLongOrNull()?:-1L
-        P.require(ordinal in 0 until i.count&&expires>System.currentTimeMillis()&&expires<=i.expires,"EXPIRED","Renew the observed original descriptor")
+        P.require(ordinal in 0 until i.count&&expires>System.currentTimeMillis()&&expires<=retention(i,s),"EXPIRED","Renew the observed original descriptor")
         val e=db.rawQuery("SELECT "+ENTRY_COLUMNS+" FROM inventory_entries WHERE inventory_id=? AND ordinal=?",
             arrayOf(i.id,ordinal.toString())).use{
             P.require(it.moveToFirst(),"UNAVAILABLE","Observed original no longer retained");entry(it)
@@ -464,11 +471,66 @@ internal object NexusCorpusInventory{
         val count=db.rawQuery("SELECT COUNT(*) FROM inventory_facts WHERE inventory_id=?",arrayOf(id)).use{it.moveToFirst();it.getLong(0)}
         val distinct=db.rawQuery("SELECT COUNT(DISTINCT COALESCE(v.sha,f.sha)) FROM inventory_facts f LEFT JOIN verification v ON v.inventory_id=f.inventory_id AND v.ordinal=f.ordinal AND v.state='READY' WHERE f.inventory_id=?",arrayOf(id)).use{it.moveToFirst();it.getLong(0)}
         val unknown=db.rawQuery("SELECT COUNT(*) FROM inventory_facts f LEFT JOIN verification v ON v.inventory_id=f.inventory_id AND v.ordinal=f.ordinal AND v.state='READY' WHERE f.inventory_id=? AND COALESCE(v.sha,f.sha) IS NULL",arrayOf(id)).use{it.moveToFirst();it.getLong(0)}
-        JSONObject().put("inventory",summary(i)).put("sourceKind",s.kind).put("dimensions",dimensions)
+        val capture=db.rawQuery("SELECT method,generation,revision,completed_at FROM inventory_capture WHERE inventory_id=?",arrayOf(id)).use{
+            if(it.moveToFirst())JSONObject().put("method",it.getString(0)).put("generation",it.getInt(1))
+                .put("revision",it.getLong(2)).put("catalogueCompletedAt",it.getLong(3))else null
+        }
+        JSONObject().put("inventory",summary(i,s)).put("sourceKind",s.kind).put("dimensions",dimensions)
+            .put("capture",capture?:JSONObject().put("method","provider-enumeration"))
             .put("factCount",count).put("complete",i.state=="READY"&&count==i.count)
             .put("distinctKnownContentHashesWithinSource",distinct).put("unknownContentHashLocations",unknown)
             .put("countUnit","observed-source-locations-not-unique-content").put("classification","metadata-and-retained-proof-only")
             .put("thisReportStartsAcquisition",false).put("thisReportStartsTraining",false)
+    }
+    /** Capture the existing complete search index in one consistent metadata
+     * transaction. If no suitable retained catalogue exists, continue the
+     * real provider traversal; never declare a partial index complete. */
+    private fun captureCatalogue(c:Context,db:SQLiteDatabase,i:Inventory,s:NexusCorpusConsent.Scope,
+                                 folder:Folder,stop:()->Boolean):Boolean{
+        if(i.count!=0L||folder.page!=1||folder.path!="/"||s.root!="/")return false
+        val client=FgTeraboxClient.forScope(c,s.account)
+        return FgTeraboxSearchIndex(c,client,s.account,null).use{index->
+            db.beginTransactionNonExclusive()
+            try{
+                val current=get(db,i.id);scope(c,partner(i),current)
+                P.require(current.count==0L&&current.state in setOf("PENDING","SCANNING"),"STALE","Inventory capture already advanced")
+                val captured=index.copyCorpusCatalogue{generation,revision,completed,rows->
+                    var ordinal=0L
+                    val prefix="terabox:"+P.digest(s.account)+":"
+                    db.compileStatement("INSERT INTO inventory_entries VALUES(?,?,?,?,?,?,?,?,?,?,?)").use{insert->
+                        while(rows.moveToNext()){
+                            if(stop()||Thread.currentThread().isInterrupted)throw InterruptedIOException("Catalogue capture cancelled")
+                            val path=P.root(rows.getString(0))
+                            val name=rows.getString(1).takeIf{it.isNotBlank()}?:path.substringAfterLast('/')
+                            val bytes=rows.getLong(2)
+                            val modified=if(rows.isNull(3)||rows.getLong(3)<=0)-1L else FgCloudRevision.canonicalMillis(rows.getLong(3))/1000L
+                            val fsId=rows.getLong(4)
+                            val md5=if(rows.isNull(5))"" else rows.getString(5).lowercase(java.util.Locale.ROOT).takeIf{it.matches(Regex("^[0-9a-f]{32}$"))}.orEmpty()
+                            P.require(P.inside(s.root,path)&&ordinal<MAX_ENTRIES&&fsId>0&&bytes>=0,"INTEGRITY","Invalid retained catalogue row")
+                            val id=prefix+fsId
+                            val mime=NexusRegistry.canonicalComicMime(name,FgTeraboxClient.mime(path))
+                            val sourceRevision=P.digest(id+":"+bytes+":"+md5+":"+modified+":"+path)
+                            insert.clearBindings();insert.bindString(1,i.id);insert.bindLong(2,ordinal);insert.bindString(3,id)
+                            insert.bindLong(4,fsId);insert.bindString(5,path);insert.bindLong(6,bytes);insert.bindString(7,md5)
+                            insert.bindString(8,mime);insert.bindString(9,sourceRevision);insert.bindString(10,name);insert.bindLong(11,modified)
+                            insert.executeInsert()
+                            ordinal++
+                            if(ordinal%512L==0L){
+                                P.require(c.filesDir.usableSpace>64L*1024*1024,"RESOURCE","Inventory metadata storage exhausted")
+                                client.requireScope(s.account)
+                            }
+                        }
+                    }
+                    P.require(!stop(),"REVOKED","Catalogue capture cancelled")
+                    scope(c,partner(i),get(db,i.id))
+                    db.execSQL("INSERT INTO inventory_capture VALUES(?,?,?,?,?)",arrayOf(i.id,"retained-terabox-catalogue",generation,revision,completed))
+                    db.execSQL("UPDATE folders SET complete=1 WHERE inventory_id=?",arrayOf(i.id))
+                    db.execSQL("UPDATE inventory SET state='READY',next_ordinal=?,error='' WHERE id=?",arrayOf(ordinal,i.id))
+                }
+                if(captured)db.setTransactionSuccessful()
+                captured
+            }finally{db.endTransaction()}
+        }
     }
     private fun scanPage(c:Context,db:SQLiteDatabase,i:Inventory,stop:()->Boolean):Boolean{
         val p=partner(i);val s=scope(c,p,i)
@@ -480,6 +542,7 @@ internal object NexusCorpusInventory{
         }
         if(s.kind=="device-tree")return scanDevicePage(c,db,i,s,folder,stop)
         if(s.kind=="registry-all")return scanRegistryPage(c,db,i,s,folder,stop)
+        if(captureCatalogue(c,db,i,s,folder,stop))return true
         P.require(folder.page in 1..100000&&P.inside(s.root,folder.path),"INTEGRITY","Invalid provider traversal continuation")
         val client=FgTeraboxClient.forScope(c,s.account);client.requireScope(s.account)
         if(folder.page>1){
@@ -630,7 +693,6 @@ internal object NexusCorpusInventory{
         if(!worker.compareAndSet(false,true))return true
         try{return Journal(c).use{h->
             val db=h.writableDatabase
-            db.delete("inventory","expires<=?",arrayOf(System.currentTimeMillis().toString()))
             // Bound each OS invocation; selected verification has precedence
             // over further folder enumeration and never copies a cloud file.
             repeat(32){

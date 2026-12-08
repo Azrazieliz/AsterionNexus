@@ -710,6 +710,41 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
             return new ArtworkCatalogSlice(generation,complete,complete?"":reason,current.intakeRevision,continuationReady);
         }finally{if(acquired)lease.unlock();}
     }
+    /** Read a single actual retained catalogue revision. This does not call
+     * ensure(), list a remote directory or request original bytes. The
+     * consumer copies metadata under one database read transaction; a
+     * changing live catalogue cannot silently mix generations. */
+    public interface CorpusCatalogueConsumer {
+        void copy(int generation,long revision,long completedAt,Cursor rows)throws Exception;
+    }
+    public boolean copyCorpusCatalogue(CorpusCatalogueConsumer consumer)throws Exception{
+        String scope=connectedScope();
+        if(scope.isEmpty())return false;
+        cloud.requireScope(scope);
+        SQLiteDatabase db=getReadableDatabase();
+        if(android.os.Build.VERSION.SDK_INT>=35)db.beginTransactionReadOnly();
+        else db.beginTransactionNonExclusive();
+        try{
+            State s=state(db,scope);
+            if(s.active<=0||s.building!=0||s.completedAt<=0||!s.error.isEmpty())return false;
+            String[] args={scope,Integer.toString(s.active)};
+            // Historical index versions sometimes lack provider IDs.
+            // Those cannot be turned into native evidence identities.
+            try(Cursor invalid=db.rawQuery("SELECT 1 FROM objects WHERE scope=? AND generation=? AND folder=0 AND (fs_id<=0 OR size IS NULL OR size<0) LIMIT 1",args)){
+                if(invalid.moveToFirst())return false;
+            }
+            try(Cursor repeated=db.rawQuery("SELECT fs_id FROM objects WHERE scope=? AND generation=? AND folder=0 GROUP BY fs_id HAVING COUNT(*)>1 LIMIT 1",args)){
+                if(repeated.moveToFirst())return false;
+            }
+            try(Cursor rows=db.rawQuery("SELECT path,name,size,modified,fs_id,checksum FROM objects WHERE scope=? AND generation=? AND folder=0 ORDER BY path COLLATE BINARY",args)){
+                consumer.copy(s.active,s.intakeRevision,s.completedAt,rows);
+            }
+            cloud.requireScope(scope);
+            db.setTransactionSuccessful();
+            return true;
+        }finally{db.endTransaction();}
+    }
+
     public boolean artworkCatalogComplete(int generation)throws java.io.IOException{
         return artworkCatalogComplete(generation,-1L);
     }

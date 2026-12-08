@@ -27,6 +27,25 @@ internal object NexusLibraryInventory {
         }
         startMissing(c)
     }
+    /** Explicit new source observation, not a rescan of the Library index.
+     * Preserve earlier inventory identities so existing native jobs retain
+     * their exact population. A complete TeraBox catalogue is reused. */
+    @Synchronized fun refreshSource(c:Context,collection:String){
+        val owner=NexusPartnerBridge.embeddedOwner(c)
+        val source=NexusCorpusConsent.requireScope(c,owner,collection)
+        val run=load(c)?:throw IllegalStateException("Start the Library inventory first")
+        val rows=run.getJSONArray("sources")
+        val index=(0 until rows.length()).firstOrNull{rows.getJSONObject(it).getString("collectionId")==collection}
+            ?:throw IllegalStateException("Source is not in this inventory")
+        val prior=rows.getJSONObject(index)
+        val oldId=prior.optString("inventoryId")
+        require(oldId.isNotBlank()){"Resume the incomplete source request first"}
+        val history=prior.optJSONArray("history")?:JSONArray()
+        history.put(JSONObject().put("inventoryId",oldId).put("key",prior.getString("key")))
+        rows.put(index,row(source).put("history",history))
+        save(c,run)
+        startMissing(c)
+    }
     private fun row(source:NexusCorpusConsent.Scope)=JSONObject().put("collectionId",source.id)
         .put("sourceLabel",when(source.kind){"registry-all"->"Registered originals";"terabox"->"TeraBox "+source.id.take(8);else->"Device tree "+source.id.take(8)})
         .put("key",UUID.randomUUID().toString())
