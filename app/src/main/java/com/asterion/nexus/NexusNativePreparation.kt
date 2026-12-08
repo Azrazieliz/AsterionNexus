@@ -32,7 +32,7 @@ internal object NexusNativePreparation {
     private const val MAX_METADATA_BYTES=2L*1024*1024*1024
     private val storeLock=Any()
     private fun prefs(c:Context)=c.getSharedPreferences(PREF,Context.MODE_PRIVATE)
-    private fun name(id:String)="nexus-native-preparation:"+id
+    private fun name(id:String,generation:Long)="nexus-native-preparation:"+id+":"+generation
     private fun write(c:Context,j:JSONObject){
         check(prefs(c).edit().putString(KEY+j.getString("id"),j.toString()).commit()){
             "Native preparation request could not be retained"
@@ -44,12 +44,12 @@ internal object NexusNativePreparation {
         }.sortedByDescending{it.optLong("updated")}
     @Synchronized fun read(c:Context,id:String):JSONObject?=
         prefs(c).getString(KEY+id,null)?.let{JSONObject(it)}
-    private fun schedule(c:Context,id:String){
+    private fun schedule(c:Context,id:String,generation:Long){
         val request=OneTimeWorkRequestBuilder<NexusNativePreparationWorker>()
-            .setInputData(workDataOf("id" to id))
+            .setInputData(workDataOf("id" to id,"generation" to generation))
             .setConstraints(Constraints.Builder().setRequiresStorageNotLow(true).build())
             .setBackoffCriteria(BackoffPolicy.LINEAR,10,TimeUnit.SECONDS).build()
-        WorkManager.getInstance(c).enqueueUniqueWork(name(id),ExistingWorkPolicy.KEEP,request)
+        WorkManager.getInstance(c).enqueueUniqueWork(name(id,generation),ExistingWorkPolicy.KEEP,request)
     }
     @Synchronized fun start(c:Context,collection:String,mimes:List<String>):String{
         val owner=NexusPartnerBridge.embeddedOwner(c)
@@ -65,19 +65,26 @@ internal object NexusNativePreparation {
         val id=UUID.randomUUID().toString()
         write(c,JSONObject().put("id",id).put("collection",collection).put("mimes",JSONArray(policy))
             .put("inventoryKey",UUID.randomUUID().toString()).put("snapshotRequestId",UUID.randomUUID().toString())
-            .put("state","queued").put("updated",System.currentTimeMillis()))
-        schedule(c,id)
+            .put("generation",1L).put("state","queued").put("updated",System.currentTimeMillis()))
+        schedule(c,id,1L)
         return id
     }
     @Synchronized fun resume(c:Context,id:String){
         val job=read(c,id)?:throw IOException("Preparation request unavailable")
         require(job.getString("state") in setOf("queued","running","paused","blocked"))
         NexusCorpusConsent.requireScope(c,NexusPartnerBridge.embeddedOwner(c),job.getString("collection"))
-        if(job.getString("state")!="running"){
-            job.put("state","queued").put("error","").put("updated",System.currentTimeMillis())
+        val state=job.getString("state")
+        var generation=job.optLong("generation",0L)
+        if(state in setOf("paused","blocked")){
+            // Keep the exact inventory and snapshot request keys. Only the
+            // worker activation identity changes; stale callbacks cannot
+            // overwrite a resumed or cancelled generation.
+            generation=Math.addExact(generation,1L)
+            job.put("generation",generation).put("state","queued").put("error","")
+                .put("updated",System.currentTimeMillis())
             write(c,job)
         }
-        schedule(c,id)
+        schedule(c,id,generation)
     }
     @Synchronized fun pause(c:Context,id:String){
         val job=read(c,id)?:return
@@ -85,11 +92,15 @@ internal object NexusNativePreparation {
         job.put("state","paused").put("updated",System.currentTimeMillis())
             .put("error","Native preparation paused; already scheduled provider verification may finish.")
         write(c,job)
-        WorkManager.getInstance(c).cancelUniqueWork(name(id))
+        WorkManager.getInstance(c).cancelUniqueWork(name(id,job.optLong("generation",0L)))
     }
-    @Synchronized fun update(c:Context,id:String,state:String,frontier:JSONObject?=null,error:String=""):Boolean{
+    @Synchronized fun active(c:Context,id:String,generation:Long):Boolean{
         val job=read(c,id)?:return false
-        if(job.getString("state") !in setOf("queued","running"))return false
+        return job.optLong("generation",0L)==generation&&job.getString("state") in setOf("queued","running")
+    }
+    @Synchronized fun update(c:Context,id:String,generation:Long,state:String,frontier:JSONObject?=null,error:String=""):Boolean{
+        val job=read(c,id)?:return false
+        if(!active(c,id,generation))return false
         if(frontier!=null)job.put("frontier",frontier)
         job.put("state",state).put("updated",System.currentTimeMillis()).put("error",error)
         write(c,job)
@@ -97,10 +108,24 @@ internal object NexusNativePreparation {
     }
     fun advance(c:Context,job:JSONObject,signal:CancellationSignal):JSONObject=synchronized(storeLock){
         signal.throwIfCanceled()
+        if(!active(c,job.getString("id"),job.optLong("generation",0L)))
+            throw java.io.InterruptedIOException("Native preparation generation is no longer active")
         NexusNativeHost.initialize(c)
         // The metadata-only native journal is bounded and does not contain
         // original media. Reopen its actual persisted state each activation.
         NexusCorpusClient.embedded(c).use{client->
+            // A transient discovery failure has a real upstream recovery
+            // operation. A stale/changed source is not silently restarted.
+            val frontier=job.optJSONObject("frontier")
+            if(frontier?.optString("stage")=="inventory-discovery-blocked"){
+                val retained=frontier.getJSONObject("inventory")
+                if(retained.optJSONObject("discoveryFailure")?.optBoolean("resumeAvailable")==true){
+                    val inventory=retained.getString("inventoryId")
+                    val actual=client.inventoryStatus(inventory)
+                    if(actual.getString("state")=="FAILED"&&actual.optString("errorCode") in setOf("UNAVAILABLE","RESOURCE"))
+                        client.inventoryResume(inventory)
+                }
+            }
             NexusCorpusStore(c,File(c.filesDir,"asterion-native-acquisition.sqlite"),MAX_METADATA_BYTES).use{store->
                 NexusAcquisition.prepareEmbeddedSelection(client,store,job.getString("collection"),
                     job.getString("inventoryKey"),job.getJSONArray("mimes"),job.getString("snapshotRequestId"),
@@ -119,36 +144,40 @@ class NexusNativePreparationWorker(context:Context,parameters:WorkerParameters):
     override fun doWork():Result{
         val c=applicationContext
         val id=inputData.getString("id")?:return Result.failure()
+        val generation=inputData.getLong("generation",0L)
         val job=NexusNativePreparation.read(c,id)?:return Result.failure()
-        if(!NexusNativePreparation.update(c,id,"running"))return Result.success()
+        if(!NexusNativePreparation.update(c,id,generation,"running"))return Result.success()
         val deadline=SystemClock.elapsedRealtime()+7*60*1000L
         try{
             while(!isStopped&&SystemClock.elapsedRealtime()<deadline){
                 signal.throwIfCanceled()
-                val receipt=NexusNativePreparation.advance(c,job,signal)
+                if(!NexusNativePreparation.active(c,id,generation))return Result.success()
+                val current=NexusNativePreparation.read(c,id)?:return Result.success()
+                if(current.optLong("generation",0L)!=generation)return Result.success()
+                val receipt=NexusNativePreparation.advance(c,current,signal)
                 val stage=receipt.getString("stage")
                 when{
                     receipt.getBoolean("complete")->{
-                        NexusNativePreparation.update(c,id,"prepared",receipt);return Result.success()
+                        NexusNativePreparation.update(c,id,generation,"prepared",receipt);return Result.success()
                     }
                     stage in setOf("inventory-blocked","inventory-discovery-blocked")->{
-                        NexusNativePreparation.update(c,id,"blocked",receipt,
+                        NexusNativePreparation.update(c,id,generation,"blocked",receipt,
                             "The native source frontier is incomplete. Inspect the retained failure before resuming.")
                         return Result.success()
                     }
-                    !NexusNativePreparation.update(c,id,"running",receipt)->return Result.success()
+                    !NexusNativePreparation.update(c,id,generation,"running",receipt)->return Result.success()
                 }
                 Thread.sleep(1500)
             }
             return if(isStopped)Result.success() else Result.retry()
         }catch(e:Exception){
-            if(isStopped||signal.isCanceled)return Result.success()
+            if(isStopped||signal.isCanceled||!NexusNativePreparation.active(c,id,generation))return Result.success()
             val message=e.message?:"Native preparation interrupted"
             if(message.startsWith("E_PARTNER_PENDING:")||message.startsWith("E_CONFLICT: metadata store is already owned")){
-                NexusNativePreparation.update(c,id,"queued",error=message)
+                NexusNativePreparation.update(c,id,generation,"queued",error=message)
                 return Result.retry()
             }
-            NexusNativePreparation.update(c,id,"blocked",error=message)
+            NexusNativePreparation.update(c,id,generation,"blocked",error=message)
             return Result.success()
         }
     }

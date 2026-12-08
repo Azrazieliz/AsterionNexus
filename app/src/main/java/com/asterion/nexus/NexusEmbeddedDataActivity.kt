@@ -49,7 +49,7 @@ class NexusEmbeddedDataActivity:ComponentActivity(){
                 title={Text("Prepare acquisition evidence")},
                 text={
                     Column{
-                        Text("Ordinary Library reading already works without this preparation. This explicitly prepares a verified evidence population for future native acquisition; it does not train or run intelligence.")
+                        Text("Ordinary Library reading does not require this preparation. This explicitly prepares a verified evidence population for future native acquisition; it does not train or run intelligence.")
                         mediaTypes.forEach{(mime,label)->
                             Row{
                                 Checkbox(checked=mime in selectedTypes,onCheckedChange={checked->

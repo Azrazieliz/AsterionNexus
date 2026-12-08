@@ -305,7 +305,7 @@ class NexusCorpusProvider:ContentProvider(){
                 "STALE","Registered original extent changed")
             val remote=if(fd==null)registry.corpusEvictedLocation(item)
                 ?:throw NexusCorpusProtocol.Denied("UNAVAILABLE","Exact cloud backing is unavailable") else null
-            fun checkRemote():FgTeraboxClient{
+            fun checkRemoteBinding():FgTeraboxClient{
                 val expected=checkNotNull(remote)
                 val current=registry.corpusEvictedLocation(checkItem())
                 P.require(current!=null&&current.account==expected.account&&current.fsId==expected.fsId&&
@@ -313,6 +313,11 @@ class NexusCorpusProvider:ContentProvider(){
                     current.sha256==item.sha256,"STALE","Recorded cloud backing changed")
                 val client=FgTeraboxClient.forScope(c,expected.account)
                 client.requireScope(expected.account)
+                return client
+            }
+            fun checkRemote():FgTeraboxClient{
+                val expected=checkNotNull(remote)
+                val client=checkRemoteBinding()
                 val actual=NexusCloudOperations.inspect(c,expected.account,expected.path)
                 P.require(actual.fsId==expected.fsId&&actual.bytes==expected.length&&actual.md5==expected.md5,
                     "STALE","Cloud backing changed")
@@ -331,8 +336,10 @@ class NexusCorpusProvider:ContentProvider(){
                 private var offsetAt=-1L
                 private var block:ByteArray?=null
                 override fun onGetSize():Long{
-                    return try{checkItem();item.length}
-                    catch(_:Exception){throw ErrnoException("Original unavailable",OsConstants.EACCES)}
+                    return try{
+                        if(remote!=null)checkRemoteBinding() else{checkItem();checkInode()}
+                        item.length
+                    }catch(_:Exception){throw ErrnoException("Original unavailable",OsConstants.EACCES)}
                 }
                 @Synchronized override fun onRead(offset:Long,size:Int,data:ByteArray):Int{
                     try{
@@ -346,6 +353,10 @@ class NexusCorpusProvider:ContentProvider(){
                             P.require(count==n,"INTEGRITY","Registered original range incomplete")
                             checkInode();checkItem();return count
                         }
+                        // A cached byte range is not a surviving grant.
+                        // Recheck the retained source and connected account
+                        // even when a network fetch is unnecessary.
+                        checkRemoteBinding()
                         var done=0
                         val backing=checkNotNull(remote)
                         while(done<n){
@@ -361,7 +372,7 @@ class NexusCorpusProvider:ContentProvider(){
                             val count=minOf(n-done,block!!.size-start)
                             System.arraycopy(block!!,start,data,done,count);done+=count
                         }
-                        checkItem();return done
+                        checkRemoteBinding();return done
                     }catch(_:Exception){throw ErrnoException("Registered original unavailable or revoked",OsConstants.EIO)}
                 }
                 @Synchronized override fun onRelease(){block=null;try{fd?.close()}finally{release()}}
