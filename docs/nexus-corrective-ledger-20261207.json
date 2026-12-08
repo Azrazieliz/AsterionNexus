@@ -3,12 +3,12 @@
   "recorded_date": "2026-12-08",
   "branch": "work/nexus-production-correction-20261206",
   "starting_checkpoint": "7b8e30bccc38824171794af904583e063e34c8f7",
-  "code_candidate": "c03232eda62e2b90d79d776160c51f62984f5199",
+  "code_candidate": "28e9f82c54b4746a196b3193eeca9abad0d5b0a9",
   "release_ready": false,
   "completion": false,
   "owner_accepted": false,
   "authority": "Asterion_Nexus_Complete_Corrective_Roadmap.md; newest explicit owner directive controls",
-  "status_note": "Source-only corrective continuation through C95. No complete A–H closure or physical acceptance claimed; source changes distinguished from actual operational qualification.",
+  "status_note": "Corrective source continuation through C101; all broad A-H workstreams remain open. No build, test execution, deployment, corpus acquisition, training or migration performed.",
   "source_registers": [
     {
       "path": "docs/nexus-execution-evidence-20261202.json",
@@ -255,9 +255,10 @@
         "C88",
         "C90",
         "C91",
-        "C95"
+        "C95",
+        "C98"
       ],
-      "remaining": "Original-derived persistent WebP lane, adaptive cache quota, incremental shard accounting, retained folder opening and incremental upload observations implemented. Explicit background preview preparation over durable cloud revision frontiers (C91), fresh generation revision pin (C95). Actual cache population, local-source preparation, external-source change discovery, all legacy route reconciliation, device performance and acceptance remain open."
+      "remaining": "Original-derived persistent WebP lane, adaptive cache quota, incremental shard accounting, retained folder opening and incremental upload observations implemented. Explicit background preview preparation over durable cloud revision frontiers (C91), fresh generation revision pin (C95). Actual cache population, local-source preparation, external-source change discovery, all legacy route reconciliation, device performance and acceptance remain open. C98 reuses complete retained TeraBox metadata for native inventories; live capture and lifecycle qualification remain outstanding."
     },
     {
       "scope": "F",
@@ -290,9 +291,11 @@
         "C74",
         "C86",
         "C92",
-        "C95"
+        "C95",
+        "C100",
+        "C101"
       ],
-      "remaining": "Written EPUB and illustrated ZIP/CBZ acquisition policy, vertical reading and unchanged PDF reader retained. Native PDF source-to-edition conversion now implemented (C92) with real text extraction when supported, visual reference pages, SHA-256 source receipts and ordered raster pages. Scanned text remains raster; actual format/rendering/reading-order/provider and translation qualification, recovery efficiency and all specialist routes remain open."
+      "remaining": "Written EPUB and illustrated ZIP/CBZ acquisition policy, vertical reading and unchanged PDF reader retained. Native PDF source-to-edition conversion now implemented (C92) with real text extraction when supported, visual reference pages, SHA-256 source receipts and ordered raster pages. Scanned text remains raster; actual format/rendering/reading-order/provider and translation qualification, recovery efficiency and all specialist routes remain open. C100–C101 retain actual EPUB language metadata and distinguish conflicting/multilingual evidence; translation layout and actual output qualification remain open."
     },
     {
       "scope": "G",
@@ -329,9 +332,11 @@
         "C80",
         "C82",
         "C84",
-        "C86"
+        "C86",
+        "C96",
+        "C97"
       ],
-      "remaining": "Native glTF external sibling resources resolved through exact authorized cloud directory and verified resource revisions. Remaining specialist editors, other 3D/import formats, explicit local directory grant, archive variants and native-child runtime integration open."
+      "remaining": "C96 adds authorized local SAF sibling resolution and external GLB dependencies; C97 implements actual static PMX/PMD surface rendering with diffuse textures. Rigging, animation, physics, MMD-specific shading, complete specialist editors, additional formats, archive variants and physical rendering qualification remain open."
     },
     {
       "scope": "H",
@@ -362,9 +367,11 @@
         "C83",
         "C87",
         "C88",
-        "C93"
+        "C93",
+        "C98",
+        "C99"
       ],
-      "remaining": "Native source evidence, whole Library inventory, bounded stream reuse and persistent transitive protected-group audit (C93) implemented in source. Upstream WP09 inspected at 2b2951e9ad53a0a911f1b5560aaab82a0c8065d5; native observed reconciliation remains limited to terabox and device-tree. Existing pinned runtime retained. Full registered-original native admission, one-pass orchestration, incremental target selection, complete multimodal preparation, embedded-child/mutable URI, query/delta, E08 results, E09 signed closure, K07 sole authority transition/rollback and actual evidence/qualification remain open."
+      "remaining": "C98 persists inherited inventory journals and captures complete retained TeraBox metadata; C99 updates provenance/eligibility assessments incrementally from exact source assertion and verification changes. Upstream WP09 inspected at 17146d593441712b0e28fba51314e9866bb01a23; registered-original native admission still outstanding. Pinned runtime retained. Native one-pass orchestration, incremental target selection, complete multimodal preparation, embedded-child/mutable URI, query/delta, E08 results, E09 signed closure, K07 sole authority transition/rollback and actual evidence/qualification remain open."
     }
   ],
   "source_changes": [
@@ -1842,6 +1849,100 @@
       ],
       "tests": [],
       "limits": "Fresh original image/video/cover generation checks path, identity, extent, modification and returned checksum metadata before/after decode; existing hits do not cause remote reads. Unknown revision cannot establish a durable new entry. X late first-page count retained atomically. Live provider and device behavior not executed."
+    },
+    {
+      "id": "C96",
+      "commit": "090e5892ca7cdfffe0ee07c06c8735eafce38274",
+      "scope": "Resolve local SAF and external GLB resources through authorized directories",
+      "status": "implemented/unverified",
+      "files": [
+        "app/src/main/java/com/asterion/nexus/NexusGltfActivity.kt",
+        "app/src/main/java/com/asterion/nexus/NexusGltfEmbedded.java",
+        "app/src/main/java/com/asterion/nexus/NexusGltfLocalSources.kt",
+        "app/src/main/java/com/asterion/nexus/NexusGltfSources.kt",
+        "app/src/test/java/com/asterion/nexus/NexusGltfExternalGlbTest.java"
+      ],
+      "tests": [
+        "app/src/test/java/com/asterion/nexus/NexusGltfExternalGlbTest.java (authored or extended, not executed)"
+      ],
+      "limits": "Actual directory child identities and extent/revision checks; temporary explicit folder grant, existing source roots and cloud dependency reuse. No physical rendering or provider qualification."
+    },
+    {
+      "id": "C97",
+      "commit": "63dd00aeef7c8d5a81b23ef1209eac07bbb3298d",
+      "scope": "PMX and PMD static geometry and diffuse-material rendering via native glTF path",
+      "status": "implemented/unverified",
+      "files": [
+        "app/src/main/AndroidManifest.xml",
+        "app/src/main/java/com/asterion/nexus/NexusGltfActivity.kt",
+        "app/src/main/java/com/asterion/nexus/NexusGltfBundle.java",
+        "app/src/main/java/com/asterion/nexus/NexusMmdPreview.java",
+        "app/src/test/java/com/asterion/nexus/NexusMmdPreviewTest.java",
+        "rounder/src/main/java/com/openlocal/office/core/FgTeraboxClient.java"
+      ],
+      "tests": [
+        "app/src/test/java/com/asterion/nexus/NexusMmdPreviewTest.java (authored or extended, not executed)"
+      ],
+      "limits": "Actual PMX/PMD geometry, normals, UVs, diffuse colors, material spans and authorized textures. Rest-pose surface only; no rigging, morph animation, physics, toon/sphere shading or complete specialist editor. Uncompiled."
+    },
+    {
+      "id": "C98",
+      "commit": "ea267120fd6d936442ff81b2cc0fac0e591ba11f",
+      "scope": "Durable inherited inventories and exact retained TeraBox catalogue metadata capture",
+      "status": "implemented/unverified",
+      "files": [
+        "app/src/main/java/com/asterion/nexus/NexusCorpusInventory.kt",
+        "app/src/main/java/com/asterion/nexus/NexusEmbeddedDataActivity.kt",
+        "app/src/main/java/com/asterion/nexus/NexusLibraryInventory.kt",
+        "rounder/src/main/java/com/openlocal/office/core/FgTeraboxSearchIndex.java"
+      ],
+      "tests": [],
+      "limits": "Complete eligible catalogue captured with actual generation/revision/completion metadata without remote re-enumeration; incomplete catalogue uses actual traversal. Inherited journals persist; descriptor read grants remain expiring. No connected source inventory run; local capture can repeat after interrupted transaction."
+    },
+    {
+      "id": "C99",
+      "commit": "e235b6c820ddab890c70deb3a44dd94ed40c35a1",
+      "scope": "Incremental inventory eligibility and provenance assessments from exact evidence and verification revisions",
+      "status": "implemented/unverified",
+      "files": [
+        "app/src/main/java/com/asterion/nexus/NexusCorpusEvidence.kt",
+        "app/src/main/java/com/asterion/nexus/NexusCorpusInventory.kt",
+        "app/src/main/java/com/asterion/nexus/NexusEmbeddedDataActivity.kt"
+      ],
+      "tests": [],
+      "limits": "Persistent assessment frontier and dirty verification keys, exact source assertion revision changes, stale-report indication and disconnected-account skip. Baseline rebuild local metadata only; no actual owner evidence or connected source assessment run."
+    },
+    {
+      "id": "C100",
+      "commit": "2ffb90de0373609ba07dfd7465f730c370953c0c",
+      "scope": "Retain actual EPUB language declarations and reconcile observed script evidence",
+      "status": "implemented/unverified",
+      "files": [
+        "app/src/main/java/com/asterion/nexus/NexusBookIndex.java",
+        "app/src/main/java/com/asterion/nexus/NexusEpubLanguage.kt",
+        "app/src/main/java/com/asterion/nexus/NexusTranslationQueue.kt",
+        "app/src/test/java/com/asterion/nexus/NexusEpubLanguageTest.kt",
+        "rounder/src/main/java/com/openlocal/office/core/BookArchive.java"
+      ],
+      "tests": [
+        "app/src/test/java/com/asterion/nexus/NexusEpubLanguageTest.kt (authored or extended, not executed)"
+      ],
+      "limits": "Publisher DC language declarations from ordinary EPUB indexing are preserved and propagated; other-language quotations are retained, owner language choices preserved. Existing completed index lacking declarations is not forcibly reopened; translation and reading-order fidelity remain unqualified."
+    },
+    {
+      "id": "C101",
+      "commit": "28e9f82c54b4746a196b3193eeca9abad0d5b0a9",
+      "scope": "Distinguish mixed-script evidence from Han-only ambiguity and repair translation queue recovery",
+      "status": "implemented/unverified",
+      "files": [
+        "app/src/main/java/com/asterion/nexus/NexusEpubLanguage.kt",
+        "app/src/main/java/com/asterion/nexus/NexusTranslationQueue.kt",
+        "app/src/test/java/com/asterion/nexus/NexusEpubLanguageTest.kt"
+      ],
+      "tests": [
+        "app/src/test/java/com/asterion/nexus/NexusEpubLanguageTest.kt (authored or extended, not executed)"
+      ],
+      "limits": "Mixed Japanese/Korean or explicit multilingual declarations require review, unspecified spans no longer falsely treated as other-language quotations, stale recovery errors cleared. Tests authored, no execution."
     }
   ],
   "requirements": [
@@ -10965,7 +11066,7 @@
       "new_workflow_runs_observed": 0,
       "all_prior_branch_runs_completed": true,
       "validation_required_after_source_corrections": true,
-      "current_source_candidate": "c03232eda62e2b90d79d776160c51f62984f5199",
+      "current_source_candidate": "28e9f82c54b4746a196b3193eeca9abad0d5b0a9",
       "training_started": false,
       "corpus_acquisition_executed": false,
       "migration_executed": false
@@ -11035,7 +11136,7 @@
     "authority": "Owner 2026-12-08: all embedded Asterion files inherit full Library read access, including metadata/rating/original content; Nexus actual operations; native Asterion intelligence and canonical authority",
     "consumer_checkpoint": "a198698bc555e6103b27a4c0e6107b3eccbe9b75",
     "starting_nexus_checkpoint": "a5e46e94807b6804cb6e6912dab1df363f21c9ae",
-    "code_candidate": "c03232eda62e2b90d79d776160c51f62984f5199",
+    "code_candidate": "28e9f82c54b4746a196b3193eeca9abad0d5b0a9",
     "contract": "spec/nexus-corpus-contract.v1.json",
     "complete": false,
     "commits": [
@@ -11078,7 +11179,9 @@
       "a79a80479f3b1b6ea4e00cbe37f6315519ebf8d4",
       "b49bc735feabeff0cc82fda9504136efbd20c1c4",
       "bc6ef50a6fa6668dfb27fd085acab4eb0952f70e",
-      "685600d73334cbfc2441d6f840278f756a4a9f53"
+      "685600d73334cbfc2441d6f840278f756a4a9f53",
+      "ea267120fd6d936442ff81b2cc0fac0e591ba11f",
+      "e235b6c820ddab890c70deb3a44dd94ed40c35a1"
     ],
     "remaining": [
       "Upstream PackageView.openCreatedFile still constructs a NativePackage without the embedded Library client; no host extension hook at pinned revision. Must be corrected upstream, not by forking the runtime.",
@@ -11091,7 +11194,8 @@
       "Owner-attested provenance and source rights import must be populated from actual evidence; no live inventory, manifest import, byte verification, acquisition or migration performed.",
       "Embedded native NexusCorpusStore currently accepts observed reconciliation only for terabox and device-tree. Registry-all has Nexus-side live inventory/read/verified snapshot support but cannot honestly be admitted as those provider kinds.",
       "Upstream whole-population verification precedes actual E09 acquisition; bounded cache reuse does not establish a fused single retrieval/decode/observation pass for a very large corpus. Native targeted incremental selection and modality/dependency preparation remain to integrate.",
-      "Persistent independent partition audit now expands exact recorded source-work, identity/session groups, duplicate hashes and transitive derivative relationships, including PDF input receipts, over indexed evidence revisions. Actual owner evidence completeness and independent qualification remain open."
+      "Persistent independent partition audit now expands exact recorded source-work, identity/session groups, duplicate hashes and transitive derivative relationships, including PDF input receipts, over indexed evidence revisions. Actual owner evidence completeness and independent qualification remain open.",
+      "C98/C99 persist inherited observed inventories, reuse complete TeraBox metadata and update assessments from exact assertion and verification deltas. Real provider catalogue capture, actual counts, retention management and native target-selection integration remain unqualified."
     ],
     "validation": {
       "sourceCommitted": true,
@@ -11108,12 +11212,12 @@
     "upstream_issue": "https://github.com/Azrazieliz/.asterion/issues/2",
     "upstream_followup": "https://github.com/Azrazieliz/.asterion/issues/2#issuecomment-7501551046",
     "previous_consumer_checkpoint": "942e84e80a40a89a40c2707b5af51cc6b1de9e86",
-    "latest_upstream_contract_inspection": "2b2951e9ad53a0a911f1b5560aaab82a0c8065d5"
+    "latest_upstream_contract_inspection": "17146d593441712b0e28fba51314e9866bb01a23"
   },
   "final_native_corpus_20261208": {
     "authority": "Owner explicit final native corpus interoperability directive 2026-12-08",
     "starting_checkpoint": "d3be825e065941acfbf7b91d18f1d0afd3dc1469",
-    "code_candidate": "c03232eda62e2b90d79d776160c51f62984f5199",
+    "code_candidate": "28e9f82c54b4746a196b3193eeca9abad0d5b0a9",
     "complete": false,
     "commits": [
       "C79",
@@ -11121,14 +11225,16 @@
       "C81",
       "C82",
       "C83",
-      "C93"
+      "C93",
+      "C98",
+      "C99"
     ],
     "upstream_inspected": {
       "implementation/checkpoint19-code-only": "b8b7ff2f50d851f56fc0aaafa3aaecdc05037504",
-      "implementation/wp08-06-intelligence": "e277ea7bfe432e910ec15dd884d502d8359ebab6",
+      "implementation/wp08-06-intelligence": "34bcc18859a6b8db8cea87c67f2561686998d5d7",
       "implementation/wp08-native-completion": "e17de98b6f69bfbeca0d5720e257ef5f10a1943d",
       "implementation/sm8850-native-acceleration": "335bc41b99907da518b38d95b6189cdd13837def",
-      "implementation/checkpoint19-wp09-integration": "2b2951e9ad53a0a911f1b5560aaab82a0c8065d5"
+      "implementation/checkpoint19-wp09-integration": "17146d593441712b0e28fba51314e9866bb01a23"
     },
     "inventory_counts": "No actual connected Library inventory executed; 174909 automation candidates and owner estimate approximately 400000 images are not verified whole-Library counts.",
     "classification_changes": false,
@@ -11150,7 +11256,10 @@
       "C92",
       "C93",
       "C94",
-      "C95"
+      "C95",
+      "C98",
+      "C100",
+      "C101"
     ],
     "acceptance": "Source implemented/unverified; no build, test execution, deployment, corpus acquisition, training or migration. Broad issue remains open."
   }
