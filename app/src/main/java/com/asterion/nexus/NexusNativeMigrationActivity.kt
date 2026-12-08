@@ -1,0 +1,160 @@
+package com.asterion.nexus
+
+import android.net.Uri
+import android.os.Bundle
+import android.os.CancellationSignal
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
+import org.json.JSONObject
+
+/** Owner-controlled staging of the real native canonical migration. No
+ * automatic execution, fabricated normalization or authority activation. */
+class NexusNativeMigrationActivity:ComponentActivity(){
+    private var running:CancellationSignal?=null
+    override fun onCreate(savedInstanceState:Bundle?){
+        super.onCreate(savedInstanceState)
+        setContent{NexusSkin{MigrationPane()}}
+    }
+    override fun onDestroy(){running?.cancel();super.onDestroy()}
+    @Composable private fun MigrationPane(){
+        val scope=rememberCoroutineScope()
+        var grant by remember{mutableStateOf<NexusNativeMigration.Grant?>(null)}
+        var key by remember{mutableStateOf<Uri?>(null)}
+        var archive by remember{mutableStateOf<Uri?>(null)}
+        var local by remember{mutableStateOf<File?>(null)}
+        var files by remember{mutableStateOf<List<File>>(emptyList())}
+        var member by remember{mutableStateOf("")}
+        var authorized by remember{mutableStateOf(false)}
+        var confirmation by remember{mutableStateOf(false)}
+        var busy by remember{mutableStateOf(false)}
+        var message by remember{mutableStateOf("")}
+        var status by remember{mutableStateOf<JSONObject?>(null)}
+        fun run(action:suspend(CancellationSignal)->Unit){
+            if(busy)return
+            busy=true;message=""
+            val signal=CancellationSignal();running=signal
+            scope.launch{
+                try{action(signal)}
+                catch(e:Exception){message=e.message?:"Native migration interrupted. Read the current signed status before retrying."}
+                finally{if(running===signal)running=null;busy=false}
+            }
+        }
+        fun refreshFiles(){run{_->files=withContext(Dispatchers.IO){NexusNativeMigration.workingPackages(applicationContext)}}}
+        fun operation(action:(File,NexusNativeMigration.Grant,Uri,CancellationSignal)->JSONObject){
+            val target=local?:return
+            val admitted=grant?:return
+            val signing=key?:return
+            if(!authorized)return
+            run{signal->
+                val receipt=withContext(Dispatchers.IO){action(target,admitted,signing,signal)}
+                message=receipt.optString("status",receipt.optString("stage","Native operation returned"))
+                // Even when a native commit requires reopening, read the
+                // actual newly signed head instead of assuming it succeeded.
+                status=withContext(Dispatchers.IO){NexusNativeMigration.status(applicationContext,target,admitted,signing,signal)}
+            }
+        }
+        val planPicker=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()){uri->
+            if(uri!=null)run{signal->
+                val loaded=withContext(Dispatchers.IO){
+                    NexusNativeMigration.parse(NexusNativeMigration.readText(applicationContext,uri,signal))
+                }
+                grant=loaded;authorized=false;status=null;member=""
+            }
+        }
+        val packagePicker=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()){uri->
+            val selected=grant
+            if(uri!=null&&selected!=null)run{signal->
+                local=withContext(Dispatchers.IO){NexusNativeMigration.importWorking(applicationContext,uri,selected,signal)}
+                files=withContext(Dispatchers.IO){NexusNativeMigration.workingPackages(applicationContext)}
+                authorized=false;status=null
+            }
+        }
+        val keyPicker=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()){uri->
+            if(uri!=null){key=uri;authorized=false;status=null}
+        }
+        val archivePicker=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()){uri->if(uri!=null)archive=uri}
+        val correctionPicker=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()){uri->
+            val selected=member
+            if(uri!=null&&selected.isNotBlank())operation{f,g,k,s->NexusNativeMigration.retainCorrection(applicationContext,f,g,k,selected,uri,s)}
+        }
+        val pagePicker=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()){uri->
+            if(uri!=null)operation{f,g,k,s->NexusNativeMigration.page(applicationContext,f,g,k,uri,s)}
+        }
+        LaunchedEffect(Unit){refreshFiles()}
+        if(confirmation)AlertDialog(onDismissRequest={confirmation=false},title={Text("Authorize signed K07 staging?")},
+            text={Text("The selected working package will receive the exact owner-approved Fusion archive, corrections and projection pages through the native runtime. Fusion remains unchanged. This does not activate K07, grant learning, or authorize another writer.")},
+            confirmButton={TextButton(onClick={confirmation=false;authorized=true}){Text("Authorize staging")}},
+            dismissButton={TextButton(onClick={confirmation=false}){Text("Cancel")}})
+        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
+            verticalArrangement=Arrangement.spacedBy(8.dp)){
+            Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween){
+                Text("Native K07 migration",style=MaterialTheme.typography.titleLarge)
+                TextButton(onClick={finish()}){Text("Done")}
+            }
+            Text("Staging only. The signed native runtime verifies canonical records; legacy Fusion remains authoritative until a separate qualified activation.")
+            Button(enabled=!busy,onClick={planPicker.launch(arrayOf("application/json","text/plain"))}){Text("Select owner migration grant")}
+            grant?.let{Text("Namespace: "+it.namespace);Text("Baseline: "+it.baseline);Text("Archive SHA-256: "+it.source.getString("archiveSha256"))}
+            Text("Writable native working package",style=MaterialTheme.typography.titleMedium)
+            if(files.isEmpty())Text("No local native working package selected.")
+            files.forEach{f->Row{
+                RadioButton(selected=local==f,enabled=!busy,onClick={local=f;authorized=false;status=null})
+                Text(f.name,Modifier.padding(top=14.dp))
+            }}
+            TextButton(enabled=!busy,onClick={refreshFiles()}){Text("Refresh working packages")}
+            TextButton(enabled=!busy&&grant!=null,onClick={packagePicker.launch(arrayOf("*/*"))}){Text("Adopt verified portable K07 as working package")}
+            Button(enabled=!busy,onClick={keyPicker.launch(arrayOf("*/*"))}){Text(if(key==null)"Select owner signing key" else "Change selected signing key")}
+            Button(enabled=!busy,onClick={archivePicker.launch(arrayOf("*/*"))}){Text(if(archive==null)"Select original Fusion ZIP" else "Change selected Fusion ZIP")}
+            Button(enabled=!busy&&grant!=null&&key!=null&&local!=null&&!authorized,onClick={confirmation=true}){Text("Authorize this staging session")}
+            if(authorized){
+                TextButton(enabled=!busy,onClick={
+                    operation{f,g,k,s->NexusNativeMigration.status(applicationContext,f,g,k,s)}
+                }){Text("Read signed migration status")}
+                val pending=status?.optJSONObject("pending")
+                val phase=pending?.optString("phase")
+                if(status!=null&&pending==null&&status?.isNull("nativeMigration")==true)
+                    Button(enabled=!busy,onClick={operation{f,g,k,s->NexusNativeMigration.begin(applicationContext,f,g,k,s)}}){Text("Begin exact migration stage")}
+                if(pending!=null){
+                    Text("Native stage: "+phase)
+                    Text("Raw members: "+pending.optLong("legacySourceCount")+" · projected: "+pending.optLong("nextOrdinal")+" · verified: "+pending.optLong("verified"))
+                    if(phase=="receiving"&&pending.optLong("nextOrdinal")==0L){
+                        Button(enabled=!busy&&archive!=null,onClick={val input=archive?:return@Button
+                            operation{f,g,k,s->NexusNativeMigration.retainArchive(applicationContext,f,g,k,input,s)}
+                        }){Text("Retain next original archive slice")}
+                        val manifest=grant?.header?.getJSONObject("legacyMembers")
+                        val corrections=manifest?.keys()?.asSequence()?.filter{
+                            manifest.getJSONObject(it).optString("container")=="correction-file"
+                        }?.sorted()?.toList()?:emptyList()
+                        corrections.forEach{name->Row{
+                            RadioButton(selected=member==name,enabled=!busy,onClick={member=name})
+                            Text(name,Modifier.padding(top=14.dp))
+                        }}
+                        if(corrections.isNotEmpty())Button(enabled=!busy&&member in corrections,
+                            onClick={correctionPicker.launch(arrayOf("application/json","text/plain"))}){Text("Retain selected exact correction")}
+                    }
+                    if(phase=="receiving")Button(enabled=!busy,onClick={pagePicker.launch(arrayOf("application/json","text/plain"))}){
+                        Text("Supply projection page at ordinal "+pending.optLong("nextOrdinal"))
+                    }
+                    if(phase in setOf("receiving","verifying"))Button(enabled=!busy,onClick={
+                        operation{f,g,k,s->NexusNativeMigration.verify(applicationContext,f,g,k,s)}
+                    }){Text("Verify next native slice")}
+                    if(phase=="ready")Text("Native stage reports ready. No authority has been activated.")
+                }
+            }
+            if(busy){LinearProgressIndicator(Modifier.fillMaxWidth());TextButton(onClick={running?.cancel()}){Text("Cancel current operation")}}
+            if(message.isNotBlank())Text(message)
+        }
+    }
+}

@@ -33,7 +33,7 @@ internal object NexusNativeTaskOptions {
         val trust=JSONObject()
         for(key in listOf("trustedKeys","revokedKeys","minimumEpochs"))if(value.has(key))trust.put(key,value.get(key))
         val checked=NexusNativeDocumentSession.validatedTrust(trust.toString())
-        val resources=value.optJSONObject("resources")?.let{validateResources(it)}?:defaultResources()
+        val resources=if(value.has("resources"))validateResources(value.getJSONObject("resources")) else defaultResources()
         val maximum=if(value.has("maximumStoreBytes"))
             positiveInteger(value,"maximumStoreBytes") else 16L*1024*MIB
         require(maximum>=MIB){"The native journal requires at least one MiB"}

@@ -96,6 +96,7 @@ class NexusEmbeddedDataActivity:ComponentActivity(){
             Text("Asterion has read access to the entire connected Nexus Library, including original content, metadata and personal ratings. Fusion remains a migration source.")
             Row{
                 TextButton(onClick={work{}},enabled=!busy){Text("Refresh")}
+                TextButton(enabled=!busy,onClick={startActivity(android.content.Intent(this@NexusEmbeddedDataActivity,NexusNativeMigrationActivity::class.java))}){Text("Native K07 migration")}
             }
             if(busy)LinearProgressIndicator(Modifier.fillMaxWidth())
             if(error.isNotBlank())Text(error,color=MaterialTheme.colorScheme.onSurfaceVariant)

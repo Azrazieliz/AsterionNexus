@@ -1,0 +1,211 @@
+package com.asterion.nexus
+
+import android.content.Context
+import android.net.Uri
+import android.os.CancellationSignal
+import android.os.ParcelFileDescriptor
+import android.system.Os
+import android.system.OsConstants
+import org.asterion.runtime.FusionArchiveMigration
+import org.asterion.runtime.NativePackage
+import org.asterion.runtime.NexusCorpusClient
+import org.json.JSONObject
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.io.IOException
+import java.nio.ByteBuffer
+import java.nio.charset.CodingErrorAction
+
+/** An owner-selected host grant, not an intelligence format or a second
+ * taxonomy. The original signed K07 runtime validates every source member,
+ * projection page, namespace and counter. No activation grant is issued here. */
+internal object NexusNativeMigration {
+    private const val JSON_LIMIT=8*1024*1024
+    private val digest=Regex("[0-9a-f]{64}")
+    data class Grant(val trust:NexusNativeTaskOptions.Admission,val namespace:String,val baseline:String,
+                     val source:JSONObject,val header:JSONObject,val maximumArchiveBytes:Long)
+    fun readText(c:Context,uri:Uri,signal:CancellationSignal,limit:Int=JSON_LIMIT):String{
+        require(uri.scheme=="content")
+        val bytes=ByteArrayOutputStream()
+        val fd=c.contentResolver.openFileDescriptor(uri,"r",signal)?:throw IOException("Selected input unavailable")
+        ParcelFileDescriptor.AutoCloseInputStream(fd).use{input->
+            val block=ByteArray(64*1024)
+            while(true){
+                signal.throwIfCanceled()
+                val n=input.read(block)
+                if(n<0)break
+                require(n>0&&n<=limit-bytes.size()){"Selected JSON exceeds the admitted native page bound"}
+                bytes.write(block,0,n)
+            }
+        }
+        return Charsets.UTF_8.newDecoder().onMalformedInput(CodingErrorAction.REPORT)
+            .onUnmappableCharacter(CodingErrorAction.REPORT).decode(ByteBuffer.wrap(bytes.toByteArray())).toString()
+    }
+    fun parse(text:String):Grant{
+        val value=JSONObject(text)
+        require(value.keys().asSequence().toSet()==setOf("trust","namespace","baseline","source","header","maximumArchiveBytes")){
+            "Select the exact owner migration grant: trust, namespace, baseline, source, header and maximumArchiveBytes"
+        }
+        val trust=NexusNativeTaskOptions.parse(value.getJSONObject("trust").toString())
+        val namespace=value.getString("namespace")
+        val baseline=value.getString("baseline")
+        val source=value.getJSONObject("source")
+        val header=value.getJSONObject("header")
+        require(namespace.isNotBlank()&&namespace.length<=256&&digest.matches(baseline))
+        require(source.getString("contract")=="asterion.fusion-legacy-json/1"&&source.getBoolean("completeEnumeration")&&source.getLong("entryCount")>0)
+        for(field in listOf("archiveSha256","headerDigest","projectionChain"))require(digest.matches(source.getString(field)))
+        val members=header.getJSONObject("legacyMembers")
+        require(members.length() in 1..100000)
+        require(members.keys().asSequence().all{key->
+            key.length in 1..1024&&!key.contains('\\')&&!key.contains('\u0000')&&
+                key.split('/').none{it.isEmpty()||it=="."||it==".."}
+        })
+        val raw=value.get("maximumArchiveBytes")
+        require(raw is Number)
+        val max=raw.toLong()
+        require(max>0&&raw.toDouble()==max.toDouble())
+        return Grant(trust,namespace,baseline,source,header,max)
+    }
+
+    private fun root(c:Context)=File(c.filesDir,"asterion-documents").canonicalFile
+    fun workingPackages(c:Context):List<File>{
+        val dir=root(c)
+        return dir.listFiles()?.filter{it.isFile&&it.canonicalFile.parentFile==dir&&it.name.endsWith(".asterion",true)}
+            ?.sortedBy{it.name.lowercase()}?:emptyList()
+    }
+    private fun local(c:Context,file:File):File=file.canonicalFile.also{
+        require(it.parentFile==root(c)&&it.isFile&&it.name.endsWith(".asterion",true)){
+            "Migration writes only to the owner's selected local native working package"
+        }
+    }
+
+    /** Explicitly adopt one portable native K07 file as a working package.
+     * The original provider file is unchanged. This is not a copy of the
+     * media corpus. The verified signed baseline is checked before publish. */
+    fun importWorking(c:Context,uri:Uri,grant:Grant,signal:CancellationSignal):File{
+        require(uri.scheme=="content")
+        val dir=root(c)
+        check(dir.isDirectory||dir.mkdirs()||dir.isDirectory)
+        val dest=File(dir,"K07-"+grant.baseline+".asterion")
+        if(dest.exists())throw IOException("A working copy for this baseline exists; select it instead of overwriting it.")
+        val tmp=File.createTempFile("native-k07-", ".part",dir)
+        try{
+            val max=dir.usableSpace/2
+            require(max>0){"Insufficient working-package space"}
+            val fd=c.contentResolver.openFileDescriptor(uri,"r",signal)?:throw IOException("Selected K07 unavailable")
+            ParcelFileDescriptor.AutoCloseInputStream(fd).use{input->
+                tmp.outputStream().use{output->
+                    val block=ByteArray(128*1024)
+                    var total=0L
+                    while(true){
+                        signal.throwIfCanceled()
+                        val n=input.read(block)
+                        if(n<0)break
+                        require(n>0&&n<=max-total){"Working package exceeds available storage allowance"}
+                        output.write(block,0,n);total+=n
+                    }
+                    output.fd.sync()
+                }
+            }
+            NexusNativeHost.initialize(c)
+            NexusCorpusClient.embedded(c).use{client->
+                NativePackage.openEmbedded(tmp,grant.trust.trust.toString(),client).use{runtime->
+                    val actual=JSONObject(runtime.request("{\"method\":\"capabilities\"}"))
+                    require(actual.getString("profile")=="K07"&&actual.getString("namespace")==grant.namespace&&
+                        actual.getString("revision")==grant.baseline){"Selected portable file is not the authorized signed K07 baseline"}
+                }
+            }
+            signal.throwIfCanceled()
+            // No replace, even when two owner import requests race.
+            java.nio.file.Files.move(tmp.toPath(),dest.toPath())
+            return dest
+        }finally{if(tmp.exists())tmp.delete()}
+    }
+
+    private fun <T> pinned(c:Context,uri:Uri,signal:CancellationSignal,max:Long,block:(File)->T):T{
+        require(uri.scheme=="content")
+        return (c.contentResolver.openFileDescriptor(uri,"r",signal)?:throw IOException("Selected original unavailable")).use{fd->
+            val stat=Os.fstat(fd.fileDescriptor)
+            require(OsConstants.S_ISREG(stat.st_mode)&&stat.st_size in 1..max){"Selected source must expose an admitted seekable original"}
+            Os.lseek(fd.fileDescriptor,0L,OsConstants.SEEK_CUR)
+            signal.throwIfCanceled()
+            block(File("/proc/self/fd/"+fd.fd))
+        }
+    }
+
+    /** Reopen the actual current signed head on each bounded operation. The
+     * native writer checks expected revision under its own publication lock.
+     * No private signing key is copied, persisted in preferences or logged. */
+    private fun <T> session(c:Context,file:File,grant:Grant,key:Uri,signal:CancellationSignal,
+                            block:(NativePackage,JSONObject)->T):T{
+        val target=local(c,file)
+        NexusNativeHost.initialize(c)
+        return pinned(c,key,signal,32){keyPath->
+            require(keyPath.length()==32L){"Select the exact owner 32-byte signing key"}
+            val host=NexusNativeTaskOptions.durable(c,grant.baseline,grant.trust)
+                .put("taskGrant",false).put("executionAuthorized",false)
+                .put("canonicalMigration",JSONObject().put("migrationGrant",true)
+                    .put("namespace",grant.namespace).put("baseline",grant.baseline).put("source",grant.source))
+            val options=JSONObject(grant.trust.trust.toString()).put("edit",true).put("compute",true)
+                .put("signingKeyFile",keyPath.path).put("taskRuntime",host)
+            NexusCorpusClient.embedded(c).use{client->
+                NativePackage.openEmbedded(target,options.toString(),client).use{runtime->
+                    val actual=JSONObject(runtime.request("{\"method\":\"capabilities\"}"))
+                    require(actual.getString("profile")=="K07"&&actual.getString("namespace")==grant.namespace&&
+                        actual.getBoolean("edit")){"Exact authorized writable K07 required"}
+                    val status=FusionArchiveMigration.status(runtime)
+                    signal.throwIfCanceled()
+                    signal.setOnCancelListener(runtime::cancel)
+                    try{block(runtime,status)}finally{signal.setOnCancelListener(null)}
+                }
+            }
+        }
+    }
+    fun status(c:Context,file:File,g:Grant,key:Uri,s:CancellationSignal)=session(c,file,g,key,s){_,status->status}
+    fun begin(c:Context,file:File,g:Grant,key:Uri,s:CancellationSignal)=session(c,file,g,key,s){runtime,status->
+        require(status.isNull("pending")&&status.isNull("nativeMigration")&&status.getString("revision")==g.baseline){
+            "A different or completed migration exists, or the approved baseline changed"
+        }
+        FusionArchiveMigration.begin(runtime,g.baseline,g.source,g.header)
+    }
+    private fun cursorKey(file:File,g:Grant)="archive:"+file.name+":"+g.baseline+":"+g.source.getString("headerDigest")
+    fun retainArchive(c:Context,file:File,g:Grant,key:Uri,archive:Uri,s:CancellationSignal)=session(c,file,g,key,s){runtime,status->
+        val pending=status.getJSONObject("pending")
+        require(pending.getString("phase")=="receiving"&&pending.getLong("nextOrdinal")==0L)
+        val prefs=c.getSharedPreferences("native_k07_migration_frontiers",Context.MODE_PRIVATE)
+        val k=cursorKey(file,g)
+        val old=prefs.getString(k,null)?.let{JSONObject(it)}
+        val after=old?.takeIf{it.optString("revision")==status.getString("revision")}
+            ?.let{if(it.isNull("after"))null else it.getString("after")}
+        if(old?.optString("revision")==status.getString("revision")&&old.optBoolean("complete"))
+            throw IOException("All original ZIP members already retained for this signed head.")
+        val receipt=pinned(c,archive,s,g.maximumArchiveBytes){path->
+            FusionArchiveMigration.retainMembers(runtime,path,g.source,g.header.getJSONObject("legacyMembers"),
+                status.getString("revision"),after,4,g.maximumArchiveBytes,s)
+        }
+        check(prefs.edit().putString(k,receipt.toString()).commit()){"Native commit retained; reopen and resume the exact member inventory"}
+        receipt
+    }
+    fun retainCorrection(c:Context,file:File,g:Grant,key:Uri,member:String,correction:Uri,s:CancellationSignal)=
+        session(c,file,g,key,s){runtime,status->
+            val manifest=g.header.getJSONObject("legacyMembers")
+            val entry=manifest.getJSONObject(member)
+            require(entry.getString("container")=="correction-file")
+            val pending=status.getJSONObject("pending")
+            require(pending.getString("phase")=="receiving"&&pending.getLong("nextOrdinal")==0L)
+            pinned(c,correction,s,entry.getLong("bytes")){path->
+                FusionArchiveMigration.retainCorrection(runtime,path,g.source,manifest,member,status.getString("revision"),s)
+            }
+        }
+    fun page(c:Context,file:File,g:Grant,key:Uri,uri:Uri,s:CancellationSignal)=session(c,file,g,key,s){runtime,status->
+        val pending=status.getJSONObject("pending")
+        require(pending.getString("phase")=="receiving")
+        val ordinal=pending.getLong("nextOrdinal")
+        FusionArchiveMigration.projectionPage(runtime,status.getString("revision"),g.source,ordinal,readText(c,uri,s))
+    }
+    fun verify(c:Context,file:File,g:Grant,key:Uri,s:CancellationSignal)=session(c,file,g,key,s){runtime,status->
+        val pending=status.getJSONObject("pending")
+        require(pending.getString("phase") in setOf("receiving","verifying"))
+        FusionArchiveMigration.verify(runtime,status.getString("revision"),g.source,64)
+    }
+}
