@@ -3,12 +3,12 @@
   "recorded_date": "2026-12-08",
   "branch": "work/nexus-production-correction-20261206",
   "starting_checkpoint": "7b8e30bccc38824171794af904583e063e34c8f7",
-  "code_candidate": "8d7633f22536a26746bd69340314017d9da308b8",
+  "code_candidate": "356f4103137cb3c52b6c903619ec3215e6b7f0df",
   "release_ready": false,
   "completion": false,
   "owner_accepted": false,
   "authority": "Asterion_Nexus_Complete_Corrective_Roadmap.md; newest explicit owner directive controls",
-  "status_note": "70 corrective source changes retained; C63-C70 address acquisition egress, native PDF rendering, viewport/revision stability, creator preview lifecycle and registered catalogue continuation. Exact code candidate not built, executed or physically accepted. Latest owner clarified required egress location availability; actual route remains unverified. Issue #8 remains open.",
+  "status_note": "78 corrective source changes retained; C71-C78 address Following identity counts, native transient verification retries, standalone cloud glTF dependencies, offline translation language choice, bound video/torrent acquisition, registered website reuse and preview account invalidation. All source-only, no builds/tests/physical/provider acquisition/training/migration. Exact remaining source, upstream and acceptance gaps retained; issue #8 open.",
   "source_registers": [
     {
       "path": "docs/nexus-execution-evidence-20261202.json",
@@ -105,7 +105,7 @@
     "total_samples": 6433,
     "recordings": "Historical private evidence retained; remaining annotations and donor-wide crosswalk not fully reconciled.",
     "continuation_full_roadmap_reread": false,
-    "continuation_specification_scope": "Selected governing Checkpoint 19 sections and actual upstream APIs inspected; not a new complete architecture reread or full private video review."
+    "continuation_specification_scope": "Selected governing sections and actual upstream APIs inspected; latest upstream contract inspection b8b7ff2f50d851f56fc0aaafa3aaecdc05037504. No new complete architecture reread or full private video review."
   },
   "workstreams": [
     {
@@ -120,9 +120,12 @@
         "C63",
         "C64",
         "C69",
-        "C70"
+        "C70",
+        "C75",
+        "C76",
+        "C77"
       ],
-      "remaining": "Registered catalogue continuation and authorized acquisition route enforcement implemented for supported paths; actual complete provider-specific discovery, unrestricted authorized exit, legacy transport coverage and rollback remain open."
+      "remaining": "Registered website URLs now reuse their existing catalogue; generic adaptation is available in shared controls. Native video/torrent acquisition routing tightened. Complete provider catalogues, actual authorized region, all transport qualification and rollback evidence remain outstanding."
     },
     {
       "scope": "B",
@@ -135,9 +138,12 @@
         "C62",
         "C67",
         "C68",
-        "C69"
+        "C69",
+        "C71",
+        "C77",
+        "C78"
       ],
-      "remaining": "Authenticated X continuation, normalized registered catalogue matching and creator preview lifecycle corrected; actual provider following, schema upgrade, external-search relevance, source coverage and preview availability remain open."
+      "remaining": "Authenticated X identity count/continuation, registered catalogue reuse and preview account-generation invalidation are in source. Actual Pixiv/X following import, external search relevance, coverage and previews remain unqualified."
     },
     {
       "scope": "C",
@@ -155,9 +161,12 @@
         "C54",
         "C63",
         "C64",
-        "C70"
+        "C70",
+        "C72",
+        "C75",
+        "C76"
       ],
-      "remaining": "Original payload/extent/structural integrity, read-only corpus paths and supported acquisition connection binding corrected; actual unrestricted authorized egress, VPN lockdown/legacy transport qualification, TeraBox publication, interruption recovery and RC08 remain open."
+      "remaining": "Exact transient native original-verification retry and admitted video/torrent route binding implemented. Actual unrestricted authorized egress, native/OS-service lockdown, TeraBox publication, interruption/retry and RC08 remain outstanding."
     },
     {
       "scope": "D",
@@ -186,9 +195,11 @@
         "C60",
         "C62",
         "C66",
-        "C69"
+        "C69",
+        "C74",
+        "C77"
       ],
-      "remaining": "Native file routing, Home recovery, contextual chrome, stable catalogue append and fixed viewer overlay geometry implemented; full action-route/backstack audit and visual/physical acceptance remain open."
+      "remaining": "Existing Home/navigation corrections retained; shared registered-site catalogue routing and offline translation language controls connected. Remaining Home and action-route/backstack audit plus visual/physical acceptance open."
     },
     {
       "scope": "E",
@@ -221,9 +232,10 @@
         "C65",
         "C66",
         "C67",
-        "C68"
+        "C68",
+        "C78"
       ],
-      "remaining": "Source-revision-bound decode/zoom/cache, stabilized viewer and preview subscriptions plus perpendicular metadata implemented; real geometry, cold/warm performance, source revocation and native observations remain open."
+      "remaining": "Preview account-change invalidation now cancels stale attached generations. Explicitly disconnected source previews require reconnection; no cookie deletion. Gallery cache/performance, visual behavior and broader original source revocation remain unqualified."
     },
     {
       "scope": "F",
@@ -252,9 +264,10 @@
         "C57",
         "C65",
         "C66",
-        "C67"
+        "C67",
+        "C74"
       ],
-      "remaining": "Selective book covers, exact URI playback, native PDF rendering, queue pagination and EOF/lifecycle continuation plus reader metadata corrected in source; assembly, translation, reader/playback format coverage and actual qualification remain open."
+      "remaining": "Persistent owner-confirmed offline translation language selection corrects Han-only ambiguity. Existing playback/reader/assembly changes retained; remaining format and assembly/translation qualification open."
     },
     {
       "scope": "G",
@@ -286,9 +299,10 @@
         "C58",
         "C59",
         "C60",
-        "C65"
+        "C65",
+        "C73"
       ],
-      "remaining": "Specialist native package opening and explicit signed K07/E09 host operations connected; full specialist editor and 3D parity, all archive variants, native child binding and live qualification remain open."
+      "remaining": "Native glTF external sibling resources resolved through exact authorized cloud directory and verified resource revisions. Remaining specialist editors, other 3D/import formats, explicit local directory grant, archive variants and native-child runtime integration open."
     },
     {
       "scope": "H",
@@ -310,9 +324,10 @@
         "C58",
         "C59",
         "C60",
-        "C62"
+        "C62",
+        "C72"
       ],
-      "remaining": "Native upstream pin, inherited Library read, trusted durable tasks, signed K07 staging and prepared E09 continuations implemented in source. Native-created child and URI-backed mutable session support, full Library query/delta contracts, E08 structured recognition/result application, exact authority cutover/rollback and independent qualification remain open."
+      "remaining": "Exact transient per-asset native retry is wired to the existing native acquisition store. Current upstream inspected at b8b7ff2f50d851f56fc0aaafa3aaecdc05037504 still lacks the necessary embedded-child, mutable URI and complete host contracts. Pin retained; full query/delta, E08 results, E09 signed closure and K07 authority transition/rollback remain outstanding."
     }
   ],
   "source_changes": [
@@ -1384,6 +1399,113 @@
         "app/src/test/java/com/asterion/videoflow/NetworkRouteTest.kt"
       ],
       "limits": "Diagnostic is user-initiated through existing public IP service; region is descriptive, not proof of actual source accessibility. Owner has specified usable unrestricted region, not a particular country/provider. No route service purchased, configured, connected or tested."
+    },
+    {
+      "id": "C71",
+      "commit": "ef54e799c803669b76264e2a22c7c05130c9c889",
+      "scope": "Exact authenticated X Following import counts and identity consistency",
+      "status": "implemented/unverified",
+      "files": [
+        "app/src/main/java/com/azrael/pixivdumpsync/XPhotoQueue.kt"
+      ],
+      "tests": [],
+      "limits": "Transactionally count actual retained account identities; conflicting identity observations reject instead of dropping subscriptions. Real X response, migration and resumability unexecuted."
+    },
+    {
+      "id": "C72",
+      "commit": "619bac109f9ad17537cca3790db29682491228b5",
+      "scope": "Exact transient original-verification retry via retained native inventory/frontier",
+      "status": "implemented/unverified",
+      "files": [
+        "app/src/main/java/com/asterion/nexus/NexusCorpusInventory.kt",
+        "app/src/main/java/com/asterion/nexus/NexusEmbeddedDataActivity.kt",
+        "app/src/main/java/com/asterion/nexus/NexusNativePreparation.kt"
+      ],
+      "tests": [],
+      "limits": "Uses native retryObserved and exact asset IDs, bounded persistent continuation, no new population or invented successful verification. Live provider replay, interruption and expiry behavior unqualified."
+    },
+    {
+      "id": "C73",
+      "commit": "56dabb23da82c7d6d8d97b88c1e2c132a9038946",
+      "scope": "Standalone cloud glTF dependency resolution against exact authorized model-directory revisions",
+      "status": "implemented/unverified",
+      "files": [
+        "app/src/main/java/com/asterion/nexus/NexusGltfActivity.kt",
+        "app/src/main/java/com/asterion/nexus/NexusGltfBundle.java",
+        "app/src/main/java/com/asterion/nexus/NexusGltfSources.kt"
+      ],
+      "tests": [
+        "app/src/test/java/com/asterion/nexus/NexusGltfBundleTest.java"
+      ],
+      "limits": "Existing native renderer consumes relative same-root buffers and images with pinned identity/extent/checksum and bounded working data. Single external document URI does not grant sibling access; other 3D formats and actual GPU rendering remain unqualified."
+    },
+    {
+      "id": "C74",
+      "commit": "e8e3040a5fde655796e6fff049de0666c3137dbb",
+      "scope": "Persistent explicit offline translation source-language correction",
+      "status": "implemented/unverified",
+      "files": [
+        "app/src/main/java/com/asterion/nexus/NexusFileDetails.kt",
+        "app/src/main/java/com/asterion/nexus/NexusTranslationQueue.kt"
+      ],
+      "tests": [],
+      "limits": "Han-only automatic classification becomes ambiguous, owner confirms Japanese/Korean or deferred Chinese; no prior original/edition deletion. Actual language models, layout fidelity and throughput unexecuted."
+    },
+    {
+      "id": "C75",
+      "commit": "59e9f69867d36dcd8199e00ad86c1583733721b5",
+      "scope": "Bind native video range/fragment transfers to one admitted network route",
+      "status": "implemented/unverified",
+      "files": [
+        "app/src/main/java/com/asterion/videoflow/FullPornerParallelOriginal.kt",
+        "app/src/main/java/com/asterion/videoflow/JavGuruJkNativeHls.kt",
+        "app/src/main/java/com/asterion/videoflow/NativeMediaDownloader.kt",
+        "app/src/main/java/com/asterion/videoflow/NetworkRoute.kt",
+        "app/src/main/java/com/asterion/videoflow/TransferService.kt"
+      ],
+      "tests": [],
+      "limits": "Native HTTP connections inherit one selected route and Android Network; changes stop the attempt and retain verified staging. Subprocess and OS download service continuity still requires Android lockdown; no region/access claim."
+    },
+    {
+      "id": "C76",
+      "commit": "e158e3bfc3749ea5c94f1fdae7922d1b063edc1f",
+      "scope": "Bind native torrent process and metadata to admitted acquisition networks",
+      "status": "implemented/unverified",
+      "files": [
+        "app/src/main/java/com/azrael/pixivdumpsync/TorrentMetadataBridge.kt",
+        "app/src/main/java/com/azrael/pixivdumpsync/TorrentTransfers.kt"
+      ],
+      "tests": [],
+      "limits": "Only the dedicated torrent process binds native session sockets; route checks guard metadata/peer acquisition and retain pieces. Native interface selection and transition safety require actual VPN lockdown and qualification. No torrent executed."
+    },
+    {
+      "id": "C77",
+      "commit": "963f2c80d4d67dee7b1b12bdea394072abc0c415",
+      "scope": "Reuse registered website catalogue on URL opening and expose generic verified adaptation",
+      "status": "implemented/unverified",
+      "files": [
+        "app/src/main/java/com/asterion/nexus/NexusUnifiedWorkspace.kt",
+        "app/src/main/java/com/azrael/pixivdumpsync/AdaptiveProviderActions.kt",
+        "app/src/main/java/com/azrael/pixivdumpsync/SourceIndexPanel.kt"
+      ],
+      "tests": [],
+      "limits": "Exact registered paths and root host registration open existing filtered catalogue; owner adaptation reuses existing verification/rollback procedure without a new provider-specific route. Catalogue completeness and real source behavior remain unverified."
+    },
+    {
+      "id": "C78",
+      "commit": "356f4103137cb3c52b6c903619ec3215e6b7f0df",
+      "scope": "Invalidate attached preview generations on explicit source account changes",
+      "status": "implemented/unverified",
+      "files": [
+        "app/src/main/java/com/azrael/galleryflow/SessionCookieProvider.kt",
+        "app/src/main/java/com/azrael/galleryflow/SiteLoginActivity.kt",
+        "app/src/main/java/com/azrael/pixivdumpsync/AcquisitionPreviewCache.kt",
+        "app/src/main/java/com/azrael/pixivdumpsync/DownloadStateSignals.kt",
+        "app/src/main/java/com/azrael/pixivdumpsync/SessionStore.kt",
+        "app/src/main/java/com/azrael/pixivdumpsync/ViewPreviewRequests.kt"
+      ],
+      "tests": [],
+      "limits": "Immediate worker epoch invalidation, attachment-bound refresh and cross-process signal; explicitly disconnected sites require reconnection for previews. Existing cookies and original data preserved; visual and actual account-change behavior unexecuted."
     }
   ],
   "requirements": [
@@ -3369,7 +3491,8 @@
       "current_status": "open",
       "current_change_ids": [
         "C19",
-        "C30"
+        "C30",
+        "C74"
       ],
       "physical_device_accepted": false,
       "closed": false
@@ -4263,7 +4386,10 @@
       ],
       "baseline_remaining": "Source imported or adapted; donor-wide runtime/phone parity is not established by this register.",
       "current_status": "open",
-      "current_change_ids": [],
+      "current_change_ids": [
+        "C75",
+        "C76"
+      ],
       "physical_device_accepted": false,
       "closed": false
     },
@@ -4436,7 +4562,8 @@
       "current_status": "open",
       "current_change_ids": [
         "C18",
-        "C20"
+        "C20",
+        "C76"
       ],
       "physical_device_accepted": false,
       "closed": false
@@ -4716,7 +4843,8 @@
       "baseline_remaining": "Source imported or adapted; donor-wide runtime/phone parity is not established by this register.",
       "current_status": "open",
       "current_change_ids": [
-        "C19"
+        "C19",
+        "C74"
       ],
       "physical_device_accepted": false,
       "closed": false
@@ -5023,7 +5151,9 @@
       "current_status": "open",
       "current_change_ids": [
         "C18",
-        "C20"
+        "C20",
+        "C77",
+        "C75"
       ],
       "physical_device_accepted": false,
       "closed": false
@@ -5056,7 +5186,10 @@
       "current_status": "open",
       "current_change_ids": [
         "C18",
-        "C20"
+        "C20",
+        "C71",
+        "C77",
+        "C78"
       ],
       "physical_device_accepted": false,
       "closed": false
@@ -7979,7 +8112,8 @@
       "current_change_ids": [
         "C18",
         "C22",
-        "C23"
+        "C23",
+        "C73"
       ],
       "physical_device_accepted": false,
       "closed": false
@@ -8459,7 +8593,8 @@
       "current_change_ids": [
         "C3",
         "C67",
-        "C68"
+        "C68",
+        "C78"
       ],
       "physical_device_accepted": false,
       "closed": false
@@ -8501,7 +8636,10 @@
       "historical_links": "NX-028, A14",
       "authority": "https://github.com/Azrazieliz/AsterionNexus/issues/8",
       "current_status": "open",
-      "current_change_ids": [],
+      "current_change_ids": [
+        "C71",
+        "C78"
+      ],
       "physical_device_accepted": false,
       "closed": false
     },
@@ -8597,7 +8735,10 @@
       "historical_links": "A12, A14, NX-007",
       "authority": "https://github.com/Azrazieliz/AsterionNexus/issues/8",
       "current_status": "open",
-      "current_change_ids": [],
+      "current_change_ids": [
+        "C71",
+        "C78"
+      ],
       "physical_device_accepted": false,
       "closed": false
     },
@@ -8666,7 +8807,9 @@
       "requirement": "Improve preview resolution. Preserve responsive browsing and bounded transient caching; do not download permanent originals simply to improve thumbnails.",
       "authority": "https://github.com/Azrazieliz/AsterionNexus/issues/6#issuecomment-7329554207",
       "current_status": "open",
-      "current_change_ids": [],
+      "current_change_ids": [
+        "C78"
+      ],
       "physical_device_accepted": false,
       "closed": false
     },
@@ -8787,7 +8930,9 @@
       "requirement": "### RC03 — Reuse existing knowledge, no second index\n- [ ] Versioned paginated queries expose stable asset/provider IDs; original identity, filename, folder, format and byte size; known content hash and verification status; image dimensions/video duration/resolution/frame timing; canonical taxonomy IDs and assigned tags; per-subject tags/regions; character, series, creator and form identities; relationships, duplicates, source albums and derivatives; WD-ViT observations, confidence/model version; documented compatible cached visual features; actual owner ratings/provenance/revision; corrections/review decisions; source provenance and known usage authorization.\n- [ ] Preserve unknowns as unknown. Do not infer missing hashes/tags/ratings/rights/identities. Unindexed assets remain readable and explicitly identifiable as unindexed. Existing index completeness is never an original-read prerequisite. No duplicated/rebuilt index merely for Astra.",
       "authority": "https://github.com/Azrazieliz/AsterionNexus/issues/9",
       "current_status": "open",
-      "current_change_ids": [],
+      "current_change_ids": [
+        "C72"
+      ],
       "prior_live_evidence": "https://github.com/Azrazieliz/AsterionNexus/issues/9#issuecomment-7380656372",
       "current_live_retest": "not executed: tool connection rejected the requested retest",
       "physical_device_accepted": false,
@@ -8799,7 +8944,9 @@
       "requirement": "### RC04 — Efficient population queries and reproducibility\n- [ ] Support hundreds of thousands of files through stable/resumable cursors, recursive folder queries, filtering by media type, taxonomy IDs, character, creator, rating, dimensions and existing metadata; stable snapshots/revisions and incremental changes; selected-asset manifests and batch metadata. Bounded concurrent streaming, caching, rate control, cancellation; no full-library local copy.\n- [ ] Training/evaluation manifests reference exact source asset identities and revisions. Never silently substitute changed originals, or claim replay of an old revision when unavailable.",
       "authority": "https://github.com/Azrazieliz/AsterionNexus/issues/9",
       "current_status": "open",
-      "current_change_ids": [],
+      "current_change_ids": [
+        "C72"
+      ],
       "prior_live_evidence": "https://github.com/Azrazieliz/AsterionNexus/issues/9#issuecomment-7380656372",
       "current_live_retest": "not executed: tool connection rejected the requested retest",
       "physical_device_accepted": false,
@@ -9026,7 +9173,8 @@
       "current_change_ids": [
         "C1",
         "C3",
-        "C8"
+        "C8",
+        "C77"
       ],
       "physical_device_accepted": false,
       "closed": false
@@ -9040,7 +9188,9 @@
       "current_change_ids": [
         "C63",
         "C64",
-        "C70"
+        "C70",
+        "C75",
+        "C76"
       ],
       "physical_device_accepted": false,
       "closed": false,
@@ -9052,7 +9202,9 @@
       "requirement": "No external browser redirection; native workflows.",
       "authority": "Asterion_Nexus_Complete_Corrective_Roadmap.md section 2 and latest owner message",
       "current_status": "open",
-      "current_change_ids": [],
+      "current_change_ids": [
+        "C77"
+      ],
       "physical_device_accepted": false,
       "closed": false
     },
@@ -9062,7 +9214,10 @@
       "requirement": "Efficient supported Pixiv and X account import; no slow scroll-and-register substitute.",
       "authority": "Asterion_Nexus_Complete_Corrective_Roadmap.md section 2 and latest owner message",
       "current_status": "open",
-      "current_change_ids": [],
+      "current_change_ids": [
+        "C71",
+        "C78"
+      ],
       "physical_device_accepted": false,
       "closed": false
     },
@@ -9322,7 +9477,9 @@
       "baseline_status": "PARTIALLY_IMPLEMENTED",
       "required_evidence": "Verify actual model interaction, dependencies and validated native card bytes with the accepted applications.",
       "current_status": "open",
-      "current_change_ids": [],
+      "current_change_ids": [
+        "C73"
+      ],
       "physical_device_accepted": false,
       "closed": false
     },
@@ -9361,7 +9518,9 @@
       "baseline_status": "PARTIALLY_IMPLEMENTED",
       "required_evidence": "Verify Japanese and Korean prose quality, preserved formatting and terms across actual chapters.",
       "current_status": "open",
-      "current_change_ids": [],
+      "current_change_ids": [
+        "C74"
+      ],
       "physical_device_accepted": false,
       "closed": false
     },
@@ -9801,7 +9960,10 @@
       "baseline_status": "SPECIFIED",
       "baseline_owner_accepted": false,
       "current_status": "open",
-      "current_change_ids": [],
+      "current_change_ids": [
+        "C75",
+        "C76"
+      ],
       "physical_device_accepted": false,
       "closed": false
     },
@@ -9900,7 +10062,9 @@
       "baseline_status": "SPECIFIED",
       "baseline_owner_accepted": false,
       "current_status": "open",
-      "current_change_ids": [],
+      "current_change_ids": [
+        "C76"
+      ],
       "physical_device_accepted": false,
       "closed": false
     },
@@ -10053,7 +10217,9 @@
       "baseline_status": "SPECIFIED",
       "baseline_owner_accepted": false,
       "current_status": "open",
-      "current_change_ids": [],
+      "current_change_ids": [
+        "C74"
+      ],
       "physical_device_accepted": false,
       "closed": false
     },
@@ -10224,7 +10390,10 @@
       "baseline_status": "SPECIFIED",
       "baseline_owner_accepted": false,
       "current_status": "open",
-      "current_change_ids": [],
+      "current_change_ids": [
+        "C77",
+        "C75"
+      ],
       "physical_device_accepted": false,
       "closed": false
     },
@@ -10240,7 +10409,11 @@
       "baseline_status": "SPECIFIED",
       "baseline_owner_accepted": false,
       "current_status": "open",
-      "current_change_ids": [],
+      "current_change_ids": [
+        "C71",
+        "C77",
+        "C78"
+      ],
       "physical_device_accepted": false,
       "closed": false
     },
@@ -10434,7 +10607,7 @@
       "new_workflow_runs_observed": 0,
       "all_prior_branch_runs_completed": true,
       "validation_required_after_source_corrections": true,
-      "current_source_candidate": "8d7633f22536a26746bd69340314017d9da308b8",
+      "current_source_candidate": "356f4103137cb3c52b6c903619ec3215e6b7f0df",
       "training_started": false,
       "corpus_acquisition_executed": false,
       "migration_executed": false
@@ -10504,7 +10677,7 @@
     "authority": "Owner 2026-12-08: all embedded Asterion files inherit full Library read access, including metadata/rating/original content; Nexus actual operations; native Asterion intelligence and canonical authority",
     "consumer_checkpoint": "a198698bc555e6103b27a4c0e6107b3eccbe9b75",
     "starting_nexus_checkpoint": "a5e46e94807b6804cb6e6912dab1df363f21c9ae",
-    "code_candidate": "8d7633f22536a26746bd69340314017d9da308b8",
+    "code_candidate": "356f4103137cb3c52b6c903619ec3215e6b7f0df",
     "contract": "spec/nexus-corpus-contract.v1.json",
     "complete": false,
     "commits": [
@@ -10540,7 +10713,8 @@
       "c401eddf7e154b9fd680168f939467849fe45af6",
       "9b7d967142d9b19f1267da29698a616d580bdd24",
       "6f185a3a5a2bdfc042da1699f76477bc6403ffe1",
-      "75be8c7a8ae8bfb1148b919c29beab553dfe3363"
+      "75be8c7a8ae8bfb1148b919c29beab553dfe3363",
+      "619bac109f9ad17537cca3790db29682491228b5"
     ],
     "remaining": [
       "Upstream PackageView.openCreatedFile still constructs a NativePackage without the embedded Library client; no host extension hook at pinned revision. Must be corrected upstream, not by forking the runtime.",
@@ -10549,7 +10723,7 @@
       "Exact original Fusion archive, owner-approved projection/header/corrections and canonical ID/counter reconciliation inputs; actual signed K07 staging source now wired. No archive or migration executed.",
       "Exclusive qualified K07 authority cutover and rollback, synchronized Nexus indexes and independent population/revision comparison; actual legacy writer freeze and recovery receipts required. Legacy remains intact.",
       "Exact signed E09 source and separate owner resource/acquisition/construction configuration plus completed observed frontiers; no invented rights, no training or candidate acceptance.",
-      "Actual live TeraBox/device provider and nonseekable stream behavior, source drift/revocation, per-asset verification retry, phone throughput and all remaining December 7 operational/UI defects; full private video review and actual device acceptance remain outstanding."
+      "Actual live TeraBox/device provider and nonseekable stream behavior, source drift/revocation, qualification of newly wired per-asset verification retry, phone throughput and all remaining December 7 operational/UI defects; full private video review and actual device acceptance remain outstanding."
     ],
     "validation": {
       "sourceCommitted": true,
@@ -10565,6 +10739,7 @@
     "pinned_runtime": "a198698bc555e6103b27a4c0e6107b3eccbe9b75",
     "upstream_issue": "https://github.com/Azrazieliz/.asterion/issues/2",
     "upstream_followup": "https://github.com/Azrazieliz/.asterion/issues/2#issuecomment-7501551046",
-    "previous_consumer_checkpoint": "942e84e80a40a89a40c2707b5af51cc6b1de9e86"
+    "previous_consumer_checkpoint": "942e84e80a40a89a40c2707b5af51cc6b1de9e86",
+    "latest_upstream_contract_inspection": "b8b7ff2f50d851f56fc0aaafa3aaecdc05037504"
   }
 }
