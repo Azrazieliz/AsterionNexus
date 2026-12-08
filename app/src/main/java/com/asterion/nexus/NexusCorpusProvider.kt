@@ -221,8 +221,7 @@ class NexusCorpusProvider:ContentProvider(){
         val c=app();val p=caller(uid)
         val direct=uri.pathSegments.first()=="live"
         if(direct)NexusLiveLibrary.registeredForRead(c,p,uri)?.let{item->
-            return c.contentResolver.openFileDescriptor(NexusLibraryProvider.uriForItem(c,item),"r",signal)
-                ?:throw NexusCorpusProtocol.Denied("UNAVAILABLE","Registered original unavailable")
+            return openRegisteredObserved(uri,uid,item,signal)
         }
         fun resolveCurrent():NexusCorpusInventory.Observed=if(direct)NexusLiveLibrary.resolveProvider(c,caller(uid),uri)
             else NexusCorpusInventory.resolveOriginal(c,caller(uid),uri)
@@ -278,6 +277,100 @@ class NexusCorpusProvider:ContentProvider(){
             return c.getSystemService(StorageManager::class.java).openProxyFileDescriptor(
                 ParcelFileDescriptor.MODE_READ_ONLY,callback,handler())
         }catch(e:Exception){release();throw e}
+    }
+    /** A registered content source is not an ordinary Library provider
+     * re-open: use the corpus read-only registry and enforce the original
+     * locator/lease throughout streaming, without full-file hashing. */
+    private fun openRegisteredObserved(uri:Uri,uid:Int,item:NexusRegistry.Item,signal:CancellationSignal?):ParcelFileDescriptor{
+        val c=app()
+        val registry=NexusRegistry(c)
+        fun checkItem():NexusRegistry.Item{
+            signal?.throwIfCanceled()
+            val current=NexusLiveLibrary.registeredForRead(c,caller(uid),uri)
+            P.require(current!=null&&current.locationId==item.locationId&&current.sha256==item.sha256&&
+                current.length==item.length&&current.mime==item.mime,"STALE","Registered original changed")
+            return current!!
+        }
+        checkItem()
+        P.require(item.length>=0,"INTEGRITY","Registered original extent unavailable")
+        P.require(readSlots.tryAcquire(),"RESOURCE","Concurrent original read limit reached; retry after release")
+        val released=java.util.concurrent.atomic.AtomicBoolean(false)
+        var local:ParcelFileDescriptor?=null
+        fun release(){if(released.compareAndSet(false,true))readSlots.release()}
+        try{
+            if(registry.localPresent(item))local=ParcelFileDescriptor.open(registry.original(item),ParcelFileDescriptor.MODE_READ_ONLY)
+            val fd=local
+            val stat=fd?.let{Os.fstat(it.fileDescriptor)}
+            if(stat!=null)P.require(OsConstants.S_ISREG(stat.st_mode)&&stat.st_size==item.length,
+                "STALE","Registered original extent changed")
+            val remote=if(fd==null)registry.corpusEvictedLocation(item)
+                ?:throw NexusCorpusProtocol.Denied("UNAVAILABLE","Exact cloud backing is unavailable") else null
+            fun checkRemote():FgTeraboxClient{
+                val expected=checkNotNull(remote)
+                val current=registry.corpusEvictedLocation(checkItem())
+                P.require(current!=null&&current.account==expected.account&&current.fsId==expected.fsId&&
+                    current.path==expected.path&&current.length==expected.length&&current.md5==expected.md5&&
+                    current.sha256==item.sha256,"STALE","Recorded cloud backing changed")
+                val client=FgTeraboxClient.forScope(c,expected.account)
+                client.requireScope(expected.account)
+                val actual=NexusCloudOperations.inspect(c,expected.account,expected.path)
+                P.require(actual.fsId==expected.fsId&&actual.bytes==expected.length&&actual.md5==expected.md5,
+                    "STALE","Cloud backing changed")
+                client.requireScope(expected.account)
+                return client
+            }
+            if(remote!=null)checkRemote()
+            fun checkInode(){
+                val before=checkNotNull(stat)
+                val now=Os.fstat(checkNotNull(fd).fileDescriptor)
+                P.require(now.st_dev==before.st_dev&&now.st_ino==before.st_ino&&
+                    now.st_size==before.st_size&&now.st_mtime==before.st_mtime&&now.st_ctime==before.st_ctime,
+                    "STALE","Registered original changed during read")
+            }
+            val callback=object:ProxyFileDescriptorCallback(){
+                private var offsetAt=-1L
+                private var block:ByteArray?=null
+                override fun onGetSize():Long{
+                    return try{checkItem();item.length}
+                    catch(_:Exception){throw ErrnoException("Original unavailable",OsConstants.EACCES)}
+                }
+                @Synchronized override fun onRead(offset:Long,size:Int,data:ByteArray):Int{
+                    try{
+                        checkItem()
+                        P.require(offset>=0&&size>=0&&size<=data.size,"SCHEMA","Invalid original range")
+                        if(offset>=item.length||size==0)return 0
+                        val n=minOf(size.toLong(),item.length-offset).toInt()
+                        if(fd!=null){
+                            checkInode()
+                            val count=Os.pread(fd.fileDescriptor,data,0,n,offset)
+                            P.require(count==n,"INTEGRITY","Registered original range incomplete")
+                            checkInode();checkItem();return count
+                        }
+                        var done=0
+                        val backing=checkNotNull(remote)
+                        while(done<n){
+                            val position=offset+done
+                            if(block==null||position<offsetAt||position>=offsetAt+block!!.size){
+                                val client=checkRemote()
+                                val fetch=minOf(2L*1024*1024,item.length-position).toInt()
+                                val bytes=client.readRange(backing.path,position,fetch,item.length)
+                                P.require(bytes.size==fetch,"INTEGRITY","Cloud backing range incomplete")
+                                checkRemote();offsetAt=position;block=bytes
+                            }
+                            val start=(position-offsetAt).toInt()
+                            val count=minOf(n-done,block!!.size-start)
+                            System.arraycopy(block!!,start,data,done,count);done+=count
+                        }
+                        checkItem();return done
+                    }catch(_:Exception){throw ErrnoException("Registered original unavailable or revoked",OsConstants.EIO)}
+                }
+                @Synchronized override fun onRelease(){block=null;try{fd?.close()}finally{release()}}
+            }
+            val opened=c.getSystemService(StorageManager::class.java).openProxyFileDescriptor(
+                ParcelFileDescriptor.MODE_READ_ONLY,callback,handler())
+            local=null
+            return opened
+        }catch(e:Exception){try{local?.close()}finally{release()};throw e}
     }
     private fun resolveAsCaller(uri:Uri):OpenGrant{
         val uid=Binder.getCallingUid();val identity=Binder.clearCallingIdentity()

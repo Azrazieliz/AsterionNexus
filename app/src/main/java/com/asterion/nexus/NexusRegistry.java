@@ -153,6 +153,25 @@ public final class NexusRegistry {
         }
     }
 
+    /** Exact existing eviction receipt for read-only native corpus access.
+     * Do not enter the ordinary registry helper (which can upgrade the
+     * database), select a coincidental equal-hash location, or recreate local
+     * media. Cloud originals without this backing remain independently
+     * accessible through their actual TeraBox collection. */
+    RemoteLocation corpusEvictedLocation(Item item){
+        if(item==null||localPresent(item))return null;
+        try(SQLiteDatabase db=corpusReadDatabase();Cursor c=db.rawQuery(
+            "SELECT r.account,r.fs_id,r.path,r.bytes,r.remote_md5,r.sha256,r.pinned,r.verified_at "+
+            "FROM local_evictions e JOIN remote_locations r ON r.account=e.account AND r.fs_id=e.fs_id "+
+            "AND r.sha256=e.sha256 AND r.bytes=e.bytes AND r.remote_md5=e.remote_md5 "+
+            "JOIN remote_content_proofs p ON p.account=r.account AND p.fs_id=r.fs_id AND p.sha256=r.sha256 "+
+            "AND p.bytes=r.bytes AND p.md5=r.remote_md5 "+
+            "WHERE e.sha256=? AND e.bytes=? AND e.state IN ('PREPARED','EVICTED')",
+            new String[]{item.sha256,Long.toString(item.length)})){
+            return c.moveToFirst()?new RemoteLocation(c):null;
+        }
+    }
+
     /** Only the completed scoped streaming verifier may register this proof.
      * Original bytes remain in the granted Android document provider. */
     void registerVerifiedDevice(String tree,String document,String sha,long bytes,long modified,String mime,String name){
