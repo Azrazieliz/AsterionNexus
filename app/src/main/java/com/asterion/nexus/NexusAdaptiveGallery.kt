@@ -121,7 +121,7 @@ internal fun <T> NexusAdaptiveGallery(
         catch(_:Exception){/* Stable fallback geometry; visible media still load. */}
     }
     // A cold geometry cache is not a reason to block the actual catalogue.
-    val keys=remember(entries){entries.map(keyOf)}
+    val keys=entries.map(keyOf)
     // Keep row identity and geometry through late thumbnails and paging.
     // Preview dimensions are learned without triggering a layout invalidation.
     val previous=remember{arrayOfNulls<NexusGalleryRows.Layout>(1)}

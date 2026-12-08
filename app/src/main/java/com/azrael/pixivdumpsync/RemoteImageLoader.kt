@@ -9,7 +9,6 @@ import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
 import java.security.MessageDigest
-import java.util.concurrent.RejectedExecutionException
 
 /** Refuse oversized preview payloads before they fill private storage.
  * Downloads are separate and are never subject to this thumbnail limit.
@@ -25,6 +24,7 @@ internal object ThumbnailPayloadLimit {
         val chunk=ByteArray(64*1024)
         var total=0L
         while(true){
+            if(Thread.currentThread().isInterrupted)throw java.io.InterruptedIOException("Preview cancelled")
             val n=input.read(chunk,0,minOf(chunk.size,
                 (maxBytes-total+1).coerceAtMost(chunk.size.toLong()).toInt()))
             if(n<0)return total
@@ -113,12 +113,9 @@ object RemoteImageLoader {
     private fun loadInternal(context:Context,imageView:ImageView,url:String?,referer:String,
                              preserveOriginal:Boolean,requestedPx:Int,adaptiveProvider:String?,
                              onState:((RemotePreviewState)->Unit)?) {
-        if (url.isNullOrBlank()) {
-            // Reused artist cards must never retain a previous artist's image.
-            if (imageView.tag != null) {
-                imageView.tag = null
-                imageView.setImageDrawable(null)
-            }
+        if(url.isNullOrBlank()){
+            ViewPreviewRequests.clear(imageView)
+            imageView.setImageDrawable(null)
             onState?.invoke(RemotePreviewState.UNAVAILABLE)
             return
         }
@@ -127,23 +124,11 @@ object RemoteImageLoader {
         val targetPx=RemotePreviewSize.bucket(maxOf(requestedPx,measured),preserveOriginal)
         val imageKey=(adaptiveProvider?.let{"adaptive:"+it+":"}
             ?:if(preserveOriginal)"original-card:" else "preview:")+targetPx+":"+referer+":"+url
-        if (imageView.tag != null && imageView.tag != imageKey)
-            imageView.setImageDrawable(null)
-        imageView.tag = imageKey
         val app=context.applicationContext
-        val target=java.lang.ref.WeakReference(imageView)
-
-        onState?.invoke(RemotePreviewState.LOADING)
-
-        fun schedule(){
-            if(target.get()?.tag!=imageKey)return
-            try{executor.execute {
-            // A list refresh can rebind this view to another artist while a
-            // request waits in the executor. Never fetch or paint stale work.
-            if (target.get()?.let{it.tag==imageKey&&it.isAttachedToWindow}!=true) return@execute
-            // The common verified WebP store coalesces disk and source work.
-            // One high-quality entry serves all viewport sizes. Session scope
-            // is evaluated on this worker before any memory or disk lookup.
+        val initialPlaceholder=if(imageView.tag==null)imageView.drawable?.constantState else null
+        ViewPreviewRequests.bind(imageView,imageKey,executor,onState,
+            placeholder={target->target.setImageDrawable(initialPlaceholder?.newDrawable(target.resources))},
+            load={current->
             val access=runCatching{AcquisitionPreviewCache.access(app,url,referer)}.getOrNull()
             val bitmap=if(access==null)null else runCatching{
                 val identity=AcquisitionPreviewCache.identity(
@@ -160,7 +145,7 @@ object RemoteImageLoader {
                             decodeSampled(old,1440) else null
                         val pixels=legacy?:if(adaptiveProvider==null)fetchPreview(app,url,referer,preserveOriginal)
                             else fetchAdaptivePreview(app,url,adaptiveProvider,referer){
-                                target.get()?.let{it.tag==imageKey&&it.isAttachedToWindow}==true
+                                current()
                             }
                         if(!AcquisitionPreviewCache.stillCurrent(app,url,referer,access)){
                             pixels.recycle()
@@ -175,32 +160,11 @@ object RemoteImageLoader {
                     display
                 }
             }.getOrNull()?.takeIf{
-                AcquisitionPreviewCache.stillCurrent(app,url,referer,access)
+                current()&&AcquisitionPreviewCache.stillCurrent(app,url,referer,access)
             }
+            bitmap
 
-            target.get()?.post{
-                val current=target.get()
-                if(current!=null&&current.tag==imageKey&&current.isAttachedToWindow){
-                    if(bitmap!=null){
-                        current.setImageBitmap(bitmap)
-                        onState?.invoke(RemotePreviewState.READY)
-                    }else onState?.invoke(RemotePreviewState.UNAVAILABLE)
-                }
-            }
-            }}catch(_:RejectedExecutionException){
-                if(target.get()?.tag==imageKey)onState?.invoke(RemotePreviewState.UNAVAILABLE)
-            }
-        }
-        // Detached temporary cards and discarded Compose factories should
-        // not fill the network queue. Rebinding invalidates their tag.
-        if(imageView.isAttachedToWindow)schedule()
-        else imageView.addOnAttachStateChangeListener(object:android.view.View.OnAttachStateChangeListener{
-            override fun onViewAttachedToWindow(v:android.view.View){
-                v.removeOnAttachStateChangeListener(this)
-                schedule()
-            }
-            override fun onViewDetachedFromWindow(v:android.view.View)=Unit
-        })
+            },render={target,bitmap->target.setImageBitmap(bitmap)})
     }
 
     private fun fetchAdaptivePreview(app:Context,url:String,provider:String,referer:String,

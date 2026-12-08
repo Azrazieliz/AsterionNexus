@@ -73,8 +73,10 @@ final class NexusPdfSession implements AutoCloseable {
                 }finally{if(!returned)image.recycle();}
             }
         }finally{
-            try{if(closed.get())closeRenderer();}
-            finally{access.unlock();}
+            access.unlock();
+            // The close request can arrive just before unlock. Retest after
+            // releasing access so neither side misses the final close.
+            if(closed.get())close();
         }
     }
     private void closeRenderer(){

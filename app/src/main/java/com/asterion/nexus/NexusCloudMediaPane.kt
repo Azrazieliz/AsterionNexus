@@ -489,7 +489,7 @@ internal fun NexusCloudMediaPane(
         if(selectedKeys.isNotEmpty()){
             toggle(item)
         }else if(item.mime.startsWith("image/")){
-            gallerySelection=item.key
+            gallerySelection=item.version
         }else if(item.mime.startsWith("video/")||item.mime.startsWith("audio/")){
             val queue=rows.filter{it.scope==item.scope&&it.mime.substringBefore('/')==item.mime.substringBefore('/')}
             NexusFileOpen.openPlaybackQueue(activity,queue.map{it.playbackItem()},queue.indexOf(item),position,
@@ -504,20 +504,14 @@ internal fun NexusCloudMediaPane(
     // position, original account scopes and the live metadata page cursor.
     gallerySelection?.let{chosen->
         val images=rows.filter{it.mime.startsWith("image/")}.map{NexusGalleryItem(it.version,it.uri,it.mime,it.name,it.version)}
-        val selected=rows.firstOrNull{it.key==chosen}
-        if(selected!=null&&images.any{it.key==selected.version}){
-            // The chosen file's content revision, not just its cloud path,
-            // is the pager identity. A replacement cannot inherit its pixels.
-            val initialVersion=remember(chosen){selected.version}
-            if(images.any{it.key==initialVersion})
-                NexusGalleryDialog(images,initialVersion,hasMore,busy,failed,
-                    onMore={prefetch(rows.lastIndex,rows.size,1)},
-                    onRetry={requestMore(refresh=true)},onClose={gallerySelection=null},
-                    preview={entry->rows.firstOrNull{it.version==entry.key}?.let{original->
-                        cloudPreview(original,clients,previewDispatcher,book=false,allowOriginal=false)
-                    }})
-            else LaunchedEffect(initialVersion){gallerySelection=null}
-        }else if(!busy&&directory.next.isNotEmpty()){
+        if(images.any{it.key==chosen}){
+            NexusGalleryDialog(images,chosen,hasMore,busy,failed,
+                onMore={prefetch(rows.lastIndex,rows.size,1)},
+                onRetry={requestMore(refresh=true)},onClose={gallerySelection=null},
+                preview={entry->rows.firstOrNull{it.version==entry.key}?.let{original->
+                    cloudPreview(original,clients,previewDispatcher,book=false,allowOriginal=false)
+                }})
+        }else if(!busy){
             LaunchedEffect(chosen){gallerySelection=null}
         }
     }
