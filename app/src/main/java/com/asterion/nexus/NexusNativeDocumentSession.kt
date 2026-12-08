@@ -17,30 +17,40 @@ import java.io.IOException
 internal class NexusNativeDocumentSession private constructor(
     private val library:NexusCorpusClient,
     private val document:DocumentPackage,
+    private val dependencyPins:NexusNativeTaskOptions.DependencyPins?,
     val inspection:JSONObject,
-    val compute:Boolean
+    val compute:Boolean,
+    val durableTasks:Boolean
 ):Closeable{
     val runtime:NativePackage get()=document.runtime()
     val revision:String get()=inspection.getString("revision")
 
     override fun close(){
-        try{document.close()}finally{library.close()}
+        try{document.close()}finally{try{dependencyPins?.close()}finally{library.close()}}
     }
 
     companion object{
         private const val STAGING_LIMIT=64L*1024*1024
-        fun open(context:Context,uri:Uri,trust:JSONObject?,expectedRevision:String?,
-                 signal:CancellationSignal):NexusNativeDocumentSession{
-            val options=if(trust==null)JSONObject().put("inspectUntrusted",true)
-                else JSONObject(trust.toString()).put("compute",true)
+        fun open(context:Context,uri:Uri,grant:NexusNativeTaskOptions.Admission?,expectedRevision:String?,
+                 signal:CancellationSignal,durable:Boolean=false,dependencies:List<Uri> = emptyList()):NexusNativeDocumentSession{
+            require(!durable||grant!=null&&expectedRevision!=null){"Inspect and explicitly authorize the exact task receiver first"}
+            val options=if(grant==null)JSONObject().put("inspectUntrusted",true)
+                else JSONObject(grant.trust.toString()).put("compute",true)
             if(expectedRevision!=null)options.put("revision",expectedRevision)
             signal.throwIfCanceled()
             NexusNativeHost.initialize(context)
             val client=NexusCorpusClient.embedded(context.applicationContext)
             var document:DocumentPackage?=null
+            var pins:NexusNativeTaskOptions.DependencyPins?=null
             try{
                 signal.throwIfCanceled()
                 client.capabilities()
+                if(grant!=null&&dependencies.isNotEmpty()){
+                    pins=NexusNativeTaskOptions.DependencyPins.open(context,dependencies,signal)
+                    options.put("dependencies",pins.bindings)
+                }
+                if(durable)options.put("taskRuntime",NexusNativeTaskOptions.durable(context,
+                    checkNotNull(expectedRevision),checkNotNull(grant)))
                 val opened=DocumentPackage.openEmbedded(context.applicationContext,uri,options.toString(),
                     client,STAGING_LIMIT,signal)
                 document=opened
@@ -51,12 +61,13 @@ internal class NexusNativeDocumentSession private constructor(
                 val inspection=JSONObject(native.request("{\"method\":\"inspect\"}"))
                 if(expectedRevision!=null&&inspection.getString("revision")!=expectedRevision)
                     throw IOException("The original changed. Reopen it before enabling computation.")
-                if(trust!=null&&!capabilities.optBoolean("compute"))
+                if(grant!=null&&!capabilities.optBoolean("compute"))
                     throw IOException("Native runtime did not grant trusted computation")
                 signal.throwIfCanceled()
-                return NexusNativeDocumentSession(client,opened,inspection,capabilities.optBoolean("compute"))
+                return NexusNativeDocumentSession(client,opened,pins,inspection,capabilities.optBoolean("compute"),durable)
             }catch(failure:Throwable){
                 try{document?.close()}catch(cleanup:Throwable){failure.addSuppressed(cleanup)}
+                try{pins?.close()}catch(cleanup:Throwable){failure.addSuppressed(cleanup)}
                 try{client.close()}catch(cleanup:Throwable){failure.addSuppressed(cleanup)}
                 throw failure
             }

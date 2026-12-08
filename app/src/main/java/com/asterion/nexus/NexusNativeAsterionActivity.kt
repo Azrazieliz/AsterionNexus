@@ -35,11 +35,14 @@ class NexusNativeAsterionActivity:Activity(){
     private lateinit var panel:LinearLayout
     private lateinit var status:TextView
     private lateinit var action:Button
+    private lateinit var dependencyAction:Button
+    private var dependencyUris:List<Uri> = emptyList()
     private var displayedRevision:String?=null
     private var busy=false
     private var compute=false
     private val trustRequest=821
     private val mediaRequest=822
+    private val dependencyRequest=823
 
     override fun onCreate(state:Bundle?){
         super.onCreate(state)
@@ -67,7 +70,20 @@ class NexusNativeAsterionActivity:Activity(){
                 else open(null,null)
             }
         }
-        header.addView(back);header.addView(title,LinearLayout.LayoutParams(0,-2,1f));header.addView(action)
+        dependencyAction=Button(this).apply{
+            text="Files";isAllCaps=false
+            contentDescription="Select cooperating Knowledge and Executable files"
+            setOnClickListener{
+                if(!busy&&!compute)startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT)
+                    .setType("*/*").addCategory(Intent.CATEGORY_OPENABLE)
+                    .putExtra(Intent.EXTRA_ALLOW_MULTIPLE,true)
+                    .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION),dependencyRequest)
+            }
+            setOnLongClickListener{
+                if(!busy&&!compute){dependencyUris=emptyList();text="Files";true}else false
+            }
+        }
+        header.addView(back);header.addView(title,LinearLayout.LayoutParams(0,-2,1f));header.addView(dependencyAction);header.addView(action)
         status=TextView(this).apply{
             setTextColor(NocturneDesign.white)
             setPadding(12,4,12,4)
@@ -93,9 +109,10 @@ class NexusNativeAsterionActivity:Activity(){
         panel.removeAllViews()
     }
 
-    private fun open(trust:JSONObject?,expected:String?){
+    private fun open(grant:NexusNativeTaskOptions.Admission?,expected:String?,durable:Boolean=false){
         if(busy||disposed.get())return
-        busy=true;action.isEnabled=false;releaseView()
+        val dependencies=if(grant!=null)dependencyUris.toList()else emptyList()
+        busy=true;action.isEnabled=false;dependencyAction.isEnabled=false;releaseView()
         status.text="Opening exact package revision…"
         val cancellation=CancellationSignal()
         signal=cancellation
@@ -108,7 +125,7 @@ class NexusNativeAsterionActivity:Activity(){
                 val previous=active;active=null
                 previous?.close()
                 cancellation.throwIfCanceled()
-                val next=NexusNativeDocumentSession.open(applicationContext,source,trust,expected,cancellation)
+                val next=NexusNativeDocumentSession.open(applicationContext,source,grant,expected,cancellation,durable,dependencies)
                 if(disposed.get()||cancellation.isCanceled){next.close();return@execute}
                 active=next
             }catch(e:Exception){failure=e}
@@ -118,9 +135,13 @@ class NexusNativeAsterionActivity:Activity(){
                 signal=null;busy=false;action.isEnabled=true
                 displayedRevision=session?.revision
                 compute=session?.compute==true
+                dependencyAction.isEnabled=!compute
                 action.text=if(compute)"Disable computation" else if(session==null)"Retry" else "Enable computation"
-                status.text=failure?.message?:if(compute)"Trusted computation · inherited Library read"
-                    else "Inspection · computation disabled"
+                status.text=failure?.message?:when{
+                    session?.durableTasks==true->"Trusted local tasks · inherited Library read"
+                    compute->"Trusted computation · inherited Library read"
+                    else->"Inspection · computation disabled"
+                }
                 if(session!=null)attach(session)
             }
         }
@@ -147,6 +168,19 @@ class NexusNativeAsterionActivity:Activity(){
     @Deprecated("Android document picker")
     override fun onActivityResult(requestCode:Int,resultCode:Int,data:Intent?){
         super.onActivityResult(requestCode,resultCode,data)
+        if(requestCode==dependencyRequest){
+            if(resultCode!=RESULT_OK||data==null||busy||compute||disposed.get())return
+            val selected=linkedSetOf<Uri>()
+            data.clipData?.let{clip->for(i in 0 until clip.itemCount){
+                clip.getItemAt(i).uri?.takeIf{it.scheme=="content"}?.let(selected::add)
+            }}
+            data.data?.takeIf{it.scheme=="content"}?.let(selected::add)
+            if(selected.size>256){status.text="Select at most 256 exact cooperating files per session";return}
+            if(selected.contains(source)){status.text="The open file is already the native receiver";return}
+            dependencyUris=selected.toList()
+            dependencyAction.text=if(selected.isEmpty())"Files" else "Files ("+selected.size+")"
+            return
+        }
         if(requestCode==mediaRequest){
             val selection=inputSelection;inputSelection=null
             if(resultCode!=RESULT_OK||selection==null||data==null||disposed.get())return
@@ -176,16 +210,18 @@ class NexusNativeAsterionActivity:Activity(){
                         bytes.write(block,0,n)
                     }
                 }
-                NexusNativeDocumentSession.validatedTrust(bytes.toString("UTF-8"))
+                NexusNativeTaskOptions.parse(bytes.toString("UTF-8"))
             }
             runOnUiThread{
                 if(disposed.get())return@runOnUiThread
                 busy=false;action.isEnabled=true
-                parsed.fold(onSuccess={roots->
-                    AlertDialog.Builder(this).setTitle("Trust selected public keys for this session?")
-                        .setMessage("Authorize native computation only if you recognize the selected public trust roots. The runtime verifies the exact signed package. Ordinary Library reads use the existing Nexus permissions; no canonical write or learning grant is implied.")
+                parsed.fold(onSuccess={grant->
+                    AlertDialog.Builder(this).setTitle("Authorize exact native computation?")
+                        .setMessage("Verify the selected public trust roots. Native computation uses the exact inspected revision and "+dependencyUris.size+
+                            " selected cooperating file(s). Local tasks additionally retain a bounded native journal. Neither option grants canonical writes, construction signing authority or learning.")
                         .setNegativeButton("Cancel",null)
-                        .setPositiveButton("Enable"){_,_->open(roots,expected)}.show()
+                        .setNeutralButton("Compute only"){_,_->open(grant,expected)}
+                        .setPositiveButton("Local tasks"){_,_->open(grant,expected,true)}.show()
                 },onFailure={status.text=it.message?:"Trust roots rejected"})
             }
         }
