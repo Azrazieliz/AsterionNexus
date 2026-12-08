@@ -3,12 +3,12 @@
   "recorded_date": "2026-12-08",
   "branch": "work/nexus-production-correction-20261206",
   "starting_checkpoint": "7b8e30bccc38824171794af904583e063e34c8f7",
-  "code_candidate": "81d36087fef517389aaab7ba8582dd1cc6982d9c",
+  "code_candidate": "75be8c7a8ae8bfb1148b919c29beab553dfe3363",
   "release_ready": false,
   "completion": false,
   "owner_accepted": false,
   "authority": "Asterion_Nexus_Complete_Corrective_Roadmap.md; newest explicit owner directive controls",
-  "status_note": "December 8 owner directive administratively consolidated historical issues/PRs into issue #8; C50–C55 source corrections committed. No historical defect acceptance, all remaining December 7 requirements, native integration obligations and code-only hold preserved.",
+  "status_note": "C56–C62 source-only continuation after December 8 administrative consolidation. Exact EOF and reader metadata, trusted native task options, signed K07 staging, native prepared E09 continuations, X Following transactional recovery and contextual navigation corrections committed. Issue #8 remains open: administrative closure is not defect acceptance; outstanding December 7 and native integration obligations are preserved.",
   "source_registers": [
     {
       "path": "docs/nexus-execution-evidence-20261202.json",
@@ -103,7 +103,9 @@
     "remaining_video_samples_continuous_review_not_done": 2317,
     "prior_reviewed_samples": 4116,
     "total_samples": 6433,
-    "recordings": "Historical private evidence retained; remaining annotations and donor-wide crosswalk not fully reconciled."
+    "recordings": "Historical private evidence retained; remaining annotations and donor-wide crosswalk not fully reconciled.",
+    "continuation_full_roadmap_reread": false,
+    "continuation_specification_scope": "Selected governing Checkpoint 19 sections and actual upstream APIs inspected; not a new complete architecture reread or full private video review."
   },
   "workstreams": [
     {
@@ -124,9 +126,11 @@
       "changes": [
         "C5",
         "C8",
-        "C47"
+        "C47",
+        "C61",
+        "C62"
       ],
-      "remaining": "Existing authorized Pixiv import reused with resume refresh; actual cosplay-model/source discovery relevance and coverage, X and other provider following qualification remain open."
+      "remaining": "Authenticated X Following page/identity/subscription/continuation journal implemented; actual provider following and schema-upgrade qualification, provider source discovery relevance and coverage remain open."
     },
     {
       "scope": "C",
@@ -165,9 +169,14 @@
         "C47",
         "C50",
         "C53",
-        "C54"
+        "C54",
+        "C57",
+        "C58",
+        "C59",
+        "C60",
+        "C62"
       ],
-      "remaining": "Neutral Asterion file routing and Home status/recommendation recovery corrected; all action routes, backstack, visual acceptance and lifecycle remain open."
+      "remaining": "Native file routing, Home recovery, consumed-motion contextual chrome restoration and accessible reveal implemented; full action-route/backstack audit and visual/physical acceptance remain open."
     },
     {
       "scope": "E",
@@ -194,9 +203,11 @@
         "C51",
         "C52",
         "C54",
-        "C55"
+        "C55",
+        "C57",
+        "C62"
       ],
-      "remaining": "Source-revision-bound original decode/zoom and cache changes, exact metadata selection; actual geometry, cold/warm performance, gestures and native observations remain open."
+      "remaining": "Source-revision-bound decode/zoom/cache and exact perpendicular reader metadata gesture implemented; real geometry, cold/warm performance, gestures and native observations remain open."
     },
     {
       "scope": "F",
@@ -220,9 +231,11 @@
         "C43",
         "C47",
         "C49",
-        "C55"
+        "C55",
+        "C56",
+        "C57"
       ],
-      "remaining": "Exact selected URI playback restoration and live pagination boundary checks, selected CBR and generic archive listing/extraction corrected; assembly, translation, full reader/playback format coverage and device qualification remain open. Cover path now avoids new full-book archive spool and has bounded inflation; uncompiled/unverified."
+      "remaining": "Selective book covers, exact URI playback, queue pagination and EOF/lifecycle continuation plus reader metadata corrected in source; assembly, translation, reader/playback format coverage and actual qualification remain open."
     },
     {
       "scope": "G",
@@ -250,9 +263,12 @@
         "C50",
         "C53",
         "C54",
-        "C55"
+        "C55",
+        "C58",
+        "C59",
+        "C60"
       ],
-      "remaining": "Selected source retention, generic archive operations, archive structural checks and native package opening corrected; complete editor and 3D parity, all archive variants, additional specialist operations, native owned acquisition and live qualification remain open."
+      "remaining": "Specialist native package opening and explicit signed K07/E09 host operations connected; full specialist editor and 3D parity, all archive variants, native child binding and live qualification remain open."
     },
     {
       "scope": "H",
@@ -270,9 +286,13 @@
         "C51",
         "C52",
         "C53",
-        "C54"
+        "C54",
+        "C58",
+        "C59",
+        "C60",
+        "C62"
       ],
-      "remaining": "Current native upstream pin, host lifecycle, read-only exact source streams and durable native evidence preparation source corrected. Prepared URI execution, genuine native result application, K07 migration and authority transfer, live verification and qualification remain open."
+      "remaining": "Native upstream pin, inherited Library read, trusted durable tasks, signed K07 staging and prepared E09 continuations implemented in source. Native-created child and URI-backed mutable session support, full Library query/delta contracts, E08 structured recognition/result application, exact authority cutover/rollback and independent qualification remain open."
     }
   ],
   "source_changes": [
@@ -1118,6 +1138,107 @@
       ],
       "tests": [],
       "limits": "Use selective indexed reads, existing completed spool when present, or bounded prefix; unsupported or over-budget sources report no cover. No compile, tests or device checks."
+    },
+    {
+      "id": "C56",
+      "commit": "30e4e20a7e1ac4e78aa4d3a4fea6888184435aba",
+      "scope": "Preserve end-of-media playback continuation, replay and exact pending queue navigation across lifecycle changes",
+      "status": "implemented/unverified",
+      "files": [
+        "app/src/main/java/com/asterion/nexus/NexusRounderPlaybackActivity.java",
+        "rounder/src/main/java/com/openlocal/office/core/FgMediaPlayer.java"
+      ],
+      "tests": [],
+      "limits": "Actual Android end-of-media and interrupted continuation behavior remains unexecuted."
+    },
+    {
+      "id": "C57",
+      "commit": "75c1ec382d49190324c751a9a8aa078b2ee65249",
+      "scope": "Add perpendicular reader metadata gesture, existing rating panel and playback lifecycle recovery",
+      "status": "implemented/unverified",
+      "files": [
+        "app/src/main/java/com/asterion/nexus/NexusReaderActivity.java",
+        "app/src/main/java/com/asterion/nexus/NexusReaderImageView.kt",
+        "app/src/main/java/com/asterion/nexus/NexusReaderMetadata.kt",
+        "app/src/main/java/com/asterion/nexus/NexusReaderPagePolicy.java",
+        "app/src/main/java/com/asterion/nexus/NexusRounderPlaybackActivity.java",
+        "rounder/src/main/java/com/openlocal/office/core/FgMediaPlayer.java"
+      ],
+      "tests": [
+        "app/src/test/java/com/asterion/nexus/NexusReaderPagePolicyTest.java"
+      ],
+      "limits": "Gesture axis and zoom guards implemented; physical reader geometry, accessibility and lifecycle remain unqualified."
+    },
+    {
+      "id": "C58",
+      "commit": "c401eddf7e154b9fd680168f939467849fe45af6",
+      "scope": "Connect trusted neutral durable tasks and pinned cooperating files to actual native runtime; update gitlink",
+      "status": "implemented/unverified",
+      "files": [
+        "app/src/main/java/com/asterion/nexus/NexusNativeAsterionActivity.kt",
+        "app/src/main/java/com/asterion/nexus/NexusNativeDocumentSession.kt",
+        "app/src/main/java/com/asterion/nexus/NexusNativeTaskOptions.kt",
+        "vendor/asterion-format"
+      ],
+      "tests": [],
+      "limits": "Explicit public trust and finite resource ceilings; default task store allowance up to 16 GiB, bounded by free space, 256 selected cooperating file descriptors; upstream owns mechanism admission. No implicit training or signing authority. Native-created child dispatch still bypasses host binding."
+    },
+    {
+      "id": "C59",
+      "commit": "9b7d967142d9b19f1267da29698a616d580bdd24",
+      "scope": "Connect genuine K07 signed migration staging to exact owner archive, corrections and projection pages",
+      "status": "implemented/unverified",
+      "files": [
+        "app/src/main/AndroidManifest.xml",
+        "app/src/main/java/com/asterion/nexus/NexusEmbeddedDataActivity.kt",
+        "app/src/main/java/com/asterion/nexus/NexusNativeMigration.kt",
+        "app/src/main/java/com/asterion/nexus/NexusNativeMigrationActivity.kt",
+        "app/src/main/java/com/asterion/nexus/NexusNativeTaskOptions.kt"
+      ],
+      "tests": [],
+      "limits": "Requires owner-approved exact baseline, original archive, correction/projection sources and selected signing key. Explicit local native working package adoption is separate from media corpus caching. No activation or writer-freeze receipt fabricated."
+    },
+    {
+      "id": "C60",
+      "commit": "6f185a3a5a2bdfc042da1699f76477bc6403ffe1",
+      "scope": "Bind prepared observed admissions to actual signed E09 acquisition start/advance/inspect/cancel/candidate API",
+      "status": "implemented/unverified",
+      "files": [
+        "app/src/main/AndroidManifest.xml",
+        "app/src/main/java/com/asterion/nexus/NexusEmbeddedDataActivity.kt",
+        "app/src/main/java/com/asterion/nexus/NexusNativeAcquisition.kt",
+        "app/src/main/java/com/asterion/nexus/NexusNativeAcquisitionActivity.kt",
+        "app/src/main/java/com/asterion/nexus/NexusNativeMigration.kt",
+        "app/src/main/java/com/asterion/nexus/NexusNativeMigrationActivity.kt"
+      ],
+      "tests": [],
+      "limits": "Exact local E09, native owner acquisition configuration and completed frontier pins required; upstream native metadata store and bounded continuation used. Candidate inspection is not construction acceptance, publication or qualified intelligence. No acquisition executed."
+    },
+    {
+      "id": "C61",
+      "commit": "c4a0b80c6d066f2afeb70ff7b79ec08496154197",
+      "scope": "Commit authenticated X following subscriptions, numeric identities and continuation in the same SQLite transaction",
+      "status": "implemented/unverified",
+      "files": [
+        "app/src/main/assets/nexus-x-following.js",
+        "app/src/main/java/com/azrael/pixivdumpsync/XFollowingImportActivity.kt",
+        "app/src/main/java/com/azrael/pixivdumpsync/XPhotoQueue.kt"
+      ],
+      "tests": [],
+      "limits": "New version-7 journal is incremental; existing subscription records and transfer history remain intact. Historical v2 preference-only checkpoint starts from the authenticated initial page instead of inventing numeric IDs. Actual provider and database upgrade qualification outstanding."
+    },
+    {
+      "id": "C62",
+      "commit": "75be8c7a8ae8bfb1148b919c29beab553dfe3363",
+      "scope": "Restore contextual navigation after actual consumed movement; expose immutable prepared evidence binding; reject conflicting Following identity",
+      "status": "implemented/unverified",
+      "files": [
+        "app/src/main/assets/nexus-x-following.js",
+        "app/src/main/java/com/asterion/nexus/NexusEmbeddedDataActivity.kt",
+        "app/src/main/java/com/asterion/nexus/NexusPremiumHomeActivity.kt"
+      ],
+      "tests": [],
+      "limits": "400 ms quiet-motion restoration and explicit Back/accessibility reveal are source design choices, not owner visual acceptance. No swipe interception or floating navigation overlay. Evidence binding is not learning permission."
     }
   ],
   "requirements": [
@@ -1925,7 +2046,8 @@
         "C18",
         "C27",
         "C29",
-        "C30"
+        "C30",
+        "C62"
       ],
       "physical_device_accepted": false,
       "closed": false
@@ -2340,7 +2462,8 @@
         "C18",
         "C27",
         "C29",
-        "C30"
+        "C30",
+        "C62"
       ],
       "physical_device_accepted": false,
       "closed": false
@@ -2802,7 +2925,8 @@
         "C18",
         "C27",
         "C29",
-        "C30"
+        "C30",
+        "C62"
       ],
       "physical_device_accepted": false,
       "closed": false
@@ -3632,7 +3756,8 @@
         "C18",
         "C27",
         "C29",
-        "C30"
+        "C30",
+        "C62"
       ],
       "physical_device_accepted": false,
       "closed": false
@@ -3715,7 +3840,8 @@
         "C18",
         "C27",
         "C29",
-        "C30"
+        "C30",
+        "C62"
       ],
       "physical_device_accepted": false,
       "closed": false
@@ -8254,7 +8380,8 @@
         "C4",
         "C11",
         "C12",
-        "C16"
+        "C16",
+        "C62"
       ],
       "physical_device_accepted": false,
       "closed": false
@@ -8331,7 +8458,8 @@
       "owner_disposition": "Direct-switch and hide-on-scroll source correction implemented; physical behavior not accepted.",
       "current_change_ids": [
         "C2",
-        "C9"
+        "C9",
+        "C62"
       ],
       "physical_device_accepted": false,
       "closed": false
@@ -8418,7 +8546,8 @@
       "authority": "https://github.com/Azrazieliz/AsterionNexus/issues/6#issuecomment-7329554207",
       "current_status": "open",
       "current_change_ids": [
-        "C2"
+        "C2",
+        "C62"
       ],
       "physical_device_accepted": false,
       "closed": false
@@ -8434,7 +8563,8 @@
         "C2",
         "C9",
         "C11",
-        "C12"
+        "C12",
+        "C62"
       ],
       "physical_device_accepted": false,
       "closed": false
@@ -8646,7 +8776,8 @@
       "authority": "Asterion_Nexus_Complete_Corrective_Roadmap.md section 2 and latest owner message",
       "current_status": "open",
       "current_change_ids": [
-        "C11"
+        "C11",
+        "C57"
       ],
       "physical_device_accepted": false,
       "closed": false
@@ -10135,17 +10266,19 @@
       "new_workflow_runs_observed": 0,
       "all_prior_branch_runs_completed": true,
       "validation_required_after_source_corrections": true,
-      "current_source_candidate": "81d36087fef517389aaab7ba8582dd1cc6982d9c",
+      "current_source_candidate": "75be8c7a8ae8bfb1148b919c29beab553dfe3363",
       "training_started": false,
       "corpus_acquisition_executed": false,
       "migration_executed": false
     }
   },
   "owner_dependencies": [
-    "Exact authorized download IP/location policy.",
-    "Explicit physical/visual acceptance after qualified signed candidate.",
-    "Upstream issue #2: supported embedded child/workspace dispatch and owned acquisition/canonical activation; actual original Fusion owner migration archive and approved corrections/authority required. Do not invent migration evidence or retire legacy functionality before qualification.",
-    "Exact signed native acquisition owner configuration and supported URI-backed prepared-session opening; preserve read/compute/learning authority separation."
+    "Exact authorized alternative download public IP mechanism and any location-related requirement; no fixed geographic route, VPN provider or service invented.",
+    "Explicit physical/visual acceptance after qualified signed candidate; current source-only hold remains binding.",
+    "Upstream issue #2: embedded native-created child/workspace dispatch and mutable URI-backed prepared sessions, plus remaining genuine search/recognition/result contracts. No upstream repository changes authorized.",
+    "Exact owner-approved original Fusion archive, raw correction sources, header/projection pages and signed local K07 baseline; actual legacy-writer freeze/recovery receipts and qualification before authority activation.",
+    "Exact signed E09 source, separately authorized owner acquisition/learning configuration and completed verified evidence frontier pins; no training or canonical acceptance implied.",
+    "Remaining private video evidence and donor-wide crosswalk; cannot infer missing observations."
   ],
   "data_safety": {
     "no_issues_closed": false,
@@ -10200,9 +10333,9 @@
   },
   "interoperability_20261207": {
     "authority": "Owner 2026-12-08: all embedded Asterion files inherit full Library read access, including metadata/rating/original content; Nexus actual operations; native Asterion intelligence and canonical authority",
-    "consumer_checkpoint": "942e84e80a40a89a40c2707b5af51cc6b1de9e86",
+    "consumer_checkpoint": "a198698bc555e6103b27a4c0e6107b3eccbe9b75",
     "starting_nexus_checkpoint": "a5e46e94807b6804cb6e6912dab1df363f21c9ae",
-    "code_candidate": "81d36087fef517389aaab7ba8582dd1cc6982d9c",
+    "code_candidate": "75be8c7a8ae8bfb1148b919c29beab553dfe3363",
     "contract": "spec/nexus-corpus-contract.v1.json",
     "complete": false,
     "commits": [
@@ -10234,15 +10367,20 @@
       "7958bd4602adad369ef65e5e599f104dac51b346",
       "b4bd4e7aeecb2fbe7dcd8a6eeca681e3942c002a",
       "115d8e035d067d0bd6ab0ab1d59ae86f3485fa9f",
-      "8e72e51e8f6b6d9cff3dff9224e849095bda534a"
+      "8e72e51e8f6b6d9cff3dff9224e849095bda534a",
+      "c401eddf7e154b9fd680168f939467849fe45af6",
+      "9b7d967142d9b19f1267da29698a616d580bdd24",
+      "6f185a3a5a2bdfc042da1699f76477bc6403ffe1",
+      "75be8c7a8ae8bfb1148b919c29beab553dfe3363"
     ],
     "remaining": [
-      "Native prepared acquisition launch for selected URI-backed packages and native-created child packages; explicit owner taskRuntime/acquisition grants. Upstream openPreparedEmbedded presently accepts a File and requires owner acquisition options. Native host must not invent authority.",
-      "Complete native full-library search/filter, incremental traversal and structured recognition-result review/application contracts through genuine Asterion; direct upstream Library port has collections/children/metadata/originalRange; verified snapshot/change operations exist separately.",
-      "Exact original Fusion migration archive, canonical IDs, approved corrections, evidence and authority counter reconciliation; installed raw SQLite table export is not a substitute for native migration input.",
-      "Native migration, independent population/revision comparison, exclusive authority cutover, rollback and qualified recognition/organization; legacy retained.",
-      "Actual live TeraBox/device provider and nonseekable stream behavior, source drift, source revocation, per-asset verification retry and phone throughput; full provider-wide atomic revision not claimed.",
-      "Remaining December 7 Nexus operational/UI defects; full video review and actual device acceptance."
+      "Upstream PackageView.openCreatedFile still constructs a NativePackage without the embedded Library client; no host extension hook at pinned revision. Must be corrected upstream, not by forking the runtime.",
+      "Native prepared acquisition for an explicitly authorized local signed E09 working file is wired. Upstream DocumentPackage URI opening remains read-only and openPreparedEmbedded requires a File. Mutable URI support and native-created child integration remain outstanding.",
+      "Complete genuine native full-library search/filter, incremental traversal and structured E08 recognition-result review/application contracts. Ordinary inherited collections/children/metadata/originalRange and separate verified snapshot/change operations already exist.",
+      "Exact original Fusion archive, owner-approved projection/header/corrections and canonical ID/counter reconciliation inputs; actual signed K07 staging source now wired. No archive or migration executed.",
+      "Exclusive qualified K07 authority cutover and rollback, synchronized Nexus indexes and independent population/revision comparison; actual legacy writer freeze and recovery receipts required. Legacy remains intact.",
+      "Exact signed E09 source and separate owner resource/acquisition/construction configuration plus completed observed frontiers; no invented rights, no training or candidate acceptance.",
+      "Actual live TeraBox/device provider and nonseekable stream behavior, source drift/revocation, per-asset verification retry, phone throughput and all remaining December 7 operational/UI defects; full private video review and actual device acceptance remain outstanding."
     ],
     "validation": {
       "sourceCommitted": true,
@@ -10255,9 +10393,9 @@
       "embeddedIntelligenceQualified": false,
       "physicalAcceptance": false
     },
-    "pinned_runtime": "942e84e80a40a89a40c2707b5af51cc6b1de9e86",
+    "pinned_runtime": "a198698bc555e6103b27a4c0e6107b3eccbe9b75",
     "upstream_issue": "https://github.com/Azrazieliz/.asterion/issues/2",
     "upstream_followup": "https://github.com/Azrazieliz/.asterion/issues/2#issuecomment-7501551046",
-    "previous_consumer_checkpoint": "f77330ead926913364b229fb76b39750e62662af"
+    "previous_consumer_checkpoint": "942e84e80a40a89a40c2707b5af51cc6b1de9e86"
   }
 }
