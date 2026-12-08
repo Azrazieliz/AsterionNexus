@@ -13,6 +13,11 @@ class NexusEpubLanguageTest {
     @Test fun conflictingAndMultilingualEvidenceNeedsReview(){
         assertNull(NexusEpubLanguage.choose(JSONArray(listOf("ja")),"ko").language)
         assertNull(NexusEpubLanguage.choose(JSONArray(listOf("ja","ko")),"ja").language)
+        assertNull(NexusEpubLanguage.choose(JSONArray(listOf("ja","mul")),"ja").language)
+        assertNull(NexusEpubLanguage.choose(JSONArray(listOf("ja")),null,true).language)
+        assertNull(NexusEpubLanguage.choose(JSONArray(),null,true).language)
+        assertTrue(NexusEpubLanguage.unspecified("und"))
+        assertTrue(NexusEpubLanguage.mixedDeclaration("mul"))
         assertEquals("conflicting-source-evidence",NexusEpubLanguage.choose(JSONArray(listOf("en")),"ja").authority)
     }
 }

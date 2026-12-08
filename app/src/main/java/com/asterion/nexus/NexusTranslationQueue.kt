@@ -43,18 +43,24 @@ class NexusTranslationQueue(context:Context){
         // The JobService may be recreated while its previous native inference
         // is unwinding. One process-local writer owns checkpoint files at a time.
         private val runLock=java.util.concurrent.locks.ReentrantLock(true)
-        internal fun language(text:String):String?{
-            var kana=0;var hangul=0
+        internal data class ScriptEvidence(val language:String?,val mixed:Boolean)
+        internal fun scriptEvidence(text:String):ScriptEvidence{
+            var kana=false;var hangul=false
             text.codePoints().forEach{c->
                 when(Character.UnicodeScript.of(c)){
-                    Character.UnicodeScript.HIRAGANA,Character.UnicodeScript.KATAKANA->kana++
-                    Character.UnicodeScript.HANGUL->hangul++
+                    Character.UnicodeScript.HIRAGANA,Character.UnicodeScript.KATAKANA->kana=true
+                    Character.UnicodeScript.HANGUL->hangul=true
                     else->Unit
                 }
             }
-            if(kana>0&&hangul>0)return null
-            return when{kana>0->"ja";hangul>0->"ko";else->null}
+            return when{
+                kana&&hangul->ScriptEvidence(null,true)
+                kana->ScriptEvidence("ja",false)
+                hangul->ScriptEvidence("ko",false)
+                else->ScriptEvidence(null,false)
+            }
         }
+        internal fun language(text:String):String?=scriptEvidence(text).language
         internal fun supportsEdition(mime:String):Boolean=
             mime in setOf("text/plain","application/epub+zip",NexusDocxEdition.MIME)||
                 NexusComicEdition.supports(mime)||NexusRasterEdition.supports(mime)
@@ -68,7 +74,8 @@ class NexusTranslationQueue(context:Context){
     fun enqueue(sha:String,mime:String,sample:String,declaredLanguages:String){
         if(!hasCjk(sample))return
         val raw=org.json.JSONArray(declaredLanguages)
-        val evidence=NexusEpubLanguage.choose(raw,language(sample))
+        val scripts=scriptEvidence(sample)
+        val evidence=NexusEpubLanguage.choose(raw,scripts.language,scripts.mixed)
         val language=evidence.language
         val state=when{
             language=="zh"->"deferred_language"
@@ -81,7 +88,7 @@ class NexusTranslationQueue(context:Context){
             val row=ContentValues().apply{
                 put("sha",sha);put("mime",mime);put("language",language?:"und")
                 put("declared_languages",raw.toString());put("language_authority",evidence.authority)
-                put("state",state);put("updated",System.currentTimeMillis())
+                put("state",state);put("updated",System.currentTimeMillis());putNull("error")
                 if(state=="blocked_layout")put("error","A layout-preserving native edition adapter is not yet validated")
                 if(state=="deferred_language")put("error","Chinese translation is deferred; original and OCR index retained")
                 if(state=="language_review")put("error",if(evidence.authority=="conflicting-source-evidence")
@@ -331,9 +338,10 @@ class NexusTranslationQueue(context:Context){
                     }.firstOrNull()
                     // Preserve explicit other-language quotations, rather
                     // than running the wrong language model on them.
-                    if(declared!=null&&!NexusEpubLanguage.matches(declared,p.language))continue
-                    val detected=language(value)
-                    require(detected==null||detected==p.language){"Conflicting readable source language in "+entry.path+"; review the original language"}
+                    require(declared==null||!NexusEpubLanguage.mixedDeclaration(declared)){"Multilingual readable block in "+entry.path+"; review the original language"}
+                    if(declared!=null&&!NexusEpubLanguage.unspecified(declared)&&!NexusEpubLanguage.matches(declared,p.language))continue
+                    val detected=scriptEvidence(value)
+                    require(!detected.mixed&&(detected.language==null||detected.language==p.language)){"Conflicting readable source language in "+entry.path+"; review the original language"}
                     node.text(translated(value,engine,memory,stop))
                     changedReadable=true
                 }

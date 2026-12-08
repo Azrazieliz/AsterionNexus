@@ -19,8 +19,12 @@ internal object NexusEpubLanguage{
         }
     }
     fun matches(raw:String,language:String)=code(raw)==language
-    fun choose(declared:JSONArray,script:String?):Choice{
-        val tags=(0 until declared.length()).mapNotNull{(declared.opt(it) as? String)?.let(::code)}.toSet()
+    fun unspecified(raw:String):Boolean=raw.trim().let{it.isEmpty()||it.equals("und",true)}
+    fun mixedDeclaration(raw:String):Boolean=raw.trim().substringBefore('-').substringBefore('_').equals("mul",true)
+    fun choose(declared:JSONArray,script:String?,mixedScripts:Boolean=false):Choice{
+        val raw=(0 until declared.length()).mapNotNull{declared.opt(it) as? String}
+        if(mixedScripts||raw.any(::mixedDeclaration))return Choice(null,"conflicting-source-evidence")
+        val tags=raw.mapNotNull(::code).toSet()
         if(tags.isEmpty())return Choice(script,"detected")
         if(tags.size!=1)return Choice(null,"conflicting-source-evidence")
         val tag=tags.single()
