@@ -170,6 +170,14 @@ class NexusEmbeddedDataActivity:ComponentActivity(){
                                 withContext(Dispatchers.IO){NexusNativePreparation.pause(applicationContext,job.getString("id"))}
                                 nativeJobs=withContext(Dispatchers.IO){NexusNativePreparation.records(applicationContext)}
                             }}){Text("Pause native preparation")}
+                            if(state=="blocked"&&job.optJSONObject("frontier")?.optString("stage")=="inventory-blocked")
+                                TextButton(enabled=!busy,onClick={work{
+                                    val count=withContext(Dispatchers.IO){
+                                        NexusNativePreparation.retryFailed(applicationContext,job.getString("id"))
+                                    }
+                                    error="Scheduled "+count+" exact transient original retries"
+                                    nativeJobs=withContext(Dispatchers.IO){NexusNativePreparation.records(applicationContext)}
+                                }}){Text("Retry failed originals")}
                             if(state in setOf("paused","blocked","queued"))TextButton(onClick={work{
                                 withContext(Dispatchers.IO){NexusNativePreparation.resume(applicationContext,job.getString("id"))}
                                 nativeJobs=withContext(Dispatchers.IO){NexusNativePreparation.records(applicationContext)}

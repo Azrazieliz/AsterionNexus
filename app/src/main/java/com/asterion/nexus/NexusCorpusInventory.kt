@@ -235,6 +235,26 @@ internal object NexusCorpusInventory{
         observed(c,p,b)
         return JSONObject().put("asset",result)
     }
+    /** Read actual retained transient failures for an explicitly resumed
+     * preparation. The native store remains the verification authority for
+     * its observed selection; this only identifies retryable provider rows. */
+    fun retryableAssets(c:Context,p:NexusPartnerBridge.Partner,id:String,limit:Int):List<String> = Journal(c).use{h->
+        val db=h.readableDatabase
+        val inventory=get(db,id);scope(c,p,inventory)
+        val rows=ArrayList<String>()
+        db.rawQuery("""SELECT e.asset_id FROM verification v
+            JOIN inventory_entries e ON e.inventory_id=v.inventory_id AND e.ordinal=v.ordinal
+            WHERE v.inventory_id=? AND v.state='FAILED' AND v.error IN ('UNAVAILABLE','RESOURCE')
+            ORDER BY v.updated,v.ordinal LIMIT ?""".trimIndent(),
+            arrayOf(id,limit.coerceIn(1,64).toString())).use{r->while(r.moveToNext())rows.add(r.getString(0))}
+        scope(c,p,get(db,id))
+        rows
+    }
+    private fun requireVerificationCapacity(db:SQLiteDatabase){
+        val pending=db.rawQuery("SELECT COUNT(*) FROM verification WHERE state IN ('PENDING','VERIFYING')",null)
+            .use{it.moveToFirst();it.getLong(0)}
+        P.require(pending<64,"RESOURCE","Verification queue is full")
+    }
     @Synchronized fun verify(c:Context,p:NexusPartnerBridge.Partner,b:JSONObject):JSONObject{
         val result=Journal(c).use{h->
             val db=h.writableDatabase;val i=get(db,P.text(b,"inventoryId",64));val s=scope(c,p,i)
@@ -251,14 +271,16 @@ internal object NexusCorpusInventory{
                 }
                 val v=if(existing!=null){
                     if(existing.getString("state")=="FAILED"&&b.optBoolean("retry")){
+                        P.require(existing.getString("errorCode") in setOf("UNAVAILABLE","RESOURCE"),
+                            "STALE","Only a transient failed original may retry the retained revision")
+                        requireVerificationCapacity(db)
                         db.execSQL("UPDATE verification SET state='PENDING',error='',updated=? WHERE id=?",arrayOf(System.currentTimeMillis(),existing.getString("verificationId")))
                         existing.put("state","PENDING").put("errorCode","")
                     }
                     existing
                 }else{
                     val id=UUID.randomUUID().toString()
-                    val pending=db.rawQuery("SELECT COUNT(*) FROM verification WHERE state IN ('PENDING','VERIFYING')",null).use{it.moveToFirst();it.getLong(0)}
-                    P.require(pending<64,"RESOURCE","Verification queue is full")
+                    requireVerificationCapacity(db)
                     db.execSQL("INSERT INTO verification(id,inventory_id,ordinal,state,updated) VALUES(?,?,?,'PENDING',?)",
                         arrayOf(id,i.id,e.ordinal,System.currentTimeMillis()))
                     JSONObject().put("verificationId",id).put("state","PENDING").put("originalSha256",JSONObject.NULL)

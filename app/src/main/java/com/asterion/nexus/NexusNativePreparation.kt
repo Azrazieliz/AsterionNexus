@@ -86,6 +86,38 @@ internal object NexusNativePreparation {
         }
         schedule(c,id,generation)
     }
+    /** Retry only a bounded set of the exact native frontier's transient
+     * provider failures. Persist the selected IDs before any retry so a
+     * process death between provider and native commits is recoverable. */
+    @Synchronized fun retryFailed(c:Context,id:String):Int{
+        val job=read(c,id)?:throw IOException("Preparation request unavailable")
+        require(job.getString("state")=="blocked"){"Only a blocked preparation can retry failed originals"}
+        val frontier=job.getJSONObject("frontier")
+        require(frontier.getString("stage")=="inventory-blocked"){"No blocked original verification frontier"}
+        val inventory=frontier.getJSONObject("inventory").getString("inventoryId")
+        val owner=NexusPartnerBridge.embeddedOwner(c)
+        NexusCorpusConsent.requireScope(c,owner,job.getString("collection"))
+        val retained=job.optJSONArray("retryAssets")
+        val selected=if(retained!=null&&retained.length()>0)retained else
+            JSONArray(NexusCorpusInventory.retryableAssets(c,owner,inventory,32))
+        require(selected.length()>0){"No transient failed originals are available to retry; inspect stale or unavailable source evidence"}
+        val generation=Math.addExact(job.optLong("generation",0L),1L)
+        job.put("retryAssets",selected).put("retryInventory",inventory)
+            .put("generation",generation).put("state","queued").put("error","")
+            .put("updated",System.currentTimeMillis())
+        write(c,job);schedule(c,id,generation)
+        return selected.length()
+    }
+    @Synchronized private fun consumeRetry(c:Context,id:String,generation:Long,asset:String):Boolean{
+        val current=read(c,id)?:return false
+        if(!active(c,id,generation))return false
+        val remaining=current.getJSONArray("retryAssets")
+        require(remaining.length()>0&&remaining.getString(0)==asset){"Verification retry frontier changed"}
+        if(remaining.length()==1){current.remove("retryAssets");current.remove("retryInventory")}
+        else current.put("retryAssets",JSONArray((1 until remaining.length()).map{remaining.getString(it)}))
+        current.put("updated",System.currentTimeMillis());write(c,current)
+        return true
+    }
     @Synchronized fun pause(c:Context,id:String){
         val job=read(c,id)?:return
         if(job.getString("state") !in setOf("queued","running"))return
@@ -127,6 +159,32 @@ internal object NexusNativePreparation {
                 }
             }
             NexusCorpusStore(c,File(c.filesDir,"asterion-native-acquisition.sqlite"),MAX_METADATA_BYTES).use{store->
+                val retry=job.optJSONArray("retryAssets")
+                if(retry!=null&&retry.length()>0){
+                    val id=job.getString("id")
+                    val generation=job.getLong("generation")
+                    val inventory=job.getString("retryInventory")
+                    require(inventory==job.getJSONObject("frontier").getJSONObject("inventory").getString("inventoryId"))
+                    // Bounded activation avoids requeuing an entire population.
+                    for(index in 0 until minOf(retry.length(),8)){
+                        signal.throwIfCanceled()
+                        if(!active(c,id,generation))throw java.io.InterruptedIOException("Native retry paused")
+                        val asset=retry.getString(index)
+                        try{
+                            store.retryObserved(client,inventory,asset,signal)
+                        }catch(alreadyAdvanced:IOException){
+                            // Only the precise native state rejection can
+                            // mean an earlier activation committed the retry.
+                            if(alreadyAdvanced.message!="E_SCOPE: only an explicitly failed observed original may retry")throw alreadyAdvanced
+                        }
+                        if(!consumeRetry(c,id,generation,asset))
+                            throw java.io.InterruptedIOException("Native retry paused")
+                    }
+                    val current=read(c,id)?:throw IOException("Preparation unavailable")
+                    if((current.optJSONArray("retryAssets")?.length()?:0)>0)
+                        return@synchronized JSONObject(job.getJSONObject("frontier").toString())
+                            .put("stage","inventory-retry").put("complete",false)
+                }
                 NexusAcquisition.prepareEmbeddedSelection(client,store,job.getString("collection"),
                     job.getString("inventoryKey"),job.getJSONArray("mimes"),job.getString("snapshotRequestId"),
                     64,32,64,signal)
@@ -173,7 +231,8 @@ class NexusNativePreparationWorker(context:Context,parameters:WorkerParameters):
         }catch(e:Exception){
             if(isStopped||signal.isCanceled||!NexusNativePreparation.active(c,id,generation))return Result.success()
             val message=e.message?:"Native preparation interrupted"
-            if(message.startsWith("E_PARTNER_PENDING:")||message.startsWith("E_CONFLICT: metadata store is already owned")){
+            if(message.startsWith("E_PARTNER_PENDING:")||message.startsWith("E_CONFLICT: metadata store is already owned")||
+                message.contains("Verification queue is full")){
                 NexusNativePreparation.update(c,id,generation,"queued",error=message)
                 return Result.retry()
             }
