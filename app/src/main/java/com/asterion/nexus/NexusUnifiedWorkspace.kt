@@ -136,7 +136,10 @@ data class NexusUnifiedEntry(
     val account:String="",
     val queued:Boolean=false,
     val creators:List<String> = emptyList(),
-    val sources:List<String> = listOf(source)
+    val sources:List<String> = listOf(source),
+    val modified:Long=0,
+    val objectId:String="",
+    val listingPage:Int=-1
 )
 @Composable private fun UnifiedField(value:String,change:(String)->Unit,hint:String,secret:Boolean=false){
     OutlinedTextField(value=value,onValueChange=change,label={Text(hint)},singleLine=true,
@@ -1771,28 +1774,6 @@ private fun NexusUnifiedTransfers(){
     }
 }
 
-private val cloudPreviewSlots=java.util.concurrent.Semaphore(3,true)
-
-private fun decodeCloudPreview(input:java.io.InputStream):Bitmap?{
-    val data=java.io.ByteArrayOutputStream()
-    val buffer=ByteArray(16384)
-    while(true){
-        val count=input.read(buffer)
-        if(count<0)break
-        if(count==0)continue
-        if(data.size()+count>4*1024*1024)return null
-        data.write(buffer,0,count)
-    }
-    val bytes=data.toByteArray()
-    val bounds=BitmapFactory.Options().apply{inJustDecodeBounds=true}
-    BitmapFactory.decodeByteArray(bytes,0,bytes.size,bounds)
-    if(bounds.outWidth<=0||bounds.outHeight<=0)return null
-    var sample=1
-    while(bounds.outWidth/sample>1080||bounds.outHeight/sample>1440)sample*=2
-    return BitmapFactory.decodeByteArray(bytes,0,bytes.size,
-        BitmapFactory.Options().apply{inSampleSize=sample})
-}
-
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun NexusCloudContentTile(
@@ -1801,30 +1782,38 @@ private fun NexusCloudContentTile(
 ){
     val ctx=LocalContext.current
     val mime=entry.mime
-    val visual=mime.startsWith("image/")||mime.startsWith("video/")||
-        mime.startsWith("audio/")||mime.contains("pdf")||mime.contains("epub")||mime.contains("comic")
-    val preview by produceState<Bitmap?>(null,accountScope,entry.path,entry.uri,entry.size){
-        value=null
-        if(!entry.folder&&visual)value=withContext(Dispatchers.IO){
-            cloudPreviewSlots.acquire()
-            try{
-                runCatching{
-                    if(entry.path!=null&&cloud!=null){
-                        if(accountScope!=cloud.metadataScope())null
-                        else cloud.openThumbnail(entry.path,folder,page).use{input->
-                            val bitmap=decodeCloudPreview(input)
-                            if(accountScope==cloud.metadataScope())bitmap else null
-                        }
-                    }else if(entry.uri!=null){
-                        ctx.contentResolver.loadThumbnail(entry.uri,android.util.Size(1080,1440),null)
-                    }else null
-                }.getOrNull()
-            }finally{cloudPreviewSlots.release()}
+    val book=NexusFolderPolicy.visible("Books",entry.path?:entry.title,mime,false)
+    val visual=mime.startsWith("image/")||mime.startsWith("video/")||book
+    val revisionKey="${entry.account}:${entry.path?:entry.uri}:${entry.objectId}:${entry.size}:${entry.modified}"
+    val uri=entry.uri?:entry.path?.takeIf{cloud!=null&&entry.size>=0}?.let{
+        FgTeraboxDocumentsProvider.uriForAccount(accountScope,it,entry.size)
+    }
+    val warm=remember(revisionKey,book){
+        entry.path?.takeIf{cloud!=null}?.let{
+            NexusMediaPreviews.cachedCloud(ctx,accountScope,it,entry.size,entry.modified,entry.objectId,book)
         }
     }
-    val ratio=if(entry.folder)1.9f else preview?.let{
-        (it.width.toFloat()/it.height.coerceAtLeast(1)).coerceIn(.68f,1.8f)
-    }?:if(visual).85f else 2f
+    val preview by produceState<Bitmap?>(warm,revisionKey,book){
+        if(!entry.folder&&visual&&uri!=null){
+            if(book){
+                if(value==null)value=try{
+                    kotlinx.coroutines.runInterruptible(Dispatchers.IO){
+                        NexusBookCovers.load(ctx,uri,entry.title,entry.size,entry.modified,entry.objectId)
+                    }
+                }catch(cancelled:CancellationException){throw cancelled}catch(_:Exception){null}
+            }else NexusMediaPreviews.progressive(ctx,uri,revisionKey,entry.size,entry.modified,
+                folder,entry.listingPage.takeIf{it>0}?:page,entry.objectId,warm,true){value=it}
+        }
+    }
+    // Never reflow a visible grid when pixels arrive. Use previously learned
+    // ratios on the next entry, and retain measurements for later sessions.
+    val ratio=remember(revisionKey,visual){
+        if(entry.folder)1.9f else NexusGalleryRows.known(revisionKey,
+            warm?.let{it.width.toFloat()/it.height.coerceAtLeast(1)}?:if(visual).85f else 2f)
+    }
+    LaunchedEffect(revisionKey,preview){
+        preview?.let{NexusGalleryRows.remember(ctx,revisionKey,it.width.toFloat()/it.height.coerceAtLeast(1))}
+    }
     Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(7.dp))
         .background(if(entry.folder)C_CARD else NexusVisual.imageBackdrop)
         .combinedClickable(onClick=onOpen,onLongClick=if(entry.folder)null else onDetails)){
@@ -1894,7 +1883,7 @@ private fun NexusUnifiedCloud(
             }.onFailure{status="Folder access could not be granted. Select the folder again."}
         }
     }
-    fun refresh(){
+    fun refresh(explicit:Boolean=false){
         val path=folder;val current=page;val requestedScope=accountScope
         val chosen=accounts.filter{requestedScope.isEmpty()||it.scope==requestedScope}
         if(chosen.isEmpty()){rows=emptyList();return}
@@ -1907,7 +1896,11 @@ private fun NexusUnifiedCloud(
                 for(account in chosen){
                     runCatching{
                         val client=FgTeraboxClient.forScope(ctx,account.scope)
-                        val raw=client.listPageCached(path,current)
+                        // Ordinary opening reuses persisted provider pages regardless of age.
+                        // A missing page alone may require an authorized listing request.
+                        val raw=if(explicit)client.refreshDirectoryPage(path,current)
+                            else client.cachedDirectoryPage(path,current,true)
+                                ?:client.refreshDirectoryPage(path,current)
                         client.requireScope(account.scope)
                         if(raw.length()>=FgTeraboxClient.pageSize())more=true
                         for(i in 0 until raw.length()){
@@ -1919,7 +1912,9 @@ private fun NexusUnifiedCloud(
                             found.add(NexusUnifiedEntry(name,
                                 if(isFolder)"Folder" else (j.optLong("size",0)/1024).toString()+" KiB",
                                 account.label,mime=FgTeraboxClient.mime(name),
-                                path=loc,size=j.optLong("size",-1),folder=isFolder,account=account.scope))
+                                path=loc,size=j.optLong("size",-1),folder=isFolder,account=account.scope,
+                                modified=j.optLong("modified",0),objectId=(raw.optJSONObject(i)?.optLong("fs_id",0)?:0).toString(),
+                                listingPage=current))
                         }
                     }.onFailure{errors.add(account.label)}
                 }
@@ -2062,7 +2057,7 @@ private fun NexusUnifiedCloud(
         if(selectedTree==null&&accounts.isNotEmpty())Row(verticalAlignment=Alignment.CenterVertically){
             Text(folder,color=C_SILVER,fontSize=12.sp,modifier=Modifier.weight(1f),maxLines=1)
             TextButton(onClick={folder=folder.substringBeforeLast('/',"/").ifBlank{"/"};page=1},enabled=folder!="/"){Text("Up")}
-            TextButton(onClick={refresh()}){Text("Refresh")}
+            TextButton(onClick={refresh(true)}){Text("Refresh")}
         }
         if(selectedTree==null&&accounts.isEmpty()){
             Box(Modifier.weight(1f).fillMaxWidth(),contentAlignment=Alignment.Center){
@@ -2073,7 +2068,7 @@ private fun NexusUnifiedCloud(
                 }
             }
         }
-        if(selectedTree==null&&accounts.isNotEmpty()){
+        if(selectedTree==null&&accounts.size>1){
             var menu by remember{mutableStateOf(false)}
             Box{
                 TextButton(onClick={menu=true}){Text(accounts.firstOrNull{it.scope==accountScope}?.label?:"All accounts")}

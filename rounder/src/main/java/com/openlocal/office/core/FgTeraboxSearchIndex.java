@@ -1163,6 +1163,25 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
             "DELETE FROM preview_marks WHERE scope=? AND path=?",
             new Object[]{scope,path});
     }
+    /** Read the retained provider missing/filtered-preview flag and the
+     * owner's explicit placeholder mark without creating or scanning an index.
+     * This concerns the provider's derived thumbnail only; original access
+     * remains subject to the existing provider account and permissions. */
+    public static boolean cachedPreviewAffected(Context context,FgTeraboxClient client,String path)throws java.io.IOException{
+        String scope=client.metadataScope();client.requireScope(scope);
+        if(path==null||!path.startsWith("/")||!FgTeraboxClient.image(path))return false;
+        java.io.File file=context.getDatabasePath("rounder-terabox-search-v1.db");
+        if(!file.isFile())return false;
+        boolean affected=false;
+        try(SQLiteDatabase db=SQLiteDatabase.openDatabase(file.getAbsolutePath(),null,SQLiteDatabase.OPEN_READONLY)){
+            try(Cursor c=db.rawQuery("SELECT 1 FROM preview_marks WHERE scope=? AND path=? UNION ALL "+
+                "SELECT 1 FROM objects o JOIN accounts a ON a.scope=o.scope WHERE o.scope=? AND o.path=? "+
+                "AND o.generation=CASE WHEN a.active>0 THEN a.active ELSE a.building END AND o.preview_missing<>0 LIMIT 1",
+                new String[]{scope,path,scope,path})){affected=c.moveToFirst();}
+        }catch(android.database.SQLException unavailable){return false;}
+        client.requireScope(scope);return affected;
+    }
+
     /** Read only an already observed, exact account-scoped metadata revision.
      * This never starts a scan, opens an original, or makes a network request.
      * Missing or pre-v5 data must not become a permanent revision key. */

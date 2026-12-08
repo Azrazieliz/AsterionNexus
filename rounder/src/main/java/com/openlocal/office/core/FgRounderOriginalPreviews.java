@@ -157,10 +157,14 @@ public final class FgRounderOriginalPreviews {
         String scope=cloud.metadataScope();cloud.requireScope(scope);
         if(path==null||!path.startsWith("/")||!FgTeraboxClient.image(path)||path.toLowerCase(Locale.ROOT).endsWith(".gif"))
             throw new IOException("Not a still image");
-        String identity=FgDerivedPreviewCache.cloudIdentity(scope,path,"",size,modified,"original-still");
+        FgTeraboxSearchIndex.PreviewMetadata retained=FgTeraboxSearchIndex.cachedPreviewMetadata(context,cloud,path,size);
+        boolean compatible=retained!=null&&(modified<=0||FgCloudRevision.canonicalMillis(modified)==retained.modified);
+        long extent=size>=0?size:compatible?retained.size:-1;
+        long revision=modified>0?modified:compatible?retained.modified:0;
+        String identity=stillIdentity(scope,path,compatible?retained.objectId:"",extent,revision);
         InputStream result=FgDerivedPreviewCache.open(context,identity,()->{
-            Bitmap bitmap=original(path,size);
-            return new FgDerivedPreviewCache.Produced(bitmap,modified>0&&size>=0);
+            Bitmap bitmap=original(path,extent);
+            return new FgDerivedPreviewCache.Produced(bitmap,revision>0&&extent>=0);
         });
         try{cloud.requireScope(scope);return result;}catch(Exception changed){result.close();throw changed;}
     }
@@ -267,8 +271,48 @@ public final class FgRounderOriginalPreviews {
     }
     private static boolean hd(Bitmap image){return image!=null&&Math.max(image.getWidth(),image.getHeight())>=1080;}
 
+    private String stillIdentity(String scope,String path,String objectId,long size,long modified){
+        return FgDerivedPreviewCache.cloudIdentity(scope,path,objectId,size,modified,"original-still");
+    }
+    /** The source-derived lane is deliberately distinct from a publisher
+     * preview, even if the publisher image is large enough to look like HD.
+     * A known filtered/placeholder preview is never accepted as source pixels. */
+    private Bitmap loadStillPreview(String scope,String path,long size,long modified,String objectId,
+            String parent,int page,boolean allowOriginal)throws Exception{
+        String own=stillIdentity(scope,path,objectId,size,modified);
+        Bitmap retained=FgDerivedPreviewCache.loadCached(context,own);
+        if(retained!=null){cloud.requireScope(scope);return retained;}
+        boolean affected=FgTeraboxSearchIndex.cachedPreviewAffected(context,cloud,path);
+        if(allowOriginal&&!upgradeDeferred(own)){
+            try{
+                Bitmap result=FgDerivedPreviewCache.load(context,own,()->{
+                    Bitmap bitmap=original(path,size);
+                    return new FgDerivedPreviewCache.Produced(bitmap,modified>0&&size>=0);
+                });
+                if(result!=null){clearUpgrade(own);cloud.requireScope(scope);return result;}
+            }catch(InterruptedIOException interrupted){throw interrupted;}
+            catch(InterruptedException interrupted){Thread.currentThread().interrupt();throw interrupted;}
+            catch(FgProviderRateGate.RateLimitedException throttle){
+                recordUpgrade(own,throttle.retryAtMs);
+                if(affected)throw throttle;
+            }catch(Exception unavailable){
+                cloud.requireScope(scope);FgDerivedPreviewCache.recordPreviewFailure(unavailable);
+                recordUpgrade(own,0);
+                if(affected)throw unavailable;
+            }
+        }
+        if(affected)throw new IOException("Provider preview unavailable; original-derived preview pending");
+        String quick=previewIdentity(scope,path,objectId,size,modified,false);
+        Bitmap result=FgDerivedPreviewCache.load(context,quick,
+            ()->produce(path,size,modified,objectId,parent,page,false,null),true);
+        if(result==null)throw new IOException("No usable preview");
+        cloud.requireScope(scope);return result;
+    }
+
     public Bitmap loadPreview(String path,long size,long modified,String objectId,String parent,int page,boolean allowOriginal)throws Exception{
         String scope=cloud.metadataScope();cloud.requireScope(scope);
+        if(FgTeraboxClient.image(path))
+            return loadStillPreview(scope,path,size,modified,objectId,parent,page,allowOriginal);
         String fullIdentity=previewIdentity(scope,path,objectId,size,modified,true);
         String quickIdentity=previewIdentity(scope,path,objectId,size,modified,false);
         // Prefer a previously committed original-quality representation on
@@ -294,6 +338,18 @@ public final class FgRounderOriginalPreviews {
     }
     public InputStream openPreview(String path,long size,long modified,String objectId,String parent,int page,boolean allowOriginal)throws Exception{
         String scope=cloud.metadataScope();cloud.requireScope(scope);
+        if(FgTeraboxClient.image(path)){
+            String own=stillIdentity(scope,path,objectId,size,modified);
+            InputStream result=FgDerivedPreviewCache.openCached(context,own);
+            if(result==null){
+                loadStillPreview(scope,path,size,modified,objectId,parent,page,allowOriginal);
+                result=FgDerivedPreviewCache.openCached(context,own);
+                if(result==null&&!FgTeraboxSearchIndex.cachedPreviewAffected(context,cloud,path))
+                    result=FgDerivedPreviewCache.openCached(context,previewIdentity(scope,path,objectId,size,modified,false));
+            }
+            if(result==null)throw new IOException("No usable preview");
+            try{cloud.requireScope(scope);return result;}catch(Exception changed){result.close();throw changed;}
+        }
         String fullIdentity=previewIdentity(scope,path,objectId,size,modified,true);
         String quickIdentity=previewIdentity(scope,path,objectId,size,modified,false);
         java.util.function.Predicate<Bitmap> valid=FgRounderVideoPreviews.isVideo(path)?

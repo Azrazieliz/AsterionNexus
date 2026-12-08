@@ -19,18 +19,48 @@ internal object NexusGalleryRows {
     private val diskRatios by lazy{android.util.LruCache<String,Float>(12000)}
     private val writer by lazy{java.util.concurrent.Executors.newSingleThreadScheduledExecutor()}
     private val writeQueued=java.util.concurrent.atomic.AtomicBoolean(false)
-    private val changed=java.util.concurrent.atomic.AtomicBoolean(false)
-    @Volatile private var loaded=false
-    private fun prefs(context:android.content.Context)=context.getSharedPreferences("nexus_gallery_geometry",android.content.Context.MODE_PRIVATE)
-    /** Only hashed revision identities and measured ratios are retained.
-     * This small presentation cache does not store original media or paths. */
-    @Synchronized fun restore(context:android.content.Context){
-        if(loaded)return
-        prefs(context).all.entries.take(12000).forEach{(key,value)->
-            if(key.matches(Regex("[0-9a-f]{64}"))&&value is Float&&value.isFinite()&&value>0f)
-                diskRatios.put(key,ratio(value))
+    private val pending=java.util.concurrent.ConcurrentHashMap<String,Float>()
+    private class GeometryDb(context:android.content.Context):
+        android.database.sqlite.SQLiteOpenHelper(context.applicationContext,"nexus-gallery-geometry-v2.db",null,1){
+        override fun onCreate(db:android.database.sqlite.SQLiteDatabase){
+            db.execSQL("CREATE TABLE ratios(identity TEXT PRIMARY KEY,ratio REAL NOT NULL)")
         }
-        loaded=true
+        override fun onUpgrade(db:android.database.sqlite.SQLiteDatabase,old:Int,new:Int){}
+    }
+    @Volatile private var database:GeometryDb?=null
+    private fun db(context:android.content.Context):GeometryDb=database?:synchronized(this){
+        database?:GeometryDb(context).also{database=it}
+    }
+    /** Migrate every retained legacy measurement once, without clearing the
+     * old store until the transaction has committed. The 12k bound applies
+     * to memory only, never to the full Library's persistent geometry. */
+    @Synchronized fun restore(context:android.content.Context){
+        val prefs=context.getSharedPreferences("nexus_gallery_geometry",android.content.Context.MODE_PRIVATE)
+        if(prefs.getBoolean("sqlite_migrated",false))return
+        val target=db(context).writableDatabase
+        target.beginTransactionNonExclusive()
+        try{
+            prefs.all.forEach{(key,value)->
+                if(key.matches(Regex("[0-9a-f]{64}"))&&value is Float&&value.isFinite()&&value>0f){
+                    target.execSQL("INSERT OR IGNORE INTO ratios(identity,ratio) VALUES(?,?)",arrayOf(key,ratio(value)))
+                    diskRatios.put(key,ratio(value))
+                }
+            }
+            target.setTransactionSuccessful()
+        }finally{target.endTransaction()}
+        prefs.edit().putBoolean("sqlite_migrated",true).commit()
+    }
+    fun prime(context:android.content.Context,keys:List<String>){
+        restore(context)
+        val missing=keys.map(NexusOriginalStore::sourceKey).distinct().filter{diskRatios.get(it)==null}
+        val source=db(context).readableDatabase
+        missing.chunked(256).forEach{batch->
+            if(Thread.currentThread().isInterrupted)throw java.io.InterruptedIOException("Geometry read cancelled")
+            source.rawQuery("SELECT identity,ratio FROM ratios WHERE identity IN ("+
+                batch.joinToString(","){"?"}+")",batch.toTypedArray()).use{c->
+                while(c.moveToNext())diskRatios.put(c.getString(0),ratio(c.getFloat(1)))
+            }
+        }
     }
     fun known(key:String,fallback:Float):Float=observed.get(key)
         ?:diskRatios.get(NexusOriginalStore.sourceKey(key))?:fallback
@@ -40,22 +70,30 @@ internal object NexusGalleryRows {
         observed.put(key,measured)
         val hashed=NexusOriginalStore.sourceKey(key)
         if(diskRatios.get(hashed)==measured)return
-        diskRatios.put(hashed,measured);changed.set(true)
+        diskRatios.put(hashed,measured);pending[hashed]=measured
         queueWrite(context.applicationContext)
     }
     private fun queueWrite(context:android.content.Context){
         if(!writeQueued.compareAndSet(false,true))return
         writer.schedule({
             try{
-                if(changed.getAndSet(false)){
-                    val snapshot=diskRatios.snapshot()
-                    val edit=prefs(context).edit().clear()
-                    snapshot.forEach{(key,value)->edit.putFloat(key,value)}
-                    if(!edit.commit())changed.set(true)
+                val snapshot=pending.entries.associate{it.key to it.value}
+                if(snapshot.isNotEmpty()){
+                    restore(context)
+                    val target=db(context).writableDatabase
+                    target.beginTransactionNonExclusive()
+                    try{
+                        snapshot.forEach{(key,value)->
+                            target.execSQL("INSERT OR REPLACE INTO ratios(identity,ratio) VALUES(?,?)",arrayOf(key,value))
+                        }
+                        target.setTransactionSuccessful()
+                    }finally{target.endTransaction()}
+                    snapshot.forEach{(key,value)->pending.remove(key,value)}
                 }
-            }finally{
+            }catch(_:Exception){/* Preserve pending measurements for retry. */}
+            finally{
                 writeQueued.set(false)
-                if(changed.get())queueWrite(context)
+                if(pending.isNotEmpty())queueWrite(context)
             }
         },2,java.util.concurrent.TimeUnit.SECONDS)
     }
@@ -115,19 +153,27 @@ internal fun <T> NexusAdaptiveGallery(
     cell:@Composable (T,Modifier,(Float)->Unit)->Unit
 ){
     val context=androidx.compose.ui.platform.LocalContext.current.applicationContext
-    LaunchedEffect(context){
-        try{kotlinx.coroutines.runInterruptible(kotlinx.coroutines.Dispatchers.IO){NexusGalleryRows.restore(context)}}
-        catch(cancelled:kotlinx.coroutines.CancellationException){throw cancelled}
-        catch(_:Exception){/* Stable fallback geometry; visible media still load. */}
-    }
-    // A cold geometry cache is not a reason to block the actual catalogue.
     val keys=entries.map(keyOf)
+    // Preload only the initial/new catalogue keys, not every stored image.
+    // Wait for this small local metadata lookup before planning a new page;
+    // never repack existing rows after a preview arrives.
+    var primed by remember{mutableStateOf<List<String>>(emptyList())}
+    LaunchedEffect(context,keys){
+        val prefix=primed.size.takeIf{keys.size>=it&&keys.subList(0,it)==primed}?:0
+        try{kotlinx.coroutines.runInterruptible(kotlinx.coroutines.Dispatchers.IO){
+            NexusGalleryRows.prime(context,keys.drop(prefix))
+        }}catch(cancelled:kotlinx.coroutines.CancellationException){throw cancelled}
+        catch(_:Exception){/* Stable fallback geometry; visible media still load. */}
+        primed=keys
+    }
+    val plannedCount=if(primed==keys)keys.size else if(keys.size>=primed.size&&keys.subList(0,primed.size)==primed)primed.size else 0
+    val plannedKeys=keys.take(plannedCount)
     // Keep row identity and geometry through late thumbnails and paging.
     // Preview dimensions are learned without triggering a layout invalidation.
     val previous=remember{arrayOfNulls<NexusGalleryRows.Layout>(1)}
-    val layout=remember(keys,density){
-        NexusGalleryRows.layout(previous[0],keys,density){index->
-            NexusGalleryRows.known(keys[index],initialRatio(entries[index]))
+    val layout=remember(plannedKeys,density){
+        NexusGalleryRows.layout(previous[0],plannedKeys,density){index->
+            NexusGalleryRows.known(plannedKeys[index],initialRatio(entries[index]))
         }
     }
     SideEffect{previous[0]=layout}

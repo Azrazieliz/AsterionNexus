@@ -28,7 +28,9 @@ public final class FgDerivedPreviewCache {
     // Cloud paths cannot contain NUL. The suffix is a migration hint only,
     // excluded from the canonical revision key used for both memory and disk.
     private static final String LEGACY_ALIAS="\0nexus-legacy\0";
-    private static final long FREE_RESERVE=128L*1024*1024;
+    private static long freeReserve(File directory){
+        return FgDerivedPreviewRetention.freeReserve(directory.getTotalSpace());
+    }
     private static final AtomicLong storagePressure=new AtomicLong(), migrations=new AtomicLong();
     public static final class StoragePressure extends IOException {
         StoragePressure(){super("Persistent preview storage is low; existing previews retained");}
@@ -125,8 +127,11 @@ public final class FgDerivedPreviewCache {
     private static int shard(String key){return Integer.parseInt(key.substring(0,2),16)%SHARDS;}
     private static File directory(Context context,int shard){return new File(root(context),Integer.toString(shard));}
     private static long budget(Context context){
-        int mib=context.getSharedPreferences("nexus_preview_cache",Context.MODE_PRIVATE).getInt("capacity_mib",512);
-        return (long)Math.max(256,Math.min(2048,mib))*1024L*1024L/SHARDS;
+        // Preserve explicit nondefault capacity choices, but retire the
+        // old 512 MiB default. Existing WebPs are never recompressed or reset.
+        int mib=context.getSharedPreferences("nexus_preview_cache",Context.MODE_PRIVATE).getInt("capacity_mib",0);
+        if(mib==512)mib=0;
+        return FgDerivedPreviewRetention.capacityBytes(context.getFilesDir().getTotalSpace(),mib)/SHARDS;
     }
     private static boolean current(long expires){return expires==0||expires>System.currentTimeMillis();}
     private static File webpDirectory(File directory,String key){return new File(directory,"webp-"+key.substring(2,4));}
@@ -173,7 +178,7 @@ public final class FgDerivedPreviewCache {
         };
     }
     private static void requireCapacity(File directory)throws IOException{
-        if(directory.getUsableSpace()<FREE_RESERVE+MAX_ENCODED){
+        if(directory.getUsableSpace()<freeReserve(directory)+MAX_ENCODED){
             storagePressure.incrementAndGet();throw new StoragePressure();
         }
     }
@@ -185,10 +190,12 @@ public final class FgDerivedPreviewCache {
         File partial=File.createTempFile(key+".",".part",targetDir);
         try{
             try(FileOutputStream output=new FileOutputStream(partial)){
+                // Preview pixels are derivatives, not authoritative originals.
+                // Lossy WebP retains alpha and avoids treating every ARGB
+                // decode as a large lossless image. Existing files are retained.
                 Bitmap.CompressFormat format=android.os.Build.VERSION.SDK_INT>=30
-                    ?(bitmap.hasAlpha()?Bitmap.CompressFormat.WEBP_LOSSLESS:Bitmap.CompressFormat.WEBP_LOSSY)
-                    :Bitmap.CompressFormat.WEBP;
-                int quality=bitmap.hasAlpha()?100:97;
+                    ?Bitmap.CompressFormat.WEBP_LOSSY:Bitmap.CompressFormat.WEBP;
+                int quality=Math.max(bitmap.getWidth(),bitmap.getHeight())>=1080?90:84;
                 if(!bitmap.compress(format,quality,output)){
                     encodeFailure.incrementAndGet();throw new IOException("WebP preview encoding failed");
                 }
@@ -309,9 +316,9 @@ public final class FgDerivedPreviewCache {
             if(raced!=null)return raced;
             // Reclaim only disposable derived representations on low disk.
             // Never strand a warm cache hit behind the write-capacity gate.
-            if(directory.getUsableSpace()<FREE_RESERVE+MAX_ENCODED){
+            if(directory.getUsableSpace()<freeReserve(directory)+MAX_ENCODED){
                 underFileLock(locks[shard],shardFile,()->{
-                    long shortage=Math.max(0,FREE_RESERVE+MAX_ENCODED-directory.getUsableSpace());
+                    long shortage=Math.max(0,freeReserve(directory)+MAX_ENCODED-directory.getUsableSpace());
                     evictions.addAndGet(FgDerivedPreviewRetention.prune(directory,null,
                         Math.max(0,budget(context)-shortage),System.currentTimeMillis(),recentAccess(context)));
                     return null;

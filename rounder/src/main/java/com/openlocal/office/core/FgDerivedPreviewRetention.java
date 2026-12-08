@@ -10,6 +10,18 @@ import java.util.List;
  * is ever a candidate. Durable representations have no age expiration. */
 public final class FgDerivedPreviewRetention {
     private FgDerivedPreviewRetention(){}
+    private static final long MIB=1024L*1024L;
+    /** Auto capacity grows with actual internal storage, not a 512 MiB
+     * historical default. It is a ceiling, not a preallocation. */
+    public static long capacityBytes(long totalBytes,int configuredMib){
+        if(totalBytes<=0)totalBytes=8L*1024*MIB;
+        long automatic=Math.max(256*MIB,totalBytes/8);
+        long configured=configuredMib>0?(long)configuredMib*MIB:automatic;
+        return Math.max(128*MIB,Math.min(configured,totalBytes/3));
+    }
+    public static long freeReserve(long totalBytes){
+        return Math.max(512*MIB,Math.min(4L*1024*MIB,totalBytes/40));
+    }
     private static boolean payload(File file){
         return file.isFile()&&file.getName().matches("[a-f0-9]{64}\\.[0-9]+\\.[a-f0-9]{64}\\.(?:webp|preview)");
     }

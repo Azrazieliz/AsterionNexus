@@ -66,10 +66,11 @@ internal object NexusMediaPreviews {
         return try{
             val cloud=FgTeraboxClient.forScope(context,scope)
             cloud.requireScope(scope)
+            val still=!book&&FgTeraboxClient.image(path)
             val identity=com.openlocal.office.core.FgDerivedPreviewCache.cloudIdentity(
-                scope,path,objectId,size,modified,if(book)"book-cover" else "visible")
+                scope,path,objectId,size,modified,if(book)"book-cover" else if(still)"original-still" else "visible")
             val image=com.openlocal.office.core.FgDerivedPreviewCache.peekMemory(context,identity)
-                ?: if(book)null else com.openlocal.office.core.FgDerivedPreviewCache.peekMemory(context,
+                ?: if(book||still)null else com.openlocal.office.core.FgDerivedPreviewCache.peekMemory(context,
                     com.openlocal.office.core.FgDerivedPreviewCache.cloudIdentity(scope,path,objectId,size,modified,"server-only"))
             cloud.requireScope(scope)
             image?.takeIf{!com.openlocal.office.core.FgRounderVideoPreviews.isVideo(path)||
@@ -120,12 +121,17 @@ internal object NexusMediaPreviews {
             current?.let(onPreview)
         }
         val initial=current
-        if(!allowOriginal||initial!=null&&maxOf(initial.width,initial.height)>=1080)return
+        val cloudStill=uri.authority==FgTeraboxDocumentsProvider.AUTHORITY&&
+            runCatching{FgTeraboxClient.image(FgTeraboxDocumentsProvider.cloudPath(uri))}.getOrDefault(false)
+        if(!allowOriginal||(!cloudStill&&initial!=null&&maxOf(initial.width,initial.height)>=1080))return
+        // A warm still image is already source-derived. Never re-open its
+        // original merely to populate a second preview lane.
+        if(cloudStill&&warm!=null)return
         // Do not demand an original from every tile immediately on scroll.
         // Sharpness improvements run in a separate single-worker lane.
         if(initial!=null)delay(450L)
         val upgraded=attempt(true)
-        if(upgraded!=null&&(initial==null||maxOf(upgraded.width,upgraded.height)>maxOf(initial.width,initial.height)))
+        if(upgraded!=null&&(cloudStill||initial==null||maxOf(upgraded.width,upgraded.height)>maxOf(initial.width,initial.height)))
             onPreview(upgraded)
     }
 
