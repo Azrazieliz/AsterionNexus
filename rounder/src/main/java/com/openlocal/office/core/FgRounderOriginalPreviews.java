@@ -161,11 +161,10 @@ public final class FgRounderOriginalPreviews {
         boolean compatible=retained!=null&&(modified<=0||FgCloudRevision.canonicalMillis(modified)==retained.modified);
         long extent=size>=0?size:compatible?retained.size:-1;
         long revision=modified>0?modified:compatible?retained.modified:0;
-        String identity=stillIdentity(scope,path,compatible?retained.objectId:"",extent,revision);
-        InputStream result=FgDerivedPreviewCache.open(context,identity,()->{
-            Bitmap bitmap=original(path,extent);
-            return new FgDerivedPreviewCache.Produced(bitmap,revision>0&&extent>=0);
-        });
+        String objectId=compatible?retained.objectId:"";
+        String identity=stillIdentity(scope,path,objectId,extent,revision);
+        InputStream result=FgDerivedPreviewCache.open(context,identity,
+            ()->produceOriginal(scope,path,objectId,extent,revision,false));
         try{cloud.requireScope(scope);return result;}catch(Exception changed){result.close();throw changed;}
     }
     private Bitmap original(String path,long size)throws Exception{
@@ -185,6 +184,17 @@ public final class FgRounderOriginalPreviews {
             try{cloud.requireScope(scope);return result;}catch(Exception changed){result.recycle();throw changed;}
         }
     }
+    private FgDerivedPreviewCache.Produced produceOriginal(String scope,String path,String objectId,
+            long size,long modified,boolean video)throws Exception{
+        FgCloudPreviewRevision pin=FgCloudPreviewRevision.observe(cloud,scope,path,objectId,size,modified);
+        Bitmap bitmap=video?FgRounderVideoPreviews.cloudFrame(cloud,path,size):original(path,size);
+        if(bitmap==null)throw new IOException("No original-derived preview");
+        try{
+            pin.verify(cloud);
+            return new FgDerivedPreviewCache.Produced(bitmap,pin.durable());
+        }catch(Exception changed){bitmap.recycle();throw changed;}
+    }
+
     private FgDerivedPreviewCache.Produced produce(String path,long size,long modified,String objectId,
             String parent,int page,boolean allowOriginal,Bitmap retainedQuick)throws Exception{
         String scope=cloud.metadataScope();cloud.requireScope(scope);
@@ -230,12 +240,9 @@ public final class FgRounderOriginalPreviews {
             }
             if(allowOriginal&&(still||video)){
                 try{
-                    Bitmap result=still?original(path,size):FgRounderVideoPreviews.cloudFrame(cloud,path,size);
-                    if(result!=null){
-                        try{cloud.requireScope(scope);}catch(Exception changed){result.recycle();throw changed;}
-                        if(versioned)clearUpgrade(upgradeIdentity);
-                        return new FgDerivedPreviewCache.Produced(result,versioned);
-                    }
+                    FgDerivedPreviewCache.Produced result=produceOriginal(scope,path,objectId,size,modified,video);
+                    if(result.durable)clearUpgrade(upgradeIdentity);
+                    return result;
                 }catch(InterruptedIOException interrupted){throw interrupted;}
                 catch(InterruptedException interrupted){Thread.currentThread().interrupt();throw interrupted;}
                 catch(FgProviderRateGate.RateLimitedException throttle){
@@ -285,10 +292,8 @@ public final class FgRounderOriginalPreviews {
         boolean affected=FgTeraboxSearchIndex.cachedPreviewAffected(context,cloud,path);
         if(allowOriginal&&!upgradeDeferred(own)){
             try{
-                Bitmap result=FgDerivedPreviewCache.load(context,own,()->{
-                    Bitmap bitmap=original(path,size);
-                    return new FgDerivedPreviewCache.Produced(bitmap,modified>0&&size>=0);
-                });
+                Bitmap result=FgDerivedPreviewCache.load(context,own,
+                    ()->produceOriginal(scope,path,objectId,size,modified,false));
                 if(result!=null){clearUpgrade(own);cloud.requireScope(scope);return result;}
             }catch(InterruptedIOException interrupted){throw interrupted;}
             catch(InterruptedException interrupted){Thread.currentThread().interrupt();throw interrupted;}

@@ -26,7 +26,8 @@ public final class ReaderCovers {
             (isArchive(name)||"folder-cover.jpg".equals(name));
     }
     private static final class CoverIdentity {
-        final String key,scope;
+        final String key,scope,path,objectId;
+        final long size,modified;
         final FgTeraboxClient cloud;
         final boolean durable;
         CoverIdentity(Context ctx,Uri uri,long size,long modified,String objectId)throws IOException{
@@ -38,7 +39,7 @@ public final class ReaderCovers {
             scope=cloud==null?"":cloud.metadataScope();
             if(cloud!=null){
                 cloud.requireScope(scope);
-                String path=FgTeraboxDocumentsProvider.cloudPath(uri);
+                path=FgTeraboxDocumentsProvider.cloudPath(uri);
                 if("0".equals(objectId))objectId="";
                 FgTeraboxSearchIndex.PreviewMetadata indexed=(modified<=0||objectId.isEmpty())?
                     FgTeraboxSearchIndex.cachedPreviewMetadata(ctx,cloud,path,size):null;
@@ -48,10 +49,23 @@ public final class ReaderCovers {
                     if(size<0)size=indexed.size;
                 }
                 key=FgDerivedPreviewCache.cloudIdentity(scope,path,objectId,size,modified,"book-cover");
-            }else key=FgDerivedPreviewCache.identity("book-cover",uri.toString(),Long.toString(size),Long.toString(modified));
+            }else{
+                path="";
+                key=FgDerivedPreviewCache.identity("book-cover",uri.toString(),Long.toString(size),Long.toString(modified));
+            }
+            this.objectId=objectId;this.size=size;this.modified=modified;
             durable=modified>0&&size>=0;
         }
         void verify()throws IOException{if(cloud!=null)cloud.requireScope(scope);}
+        FgDerivedPreviewCache.Produced generate(Context ctx,Uri uri,String name)throws Exception{
+            FgCloudPreviewRevision pin=cloud==null?null:
+                FgCloudPreviewRevision.observe(cloud,scope,path,objectId,size,modified);
+            Bitmap bitmap=generateBitmap(ctx,uri,name,size);
+            try{
+                if(pin!=null)pin.verify(cloud);
+                return new FgDerivedPreviewCache.Produced(bitmap,pin==null?durable:pin.durable());
+            }catch(Exception changed){if(bitmap!=null)bitmap.recycle();throw changed;}
+        }
     }
     public static boolean hasCached(Context ctx,Uri uri,long size,long modified){
         try{
@@ -63,7 +77,7 @@ public final class ReaderCovers {
         CoverIdentity identity=new CoverIdentity(ctx,source,size,lastModified,"");
         try{
             InputStream result=FgDerivedPreviewCache.open(ctx,identity.key,
-                ()->new FgDerivedPreviewCache.Produced(generateBitmap(ctx,source,name,size),identity.durable));
+                ()->identity.generate(ctx,source,name));
             try{identity.verify();return result;}catch(IOException changed){result.close();throw changed;}
         }catch(InterruptedException interrupted){
             Thread.currentThread().interrupt();throw new InterruptedIOException("Cover loading interrupted");
@@ -74,7 +88,7 @@ public final class ReaderCovers {
     public static Bitmap load(Context ctx,Uri source,String name,long size,long modified,String objectId)throws Exception{
         CoverIdentity identity=new CoverIdentity(ctx,source,size,modified,objectId==null?"":objectId);
         Bitmap result=FgDerivedPreviewCache.load(ctx,identity.key,
-            ()->new FgDerivedPreviewCache.Produced(generateBitmap(ctx,source,name,size),identity.durable));
+            ()->identity.generate(ctx,source,name));
         identity.verify();return result;
     }
     /** Extraction only. A caller already holding a derived-cache generator

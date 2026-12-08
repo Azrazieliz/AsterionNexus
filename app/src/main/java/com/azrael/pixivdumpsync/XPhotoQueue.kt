@@ -152,6 +152,10 @@ class XPhotoQueue(private val context:Context):SQLiteOpenHelper(context,"asterio
                 // The first page revalidates the exact previously retained
                 // request. Its continuation was already committed atomically.
                 require(old.total==null||total==null||old.total==total){"Following count changed; reopen the authenticated list"}
+                if(old.total==null&&total!=null){
+                    require(old.observed<=total){"Following count smaller than the retained observation"}
+                    db.execSQL("UPDATE following_import SET declared_total=? WHERE account=?",arrayOf(total,account))
+                }
                 val receipt=XFollowingPageReceipt(old.observed,old.added,old.next,old.total?:total,false,false)
                 db.setTransactionSuccessful()
                 return receipt

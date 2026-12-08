@@ -49,10 +49,12 @@ internal object NexusBookCovers{
         val length=if(size>=0)size else file.size
         val key=FgDerivedPreviewCache.cloudIdentity(file.scope,file.path,actualId,length,actualRevision,"book-cover")
         val bitmap=FgDerivedPreviewCache.load(context,key){
-            client.requireScope(file.scope)
+            val pin=com.openlocal.office.core.FgCloudPreviewRevision.observe(client,file.scope,file.path,actualId,length,actualRevision)
             val image=NexusRarBook.scopedCloudCover(context,uri).use(::raster)
-            client.requireScope(file.scope)
-            FgDerivedPreviewCache.Produced(image,actualRevision>0&&actualId.isNotBlank()&&length>=0)
+            try{
+                pin.verify(client)
+                FgDerivedPreviewCache.Produced(image,pin.durable())
+            }catch(changed:Exception){image.recycle();throw changed}
         }
         client.requireScope(file.scope)
         return bitmap
