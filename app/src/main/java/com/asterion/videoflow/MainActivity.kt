@@ -437,7 +437,7 @@ class MainActivity:Activity() {
         add(content,quality,17)
         val routing=card()
         routing.addView(text("NETWORK / EXIT IP",12f,primary,true))
-        add(routing,text("Connect a real Android VPN, then verify its external IP and country. No Tor or false geolocation changes.",12f,grey),9)
+        add(routing,text("Acquisitions require a usable authorized Android VPN or supported explicit proxy. Select the exit in your VPN app; source access is verified by the provider. Enable Android VPN lockdown for protection across reconnection.",12f,grey),9)
         val routeSite=edit("Site URL or domain","https://www.eporner.com/")
         add(routing,routeSite,10)
         add(routing,button("CONNECT ANDROID VPN",false){
@@ -452,7 +452,7 @@ class MainActivity:Activity() {
                 runOnUiThread{toast(result)}
             }
         },9)
-        val routeChoices=listOf("Direct","Require Android VPN","HTTP proxy","SOCKS5 proxy")
+        val routeChoices=listOf("Android VPN for acquisitions (default)","Require Android VPN for all site requests","HTTP proxy","SOCKS5 proxy")
         val routeMode=Spinner(this).apply{
             adapter=ArrayAdapter(this@MainActivity,
                 android.R.layout.simple_spinner_dropdown_item,routeChoices)
@@ -466,11 +466,12 @@ class MainActivity:Activity() {
         }
         add(routing,routePort,8)
         add(routing,button("LOAD SITE ROUTE",false){
-            val saved=NetworkRoute.configured(this,routeSite.text.toString())
-            routeMode.setSelection(when(saved?.mode){"vpn"->1;"http"->2;"socks5"->3;else->0})
-            routeHost.setText(saved?.host.orEmpty())
-            routePort.setText(saved?.port?.takeIf{it>0}?.toString().orEmpty())
-            toast("Site route loaded")
+            runCatching{NetworkRoute.configured(this,routeSite.text.toString())}.onSuccess{saved->
+                routeMode.setSelection(when(saved?.mode){"vpn"->1;"http"->2;"socks5"->3;else->0})
+                routeHost.setText(saved?.host.orEmpty())
+                routePort.setText(saved?.port?.takeIf{it>0}?.toString().orEmpty())
+                toast("Site route loaded")
+            }.onFailure{toast(it.message?:"Stored route unavailable")}
         },10)
         add(routing,button("SAVE SITE ROUTE"){
             runCatching{

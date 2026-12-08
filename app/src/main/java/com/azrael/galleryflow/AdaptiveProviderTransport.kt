@@ -74,6 +74,27 @@ internal class AdaptiveProviderTransport(
     private val checkpoint: () -> Boolean
 ) : AdaptiveEvidence {
     private var requests = 0
+    private var routedNetwork:android.net.Network?=null
+    private var routedInspection:OkHttpClient?=null
+    private var routedTransfer:OkHttpClient?=null
+    private fun routedClient(network:android.net.Network,transfer:Boolean):OkHttpClient{
+        if(routedNetwork!=network||routedInspection==null){
+            routedNetwork=network
+            val client=inspectionClient.newBuilder().socketFactory(network.socketFactory)
+                .connectionPool(okhttp3.ConnectionPool())
+                .dns(object:Dns{
+                    override fun lookup(hostname:String):List<InetAddress>{
+                        val resolved=network.getAllByName(hostname).toList()
+                        if(resolved.isEmpty()||resolved.any{!AdaptiveProviderUrl.isPublicAddress(it)})
+                            throw UnknownHostException("Provider DNS returned a non-public destination")
+                        return resolved
+                    }
+                }).build()
+            routedInspection=client
+            routedTransfer=client.newBuilder().callTimeout(0,TimeUnit.SECONDS).readTimeout(45,TimeUnit.SECONDS).build()
+        }
+        return checkNotNull(if(transfer)routedTransfer else routedInspection)
+    }
 
     override fun page(address: String): Document =
         request(address, address, page = true).use { response ->
@@ -253,7 +274,15 @@ internal class AdaptiveProviderTransport(
             if (inProvider && SiteSession.bound(context, current.toString()))
                 SiteSession.cookie(context, current.toString())?.let { request.header("Cookie", it) }
             val response = try {
-                (if (transfer) transferClient else inspectionClient).newCall(request.build()).execute()
+                val route=NetworkRoute.configured(context,provider)
+                val network=when{
+                    transfer||route?.mode=="vpn"->NetworkRoute.acquisitionVpn(context,provider,current.toString())
+                    route?.mode in setOf("http","socks5")->throw IOException("This transport requires Android VPN; configured proxy cannot be applied safely")
+                    NetworkRoute.isVpnActive(context)->NetworkRoute.activeVpnNetwork(context)
+                    else->null
+                }
+                (if(network!=null)routedClient(network,transfer) else if(transfer)throw IOException("Acquisition route unavailable") else inspectionClient)
+                    .newCall(request.build()).execute()
             } catch (e: IOException) {
                 throw AdapterException("Connection to ${current.host} failed (${e.javaClass.simpleName})", e)
             }

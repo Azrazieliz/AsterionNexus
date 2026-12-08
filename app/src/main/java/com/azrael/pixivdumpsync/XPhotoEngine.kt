@@ -308,7 +308,7 @@ object XPhotoEngine {
         repeat(4){attempt->
             if(stop())throw java.util.concurrent.CancellationException("Photo paused")
             try{
-                val connection=java.net.URL(source).openConnection() as java.net.HttpURLConnection
+                val connection=com.asterion.videoflow.NetworkRoute.acquisitionConnection(context,"https://x.com/",source)
                 try{
                     connection.connectTimeout=30000
                     connection.readTimeout=45000

@@ -154,7 +154,7 @@ object FileStore {
         if(com.asterion.nexus.NexusCloudPublication.resumeStaged(context,"kuroha",imageUrl,uploadScope,
                 filename,mimeFor(filename),stop=::stopped,publicationGate=gate)!=null)return
         if(!knownMissing && findUriForScope(context,filename,uploadScope)!=null)return
-        val conn = URL(imageUrl).openConnection() as HttpURLConnection
+        val conn = com.asterion.videoflow.NetworkRoute.acquisitionConnection(context,referer,imageUrl)
         NetworkRequestRegistry.register(conn)
         try {
             conn.instanceFollowRedirects = true

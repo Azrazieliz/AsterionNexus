@@ -462,13 +462,11 @@ open class HttpClient(private val context:android.content.Context?=null) {
     open fun open(url: String, referer: String? = null, cookie: String? = null): OpenResponse {
         if (!SyncControl.checkpoint()) throw SyncCancelledException()
         val routedSite=referer?.takeIf { it.startsWith("http") } ?:url
-        val proxy=com.asterion.videoflow.NetworkRoute.javaProxy(context,routedSite)
-        // Kyora article URLs may contain Japanese/Chinese photo filenames.
-        // The original media identity stays unchanged; HTTP requires an
-        // ASCII-encoded request path. This also preserves signed query data.
+        // Pin original media requests to the admitted network. The public
+        // publisher identity remains unchanged, including signed query data.
         val destination=GalleryOriginalUrl.requestTarget(url)
-        val conn = (if(proxy==null)URL(destination).openConnection()
-            else URL(destination).openConnection(proxy)) as HttpURLConnection
+        val app=context?:throw java.io.IOException("Acquisition context unavailable")
+        val conn=com.asterion.videoflow.NetworkRoute.acquisitionConnection(app,routedSite,destination)
         NetworkRequestRegistry.register(conn)
         try {
             conn.instanceFollowRedirects = true

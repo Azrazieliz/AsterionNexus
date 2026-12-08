@@ -14,8 +14,13 @@ import java.util.UUID
 /** Reuses Android's resumable downloader with an app-private destination. */
 internal object NexusDownloadStaging {
     fun request(context: Context, url: String, name: String, referer: String?,
-                cookie: String? = null, userAgent: String = HttpClient.USER_AGENT): DownloadManager.Request =
-        DownloadManager.Request(Uri.parse(url)).apply {
+                cookie: String? = null, userAgent: String = HttpClient.USER_AGENT): DownloadManager.Request {
+        // DownloadManager executes in another Android process and cannot
+        // honor Nexus's per-site proxy. Require an actual system VPN before
+        // admission. Android's always-on/lockdown configuration is the
+        // platform protection against later reconnecting outside that VPN.
+        com.asterion.videoflow.NetworkRoute.acquisitionVpn(context,referer?.takeIf{SearchRanking.validUrl(it)}?:url,url)
+        return DownloadManager.Request(Uri.parse(url)).apply {
             setTitle(name)
             setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE)
             setDestinationInExternalFilesDir(
@@ -27,6 +32,7 @@ internal object NexusDownloadStaging {
             referer?.let { ResourceDownloads.privacyReferer(url, it) }
                 ?.let { addRequestHeader("Referer", it) }
         }
+    }
 
     fun enqueue(context: Context, url: String, folder: String, filename: String, referer: String?,
                 cookie: String? = null, userAgent: String = HttpClient.USER_AGENT,

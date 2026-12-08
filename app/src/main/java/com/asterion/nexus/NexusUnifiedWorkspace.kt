@@ -1477,6 +1477,9 @@ private fun NexusUnifiedTransfers(){
                         }
                     }
                 })
+                DropdownMenuItem(text={Text("Network route")},onClick={
+                    transferOptions=false;NexusNetworkRouteDialog.show(ctx)
+                })
                 DropdownMenuItem(text={Text("Download destinations")},onClick={
                     transferOptions=false
                     val account=NexusCloudPublication.publicationScope(ctx)

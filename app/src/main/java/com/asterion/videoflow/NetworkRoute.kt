@@ -217,10 +217,54 @@ internal object NetworkRoute {
     private fun publisherExit(context:Context,url:String):VerifiedExit =
         probeCountry(javaProxy(context,url),android.os.SystemClock.elapsedRealtime())
 
-    /** Honor explicit route configuration for every source. Do not select
-     * a new country or route in response to a provider access denial. */
+    /** Acquisition must use a real alternate egress, not the owner's
+     * ordinary unconfigured connection. Historical direct selections mean
+     * Android's VPN route for acquisitions; browsing settings are unchanged.
+     * The owner chooses an authorized exit; we never guess a country, create
+     * a relay, or interpret a public IP as permission to access content. */
+    internal fun acquisitionMode(mode:String):String=if(mode=="direct")"vpn" else mode
+
+    fun acquisitionRoute(context:Context,publisher:String,selected:String=publisher):Route{
+        require(siteKey(publisher).isNotBlank()&&siteKey(selected).isNotBlank()){"Invalid acquisition source"}
+        val chosen=selectedRouteSite(publisher,selected,configured(context,selected)?.mode)
+        val route=configured(context,chosen)?:throw IllegalStateException("No acquisition route")
+        return if(acquisitionMode(route.mode)=="vpn"){
+            activeVpnNetwork(context);Route("vpn")
+        }else route
+    }
+    fun activeVpnNetwork(context:Context):android.net.Network{
+        val cm=context.getSystemService(android.net.ConnectivityManager::class.java)
+            ?:throw IllegalStateException("Android network service unavailable")
+        val network=cm.activeNetwork?:throw IllegalStateException("Acquisition requires an active authorized Android VPN")
+        check(cm.getNetworkCapabilities(network)?.hasTransport(android.net.NetworkCapabilities.TRANSPORT_VPN)==true){
+            "Acquisition requires an active authorized Android VPN or a supported configured proxy"
+        }
+        return network
+    }
+    fun acquisitionVpn(context:Context,publisher:String,selected:String=publisher):android.net.Network{
+        check(acquisitionRoute(context,publisher,selected).mode=="vpn"){
+            "This transport requires Android VPN; its configured proxy cannot be applied safely"
+        }
+        return activeVpnNetwork(context)
+    }
+    fun acquisitionConnection(context:Context,publisher:String,selected:String):HttpURLConnection{
+        val route=acquisitionRoute(context,publisher,selected)
+        val target=URL(selected)
+        require(target.protocol in setOf("https","http")){"Unsupported acquisition URL"}
+        return if(route.mode=="vpn")
+            activeVpnNetwork(context).openConnection(target,Proxy.NO_PROXY) as HttpURLConnection
+        else{
+            val proxy=Proxy(if(route.mode=="http")Proxy.Type.HTTP else Proxy.Type.SOCKS,
+                InetSocketAddress.createUnresolved(route.host,route.port))
+            target.openConnection(proxy) as HttpURLConnection
+        }
+    }
+
+    /** Validate the source's configured route before execution. Native
+     * subprocesses follow Android's network; Android VPN lockdown is needed
+     * to prevent fallback during a process/connection transition. */
     fun requirePublisherExit(context:Context,url:String) {
-        javaProxy(context,url) // validate without opening a network connection
+        acquisitionRoute(context,url)
     }
 
     /** Explicit diagnostic; region information is descriptive only. */
@@ -241,9 +285,10 @@ internal object NetworkRoute {
             return verifyVpnExit(context,url)
         }
         if(configured==null || configured.mode=="direct"){
-            return "Direct / Android system VPN: "+
+            activeVpnNetwork(context)
+            return "Android VPN acquisition exit: "+
                 checkExitIp(context,url)+
-                " · no per-site proxy is configured; source access not tested"
+                " · source access not tested"
         }
         val routed=checkExitIp(context,url)
         val defaultExit=probeExitIp(null)

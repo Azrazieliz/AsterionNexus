@@ -609,6 +609,10 @@ object VideoEngine {
             VideoPayloadBytes.count(parent))
         val attemptStartWall=System.currentTimeMillis()
         fun checkSourceConnectionBudget(){
+            // Reject a lost required VPN instead of continuing on a newly
+            // selected default network. Lockdown remains the OS protection
+            // for subprocess sockets during the transition itself.
+            NetworkRoute.requirePublisherExit(context,item.url)
             val receipt=VideoTransferJournal.current(context,item.id)
             // Nested JK HLS fragments are not in the top-level staging
             // directory. Only this attempt's verified fragments qualify as
