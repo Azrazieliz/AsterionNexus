@@ -124,6 +124,8 @@ internal object NexusNativeAcquisition {
                 if(dependencies.isNotEmpty())options.put("dependencies",pins.bindings)
                 NexusCorpusClient.embedded(c).use{client->
                     NexusCorpusStore(c,File(c.filesDir,"asterion-native-acquisition.sqlite"),METADATA_BYTES).use{store->
+                        if(operation in setOf("start","advance","candidate"))
+                            NexusCorpusPartition.audit(c,client,store,prepared,g.configuration.getJSONArray("protectedGroups"),signal)
                         NexusAcquisition.openPreparedEmbedded(target,options,client,store,prepared,
                             owner.pkg,owner.signer,g.pageSize,g.chunkBytes,g.cacheBytes,g.readWork,g.originals).use{runtime->
                             val actual=JSONObject(runtime.request("{\"method\":\"capabilities\"}"))

@@ -24,13 +24,26 @@ internal object NexusCorpusEvidence {
     fun generation()=generation.get()
     internal val fields = listOf("provenance", "groups", "memoryRights")
 
-    private class Store(c: Context): SQLiteOpenHelper(c, DB, null, 1) {
+    private class Store(c: Context): SQLiteOpenHelper(c, DB, null, 2) {
         override fun onCreate(db: SQLiteDatabase) {
             db.execSQL("CREATE TABLE evidence(asset_id TEXT NOT NULL, asset_revision TEXT NOT NULL, sha TEXT NOT NULL, payload TEXT NOT NULL, updated INTEGER NOT NULL, PRIMARY KEY(asset_id,asset_revision,sha))")
             db.execSQL("CREATE INDEX evidence_sha ON evidence(sha)")
+            history(db)
         }
-        override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) =
-            error("Unsupported evidence store upgrade")
+        private fun history(db:SQLiteDatabase){
+            db.execSQL("CREATE TABLE evidence_imports(id TEXT PRIMARY KEY,manifest_sha TEXT,bytes INTEGER NOT NULL,rows INTEGER NOT NULL,imported INTEGER NOT NULL)")
+            db.execSQL("CREATE TABLE evidence_history(import_id TEXT NOT NULL,asset_id TEXT NOT NULL,asset_revision TEXT NOT NULL,sha TEXT NOT NULL,payload TEXT NOT NULL,PRIMARY KEY(import_id,asset_id,asset_revision,sha))")
+            db.execSQL("CREATE INDEX evidence_history_pin ON evidence_history(asset_id,asset_revision,sha)")
+        }
+        override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int){
+            require(oldVersion==1&&newVersion==2)
+            history(db)
+            // The previous manifest bytes were never retained; do not
+            // claim an import checksum for the pre-existing assertions.
+            val id=java.util.UUID.randomUUID().toString()
+            db.execSQL("INSERT INTO evidence_imports SELECT ?,NULL,0,COUNT(*),? FROM evidence",arrayOf(id,System.currentTimeMillis()))
+            db.execSQL("INSERT INTO evidence_history SELECT ?,asset_id,asset_revision,sha,payload FROM evidence",arrayOf(id))
+        }
     }
 
     /** Validate without altering any evidence string or synthesizing a grant. */
@@ -92,6 +105,8 @@ internal object NexusCorpusEvidence {
                 db.execSQL("DELETE FROM imported_evidence")
                 var count=0L
                 var bytes=0L
+                val importId=java.util.UUID.randomUUID().toString()
+                val manifestDigest=java.security.MessageDigest.getInstance("SHA-256")
                 val line=ByteArrayOutputStream()
                 fun admit() {
                     if(line.size()==0)return
@@ -107,6 +122,7 @@ internal object NexusCorpusEvidence {
                     db.execSQL("INSERT INTO imported_evidence VALUES(?,?,?)",arrayOf(id,rev,sha))
                     db.execSQL("INSERT OR REPLACE INTO evidence VALUES(?,?,?,?,?)",
                         arrayOf(id,rev,sha,P.canonical(value),System.currentTimeMillis()))
+                    db.execSQL("INSERT INTO evidence_history VALUES(?,?,?,?,?)",arrayOf(importId,id,rev,sha,P.canonical(value)))
                     count++
                     P.require(count<=1_000_000L,"RESOURCE","Manifest row budget exceeded")
                 }
@@ -118,6 +134,7 @@ internal object NexusCorpusEvidence {
                         if(n<0)break
                         if(n==0)throw java.io.IOException("Manifest stream made no progress")
                         bytes=Math.addExact(bytes,n.toLong())
+                        manifestDigest.update(buffer,0,n)
                         P.require(bytes<=MAX_IMPORT && c.filesDir.usableSpace>64L*1024*1024,
                             "RESOURCE","Evidence import storage bound exceeded")
                         for(i in 0 until n) {
@@ -131,6 +148,8 @@ internal object NexusCorpusEvidence {
                     admit()
                 }
                 P.require(count>0 && !cancelled(),"SCHEMA","No complete owner evidence imported")
+                db.execSQL("INSERT INTO evidence_imports VALUES(?,?,?,?,?)",
+                    arrayOf(importId,P.hex(manifestDigest.digest()),bytes,count,System.currentTimeMillis()))
                 db.setTransactionSuccessful()
                 changed=true
                 return count
@@ -156,6 +175,13 @@ internal object NexusCorpusEvidence {
         fun get(id:String,revision:String,sha:String):JSONObject? =
             db?.rawQuery("SELECT payload FROM evidence WHERE asset_id=? AND asset_revision=? AND sha=?",
                 arrayOf(id,revision,sha))?.use { if(it.moveToFirst())JSONObject(it.getString(0)) else null }
+        /** Stream the active exact assertions, never historical/revoked
+         * permissions, for the independent source partition gate. */
+        fun forEach(block:(String,JSONObject)->Unit){
+            db?.rawQuery("SELECT sha,payload FROM evidence ORDER BY sha,asset_id,asset_revision",null)?.use{rows->
+                while(rows.moveToNext())block(rows.getString(0),JSONObject(rows.getString(1)))
+            }
+        }
         override fun close(){db?.let{try{it.endTransaction()}finally{it.close()}}}
     }
     fun append(reader:Reader, target:JSONObject, id:String, revision:String, sha:String) {
@@ -167,12 +193,14 @@ internal object NexusCorpusEvidence {
      * non-snapshot Library browsing does not require these rights. */
     fun checkPinned(c:Context, asset:JSONObject) {
         if(fields.none{asset.has(it)})return
-        Reader(c).use { reader ->
-            val actual=reader.get(asset.getString("assetId"),asset.getString("assetRevision"),asset.getString("originalSha256"))
-            val expected=JSONObject()
-            for(key in fields)if(asset.has(key))expected.put(key,asset.get(key))
-            P.require(actual!=null && P.same(actual,expected),"REVOKED","Source evidence or memory rights changed; prepare a new snapshot")
-        }
+        Reader(c).use { reader ->checkPinned(reader,asset) }
+    }
+    fun checkPinned(reader:Reader,asset:JSONObject){
+        if(fields.none{asset.has(it)})return
+        val actual=reader.get(asset.getString("assetId"),asset.getString("assetRevision"),asset.getString("originalSha256"))
+        val expected=JSONObject()
+        for(key in fields)if(asset.has(key))expected.put(key,asset.get(key))
+        P.require(actual!=null && P.same(actual,expected),"REVOKED","Source evidence or memory rights changed; prepare a new snapshot")
     }
     /** Relationships are exact retained registry records, not inferred labels.
      * They stay separate from the owner-supplied grouping strings. */
