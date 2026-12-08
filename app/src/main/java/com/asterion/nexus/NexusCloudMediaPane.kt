@@ -807,7 +807,8 @@ private fun folderPreview(
                     reads++
                     client.requireScope(folder.scope)
                     val first=client.cachedDirectoryPage(parent,1,true)
-                        ?: if(allowNetwork)client.listPageCached(parent,1) else continue
+                        ?: if(allowNetwork)(client.cachedDirectoryPage(parent,1,true)
+                        ?:client.refreshDirectoryPage(parent,1)) else continue
                     val children=buildList<CloudMedia>{
                         for(index in 0 until first.length()){
                             val entry=first.optJSONObject(index)?:continue

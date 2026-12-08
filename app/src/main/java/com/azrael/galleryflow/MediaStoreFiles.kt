@@ -254,7 +254,6 @@ class MediaStoreFiles(private val context: Context, private val http: HttpClient
                         zip.closeEntry()
                     }
                     archive.inputStream().use{com.azrael.pixivdumpsync.ArchiveIntegrity.inspect(it,"ZIP",pages.size)}
-                    AdaptiveFileFormat.CBZ.verifyFile(archive)
                     checkActive()
                     val title=com.azrael.pixivdumpsync.NduTeraboxClient.safeFileName(gallery.title).take(100).ifBlank{"Illustrated book"}
                     val accepted=stage(StagedFile(archive,title+".zip","application/vnd.comicbook+zip",

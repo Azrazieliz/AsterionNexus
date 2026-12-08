@@ -320,7 +320,9 @@ class AutomationRecoveryWorker(
                 val workManager = WorkManager.getInstance(applicationContext)
                 fun activeWork() = workManager.getWorkInfosForUniqueWork(LibraryAutomationWorker.UNIQUE_WORK_NAME)
                     .get().any { !it.state.isFinished }
-                if (activeWork()) return@withAutomationAdmission Result.success()
+                if (activeWork()) return@withAutomationAdmission
+                    if(inputData.getBoolean(LibraryAutomationWorker.LIBRARY_DELTA_KEY,false))
+                        Result.retry() else Result.success()
                 val readiness = AutomationStartPolicy.decide(StandaloneRuntime.automationReadiness())
                 // A missing model must not masquerade as an empty library.
                 // Keep the periodic watchdog so a subsequently installed model
@@ -448,6 +450,7 @@ class LibraryAutomationWorker(
             // and cannot be mistaken for an analysed image or empty library.
             // The host importer resumes its own provider and Core cursors.
             val beforeCatalog = StandaloneRuntime.automationCheckpoint()
+            var catalogueContinuation=false
             // Each bounded continuation can advance an incomplete source
             // catalogue while the already indexed image work keeps running.
             // Provider/page and Core delta cursors prevent repeated prefix work.
@@ -480,6 +483,7 @@ class LibraryAutomationWorker(
                 // independent account failed. Process already indexed work;
                 // retain the incomplete catalogue as a separate dependency.
                 val catalogueComplete = preparation["ok"] == true
+                catalogueContinuation=!catalogueComplete&&preparation["continuation_ready"]==true
                 val remaining = StandaloneRuntime.countAutomationImages(forceAll,
                     failedOnly = beforeCatalog["failed_only"] == true,
                     afterImportedOrder = (beforeCatalog["cursor_order"] as? Number)?.toLong() ?: -1L,
@@ -539,6 +543,20 @@ class LibraryAutomationWorker(
 
             fun finishRun(): Result {
                 val cataloguePrepared = StandaloneRuntime.automationCheckpoint()["catalog_prepared"] == true
+                if(!cataloguePrepared&&catalogueContinuation){
+                    // Continue the exact retained metadata cursor now; a
+                    // bounded scan slice is not the end of automation.
+                    val next=OneTimeWorkRequestBuilder<LibraryAutomationWorker>()
+                        .setInputData(workDataOf(FORCE_ALL_KEY to forceAll,GENERATION_KEY to generation))
+                        .setBackoffCriteria(androidx.work.BackoffPolicy.EXPONENTIAL,30L,java.util.concurrent.TimeUnit.SECONDS)
+                        .build()
+                    if(!StandaloneRuntime.registerAutomationWork(generation){
+                        WorkManager.getInstance(applicationContext).enqueueUniqueWork(
+                            UNIQUE_WORK_NAME,ExistingWorkPolicy.APPEND_OR_REPLACE,next).result.get()
+                    })return Result.success()
+                    status("queued","Retained catalogue and image checkpoints saved; continuing incremental discovery.")
+                    return Result.success()
+                }
                 // Discovery must survive even a fully successful pass.
                 scheduleDeferredRecovery(generation)
                 val label = AutomationStartPolicy.finishStatus(total, processed, failed, skipped, cataloguePrepared)
@@ -570,7 +588,7 @@ class LibraryAutomationWorker(
                 status("queued", "Waiting for Android memory or thermal recovery. The next image is still pending.", imageId)
                 // Let the periodic watchdog re-admit a bounded work request
                 // rather than leaving a machine-imposed pause indefinitely.
-                return if (runAttemptCount >= MAX_AUTOMATION_RETRIES) Result.success() else Result.retry()
+                return Result.retry()
             }
             status("running", "Waiting for existing AI tasks to release memory before validation.")
             val backgroundIdle = withContext(Dispatchers.IO) {
@@ -583,27 +601,18 @@ class LibraryAutomationWorker(
                 status("queued", "AI memory is busy after 180 seconds. Waiting for model tasks to release; no artwork or saved checkpoint changed.")
                 Log.w("AsterionAutomation",
                     "ai_queue_busy_retry attempt=$runAttemptCount; keeping image cursor")
-                return if (runAttemptCount >= MAX_AUTOMATION_RETRIES) Result.success() else Result.retry()
+                return Result.retry()
             }
             if (checkpoint["probed"] != true) {
                 if (nativeResourcePressure()) return deferForResources(firstBatch.first().imageId)
                 status("running", "Checking image access before processing the first artwork.")
                 var probe = runInterruptible(Dispatchers.IO) { StandaloneRuntime.probeAutomationExecution(firstBatch.map { it.imageId }) }
                 if (probe["ready"] != true && probe["recoverable"] == true) {
-                    // For a huge library, a full remote rescan may take days. Do not
-                    // silently rescan 300K cloud files because 16 URIs are stale.
-                    if (total > MAX_AUTO_RESCAN_IMAGES) {
-                        probe = probe + mapOf(
-                            "message" to "No readable image in the probe sample. Rescan the affected library folders manually. Automatic whole-library rescanning is disabled above $MAX_AUTO_RESCAN_IMAGES images.",
-                        )
-                    } else {
-                        status("running", "Refreshing stale document access before inference.")
-                        val rescans = StandaloneRuntime.rescanEnabledFolders()
-                        if (rescans.any { it["ok"] == true }) {
-                            val fresh = StandaloneRuntime.automationImageBatch(forceAll, cursorOrder, cursorId, BATCH_SIZE)
-                            if (fresh.isNotEmpty()) probe = runInterruptible(Dispatchers.IO) { StandaloneRuntime.probeAutomationExecution(fresh.map { it.imageId }) }
-                        }
-                    }
+                    // Never restart a retained folder because an initial
+                    // sample is unavailable. Per-original checks and the
+                    // incremental catalogue own recovery.
+                    probe=probe+mapOf("message" to
+                        "Initial source sample unavailable; retained catalogue and per-original recovery continue.")
                 }
                 if (probe["ready"] == true) {
                     if (!StandaloneRuntime.markAutomationProbeComplete(generation)) return Result.success()
@@ -713,11 +722,11 @@ class LibraryAutomationWorker(
                     // accounts. Never mark an unread sibling file as attempted.
                     if (consecutiveSourceDeferrals >= 5) {
                         status("queued", "Five source reads were deferred. Continuing from the saved checkpoint after backoff.", imageId)
-                        return if (runAttemptCount >= MAX_AUTOMATION_RETRIES) Result.success() else Result.retry()
+                        return Result.retry()
                     }
                     if (consecutiveFailures >= 3) {
                         status("queued", "Three identical failures; continuing from the saved checkpoint after backoff: $lastFailureSignature", imageId)
-                        return if (runAttemptCount >= MAX_AUTOMATION_RETRIES) Result.success() else Result.retry()
+                        return Result.retry()
                     }
                     if (SystemClock.elapsedRealtime() - startedAt >= SOFT_TIME_SLICE_MS) break
                 }
@@ -903,6 +912,20 @@ class LibraryAutomationWorker(
                 DISCOVERY_WORK_NAME, ExistingWorkPolicy.KEEP, request,
             ).result.get()
         }
+        // A committed delta wakes automatic discovery independently of UI.
+        // A running batch keeps its generation; the wake retries until
+        // admission is possible, without starting a concurrent worker.
+        const val LIBRARY_DELTA_KEY="library_catalogue_delta"
+        private const val DELTA_WORK_NAME="asterion_library_automation_catalogue_delta"
+        fun requestLibraryDiscovery(context:Context){
+            val request=OneTimeWorkRequestBuilder<AutomationRecoveryWorker>()
+                .setInputData(workDataOf(LIBRARY_DELTA_KEY to true))
+                .setConstraints(Constraints.Builder().setRequiresBatteryNotLow(true).build())
+                .setInitialDelay(1,java.util.concurrent.TimeUnit.SECONDS)
+                .setBackoffCriteria(androidx.work.BackoffPolicy.EXPONENTIAL,10L,java.util.concurrent.TimeUnit.SECONDS)
+                .build()
+            WorkManager.getInstance(context).enqueueUniqueWork(DELTA_WORK_NAME,ExistingWorkPolicy.KEEP,request)
+        }
         private const val DISCOVERY_WORK_NAME = "asterion_library_automation_startup_discovery"
         private val automationExecutionGate = Mutex()
         const val UNIQUE_WORK_NAME = "asterion_library_automation"
@@ -915,6 +938,5 @@ class LibraryAutomationWorker(
         private const val BATCH_SIZE = 16
         private const val MAX_IMAGES_PER_WORKER = 12
         private const val SOFT_TIME_SLICE_MS = 3L * 60L * 1000L
-        private const val MAX_AUTO_RESCAN_IMAGES = 2_000
     }
 }

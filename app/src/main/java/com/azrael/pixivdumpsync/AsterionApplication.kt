@@ -15,6 +15,18 @@ class AsterionApplication:Application() {
         super.onCreate()
         CrashDiagnostics.install(this)
         if(Application.getProcessName()==packageName){
+            val handler=android.os.Handler(android.os.Looper.getMainLooper())
+            val wake=Runnable{
+                runCatching{com.ailm.android.workers.LibraryAutomationWorker.requestLibraryDiscovery(applicationContext)}
+                    .onFailure{Log.w("AsterionAutomation","Catalogue wake deferred",it)}
+            }
+            val observer=object:android.database.ContentObserver(handler){
+                override fun onChange(selfChange:Boolean){
+                    handler.removeCallbacks(wake);handler.postDelayed(wake,500L)
+                }
+            }
+            runCatching{contentResolver.registerContentObserver(
+                android.net.Uri.parse("content://"+packageName+".download-events/library-index"),false,observer)}
             // Warm presentation metadata concurrently with the first real
             // library query, not behind a second gallery loading screen.
             kotlin.concurrent.thread(name="nexus-gallery-geometry",isDaemon=true){

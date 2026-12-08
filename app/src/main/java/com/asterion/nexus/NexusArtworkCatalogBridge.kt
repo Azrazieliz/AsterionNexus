@@ -35,6 +35,7 @@ object NexusArtworkCatalogBridge {
         var completed = 0L
         var generation = 0L
         var lastSaved = 0L
+        var continuationReady=false
         val failures = mutableListOf<String>()
         fun save(status: String, force: Boolean = false, error: String = "") {
             val now = System.currentTimeMillis()
@@ -62,6 +63,7 @@ object NexusArtworkCatalogBridge {
                     runCatching { client.requireScope(account); true }.getOrDefault(false)
                 FgTeraboxSearchIndex(context, client, account, null).use { index ->
                     val slice = index.prepareArtworkCatalogSlice { allowed() }
+                    continuationReady=continuationReady||slice.continuationReady
                     val snapshot = slice.generation
                     if(snapshot<=0){
                         failures += slice.reason.ifBlank { "No committed cloud metadata yet" }
@@ -111,6 +113,7 @@ object NexusArtworkCatalogBridge {
                         }){
                         completed++
                     }else{
+                        continuationReady=continuationReady||(!exhausted&&pages>0)
                         failures += slice.reason.ifBlank {
                             if(!exhausted&&pages>0)"Committed artwork metadata intake checkpoint retained; more rows remain"
                             else "Catalogue changed during intake; reconciliation pending"
@@ -135,7 +138,8 @@ object NexusArtworkCatalogBridge {
             if (!keepGoing()) throw InterruptedIOException("Catalogue preparation interrupted")
             val complete = failures.isEmpty()
             save(if (complete) "completed" else "partial", true, failures.distinct().joinToString(","))
-            mapOf("ok" to complete, "status" to if (complete) "catalogue_prepared" else "catalogue_partial",
+            mapOf("ok" to complete, "continuation_ready" to (!complete&&continuationReady),
+                "status" to if (complete) "catalogue_prepared" else "catalogue_partial",
                 "registered" to registered, "changed" to changed, "excluded" to excluded,
                 "conflicts" to conflicts, "accounts" to completed, "failed_accounts" to failures.size,
                 "message" to when {

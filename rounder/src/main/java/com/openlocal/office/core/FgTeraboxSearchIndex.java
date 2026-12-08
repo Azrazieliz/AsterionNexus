@@ -486,8 +486,14 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
         android.util.Log.i("FG_CLOUD_SEARCH","Pending directory metadata checks complete");
         return true;
     }
+    private void notifyCatalogueChanged(){
+        try{context.getContentResolver().notifyChange(
+            android.net.Uri.parse("content://"+context.getPackageName()+".download-events/library-index"),null);}
+        catch(Exception unavailable){android.util.Log.d("FG_CLOUD_SEARCH","Catalogue notification deferred");}
+    }
     private void writePage(SQLiteDatabase db,String scope,int generation,Task task,JSONArray rows)
             throws Exception {
+        boolean revisionChanged=false;
         db.beginTransactionNonExclusive();
         try{
             // A local rename/delete or another committed page may have
@@ -610,7 +616,9 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
                 new Object[]{inserted,deferredPageMessage(db,scope,generation),scope,generation});
             metrics(db,scope,inserted,changed,unchanged,0);
             db.setTransactionSuccessful();
+            revisionChanged=revision>=0;
         }finally{db.endTransaction();}
+        if(revisionChanged)notifyCatalogueChanged();
     }
     /** Complete the existing resumable metadata scan under its usual account
      * lease. Only directory listing metadata is fetched; never open media. */
@@ -641,8 +649,10 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
         public final boolean complete;
         public final String reason;
         public final long revision;
-        ArtworkCatalogSlice(int generation,boolean complete,String reason,long revision){
+        public final boolean continuationReady;
+        ArtworkCatalogSlice(int generation,boolean complete,String reason,long revision,boolean continuationReady){
             this.generation=generation;this.complete=complete;this.reason=reason;this.revision=revision;
+            this.continuationReady=continuationReady;
         }
     }
     private static String safeCatalogFailure(Exception error){
@@ -688,7 +698,11 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
             int generation=current.building>0?current.building:current.active;
             boolean complete=current.completedAt>0&&current.active>0&&current.building==0&&current.error.isEmpty();
             if(!complete&&!current.error.isEmpty())reason=current.error;
-            return new ArtworkCatalogSlice(generation,complete,complete?"":reason,current.intakeRevision);
+            PendingStatus pending=pendingStatus(getReadableDatabase(),scope,current.building);
+            long now=System.currentTimeMillis();
+            boolean continuationReady=!complete&&acquired&&pending.count>0&&
+                pending.nextRetry<=now&&current.scanRetryAt<=now;
+            return new ArtworkCatalogSlice(generation,complete,complete?"":reason,current.intakeRevision,continuationReady);
         }finally{if(acquired)lease.unlock();}
     }
     public boolean artworkCatalogComplete(int generation)throws java.io.IOException{
@@ -1095,6 +1109,7 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
             cloud.requireScope(scope);
             db.setTransactionSuccessful();
         }finally{db.endTransaction();}
+        if(inserted+changed>0)notifyCatalogueChanged();
         return inserted+changed;
     }
     /** One private indexed lookup per page, never one SQLite query per image. */
@@ -1563,6 +1578,7 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
                 throw new java.io.InterruptedIOException("Catalogue verification interrupted");
             FgTeraboxClient.PathPresence presence=scoped.probePathPresence(scope,candidate.path);
             scoped.requireScope(scope);
+            boolean removed=false;
             db.beginTransactionNonExclusive();
             try{
                 if(state(db,scope).active!=gen){db.setTransactionSuccessful();return;}
@@ -1576,6 +1592,7 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
                         // This changes only local metadata and emits a
                         // history event. Never deletes a provider file.
                         retireLocation(db,scope,gen,candidate.path);
+                        removed=true;
                     }else if(presence==FgTeraboxClient.PathPresence.PRESENT){
                         db.delete("suspect_locations","scope=? AND generation=? AND path=? AND source_revision=?",args);
                     }else{
@@ -1587,6 +1604,7 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
                 }
                 db.setTransactionSuccessful();
             }finally{db.endTransaction();}
+            if(removed)notifyCatalogueChanged();
         }
     }
 
@@ -1631,6 +1649,7 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
             }
             db.setTransactionSuccessful();
         }finally{db.endTransaction();}
+        notifyCatalogueChanged();
     }
     /** Update cloud folder descendants without leaving old indexed paths behind. */
     public void noteMoved(String expectedScope,String oldPath,String newPath){
@@ -1709,6 +1728,7 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
             if(!parentPath(oldPath).equals(parent))invalidateDirectory(db,expectedScope,gen,parent);
             db.setTransactionSuccessful();
         }finally{db.endTransaction();}
+        notifyCatalogueChanged();
     }
     @Override public synchronized void close(){
         closed=true;
