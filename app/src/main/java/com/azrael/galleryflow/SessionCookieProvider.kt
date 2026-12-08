@@ -22,13 +22,16 @@ class SessionCookieProvider:ContentProvider() {
 
     override fun call(method:String,arg:String?,extras:Bundle?):Bundle? {
         if(method !in setOf("read_site_cookie","read_site_html",
-                "is_site_connected","resolve_archivebate_selected"))
+                "is_site_connected","is_site_disconnected","resolve_archivebate_selected"))
             return super.call(method,arg,extras)
         if(Binder.getCallingUid()!=Process.myUid())
             throw SecurityException("Cross-application session access denied")
         val ctx=context?:return Bundle()
         val url=arg.orEmpty()
         if(!SiteSession.validLoginUrl(url))return Bundle()
+        if(method=="is_site_disconnected")return Bundle().apply{
+            putBoolean("disconnected",SiteSession.explicitlyDisconnected(ctx,url))
+        }
         val connected=SiteSession.bound(ctx,url)
         if(method=="is_site_connected")return Bundle().apply{
             putBoolean("connected",connected)

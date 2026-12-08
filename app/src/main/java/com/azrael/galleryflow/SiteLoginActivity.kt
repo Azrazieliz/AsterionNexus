@@ -72,14 +72,35 @@ object SiteSession {
             cookie(url)?.split(';')?.any{it.trim().startsWith("auth_token=")}==true
         else true // Accessible browser session saved; cookies are optional.
     }
+    /** Explicit revocation differs from an anonymous/never-connected site.
+     * Keep the owner's browser cookies untouched, but prevent a revoked
+     * source's preview request from reusing those credentials. */
+    fun explicitlyDisconnected(context:Context,url:String):Boolean{
+        if(!validLoginUrl(url))return false
+        if(android.app.Application.getProcessName()!=context.packageName){
+            return context.contentResolver.call(
+                Uri.parse("content://"+context.packageName+".session-cookies"),
+                "is_site_disconnected",url,null)?.getBoolean("disconnected")
+                ?:throw IllegalStateException("Session authority unavailable")
+        }
+        return context.getSharedPreferences(PREFS,Context.MODE_PRIVATE)
+            .getBoolean("disconnected:"+host(url),false)
+    }
     fun save(context:Context,url:String){
         require(validLoginUrl(url))
-        context.getSharedPreferences(PREFS,Context.MODE_PRIVATE).edit()
-            .putBoolean(host(url),true).apply()
+        check(context.getSharedPreferences(PREFS,Context.MODE_PRIVATE).edit()
+            .putBoolean(host(url),true).remove("disconnected:"+host(url)).commit()){
+            "Website connection could not be saved"
+        }
+        com.azrael.pixivdumpsync.DownloadStateSignals.previewAccessChanged(context)
     }
     fun disconnect(context:Context,url:String) {
-        context.getSharedPreferences(PREFS,Context.MODE_PRIVATE).edit()
-            .remove(host(url)).apply()
+        require(validLoginUrl(url))
+        check(context.getSharedPreferences(PREFS,Context.MODE_PRIVATE).edit()
+            .remove(host(url)).putBoolean("disconnected:"+host(url),true).commit()){
+            "Website connection could not be revoked"
+        }
+        com.azrael.pixivdumpsync.DownloadStateSignals.previewAccessChanged(context)
     }
 }
 

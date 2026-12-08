@@ -35,6 +35,12 @@ internal object AcquisitionPreviewCache {
         require(origin(url).isNotBlank()||origin(publisher).isNotBlank()){ "Invalid preview source" }
         val sites=listOf(publisher,url).filter{SiteSession.validLoginUrl(it)}
             .distinctBy{origin(it)}
+        // A disconnected publisher may still have browser-owned cookies
+        // in Android storage. They are not permission to display another
+        // account's retained or freshly fetched authenticated preview.
+        require(sites.none{SiteSession.explicitlyDisconnected(context,it)}){
+            "Preview source disconnected"
+        }
         val scopes=sites.map{site->
             val connected=SiteSession.bound(context,site)
             val cookie=SiteSession.cookie(context,site)

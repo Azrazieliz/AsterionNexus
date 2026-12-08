@@ -22,6 +22,16 @@ internal object DownloadStateSignals {
     fun catalogUri(context:Context):Uri =
         Uri.parse("content://"+context.packageName+".download-events/catalog")
 
+    // Account revisions must invalidate attached preview bindings even
+    // when an unchanged card URL would otherwise reuse its READY bitmap.
+    fun previewAccessUri(context:Context):Uri =
+        Uri.parse("content://"+context.packageName+".download-events/preview-access")
+
+    fun previewAccessChanged(context:Context){
+        ViewPreviewRequests.invalidateAccess()
+        runCatching{context.contentResolver.notifyChange(previewAccessUri(context),null)}
+    }
+
     fun catalogChanged(context:Context){
         runCatching {
             context.contentResolver.notifyChange(catalogUri(context),null)

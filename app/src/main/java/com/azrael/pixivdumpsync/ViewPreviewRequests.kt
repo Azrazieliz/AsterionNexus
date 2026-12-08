@@ -16,6 +16,40 @@ import java.util.concurrent.atomic.AtomicLong
  * again. The same key cannot accidentally deliver a previous generation. */
 internal object ViewPreviewRequests {
     private val main=Handler(Looper.getMainLooper())
+    private val accessEpoch=AtomicLong()
+    private val attached=java.util.WeakHashMap<Binding,Unit>()
+    private var observing:android.content.Context?=null
+    private val refreshAttached=Runnable{
+        attached.keys.toList().forEach{it.refreshAccess()}
+    }
+    private val observer=object:android.database.ContentObserver(main){
+        override fun onChange(selfChange:Boolean){invalidateAccess()}
+    }
+
+    /** Invalidate the worker ticket immediately; then clear and revalidate
+     * only attached views on the main thread. No raw session data leaves
+     * the session owner, and no global derived-cache purge is required. */
+    fun invalidateAccess(){
+        accessEpoch.incrementAndGet()
+        main.removeCallbacks(refreshAttached)
+        main.post(refreshAttached)
+    }
+    private fun attach(binding:Binding,context:android.content.Context){
+        attached[binding]=Unit
+        if(observing==null){
+            val app=context.applicationContext
+            if(runCatching{app.contentResolver.registerContentObserver(
+                DownloadStateSignals.previewAccessUri(app),false,observer)}.isSuccess)observing=app
+        }
+    }
+    private fun unregister(binding:Binding){
+        attached.remove(binding)
+        if(attached.isEmpty()){
+            observing?.let{app->runCatching{app.contentResolver.unregisterContentObserver(observer)}}
+            observing=null
+        }
+    }
+
     private class Binding(
         image:ImageView,val key:String,val executor:ThreadPoolExecutor,
         var callback:((RemotePreviewState)->Unit)?,
@@ -29,8 +63,9 @@ internal object ViewPreviewRequests {
         private var retry:Runnable?=null
         private var state=RemotePreviewState.LOADING
         private var completedAt=0L
+        @Volatile private var admittedEpoch=accessEpoch.get()
         private fun valid(ticket:Long):Boolean{
-            if(ticket!=generation.get()||Thread.currentThread().isInterrupted)return false
+            if(ticket!=generation.get()||admittedEpoch!=accessEpoch.get()||Thread.currentThread().isInterrupted)return false
             val v=target.get()?:return false
             return v.getTag(R.id.nexus_preview_request)===this&&v.tag==key&&v.isAttachedToWindow
         }
@@ -51,6 +86,7 @@ internal object ViewPreviewRequests {
             executor.purge()
         }
         fun detach(){
+            unregister(this)
             cancel()
             target.get()?.removeOnAttachStateChangeListener(this)
             callback=null
@@ -58,13 +94,21 @@ internal object ViewPreviewRequests {
         fun update(next:((RemotePreviewState)->Unit)?){
             callback=next
             val v=target.get()?:return
-            if(v.isAttachedToWindow&&state==RemotePreviewState.UNAVAILABLE&&
-                android.os.SystemClock.elapsedRealtime()-completedAt>15_000L)start()
+            if(v.isAttachedToWindow&&(admittedEpoch!=accessEpoch.get()||
+                state==RemotePreviewState.UNAVAILABLE&&
+                android.os.SystemClock.elapsedRealtime()-completedAt>15_000L))start()
             else callback?.invoke(state)
+        }
+        fun refreshAccess(){
+            val v=target.get()?:return
+            if(v.isAttachedToWindow&&v.getTag(R.id.nexus_preview_request)===this&&v.tag==key&&
+                admittedEpoch!=accessEpoch.get())start()
         }
         fun start(){
             cancel()
             val v=target.get()?:return
+            attach(this,v.context)
+            admittedEpoch=accessEpoch.get()
             val ticket=generation.get()
             if(!valid(ticket))return
             state=RemotePreviewState.LOADING
@@ -89,6 +133,7 @@ internal object ViewPreviewRequests {
         }
         override fun onViewAttachedToWindow(v:View){start()}
         override fun onViewDetachedFromWindow(v:View){
+            unregister(this)
             cancel()
             if(v.getTag(R.id.nexus_preview_request)===this&&v.tag==key){
                 placeholder(v as ImageView);state=RemotePreviewState.LOADING

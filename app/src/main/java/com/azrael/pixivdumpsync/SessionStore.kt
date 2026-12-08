@@ -52,6 +52,7 @@ object SessionStore {
         db.setPublicationSetting("account",pixivUserIdFromCookie(context).orEmpty())
         db.setPublicationSetting("authorized",if(verified)"1" else "0")
         }}
+        DownloadStateSignals.previewAccessChanged(context)
     }
 
     fun markVerified(context: Context) {
@@ -63,6 +64,7 @@ object SessionStore {
         db.setPublicationSetting("account",pixivUserIdFromCookie(context).orEmpty())
         db.setPublicationSetting("authorized","1")
         }}
+        DownloadStateSignals.previewAccessChanged(context)
     }
 
     fun clearCookie(context: Context) {
@@ -76,6 +78,7 @@ object SessionStore {
             .commit()){"Pixiv logout could not be saved"}
         db.setPublicationSetting("account","")
         }}
+        DownloadStateSignals.previewAccessChanged(context)
     }
 
     fun cookie(context: Context): String? =
