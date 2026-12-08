@@ -89,7 +89,7 @@
     if(!recognized)throw Error("Following page did not contain timeline instructions");
     const count=Number(target.legacy?.friends_count);
     return {account:id,owner:name,cursor:desc.cursor,path:desc.path,
-      users:Array.from(users.values()),next:bottom||"",
+      users:Array.from(users.entries(),([id,handle])=>({id,handle})),next:bottom||"",
       terminal:terminated||bottom===null||bottom==="",
       total:Number.isInteger(count)&&count>=0?count:null};
   }

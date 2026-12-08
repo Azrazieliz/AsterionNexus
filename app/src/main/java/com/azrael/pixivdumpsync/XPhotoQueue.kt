@@ -15,7 +15,24 @@ data class XSourceRecord(
 data class XPhotoTask(val id:Long,val source:String,val photo:String,val state:String,
     val saved:String?,val attempts:Int,val error:String?,val updated:Long=0L)
 
-class XPhotoQueue(private val context:Context):SQLiteOpenHelper(context,"asterion_x_photos.sqlite",null,6) {
+internal data class XFollowedIdentity(val id:String,val handle:String)
+internal data class XFollowingPageReceipt(val count:Int,val added:Int,val next:String,val total:Int?,
+    val exhausted:Boolean,val complete:Boolean)
+
+class XPhotoQueue(private val context:Context):SQLiteOpenHelper(context,"asterion_x_photos.sqlite",null,7) {
+    private fun createFollowingJournal(db:SQLiteDatabase){
+        db.execSQL("CREATE INDEX IF NOT EXISTS x_sources_handle_lookup ON sources(lower(handle))")
+        db.execSQL("""CREATE TABLE IF NOT EXISTS following_import(
+            account TEXT PRIMARY KEY, owner TEXT NOT NULL, first_digest TEXT NOT NULL,
+            next_cursor TEXT NOT NULL, declared_total INTEGER, observed INTEGER NOT NULL,
+            newly_added INTEGER NOT NULL)""")
+        db.execSQL("""CREATE TABLE IF NOT EXISTS following_seen(
+            account TEXT NOT NULL, user_id TEXT NOT NULL, handle TEXT NOT NULL,
+            PRIMARY KEY(account,user_id)) WITHOUT ROWID""")
+        db.execSQL("""CREATE TABLE IF NOT EXISTS following_cursors(
+            account TEXT NOT NULL, cursor TEXT NOT NULL,
+            PRIMARY KEY(account,cursor)) WITHOUT ROWID""")
+    }
     override fun onCreate(db:SQLiteDatabase){
         db.execSQL("""CREATE TABLE sources(
             url TEXT PRIMARY KEY, handle TEXT, cursor TEXT,
@@ -32,6 +49,7 @@ class XPhotoQueue(private val context:Context):SQLiteOpenHelper(context,"asterio
             saved_uri TEXT, publication_scope TEXT, acquisition_modes INTEGER NOT NULL DEFAULT 0, automatic INTEGER NOT NULL DEFAULT 1, attempts INTEGER NOT NULL DEFAULT 0,
             error TEXT, updated INTEGER NOT NULL DEFAULT 0)""")
         db.execSQL("CREATE INDEX photo_queue_idx ON photos(status,id)")
+        createFollowingJournal(db)
     }
     override fun onUpgrade(db:SQLiteDatabase,oldVersion:Int,newVersion:Int){
         if(oldVersion<2){
@@ -42,6 +60,7 @@ class XPhotoQueue(private val context:Context):SQLiteOpenHelper(context,"asterio
         if(oldVersion<4)db.execSQL("ALTER TABLE photos ADD COLUMN publication_scope TEXT")
         if(oldVersion<5)db.execSQL("ALTER TABLE photos ADD COLUMN acquisition_modes INTEGER NOT NULL DEFAULT 0")
         if(oldVersion<6)db.execSQL("ALTER TABLE photos ADD COLUMN automatic INTEGER NOT NULL DEFAULT 1")
+        if(oldVersion<7)createFollowingJournal(db)
         if(oldVersion<3){
             // Owner-confirmed false-positive X import from the previous
             // recommendations-blind importer. Preserve completed originals,
@@ -81,6 +100,83 @@ class XPhotoQueue(private val context:Context):SQLiteOpenHelper(context,"asterio
                 .count{addSource("https://x.com/"+it)}
             db.setTransactionSuccessful()
             return count
+        }finally{db.endTransaction()}
+    }
+    private data class FollowingState(val owner:String,val first:String,val next:String,val total:Int?,
+        val observed:Int,val added:Int)
+    private fun followingState(db:SQLiteDatabase,account:String):FollowingState?=
+        db.rawQuery("SELECT owner,first_digest,next_cursor,declared_total,observed,newly_added FROM following_import WHERE account=?",
+            arrayOf(account)).use{c->if(!c.moveToFirst())null else FollowingState(c.getString(0),c.getString(1),
+                c.getString(2),if(c.isNull(3))null else c.getInt(3),c.getInt(4),c.getInt(5))}
+    private fun clearFollowingJournal(db:SQLiteDatabase,account:String){
+        for(table in listOf("following_seen","following_cursors","following_import"))
+            db.delete(table,"account=?",arrayOf(account))
+    }
+
+    /** The actual subscriptions, numeric identity observations, consumed
+     * cursor and next cursor commit together. No full seen-list serialization
+     * per page and no unbounded in-memory accumulated handle set. */
+    internal fun commitFollowingPage(account:String,owner:String,firstDigest:String,cursor:String,
+        users:List<XFollowedIdentity>,next:String,terminal:Boolean,total:Int?):XFollowingPageReceipt{
+        require(account.matches(Regex("[0-9]+"))&&XFollowingImportPolicy.isFollowedAccount(owner,true))
+        require(firstDigest.matches(Regex("[0-9a-f]{64}"))&&cursor.length<=8192&&next.length<=8192)
+        require(users.size<=2048&&users.map{it.id}.distinct().size==users.size&&users.all{
+            it.id.matches(Regex("[0-9]+"))&&XFollowingImportPolicy.isFollowedAccount(it.handle,true)
+        })
+        require(total==null||total>=0)
+        val db=writableDatabase
+        db.beginTransactionNonExclusive()
+        try{
+            val old=followingState(db,account)
+            if(cursor.isEmpty()&&old!=null&&old.owner.equals(owner,true)&&old.first==firstDigest&&
+                old.next.isNotEmpty()){
+                // The first page revalidates the exact previously retained
+                // request. Its continuation was already committed atomically.
+                val receipt=XFollowingPageReceipt(old.observed,old.added,old.next,old.total,false,false)
+                db.setTransactionSuccessful()
+                return receipt
+            }
+            if(cursor.isEmpty())clearFollowingJournal(db,account)
+            else require(old!=null&&old.owner.equals(owner,true)&&old.first==firstDigest&&old.next==cursor){
+                "Following continuation no longer matches the retained import"
+            }
+            val prior=if(cursor.isEmpty())null else old
+            val known=prior?.total?:total
+            require(prior?.total==null||total==null||prior.total==total){"Following count changed; reopen the authenticated list"}
+            if(!terminal){
+                require(next.isNotEmpty()&&next!=cursor){"Following continuation did not advance"}
+                val repeated=db.rawQuery("SELECT 1 FROM following_cursors WHERE account=? AND cursor=?",
+                    arrayOf(account,next)).use{it.moveToFirst()}
+                require(!repeated){"Following continuation repeated a retained page"}
+            }
+            var observed=prior?.observed?:0
+            var added=prior?.added?:0
+            for(user in users){
+                val row=ContentValues().apply{put("account",account);put("user_id",user.id);put("handle",user.handle)}
+                if(db.insertWithOnConflict("following_seen",null,row,SQLiteDatabase.CONFLICT_IGNORE)>=0)
+                    observed=Math.addExact(observed,1)
+                else db.update("following_seen",ContentValues().apply{put("handle",user.handle)},
+                    "account=? AND user_id=?",arrayOf(account,user.id))
+                if(addSource("https://x.com/"+user.handle))added=Math.addExact(added,1)
+            }
+            if(cursor.isNotEmpty()){
+                db.insertOrThrow("following_cursors",null,ContentValues().apply{put("account",account);put("cursor",cursor)})
+            }
+            val complete=terminal&&(known==null||observed==known)
+            if(complete)clearFollowingJournal(db,account)
+            else{
+                val state=ContentValues().apply{
+                    put("account",account);put("owner",owner);put("first_digest",firstDigest)
+                    put("next_cursor",if(terminal)"" else next)
+                    if(known==null)putNull("declared_total")else put("declared_total",known)
+                    put("observed",observed);put("newly_added",added)
+                }
+                check(db.insertWithOnConflict("following_import",null,state,SQLiteDatabase.CONFLICT_REPLACE)>=0){
+                    "Unable to retain Following continuation"
+                }
+            }
+            db.setTransactionSuccessful()
+            return XFollowingPageReceipt(observed,added,if(terminal)"" else next,known,terminal,complete)
         }finally{db.endTransaction()}
     }
     fun allSources():List<XSourceRecord> {

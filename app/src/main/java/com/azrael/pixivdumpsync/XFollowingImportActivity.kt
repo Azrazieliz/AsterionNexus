@@ -12,7 +12,6 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
-import org.json.JSONArray
 import org.json.JSONObject
 import java.security.MessageDigest
 import java.util.concurrent.Executors
@@ -38,13 +37,9 @@ class XFollowingImportActivity:Activity(){
     private var account=""
     private var requested=""
     private var firstDigest=""
-    private var declaredTotal:Int?=null
-    private val seen=linkedSetOf<String>()
-    private val consumed=linkedSetOf<String>()
+    private var observed=0
     private var newlySaved=0
     private var sentNext=false
-    private val checkpointKey="verified_following_progress_v2"
-    private val prefs by lazy{getPreferences(MODE_PRIVATE)}
     private var script:androidx.webkit.ScriptHandler?=null
 
     private fun allowed(value:String):Boolean{
@@ -93,8 +88,8 @@ class XFollowingImportActivity:Activity(){
                     generation++
                     evaluating=false
                     if(!writing){
-                        account="";requested="";firstDigest="";declaredTotal=null
-                        seen.clear();consumed.clear();newlySaved=0;sentNext=false
+                        account="";requested="";firstDigest=""
+                        observed=0;newlySaved=0;sentNext=false
                     }
                 }
             }
@@ -124,8 +119,8 @@ class XFollowingImportActivity:Activity(){
         if(writing||isDestroyed||isFinishing||script==null)return
         generation++
         finished=false;stopped=false;evaluating=false
-        owner="";account="";requested="";firstDigest="";declaredTotal=null
-        seen.clear();consumed.clear();newlySaved=0;sentNext=false
+        owner="";account="";requested="";firstDigest=""
+        observed=0;newlySaved=0;sentNext=false
         browser.stopLoading()
         label("Checking the signed-in X account")
         browser.loadUrl("https://x.com/home")
@@ -154,7 +149,7 @@ class XFollowingImportActivity:Activity(){
     private fun fail(message:String){
         stopped=true
         browser.evaluateJavascript("window.__nexusFollowingReader?.stop()",null)
-        label(message+" · "+seen.size+" accounts retained. Retry to continue.")
+        label(message+" · "+observed+" accounts observed in this import. Committed subscriptions remain saved. Retry to continue.")
         retry.isEnabled=true
     }
 
@@ -217,7 +212,7 @@ class XFollowingImportActivity:Activity(){
                 if(!sentNext)requestNext(requested)
                 else fail("Following continuation returned no verified page")
             }
-            if(seen.isEmpty()&&!stopped)label("Reading verified Following list for @"+owner)
+            if(observed==0&&!stopped)label("Reading verified Following list for @"+owner)
             return
         }
         acceptPage(page)
@@ -227,11 +222,6 @@ class XFollowingImportActivity:Activity(){
         if(stopped||finished||!active||cursor.isEmpty())return
         sentNext=true
         browser.evaluateJavascript("window.__nexusFollowingReader?.next("+JSONObject.quote(cursor)+")",null)
-    }
-
-    private fun strings(array:JSONArray?):List<String>{
-        if(array==null)return emptyList()
-        return (0 until array.length()).map{array.getString(it)}
     }
 
     private fun acceptPage(page:JSONObject){
@@ -245,86 +235,54 @@ class XFollowingImportActivity:Activity(){
             fail("Following page identity changed");return
         }
         val users=runCatching{
-            strings(page.getJSONArray("users")).map{canonical(it)}.also{list->
-                require(list.all(::validHandle))
-            }.distinct()
+            val array=page.getJSONArray("users")
+            require(array.length()<=2048)
+            (0 until array.length()).map{i->
+                val user=array.getJSONObject(i)
+                XFollowedIdentity(user.getString("id"),canonical(user.getString("handle")))
+            }.also{list->require(list.map{it.id}.distinct().size==list.size&&list.all{
+                it.id.matches(Regex("[0-9]+"))&&validHandle(it.handle)
+            })}
         }.getOrElse{fail("Following page contains invalid account identities");return}
         account=id
         val next=page.optString("next")
         val terminal=page.optBoolean("terminal",false)
         val count=page.optInt("total",-1).takeIf{it>=0}
-        if(count!=null)declaredTotal=count
-        var continuation=next
-        var exhausted=terminal
-        if(requested.isEmpty()){
-            firstDigest=hash(account+"|"+users.joinToString(",")+"|"+next)
-            val old=runCatching{JSONObject(prefs.getString(checkpointKey,"").orEmpty())}.getOrNull()
-            if(old!=null&&old.optString("account")==account&&old.optString("owner").equals(owner,true)&&
-                old.optString("first")==firstDigest){
-                val retained=runCatching{strings(old.optJSONArray("seen")).filter(::validHandle)}.getOrDefault(emptyList())
-                seen.addAll(retained)
-                consumed.addAll(strings(old.optJSONArray("consumed")))
-                val resume=old.optString("next")
-                if(resume.isNotEmpty()){
-                    continuation=resume;exhausted=false
-                }
-            }
-        }
-        if(!exhausted&&(continuation.isEmpty()||continuation==requested||continuation in consumed)){
-            fail("Following continuation did not advance");return
-        }
+        if(requested.isEmpty())firstDigest=hash(account+"|"+canonical(owner)+"|"+
+            users.joinToString(","){it.id+":"+it.handle}+"|"+next+"|"+terminal+"|"+count)
         writing=true
         retry.isEnabled=false
         val token=generation
         val pageCursor=requested
-        val before=seen.toSet()
-        val accumulated=LinkedHashSet(before).apply{addAll(users)}
-        val history=LinkedHashSet(consumed).apply{if(pageCursor.isNotEmpty())add(pageCursor)}
         val sessionOwner=owner
         val sessionAccount=account
         val signature=firstDigest
-        val total=declaredTotal
         val app=applicationContext
         writer.execute{
             val result=runCatching{
-                val added=XPhotoQueue(app).use{it.mergeFollowedPage(users)}
-                // Commit the resume cursor only after the actual rows have
-                // reached SQLite. A crash between writes is idempotent.
-                val complete=exhausted&&(total==null||accumulated.size==total)
-                val edit=prefs.edit()
-                if(complete)edit.remove(checkpointKey)
-                else edit.putString(checkpointKey,JSONObject()
-                    .put("account",sessionAccount).put("owner",sessionOwner)
-                    .put("first",signature).put("next",if(exhausted)"" else continuation)
-                    .put("seen",JSONArray(accumulated.toList()))
-                    .put("consumed",JSONArray(history.toList())).toString())
-                check(edit.commit()){"Could not save import continuation"}
-                added to complete
+                XPhotoQueue(app).use{queue->queue.commitFollowingPage(sessionAccount,sessionOwner,
+                    signature,pageCursor,users,next,terminal,count)}
             }
             runOnUiThread{
                 writing=false
                 if(isDestroyed||isFinishing)return@runOnUiThread
                 retry.isEnabled=true
-                if(token!=generation){
-                    fail("Following page changed");return@runOnUiThread
-                }
+                if(token!=generation){fail("Following page changed");return@runOnUiThread}
                 result.onFailure{fail(it.message?:"Could not save accounts")}
-                    .onSuccess{(added,complete)->
-                        newlySaved+=added
-                        seen.clear();seen.addAll(accumulated)
-                        consumed.clear();consumed.addAll(history)
+                    .onSuccess{receipt->
+                        observed=receipt.count;newlySaved=receipt.added
                         browser.evaluateJavascript("window.__nexusFollowingReader?.acknowledge("+JSONObject.quote(pageCursor)+")",null)
                         if(stopped)return@onSuccess
-                        if(exhausted){
-                            if(complete){
+                        if(receipt.exhausted){
+                            if(receipt.complete){
                                 finished=true
-                                label("Imported "+seen.size+" followed accounts · "+newlySaved+" new")
+                                label("Imported "+observed+" followed accounts · "+newlySaved+" new")
                                 runCatching{XPhotoScheduler.ensure(app)}
                                 stop.text="Done"
                             }else fail("Following ended before its reported account count")
                         }else{
-                            requested=continuation;sentNext=false
-                            label("Saved "+seen.size+(total?.let{" / "+it}?:"")+" followed accounts · "+newlySaved+" new")
+                            requested=receipt.next;sentNext=false
+                            label("Saved "+observed+(receipt.total?.let{" / "+it}?:"")+" followed accounts · "+newlySaved+" new")
                             requestNext(requested)
                         }
                     }
