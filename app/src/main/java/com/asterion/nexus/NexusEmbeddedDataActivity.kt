@@ -11,6 +11,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
@@ -32,6 +33,45 @@ class NexusEmbeddedDataActivity:ComponentActivity(){
         var scopes by remember{mutableStateOf<List<NexusCorpusConsent.Scope>>(emptyList())}
         var preparations by remember{mutableStateOf<List<JSONObject>>(emptyList())}
         var pins by remember{mutableStateOf<List<JSONObject>>(emptyList())}
+        var nativeJobs by remember{mutableStateOf<List<JSONObject>>(emptyList())}
+        var chooseSource by remember{mutableStateOf<NexusCorpusConsent.Scope?>(null)}
+        var selectedTypes by remember{mutableStateOf(setOf("image/*"))}
+        val mediaTypes=linkedMapOf("image/*" to "Images","video/*" to "Video",
+            "audio/*" to "Audio","model/*" to "3D models","application/*" to "Packages and documents","text/*" to "Text")
+        LaunchedEffect(Unit){
+            while(true){
+                nativeJobs=withContext(Dispatchers.IO){NexusNativePreparation.records(applicationContext)}
+                delay(2000)
+            }
+        }
+        chooseSource?.let{scope->
+            AlertDialog(onDismissRequest={chooseSource=null},
+                title={Text("Prepare acquisition evidence")},
+                text={
+                    Column{
+                        Text("Ordinary Library reading already works without this preparation. This explicitly prepares a verified evidence population for future native acquisition; it does not train or run intelligence.")
+                        mediaTypes.forEach{(mime,label)->
+                            Row{
+                                Checkbox(checked=mime in selectedTypes,onCheckedChange={checked->
+                                    selectedTypes=if(checked)selectedTypes+mime else selectedTypes-mime
+                                })
+                                Text(label,Modifier.padding(top=12.dp))
+                            }
+                        }
+                    }
+                },
+                confirmButton={TextButton(enabled=selectedTypes.isNotEmpty(),onClick={
+                    val policy=selectedTypes.toList()
+                    chooseSource=null
+                    jobs.launch{
+                        try{
+                            withContext(Dispatchers.IO){NexusNativePreparation.start(applicationContext,scope.id,policy)}
+                            nativeJobs=withContext(Dispatchers.IO){NexusNativePreparation.records(applicationContext)}
+                        }catch(e:Exception){error=e.message?:"Acquisition preparation unavailable"}
+                    }
+                }){Text("Prepare")}},
+                dismissButton={TextButton(onClick={chooseSource=null}){Text("Cancel")}})
+        }
         suspend fun refresh(){
             val result=withContext(Dispatchers.IO){
                 val rows=host.call("preparations",JSONObject()).getJSONArray("preparations")
@@ -67,6 +107,9 @@ class NexusEmbeddedDataActivity:ComponentActivity(){
                         Column(Modifier.padding(10.dp)){
                             Text(when(s.kind){"registry-all"->"Nexus registered originals";"terabox"->"TeraBox Library";else->s.root},style=MaterialTheme.typography.titleMedium)
                             Text("Inherited read-only access")
+                            if(s.kind in setOf("terabox","device-tree"))TextButton(enabled=!busy,onClick={
+                                selectedTypes=setOf("image/*");chooseSource=s
+                            }){Text("Prepare native acquisition evidence")}
                             TextButton(enabled=!busy,onClick={work{
                                 val pin=withContext(Dispatchers.IO){host.call("begin",JSONObject()
                                     .put("query",JSONObject().put("collectionId",s.id).put("verifiedOnly",true))
@@ -79,6 +122,40 @@ class NexusEmbeddedDataActivity:ComponentActivity(){
                                     .put("purposes",JSONArray(s.purposes))).getJSONObject("snapshot")}
                                 pins=(pins.filterNot{it.getString("id")==pin.getString("id")}+pin)
                             }}){Text("Prepare or recover legacy Knowledge migration source")}
+                        }
+                    }
+                }
+                if(nativeJobs.isNotEmpty())item{Text("Native acquisition evidence",style=MaterialTheme.typography.titleMedium)}
+                items(nativeJobs,key={it.getString("id")}){job->
+                    Card(Modifier.fillMaxWidth()){
+                        Column(Modifier.padding(10.dp)){
+                            val state=job.getString("state")
+                            val source=scopes.firstOrNull{it.id==job.getString("collection")}
+                            Text((source?.let{if(it.kind=="terabox")"TeraBox Library" else it.root}
+                                ?: "Disconnected source")+" · "+state)
+                            Text(job.getJSONArray("mimes").toString())
+                            job.optJSONObject("frontier")?.let{frontier->
+                                Text(frontier.optString("stage"))
+                                val inventory=frontier.optJSONObject("inventory")
+                                if(inventory!=null){
+                                    Text("Observed: "+inventory.optLong("nextOrdinal"))
+                                    val counts=inventory.optJSONObject("counts")
+                                    if(counts!=null)Text("Verified: "+counts.optLong("verified")+
+                                        " · Pending: "+counts.optLong("pending")+
+                                        " · Failed: "+counts.optLong("failed")+
+                                        " · Unavailable: "+counts.optLong("unavailable"))
+                                }
+                                if(frontier.optBoolean("complete"))Text("Evidence selection admitted by native runtime. No intelligence executed.")
+                            }
+                            if(job.optString("error").isNotBlank())Text(job.optString("error"),color=MaterialTheme.colorScheme.error)
+                            if(state in setOf("queued","running"))TextButton(onClick={work{
+                                withContext(Dispatchers.IO){NexusNativePreparation.pause(applicationContext,job.getString("id"))}
+                                nativeJobs=withContext(Dispatchers.IO){NexusNativePreparation.records(applicationContext)}
+                            }}){Text("Pause native preparation")}
+                            if(state in setOf("paused","blocked","queued"))TextButton(onClick={work{
+                                withContext(Dispatchers.IO){NexusNativePreparation.resume(applicationContext,job.getString("id"))}
+                                nativeJobs=withContext(Dispatchers.IO){NexusNativePreparation.records(applicationContext)}
+                            }}){Text("Resume exact preparation")}
                         }
                     }
                 }
