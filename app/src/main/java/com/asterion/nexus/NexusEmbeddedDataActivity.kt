@@ -147,7 +147,23 @@ class NexusEmbeddedDataActivity:ComponentActivity(){
                                         " · Failed: "+counts.optLong("failed")+
                                         " · Unavailable: "+counts.optLong("unavailable"))
                                 }
-                                if(frontier.optBoolean("complete"))Text("Evidence selection admitted by native runtime. No intelligence executed.")
+                                if(frontier.optBoolean("complete")){
+                                    Text("Evidence selection admitted by native runtime. No intelligence executed.")
+                                    val admission=frontier.optJSONObject("admission")
+                                    if(state=="prepared"&&inventory!=null&&admission!=null)TextButton(onClick={
+                                        // Expose only the immutable admission reference.
+                                        // The owner supplies learning rights separately.
+                                        val binding=JSONObject().put("jobId",job.getString("id"))
+                                            .put("inventoryId",inventory.getString("inventoryId"))
+                                            .put("snapshotId",frontier.getString("snapshotId"))
+                                            .put("selectionDigest",admission.getString("digest"))
+                                            .put("selectionCount",admission.getLong("count"))
+                                            .put("snapshotRevision",admission.getString("revision"))
+                                        val clipboard=getSystemService(android.content.ClipboardManager::class.java)
+                                        clipboard?.setPrimaryClip(android.content.ClipData.newPlainText("Native evidence binding",binding.toString()))
+                                        android.widget.Toast.makeText(this@NexusEmbeddedDataActivity,"Exact evidence binding copied; no learning rights granted",android.widget.Toast.LENGTH_SHORT).show()
+                                    }){Text("Copy exact evidence binding")}
+                                }
                             }
                             if(job.optString("error").isNotBlank())Text(job.optString("error"),color=MaterialTheme.colorScheme.error)
                             if(state in setOf("queued","running"))TextButton(onClick={work{

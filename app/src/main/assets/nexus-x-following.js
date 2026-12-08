@@ -83,11 +83,13 @@
         // do not treat it as a valid subscription.
         if(user?.legacy?.following===false||user?.relationship_perspectives?.following===false)
           continue;
+        if(users.has(userId)&&users.get(userId).toLowerCase()!==handle.toLowerCase())throw Error("Conflicting followed account identity");
         users.set(userId,handle);
       }
     }
     if(!recognized)throw Error("Following page did not contain timeline instructions");
-    const count=Number(target.legacy?.friends_count);
+    const rawCount=target.legacy?.friends_count;
+    const count=rawCount==null?NaN:Number(rawCount);
     return {account:id,owner:name,cursor:desc.cursor,path:desc.path,
       users:Array.from(users.entries(),([id,handle])=>({id,handle})),next:bottom||"",
       terminal:terminated||bottom===null||bottom==="",

@@ -19,8 +19,6 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.compose.foundation.*
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
-import androidx.compose.foundation.gestures.awaitEachGesture
-import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.lazy.staggeredgrid.LazyVerticalStaggeredGrid
 import androidx.compose.foundation.lazy.staggeredgrid.StaggeredGridCells
@@ -42,7 +40,6 @@ import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.VerticalPager
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.foundation.pager.rememberPagerState
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
@@ -78,8 +75,6 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.Velocity
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.core.view.WindowCompat
@@ -625,25 +620,42 @@ private fun NexusHome(
             showMore->showMore=false
              showTools->{showTools=false;toolGroup=""}
             showSearch->{focus.clearFocus();onShowSearch(false);onQuery("")}
+            !chromeVisible->{chromeVisible=true;showMore=false}
             else->if(!onReturn()){chromeVisible=true;showMore=false}
         }
     }
-    val openNavigation by rememberUpdatedState(newValue={chromeVisible=true;showMore=false})
+    val searchOpen by rememberUpdatedState(showSearch)
+    val lastMovement=remember{java.util.concurrent.atomic.AtomicLong(0L)}
     val scrollObserver=remember{
         object:NestedScrollConnection{
-            override fun onPreScroll(available:Offset,source:NestedScrollSource):Offset{
-                if(kotlin.math.abs(available.y)>1f||kotlin.math.abs(available.x)>1f){
+            override fun onPostScroll(consumed:Offset,available:Offset,source:NestedScrollSource):Offset{
+                // Only actual content movement can hide the chrome. A
+                // rejected edge drag, zoom or programmatic restore must not
+                // consume the gesture or hide the navigation unexpectedly.
+                if(!searchOpen&&(kotlin.math.abs(consumed.y)>1f||kotlin.math.abs(consumed.x)>1f)&&
+                    (source==NestedScrollSource.UserInput||!chromeVisible)){
+                    lastMovement.set(android.os.SystemClock.elapsedRealtime())
                     chromeVisible=false;showMore=false;showTools=false;toolGroup=""
                 }
                 return Offset.Zero
             }
-            override suspend fun onPostFling(consumed:Velocity,available:Velocity):Velocity{
-                chromeVisible=true
-                return Velocity.Zero
-            }
         }
     }
     LaunchedEffect(section){chromeVisible=true;showMore=false;showTools=false;toolGroup=""}
+    LaunchedEffect(chromeVisible,section){
+        // Native/Compose scrolls do not always deliver an onPostFling
+        // callback. Restore when actual consumed motion has settled,
+        // including a completed drag without fling.
+        if(!chromeVisible){
+            while(chromeVisible==false){
+                kotlinx.coroutines.delay(100)
+                if(android.os.SystemClock.elapsedRealtime()-lastMovement.get()>=400L){
+                    chromeVisible=true
+                    break
+                }
+            }
+        }
+    }
     @Composable fun ContextActions(){
         Surface(Modifier.fillMaxWidth(),color=NexusVisual.panel){
             Row(Modifier.fillMaxWidth().padding(horizontal=8.dp),
@@ -769,27 +781,9 @@ private fun NexusHome(
                 }
             }
     }
-    val topInset=WindowInsets.statusBars.getTop(LocalDensity.current)
     CompositionLocalProvider(LocalNexusChromeVisible provides (!showSearch&&chromeVisible)){
     Box(Modifier.fillMaxSize().background(CanvasColor).imePadding().nestedScroll(scrollObserver)
-        .semantics{customActions=listOf(CustomAccessibilityAction("Open navigation"){chromeVisible=true;showMore=false;true})}
-        .pointerInput(topInset){
-            awaitEachGesture{
-                val down=awaitFirstDown(requireUnconsumed=false,pass=androidx.compose.ui.input.pointer.PointerEventPass.Initial)
-                // Observe a narrow corner, not the general scroll/swipe surface.
-                if(down.position.x<=52.dp.toPx()&&down.position.y>=topInset&&down.position.y<=topInset+40.dp.toPx()){
-                    val origin=down.position
-                    do{
-                        val event=awaitPointerEvent(androidx.compose.ui.input.pointer.PointerEventPass.Initial)
-                        val change=event.changes.firstOrNull{it.id==down.id}?:break
-                        val delta=change.position-origin
-                        if(change.pressed&&delta.x>=64.dp.toPx()&&kotlin.math.abs(delta.y)<=40.dp.toPx()){
-                            change.consume();openNavigation();break
-                        }
-                    }while(event.changes.any{it.pressed})
-                }
-            }
-        }){
+        .semantics{customActions=listOf(CustomAccessibilityAction("Open navigation"){chromeVisible=true;showMore=false;true})}){
         Column(Modifier.fillMaxSize().systemBarsPadding()){
             AnimatedVisibility(visible=!showSearch&&chromeVisible,enter=fadeIn(tween(100)),exit=fadeOut(tween(120))){ContextActions()}
             if(librarySearch&&showSearch){
