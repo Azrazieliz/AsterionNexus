@@ -59,6 +59,7 @@ internal class GalleryTransferJournal private constructor(
         }
         val digest=MessageDigest.getInstance("SHA-256")
         val prefix=ByteArray(40)
+        var prefixSize=0
         val buf=ByteArray(128*1024)
         var valid=true
         RandomAccessFile(payload,"rw").use{input->
@@ -70,7 +71,10 @@ internal class GalleryTransferJournal private constructor(
                     check()
                     val n=input.read(buf,0,minOf(remaining,buf.size.toLong()).toInt())
                     if(n<=0){valid=false;break}
-                    if(i==0&&remaining==CHUNK_BYTES)buf.copyInto(prefix,0,0,prefix.size)
+                    if(prefixSize<prefix.size){
+                        val copied=minOf(n,prefix.size-prefixSize)
+                        buf.copyInto(prefix,prefixSize,0,copied);prefixSize+=copied
+                    }
                     chunk.update(buf,0,n);digest.update(buf,0,n);remaining-=n
                 }
                 if(!valid||hex(chunk.digest())!=chunks[i]){valid=false;break}

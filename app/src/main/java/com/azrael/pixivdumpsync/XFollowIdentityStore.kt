@@ -50,7 +50,7 @@ internal object XFollowIdentityStore{
     }
     /** Import never deletes or retargets an old key. A recycled handle can
      * coexist with its old identity under the genuine numeric profile URL. */
-    fun import(db:SQLiteDatabase,user:XFollowedIdentity):Boolean{
+    fun importObserved(db:SQLiteDatabase,user:XFollowedIdentity):Boolean{
         val id=user.id;val handle=user.handle.lowercase(java.util.Locale.ROOT)
         require(validId(id))
         val existing=db.rawQuery("SELECT b.source FROM x_source_identity b JOIN sources s ON s.url=b.source WHERE b.user_id=? ORDER BY b.bound_at,b.source LIMIT 1",arrayOf(id)).use{
@@ -63,10 +63,14 @@ internal object XFollowIdentityStore{
         if(legacy.size==1&&observedIds(db,handle).all{it==id}&&XProfileUrlPolicy.parse(legacy.single())!=null){
             bind(db,legacy.single(),id,handle,"authenticated-following");return false
         }
-        val url="https://x.com/i/user/"+id
+        val restored=db.rawQuery("SELECT source FROM x_source_identity WHERE user_id=? ORDER BY bound_at,source LIMIT 1",arrayOf(id)).use{
+            if(it.moveToFirst())it.getString(0)else null
+        }
+        val url=restored?:"https://x.com/i/user/"+id
         require(identity(db,url)?.let{it==id}!=false){"Numeric X subscription key conflicts with retained evidence"}
         val inserted=db.insertWithOnConflict("sources",null,ContentValues().apply{
             put("url",url);put("handle",handle);put("state","disabled")
+            frontier(db,url)?.let{put("cursor",it.next)}
             put("live_enabled",0);put("backfill_enabled",0);put("updated",System.currentTimeMillis())
         },SQLiteDatabase.CONFLICT_IGNORE)>0
         bind(db,url,id,handle,"authenticated-following")

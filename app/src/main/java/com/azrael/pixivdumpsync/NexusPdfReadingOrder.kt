@@ -18,6 +18,10 @@ internal object NexusPdfReadingOrder{
         val native=blocks.map{it.text}
         fun visual()=Result(native,"source-layout-primary-native-text-order",false)
         if(blocks.isEmpty())return Result(emptyList(),"source-layout-only",false)
+        // Dense tables and glyph-level extraction can produce thousands of
+        // blocks. Preserve the raster and every text block rather than spend
+        // unbounded quadratic/cubic work inferring an ambiguous reading order.
+        if(blocks.size>512)return visual()
         if(!pageWidth.isFinite()||pageWidth<=0||blocks.any{it.lines.isEmpty()||it.lines.any{b->!b.valid()}})return visual()
         // The platform's geometry is left-to-right regardless of locale.
         // Leave complex bidirectional and vertical layouts visually faithful

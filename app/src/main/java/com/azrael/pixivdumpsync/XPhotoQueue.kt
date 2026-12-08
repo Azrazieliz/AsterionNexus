@@ -101,7 +101,7 @@ class XPhotoQueue(private val context:Context):SQLiteOpenHelper(context,"asterio
         val already=readableDatabase.rawQuery(
             "SELECT 1 FROM sources WHERE lower(handle)=? LIMIT 1",
             arrayOf(profile.handle)).use{it.moveToFirst()}
-        if(already)return false
+        if(already||XFollowIdentityStore.identity(readableDatabase,profile.canonical)!=null)return false
         val row=ContentValues().apply{
             put("url",profile.canonical)
             put("handle",profile.handle)
@@ -199,7 +199,7 @@ class XPhotoQueue(private val context:Context):SQLiteOpenHelper(context,"asterio
                     // observed enumeration and keep the existing follows.
                     throw IllegalStateException("Following account changed its handle; reopen the authenticated list")
                 }
-                if(XFollowIdentityStore.import(db,user))added=Math.addExact(added,1)
+                if(XFollowIdentityStore.importObserved(db,user))added=Math.addExact(added,1)
             }
             if(cursor.isNotEmpty()){
                 db.insertOrThrow("following_cursors",null,ContentValues().apply{put("account",account);put("cursor",cursor)})
@@ -291,6 +291,10 @@ class XPhotoQueue(private val context:Context):SQLiteOpenHelper(context,"asterio
         writableDatabase.execSQL(
             "UPDATE sources SET backfill_enabled=1,history_complete=0,state='queued',last_error=NULL,updated=? WHERE url=?",
             arrayOf(System.currentTimeMillis(),url))
+    }
+    internal fun liveEnabled(url:String):Boolean=readableDatabase.rawQuery(
+        "SELECT live_enabled,state FROM sources WHERE url=?",arrayOf(url)).use{
+        it.moveToFirst()&&it.getInt(0)==1&&it.getString(1)!="disabled"
     }
     fun wantsBackfill(url:String):Boolean=
         readableDatabase.rawQuery(

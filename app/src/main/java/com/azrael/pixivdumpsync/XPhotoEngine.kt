@@ -114,7 +114,7 @@ object XPhotoEngine {
                      historyComplete:Boolean,automatic:Boolean):Boolean{
         scanningSources.add(source)
         try{
-            fun liveAllowed()=live && db.allSources().any{it.url==source&&it.enabled&&it.liveEnabled} &&
+            fun liveAllowed()=live && db.liveEnabled(source) &&
                 (!automatic||context.getSharedPreferences("asterion_x_live",0).getBoolean(source,true))
             fun backfillAllowed()=backfill&&!historyComplete&&!stoppedSources.contains(source)&&db.wantsBackfill(source)
             fun newestModes()=(if(liveAllowed())1 else 0) or (if(backfillAllowed())2 else 0)
