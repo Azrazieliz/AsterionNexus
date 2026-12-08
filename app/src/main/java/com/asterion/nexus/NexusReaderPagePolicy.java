@@ -19,6 +19,18 @@ final class NexusReaderPagePolicy {
                 (long)(width/sample)*(height/sample)>6_000_000L))sample*=2;
         return sample;
     }
+    /** A PDF page's dimensions are points, not pixels. Fit the requested
+     * cross-axis viewport, with independent native bitmap extent limits. */
+    static int[] pdfRasterSize(int width,int height,int viewport,boolean horizontal){
+        if(width<=0||height<=0)throw new IllegalArgumentException("Invalid PDF page geometry");
+        double target=Math.max(360,viewportBucket(viewport));
+        double scale=target/(horizontal?height:width);
+        scale=Math.min(scale,4096.0/Math.max(width,height));
+        scale=Math.min(scale,Math.sqrt(6_000_000.0/((double)width*height)));
+        int w=Math.max(1,(int)Math.floor(width*scale));
+        int h=Math.max(1,(int)Math.floor(height*scale));
+        return new int[]{w,h};
+    }
     static int tapDelta(float x,float width){
         if(!Float.isFinite(x)||!Float.isFinite(width)||width<=0)return 0;
         float fraction=x/width;

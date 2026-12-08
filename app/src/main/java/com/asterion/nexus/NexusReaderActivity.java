@@ -8,14 +8,12 @@ import android.graphics.Color;
 import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
 import android.os.Bundle;
-import android.util.Base64;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
 import android.webkit.*;
 import android.widget.*;
 import com.openlocal.office.core.BookArchive;
-import com.openlocal.office.core.UniversalReader;
 import com.openlocal.office.core.RichDocxPreview;
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -78,6 +76,8 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
     private int textScale=100;
     private volatile BookArchive book;
     private volatile NexusRarBook rar;
+    private final java.util.concurrent.atomic.AtomicReference<NexusPdfSession> pdfSession=
+        new java.util.concurrent.atomic.AtomicReference<>();
     private volatile int count=0,current=-1,mode=0;
     private int originalMode=0;
     private Uri source;
@@ -562,7 +562,15 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
             // applied to a different revision of a mutable provider path.
             if(revision!=null)sourceKey=NexusOriginalStore.sourceKey("reader-revision:"+revision);
             if(mode==1){
-                count=UniversalReader.pdfPages(this,source);
+                NexusPdfSession opened=NexusPdfSession.open(this,source);
+                if(readerClosed||Thread.currentThread().isInterrupted()){opened.close();return;}
+                NexusPdfSession old=pdfSession.getAndSet(opened);
+                if(old!=null)old.close();
+                if(readerClosed||Thread.currentThread().isInterrupted()){
+                    if(pdfSession.compareAndSet(opened,null))opened.close();
+                    return;
+                }
+                count=opened.count;
             } else if(mode==6){
                 NexusRarBook opened;
                 if(com.openlocal.office.core.FgTeraboxDocumentsProvider.AUTHORITY.equals(source.getAuthority())){
@@ -652,6 +660,8 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
                 else display(initial);
             });
         }catch(Exception|OutOfMemoryError e){
+            NexusPdfSession failedPdf=pdfSession.getAndSet(null);
+            if(failedPdf!=null)try{failedPdf.close();}catch(Exception ignored){}
             BookArchive failedBook=book;book=null;
             if(failedBook!=null)try{failedBook.close();}catch(Exception ignored){}
             NexusRarBook failedRar=rar;rar=null;
@@ -781,11 +791,15 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
             ready=cachedPage(index,viewportPixels,horizontal);
             if(ready!=null)return ready;
             Bitmap bitmap=decodeOriginalPage(index,NexusReaderPagePolicy.viewportBucket(viewportPixels),horizontal);
-            verifyPageScope();
-            if(Thread.currentThread().isInterrupted())throw new InterruptedException("Page cancelled");
-            pageAspects.putIfAbsent(index,bitmap.getWidth()/(float)Math.max(1,bitmap.getHeight()));
-            decodedPages.put(pageKey(index,viewportPixels,horizontal),bitmap);
-            return bitmap;
+            boolean retained=false;
+            try{
+                verifyPageScope();
+                if(Thread.currentThread().isInterrupted())throw new InterruptedException("Page cancelled");
+                pageAspects.putIfAbsent(index,bitmap.getWidth()/(float)Math.max(1,bitmap.getHeight()));
+                decodedPages.put(pageKey(index,viewportPixels,horizontal),bitmap);
+                retained=true;
+                return bitmap;
+            }finally{if(!retained)bitmap.recycle();}
         }catch(InterruptedException cancelled){
             Thread.currentThread().interrupt();
             throw new java.util.concurrent.CancellationException("Page cancelled");
@@ -796,11 +810,11 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
     private Bitmap decodeOriginalPage(int index,int viewportPixels,boolean horizontal){
         try{
             if(mode==1){
-                int width=Math.max(360,Math.min(1900,horizontal?viewportPixels/2:viewportPixels));
-                byte[] data=Base64.decode(UniversalReader.pdfPage(this,source,index,width),Base64.DEFAULT);
-                Bitmap bitmap=BitmapFactory.decodeByteArray(data,0,data.length);
-                if(bitmap==null)throw new IOException("PDF page decode failed");
-                return bitmap;
+                NexusPdfSession pdf=pdfSession.get();
+                if(pdf==null)throw new IOException("PDF original session unavailable");
+                NexusPdfSession.Rendered page=pdf.render(index,viewportPixels,horizontal);
+                pageAspects.put(index,page.sourceWidth/(float)page.sourceHeight);
+                return page.bitmap;
             }
             // ZIP member streams are not guaranteed mark/reset capable
             // beyond a small prefix (large EXIF/ICC metadata can exceed it).
@@ -1058,6 +1072,8 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
         decodedPages.evictAll();
         pageAspects.clear();rasterBounds.clear();
         if(web!=null){web.loadUrl("about:blank");web.destroy();}
+        NexusPdfSession pdf=pdfSession.getAndSet(null);
+        if(pdf!=null)try{pdf.close();}catch(Exception ignored){}
         if(book!=null)try{book.close();}catch(Exception ignored){}
         if(rar!=null)try{rar.close();}catch(Exception ignored){}
         super.onDestroy();

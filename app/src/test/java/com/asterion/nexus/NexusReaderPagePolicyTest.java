@@ -34,4 +34,15 @@ public class NexusReaderPagePolicyTest {
         org.junit.Assert.assertEquals(0,NexusReaderPagePolicy.metadataGesture(true,50,70,24,64));
         org.junit.Assert.assertEquals(0,NexusReaderPagePolicy.metadataGesture(true,0,20,24,64));
     }
+    @Test public void pdfRasterFollowsRealViewportWithoutUnboundedBitmap(){
+        int[] portrait=NexusReaderPagePolicy.pdfRasterSize(612,792,1080,false);
+        assertEquals(1152,portrait[0]);
+        assertTrue(Math.abs(portrait[1]/(double)portrait[0]-792.0/612)<.002);
+        int[] landscape=NexusReaderPagePolicy.pdfRasterSize(792,612,1080,true);
+        assertEquals(1152,landscape[1]);
+        assertTrue(Math.abs(landscape[0]/(double)landscape[1]-792.0/612)<.002);
+        int[] huge=NexusReaderPagePolicy.pdfRasterSize(100000,100000,4096,false);
+        assertTrue((long)huge[0]*huge[1]<=6_000_000L);
+        assertTrue(Math.max(huge[0],huge[1])<=4096);
+    }
 }
