@@ -66,7 +66,7 @@ class NexusCorpusProvider:ContentProvider(){
         return Bundle().apply{putString("result_json",result.toString())}
     }
     private data class OpenGrant(val lease:NexusCorpusSnapshots.Lease,val source:NexusCorpusSnapshots.Source,
-                                 val expires:Long,val purpose:String,val uid:Int)
+                                 val expires:Long,val purpose:String,val uid:Int,var evidenceGeneration:Long)
     private fun resolve(uri:Uri,uid:Int):OpenGrant{
         val c=app();val path=uri.pathSegments
         P.require(uri.scheme=="content"&&uri.authority==c.packageName+".corpus"&&uri.query==null&&uri.fragment==null&&
@@ -78,11 +78,17 @@ class NexusCorpusProvider:ContentProvider(){
             path[3] in P.purposes(l.pin.getJSONArray("purposes"))&&l.scope.allowsPurpose(path[3])&&
             P.equalSecret(path[5],NexusCorpusOperations.token(l,ordinal,path[3],expires)),"PERMISSION","Original grant expired or altered")
         val source=NexusCorpusSnapshots.sourceAt(c,l,ordinal)
+        val generation=NexusCorpusEvidence.generation()
         NexusCorpusEvidence.checkPinned(c,source.asset)
-        return OpenGrant(l,source,expires,path[3],uid)
+        return OpenGrant(l,source,expires,path[3],uid,generation)
     }
     private fun live(g:OpenGrant):NexusCorpusSnapshots.Lease{
         val current=caller(g.uid)
+        val generation=NexusCorpusEvidence.generation()
+        if(g.evidenceGeneration!=generation){
+            NexusCorpusEvidence.checkPinned(app(),g.source.asset)
+            g.evidenceGeneration=generation
+        }
         return NexusCorpusSnapshots.live(app(),current,g.lease.pin.getString("id"),g.lease.pin.getString("grant"),g.expires)
     }
     private fun checkLocal(g:OpenGrant):NexusRegistry.Item{
@@ -141,40 +147,53 @@ class NexusCorpusProvider:ContentProvider(){
             P.require(mode=="r","PERMISSION","Original descriptor is read-only")
             if(uri.pathSegments.firstOrNull() in setOf("observed","live"))return openObserved(uri,uid,signal)
             val grant=resolve(uri,uid)
+            if(grant.source.kind !in setOf("terabox","device-tree")){
+                val item=checkLocal(grant)
+                return openRegisteredSource(item,signal){checkLocal(grant)}
+            }
             P.require(readSlots.tryAcquire(),"RESOURCE","Concurrent original read limit reached")
             permit=true
             signal?.throwIfCanceled()
             val extent=grant.source.asset.getLong("originalBytes")
             val cloud=grant.source.kind=="terabox"
             val device=grant.source.kind=="device-tree"
-            if(cloud)checkCloud(grant) else{
-                val opened=if(device){
-                    checkDevice(grant)
-                    NexusCorpusDevice.open(app(),grant.source.account,grant.source.path,extent,
-                        grant.source.asset.getJSONObject("metadata").getLong("sourceModifiedEpochMs"),grant.source.asset.getString("mime"),signal)
-                }else ParcelFileDescriptor.open(NexusRegistry(app()).original(checkLocal(grant)),ParcelFileDescriptor.MODE_READ_ONLY)
-                local=opened
-                // Hash the *opened inode*, not a pathname that could be
-                // replaced between verification and descriptor admission.
-                val md=MessageDigest.getInstance("SHA-256")
-                val block=ByteArray(256*1024);var offset=0L
-                while(offset<extent){
-                    signal?.throwIfCanceled();live(grant)
-                    val count=Os.pread(opened.fileDescriptor,block,0,minOf(block.size.toLong(),extent-offset).toInt(),offset)
-                    P.require(count>0,"INTEGRITY","Local original ended early")
-                    md.update(block,0,count);offset+=count
-                }
-                P.require(Os.pread(opened.fileDescriptor,block,0,1,extent)==0&&
-                    P.hex(md.digest())==grant.source.asset.getString("originalSha256"),"INTEGRITY","Local original digest differs")
-                if(device)checkDevice(grant)
+            if(cloud){
+                checkCloud(grant)
+                val sha=grant.source.asset.getString("originalSha256")
+                // Reuse already-present exact bytes after the actual remote
+                // source binding has been checked. The native reader still
+                // independently verifies the complete SHA and extent.
+                val registry=NexusRegistry(app())
+                local=registry.corpusLocalContent(sha,extent)?.let{
+                    ParcelFileDescriptor.open(it,ParcelFileDescriptor.MODE_READ_ONLY)
+                }?:NexusVerifiedOriginalCache.open(app(),sha,extent)
+            }else{
+                checkDevice(grant)
+                local=NexusCorpusDevice.open(app(),grant.source.account,grant.source.path,extent,
+                    grant.source.asset.getJSONObject("metadata").getLong("sourceModifiedEpochMs"),grant.source.asset.getString("mime"),signal)
             }
             val retained=local
+            val stat=retained?.let{Os.fstat(it.fileDescriptor)}
+            val seekable=retained!=null&&stat!=null&&OsConstants.S_ISREG(stat.st_mode)&&
+                runCatching{Os.lseek(retained.fileDescriptor,0,OsConstants.SEEK_SET);true}.getOrDefault(false)
+            if(retained!=null&&!seekable){
+                P.require(device,"INTEGRITY","Cached cloud original is not a regular file")
+                val pipe=sequentialOriginal(grant,retained,extent,signal,::returnPermit)
+                local=null;permit=false;return pipe
+            }
+            if(stat!=null)P.require(stat.st_size==extent,"STALE","Original extent changed")
+            fun checkInode(){
+                val initial=checkNotNull(stat)
+                val now=Os.fstat(checkNotNull(retained).fileDescriptor)
+                P.require(now.st_dev==initial.st_dev&&now.st_ino==initial.st_ino&&now.st_size==initial.st_size&&
+                    now.st_mtime==initial.st_mtime&&now.st_ctime==initial.st_ctime,"STALE","Original inode changed during read")
+            }
             val storage=app().getSystemService(StorageManager::class.java)
             val callback=object:ProxyFileDescriptorCallback(){
                 private var cachedOffset=-1L
                 private var cached:ByteArray?=null
                 override fun onGetSize():Long{
-                    return try{live(grant);extent}catch(_:Exception){throw ErrnoException("Corpus lease",OsConstants.EACCES)}
+                    return try{live(grant);if(retained!=null)checkInode();extent}catch(_:Exception){throw ErrnoException("Corpus lease",OsConstants.EACCES)}
                 }
                 @Synchronized override fun onRead(offset:Long,size:Int,data:ByteArray):Int{
                     try{
@@ -182,11 +201,13 @@ class NexusCorpusProvider:ContentProvider(){
                         P.require(offset>=0&&size>=0&&size<=data.size,"SCHEMA","Invalid read range")
                         if(size==0||offset>=extent)return 0
                         val n=minOf(size.toLong(),extent-offset).toInt()
-                        if(!cloud){
-                            if(device)checkDevice(grant) else checkLocal(grant)
-                            val count=Os.pread(retained!!.fileDescriptor,data,0,n,offset)
-                            P.require(count==n,"INTEGRITY","Local original range incomplete")
-                            live(grant);return count
+                        if(retained!=null){
+                            if(device)checkDevice(grant)
+                            else if(offset+n==extent)checkCloud(grant)
+                            checkInode()
+                            val count=Os.pread(retained.fileDescriptor,data,0,n,offset)
+                            P.require(count==n,"INTEGRITY","Original range incomplete")
+                            checkInode();live(grant);return count
                         }
                         var done=0
                         while(done<n){
@@ -218,6 +239,48 @@ class NexusCorpusProvider:ContentProvider(){
             if(permit)returnPermit()
             throw FileNotFoundException(if(e is NexusCorpusProtocol.Denied)e.code+": "+e.safeReason else "Original unavailable")
         }finally{Binder.restoreCallingIdentity(identity)}
+    }
+    /** Preserve a real nonseekable SAF original without permanent staging.
+     * A reliable pipe reports a short/changed/revoked stream as an error.
+     * The native consumer independently validates its admitted source digest.
+     * The same three provider read permits bound these workers. */
+    private fun sequentialOriginal(grant:OpenGrant,source:ParcelFileDescriptor,extent:Long,
+                                   signal:CancellationSignal?,release:()->Unit):ParcelFileDescriptor{
+        val ends=ParcelFileDescriptor.createReliablePipe()
+        val reader=ends[0];val writer=ends[1]
+        try{
+            sequenceWorkers.execute{
+                var failure:String?=null
+                try{
+                    val input=ParcelFileDescriptor.AutoCloseInputStream(source)
+                    val output=ParcelFileDescriptor.AutoCloseOutputStream(writer)
+                    input.use{
+                        val buffer=ByteArray(256*1024)
+                        val sha=MessageDigest.getInstance("SHA-256")
+                        var count=0L
+                        var last=0L
+                        while(true){
+                            signal?.throwIfCanceled();live(grant)
+                            val n=input.read(buffer);if(n<0)break
+                            P.require(n>0&&n<=extent-count,"INTEGRITY","Original stream length changed")
+                            sha.update(buffer,0,n);output.write(buffer,0,n);count+=n
+                            if(count-last>=2L*1024*1024){checkDevice(grant);last=count}
+                        }
+                        checkDevice(grant)
+                        P.require(count==extent&&P.hex(sha.digest())==grant.source.asset.getString("originalSha256"),
+                            "INTEGRITY","Original stream digest changed")
+                        output.flush()
+                    }
+                }catch(e:Exception){failure=if(e is NexusCorpusProtocol.Denied)e.code else "UNAVAILABLE"}
+                finally{
+                    try{if(failure==null)writer.close()else writer.closeWithError(failure)}
+                    catch(_:Exception){}
+                    try{source.close()}catch(_:Exception){}
+                    release()
+                }
+            }
+            return reader
+        }catch(e:Exception){reader.close();writer.close();throw e}
     }
     private fun openObserved(uri:Uri,uid:Int,signal:CancellationSignal?):ParcelFileDescriptor{
         val c=app();val p=caller(uid)
@@ -293,6 +356,11 @@ class NexusCorpusProvider:ContentProvider(){
                 current.length==item.length&&current.mime==item.mime,"STALE","Registered original changed")
             return current!!
         }
+        return openRegisteredSource(item,signal,::checkItem)
+    }
+    private fun openRegisteredSource(item:NexusRegistry.Item,signal:CancellationSignal?,checkItem:()->NexusRegistry.Item):ParcelFileDescriptor{
+        val c=app()
+        val registry=NexusRegistry(c)
         checkItem()
         P.require(item.length>=0,"INTEGRITY","Registered original extent unavailable")
         P.require(readSlots.tryAcquire(),"RESOURCE","Concurrent original read limit reached; retry after release")
@@ -423,6 +491,7 @@ class NexusCorpusProvider:ContentProvider(){
     override fun delete(uri:Uri,selection:String?,selectionArgs:Array<out String>?):Int=throw UnsupportedOperationException("Read-only corpus descriptors")
     companion object{
         private val readSlots=Semaphore(3,true)
+        private val sequenceWorkers=java.util.concurrent.Executors.newFixedThreadPool(3)
         private val next=AtomicInteger()
         private val handlers by lazy{
             Array(3){index->HandlerThread("NexusCorpusRead"+index).let{it.start();Handler(it.looper)}}

@@ -446,7 +446,8 @@ internal object NexusCorpusInventory{
     }
     fun report(c:Context,p:NexusPartnerBridge.Partner,id:String):JSONObject=Journal(c).use{h->
         val db=h.readableDatabase;val i=get(db,id);val s=scope(c,p,i)
-        if(i.state in setOf("PENDING","SCANNING","READY"))schedule(c)
+        val pendingFacts=db.rawQuery("SELECT COALESCE(MAX(ordinal)+1,0) FROM inventory_facts WHERE inventory_id=?",arrayOf(id)).use{it.moveToFirst();it.getLong(0)}<i.count
+        if(i.state in setOf("PENDING","SCANNING")||i.state=="READY"&&pendingFacts)schedule(c)
         val dimensions=JSONObject()
         val queries=linkedMapOf(
             "mime" to "SELECT mime,COUNT(*) FROM inventory_entries WHERE inventory_id=? GROUP BY mime ORDER BY mime",
@@ -613,7 +614,7 @@ internal object NexusCorpusInventory{
                 val binding=registry.remote(s.account,e.fsId)
                 val existing=if(binding!=null&&binding.path==e.path&&binding.length==e.bytes&&binding.md5==e.md5&&
                     registry.verifiedCloudLocations(binding.sha256).any{it.account==s.account&&it.fsId==e.fsId})binding.sha256 else null
-                existing?:NexusCloudIdentity.verifySelected(c,uri,e.path.substringAfterLast('/'),e.mime,remote,stopped){_,_->}.sha256
+                existing?:NexusVerifiedOriginalCache.verify(c,remote,uri,e.path.substringAfterLast('/'),e.mime,stopped).sha256
             }
             scope(c,p,get(db,i.id));P.require(!stop(),"REVOKED","Verification interrupted")
             db.execSQL("UPDATE verification SET state='READY',sha=?,error='',updated=? WHERE id=?",arrayOf(sha,System.currentTimeMillis(),pending.first))

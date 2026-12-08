@@ -123,18 +123,14 @@ internal object NexusCorpusDevice{
         NexusRegistry(c).registerVerifiedDevice(tree,id,digest,count,before.modified,before.mime,before.name)
         return digest
     }
-    /** Only a seekable descriptor can satisfy the exact native read contract.
-     * A nonseekable provider is reported unavailable, not silently staged. */
+    /** Actual provider descriptor; the corpus provider handles seekable
+     * range reads or exact sequential streaming without permanent staging. */
     fun open(c:Context,tree:String,id:String,extent:Long,modified:Long,mime:String,signal:CancellationSignal?):ParcelFileDescriptor{
         val before=stat(c,tree,id)
         P.require(before.bytes==extent&&before.modified==modified&&before.mime==mime&&!before.directory,
             "STALE","Device original revision changed")
         val fd=c.contentResolver.openFileDescriptor(document(c,tree,id),"r",signal)
             ?:throw NexusCorpusProtocol.Denied("UNAVAILABLE","Device original descriptor unavailable")
-        try{
-            P.require(OsConstants.S_ISREG(Os.fstat(fd.fileDescriptor).st_mode),"UNSUPPORTED","Device provider lacks a seekable original descriptor")
-            Os.lseek(fd.fileDescriptor,0,OsConstants.SEEK_SET)
-            return fd
-        }catch(e:Exception){fd.close();throw e}
+        return fd
     }
 }

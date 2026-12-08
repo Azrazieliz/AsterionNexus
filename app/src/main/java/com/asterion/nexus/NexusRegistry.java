@@ -136,6 +136,20 @@ public final class NexusRegistry {
         int mode=android.os.Build.VERSION.SDK_INT>=35?SQLiteDatabase.OPEN_READONLY:SQLiteDatabase.OPEN_READWRITE;
         return SQLiteDatabase.openDatabase(path.getPath(),null,mode|SQLiteDatabase.NO_LOCALIZED_COLLATORS);
     }
+    /** Reuse already stored exact content for the independently pinned cloud
+     * source. No media import, fallback source substitution or new location. */
+    File corpusLocalContent(String sha,long extent){
+        if(sha==null||!sha.matches("[0-9a-f]{64}")||extent<=0)return null;
+        try(SQLiteDatabase db=corpusReadDatabase();Cursor c=db.rawQuery(
+            "SELECT l.id,l.sha256,l.display_name,o.mime,l.source_kind,l.account_key,o.byte_length FROM locations l JOIN originals o ON o.sha256=l.sha256 WHERE o.sha256=? AND o.byte_length=? AND l.source_kind<>'cloud-verified' AND NOT EXISTS(SELECT 1 FROM publication_staging p WHERE p.sha256=l.sha256) LIMIT 1",
+            new String[]{sha,Long.toString(extent)})){
+            if(!c.moveToFirst())return null;
+            Item item=item(c);
+            if(!localPresent(item))return null;
+            File file=original(item);
+            return file.isFile()&&file.length()==extent?file:null;
+        }catch(Exception unavailable){return null;}
+    }
     List<String> corpusCollectionIds(){
         try(SQLiteDatabase db=corpusReadDatabase();Cursor c=db.rawQuery(
                 "SELECT DISTINCT collection_id FROM collection_members ORDER BY collection_id",null)){

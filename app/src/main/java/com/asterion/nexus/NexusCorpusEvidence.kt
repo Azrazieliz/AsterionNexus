@@ -20,6 +20,8 @@ internal object NexusCorpusEvidence {
     private const val DB = "nexus_source_evidence_v1.sqlite"
     private const val MAX_ROW = 48 * 1024
     private const val MAX_IMPORT = 512L * 1024 * 1024
+    private val generation=java.util.concurrent.atomic.AtomicLong()
+    fun generation()=generation.get()
     internal val fields = listOf("provenance", "groups", "memoryRights")
 
     private class Store(c: Context): SQLiteOpenHelper(c, DB, null, 1) {
@@ -82,6 +84,7 @@ internal object NexusCorpusEvidence {
         Store(c).use { store ->
             val db=store.writableDatabase
             db.beginTransaction()
+            var changed=false
             try {
                 // A temporary unique key detects conflicting duplicate pins
                 // within the same owner-selected manifest, not just last-wins.
@@ -129,8 +132,12 @@ internal object NexusCorpusEvidence {
                 }
                 P.require(count>0 && !cancelled(),"SCHEMA","No complete owner evidence imported")
                 db.setTransactionSuccessful()
+                changed=true
                 return count
-            } finally { db.endTransaction() }
+            } finally {
+                db.endTransaction()
+                if(changed)generation.incrementAndGet()
+            }
         }
     }
 
