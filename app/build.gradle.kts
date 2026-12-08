@@ -165,14 +165,26 @@ kotlin {
 val asterionSdk = layout.buildDirectory.dir("asterion-sdk")
 val buildAsterionSdk by tasks.registering(Exec::class) {
     val root = rootProject.layout.projectDirectory
-    val script = root.file("scripts/build_asterion_runtime.sh")
+    // The private Windows release worker has Python and native Android tools,
+    // but does not require Bash, MSYS path translation, or WSL.
+    val windows = System.getProperty("os.name").startsWith("Windows", ignoreCase = true)
+    val script = root.file(if (windows) "scripts/build_asterion_runtime_windows.py" else "scripts/build_asterion_runtime.sh")
     inputs.file(script)
+    inputs.property("runtimeHost", System.getProperty("os.name"))
+    workingDir(root.asFile)
     inputs.property("runtimeRevision", providers.exec {
         workingDir(root.asFile)
         commandLine("git", "rev-parse", "HEAD:vendor/asterion-format")
     }.standardOutput.asText.map { it.trim() })
     outputs.file(asterionSdk.map { it.file("asterion-runtime.aar") })
-    commandLine("bash", script.asFile, asterionSdk.get().asFile)
+    if (windows) {
+        val python = providers.environmentVariable("ASTERION_RUNTIME_PYTHON").orElse("python")
+        inputs.property("runtimePython", python)
+        outputs.file(asterionSdk.map { it.file("asterion-runtime-receipt.json") })
+        commandLine(python.get(), script.asFile, asterionSdk.get().asFile)
+    } else {
+        commandLine("bash", script.asFile, asterionSdk.get().asFile)
+    }
 }
 
 dependencies {
