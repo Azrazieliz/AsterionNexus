@@ -139,7 +139,7 @@ object AsterionUnifiedFollowing {
         val recentBySource=photos.groupBy{it.source}
         for(source in sources.take(currentLimit(a,"x"))){
             val found=recentBySource[source.url].orEmpty().take(5)
-            val profile=XCreatorProfiles.cached(a,source.handle)
+            val profile=XCreatorProfiles.cached(a,source.handle,source.userId)
             val c=ui.card(a)
             val subtitle="@"+source.handle+" · "+(
                 if(!source.error.isNullOrBlank())source.error.take(65)
@@ -166,7 +166,7 @@ object AsterionUnifiedFollowing {
             c.addView(previewHolder)
             // Every currently displayed account gets a cached/TTL-limited
             // profile lookup. The former first-15 cap left later accounts blank.
-            XCreatorProfiles.load(a,source.handle){info->
+            XCreatorProfiles.load(a,source.handle,source.userId){info->
                 if(info.avatar!=null)RemoteImageLoader.load(a,avatar,info.avatar,
                     "https://x.com/"+source.handle)
                 drawPreviews(info.photos)

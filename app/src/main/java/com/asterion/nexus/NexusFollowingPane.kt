@@ -57,7 +57,8 @@ internal fun NexusFollowingPane(area:String,onManageSpecialist:((String)->Unit)?
     var addProvider by remember{mutableStateOf("ARTWORK")}
     var query by remember{mutableStateOf("")}
     data class Subscription(val key:String,val title:String,val detail:String,val provider:String,val live:Boolean?,
-        val toggle:((Boolean)->Unit)?=null,val backfill:(()->Unit)?=null,val directoryVisible:Boolean=true)
+        val toggle:((Boolean)->Unit)?=null,val backfill:(()->Unit)?=null,val directoryVisible:Boolean=true,
+        val artist:ArtistRecord?=null,val xSource:XSourceRecord?=null)
     var rows by remember{mutableStateOf<List<Subscription>>(emptyList())}
     var selectedKey by rememberSaveable{mutableStateOf<String?>(null)}
     val selected=rows.firstOrNull{it.key==selectedKey}
@@ -87,12 +88,12 @@ internal fun NexusFollowingPane(area:String,onManageSpecialist:((String)->Unit)?
             Subscription("pixiv:"+artist.userId,artist.label?:("Artist "+artist.userId),
                 artist.lastError?:artist.archiveStatus,provider,artist.selected&&artist.liveEnabled,
                 {enabled->AppDb(a).use{db->db.setArtistSelected(artist.userId,enabled);db.setArtistLiveEnabled(artist.userId,enabled)};if(enabled)Scheduler.ensure(a)},
-                {pixivSync(SyncMode.BACKFILL,artist.userId)})
+                {pixivSync(SyncMode.BACKFILL,artist.userId)},artist=artist)
         }
         "X"->XPhotoQueue(a).use{it.allSources()}.map{source->
             Subscription("x:"+source.url,"@"+source.handle,source.error?:source.state,provider,source.enabled&&source.liveEnabled,
                 {enabled->XPhotoQueue(a).use{it.setMode(source.url,"live_enabled",enabled)};XPhotoScheduler.ensure(a)},
-                {check(AppPower.enabled(a)){"Resume downloads first"};XPhotoEngine.startSourceBackfill(a,source.url)})
+                {check(AppPower.enabled(a)){"Resume downloads first"};XPhotoEngine.startSourceBackfill(a,source.url)},xSource=source)
         }
         "COMICS"->ChapterQueue(a).use{it.list()}.map{job->
             Subscription("comic:"+job.id,job.title,job.error?:job.state,provider,job.syncEnabled,
@@ -200,16 +201,23 @@ internal fun NexusFollowingPane(area:String,onManageSpecialist:((String)->Unit)?
         if(message.isNotEmpty())Text(message,style=MaterialTheme.typography.bodySmall,modifier=Modifier.padding(vertical=4.dp))
         LazyColumn(Modifier.weight(1f),contentPadding=PaddingValues(vertical=8.dp)){
             items(shown,key={it.key}){row->
-                Row(Modifier.fillMaxWidth().clickable{selectedKey=row.key}.padding(vertical=13.dp,horizontal=6.dp),
-                    verticalAlignment=Alignment.CenterVertically){
-                    Column(Modifier.weight(1f)){
+                Column(Modifier.fillMaxWidth().padding(vertical=10.dp,horizontal=6.dp)){
+                    Column(Modifier.fillMaxWidth().clickable{selectedKey=row.key}.padding(vertical=3.dp)){
                         Text(row.title,color=NexusVisual.text,maxLines=2,overflow=TextOverflow.Ellipsis)
                         Text(if(row.provider=="PERFORMERS")row.detail else providers[row.provider]?:row.provider,
                             color=NexusVisual.muted,style=MaterialTheme.typography.bodySmall)
                         if(row.live!=null)Text(if(row.live)"Following · automatic sync" else "Following · sync paused",
                             color=NexusVisual.muted,style=MaterialTheme.typography.bodySmall)
                     }
-                    NexusActionMark("Chevron",NexusVisual.muted,14)
+                    row.artist?.let{artist->
+                        key(artist.userId,artist.previewJson){
+                            AndroidView(factory={context->LinearLayout(context).apply{
+                                orientation=LinearLayout.VERTICAL
+                                PixivUnifiedFeatures.artworkStrip(a,this,artist)
+                            }},modifier=Modifier.fillMaxWidth())
+                        }
+                    }
+                    row.xSource?.let{NexusXFollowingArtwork(a,it)}
                 }
                 HorizontalDivider(color=NexusVisual.border.copy(alpha=.45f))
             }
@@ -306,5 +314,39 @@ internal fun NexusFollowingPane(area:String,onManageSpecialist:((String)->Unit)?
                 }
             }){Text(if(addProvider in setOf("ARTWORK","X","COMICS"))"Follow" else "Continue")}},
             dismissButton={TextButton(onClick={add=false}){Text("Cancel")}})
+    }
+}
+
+// This is attached only to a currently composed account row. Numeric
+// subscriptions share the identity-bound cache with the specialist screen.
+@Composable
+private fun NexusXFollowingArtwork(a:Activity,source:XSourceRecord){
+    var profile by remember(source.url,source.handle,source.userId){mutableStateOf<XCreatorProfiles.Profile?>(null)}
+    DisposableEffect(source.url,source.handle,source.userId){
+        var attached=true
+        XCreatorProfiles.load(a,source.handle,source.userId){if(attached)profile=it}
+        onDispose{attached=false}
+    }
+    val observed=profile
+    if(observed==null){
+        Text("Loading account artwork",color=NexusVisual.muted,style=MaterialTheme.typography.bodySmall)
+    }else if(observed.photos.isEmpty()){
+        Text(if(observed.error!=null)"Artwork previews unavailable" else "No accessible artwork",
+            color=NexusVisual.muted,style=MaterialTheme.typography.bodySmall)
+    }else{
+        androidx.compose.foundation.lazy.LazyRow(horizontalArrangement=Arrangement.spacedBy(6.dp),
+            contentPadding=PaddingValues(vertical=6.dp)){
+            items(observed.photos,key={it}){url->
+                AndroidView(factory={context->android.widget.ImageView(context).apply{
+                    scaleType=android.widget.ImageView.ScaleType.FIT_CENTER
+                    contentDescription="Artwork from @"+source.handle
+                    RemoteImageLoader.load(a,this,url,"https://x.com/"+source.handle)
+                    setOnClickListener{
+                        runCatching{a.startActivity(Intent(Intent.ACTION_VIEW,android.net.Uri.parse(
+                            source.userId?.let{"https://x.com/i/user/"+it}?:source.url)))}
+                    }
+                }},modifier=Modifier.width(104.dp).height(126.dp))
+            }
+        }
     }
 }

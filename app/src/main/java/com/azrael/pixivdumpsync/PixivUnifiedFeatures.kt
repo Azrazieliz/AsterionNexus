@@ -269,7 +269,7 @@ internal object PixivUnifiedFeatures {
             }
             scroller.visibility=if(strip.childCount>0)View.VISIBLE else View.GONE
         }
-        val cached=ArtworkPreviewCodec.decode(artist.previewJson)
+        val cached=ArtworkPreviewCodec.decode(artist.previewJson).filter{it.userId==artist.userId}
         display(cached)
         if(!ArtworkPreviewCodec.needsThumbnailRecovery(cached))return
         if(!SessionStore.isLoggedIn(a)){
@@ -288,6 +288,9 @@ internal object PixivUnifiedFeatures {
             state.text="Loading artist artwork"
             task=artistPreviews.submit{
                 val result=runCatching{
+                    val retained=AppDb(app).use{db->ArtworkPreviewCodec.decode(db.artist(artist.userId)?.previewJson)}
+                        .filter{it.userId==artist.userId}
+                    if(!ArtworkPreviewCodec.needsThumbnailRecovery(retained))return@runCatching retained to false
                     val cookie=SessionStore.cookie(app)
                     val found=PixivApi(app).userArtworkSnapshot(artist.userId,5,true)
                     check(SessionStore.cookie(app)==cookie){"Pixiv account changed"}
