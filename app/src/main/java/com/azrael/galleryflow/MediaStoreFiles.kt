@@ -357,14 +357,25 @@ class MediaStoreFiles(private val context: Context, private val http: HttpClient
     private fun receiveOriginal(gallery:GalleryMeta,media:MediaRef,journal:GalleryTransferJournal,
                                 checkLease:()->Unit):GalleryTransferJournal.Receipt{
         SyncControl.updateMessage("Resolving original file · "+gallery.title.take(90))
-        val original=if(media.source==SourceId.ADAPTIVE){
-            AdaptiveProviderTransport(context,gallery.canonicalUrl,SyncControl::checkpoint).open(media)
-        }else{
+        var previous=journal.partial(checkLease)
+        fun open(pin:GalleryRangePin?):GalleryMediaResponse{
+            if(media.source==SourceId.ADAPTIVE)
+                return AdaptiveProviderTransport(context,gallery.canonicalUrl,SyncControl::checkpoint).open(media,pin)
             val resolved=if(media.provider.equals("SoraFolder",ignoreCase=true))
                 ResolvedGalleryOriginal(SoraFolderWebResolver(context).resolve(media.url))
             else http.resolveOriginalTarget(media.url,media.referer,media.provider)
             val referer=resolved.publisherReferer?:GalleryArchiveRefererPolicy.preferred(media)
-            openWithFallback(media,resolved.url,referer,resolved.publisherReferer!=null)
+            return openWithFallback(media,resolved.url,referer,resolved.publisherReferer!=null,pin)
+        }
+        var original=try{open(previous?.pin)}catch(e:HttpStatusException){
+            if(previous==null||e.code !in setOf(412,416))throw e
+            // Publisher no longer accepts this exact range. Keep the saved
+            // prefix until a complete replacement response is available.
+            open(null)
+        }
+        if(original.statusCode==206&&!GalleryRangePolicy.matches(checkNotNull(previous).pin,original)){
+            original.close()
+            original=open(null)
         }
         try{
             return original.use{response->
@@ -373,53 +384,84 @@ class MediaStoreFiles(private val context: Context, private val http: HttpClient
                     throw InteractiveProviderRequiredException(media.provider?:"Archive provider",response.finalUrl)
                 if(media.kind in setOf(MediaKind.IMAGE,MediaKind.VIDEO)&&responseMime?.startsWith("text/")==true)
                     throw AdapterException("Media URL returned text instead of the selected original")
+                if(!GalleryRangePolicy.identityEncoding(response.contentEncoding))
+                    throw AdapterException("Original response is not identity-encoded")
+                val resumed=response.statusCode==206
+                if(resumed&&!GalleryRangePolicy.matches(checkNotNull(previous).pin,response))
+                    throw AdapterException("Publisher did not prove the retained original range")
+                if(!resumed){
+                    if(response.statusCode!=200||response.contentRange!=null)
+                        throw AdapterException("Original response is neither a complete file nor a verified range")
+                    if(media.expectedOriginalBytes!=null&&response.contentLength>=0&&response.contentLength!=media.expectedOriginalBytes)
+                        throw AdapterException("Original extent changed after provider verification")
+                    journal.complete();previous=null
+                }
+                val prior=previous
+                val total=prior?.pin?.total?:media.expectedOriginalBytes?:response.contentLength
+                val pin=prior?.pin?:GalleryRangePolicy.newPin(response,total)
                 val dispositionName=filenameFromDisposition(response.contentDisposition)
-                val digest=MessageDigest.getInstance("SHA-256")
-                var bytes=0L
-                val signature=ByteArray(40)
-                var signatureSize=0
+                val digest=prior?.digest?:MessageDigest.getInstance("SHA-256")
+                var bytes=prior?.pin?.offset?:0L
+                val signature=prior?.prefix?:ByteArray(40)
+                var signatureSize=if(prior!=null)signature.size else 0
+                val chunks=prior?.chunks?:ArrayList()
+                var chunk=MessageDigest.getInstance("SHA-256")
+                var chunkRemaining=GalleryTransferJournal.CHUNK_BYTES
                 var lastProgress=0L
                 var lastLeaseCheck=0L
-                java.io.FileOutputStream(journal.payload).use{raw->
+                java.io.FileOutputStream(journal.payload,resumed).use{raw->
                     val out=java.io.BufferedOutputStream(raw,128*1024)
                     val buffer=ByteArray(128*1024)
                     while(true){
                         if(!SyncControl.checkpoint())throw SyncCancelledException()
                         val now=android.os.SystemClock.elapsedRealtime()
                         if(now-lastLeaseCheck>=2_000L){checkLease();lastLeaseCheck=now}
-                        val read=response.input.read(buffer)
+                        val read=response.input.read(buffer,0,minOf(buffer.size.toLong(),chunkRemaining).toInt())
                         if(read<0)break
                         if(read==0)continue
                         if(journal.payload.usableSpace<512L*1024*1024+read)
                             throw java.io.IOException("Insufficient temporary original storage")
                         bytes=Math.addExact(bytes,read.toLong())
-                        if(response.contentLength>0&&bytes>response.contentLength||
-                            media.expectedOriginalBytes!=null&&bytes>media.expectedOriginalBytes)
-                            throw java.io.IOException("Original exceeds its verified extent")
+                        if(total>0&&bytes>total)throw java.io.IOException("Original exceeds its verified extent")
                         out.write(buffer,0,read)
                         if(signatureSize<signature.size){
                             val amount=minOf(read,signature.size-signatureSize)
                             buffer.copyInto(signature,signatureSize,0,amount);signatureSize+=amount
                         }
                         digest.update(buffer,0,read)
-                        GalleryTransferActivity.received(media,bytes,response.contentLength)
+                        chunk.update(buffer,0,read);chunkRemaining-=read
+                        if(chunkRemaining==0L){
+                            if(pin!=null&&bytes<pin.total){
+                                out.flush();raw.fd.sync()
+                                chunks.add(chunk.digest().joinToString(""){"%02x".format(it)})
+                                journal.checkpoint(pin,chunks)
+                            }
+                            chunk=MessageDigest.getInstance("SHA-256")
+                            chunkRemaining=GalleryTransferJournal.CHUNK_BYTES
+                        }
+                        GalleryTransferActivity.received(media,bytes,total)
                         if(media.kind!=MediaKind.IMAGE&&now-lastProgress>=2000L){
                             lastProgress=now
-                            val total=if(response.contentLength>0)" / "+(response.contentLength/1048576L)+" MiB" else ""
-                            SyncControl.updateMessage("Original transfer · "+(bytes/1048576L)+" MiB"+total+" · "+gallery.title.take(60))
+                            val extent=if(total>0)" / "+(total/1048576L)+" MiB" else ""
+                            SyncControl.updateMessage("Original transfer · "+(bytes/1048576L)+" MiB"+extent+" · "+gallery.title.take(60))
                         }
                     }
                     out.flush();raw.fd.sync()
                 }
                 checkLease()
-                if(bytes<=0||response.contentLength>0&&bytes!=response.contentLength||
-                    media.expectedOriginalBytes!=null&&bytes!=media.expectedOriginalBytes)
+                if(bytes<=0||total>0&&bytes!=total)
                     throw java.io.IOException("Incomplete or changed original extent")
                 val specialistFormat=if(media.kind==MediaKind.FILE)
                     AdaptiveFileFormat.fromMime(media.mimeHint)?:throw AdapterException("Unknown specialist original format") else null
-                if(specialistFormat==null)OriginalPayloadVerifier.verify(media.kind,bytes,signature,signatureSize)
-                if(media.source==SourceId.ADAPTIVE)AdaptiveProviderTransport.verifyFile(journal.payload,media)
-                else specialistFormat?.verifyFile(journal.payload)
+                try{
+                    if(specialistFormat==null)OriginalPayloadVerifier.verify(media.kind,bytes,signature,signatureSize)
+                    if(media.source==SourceId.ADAPTIVE)AdaptiveProviderTransport.verifyFile(journal.payload,media)
+                    else specialistFormat?.verifyFile(journal.payload)
+                }catch(e:Exception){
+                    if(e !is SyncCancelledException&&e !is InterruptedException&&!Thread.currentThread().isInterrupted)
+                        journal.complete()
+                    throw e
+                }
                 val detected=specialistFormat?.mime?:OriginalPayloadVerifier.detectedMime(signature.copyOf(signatureSize))
                     ?:throw AdapterException("Verified original MIME unavailable")
                 val declared=chooseMime(media,response.contentType,dispositionName,response.finalUrl)
@@ -441,7 +483,8 @@ class MediaStoreFiles(private val context: Context, private val http: HttpClient
         media: MediaRef,
         resolved: String,
         preferredReferer: String?,
-        exactPublisherReference:Boolean=false
+        exactPublisherReference:Boolean=false,
+        resume:GalleryRangePin?=null
     ): HttpClient.OpenResponse {
         val referers = linkedSetOf<String?>()
         referers += preferredReferer
@@ -458,7 +501,7 @@ class MediaStoreFiles(private val context: Context, private val http: HttpClient
         var last: Throwable? = null
         for (referer in referers) {
             try {
-                val response = http.open(resolved, referer)
+                val response=if(resume==null)http.open(resolved,referer)else http.openRange(resolved,referer,resume)
                 val type = response.contentType?.lowercase().orEmpty()
                 val htmlInsteadOfPayload =
                     type.startsWith("text/html") || type.startsWith("text/plain")

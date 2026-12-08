@@ -24,13 +24,72 @@ internal class GalleryTransferJournal private constructor(
     data class Receipt(val name:String,val mime:String,val bytes:Long,val sha:String)
     val payload=File(dir,"original.part")
     private val record=AtomicFile(File(dir,"verified.json"))
+    private val partialRecord=AtomicFile(File(dir,"partial.json"))
     private var committed=false
+    data class Resume(val pin:GalleryRangePin,val chunks:MutableList<String>,
+                      val digest:MessageDigest,val prefix:ByteArray)
+    private fun json(file:AtomicFile):JSONObject?=try{JSONObject(file.readFully().toString(Charsets.UTF_8))}
+        catch(_:java.io.FileNotFoundException){null}
+        catch(_:org.json.JSONException){null}
+    private fun atomic(file:AtomicFile,data:JSONObject){
+        val out=file.startWrite()
+        try{out.write(data.toString().toByteArray(Charsets.UTF_8));file.finishWrite(out)}
+        catch(e:Exception){file.failWrite(out);throw e}
+    }
+    /** Every committed chunk was forced to disk and has its own SHA-256.
+     * An interrupted uncommitted tail is truncated, never appended to. */
+    fun partial(check:()->Unit):Resume?{
+        val saved=json(partialRecord)?:run{complete();return null}
+        val hashes=saved.optJSONArray("chunks")
+        val tag=saved.optString("etag")
+        val url=saved.optString("urlHash")
+        val total=saved.optLong("total",-1)
+        val count=hashes?.length()?:0
+        val offset=count.toLong()*CHUNK_BYTES
+        if(saved.optString("binding")!=binding||!GalleryRangePolicy.strong(tag)||
+            !url.matches(Regex("[0-9a-f]{64}"))||count !in 1..MAX_CHUNKS||
+            offset>=total||!payload.isFile||payload.length()<offset){
+            complete();return null
+        }
+        val chunks=ArrayList<String>(count)
+        for(i in 0 until count){
+            val hash=hashes!!.optString(i)
+            if(!hash.matches(Regex("[0-9a-f]{64}"))){complete();return null}
+            chunks.add(hash)
+        }
+        val digest=MessageDigest.getInstance("SHA-256")
+        val prefix=ByteArray(40)
+        val buf=ByteArray(128*1024)
+        var valid=true
+        RandomAccessFile(payload,"rw").use{input->
+            if(input.length()!=offset){input.setLength(offset);input.fd.sync()}
+            for(i in chunks.indices){
+                val chunk=MessageDigest.getInstance("SHA-256")
+                var remaining=CHUNK_BYTES
+                while(remaining>0){
+                    check()
+                    val n=input.read(buf,0,minOf(remaining,buf.size.toLong()).toInt())
+                    if(n<=0){valid=false;break}
+                    if(i==0&&remaining==CHUNK_BYTES)buf.copyInto(prefix,0,0,prefix.size)
+                    chunk.update(buf,0,n);digest.update(buf,0,n);remaining-=n
+                }
+                if(!valid||hex(chunk.digest())!=chunks[i]){valid=false;break}
+            }
+        }
+        if(!valid){complete();return null}
+        return Resume(GalleryRangePin(offset,total,tag,url),chunks,digest,prefix)
+    }
+    fun checkpoint(pin:GalleryRangePin,chunks:List<String>){
+        require(chunks.size in 1..MAX_CHUNKS)
+        val offset=chunks.size.toLong()*CHUNK_BYTES
+        require(offset<pin.total&&payload.length()>=offset&&GalleryRangePolicy.strong(pin.etag))
+        atomic(partialRecord,JSONObject().put("binding",binding).put("total",pin.total)
+            .put("etag",pin.etag).put("urlHash",pin.urlHash).put("chunks",JSONArray(chunks)))
+    }
     fun recover(check:()->Unit):Receipt?{
         check()
-        val saved=try{JSONObject(record.readFully().toString(Charsets.UTF_8))}
-            catch(_:java.io.FileNotFoundException){null}
-            catch(_:org.json.JSONException){null}
-        if(saved==null||saved.optString("binding")!=binding||
+        val saved=json(record)?:return null
+        if(saved.optString("binding")!=binding||
             !payload.isFile||payload.length()<=0||
             saved.optLong("bytes",-1)!=payload.length()||
             !saved.optString("sha").matches(Regex("[0-9a-f]{64}"))||
@@ -52,14 +111,18 @@ internal class GalleryTransferJournal private constructor(
             receipt.sha.matches(Regex("[0-9a-f]{64}")))
         val data=JSONObject().put("binding",binding).put("name",receipt.name).put("mime",receipt.mime)
             .put("bytes",receipt.bytes).put("sha",receipt.sha).toString().toByteArray(Charsets.UTF_8)
-        val out=record.startWrite()
-        try{out.write(data);record.finishWrite(out);committed=true}
-        catch(e:Exception){record.failWrite(out);throw e}
+        atomic(record,JSONObject(data.toString(Charsets.UTF_8)))
+        committed=true
+        partialRecord.delete()
     }
-    fun discardUncommitted(){if(!committed){record.delete();payload.delete()}}
-    fun complete(){record.delete();payload.delete();committed=false}
+    fun discardUncommitted(){
+        if(!committed&&!partialRecord.baseFile.isFile){record.delete();payload.delete()}
+    }
+    fun complete(){record.delete();partialRecord.delete();payload.delete();committed=false}
     override fun close(){try{lock.release()}finally{handle.close()}}
     companion object{
+        const val CHUNK_BYTES=8L*1024*1024
+        private const val MAX_CHUNKS=65_536
         private fun hex(bytes:ByteArray)=bytes.joinToString(""){"%02x".format(it)}
         private fun hash(value:String)=hex(MessageDigest.getInstance("SHA-256").digest(value.toByteArray(Charsets.UTF_8)))
         internal fun identity(media:MediaRef):String=hash(JSONArray().put(media.source.wireName)

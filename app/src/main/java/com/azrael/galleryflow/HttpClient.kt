@@ -16,6 +16,10 @@ interface GalleryMediaResponse : AutoCloseable {
     val contentLength: Long
     val contentDisposition: String?
     val finalUrl: String
+    val statusCode:Int get()=200
+    val entityTag:String? get()=null
+    val contentRange:String? get()=null
+    val contentEncoding:String? get()=null
 }
 
 object NetworkRequestRegistry {
@@ -459,7 +463,13 @@ open class HttpClient(private val context:android.content.Context?=null) {
     private fun hostOf(value: String): String =
         runCatching { URI(value).host?.lowercase(Locale.ROOT).orEmpty() }.getOrDefault("")
 
-    open fun open(url: String, referer: String? = null, cookie: String? = null): OpenResponse {
+    open fun open(url: String, referer: String? = null, cookie: String? = null): OpenResponse =
+        openInternal(url,referer,cookie,null)
+
+    internal fun openRange(url:String,referer:String?,resume:GalleryRangePin):OpenResponse =
+        openInternal(url,referer,null,resume)
+
+    private fun openInternal(url:String,referer:String?,cookie:String?,resume:GalleryRangePin?):OpenResponse{
         if (!SyncControl.checkpoint()) throw SyncCancelledException()
         val routedSite=referer?.takeIf { it.startsWith("http") } ?:url
         // Pin original media requests to the admitted network. The public
@@ -474,12 +484,17 @@ open class HttpClient(private val context:android.content.Context?=null) {
             conn.readTimeout = 90_000
             conn.setRequestProperty("User-Agent", USER_AGENT)
             conn.setRequestProperty("Accept", "*/*")
+            conn.setRequestProperty("Accept-Encoding","identity")
+            if(resume!=null){
+                conn.setRequestProperty("Range","bytes="+resume.offset+"-")
+                conn.setRequestProperty("If-Range",resume.etag)
+            }
             if (!referer.isNullOrBlank()) conn.setRequestProperty("Referer", referer)
             val sessionCookie = cookie?.takeIf { it.isNotBlank() } ?: webCookies(url)
             if (!sessionCookie.isNullOrBlank()) conn.setRequestProperty("Cookie", sessionCookie)
 
             val code = conn.responseCode
-            if (code == 206) {
+            if (code == 206 && resume==null) {
                 conn.disconnect()
                 NetworkRequestRegistry.unregister(conn)
                 throw java.io.IOException(
@@ -528,6 +543,10 @@ open class HttpClient(private val context:android.content.Context?=null) {
         override val contentDisposition: String?,
         override val finalUrl: String
     ) : GalleryMediaResponse {
+        override val statusCode:Int get()=connection.responseCode
+        override val entityTag:String? get()=connection.getHeaderField("ETag")
+        override val contentRange:String? get()=connection.getHeaderField("Content-Range")
+        override val contentEncoding:String? get()=connection.getHeaderField("Content-Encoding")
         override fun close() {
             runCatching { input.close() }
             NetworkRequestRegistry.unregister(connection)

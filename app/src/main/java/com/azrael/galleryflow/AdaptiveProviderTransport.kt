@@ -216,20 +216,28 @@ internal class AdaptiveProviderTransport(
             } else AdaptiveOriginal(candidate, detected, expectedBytes = total)
         }
 
-    fun open(media: MediaRef): GalleryMediaResponse {
-        val response = request(media.url, media.referer, transfer = true)
+    fun open(media:MediaRef,resume:GalleryRangePin?=null):GalleryMediaResponse{
+        val response=request(media.url,media.referer,transfer=true,resume=resume)
         try {
             val body = response.body ?: throw AdapterException("Original body is missing")
-            if (response.code != 200 || response.header("Content-Range") != null ||
-                !identityEncoding(response.header("Content-Encoding")))
-                throw AdapterException("Original response was not a complete identity-encoded file")
-            val size = body.contentLength()
-            if (media.expectedOriginalBytes != null && size >= 0L && size != media.expectedOriginalBytes)
-                throw AdapterException("Original length changed after provider verification")
+            if(!identityEncoding(response.header("Content-Encoding")))
+                throw AdapterException("Original response is not identity-encoded")
+            val size=body.contentLength()
+            if(response.code==200){
+                if(response.header("Content-Range")!=null)
+                    throw AdapterException("Full original unexpectedly carries a partial range")
+                if(media.expectedOriginalBytes!=null&&size>=0L&&size!=media.expectedOriginalBytes)
+                    throw AdapterException("Original length changed after provider verification")
+            }else if(response.code!=206||resume==null)
+                throw AdapterException("Unrequested partial original")
             return object : GalleryMediaResponse {
                 override val input = BufferedInputStream(body.byteStream())
                 override val contentType = response.header("Content-Type")?.substringBefore(';')
-                override val contentLength = media.expectedOriginalBytes ?: size
+                override val contentLength=if(response.code==206)size else media.expectedOriginalBytes?:size
+                override val statusCode=response.code
+                override val entityTag=response.header("ETag")
+                override val contentRange=response.header("Content-Range")
+                override val contentEncoding=response.header("Content-Encoding")
                 override val contentDisposition = response.header("Content-Disposition")
                 override val finalUrl = response.request.url.toString()
                 override fun close() { response.close() }
@@ -246,8 +254,9 @@ internal class AdaptiveProviderTransport(
         page: Boolean = false,
         json: Boolean = false,
         range: Boolean = false,
-        transfer: Boolean = false
-    ): Response {
+        transfer:Boolean=false,
+        resume:GalleryRangePin?=null
+    ):Response{
         val initial = AdaptiveProviderUrl.parse(address) ?: throw AdapterException("Invalid publisher HTTPS URL")
         val selected = AdaptiveProviderUrl.parse(referer) ?: throw AdapterException("Invalid selection source")
         if (!AdaptiveProviderUrl.sameProvider(provider, selected.toString()))
@@ -266,6 +275,10 @@ internal class AdaptiveProviderTransport(
                 .header("Accept-Encoding", "identity")
             if (json) request.header("Accept", "application/json,application/ld+json")
             if (range) request.header("Range", "bytes=0-${PROBE_BYTES - 1}")
+            if(resume!=null){
+                check(transfer&&!range&&!page)
+                request.header("Range","bytes="+resume.offset+"-").header("If-Range",resume.etag)
+            }
             if (!page) {
                 // A third-party CDN gets only the publisher's origin.
                 val origin = selected.newBuilder().encodedPath("/").query(null).build().toString()
@@ -291,7 +304,7 @@ internal class AdaptiveProviderTransport(
                     AdaptiveProviderUrl.resolve(current.toString(), it.header("Location").orEmpty())
                 } ?: throw AdapterException("Provider returned an invalid redirect")
                 current = requireNotNull(AdaptiveProviderUrl.parse(next))
-            } else if (response.code == 200 || range && response.code == 206) return response
+            } else if (response.code == 200 || (range||resume!=null) && response.code == 206) return response
             else {
                 val code = response.code
                 response.close()
