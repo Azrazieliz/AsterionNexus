@@ -6,8 +6,6 @@ import android.os.ParcelFileDescriptor;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.pdf.PdfRenderer;
-import android.system.Os;
-import android.system.OsConstants;
 import java.io.*;
 import java.security.MessageDigest;
 import java.util.*;
@@ -18,6 +16,7 @@ import java.util.concurrent.Semaphore;
  */
 public final class ReaderCovers {
     private static final Semaphore WORKERS=new Semaphore(2);
+    private static final long MEMBER_BUDGET=24L*1024*1024;
     private ReaderCovers(){}
     /** A remote archive cover must never force a complete cloud transfer
      * while building a listing. Preserve covers already in the local cache. */
@@ -81,15 +80,14 @@ public final class ReaderCovers {
     /** Extraction only. A caller already holding a derived-cache generator
      * must use this rather than recursively entering the cache lock. */
     public static Bitmap generateBitmap(Context ctx,Uri source,String name,long size)throws IOException{
-        if(isArchive(name)&&size>64L*1024*1024&&
-            !isExpensiveCloudCover(source,name)&&!seekable(ctx,source))
-            throw new IOException("Archive needs a local/seekable copy before cover preview");
         String lower=name.toLowerCase(Locale.ROOT);
         if(FgTeraboxDocumentsProvider.AUTHORITY.equals(source.getAuthority())&&
             (lower.endsWith(".rar")||lower.endsWith(".cbr")))
             throw new IOException("Selective RAR cover extraction is not available for this cloud source");
-        Bitmap bitmap=isExpensiveCloudCover(source,name)&&isArchive(name)?
-            decodeCloudArchiveCover(ctx,source,size,lower.endsWith(".epub")):decode(ctx,source,name);
+        // A cover request must never enter BookArchive's whole-document spool.
+        // Both device and cloud ZIP/EPUB originals use the selective reader.
+        Bitmap bitmap=isArchive(name)?
+            decodeArchiveCover(ctx,source,size,lower.endsWith(".epub")):decode(ctx,source,name);
         if(bitmap==null)throw new IOException("No supported illustration/cover");
         // Consumers of the existing cover stream expect opaque color pixels.
         bitmap.setHasAlpha(false);
@@ -99,18 +97,10 @@ public final class ReaderCovers {
         String s=filename.toLowerCase(Locale.ROOT);
         return s.endsWith(".zip")||s.endsWith(".cbz")||s.endsWith(".epub");
     }
-    private static boolean seekable(Context ctx,Uri uri){
-        try(ParcelFileDescriptor fd=ctx.getContentResolver().openFileDescriptor(uri,"r")){
-            if(fd==null)return false;
-            Os.lseek(fd.getFileDescriptor(),0,OsConstants.SEEK_CUR);
-            return true;
-        }catch(Exception e){return false;}
-    }
     /** Read a cloud ZIP through the existing random-access provider.
      * A cover can be anywhere in a ZIP or ZIP64, including a nested image
      * directory. No whole-book spool is created for browsing. */
     private static Bitmap decodeSeekableCover(Context ctx,Uri uri,long size,boolean epub)throws IOException{
-        final long memberBudget=24L*1024*1024;
         try(ParcelFileDescriptor descriptor=ctx.getContentResolver().openFileDescriptor(uri,"r")){
             if(descriptor==null)return null;
             return decodeIndexedCover(descriptor,size,epub);
@@ -139,12 +129,12 @@ public final class ReaderCovers {
                     if(Thread.currentThread().isInterrupted())
                         throw new InterruptedIOException("Cover loading cancelled");
                     java.util.zip.ZipEntry entry=images.get(i);
-                    if(entry.getSize()<0||entry.getSize()>memberBudget||
-                       entry.getCompressedSize()<0||entry.getCompressedSize()>memberBudget)continue;
+                    if(entry.getSize()<0||entry.getSize()>MEMBER_BUDGET||
+                       entry.getCompressedSize()<0||entry.getCompressedSize()>MEMBER_BUDGET)continue;
                     try{
                         BitmapFactory.Options bounds=new BitmapFactory.Options();
                         bounds.inJustDecodeBounds=true;
-                        try(InputStream image=boundedMember(zip.getInputStream(entry),memberBudget)){
+                        try(InputStream image=boundedMember(zip.getInputStream(entry),MEMBER_BUDGET)){
                             BitmapFactory.decodeStream(image,null,bounds);
                         }
                         if(bounds.outWidth<=0||bounds.outHeight<=0)continue;
@@ -153,7 +143,7 @@ public final class ReaderCovers {
                         BitmapFactory.Options options=new BitmapFactory.Options();
                         options.inSampleSize=sample;
                         options.inPreferredConfig=Bitmap.Config.ARGB_8888;
-                        try(InputStream image=boundedMember(zip.getInputStream(entry),memberBudget)){
+                        try(InputStream image=boundedMember(zip.getInputStream(entry),MEMBER_BUDGET)){
                             Bitmap bitmap=BitmapFactory.decodeStream(image,null,options);
                             if(bitmap!=null)return bitmap;
                         }
@@ -191,9 +181,10 @@ public final class ReaderCovers {
     }
     /** Prefer the actual archive index; keep the bounded sequential prefix
      * as a fallback for providers that cannot expose random access. */
-    private static Bitmap decodeCloudArchiveCover(Context ctx,Uri uri,long size,boolean epub)
+    private static Bitmap decodeArchiveCover(Context ctx,Uri uri,long size,boolean epub)
         throws IOException {
-        File local=RemoteBookSpool.completedFile(ctx,uri,size);
+        File local=FgTeraboxDocumentsProvider.AUTHORITY.equals(uri.getAuthority())?
+            RemoteBookSpool.completedFile(ctx,uri,size):null;
         if(local!=null){
             try(ParcelFileDescriptor fd=ParcelFileDescriptor.open(local,ParcelFileDescriptor.MODE_READ_ONLY)){
                 Bitmap indexed=decodeIndexedCover(fd,size,epub);
@@ -226,28 +217,39 @@ public final class ReaderCovers {
                     if(n>0)used+=n;return n;
                 }
             };
-            java.util.zip.ZipInputStream zip=new java.util.zip.ZipInputStream(
-                new BufferedInputStream(bounded,64*1024));
+            try(java.util.zip.ZipInputStream zip=new java.util.zip.ZipInputStream(
+                new BufferedInputStream(bounded,64*1024))){
+            long expanded=0;
+            byte[] bytes=new byte[32768];
             for(int entries=0;entries<80;entries++){
                 java.util.zip.ZipEntry item=zip.getNextEntry();
                 if(item==null)break;
                 if(!item.isDirectory()&&rasterEntry(item.getName())&&
                     item.getSize()<=7L*1024*1024){
                     java.io.ByteArrayOutputStream image=new java.io.ByteArrayOutputStream();
-                    byte[] bytes=new byte[32768];int count;
+                    int count;
                     while((count=zip.read(bytes))!=-1){
                         if(Thread.currentThread().isInterrupted())throw new InterruptedIOException("Cover cancelled");
                         if(count==0)throw new IOException("Incomplete archive cover read");
-                        if(image.size()+count>7*1024*1024)return null;
+                        expanded+=count;
+                        if(expanded>MEMBER_BUDGET||image.size()+count>7*1024*1024)return null;
                         image.write(bytes,0,count);
                     }
                     byte[] content=image.toByteArray();
                     Bitmap bitmap=decodeBoundedCover(content);
                     if(bitmap!=null)return bitmap;
                 }else{
-                    // Skip data, but never exceed the bounded provider reads.
-                    zip.closeEntry();
+                    // closeEntry() would inflate an unbounded skipped member.
+                    // Drain explicitly within the shared expanded-byte budget.
+                    int count;
+                    while((count=zip.read(bytes))!=-1){
+                        if(Thread.currentThread().isInterrupted())throw new InterruptedIOException("Cover cancelled");
+                        if(count==0)throw new IOException("Incomplete archive prefix read");
+                        expanded+=count;
+                        if(expanded>MEMBER_BUDGET)return null;
+                    }
                 }
+            }
             }
         }catch(InterruptedIOException cancelled){throw cancelled;}
         catch(IOException notAvailable){
@@ -302,27 +304,6 @@ public final class ReaderCovers {
                     }
                 }
             }
-        }
-        if(isArchive(name)){
-            try(BookArchive book=new BookArchive(ctx,uri,lower.endsWith(".epub"))){
-                if(!lower.endsWith(".epub")&&book.imageCount()==0)return null;
-                // EPUB: honor package cover metadata. ZIP/CBZ: use the first
-                // actual numbered image, not an arbitrary filename farther in.
-                String candidate=book.preferredCover();
-                if(candidate==null)return null;
-                try(InputStream bounds=book.coverStream(candidate)){
-                    BitmapFactory.Options meta=new BitmapFactory.Options();
-                    meta.inJustDecodeBounds=true;BitmapFactory.decodeStream(bounds,null,meta);
-                    if(meta.outWidth<=0||meta.outHeight<=0)return null;
-                    int ratio=1;
-                    while(meta.outWidth/ratio>1440||meta.outHeight/ratio>1440)ratio*=2;
-                    BitmapFactory.Options opts=new BitmapFactory.Options();
-                    opts.inSampleSize=ratio;opts.inPreferredConfig=Bitmap.Config.ARGB_8888;
-                    try(InputStream image=book.coverStream(candidate)){
-                        return BitmapFactory.decodeStream(image,null,opts);
-                    }
-                }
-            }catch(Exception e){throw new IOException("Cover not available: "+e.getMessage(),e);}
         }
         try(InputStream bounds=ctx.getContentResolver().openInputStream(uri)){
             if(bounds==null)return null;
