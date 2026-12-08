@@ -175,16 +175,12 @@ internal object NetworkRoute {
     private data class VerifiedExit(val ip:String,val country:String,
                                     val checkedAt:Long)
 
-    /**
-     * Check the PUBLIC exit used by this app and the selected publisher's
-     * transport. A configured per-site HTTP/SOCKS5 proxy must be checked
-     * THROUGH that proxy: previously Pornhub was rejected for not using a
-     * system VPN even when an actual remote publisher-specific exit existed.
-     */
-    private fun probeCountry(proxy:Proxy?,now:Long):VerifiedExit {
-        val endpoint=URL("https://ipwho.is/")
-        val conn=(if(proxy==null)endpoint.openConnection()
-            else endpoint.openConnection(proxy)) as HttpURLConnection
+    /** Explicitly observe the same admitted egress that acquisitions use.
+     * The diagnostic must not test an ordinary connection when a selected
+     * VPN disconnects, nor use a different site's route for the probe host. */
+    private fun probeCountry(context:Context,route:Route,now:Long):VerifiedExit {
+        val conn=openOnAcquisitionRoute(context,route,URL("https://ipwho.is/"))
+        conn.instanceFollowRedirects=false
         conn.connectTimeout=8000
         conn.readTimeout=8000
         try {
@@ -215,7 +211,7 @@ internal object NetworkRoute {
         }finally{conn.disconnect()}
     }
     private fun publisherExit(context:Context,url:String):VerifiedExit =
-        probeCountry(javaProxy(context,url),android.os.SystemClock.elapsedRealtime())
+        probeCountry(context,acquisitionRoute(context,url),android.os.SystemClock.elapsedRealtime())
 
     /** Acquisition must use a real alternate egress, not the owner's
      * ordinary unconfigured connection. Historical direct selections mean
@@ -247,10 +243,12 @@ internal object NetworkRoute {
         }
         return activeVpnNetwork(context)
     }
-    fun acquisitionConnection(context:Context,publisher:String,selected:String):HttpURLConnection{
-        val route=acquisitionRoute(context,publisher,selected)
-        val target=URL(selected)
+    fun acquisitionConnection(context:Context,publisher:String,selected:String):HttpURLConnection =
+        openOnAcquisitionRoute(context,acquisitionRoute(context,publisher,selected),URL(selected))
+
+    private fun openOnAcquisitionRoute(context:Context,route:Route,target:URL):HttpURLConnection{
         require(target.protocol in setOf("https","http")){"Unsupported acquisition URL"}
+        check(route.mode in setOf("vpn","http","socks5")){"Ordinary connection is not an acquisition route"}
         return if(route.mode=="vpn")
             activeVpnNetwork(context).openConnection(target,Proxy.NO_PROXY) as HttpURLConnection
         else{
@@ -273,33 +271,14 @@ internal object NetworkRoute {
         return "Observed public exit: "+exit.ip+" · "+exit.country+
             " · source access not tested"
     }
-    /** A route configuration is not a claim of a changed public IP. Compare
-     * the actual direct and configured exits with no browser cookies.
-     */
-    fun compareExitIp(context:Context,url:String):String {
-        val site=siteKey(url)
-        require(site.isNotBlank()){"Enter the publisher site to check"}
-        val configured=configured(context,url)
-        if(configured?.mode=="vpn"){
-            requireVpn(context,url)
-            return verifyVpnExit(context,url)
-        }
-        if(configured==null || configured.mode=="direct"){
-            activeVpnNetwork(context)
-            return "Android VPN acquisition exit: "+
-                checkExitIp(context,url)+
-                " · source access not tested"
-        }
-        val routed=checkExitIp(context,url)
-        val defaultExit=probeExitIp(null)
-        return if(defaultExit==routed)
-            "Exit IP unchanged: $routed · selected proxy and Android default route share the public exit"
-        else "Observed exit IP differs: Android default $defaultExit · selected proxy $routed · source access not tested"
-    }
-    private fun probeExitIp(proxy:Proxy?):String {
-        val endpoint=URL("https://api.ipify.org")
-        val conn=(if(proxy==null)endpoint.openConnection()
-            else endpoint.openConnection(proxy)) as HttpURLConnection
+    /** Legacy diagnostic entry point: only inspect the admitted acquisition
+     * egress. Comparing with a direct probe would intentionally expose the
+     * owner's ordinary address and still would not establish availability. */
+    fun compareExitIp(context:Context,url:String):String=verifyVpnExit(context,url)
+
+    private fun probeExitIp(context:Context,route:Route):String {
+        val conn=openOnAcquisitionRoute(context,route,URL("https://api.ipify.org"))
+        conn.instanceFollowRedirects=false
         conn.connectTimeout=8000
         conn.readTimeout=8000
         try{
@@ -326,6 +305,6 @@ internal object NetworkRoute {
     /** Test performed only when the user presses the test control. */
     fun checkExitIp(context:Context,url:String):String {
         require(siteKey(url).isNotBlank()){"Enter the site to test"}
-        return probeExitIp(javaProxy(context,url))
+        return probeExitIp(context,acquisitionRoute(context,url))
     }
 }

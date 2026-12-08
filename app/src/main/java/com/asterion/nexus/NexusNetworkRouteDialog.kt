@@ -20,7 +20,7 @@ internal object NexusNetworkRouteDialog{
             orientation=LinearLayout.VERTICAL;setPadding(padding,0,padding,padding)
         }
         body.addView(TextView(activity).apply{
-            text="Choose an authorized egress that is available for the source. Acquisitions use Android VPN by default; supported clients can use an explicit site proxy. Use Android always-on VPN with blocking without VPN for protection across reconnects."
+            text="Use an authorized exit in a region where this source is available. Downloads use Android VPN by default; supported clients can use an explicit site proxy. Enable Android's always-on VPN and block connections without VPN to protect across reconnects."
         })
         val site=EditText(activity).apply{hint="Source URL or domain";isSingleLine=true}
         val mode=Spinner(activity).apply{adapter=ArrayAdapter(activity,android.R.layout.simple_spinner_dropdown_item,
@@ -31,7 +31,8 @@ internal object NexusNetworkRouteDialog{
         listOf(site,mode,host,port,status).forEach{body.addView(it,LinearLayout.LayoutParams(-1,-2))}
         val load=android.widget.Button(activity).apply{text="Load source route"}
         val androidVpn=android.widget.Button(activity).apply{text="Android VPN settings"}
-        body.addView(load);body.addView(androidVpn)
+        val checkExit=android.widget.Button(activity).apply{text="Check saved acquisition exit"}
+        body.addView(load);body.addView(androidVpn);body.addView(checkExit)
         load.setOnClickListener{
             runCatching{
                 require(NetworkRoute.siteKey(site.text.toString()).isNotBlank()){"Enter a source domain"}
@@ -48,6 +49,24 @@ internal object NexusNetworkRouteDialog{
         }
         val dialog=AlertDialog.Builder(activity).setTitle("Source network route")
             .setView(body).setNegativeButton("Close",null).setPositiveButton("Save",null).create()
+        checkExit.setOnClickListener{
+            val address=site.text.toString().trim()
+            if(NetworkRoute.siteKey(address).isBlank()){
+                status.text="Enter a source domain first"
+                return@setOnClickListener
+            }
+            checkExit.isEnabled=false
+            status.text="Checking the saved route through the configured egress…"
+            kotlin.concurrent.thread(name="nexus-acquisition-exit-check"){
+                val result=runCatching{NetworkRoute.verifyVpnExit(activity.applicationContext,address)}
+                activity.runOnUiThread{
+                    if(dialog.isShowing&&!activity.isFinishing&&!activity.isDestroyed){
+                        checkExit.isEnabled=true
+                        status.text=result.getOrElse{it.message?:"Saved acquisition exit unavailable"}
+                    }
+                }
+            }
+        }
         dialog.setOnShowListener{
             dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener{
                 runCatching{
