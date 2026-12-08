@@ -78,7 +78,8 @@ internal object NativeMediaDownloader {
     fun download(address:String,referer:String?,directory:File,
                  cookieHeader:String?=null,filenameStem:String="video",
                  proxy:java.net.Proxy?=null,progress:(Int)->Unit={},
-                 cancelled:()->Boolean={false},verifiedMp4:Boolean=false):File {
+                 cancelled:()->Boolean={false},verifiedMp4:Boolean=false,
+                 connection:((String)->HttpURLConnection)?=null):File {
         require(if(verifiedMp4)address.startsWith("https://") &&
             runCatching{val uri=URI(address)
                 uri.userInfo==null && uri.port==-1 &&
@@ -105,7 +106,7 @@ internal object NativeMediaDownloader {
         // provider-only path keeps SHA/overlap ledger receipts on restart.
         if(verifiedMp4 && FullPornerOriginalSource.verifiedMediaHost(address))
             return FullPornerParallelOriginal.download(address,referer,directory,
-                filenameStem,proxy,progress,cancelled)
+                filenameStem,proxy,progress,cancelled,connection)
         val ext=if(verifiedMp4)"mp4" else
             URI(address).path.trimEnd('/').substringAfterLast('.')
                 .lowercase(Locale.ROOT)
@@ -168,8 +169,8 @@ internal object NativeMediaDownloader {
             // ETag responses, so a changed source never becomes a mixed MP4.
             val overlap=if(offset>0L) minOf(offset,64L).toInt() else 0
             val requestStart=offset-overlap
-            val conn=(if(proxy==null)URL(current).openConnection()
-                else URL(current).openConnection(proxy)) as HttpURLConnection
+            val conn=connection?.invoke(current)?:((if(proxy==null)URL(current).openConnection()
+                else URL(current).openConnection(proxy)) as HttpURLConnection)
             conn.instanceFollowRedirects=false
             conn.connectTimeout=15_000
             conn.readTimeout=30_000

@@ -37,7 +37,7 @@ internal object FullPornerParallelOriginal {
         return Triple(a[0],a[1],a[2])
     }
     private fun open(url:String,ref:String,from:Long,to:Long,
-        proxy:Proxy?,localTest:Boolean):HttpURLConnection {
+        proxy:Proxy?,localTest:Boolean,connection:((String)->HttpURLConnection)?):HttpURLConnection {
         var current=URI(url)
         repeat(6){hop->
             val local=localTest && current.host in setOf("127.0.0.1","localhost")
@@ -45,8 +45,8 @@ internal object FullPornerParallelOriginal {
                 (current.scheme=="https" || (local && current.scheme=="http"))) {
                 "Untrusted original redirect"
             }
-            val conn=(if(proxy==null)URL(current.toString()).openConnection()
-                else URL(current.toString()).openConnection(proxy)) as HttpURLConnection
+            val conn=connection?.invoke(current.toString())?:((if(proxy==null)URL(current.toString()).openConnection()
+                else URL(current.toString()).openConnection(proxy)) as HttpURLConnection)
             conn.instanceFollowRedirects=false
             conn.connectTimeout=15_000
             conn.readTimeout=40_000
@@ -130,18 +130,19 @@ internal object FullPornerParallelOriginal {
     }
 
     fun download(url:String,referer:String?,directory:File,filenameStem:String,
-        proxy:Proxy?,progress:(Int)->Unit,cancelled:()->Boolean):File =
-        run(url,referer.orEmpty(),directory,filenameStem,proxy,progress,cancelled,false)
+        proxy:Proxy?,progress:(Int)->Unit,cancelled:()->Boolean,
+        connection:((String)->HttpURLConnection)?=null):File =
+        run(url,referer.orEmpty(),directory,filenameStem,proxy,progress,cancelled,false,connection)
 
     internal fun loopbackTest(url:String,referer:String,directory:File,
         cancelled:()->Boolean={false},progress:(Int)->Unit={}):File {
         require(URI(url).host in setOf("localhost","127.0.0.1"))
-        return run(url,referer,directory,"unit",null,progress,cancelled,true)
+        return run(url,referer,directory,"unit",null,progress,cancelled,true,null)
     }
 
     private fun run(url:String,ref:String,directory:File,stemRaw:String,
         proxy:Proxy?,progress:(Int)->Unit,cancelled:()->Boolean,
-        localTest:Boolean):File {
+        localTest:Boolean,connection:((String)->HttpURLConnection)?):File {
         if(!localTest)require(
             FullPornerOriginalSource.verifiedMediaHost(url) &&
             FullPornerOriginalSource.selectedPlayer(ref)) {
@@ -164,7 +165,7 @@ internal object FullPornerParallelOriginal {
         fun reset(){
             stage.delete();ledger.delete();origin.delete();info.delete()
         }
-        val conn=open(url,ref,0,255,proxy,localTest)
+        val conn=open(url,ref,0,255,proxy,localTest,connection)
         val total:Long
         val etag:String
         try{
@@ -207,7 +208,7 @@ internal object FullPornerParallelOriginal {
                         if(cancelled() || Thread.currentThread().isInterrupted)
                             throw CancellationException("Original paused")
                         val response=try{
-                            open(url,ref,rangeStart,end,proxy,localTest)
+                            open(url,ref,rangeStart,end,proxy,localTest,connection)
                         }catch(e:IOException){
                             failure=e
                             if(attempt<3)Thread.sleep(1500L*(attempt+1))

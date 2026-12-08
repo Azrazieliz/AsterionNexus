@@ -89,10 +89,11 @@ internal object JavGuruJkNativeHls {
         return cdnOnly(resolved).toString()
     }
 
-    private fun fetch(url:String,referer:String,maxBytes:Int,proxy:Proxy?):ByteArray {
+    private fun fetch(url:String,referer:String,maxBytes:Int,proxy:Proxy?,
+                      connection:((String)->HttpURLConnection)?):ByteArray {
         cdnOnly(url)
-        val conn=(if(proxy==null)URL(url).openConnection()
-            else URL(url).openConnection(proxy)) as HttpURLConnection
+        val conn=connection?.invoke(url)?:((if(proxy==null)URL(url).openConnection()
+            else URL(url).openConnection(proxy)) as HttpURLConnection)
         conn.instanceFollowRedirects=false
         conn.connectTimeout=18_000
         conn.readTimeout=32_000
@@ -313,7 +314,8 @@ internal object JavGuruJkNativeHls {
 
     fun download(article:String,media:String,referer:String?,
                  directory:File,filenameStem:String,proxy:Proxy?=null,
-                 progress:(Int,Long,Int,Int)->Unit={_,_,_,_->},cancelled:()->Boolean={false}):File {
+                 progress:(Int,Long,Int,Int)->Unit={_,_,_,_->},cancelled:()->Boolean={false},
+                 connection:((String)->HttpURLConnection)?=null):File {
         require(eligible(article,media,referer)){
             "Not the exact selected Jav Guru JK original HLS"
         }
@@ -326,11 +328,11 @@ internal object JavGuruJkNativeHls {
                 throw CancellationException("Selected JK download paused")
         }
         checkCancel()
-        val master=String(fetch(media,frame,MAX_PLAYLIST,proxy),Charsets.UTF_8)
+        val master=String(fetch(media,frame,MAX_PLAYLIST,proxy,connection),Charsets.UTF_8)
         val variant=selectedVariant(media,master)
-        val vod=String(fetch(variant,media,MAX_PLAYLIST,proxy),Charsets.UTF_8)
+        val vod=String(fetch(variant,media,MAX_PLAYLIST,proxy,connection),Charsets.UTF_8)
         val plan=selectedPlan(variant,vod)
-        val key=fetch(plan.keyUrl,variant,128,proxy)
+        val key=fetch(plan.keyUrl,variant,128,proxy,connection)
         if(key.size!=16)throw IOException("Selected publisher AES-128 key invalid")
         // Keep an additional copy of source data during ordered assembly.
         // The PC original was 1.416GB, so reserve at least 2GB on device.
@@ -374,7 +376,7 @@ internal object JavGuruJkNativeHls {
             for((index,url) in missing){
                 queue.submit(Callable{
                     checkCancel()
-                    val ciphertext=fetch(url,variant,MAX_FRAGMENT,proxy)
+                    val ciphertext=fetch(url,variant,MAX_FRAGMENT,proxy,connection)
                     val clear=decodeSegment(ciphertext,key,segmentIv(plan,index))
                     val fragment=File(scratch,"fragment-%04d.ts".format(Locale.ROOT,index))
                     val digest=File(scratch,fragment.name+".sha256")

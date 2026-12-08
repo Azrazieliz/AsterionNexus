@@ -243,14 +243,42 @@ internal object NetworkRoute {
         }
         return activeVpnNetwork(context)
     }
+    /** A multi-request original transfer owns one concrete route. Redirects,
+     * ranges and fragments must not select a newly available ordinary network.
+     * A configuration/VPN transition stops the attempt; existing verified
+     * staging receipts remain available for the next authorized attempt. */
+    class AcquisitionBinding internal constructor(private val context:Context,
+            private val publisher:String,private val selected:String,
+            private val route:Route,private val vpn:android.net.Network?){
+        fun checkCurrent(){
+            check(acquisitionRoute(context,publisher,selected)==route){"Acquisition route changed; resume the retained original"}
+            if(vpn!=null)check(activeVpnNetwork(context)==vpn){"Acquisition VPN changed; resume the retained original"}
+        }
+        fun open(address:String):HttpURLConnection{
+            checkCurrent()
+            return openOnAcquisitionRoute(context,route,URL(address),vpn)
+        }
+        fun extractorProxy():String?{
+            checkCurrent()
+            return if(route.mode=="vpn")null else
+                (if(route.mode=="socks5")"socks5h" else "http")+"://"+route.host+":"+route.port
+        }
+    }
+    fun bindAcquisition(context:Context,publisher:String,selected:String=publisher):AcquisitionBinding{
+        val app=context.applicationContext
+        val route=acquisitionRoute(app,publisher,selected)
+        val network=if(route.mode=="vpn")activeVpnNetwork(app)else null
+        return AcquisitionBinding(app,publisher,selected,route,network).also{it.checkCurrent()}
+    }
     fun acquisitionConnection(context:Context,publisher:String,selected:String):HttpURLConnection =
-        openOnAcquisitionRoute(context,acquisitionRoute(context,publisher,selected),URL(selected))
+        bindAcquisition(context,publisher,selected).open(selected)
 
-    private fun openOnAcquisitionRoute(context:Context,route:Route,target:URL):HttpURLConnection{
+    private fun openOnAcquisitionRoute(context:Context,route:Route,target:URL,
+                                      network:android.net.Network?=null):HttpURLConnection{
         require(target.protocol in setOf("https","http")){"Unsupported acquisition URL"}
         check(route.mode in setOf("vpn","http","socks5")){"Ordinary connection is not an acquisition route"}
         return if(route.mode=="vpn")
-            activeVpnNetwork(context).openConnection(target,Proxy.NO_PROXY) as HttpURLConnection
+            (network?:activeVpnNetwork(context)).openConnection(target,Proxy.NO_PROXY) as HttpURLConnection
         else{
             val proxy=Proxy(if(route.mode=="http")Proxy.Type.HTTP else Proxy.Type.SOCKS,
                 InetSocketAddress.createUnresolved(route.host,route.port))

@@ -588,8 +588,7 @@ object VideoEngine {
         require(!Uri.parse(item.url).host.orEmpty().endsWith(".onion",true)){
             "This unified downloader accepts public publisher HTTPS URLs only"
         }
-        NetworkRoute.requireVpn(context,item.url)
-        NetworkRoute.requirePublisherExit(context,item.url)
+        val publisherRoute=NetworkRoute.bindAcquisition(context,item.url)
         val canInspectPublisherHtml=true
         val cookie=File(context.filesDir,"videoflow/cookies.txt")
         require(WebDiscovery.isUrl(item.url)){"Only public HTTP(S) video URLs are supported"}
@@ -612,7 +611,7 @@ object VideoEngine {
             // Reject a lost required VPN instead of continuing on a newly
             // selected default network. Lockdown remains the OS protection
             // for subprocess sockets during the transition itself.
-            NetworkRoute.requirePublisherExit(context,item.url)
+            publisherRoute.checkCurrent()
             val receipt=VideoTransferJournal.current(context,item.id)
             // Nested JK HLS fragments are not in the top-level staging
             // directory. Only this attempt's verified fragments qualify as
@@ -721,9 +720,9 @@ object VideoEngine {
             val routeSelectedHost=NetworkRoute.siteKey(item.url) in setOf(
                 "jav.guru","javideo.net","helloporn.com",
                 "uncensoredhentai.xxx","onscreens.me","livecamrips.to")
-            val proxy=if(routeSelectedHost)
-                NetworkRoute.extractorProxyForSelected(context,item.url,link)
-                else NetworkRoute.extractorProxy(context,item.url)
+            val selectedRoute=if(routeSelectedHost)NetworkRoute.bindAcquisition(context,item.url,link)
+                else publisherRoute
+            val proxy=selectedRoute.extractorProxy()
             val quality=prefs.getString("quality","best[ext=mp4]/best")
                 ?: "best[ext=mp4]/best"
             // Direct, browser-accessible media uses the Kotlin/Android HTTP
@@ -749,7 +748,8 @@ object VideoEngine {
                         // transport introduced by da0fffcb. Commit 3b410f3
                         // silently changed its publisher route selection,
                         // while restoring the HLS parser left that regression.
-                        NetworkRoute.javaProxy(context,item.url),
+                        proxy=null,
+                        connection=publisherRoute::open,
                         progress={percent,verifiedBytes,fragmentsDone,fragmentsTotal->
                             if(!db.progressClaim(item.id,item.lease,percent))
                                 throw java.util.concurrent.CancellationException(
@@ -791,9 +791,7 @@ object VideoEngine {
                         cookieHeader=if(SiteSession.bound(context,link))
                             SiteSession.cookie(context,link) else null,
                         filenameStem=item.title+" ["+item.id+"]",
-                        proxy=if(routeSelectedHost)
-                            NetworkRoute.javaProxyForSelected(context,item.url,link)
-                            else NetworkRoute.javaProxy(context,item.url),
+                        connection=selectedRoute::open,
                         progress={percent->
                             if(!db.progressClaim(item.id,item.lease,percent))
                                 throw java.util.concurrent.CancellationException(
@@ -892,6 +890,7 @@ object VideoEngine {
                         throw java.util.concurrent.CancellationException("Video paused")
                     val now=android.os.SystemClock.elapsedRealtime()
                     checkSourceConnectionBudget()
+                    selectedRoute.checkCurrent()
                     if(now-lastLeaseTick>=4_000L){
                         if(!db.touchClaim(item.id,item.lease))
                             throw java.util.concurrent.CancellationException(
@@ -990,7 +989,7 @@ object VideoEngine {
             // No file or media fragment is downloaded during this preflight.
             val selected=connectedCookies?.takeIf{it.isFile&&it.length()>0}
                 ?:cookie.takeIf{it.isFile&&it.length()>0}
-            val proxy=NetworkRoute.extractorProxy(context,item.url)
+            val proxy=publisherRoute.extractorProxy()
             val started=android.os.SystemClock.elapsedRealtime()
             val future=metadataExecutor.submit<JSONObject>{
                 ensureExtractor(context)
@@ -1251,7 +1250,7 @@ object VideoEngine {
                         ?:cookie.takeIf{it.isFile&&it.length()>0L}
                     EmbeddedYtDlpMetadata.firstPartyMp4(
                         item.url,item.url,selected,
-                        NetworkRoute.extractorProxy(context,item.url))
+                        publisherRoute.extractorProxy())
                 }
                 if(format.isSuccess && format.getOrNull()!=null){
                     try {
