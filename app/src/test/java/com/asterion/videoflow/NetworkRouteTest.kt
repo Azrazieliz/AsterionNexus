@@ -14,4 +14,18 @@ class NetworkRouteTest {
         assertEquals("eporner.com",NetworkRoute.siteKey("https://en.eporner.com/"))
         assertEquals("",NetworkRoute.siteKey("not a domain / invalid url"))
     }
+    @Test fun invalidConfiguredProxyDoesNotBecomeDirect(){
+        assertThrows(IllegalArgumentException::class.java){
+            NetworkRoute.validatedRoute("http","",8080)
+        }
+        assertThrows(IllegalArgumentException::class.java){
+            NetworkRoute.validatedRoute("socks5","proxy.example",0)
+        }
+        assertThrows(IllegalArgumentException::class.java){
+            NetworkRoute.validatedRoute("unknown","",0)
+        }
+        assertEquals(NetworkRoute.Route("vpn"),NetworkRoute.validatedRoute("vpn","ignored",12))
+        assertEquals(NetworkRoute.Route("http","proxy.example",8080),
+            NetworkRoute.validatedRoute("http","proxy.example",8080))
+    }
 }

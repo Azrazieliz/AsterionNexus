@@ -15,6 +15,14 @@ import java.util.Locale
 internal object NetworkRoute {
     private const val PREFS="asterion_network_routes_v1"
     data class Route(val mode:String,val host:String="",val port:Int=0)
+    internal fun validatedRoute(mode:String,host:String,port:Int):Route{
+        require(mode in setOf("direct","http","socks5","vpn")){"Unknown configured network route"}
+        if(mode=="direct"||mode=="vpn")return Route(mode)
+        require(host.matches(Regex("[A-Za-z0-9.-]{1,253}"))&&port in 1..65535){
+            "Configured proxy is invalid; correct the route before connecting"
+        }
+        return Route(mode,host,port)
+    }
     fun siteKey(site:String):String {
         val input=site.trim()
         val address=if("://" in input)input else "https://"+input
@@ -44,48 +52,47 @@ internal object NetworkRoute {
         // relying on it can silently leave a newly chosen exit route DIRECT.
         // Each configuration is also stored in one atomically replaced file.
         routeFile(context,site).takeIf{it.isFile}?.let{file->
-            return runCatching{
+            return try{
+                require(file.length() in 1L..16_384L){"Invalid route metadata extent"}
                 val obj=org.json.JSONObject(file.readText())
-                val mode=obj.getString("mode")
-                require(mode in setOf("direct","http","socks5","vpn"))
-                Route(mode,obj.optString("host",""),obj.optInt("port",0))
-            }.getOrElse{
-                // Corrupt routing metadata must NEVER silently expose traffic
-                // over the user's direct French public address.
-                Route("vpn","",0)
+                validatedRoute(obj.getString("mode"),obj.optString("host",""),obj.optInt("port",0))
+            }catch(failure:Exception){
+                // Corrupt settings are not permission to choose another
+                // route, including an unrelated Android VPN.
+                throw IllegalStateException("Stored network route is invalid; repair the site route",failure)
             }
         }
         val pref=context.getSharedPreferences(PREFS,Context.MODE_PRIVATE)
-        return Route(pref.getString(site+":mode","direct")?:"direct",
-            pref.getString(site+":host","").orEmpty(),
-            pref.getInt(site+":port",0))
+        return validatedRoute(pref.getString(site+":mode","direct")?:"direct",
+            pref.getString(site+":host","").orEmpty(),pref.getInt(site+":port",0))
     }
     fun save(context:Context,url:String,mode:String,host:String,port:Int) {
         val site=siteKey(url)
         require(site.isNotBlank()){"Enter a valid site domain"}
-        require(mode in setOf("direct","http","socks5","vpn")){"Invalid route mode"}
-        if(mode!="direct" && mode!="vpn"){
-            require(host.matches(Regex("""[A-Za-z0-9.-]{1,253}"""))){
-                "Use a valid proxy DNS name or IPv4 address"
-            }
-            require(port in 1..65535){"Enter a valid proxy port"}
-        }
-        val h=if(mode=="direct")"" else host
-        val p=if(mode=="direct")0 else port
+        val route=validatedRoute(mode,host,port)
         val file=routeFile(context,site)
-        val temporary=java.io.File(file.parentFile,file.name+".tmp")
+        // Unique writer files and atomic replacement: no interval in which
+        // another acquisition process sees a missing route and falls back
+        // to an old preference/default. An unsuccessful save keeps the old
+        // committed configuration.
+        val temporary=java.io.File.createTempFile(file.name+".",".tmp",file.parentFile)
         try{
-            temporary.writeText(org.json.JSONObject().apply{
-                put("mode",mode);put("host",h);put("port",p)
-            }.toString())
-            if(file.exists() && !file.delete())
-                error("Cannot replace stored network route")
-            check(temporary.renameTo(file)){"Could not commit network route"}
+            temporary.outputStream().use{output->
+                output.write(org.json.JSONObject().apply{
+                    put("mode",route.mode);put("host",route.host);put("port",route.port)
+                }.toString().toByteArray(Charsets.UTF_8))
+                output.fd.sync()
+            }
+            java.nio.file.Files.move(temporary.toPath(),file.toPath(),
+                java.nio.file.StandardCopyOption.ATOMIC_MOVE,
+                java.nio.file.StandardCopyOption.REPLACE_EXISTING)
         }finally{temporary.delete()}
+        // Keep the historical preference mirror only for legacy readers.
+        // Every NetworkRoute reader prefers the atomic file above.
         context.getSharedPreferences(PREFS,Context.MODE_PRIVATE).edit()
-            .putString(site+":mode",mode)
-            .putString(site+":host",h)
-            .putInt(site+":port",p).apply()
+            .putString(site+":mode",route.mode)
+            .putString(site+":host",route.host)
+            .putInt(site+":port",route.port).apply()
     }
     private fun routeFile(context:Context,site:String):java.io.File {
         val digest=java.security.MessageDigest.getInstance("SHA-256")
@@ -129,8 +136,8 @@ internal object NetworkRoute {
             requireVpn(context,url)
             return null
         }
-        if(r.mode !in setOf("http","socks5") || r.port !in 1..65535 ||
-            r.host.isBlank())return null
+        if(r.mode=="direct")return null
+        check(r.mode in setOf("http","socks5")){"Invalid selected proxy"}
         return Proxy(if(r.mode=="http")Proxy.Type.HTTP else Proxy.Type.SOCKS,
             InetSocketAddress.createUnresolved(r.host,r.port))
     }
@@ -140,8 +147,8 @@ internal object NetworkRoute {
             requireVpn(context,url)
             return null
         }
-        if(r.mode !in setOf("http","socks5") || r.port !in 1..65535 ||
-            r.host.isBlank())return null
+        if(r.mode=="direct")return null
+        check(r.mode in setOf("http","socks5")){"Invalid selected proxy"}
         val protocol=if(r.mode=="socks5")"socks5h" else "http"
         return protocol+"://"+r.host+":"+r.port
     }
@@ -162,16 +169,11 @@ internal object NetworkRoute {
                 "Active Android VPN required for this site; connect a remote VPN exit"
             }
     }
-    /** A successful VPN connection does not prove that the publisher sees
-     * a non-French exit. A VPN may exclude this app (split tunnel) or route
-     * through France. The public country is measured from THIS app's socket.
-     */
-    internal fun needsVerifiedForeignExit(url:String):Boolean =
-        siteKey(url)=="pornhub.com"
-
+    /** A diagnostic IP/country observation does not establish access to a
+     * source. Source availability is determined by the authorized provider
+     * response; there is no hard-coded acceptable or forbidden country. */
     private data class VerifiedExit(val ip:String,val country:String,
                                     val checkedAt:Long)
-    @Volatile private var cachedVpnExit:VerifiedExit?=null
 
     /**
      * Check the PUBLIC exit used by this app and the selected publisher's
@@ -190,7 +192,16 @@ internal object NetworkRoute {
                 "Selected public exit country check HTTP "+conn.responseCode
             }
             val data=org.json.JSONObject(conn.inputStream.bufferedReader().use{
-                it.readText().take(4000)})
+                val chars=CharArray(4001)
+                var count=0
+                while(count<chars.size){
+                    val n=it.read(chars,count,chars.size-count)
+                    if(n<0)break
+                    if(n==0)throw java.io.IOException("Empty route diagnostic read")
+                    count+=n
+                }
+                require(count<=4000){"Route diagnostic response exceeded limit"}
+                String(chars,0,count)})
             require(data.optBoolean("success",false)){
                 "Selected public exit country could not be verified"
             }
@@ -203,46 +214,20 @@ internal object NetworkRoute {
             return VerifiedExit(ip,country,now)
         }finally{conn.disconnect()}
     }
-    @Synchronized private fun actualVpnExit(context:Context):VerifiedExit {
-        check(isVpnActive(context)){
-            "Pornhub requires a real remote exit; connect an Android VPN "+
-            "or configure an authorized per-site HTTP/SOCKS5 proxy."
-        }
-        val now=android.os.SystemClock.elapsedRealtime()
-        cachedVpnExit?.takeIf{
-            now-it.checkedAt in 0 until 90_000L
-        }?.let{return it}
-        return probeCountry(null,now).also{cachedVpnExit=it}
-    }
-    private fun publisherExit(context:Context,url:String):VerifiedExit {
-        val selected=configured(context,url)
-        if(selected?.mode in setOf("http","socks5")){
-            // Use the exact same configured route that the first-party HTML,
-            // yt-dlp and native media clients use. Do not test an unrelated
-            // default network path and mistakenly claim a region change.
-            return probeCountry(javaProxy(context,url),
-                android.os.SystemClock.elapsedRealtime())
-        }
-        return actualVpnExit(context)
-    }
-    /** A third-party country lookup is not a prerequisite for requesting the
-     * selected Pornhub page. The previous mandatory ipwho.is preflight could
-     * fail or misclassify a valid configured route BEFORE the publisher was
-     * ever contacted. Enforce explicitly selected VPN mode here; let the
-     * publisher's own response report real geo/access denial without
-     * fabricating a foreign exit or bypassing website authentication.
-     */
+    private fun publisherExit(context:Context,url:String):VerifiedExit =
+        probeCountry(javaProxy(context,url),android.os.SystemClock.elapsedRealtime())
+
+    /** Honor explicit route configuration for every source. Do not select
+     * a new country or route in response to a provider access denial. */
     fun requirePublisherExit(context:Context,url:String) {
-        if(!needsVerifiedForeignExit(url))return
-        requireVpn(context,url)
+        javaProxy(context,url) // validate without opening a network connection
     }
 
+    /** Explicit diagnostic; region information is descriptive only. */
     fun verifyVpnExit(context:Context,url:String):String {
         val exit=publisherExit(context,url)
-        return "Publisher's actual public exit: "+exit.ip+" · "+exit.country+
-            if(exit.country=="FR" && needsVerifiedForeignExit(url))
-                " · French restriction remains"
-            else " · verified"
+        return "Observed public exit: "+exit.ip+" · "+exit.country+
+            " · source access not tested"
     }
     /** A route configuration is not a claim of a changed public IP. Compare
      * the actual direct and configured exits with no browser cookies.
@@ -258,13 +243,13 @@ internal object NetworkRoute {
         if(configured==null || configured.mode=="direct"){
             return "Direct / Android system VPN: "+
                 checkExitIp(context,url)+
-                " · no per-site proxy is configured; exit region not changed by this app"
+                " · no per-site proxy is configured; source access not tested"
         }
         val routed=checkExitIp(context,url)
-        val direct=probeExitIp(null)
-        return if(direct==routed)
-            "Exit IP unchanged: $routed · selected proxy is not changing the public exit"
-        else "Exit IP changed: direct $direct · selected proxy $routed"
+        val defaultExit=probeExitIp(null)
+        return if(defaultExit==routed)
+            "Exit IP unchanged: $routed · selected proxy and Android default route share the public exit"
+        else "Observed exit IP differs: Android default $defaultExit · selected proxy $routed · source access not tested"
     }
     private fun probeExitIp(proxy:Proxy?):String {
         val endpoint=URL("https://api.ipify.org")
@@ -274,7 +259,18 @@ internal object NetworkRoute {
         conn.readTimeout=8000
         try{
             require(conn.responseCode==200){"Route test HTTP "+conn.responseCode}
-            val value=conn.inputStream.bufferedReader().use{it.readText().trim()}
+            val value=conn.inputStream.bufferedReader().use{reader->
+                val chars=CharArray(129)
+                var count=0
+                while(count<chars.size){
+                    val n=reader.read(chars,count,chars.size-count)
+                    if(n<0)break
+                    if(n==0)throw java.io.IOException("Empty route diagnostic read")
+                    count+=n
+                }
+                require(count<=128){"IP diagnostic response exceeded limit"}
+                String(chars,0,count).trim()
+            }
             require(value.length in 3..64 &&
                 value.matches(Regex("""[0-9a-fA-F:.]+"""))){
                 "IP check returned an invalid response"
