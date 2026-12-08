@@ -285,150 +285,155 @@ class MediaStoreFiles(private val context: Context, private val http: HttpClient
             com.azrael.pixivdumpsync.NexusBookOutputPolicy.requireAdaptive(media.publicationArea,media.kind,media.mimeHint)
         }
         if(media.illustratedPages.isNotEmpty())return downloadIllustrated(gallery,media)
-        // Destination resolution and retained-file recovery precede any
-        // provider network request. A stalled publication never restarts it.
+        // Keep a transport-complete, payload-verified original until the
+        // existing registry/publication transaction actually accepts it.
+        // Retry never opens a provider connection for an intact checkpoint.
         val destination=route(media)
-        retained(media,destination)?.let{primary->
-            SyncControl.updateMessage("Recovering verified original receipt · "+gallery.title.take(70))
-            val members=if(media.kind==MediaKind.ARCHIVE)restoreMembers(media,primary,destination)else emptyList()
-            return DownloadOutcome(primary,members)
-        }
-        if(!SyncControl.checkpoint())throw SyncCancelledException()
-        val lease=NexusCloudPublication.requireGalleryTransfer(context,destination)
-        fun checkLease(){
-            if(lease!=null&&!com.azrael.pixivdumpsync.NduSettings.stillAuthorized(context,lease))
-                throw GalleryDestinationDeferred("The reserved publication account was revoked; original not redirected")
-        }
-        SyncControl.updateMessage("Resolving original file · "+gallery.title.take(90))
-        val original = if (media.source == SourceId.ADAPTIVE) {
-            AdaptiveProviderTransport(context, gallery.canonicalUrl, SyncControl::checkpoint).open(media)
-        } else {
-            val resolved = if (media.provider.equals("SoraFolder", ignoreCase = true)) {
-                ResolvedGalleryOriginal(SoraFolderWebResolver(context).resolve(media.url))
-            } else {
-                http.resolveOriginalTarget(media.url, media.referer, media.provider)
+        GalleryTransferJournal.open(context,media).use{journal->
+            retained(media,destination)?.let{primary->
+                SyncControl.updateMessage("Recovering verified original receipt · "+gallery.title.take(70))
+                val members=if(media.kind==MediaKind.ARCHIVE)restoreMembers(media,primary,destination)else emptyList()
+                journal.complete()
+                return DownloadOutcome(primary,members)
             }
-            val referer = resolved.publisherReferer ?: GalleryArchiveRefererPolicy.preferred(media)
-            SyncControl.updateMessage("Opening original file · "+gallery.title.take(90))
-            openWithFallback(media, resolved.url, referer, resolved.publisherReferer != null)
-        }
-        original.use { response ->
-            val responseMime = response.contentType?.lowercase()
-            if (media.kind == MediaKind.ARCHIVE && responseMime?.startsWith("text/html") == true) {
-                throw InteractiveProviderRequiredException(media.provider ?: "Archive provider", response.finalUrl)
+            if(!SyncControl.checkpoint())throw SyncCancelledException()
+            val lease=NexusCloudPublication.requireGalleryTransfer(context,destination)
+            fun checkLease(){
+                if(!SyncControl.checkpoint()||Thread.currentThread().isInterrupted)throw SyncCancelledException()
+                if(lease!=null&&!com.azrael.pixivdumpsync.NduSettings.stillAuthorized(context,lease))
+                    throw GalleryDestinationDeferred("The reserved publication account was revoked; original not redirected")
             }
-            if (media.kind == MediaKind.IMAGE && responseMime?.startsWith("text/") == true) {
-                throw AdapterException("Image URL returned HTML/text instead of an image.")
-            }
-            if (media.kind == MediaKind.VIDEO && responseMime?.startsWith("text/") == true) {
-                throw AdapterException("Video URL returned HTML/text instead of a video.")
-            }
-
-            val dispositionName = filenameFromDisposition(response.contentDisposition)
-
-            SyncControl.updateMessage("Receiving original bytes · "+gallery.title.take(90))
-            val file = tempOriginal()
-            val digest = MessageDigest.getInstance("SHA-256")
-            var bytes = 0L
-            val signature=ByteArray(40)
-            var signatureSize=0
-            var lastProgress=0L
-            var lastLeaseCheck=0L
+            checkLease()
+            val received=journal.recover(::checkLease)?:receiveOriginal(gallery,media,journal,::checkLease)
             var extracted:List<StagedMember> = emptyList()
-            try {
-                file.outputStream().buffered().use { out ->
-                    val buffer = ByteArray(DEFAULT_BUFFER_SIZE * 4)
-                    while (true) {
-                        if (!SyncControl.checkpoint()) throw SyncCancelledException()
-                        val now=android.os.SystemClock.elapsedRealtime()
-                        if(now-lastLeaseCheck>=2_000L){
-                            checkLease()
-                            lastLeaseCheck=now
-                        }
-                        val read = response.input.read(buffer)
-                        if (read < 0) break
-                        if(read==0)continue
-                        out.write(buffer, 0, read)
-                        if(signatureSize<signature.size){
-                            val amount=minOf(read,signature.size-signatureSize)
-                            buffer.copyInto(signature,signatureSize,0,amount)
-                            signatureSize+=amount
-                        }
-                        digest.update(buffer, 0, read)
-                        bytes += read
-                        GalleryTransferActivity.received(media,bytes,response.contentLength)
-                        if(media.kind!=MediaKind.IMAGE){
-                            val now=android.os.SystemClock.elapsedRealtime()
-                            if(now-lastProgress>=2000L){
-                                lastProgress=now
-                                val total=if(response.contentLength>0)
-                                    " / "+(response.contentLength/1048576L)+" MiB" else ""
-                                SyncControl.updateMessage("Original transfer · "+
-                                    (bytes/1048576L)+" MiB"+total+" · "+gallery.title.take(60))
-                            }
-                        }
-                    }
-                }
-                GalleryTransferActivity.finished(media)
-                if (bytes <= 0L || (response.contentLength > 0L && bytes != response.contentLength))
-                    throw java.io.IOException("Incomplete download: " + bytes + " of " + response.contentLength)
-                val specialistFormat=if(media.kind==MediaKind.FILE)
-                    AdaptiveFileFormat.fromMime(media.mimeHint)
-                        ?:throw AdapterException("Unknown specialist original format") else null
-                if(specialistFormat==null)OriginalPayloadVerifier.verify(media.kind,bytes,signature,signatureSize)
-                if (media.source == SourceId.ADAPTIVE) AdaptiveProviderTransport.verifyFile(file, media)
+            try{
+                val file=journal.payload
                 val edition=pdfFormat(media)
                 if(edition!=null){
                     checkLease()
                     SyncControl.updateMessage("Converting verified PDF to "+edition+" · "+gallery.title.take(70))
                     val output=com.azrael.pixivdumpsync.NexusPdfBookConversion.convert(context,file,gallery.title,edition){
-                        checkLease();!SyncControl.checkpoint()
+                        checkLease();false
                     }
                     try{
                         val result=stage(StagedFile(output.file,output.name,output.mime,output.file.length(),output.sha,null),media,destination){item->
                             NexusRegistry(context).recordDerivedPdfReceipt(item.sha256,output.sourceSha,output.sourceBytes,edition)
                         }
+                        journal.complete()
                         return DownloadOutcome(result,emptyList())
                     }finally{output.file.delete()}
                 }
-                // A download endpoint may be extensionless or claim
-                // application/octet-stream/force-download. File naming must
-                // follow the verified container, never the URL path.
-                val detected=specialistFormat?.mime?:OriginalPayloadVerifier.detectedMime(signature.copyOf(signatureSize))
-                    ?:throw AdapterException("Verified original MIME unavailable")
-                val declared=chooseMime(media,response.contentType,dispositionName,response.finalUrl)
-                val mime=if(detected=="video/mp4"&&declared=="video/quicktime")declared else detected
-                val ext=specialistFormat?.extension?:extensionFor(mime,dispositionName?:response.finalUrl,media.kind)
-                val filename=FlatStoragePolicy.filename(media,ext)
-                val primary=StagedFile(file,filename,mime,bytes,
-                    digest.digest().joinToString(""){byte->"%02x".format(byte)},
-                    if(mime.startsWith("image/"))averageHash64(file) else null)
+                val primary=StagedFile(file,received.name,received.mime,received.bytes,received.sha,
+                    if(received.mime.startsWith("image/"))averageHash64(file) else null)
                 if(media.kind==MediaKind.ARCHIVE)
                     SyncControl.updateMessage("Verifying and extracting selected archive · "+gallery.title.take(90))
                 extracted=when{
                     media.kind!=MediaKind.ARCHIVE->emptyList()
-                    isZip(filename,mime)->extractZip(media,{file.inputStream()},verifiedFile=file)
-                    isRar(filename,mime)->extractRar(media,{file.inputStream()},verifiedFile=file)
+                    isZip(primary.name,primary.mime)->extractZip(media,{file.inputStream()},verifiedFile=file)
+                    isRar(primary.name,primary.mime)->extractRar(media,{file.inputStream()},verifiedFile=file)
                     media.archiveVideosOnly||media.expectedArchivePhotos!=null->
-                        throw AdapterException("Archive format is not supported: $filename")
+                        throw AdapterException("Archive format is not supported: "+primary.name)
                     else->emptyList()
                 }
                 checkLease()
                 SyncControl.updateMessage("Saving verified original for cloud publication · "+gallery.title.take(70))
                 val accepted=stage(primary,media,destination)
                 val members=extracted.map{member->
+                    checkLease()
                     val memberRoute=route(member.media,destination)
                     val recovered=retained(member.media,memberRoute)
                     ExtractedDownload(member.media,
                         if(recovered!=null&&recovered.sha256==member.staged.sha256)recovered
                         else stage(member.staged,member.media,memberRoute))
                 }
+                journal.complete()
                 return DownloadOutcome(accepted,members)
             }finally{
-                GalleryTransferActivity.finished(media)
                 extracted.forEach{it.staged.file.delete()}
-                file.delete()
             }
+        }
+    }
+
+    private fun receiveOriginal(gallery:GalleryMeta,media:MediaRef,journal:GalleryTransferJournal,
+                                checkLease:()->Unit):GalleryTransferJournal.Receipt{
+        SyncControl.updateMessage("Resolving original file · "+gallery.title.take(90))
+        val original=if(media.source==SourceId.ADAPTIVE){
+            AdaptiveProviderTransport(context,gallery.canonicalUrl,SyncControl::checkpoint).open(media)
+        }else{
+            val resolved=if(media.provider.equals("SoraFolder",ignoreCase=true))
+                ResolvedGalleryOriginal(SoraFolderWebResolver(context).resolve(media.url))
+            else http.resolveOriginalTarget(media.url,media.referer,media.provider)
+            val referer=resolved.publisherReferer?:GalleryArchiveRefererPolicy.preferred(media)
+            openWithFallback(media,resolved.url,referer,resolved.publisherReferer!=null)
+        }
+        try{
+            return original.use{response->
+                val responseMime=response.contentType?.lowercase()
+                if(media.kind==MediaKind.ARCHIVE&&responseMime?.startsWith("text/html")==true)
+                    throw InteractiveProviderRequiredException(media.provider?:"Archive provider",response.finalUrl)
+                if(media.kind in setOf(MediaKind.IMAGE,MediaKind.VIDEO)&&responseMime?.startsWith("text/")==true)
+                    throw AdapterException("Media URL returned text instead of the selected original")
+                val dispositionName=filenameFromDisposition(response.contentDisposition)
+                val digest=MessageDigest.getInstance("SHA-256")
+                var bytes=0L
+                val signature=ByteArray(40)
+                var signatureSize=0
+                var lastProgress=0L
+                var lastLeaseCheck=0L
+                java.io.FileOutputStream(journal.payload).use{raw->
+                    val out=java.io.BufferedOutputStream(raw,128*1024)
+                    val buffer=ByteArray(128*1024)
+                    while(true){
+                        if(!SyncControl.checkpoint())throw SyncCancelledException()
+                        val now=android.os.SystemClock.elapsedRealtime()
+                        if(now-lastLeaseCheck>=2_000L){checkLease();lastLeaseCheck=now}
+                        val read=response.input.read(buffer)
+                        if(read<0)break
+                        if(read==0)continue
+                        if(journal.payload.usableSpace<512L*1024*1024+read)
+                            throw java.io.IOException("Insufficient temporary original storage")
+                        bytes=Math.addExact(bytes,read.toLong())
+                        if(response.contentLength>0&&bytes>response.contentLength||
+                            media.expectedOriginalBytes!=null&&bytes>media.expectedOriginalBytes)
+                            throw java.io.IOException("Original exceeds its verified extent")
+                        out.write(buffer,0,read)
+                        if(signatureSize<signature.size){
+                            val amount=minOf(read,signature.size-signatureSize)
+                            buffer.copyInto(signature,signatureSize,0,amount);signatureSize+=amount
+                        }
+                        digest.update(buffer,0,read)
+                        GalleryTransferActivity.received(media,bytes,response.contentLength)
+                        if(media.kind!=MediaKind.IMAGE&&now-lastProgress>=2000L){
+                            lastProgress=now
+                            val total=if(response.contentLength>0)" / "+(response.contentLength/1048576L)+" MiB" else ""
+                            SyncControl.updateMessage("Original transfer · "+(bytes/1048576L)+" MiB"+total+" · "+gallery.title.take(60))
+                        }
+                    }
+                    out.flush();raw.fd.sync()
+                }
+                checkLease()
+                if(bytes<=0||response.contentLength>0&&bytes!=response.contentLength||
+                    media.expectedOriginalBytes!=null&&bytes!=media.expectedOriginalBytes)
+                    throw java.io.IOException("Incomplete or changed original extent")
+                val specialistFormat=if(media.kind==MediaKind.FILE)
+                    AdaptiveFileFormat.fromMime(media.mimeHint)?:throw AdapterException("Unknown specialist original format") else null
+                if(specialistFormat==null)OriginalPayloadVerifier.verify(media.kind,bytes,signature,signatureSize)
+                if(media.source==SourceId.ADAPTIVE)AdaptiveProviderTransport.verifyFile(journal.payload,media)
+                else specialistFormat?.verifyFile(journal.payload)
+                val detected=specialistFormat?.mime?:OriginalPayloadVerifier.detectedMime(signature.copyOf(signatureSize))
+                    ?:throw AdapterException("Verified original MIME unavailable")
+                val declared=chooseMime(media,response.contentType,dispositionName,response.finalUrl)
+                val mime=if(detected=="video/mp4"&&declared=="video/quicktime")declared else detected
+                val ext=specialistFormat?.extension?:extensionFor(mime,dispositionName?:response.finalUrl,media.kind)
+                val receipt=GalleryTransferJournal.Receipt(FlatStoragePolicy.filename(media,ext),mime,bytes,
+                    digest.digest().joinToString(""){byte->"%02x".format(byte)})
+                checkLease()
+                journal.commit(receipt)
+                receipt
+            }
+        }finally{
+            GalleryTransferActivity.finished(media)
+            journal.discardUncommitted()
         }
     }
 
