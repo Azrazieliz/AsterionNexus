@@ -40,6 +40,18 @@ public final class FgDerivedPreviewRetention {
             }
         }
     }
+    /** Used once for legacy cache admission and after reclamation, never
+     * per normal preview write. All payload accounting excludes originals. */
+    public static long bytes(File shard){
+        List<File> files=new ArrayList<>();collect(shard,files);
+        long total=0L;
+        for(File f:files)total=Math.addExact(total,f.length());
+        return total;
+    }
+    public static long reclamationTarget(long budget,long incoming){
+        if(budget<=0)return 0;
+        return Math.max(0L,Math.min(budget-incoming,budget-budget/10));
+    }
     /** Reclaim expired and then least-recently-used derived representations.
      * Always retain the just-committed/actively returned entry. Count actual
      * successful removals, not desired reclamation. */

@@ -163,10 +163,59 @@ public final class FgDerivedPreviewCache {
         }
         return null;
     }
-    /** Enforce the configured per-shard capacity on actual committed
-     * representations. Valid durable previews do not expire by age. */
-    private static void pruneShard(Context context,File directory,File keep){
-        evictions.addAndGet(FgDerivedPreviewRetention.prune(directory,keep,budget(context),System.currentTimeMillis(),recentAccess(context)));
+    /** A conservative durable byte account per shard, protected by the same
+     * cross-process shard lock as the payload. Charge BEFORE atomic rename:
+     * even a crash can only overcount, never silently undercount committed
+     * bytes. Deletions/migrations can overcount until the next reclamation.
+     * Old installations are measured once; no cache is cleared or re-encoded. */
+    private static android.util.AtomicFile usageFile(File dir){
+        return new android.util.AtomicFile(new File(dir,"accounted-bytes-v1"));
+    }
+    private static long accounted(File dir)throws IOException{
+        try(DataInputStream in=new DataInputStream(usageFile(dir).openRead())){
+            long n=in.readLong();
+            if(n>=0&&in.read()==-1)return n;
+        }catch(IOException invalid){/* recover from actual derived files */}
+        long measured=FgDerivedPreviewRetention.bytes(dir);
+        saveAccounted(dir,measured);return measured;
+    }
+    private static void saveAccounted(File dir,long bytes)throws IOException{
+        android.util.AtomicFile file=usageFile(dir);
+        FileOutputStream out=file.startWrite();
+        try{
+            DataOutputStream data=new DataOutputStream(out);
+            data.writeLong(bytes);data.flush();out.getFD().sync();
+            file.finishWrite(out);
+        }catch(IOException|RuntimeException error){file.failWrite(out);throw error;}
+    }
+    private static long reclaim(Context context,File dir,File keep,long target)throws IOException{
+        evictions.addAndGet(FgDerivedPreviewRetention.prune(dir,keep,target,System.currentTimeMillis(),recentAccess(context)));
+        long actual=FgDerivedPreviewRetention.bytes(dir);
+        saveAccounted(dir,actual);return actual;
+    }
+    private static void reservePayload(Context context,File dir,long bytes,File keep)throws IOException{
+        long max=budget(context),used=accounted(dir);
+        if(bytes>max)throw new StoragePressure();
+        if(used>max-bytes)
+            used=reclaim(context,dir,keep,FgDerivedPreviewRetention.reclamationTarget(max,bytes));
+        if(used>max-bytes)throw new StoragePressure();
+        saveAccounted(dir,Math.addExact(used,bytes));
+    }
+    private static void reclaimFreeSpace(Context context,int preferred)throws Exception{
+        long reserve=freeReserve(context.getNoBackupFilesDir())+MAX_ENCODED;
+        for(int i=0;i<SHARDS;i++){
+            int s=(preferred+i)%SHARDS;File dir=directory(context,s);
+            if(context.getNoBackupFilesDir().getUsableSpace()>=reserve)return;
+            if(!dir.isDirectory())continue;
+            underFileLock(locks[s],new File(dir,"cache.lock"),()->{
+                long shortage=Math.max(0L,reserve-dir.getUsableSpace());
+                if(shortage>0){
+                    long used=accounted(dir);
+                    reclaim(context,dir,null,Math.max(0L,Math.min(used,budget(context))-shortage));
+                }
+                return null;
+            });
+        }
     }
     private static java.util.function.ToLongFunction<File> recentAccess(Context context){
         String prefix=root(context).getAbsolutePath()+":";
@@ -183,6 +232,9 @@ public final class FgDerivedPreviewCache {
         }
     }
     private static Entry writeWebp(Context context,File directory,String key,Bitmap bitmap,long expires)throws Exception{
+        return writeWebp(context,directory,key,bitmap,expires,null);
+    }
+    private static Entry writeWebp(Context context,File directory,String key,Bitmap bitmap,long expires,File keep)throws Exception{
         File targetDir=expires==0?webpDirectory(directory,key):temporaryDirectory(directory);
         requireCapacity(directory);
         if(!targetDir.isDirectory()&&!targetDir.mkdirs()&&!targetDir.isDirectory())
@@ -208,9 +260,9 @@ public final class FgDerivedPreviewCache {
                 throw new IOException("WebP preview verification failed");
             if(Thread.currentThread().isInterrupted())throw new InterruptedIOException("Preview cancelled");
             File target=new File(targetDir,key+"."+expires+"."+checksum(partial)+".webp");
+            reservePayload(context,directory,partial.length(),keep);
             if(!partial.renameTo(target))throw new IOException("WebP preview atomic commit failed");
             writes.incrementAndGet();encodedBytes.addAndGet(target.length());
-            pruneShard(context,directory,target);
             return new Entry(target,expires);
         }finally{if(partial.exists())partial.delete();}
     }
@@ -226,7 +278,7 @@ public final class FgDerivedPreviewCache {
                 requireCapacity(directory);
                 bitmap=BitmapFactory.decodeFile(legacy.file.getAbsolutePath());
                 if(bitmap!=null){
-                    Entry migrated=writeWebp(context,directory,key,bitmap,0);
+                    Entry migrated=writeWebp(context,directory,key,bitmap,0,legacy.file);
                     migrations.incrementAndGet();legacy.file.delete();return migrated;
                 }
             }catch(InterruptedIOException interrupted){throw interrupted;}
@@ -268,9 +320,9 @@ public final class FgDerivedPreviewCache {
             File bucket=webpDirectory(targetDir,key);
             if(!bucket.isDirectory()&&!bucket.mkdirs()&&!bucket.isDirectory())return old;
             File target=new File(bucket,key+".0."+checksum(old.file)+".webp");
+            if(!targetDir.equals(oldDir))reservePayload(context,targetDir,old.file.length(),null);
             if(old.file.renameTo(target)){
                 migrations.incrementAndGet();
-                pruneShard(context,targetDir,target);
                 return new Entry(target,0);
             }
         }catch(InterruptedIOException interrupted){throw interrupted;}
@@ -316,14 +368,8 @@ public final class FgDerivedPreviewCache {
             if(raced!=null)return raced;
             // Reclaim only disposable derived representations on low disk.
             // Never strand a warm cache hit behind the write-capacity gate.
-            if(directory.getUsableSpace()<freeReserve(directory)+MAX_ENCODED){
-                underFileLock(locks[shard],shardFile,()->{
-                    long shortage=Math.max(0,freeReserve(directory)+MAX_ENCODED-directory.getUsableSpace());
-                    evictions.addAndGet(FgDerivedPreviewRetention.prune(directory,null,
-                        Math.max(0,budget(context)-shortage),System.currentTimeMillis(),recentAccess(context)));
-                    return null;
-                });
-            }
+            if(directory.getUsableSpace()<freeReserve(directory)+MAX_ENCODED)
+                reclaimFreeSpace(context,shard);
             requireCapacity(directory);
             Semaphore admission=quick?thumbnailDecoders:decoders;
             admission.acquire();
