@@ -31,17 +31,22 @@ class NexusAsterionPackageActivity : ComponentActivity() {
         setContent { NexusSkin { PackageViewer(uri, title) } }
     }
 
-    private fun readIndex(uri: Uri): NexusAsterionPackage.Index? {
+    private data class Admission(val legacy:NexusAsterionPackage.Index?, val neutral:Boolean)
+    private fun readIndex(uri: Uri): Admission {
         val length = contentResolver.query(uri, arrayOf(OpenableColumns.SIZE), null, null, null)
             ?.use { cursor -> if (cursor.moveToFirst() && !cursor.isNull(0)) cursor.getLong(0) else -1L } ?: -1L
         val source = contentResolver.openInputStream(uri) ?: error("Cannot read the selected package")
         return source.buffered().use { input ->
             when(NexusAsterionPackage.wire(input)){
-                NexusAsterionPackage.Wire.INDEXED,NexusAsterionPackage.Wire.NEUTRAL->{
+                NexusAsterionPackage.Wire.INDEXED->{
                     NexusAsterionPackage.requireRuntime()
-                    null
+                    Admission(null,false)
                 }
-                NexusAsterionPackage.Wire.LEGACY->NexusAsterionPackage.read(input,length)
+                NexusAsterionPackage.Wire.NEUTRAL->{
+                    NexusAsterionPackage.requireRuntime()
+                    Admission(null,true)
+                }
+                NexusAsterionPackage.Wire.LEGACY->Admission(NexusAsterionPackage.read(input,length),false)
                 null->throw java.io.IOException("Invalid Asterion package header")
             }
         }
@@ -86,11 +91,13 @@ class NexusAsterionPackageActivity : ComponentActivity() {
             problem=""
             try {
                 val parsed = runInterruptible(Dispatchers.IO) { readIndex(uri) }
-                if (parsed == null) {
-                    startActivity(Intent(this@NexusAsterionPackageActivity, NexusAsterionWorkspaceActivity::class.java)
-                        .setData(uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
+                if (parsed.legacy == null) {
+                    val destination=if(parsed.neutral)NexusNativeAsterionActivity::class.java
+                        else NexusAsterionWorkspaceActivity::class.java
+                    startActivity(Intent(this@NexusAsterionPackageActivity,destination)
+                        .setData(uri).putExtra("title",title).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
                     finish()
-                } else index = parsed
+                } else index = parsed.legacy
             }
             catch (e: CancellationException) { throw e }
             catch (e: Exception) { problem = e.message ?: "Package could not be read" }

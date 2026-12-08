@@ -20,6 +20,18 @@ class NexusAsterionWorkspaceActivity : org.asterion.runtime.DocumentWorkspaceAct
             startActivity(android.content.Intent(this,NexusEmbeddedDataActivity::class.java))
         }
     }
+    // The pinned historical workspace uses private opening paths and the
+    // old v2 presentation protocol. Send its document picker through the
+    // common router so current neutral files never enter that protocol.
+    @Deprecated("Historical shared workspace callback")
+    override fun onActivityResult(requestCode:Int,resultCode:Int,data:android.content.Intent?){
+        if(requestCode==1&&resultCode==RESULT_OK&&data?.data!=null){
+            startActivity(android.content.Intent(this,NexusAsterionPackageActivity::class.java)
+                .setData(data.data).addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION))
+            return
+        }
+        super.onActivityResult(requestCode,resultCode,data)
+    }
     override fun setTitle(title:CharSequence?){
         super.setTitle(title)
         heading?.text=title

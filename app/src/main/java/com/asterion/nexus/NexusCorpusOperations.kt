@@ -17,8 +17,11 @@ internal object NexusCorpusOperations{
             "capabilities"->{
                 fields()
                 // Legacy records are a migration source, not a remotely writable authority.
-                JSONObject().put("operations",JSONArray(listOf("capabilities","collections","libraryChildren","libraryMetadata","libraryOriginal","begin","page","taxonomy","migration",
-                    "original","renew","release","preparations","cancelPreparation","mutationStatus","inventoryBegin","inventoryStatus","inventoryPage","inventoryMetadata","inventoryOriginal","inventoryVerify","inventoryCancel","inventoryResume","changes")))
+                val embedded=p.pkg==c.packageName
+                val operations=mutableListOf("capabilities","collections","libraryChildren","libraryMetadata","libraryOriginal","begin","page","migration",
+                    "original","renew","release","preparations","cancelPreparation","inventoryBegin","inventoryStatus","inventoryPage","inventoryMetadata","inventoryOriginal","inventoryVerify","inventoryCancel","inventoryResume","changes")
+                if(!embedded)operations.addAll(listOf("taxonomy","mutationStatus"))
+                JSONObject().put("operations",JSONArray(operations))
                     .put("canonicalOperations",JSONArray())
                     .put("canonicalRole","legacy-read-only-migration-source")
                     .put("embeddedHost",p.pkg==c.packageName)
@@ -40,6 +43,7 @@ internal object NexusCorpusOperations{
             "libraryOriginal"->{fields("assetToken");NexusLiveLibrary.original(c,p,b)}
             "begin"->{fields("query","purposes");NexusCorpusSnapshots.begin(c,p,b)}
             "page","taxonomy","migration"->{
+                P.require(op!="taxonomy"||p.pkg!=c.packageName,"UNSUPPORTED","Use native K07 authority; legacy records are available through migration only")
                 fields("snapshot","cursor","limit")
                 NexusCorpusSnapshots.page(c,lease(),b,op,budget-512)
             }
@@ -53,7 +57,11 @@ internal object NexusCorpusOperations{
             "inventoryCancel"->{fields("inventoryId");NexusCorpusInventory.cancel(c,p,P.text(b,"inventoryId",64))}
             "inventoryResume"->{fields("inventoryId");NexusCorpusInventory.resume(c,p,P.text(b,"inventoryId",64))}
             "canonical"->throw NexusCorpusProtocol.Denied("UNSUPPORTED","Canonical effects belong to the native Asterion authority; legacy Fusion is read-only through this interface")
-            "mutationStatus"->{fields("idempotencyKey","canonicalAuthority","authorityEpoch","mutationDigest");NexusCorpusWriteback.status(c,p,b)}
+            "mutationStatus"->{
+                P.require(p.pkg!=c.packageName,"UNSUPPORTED","Embedded canonical recovery belongs to native K07")
+                fields("idempotencyKey","canonicalAuthority","authorityEpoch","mutationDigest")
+                NexusCorpusWriteback.status(c,p,b)
+            }
             "renew"->{fields("snapshot");NexusCorpusSnapshots.renew(c,p,b.getJSONObject("snapshot"))}
             "release"->{fields("snapshot");NexusCorpusSnapshots.release(c,p,b.getJSONObject("snapshot"))}
             "preparations"->{fields();NexusCorpusSnapshots.preparation(c,p)}

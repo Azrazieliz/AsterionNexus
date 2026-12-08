@@ -1,0 +1,93 @@
+package com.asterion.nexus
+
+import android.content.Context
+import android.net.Uri
+import android.os.CancellationSignal
+import org.asterion.runtime.DocumentPackage
+import org.asterion.runtime.NativePackage
+import org.asterion.runtime.NexusCorpusClient
+import org.json.JSONObject
+import java.io.Closeable
+import java.io.IOException
+
+/** Nexus hosts the shared runtime, never an alternate interpreter. A client
+ * is owned by each package session and dies after the last native handle.
+ * Library reads inherit Nexus permissions; trust and native computation
+ * remain distinct owner-controlled capabilities. */
+internal class NexusNativeDocumentSession private constructor(
+    private val library:NexusCorpusClient,
+    private val document:DocumentPackage,
+    val inspection:JSONObject,
+    val compute:Boolean
+):Closeable{
+    val runtime:NativePackage get()=document.runtime()
+    val revision:String get()=inspection.getString("revision")
+
+    override fun close(){
+        try{document.close()}finally{library.close()}
+    }
+
+    companion object{
+        private const val STAGING_LIMIT=64L*1024*1024
+        fun open(context:Context,uri:Uri,trust:JSONObject?,expectedRevision:String?,
+                 signal:CancellationSignal):NexusNativeDocumentSession{
+            val options=if(trust==null)JSONObject().put("inspectUntrusted",true)
+                else JSONObject(trust.toString()).put("compute",true)
+            if(expectedRevision!=null)options.put("revision",expectedRevision)
+            val client=NexusCorpusClient.embedded(context.applicationContext)
+            var document:DocumentPackage?=null
+            try{
+                signal.throwIfCanceled()
+                client.capabilities()
+                val opened=DocumentPackage.openEmbedded(context.applicationContext,uri,options.toString(),
+                    client,STAGING_LIMIT,signal)
+                document=opened
+                val native=opened.runtime()
+                val capabilities=JSONObject(native.request("{\"method\":\"capabilities\"}"))
+                if(capabilities.optString("protocol")!="asterion.native/1")
+                    throw IOException("Current neutral native package required")
+                val inspection=JSONObject(native.request("{\"method\":\"inspect\"}"))
+                if(expectedRevision!=null&&inspection.getString("revision")!=expectedRevision)
+                    throw IOException("The original changed. Reopen it before enabling computation.")
+                if(trust!=null&&!capabilities.optBoolean("compute"))
+                    throw IOException("Native runtime did not grant trusted computation")
+                signal.throwIfCanceled()
+                return NexusNativeDocumentSession(client,opened,inspection,capabilities.optBoolean("compute"))
+            }catch(failure:Throwable){
+                try{document?.close()}finally{client.close()}
+                throw failure
+            }
+        }
+
+        /** Only owner-selected public trust roots, never package-provided host
+         * options, executable grants, file paths or private signing material. */
+        fun validatedTrust(raw:String):JSONObject{
+            val value=JSONObject(raw)
+            val allowed=setOf("trustedKeys","revokedKeys","minimumEpochs")
+            require(value.keys().asSequence().all{it in allowed}){"Only public trust-root fields are accepted"}
+            val keys=value.getJSONObject("trustedKeys")
+            require(keys.length() in 1..256){"Supply at least one approved namespace"}
+            val hex=Regex("^[0-9a-fA-F]{64}$")
+            for(namespace in keys.keys()){
+                require(namespace.length in 1..256)
+                val entries=keys.getJSONArray(namespace)
+                require(entries.length() in 1..64)
+                for(i in 0 until entries.length())require(hex.matches(entries.getString(i))){"Expected public Ed25519 keys"}
+            }
+            if(value.has("revokedKeys")){
+                val entries=value.getJSONArray("revokedKeys")
+                require(entries.length()<=4096)
+                for(i in 0 until entries.length())require(hex.matches(entries.getString(i)))
+            }
+            if(value.has("minimumEpochs")){
+                val epochs=value.getJSONObject("minimumEpochs")
+                require(epochs.length()<=256)
+                for(namespace in epochs.keys()){
+                    require(namespace.length in 1..256)
+                    require(epochs.getLong(namespace)>=0)
+                }
+            }
+            return value
+        }
+    }
+}

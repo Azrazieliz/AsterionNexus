@@ -1,14 +1,14 @@
 {
   "contract": "asterion.nexus-corpus/1",
-  "implementationStatus": "partial-embedded-full-library-read-host",
+  "implementationStatus": "partial-embedded-native-opening-and-live-library-source",
   "completeContractAdmission": false,
   "reviewedConsumer": {
     "repository": "Azrazieliz/.asterion",
     "branch": "implementation/checkpoint19-code-only",
-    "latestInspected": "02654709ef3397bdfa49d08447afb79ffce9ecbd",
+    "latestInspected": "f77330ead926913364b229fb76b39750e62662af",
     "firstContractInspected": "f5a66222c04f5e8526db542a8b15c7dee50e6efb",
     "readOnly": true,
-    "nexusPinnedRuntime": "9692ff0837343d355d1460063b1cec0bcd6eb305",
+    "nexusPinnedRuntime": "f77330ead926913364b229fb76b39750e62662af",
     "architectureReconciliationIssue": "https://github.com/Azrazieliz/.asterion/issues/2"
   },
   "authority": {
@@ -21,7 +21,8 @@
     "epoch": "persisted random owner-installation UUID",
     "canonicalMode": "migration-source-only",
     "finalAuthority": "Native signed Asterion K07; actual transfer and activation not yet qualified",
-    "selectedOriginalV1": "unchanged; optional peer exchange, not embedded prerequisite"
+    "selectedOriginalV1": "unchanged; optional peer exchange, not embedded prerequisite",
+    "neutralHost": "com.asterion.nexus.NexusNativeAsterionActivity / NexusNativeDocumentSession"
   },
   "transport": {
     "method": "asterion.corpus.v1.<operation>",
@@ -81,7 +82,7 @@
         "requiresCollectionApproval"
       ],
       "idempotentCanonicalTransactions": false,
-      "reason": "Embedded source-only Library host; current upstream strict single-authority remote mutation/verified corpus consumer still requires adaptation (issue #2)."
+      "reason": "Embedded source-only Library host; current consumer supports inherited read and native K07 authority. Embedded canonical/mutationStatus/taxonomy mirror unavailable."
     },
     "collections": {
       "request": [],
@@ -157,7 +158,7 @@
         "families",
         "recognitionOrder"
       ],
-      "coverage": "installed canonical tables with exact retained IDs, payloads, aliases and relationships; newer required namespace definitions/taxonomySemantics not implemented"
+      "coverage": "Historical external compatibility only; unavailable to embedded sessions; installed legacy records exposed through migration."
     },
     "original": {
       "request": [
@@ -233,7 +234,7 @@
         "authorityEpoch",
         "mutationDigest"
       ],
-      "coverage": "historical receipt lookup only through private provider; no new legacy effects; embedded direct host does not expose it"
+      "coverage": "Historical external compatibility only; unavailable to embedded sessions."
     },
     "inventoryBegin": {
       "request": [
@@ -471,7 +472,7 @@
     "physicalAcceptance": false
   },
   "remaining": [
-    "Upstream issue #2: general embedded host Library read dispatch from every admitted .asterion file, native source-only acquisition and K07 authority migration; current native consumer does not yet invoke these new host methods",
+    "Current neutral host routes through shared DocumentPackage.openEmbedded and PackageView; owner trust required for native computation. Historical indexed workspace, native selected-acquisition orchestration, original JSON archive import and K07 activation still need reconciliation/qualification.",
     "Complete original Knowledge/source population, owner ratings, evidence and correction reconciliation; large individual evidence-record pagination and actual installed data readback",
     "Native migration, independent population/revision comparison, exclusive authority cutover, rollback and qualified recognition/organization",
     "Actual live TeraBox/device provider and nonseekable stream behavior, source drift, source revocation and phone throughput; full provider-wide atomic revision not claimed",

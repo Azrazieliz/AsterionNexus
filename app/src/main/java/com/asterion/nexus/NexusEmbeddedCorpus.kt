@@ -17,7 +17,7 @@ internal class NexusEmbeddedCorpus(context:Context){
     private fun owner()=NexusPartnerBridge.embeddedOwner(c)
 
     fun call(operation:String,body:JSONObject):JSONObject{
-        P.require(operation!="canonical"&&operation!="mutationStatus","UNSUPPORTED","Canonical edits belong to native Asterion files")
+        P.require(operation !in setOf("canonical","mutationStatus","taxonomy"),"UNSUPPORTED","Canonical authority belongs to native Asterion; use migration for legacy records")
         P.require(P.utf8(body.toString()).size<=256*1024,"RESOURCE","Host metadata request exceeds admitted extent")
         val response=NexusCorpusOperations.dispatch(c,operation,owner(),P.copy(body),256*1024)
         P.require(P.utf8(response.toString()).size<=256*1024,"RESOURCE","Host metadata reply exceeds admitted extent")
