@@ -26,4 +26,12 @@ public class NexusReaderPagePolicyTest {
         assertEquals(24*1024*1024,NexusReaderPagePolicy.cacheBytes(128L*1024*1024));
         assertEquals(112*1024*1024,NexusReaderPagePolicy.cacheBytes(2L*1024*1024*1024));
     }
+    @org.junit.Test public void perpendicularMetadataNeverClaimsReadingAxis(){
+        org.junit.Assert.assertEquals(-1,NexusReaderPagePolicy.metadataGesture(true,80,5,24,64));
+        org.junit.Assert.assertEquals(1,NexusReaderPagePolicy.metadataGesture(true,8,90,24,64));
+        org.junit.Assert.assertEquals(-1,NexusReaderPagePolicy.metadataGesture(false,4,-90,24,64));
+        org.junit.Assert.assertEquals(1,NexusReaderPagePolicy.metadataGesture(false,-90,5,24,64));
+        org.junit.Assert.assertEquals(0,NexusReaderPagePolicy.metadataGesture(true,50,70,24,64));
+        org.junit.Assert.assertEquals(0,NexusReaderPagePolicy.metadataGesture(true,0,20,24,64));
+    }
 }

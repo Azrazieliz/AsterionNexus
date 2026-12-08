@@ -70,7 +70,7 @@ public final class FgMediaPlayer implements AutoCloseable {
     private boolean endHandled=false;
     // Keep an EOF event until it can be delivered in the foreground. An
     // Activity pause is not the owner's decision to discard continuation.
-    private boolean lifecyclePaused=false,endDispatchPosted=false;
+    private boolean lifecyclePaused=false,endDispatchPosted=false,resumeRequestedAtPause=false;
     private int pendingEndMode=-1;
 
     public FgMediaPlayer(Activity activity,Uri original,String filename,
@@ -599,7 +599,7 @@ public final class FgMediaPlayer implements AutoCloseable {
                     }
                     completed=true;
                     confirmedPosition=Math.max(0L,player.getDuration());
-                    if(player.getPlayWhenReady()){
+                    if(player.getPlayWhenReady()||(lifecyclePaused&&resumeRequestedAtPause)){
                         pendingEndMode=playbackMode;
                         dispatchEnd();
                     }else showMessage("Playback finished");
@@ -669,8 +669,8 @@ public final class FgMediaPlayer implements AutoCloseable {
         root.post(()->{
             endDispatchPosted=false;
             if(closed||lifecyclePaused||pendingEndMode<0)return;
-            if(generation!=seekGeneration||!completed||!endHandled||
-                player.getPlaybackState()!=Player.STATE_ENDED)return;
+            if(generation!=seekGeneration){dispatchEnd();return;}
+            if(!completed||!endHandled||player.getPlaybackState()!=Player.STATE_ENDED)return;
             int mode=pendingEndMode;pendingEndMode=-1;
             if(mode==1)replayFromStart();
             else if(completionNavigator!=null)
@@ -776,13 +776,19 @@ public final class FgMediaPlayer implements AutoCloseable {
     public boolean completedPlayback(){return !closed&&completed;}
     public long durationMs(){return closed?0L:Math.max(0L,player.getDuration());}
     public boolean playbackRequested(){return !closed&&(pendingEndMode>=0||(!completed&&player.getPlayWhenReady()));}
-    public void pausePlayback(){if(!closed){lifecyclePaused=true;player.pause();}}
-    public void resumePlayback(){
-        if(closed)return;
-        lifecyclePaused=false;
-        if(pendingEndMode>=0)dispatchEnd();
-        else if(!completed)player.play();
+    public int pendingCompletionMode(){return closed?-1:pendingEndMode;}
+    public void pausePlayback(){
+        if(!closed){
+            resumeRequestedAtPause=playbackRequested();lifecyclePaused=true;player.pause();
+        }
     }
+    public void resumeForeground(boolean requested){
+        if(closed)return;
+        lifecyclePaused=false;resumeRequestedAtPause=false;
+        if(pendingEndMode>=0)dispatchEnd();
+        else if(requested&&!completed)player.play();
+    }
+    public void resumePlayback(){resumeForeground(true);}
     private static final class VideoTransport extends View{
         private final int role;
         private final float dp;

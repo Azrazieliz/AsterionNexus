@@ -56,6 +56,8 @@ internal class NexusReaderImageView(context: Context, private val pageBy: (Int) 
         isClickable = true
     }
 
+    fun isZoomed():Boolean=zoom>1.01f||scaleDetector.isInProgress
+
     fun showPage(bitmap: Bitmap, index: Int) {
         setImageBitmap(bitmap)
         zoom = 1f

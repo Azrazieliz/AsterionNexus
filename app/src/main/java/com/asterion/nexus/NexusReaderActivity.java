@@ -53,6 +53,15 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
     private NexusContinuousReader continuous;
     private NexusReaderImageView image;
     private LinearLayout view,readerChrome;
+    private FrameLayout readerRoot;
+    private View metadataPane;
+    private boolean metadataCandidate,metadataConsumed,metadataHorizontal;
+    private float metadataX,metadataY;
+    private int metadataPointer=-1;
+    private final androidx.activity.OnBackPressedCallback metadataBack=
+        new androidx.activity.OnBackPressedCallback(false){
+            @Override public void handleOnBackPressed(){closeReaderMetadata();}
+        };
     private PopupMenu activeReaderMenu;
     private int restoredPage=-1,restoredLayout=-1;
     private boolean restoredSession;
@@ -158,6 +167,8 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
         view=new LinearLayout(this);view.setOrientation(LinearLayout.VERTICAL);
         view.setBackgroundColor(0xff0e1013);
         FrameLayout root=new FrameLayout(this);
+        readerRoot=root;
+        getOnBackPressedDispatcher().addCallback(this,metadataBack);
         root.setBackgroundColor(0xff0e1013);
         root.addView(view,new FrameLayout.LayoutParams(-1,-1));
         androidx.core.view.WindowCompat.setDecorFitsSystemWindows(getWindow(),false);
@@ -320,6 +331,85 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
         startInitialization();
     }
 
+    /** Single-page taps follow the horizontal paging axis. Continuous
+     * readers follow their actual layout. Prose with natural scrolling or
+     * a zoomed image keeps its own gestures, not a metadata interception. */
+    private boolean metadataHorizontalBrowsing(){
+        if(rasterContinuous())return layoutMode==2;
+        if(proseContinuous())return proseHorizontal();
+        return true;
+    }
+    private boolean inside(View target,float x,float y,int edge){
+        if(target==null||target.getVisibility()!=View.VISIBLE||!target.isShown())return false;
+        int[] location=new int[2];target.getLocationOnScreen(location);
+        return x>=location[0]+edge&&x<location[0]+target.getWidth()-edge&&
+            y>=location[1]+edge&&y<location[1]+target.getHeight()-edge;
+    }
+    private boolean metadataMayIntercept(boolean horizontal){
+        if(!ready||renderFailed||readerClosed||metadataPane!=null)return false;
+        if(image!=null&&image.isShown()&&image.isZoomed())return false;
+        if(web!=null&&web.isShown()){
+            // A cross-axis scroll that has actual native content to reveal
+            // belongs to the WebView, including zoomed and fixed chapters.
+            if(horizontal&&(web.canScrollVertically(-1)||web.canScrollVertically(1)))return false;
+            if(!horizontal&&(web.canScrollHorizontally(-1)||web.canScrollHorizontally(1)))return false;
+        }
+        return true;
+    }
+    @Override public boolean dispatchTouchEvent(android.view.MotionEvent event){
+        int action=event.getActionMasked();
+        if(metadataConsumed){
+            if(action==android.view.MotionEvent.ACTION_UP||action==android.view.MotionEvent.ACTION_CANCEL)
+                metadataConsumed=false;
+            return true;
+        }
+        if(action==android.view.MotionEvent.ACTION_DOWN){
+            metadataHorizontal=metadataHorizontalBrowsing();
+            metadataX=event.getRawX();metadataY=event.getRawY();
+            metadataPointer=event.getPointerId(0);
+            metadataCandidate=metadataMayIntercept(metadataHorizontal)&&inside(view,metadataX,metadataY,dp(24))&&
+                !inside(readerChrome,metadataX,metadataY,0);
+        }else if(action==android.view.MotionEvent.ACTION_POINTER_DOWN||action==android.view.MotionEvent.ACTION_CANCEL){
+            metadataCandidate=false;
+        }else if(action==android.view.MotionEvent.ACTION_MOVE&&metadataCandidate){
+            if(event.getPointerCount()!=1||event.getPointerId(0)!=metadataPointer||
+                !metadataMayIntercept(metadataHorizontal))metadataCandidate=false;
+            else{
+                int decision=NexusReaderPagePolicy.metadataGesture(metadataHorizontal,
+                    event.getRawX()-metadataX,event.getRawY()-metadataY,dp(24),dp(64));
+                if(decision<0)metadataCandidate=false;
+                else if(decision>0){
+                    android.view.MotionEvent cancel=android.view.MotionEvent.obtain(event);
+                    cancel.setAction(android.view.MotionEvent.ACTION_CANCEL);
+                    try{super.dispatchTouchEvent(cancel);}finally{cancel.recycle();}
+                    metadataCandidate=false;metadataConsumed=true;
+                    showReaderMetadata();return true;
+                }
+            }
+        }else if(action==android.view.MotionEvent.ACTION_UP)metadataCandidate=false;
+        return super.dispatchTouchEvent(event);
+    }
+    private void showReaderMetadata(){
+        if(readerClosed||metadataPane!=null||readerRoot==null||source==null)return;
+        setReaderChrome(false);
+        boolean horizontal=metadataHorizontalBrowsing();
+        String mime=getIntent().getType();
+        if(mime==null)mime="application/octet-stream";
+        View pane=NexusReaderMetadata.create(this,source,mime,heading.getText().toString(),
+            horizontal,this::closeReaderMetadata);
+        // Keep the actual reading viewport and its page/zoom unchanged.
+        // This temporary panel is inside the existing safe-inset root.
+        int width=horizontal?-1:Math.max(dp(120),Math.min(dp(360),view.getWidth()/2));
+        int height=horizontal?Math.max(dp(112),Math.min(dp(420),view.getHeight()/2)):-1;
+        FrameLayout.LayoutParams placement=new FrameLayout.LayoutParams(width,height,
+            horizontal?Gravity.BOTTOM:Gravity.END);
+        metadataPane=pane;readerRoot.addView(pane,placement);metadataBack.setEnabled(true);
+    }
+    private void closeReaderMetadata(){
+        if(metadataPane!=null&&readerRoot!=null)readerRoot.removeView(metadataPane);
+        metadataPane=null;metadataBack.setEnabled(false);
+    }
+
     private boolean rasterMode(){return mode==1||mode==2||mode==6;}
     private boolean supportsContinuous(){return rasterMode()||mode==0;}
     private boolean landscape(){return getResources().getConfiguration().orientation==Configuration.ORIENTATION_LANDSCAPE;}
@@ -430,7 +520,8 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
             if(canonicalSha!=null&&mode!=7&&current>=0)
                 menu.getMenu().add("Bookmark").setOnMenuItemClickListener(item->{bookmarkDialog();return true;});
         }
-        menu.getMenu().add("File details").setOnMenuItemClickListener(item->{
+        menu.getMenu().add("File metadata").setOnMenuItemClickListener(item->{showReaderMetadata();return true;});
+        menu.getMenu().add("File actions").setOnMenuItemClickListener(item->{
             NexusFileDetails.show(this,source,getIntent().getType(),heading.getText().toString());return true;});
         if(NexusOfficeDocuments.editable(getIntent().getType(),heading.getText().toString()))
             menu.getMenu().add("Edit a copy").setOnMenuItemClickListener(item->{

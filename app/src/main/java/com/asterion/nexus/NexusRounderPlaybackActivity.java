@@ -313,8 +313,10 @@ public final class NexusRounderPlaybackActivity extends Activity {
     @Override public void onResume() {
         super.onResume();
         resumed=true;
-        if(pendingAdvance&&player!=null)navigate(pendingDirection,pendingShuffle,true);
-        else if(resumeAfterPause&&player!=null)player.resumePlayback();
+        if(player!=null){
+            player.resumeForeground(resumeAfterPause&&!pendingAdvance);
+            if(pendingAdvance)navigate(pendingDirection,pendingShuffle,true);
+        }
         resumeAfterPause=false;
         handler.removeCallbacks(checkpoint);
         handler.postDelayed(checkpoint, 15000L);
@@ -333,9 +335,11 @@ public final class NexusRounderPlaybackActivity extends Activity {
     @Override public void onSaveInstanceState(Bundle state) {
         super.onSaveInstanceState(state);
         state.putInt("queue_position", index);
-        state.putBoolean("pending_advance",pendingAdvance);
-        state.putInt("pending_direction",pendingDirection);
-        state.putBoolean("pending_shuffle",pendingShuffle);
+        int pendingMode=player==null?-1:player.pendingCompletionMode();
+        boolean savedAdvance=pendingAdvance||(hasQueueNavigation()&&(pendingMode==0||pendingMode==2));
+        state.putBoolean("pending_advance",savedAdvance);
+        state.putInt("pending_direction",pendingAdvance?pendingDirection:pendingMode==2?0:1);
+        state.putBoolean("pending_shuffle",pendingAdvance?pendingShuffle:pendingMode==2);
         if(queueToken!=null)state.putString("queue_token",queueToken);
         if(!queue.isEmpty()){
             NexusFileOpen.PlaybackItem current=queue.get(index);

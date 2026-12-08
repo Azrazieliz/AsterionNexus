@@ -33,5 +33,13 @@ final class NexusReaderPagePolicy {
         if(along>0&&atStart)return -1;
         return 0;
     }
+    /** 0=undecided, -1=reading-axis motion (never steal it), 1=metadata.
+     * The same axis arbitration applies to the actual reader touch stream. */
+    static int metadataGesture(boolean horizontal,float dx,float dy,float slop,float threshold){
+        if(!Float.isFinite(dx)||!Float.isFinite(dy)||slop<=0||threshold<slop)return -1;
+        float cross=Math.abs(horizontal?dy:dx),along=Math.abs(horizontal?dx:dy);
+        if(along>=slop&&along>=cross)return -1;
+        return cross>=threshold&&cross>along*1.5f?1:0;
+    }
     private NexusReaderPagePolicy(){}
 }
