@@ -80,14 +80,14 @@ internal object TorrentVerifiedExport {
                 val mime=MimeTypeMap.getSingleton()
                     .getMimeTypeFromExtension(ext)?:"application/octet-stream"
                 runCatching {
-                    a.startActivity(android.content.Intent(
-                        android.content.Intent.ACTION_VIEW).apply {
-                        setDataAndType(Uri.parse(item.uri),mime)
-                        addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                    })
+                    // Verification establishes original integrity, not a
+                    // right to launch an installer or an external handler.
+                    // Unsupported files remain exported and untouched.
+                    com.asterion.nexus.NexusFileOpen.openSaved(a,Uri.parse(item.uri),mime,
+                        item.path.substringAfterLast('/'))
                 }.onFailure {
                     android.widget.Toast.makeText(a,
-                        "No compatible file viewer installed",
+                        "Cannot open verified original: "+(it.message?:"native viewer unavailable"),
                         android.widget.Toast.LENGTH_LONG).show()
                 }
             }.setNegativeButton("Close",null).show()

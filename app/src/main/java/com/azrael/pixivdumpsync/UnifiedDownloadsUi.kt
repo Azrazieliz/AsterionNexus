@@ -151,14 +151,11 @@ object UnifiedDownloadsUi {
         val reportedProgress:Int?=null,
         val receivingOriginal:Boolean=false
     )
-    private fun open(a:Activity,uri:String,mime:String){
+    private fun open(a:Activity,uri:String,mime:String,title:String){
         runCatching{
-            a.startActivity(Intent(Intent.ACTION_VIEW).apply {
-                setDataAndType(Uri.parse(uri),mime)
-                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            })
+            com.asterion.nexus.NexusFileOpen.openSaved(a,Uri.parse(uri),mime,title)
         }.onFailure{
-            Toast.makeText(a,"No compatible viewer is installed",Toast.LENGTH_LONG).show()
+            Toast.makeText(a,"Cannot open saved original: "+(it.message?:"native viewer unavailable"),Toast.LENGTH_LONG).show()
         }
     }
     /** A database 'done' field alone does not prove the local media still exists. */
@@ -288,7 +285,7 @@ object UnifiedDownloadsUi {
                 rows+=Row("Video",fileName(a,if(present)item.savedUri else null,item.title),
                     info,state,if(state==State.ACTIVE)hlsCompletion else null,item.updated,{
                         if(!retired || state==State.DONE)when(state){
-                            State.DONE->item.savedUri?.let{open(a,it,"video/*")}
+                            State.DONE->item.savedUri?.let{open(a,it,"video/*",item.title)}
                             State.FAILED,State.HELD->{
                                 if(item.status=="done" && !present){
                                     // The old SQLite DONE flag survives a
@@ -387,7 +384,7 @@ object UnifiedDownloadsUi {
                         else->"Waiting for chapter downloader"
                     },state,if(item.state=="working")item.progress else null,item.updated,{
                     when(state){
-                        State.DONE->item.savedUri?.let{open(a,it,"application/zip")}
+                        State.DONE->item.savedUri?.let{open(a,it,"application/zip",item.title+".zip")}
                         State.FAILED->{ChapterQueue(a).use{it.retry(item.id)};ChapterArchives.start(a)}
                         State.ACTIVE,State.QUEUED->ChapterArchives.pause(a,item.id)
                         State.PAUSED->ChapterArchives.resume(a,item.id)
@@ -461,7 +458,7 @@ object UnifiedDownloadsUi {
                         else->"$cached chapters cached · Continuing"
                     },state,null,item.updated,{
                     when(state){
-                        State.DONE->item.savedUri?.let{open(a,it,mime)}
+                        State.DONE->item.savedUri?.let{open(a,it,mime,name)}
                         State.HELD->if(item.state=="WAIT_LOGIN"){
                             a.startActivity(Intent(a,
                                 com.azrael.galleryflow.SiteLoginActivity::class.java)
@@ -531,7 +528,7 @@ object UnifiedDownloadsUi {
                     else->if(item.state=="publication_pending")"Awaiting verified TeraBox publication" else item.error?:"Waiting for photo worker"
                 },state,null,item.updated,{
                     when(state){
-                        State.DONE->item.saved?.let{open(a,it,"image/*")}
+                        State.DONE->item.saved?.let{open(a,it,"image/*",name)}
                         State.FAILED->{XPhotoQueue(a).use{it.retry(item.id)};XPhotoEngine.start(a)}
                         State.ACTIVE,State.QUEUED->if(item.state!="publication_pending")XPhotoEngine.pause(a,item.id)
                         State.PAUSED->XPhotoEngine.resume(a,item.id)
@@ -629,7 +626,7 @@ object UnifiedDownloadsUi {
                         rows+=Row("Gallery",name,
                             if(present)"Gallery · "+publisher+" · Original receipt" else "Saved receipt · original access unavailable",
                             if(present)State.DONE else State.HELD,null,cursor.getLong(6),{
-                                if(present)open(a,saved,mime)
+                                if(present)open(a,saved,mime,name)
                             },saved.takeIf{present},mime=mime,hasPrimaryAction=false,
                             receivedBytes=if(present)cursor.getLong(5) else 0L,
                             key="gallery:"+publisher+":"+id)
@@ -675,7 +672,7 @@ object UnifiedDownloadsUi {
                     if(rows.any{it.saved==uri})continue
                     rows+=Row(source,name,source+" · Saved on device",
                         State.DONE,null,c.getLong(4)*1000L,{
-                            open(a,uri,"image/*")
+                            open(a,uri,"image/*",name)
                         },uri,mime="image/*")
                     found++
                 }
@@ -751,7 +748,7 @@ object UnifiedDownloadsUi {
                         else "Queued with Android DownloadManager"
                 },state,percent,item.job.created,{
                     when(state){
-                        State.DONE->original?.let{open(a,it,a.contentResolver.getType(Uri.parse(it))?:"*/*")}
+                        State.DONE->original?.let{open(a,it,"*/*",item.job.filename)}
                         State.FAILED,State.HELD->{
                             val requested=DirectDownloadRetry.retryNow(a,item.job.id)
                             Toast.makeText(a,if(requested)
@@ -955,7 +952,7 @@ object UnifiedDownloadsUi {
                     detail,state,if(record.state=="VERIFIED")100 else null,
                     record.updatedAt,{
                         when(actionText){
-                            "OPEN"->if(saved!=null)open(a,saved,mime)
+                            "OPEN"->if(saved!=null)open(a,saved,mime,record.filename)
                             "MAP DESTINATION"->if(account!=null)com.asterion.nexus.NexusPublicationFolders.showMappings(a,account.browserScope)
                             "RETRY","RESUME"->{
                                 if(TeraBoxRemoteQueue(a).use{it.resumeScoped(record.id,record.accountScope)})

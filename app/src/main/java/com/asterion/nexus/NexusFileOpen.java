@@ -14,10 +14,42 @@ public final class NexusFileOpen {
     public static void open(Activity activity,Uri uri,String mime,String title){
         openAt(activity,uri,mime,title,-1L);
     }
-    private static String resolveMime(String mime,String title){
-        String resolved=mime==null||mime.isBlank()||mime.equals("application/octet-stream")?
-            FgTeraboxClient.mime(title==null?"":title):mime;
+    static String normalizedMime(String mime){
+        if(mime==null)return null;
+        String value=mime.split(";",2)[0].trim().toLowerCase(java.util.Locale.ROOT);
+        return value.matches("(?:[a-z0-9.+-]+|[*])/(?:[a-z0-9.+-]+|[*])")?value:null;
+    }
+    static String resolveMime(String mime,String title){
+        String requested=normalizedMime(mime);
+        String inferred=normalizedMime(FgTeraboxClient.mime(title==null?"":title));
+        boolean concrete=inferred!=null&&!inferred.contains("*")&&!inferred.equals("application/octet-stream");
+        String resolved=requested;
+        if(requested==null||requested.equals("*/*")||requested.equals("application/octet-stream")){
+            resolved=concrete?inferred:"application/octet-stream";
+        }else if(requested.endsWith("/*")&&concrete&&inferred.startsWith(requested.substring(0,requested.length()-1))){
+            resolved=inferred;
+        }
         return NexusRegistry.canonicalComicMime(title,resolved);
+    }
+    /** Completed transfers are selected originals, never web links or an
+     * unrestricted OS viewer request. Resolve actual content-provider
+     * metadata off the UI thread through the shared native file entry.
+     * Legacy file URIs remain same-process and use the explicit router. */
+    public static void openSaved(Activity activity,Uri uri,String mime,String title){
+        if(uri==null)throw new IllegalArgumentException("Saved original missing");
+        String scheme=uri.getScheme();
+        if("content".equals(scheme)){
+            Intent nativeEntry=new Intent(activity,NexusIncomingFileActivity.class)
+                .setAction(Intent.ACTION_VIEW).setDataAndType(uri,normalizedMime(mime))
+                .putExtra("nexus_fallback_title",title)
+                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            activity.startActivity(nativeEntry);
+        }else if("file".equals(scheme)){
+            java.io.File file=new java.io.File(java.util.Objects.requireNonNull(uri.getPath()));
+            if(!file.isFile())throw new IllegalArgumentException("Saved original no longer available");
+            if(!openNative(activity,uri,mime,title==null?file.getName():title,-1L))
+                android.widget.Toast.makeText(activity,"Native viewer unavailable for this format",android.widget.Toast.LENGTH_LONG).show();
+        }else throw new IllegalArgumentException("Expected a saved original, not a website or remote link");
     }
     private static Class<? extends Activity> nativeHandler(String resolved,String title){
         if(NexusAsterionPackage.supports(title,resolved))return NexusAsterionPackageActivity.class;

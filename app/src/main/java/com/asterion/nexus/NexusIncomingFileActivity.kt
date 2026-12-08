@@ -26,26 +26,39 @@ class NexusIncomingFileActivity:ComponentActivity(){
         })
         openSelected(this,uri,intent.type,{message->
             Toast.makeText(this,message,Toast.LENGTH_LONG).show()
-        },{finish()},nativeOnly=true)
+        },{finish()},nativeOnly=true,fallbackTitle=intent.getStringExtra("nexus_fallback_title"))
     }
     companion object{
         internal fun openSelected(owner:ComponentActivity,uri:Uri,declaredMime:String?,
-                                  onFailure:(String)->Unit,onFinished:()->Unit={},nativeOnly:Boolean=false){
+                                  onFailure:(String)->Unit,onFinished:()->Unit={},nativeOnly:Boolean=false,fallbackTitle:String?=null){
             owner.lifecycleScope.launch{
                 try{
                     val (name,mime)=runInterruptible(Dispatchers.IO){
                         require(uri.scheme=="content"){"Invalid document location"}
                         val resolver=owner.contentResolver
-                        val display=resolver.query(uri,arrayOf(OpenableColumns.DISPLAY_NAME),null,null,null)?.use{cursor->
-                            if(cursor.moveToFirst()&&!cursor.isNull(0))cursor.getString(0) else null
-                        }
-                        val name=display?:uri.lastPathSegment?.substringAfterLast('/')?:"Document"
-                        val actual=resolver.getType(uri)
-                        name to (actual?.takeUnless{it=="application/octet-stream"}?:declaredMime?:actual)
+                        // Some legitimate providers omit display names or
+                        // MIME metadata. Unsupported metadata queries do not
+                        // revoke an actual granted original; security errors
+                        // are never hidden by a filename fallback.
+                        val display=try{
+                            resolver.query(uri,arrayOf(OpenableColumns.DISPLAY_NAME),null,null,null)?.use{cursor->
+                                if(cursor.moveToFirst()&&!cursor.isNull(0))cursor.getString(0) else null
+                            }
+                        }catch(e:UnsupportedOperationException){null}
+                        catch(e:IllegalArgumentException){null}
+                        val name=display?.takeIf{it.isNotBlank()}?:fallbackTitle?.takeIf{it.isNotBlank()}
+                            ?:uri.lastPathSegment?.substringAfterLast('/')?:"Document"
+                        val actual=try{NexusFileOpen.normalizedMime(resolver.getType(uri))}
+                            catch(e:UnsupportedOperationException){null}
+                            catch(e:IllegalArgumentException){null}
+                        val declared=NexusFileOpen.normalizedMime(declaredMime)
+                        val selected=actual?.takeUnless{it=="application/octet-stream"||it.contains('*')}
+                            ?:declared?:actual
+                        name to NexusFileOpen.resolveMime(selected,name)
                     }
                     if(!owner.isFinishing&&!owner.isDestroyed){
                         if(nativeOnly){
-                            if(!NexusFileOpen.openNative(owner,uri,mime,name,0L))
+                            if(!NexusFileOpen.openNative(owner,uri,mime,name,-1L))
                                 onFailure("No native reader for this file")
                         }else NexusFileOpen.open(owner,uri,mime,name)
                     }

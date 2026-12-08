@@ -210,21 +210,10 @@ public final class NexusLibraryActivity extends Activity {
     }
     private void open(NexusRegistry.Item item){
         try{
-            Uri uri=NexusLibraryProvider.uriFor(this,item.sha256);
-            if(item.mime.equals("application/pdf")||item.mime.equals("application/epub+zip")||
-                item.mime.equals("application/vnd.comicbook+zip")||item.mime.equals("application/zip")||
-                item.mime.equals("application/vnd.openxmlformats-officedocument.wordprocessingml.document")){
-                Intent reader=new Intent(this,NexusReaderActivity.class);
-                reader.setDataAndType(uri,item.mime);reader.putExtra("title",item.displayName);
-                startActivity(reader);
-            } else             if(item.mime.startsWith("video/")){
-                Intent own=new Intent(this,NexusPlaybackActivity.class);
-                own.setDataAndType(uri,item.mime);startActivity(own);
-            } else {
-                Intent intent=new Intent(Intent.ACTION_VIEW).setDataAndType(uri,item.mime)
-                    .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
-                startActivity(intent);
-            }
+            // The chosen registry location is part of the selection. Do
+            // not retarget an equal-hash original at another source.
+            Uri uri=NexusLibraryProvider.uriForItem(this,item);
+            NexusFileOpen.openSaved(this,uri,item.mime,item.displayName);
         }catch(Exception error){label("Cannot open: "+error.getMessage());}
     }
     @Override protected void onDestroy(){worker.shutdownNow();super.onDestroy();}
