@@ -14,7 +14,6 @@ import com.google.android.filament.IndirectLight
 import com.google.android.filament.Skybox
 import com.google.android.filament.utils.ModelViewer
 import com.google.android.filament.utils.Utils
-import java.io.ByteArrayOutputStream
 import java.nio.ByteBuffer
 import java.util.Locale
 import java.util.concurrent.Executors
@@ -136,23 +135,7 @@ class NexusGltfActivity : Activity() {
         androidx.core.view.ViewCompat.requestApplyInsets(root)
         worker.execute {
             val result=runCatching {
-                val expected=if(uri.authority==com.openlocal.office.core.FgTeraboxDocumentsProvider.AUTHORITY)
-                    com.openlocal.office.core.FgTeraboxDocumentsProvider.sizeHint(uri) else -1L
-                check(expected<=NexusMesh.MAX_BYTES){"Model exceeds bounded 48 MiB preview"}
-                val bytes=contentResolver.openInputStream(uri)?.use { input ->
-                    val out=ByteArrayOutputStream()
-                    val buffer=ByteArray(131072)
-                    while(true) {
-                        check(!Thread.currentThread().isInterrupted){"Cancelled"}
-                        val n=input.read(buffer);if(n<0)break
-                        check(n>0){"Incomplete model read"}
-                        check(n<=NexusMesh.MAX_BYTES-out.size()){"Model exceeds bounded 48 MiB preview"}
-                        out.write(buffer,0,n)
-                    }
-                    out.toByteArray()
-                }?:error("Model unavailable")
-                check(expected<0||expected==bytes.size.toLong()){"Incomplete cloud model"}
-                val glb=NexusGltfBundle.normalize(bytes)
+                val glb=NexusGltfSources.load(applicationContext,uri)
                 NexusGltfAdmission.verify(glb)
                 ByteBuffer.allocateDirect(glb.size).apply{put(glb);flip()}
             }

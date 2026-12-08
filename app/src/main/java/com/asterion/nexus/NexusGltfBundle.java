@@ -39,9 +39,12 @@ final class NexusGltfBundle {
             return safePath(String.join("/",parts));
         }catch(java.net.URISyntaxException ex){throw new IOException("Invalid packaged resource URI",ex);}
     }
-    static byte[] normalize(byte[] input)throws IOException{
+    static byte[] normalize(byte[] input)throws IOException{return normalize(input,null);}
+    static byte[] normalize(byte[] input,NexusGltfEmbedded.Resource sibling)throws IOException{
         if(input.length<4||input.length>LIMIT)throw new IOException("Model size invalid");
-        if(input[0]!='P'||input[1]!='K'||input[2]!=3||input[3]!=4)return NexusGltfEmbedded.asGlb(input);
+        if(input[0]!='P'||input[1]!='K'||input[2]!=3||input[3]!=4)return NexusGltfEmbedded.asGlb(input,sibling);
+        // Packaged dependencies never fall back to the surrounding folder:
+        // the archive's own manifest and root are the complete authority.
         Map<String,byte[]> files=new HashMap<>();
         long total=0;int count=0;String model=null;
         try(ZipInputStream zip=new ZipInputStream(new ByteArrayInputStream(input))){

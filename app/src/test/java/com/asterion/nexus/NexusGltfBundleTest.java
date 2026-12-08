@@ -28,6 +28,22 @@ public class NexusGltfBundleTest {
         assertThrows(IOException.class,()->NexusGltfBundle.resolveResource("scene/model.gltf","%2e%2e/%2e%2e/mesh.bin"));
         assertThrows(IOException.class,()->NexusGltfBundle.resolveResource("scene/model.gltf","/mesh.bin"));
     }
+    @Test public void standaloneRelativeResourcesRequireAnExplicitResolver()throws Exception{
+        byte[] source=MODEL.getBytes(StandardCharsets.UTF_8);
+        assertThrows(IOException.class,()->NexusGltfBundle.normalize(source));
+        NexusGltfAdmission.verify(NexusGltfBundle.normalize(source,uri->{
+            assertTrue(uri.equals("mesh.bin")||uri.equals("texture.png"));
+            return new byte[4];
+        }));
+        assertEquals("mesh.bin",NexusGltfBundle.resolveResource("model.gltf","mesh.bin"));
+        assertThrows(IOException.class,()->NexusGltfBundle.resolveResource("model.gltf","../mesh.bin"));
+    }
+    @Test public void archiveCannotResolveMissingMembersOutsideIt()throws Exception{
+        byte[] archive=zip("scene/model.gltf",MODEL.replace("mesh.bin","missing.bin"));
+        assertThrows(IOException.class,()->NexusGltfBundle.normalize(archive,uri->{
+            throw new AssertionError("Package fell back to external resources");
+        }));
+    }
     @Test public void refusesNetworkResource()throws Exception{
         assertThrows(IOException.class,()->NexusGltfBundle.normalize(zip("scene/model.gltf",MODEL.replace("mesh.bin","https://example.com/mesh.bin"))));
     }
