@@ -52,6 +52,7 @@ class NexusGltfActivity : Activity() {
     private var resourceTree:Uri?=null
     private var mmdStatic=false
     private var openingGeneration=0
+    private var opening:java.util.concurrent.Future<*>?=null
     private lateinit var chooseFolder:Button
     private val callback=object:Choreographer.FrameCallback {
         override fun doFrame(now:Long) {
@@ -152,10 +153,11 @@ class NexusGltfActivity : Activity() {
     }
     private fun openModel(uri:Uri){
         val generation=++openingGeneration
+        opening?.cancel(true)
         val selectedTree=resourceTree
         chooseFolder.visibility=View.GONE
         status.text="Reading model resources…"
-        worker.execute {
+        opening=worker.submit {
             val result=runCatching {
                 val glb=NexusGltfSources.load(applicationContext,uri,selectedTree)
                 NexusGltfAdmission.verify(glb)
@@ -163,6 +165,7 @@ class NexusGltfActivity : Activity() {
             }
             runOnUiThread {
                 if(isDestroyed||isFinishing||generation!=openingGeneration)return@runOnUiThread
+                opening=null
                 result.onSuccess{buffer->runCatching{showModel(buffer)}.onFailure{status.text="Model unavailable: "+it.message}}
                     .onFailure{
                         status.text="Model unavailable: "+it.message
@@ -346,6 +349,7 @@ class NexusGltfActivity : Activity() {
     override fun onResume(){super.onResume();lifecycleActive=true;startFrames()}
     override fun onPause(){lifecycleActive=false;active=false;Choreographer.getInstance().removeFrameCallback(callback);super.onPause()}
     override fun onDestroy(){
+        openingGeneration++;opening?.cancel(true);opening=null
         active=false;Choreographer.getInstance().removeFrameCallback(callback);worker.shutdownNow()
         viewer?.let{v->runCatching{
             v.scene.skybox=null;sky?.let{v.engine.destroySkybox(it)}

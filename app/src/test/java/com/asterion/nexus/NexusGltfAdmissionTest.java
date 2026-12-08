@@ -44,4 +44,12 @@ public class NexusGltfAdmissionTest {
         NexusGltfAdmission.verify(glb(BASE+
             ",\"accessors\":[{\"bufferView\":0,\"componentType\":5126,\"count\":1,\"type\":\"SCALAR\"}],\"nodes\":[{\"children\":[1]},{}],\"scenes\":[{\"nodes\":[0]}],\"scene\":0}"));
     }
+    @Test public void rejectsActualIndexBeyondVertexCount()throws Exception{
+        String model=BASE+",\"accessors\":[{\"componentType\":5126,\"count\":1,\"type\":\"VEC3\"},"+
+            "{\"bufferView\":0,\"componentType\":5121,\"count\":1,\"type\":\"SCALAR\"}],"+
+            "\"meshes\":[{\"primitives\":[{\"attributes\":{\"POSITION\":0},\"indices\":1}]}]}";
+        byte[] valid=glb(model);NexusGltfAdmission.verify(valid);
+        valid[valid.length-4]=1;
+        assertThrows(java.io.IOException.class,()->NexusGltfAdmission.verify(valid));
+    }
 }

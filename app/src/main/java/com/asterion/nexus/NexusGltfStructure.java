@@ -60,7 +60,46 @@ final class NexusGltfStructure {
         };
     }
     private record View(long offset,long length,long stride,boolean compressed){}
-    private record Access(long count,long type,String shape){}
+    private record Sparse(long count,View indices,long indexOffset,int indexSize,View values,long valueOffset){}
+    private record Access(long count,long type,String shape,View view,long offset,Sparse sparse){}
+    private static int lastExtent(String shape,int width,int stride){
+        // Matrix column starts are 4-byte aligned. The padding after
+        // the final column may be absent from the last stored element.
+        if(shape.equals("MAT2"))return ((2*width+3)&~3)+2*width;
+        if(shape.equals("MAT3"))return 2*((3*width+3)&~3)+3*width;
+        return stride;
+    }
+    private static long maxIndex(ByteBuffer binary,Access a,long[] budget)throws IOException{
+        int width=component(a.type);
+        Sparse sparse=a.sparse;
+        if((a.view!=null&&a.view.compressed)||(sparse!=null&&(sparse.indices.compressed||sparse.values.compressed)))return -1;
+        if(a.view==null&&sparse==null)return 0;
+        // An implicit zero-filled accessor with sparse substitutions need
+        // only visit the actual stored sparse values.
+        long work=a.view==null?sparse.count:a.count;
+        require(work<=budget[0],"index validation working extent");budget[0]-=work;
+        if(a.view==null){
+            long max=0;
+            for(long i=0;i<sparse.count;i++){
+                if((i&4095)==0&&Thread.currentThread().isInterrupted())throw new java.io.InterruptedIOException("Model opening cancelled");
+                max=Math.max(max,unsigned(binary,(int)(sparse.values.offset+sparse.valueOffset+i*width),width));
+            }
+            return max;
+        }
+        long step=a.view.stride==0?width:a.view.stride,si=0,next=-1,max=0;
+        if(sparse!=null)next=unsigned(binary,(int)(sparse.indices.offset+sparse.indexOffset),sparse.indexSize);
+        for(long i=0;i<a.count;i++){
+            if((i&4095)==0&&Thread.currentThread().isInterrupted())throw new java.io.InterruptedIOException("Model opening cancelled");
+            long value;
+            if(i==next){
+                value=unsigned(binary,(int)(sparse.values.offset+sparse.valueOffset+si*width),width);
+                si++;
+                next=si<sparse.count?unsigned(binary,(int)(sparse.indices.offset+sparse.indexOffset+si*sparse.indexSize),sparse.indexSize):-1;
+            }else value=unsigned(binary,(int)(a.view.offset+a.offset+i*step),width);
+            max=Math.max(max,value);
+        }
+        return max;
+    }
     private static void range(View v,long offset,long count,long stride,long size,int alignment)throws IOException{
         require(offset>=0&&count>0&&stride>=size&&size>0,"invalid accessor range");
         require(offset%alignment==0&&(v.offset+offset)%alignment==0&&stride%alignment==0,"misaligned accessor");
@@ -109,13 +148,17 @@ final class NexusGltfStructure {
             String shape=o.getString("type");int width=component(type),size=extent(shape,width);
             require(count>0&&count<=NexusMesh.MAX_BYTES/size,"accessor working extent");
             int alignment=shape.startsWith("MAT")?Math.max(4,width):width;
+            View view=null;
+            int last=lastExtent(shape,width,size);
             if(o.has("bufferView")){
-                View view=views[ref(o,"bufferView",views.length)];
+                view=views[ref(o,"bufferView",views.length)];
                 long stride=view.stride==0?size:view.stride;
-                range(view,offset,count,stride,size,alignment);
+                require(stride>=size,"accessor stride shorter than element");
+                range(view,offset,count,stride,last,alignment);
             }else require(offset==0,"offset without buffer view");
             if(o.has("normalized"))require(type!=5125&&type!=5126||!o.getBoolean("normalized"),"invalid normalized component");
             JSONObject sparse=o.optJSONObject("sparse");
+            Sparse sparseLayout=null;
             if(sparse!=null){
                 long n=integer(sparse,"count",-1);
                 require(n>0&&n<=count,"sparse count");
@@ -125,17 +168,18 @@ final class NexusGltfStructure {
                 int step=component(t);
                 View iv=views[ref(ix,"bufferView",views.length)],vv=views[ref(values,"bufferView",views.length)];
                 long io=integer(ix,"byteOffset",0),vo=integer(values,"byteOffset",0);
-                require(iv.stride==0&&vv.stride==0&&!iv.compressed&&!vv.compressed,"invalid sparse buffer view");
-                range(iv,io,n,step,step,step);range(vv,vo,n,size,size,alignment);
+                require(iv.stride==0&&vv.stride==0,"invalid sparse buffer view stride");
+                range(iv,io,n,step,step,step);range(vv,vo,n,size,last,alignment);
+                sparseLayout=new Sparse(n,iv,io,step,vv,vo);
                 require(n<=sparseBudget,"sparse validation working extent");sparseBudget-=n;
                 long prev=-1;
-                for(long j=0;j<n;j++){
+                for(long j=0;!iv.compressed&&j<n;j++){
                     if((j&4095)==0&&Thread.currentThread().isInterrupted())throw new java.io.InterruptedIOException("Model opening cancelled");
                     long value=unsigned(binary,(int)(iv.offset+io+j*step),step);
                     require(value>prev&&value<count,"sparse indices not ordered/in range");prev=value;
                 }
             }
-            access[i]=new Access(count,type,shape);
+            access[i]=new Access(count,type,shape,view,offset,sparseLayout);
         }
         for(int i=0;i<images.length();i++){
             JSONObject image=images.getJSONObject(i);
@@ -157,6 +201,8 @@ final class NexusGltfStructure {
             if(pbr!=null)for(String key:new String[]{"baseColorTexture","metallicRoughnessTexture"})
                 if(pbr.has(key))ref(pbr.getJSONObject(key),"index",textures.length());
         }
+        long[] maxIndices=new long[access.length];Arrays.fill(maxIndices,Long.MIN_VALUE);
+        long[] indexBudget={declared};
         for(int i=0;i<meshes.length();i++){
             JSONArray primitives=meshes.getJSONObject(i).getJSONArray("primitives");
             require(primitives.length()>0,"empty mesh");
@@ -171,8 +217,13 @@ final class NexusGltfStructure {
                 }
                 require(vertices>0,"empty primitive");
                 if(p.has("indices")){
-                    Access a=access[ref(p,"indices",access.length)];
+                    int id=ref(p,"indices",access.length);Access a=access[id];
                     require(a.shape.equals("SCALAR")&&(a.type==5121||a.type==5123||a.type==5125),"invalid index accessor");
+                    JSONObject extensions=p.optJSONObject("extensions");
+                    if(extensions==null||!extensions.has("KHR_draco_mesh_compression")){
+                        if(maxIndices[id]==Long.MIN_VALUE)maxIndices[id]=maxIndex(binary,a,indexBudget);
+                        require(maxIndices[id]<vertices,"triangle index outside vertex attributes");
+                    }
                 }
                 optional(p,"material",materials.length());
                 require(integer(p,"mode",4)<=6,"invalid primitive mode");
