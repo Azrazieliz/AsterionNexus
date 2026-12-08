@@ -207,6 +207,7 @@ internal class AdaptiveProviderEngine(
         val pages = linkedSetOf<String>()
         val originals = linkedMapOf<String, AdaptiveOriginal>()
         var page = first
+        var fileArea = recipe.fileArea
         while (true) {
             if (!pages.add(page.location()) || pages.size > MAX_ALBUM_PAGES)
                 throw AdapterException("Album pagination could not be completed")
@@ -218,11 +219,14 @@ internal class AdaptiveProviderEngine(
                 if (originals.size == MAX_ALBUM_ORIGINALS)
                     throw AdapterException("Album exceeds the original verification limit")
                 val verified = verify(candidate) ?: return null
-                if(recipe.kind==MediaKind.FILE && verified.candidate.fileFormat?.area!=recipe.fileArea)
-                    return null
+                if (recipe.kind == MediaKind.FILE) {
+                    val area = verified.candidate.fileFormat?.area ?: return null
+                    if (fileArea == null) fileArea = area
+                    if (area != fileArea) return null
+                }
                 originals[identity] = verified
             }
-            val next = if (recipe.kind == MediaKind.IMAGE) next(page) else null
+            val next = if (recipe.kind in setOf(MediaKind.IMAGE, MediaKind.FILE)) next(page) else null
             if (next == null) break
             page = detailPage(next, recipe) ?: return null
         }
@@ -231,7 +235,8 @@ internal class AdaptiveProviderEngine(
                 ?.attr("content").orEmpty())
         if (recipe.kind == MediaKind.IMAGE && advertised != null && originals.size != advertised)
             throw CandidateCountMismatch("Publisher lists $advertised photos. Verified ${originals.size}.")
-        return AdaptiveAlbum(title(first), recipe, originals.values.toList(), pages.toList())
+        val confirmed = if (recipe.kind == MediaKind.FILE) recipe.copy(fileArea = fileArea) else recipe
+        return AdaptiveAlbum(title(first), confirmed, originals.values.toList(), pages.toList())
     }
 
     private fun availablePage(url: String): Document? = try {
@@ -268,7 +273,7 @@ internal class AdaptiveProviderEngine(
         // representative album, not merely its first valid payload.
         // Ordinary scans of a previously learned procedure retain the
         // bounded quick probe; actual acquisition always verifies the set.
-        if (completeSelection && rule.kind == MediaKind.IMAGE) {
+        if (completeSelection && rule.kind in setOf(MediaKind.IMAGE, MediaKind.FILE)) {
             return try {
                 completeAlbum(page, rule)?.originals?.firstOrNull()
             } catch (_: CandidateCountMismatch) {
@@ -427,9 +432,9 @@ internal class AdaptiveProviderEngine(
 
     private fun fileHints(node:Element,page:String):List<AdaptiveFileFormat>{
         val url=AdaptiveProviderUrl.resolve(page,fileLink(node))?:return emptyList()
-        return listOfNotNull(AdaptiveFileFormat.fromUrl(url),
-            AdaptiveFileFormat.fromName(node.attr("download").ifBlank{node.attr("data-filename")}),
-            AdaptiveFileFormat.fromMime(node.attr("type"))).distinct()
+        val named = listOfNotNull(AdaptiveFileFormat.fromUrl(url),
+            AdaptiveFileFormat.fromName(node.attr("download").ifBlank{node.attr("data-filename")}))
+        return AdaptiveFileFormat.declarations(named, node.attr("type"))
     }
 
     private fun explicitFile(node:Element,page:String):AdaptiveCandidate?{

@@ -143,6 +143,7 @@ internal class AdaptiveProviderTransport(
     override fun verify(candidate: AdaptiveCandidate): AdaptiveOriginal? =
         request(candidate.url, candidate.page, range = true).use { response ->
             val body = response.body ?: return null
+            if (!identityEncoding(response.header("Content-Encoding"))) return null
             val type = response.header("Content-Type").orEmpty().substringBefore(';').lowercase()
             // Typed text/JSON model originals are valid, but never let
             // an HTML/XML access page pass the specialist payload gate.
@@ -156,9 +157,16 @@ internal class AdaptiveProviderTransport(
                 val value = RANGE.matchEntire(response.header("Content-Range").orEmpty()) ?: return null
                 val end = value.groupValues[1].toLongOrNull() ?: return null
                 val length = value.groupValues[2].toLongOrNull() ?: return null
-                if (end != size - 1L || end >= length || body.contentLength() in 0L until size) return null
+                if (!validProbeRange(end, length, size, body.contentLength(), PROBE_BYTES.toLong())) return null
+                // A 206 response must end exactly at the claimed boundary.
+                if (source.request(1L)) return null
                 length
-            } else body.contentLength().takeIf { it > 0 }
+            } else {
+                if (response.header("Content-Range") != null) return null
+                val declared = body.contentLength()
+                if (declared >= 0L && (size != minOf(declared, PROBE_BYTES.toLong()) || declared == 0L)) return null
+                declared.takeIf { it > 0 }
+            }
             if(candidate.kind==MediaKind.FILE){
                 val name=com.azrael.pixivdumpsync.AuthorizedEndpointInspector.filename(
                     response.header("Content-Disposition"),response.request.url.toString())
@@ -191,7 +199,9 @@ internal class AdaptiveProviderTransport(
         val response = request(media.url, media.referer, transfer = true)
         try {
             val body = response.body ?: throw AdapterException("Original body is missing")
-            if (response.code != 200) throw AdapterException("Original response was not a complete file")
+            if (response.code != 200 || response.header("Content-Range") != null ||
+                !identityEncoding(response.header("Content-Encoding")))
+                throw AdapterException("Original response was not a complete identity-encoded file")
             val size = body.contentLength()
             if (media.expectedOriginalBytes != null && size >= 0L && size != media.expectedOriginalBytes)
                 throw AdapterException("Original length changed after provider verification")
@@ -283,7 +293,17 @@ internal class AdaptiveProviderTransport(
         private val transferClient = inspectionClient.newBuilder().callTimeout(0, TimeUnit.SECONDS)
             .readTimeout(45, TimeUnit.SECONDS).build()
 
+        internal fun identityEncoding(value: String?): Boolean =
+            value.isNullOrBlank() || value.trim().equals("identity", true)
+
+        internal fun validProbeRange(end: Long, total: Long, received: Long, declared: Long, requested: Long): Boolean =
+            requested > 0 && total > 0 && received > 0 && received <= requested &&
+                end == received - 1 && end < total &&
+                received == minOf(total, requested) && (declared < 0 || declared == received)
+
         fun verifyFile(file: File, media: MediaRef) {
+            if (file.length() <= 0L || media.expectedOriginalBytes?.let { it != file.length() } == true)
+                throw AdapterException("Original length changed or payload is empty")
             when (media.kind) {
                 MediaKind.IMAGE -> {
                     val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
@@ -314,7 +334,7 @@ internal class AdaptiveProviderTransport(
                         mediaInfo.release()
                     }
                 }
-                MediaKind.ARCHIVE -> Unit
+                MediaKind.ARCHIVE -> AdaptiveArchiveIntegrity.verify(file)
                 MediaKind.FILE -> {
                     val format=AdaptiveFileFormat.fromMime(media.mimeHint)
                         ?:throw AdapterException("Missing specialist file format")

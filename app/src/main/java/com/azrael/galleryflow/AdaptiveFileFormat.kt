@@ -293,14 +293,14 @@ internal enum class AdaptiveFileFormat(val extension:String,val mime:String,val 
             return entries.firstOrNull{it.extension==ext}
         }
         fun fromUrl(url:String):AdaptiveFileFormat?=runCatching{fromName(URI(url).path)}.getOrNull()
+        fun declarations(named:List<AdaptiveFileFormat>, rawMime:String?):List<AdaptiveFileFormat>{
+            val mime = fromMime(rawMime).let { if (it == OGG && OPUS in named) OPUS else it }
+            return (named + listOfNotNull(mime)).distinct()
+        }
         fun evidenceFormat(expected:AdaptiveFileFormat?,headerMime:String?,name:String?,prefix:ByteArray):AdaptiveFileFormat?{
             val mime=headerMime.orEmpty().substringBefore(';').trim().lowercase(Locale.ROOT)
             val named=fromName(name)
-            val declaredMime=fromMime(mime).let{
-                // Opus is often correctly served as audio/ogg.
-                if(it==OGG&&(expected==OPUS||named==OPUS))OPUS else it
-            }
-            val declared=listOfNotNull(expected,declaredMime,named).distinct()
+            val declared=declarations(listOfNotNull(expected,named),mime)
             if(declared.size>1)return null
             val selected=declared.singleOrNull()?:entries.filter{
                 // Ambiguous containers and generic JSON/text have no
