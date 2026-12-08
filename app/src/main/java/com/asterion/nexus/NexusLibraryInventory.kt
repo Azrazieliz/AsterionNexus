@@ -82,6 +82,17 @@ internal object NexusLibraryInventory {
             .map{it.substringBefore('/')+"/*"}.distinct().sorted().toList()
         return row.getString("key") to types
     }
+    @Synchronized fun reconciliation(c:Context):JSONObject?{
+        val run=load(c)?:return null
+        val rows=run.getJSONArray("sources")
+        val selected=linkedMapOf<String,String>()
+        for(i in 0 until rows.length()){
+            val row=rows.getJSONObject(i)
+            val id=row.optString("inventoryId")
+            if(id.isNotBlank())selected[row.getString("collectionId")]=id
+        }
+        return NexusCorpusInventory.reconcile(c,NexusPartnerBridge.embeddedOwner(c),selected)
+    }
     @Synchronized fun reports(c:Context):List<JSONObject>{
         val run=load(c)?:return emptyList()
         val owner=NexusPartnerBridge.embeddedOwner(c)

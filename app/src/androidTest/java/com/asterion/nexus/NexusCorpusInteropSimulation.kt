@@ -65,6 +65,22 @@ object NexusCorpusInteropSimulation{
             }
         }finally{android.database.sqlite.SQLiteDatabase.deleteDatabase(relationFile)}
         status("NEXUS_CORPUS_RELATION_REVISION_OK")
+        android.database.sqlite.SQLiteDatabase.create(null).use{db->
+            db.execSQL("CREATE TABLE inventory_entries(inventory_id TEXT,ordinal INTEGER)")
+            db.execSQL("CREATE TABLE inventory_facts(inventory_id TEXT,ordinal INTEGER,sha TEXT,availability TEXT,integrity TEXT,provenance TEXT,eligibility TEXT,modality TEXT)")
+            db.execSQL("CREATE TABLE verification(inventory_id TEXT,ordinal INTEGER,state TEXT,sha TEXT)")
+            db.execSQL("INSERT INTO inventory_entries VALUES('a',0),('a',1),('b',0),('b',1),('b',2),('historical',0)")
+            db.execSQL("INSERT INTO inventory_facts VALUES('a',0,'same','local-present-not-reopened','retained-byte-proof','unknown','authorization-unestablished','image'),('b',0,'same','provider-listed-not-reopened','retained-byte-proof','unknown','authorization-unestablished','image'),('b',1,'old','provider-listed-not-reopened','retained-byte-proof','unknown','authorization-unestablished','image'),('historical',0,'not-current','local-present-not-reopened','retained-byte-proof','unknown','authorization-unestablished','image')")
+            db.execSQL("INSERT INTO verification VALUES('b',1,'FAILED',NULL),('b',2,'READY','new')")
+            val whole=NexusInventoryReconciliation.summarize(db,listOf("a","b"))
+            check(whole.getLong("observedSourceLocations")==5L)
+            check(whole.getLong("distinctKnownContentHashes")==2L)
+            check(whole.getLong("knownHashesPresentInMultipleSources")==1L)
+            check(whole.getLong("locationsWithUnresolvedContentHash")==2L)
+            check(whole.getLong("distinctVerifiedContentHashes")==1L)
+            check(whole.getJSONObject("dimensions").getJSONObject("integrity").getLong("verification-failed")==1L)
+        }
+        status("NEXUS_CORPUS_CROSS_SOURCE_RECONCILIATION_OK")
         val dbName="corpus-contract-fixture-"+UUID.randomUUID()+".sqlite"
         try{
             LocalDatabase(c,dbName).use{h->

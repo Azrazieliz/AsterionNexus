@@ -37,6 +37,7 @@ class NexusEmbeddedDataActivity:ComponentActivity(){
         var chooseSource by remember{mutableStateOf<NexusCorpusConsent.Scope?>(null)}
         var selectedTypes by remember{mutableStateOf(emptySet<String>())}
         var inventoryReports by remember{mutableStateOf<List<JSONObject>>(emptyList())}
+        var reconciledInventory by remember{mutableStateOf<JSONObject?>(null)}
         var evidenceFile by remember{mutableStateOf<android.net.Uri?>(null)}
         var importingEvidence by remember{mutableStateOf(false)}
         val selectEvidence=androidx.activity.compose.rememberLauncherForActivityResult(
@@ -105,7 +106,10 @@ class NexusEmbeddedDataActivity:ComponentActivity(){
                 NexusCorpusConsent.scopes(applicationContext,owner) to (0 until rows.length()).map{rows.getJSONObject(it)}
             }
             scopes=result.first;preparations=result.second
-            inventoryReports=withContext(Dispatchers.IO){NexusLibraryInventory.reports(applicationContext)}
+            val inventories=withContext(Dispatchers.IO){
+                NexusLibraryInventory.reports(applicationContext) to NexusLibraryInventory.reconciliation(applicationContext)
+            }
+            inventoryReports=inventories.first;reconciledInventory=inventories.second
         }
         fun work(block: suspend ()->Unit){jobs.launch{
             busy=true;error=""
@@ -138,6 +142,21 @@ class NexusEmbeddedDataActivity:ComponentActivity(){
                         withContext(Dispatchers.IO){NexusLibraryInventory.begin(applicationContext)}
                     }}){Text("Inventory entire connected Library (metadata only)")}
                     Text("Counts are observed locations, not automation candidates or unique images. No originals are downloaded.")
+                }
+                reconciledInventory?.let{whole->
+                    item{
+                        Text("Reconciled retained inventory",style=MaterialTheme.typography.titleMedium)
+                        Text(whole.getInt("assessedSourceCount").toString()+" / "+whole.getInt("authorizedSourceCount")+" authorized sources fully assessed")
+                        Text(whole.getLong("observedSourceLocations").toString()+" observed source locations")
+                        Text(whole.getLong("distinctKnownContentHashes").toString()+" distinct known SHA-256 contents · "+whole.getLong("knownHashesPresentInMultipleSources")+" present in multiple sources")
+                        Text(whole.getLong("locationsWithUnresolvedContentHash").toString()+" locations with unresolved hashes · "+whole.getLong("distinctVerifiedContentHashes")+" distinct contents verified in these inventories")
+                        Text(if(whole.getBoolean("retainedCoverageComplete"))"Retained source coverage complete; not a current live byte audit." else "Incomplete retained coverage; counts are not whole-Library totals.")
+                        val dims=whole.getJSONObject("dimensions")
+                        for(key in listOf("modality","availability","integrity","provenance","acquisitionEligibility")){
+                            val counts=dims.getJSONObject(key)
+                            Text(key+": "+counts.keys().asSequence().joinToString(" · "){label->label+" "+counts.getLong(label)})
+                        }
+                    }
                 }
                 items(inventoryReports,key={it.getString("collectionId")}){report->
                     Column(Modifier.fillMaxWidth().padding(8.dp)){

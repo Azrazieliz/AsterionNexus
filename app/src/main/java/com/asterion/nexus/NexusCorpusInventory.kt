@@ -546,6 +546,51 @@ internal object NexusCorpusInventory{
             .put("countUnit","observed-source-locations-not-unique-content").put("classification","metadata-and-retained-proof-only")
             .put("thisReportStartsAcquisition",false).put("thisReportStartsTraining",false)
     }
+    /** Aggregate only the current authorized source selection. Historical
+     * journals remain intact but are never added to current coverage. */
+    fun reconcile(c:Context,p:NexusPartnerBridge.Partner,selection:Map<String,String>):JSONObject=Journal(c).use{h->
+        val db=h.readableDatabase
+        if(android.os.Build.VERSION.SDK_INT>=35)db.beginTransactionReadOnly()
+        else db.beginTransactionNonExclusive()
+        try{
+            NexusPartnerBridge.requireCorpusApproval(c,p)
+            val expected=NexusCorpusConsent.scopes(c,p).map{it.id}.toSet()
+            val evidenceRevision=NexusCorpusEvidence.revision(c)
+            val sources=JSONArray()
+            val ids=ArrayList<String>()
+            var enumerated=0
+            var assessed=0
+            for(collection in expected.sorted()){
+                val row=JSONObject().put("collectionId",collection)
+                val selected=selection[collection]
+                if(selected==null){row.put("state","NOT_CAPTURED")}
+                else try{
+                    val i=get(db,selected)
+                    P.require(i.collection==collection,"STALE","Inventory belongs to another collection")
+                    val s=scope(c,p,i)
+                    P.require(s.inherited&&i.purpose=="library_read","PERMISSION","Not an inherited Library observation")
+                    ids.add(i.id)
+                    row.put("inventoryId",i.id).put("state",i.state).put("observedAssetCount",i.count)
+                    if(i.state=="READY"){
+                        enumerated++
+                        val count=db.rawQuery("SELECT COUNT(*) FROM inventory_facts WHERE inventory_id=?",arrayOf(i.id)).use{r->r.moveToFirst();r.getLong(0)}
+                        if(count==i.count&&!factPending(db,i,evidenceRevision))assessed++
+                    }
+                }catch(e:NexusCorpusProtocol.Denied){row.put("state","UNAVAILABLE").put("errorCode",e.code)}
+                sources.put(row)
+            }
+            val result=NexusInventoryReconciliation.summarize(db,ids)
+            val scopeCurrent=expected==NexusCorpusConsent.scopes(c,p).map{it.id}.toSet()
+            val evidenceCurrent=evidenceRevision==NexusCorpusEvidence.revision(c)
+            result.put("sources",sources).put("authorizedSourceCount",expected.size)
+                .put("includedSourceCount",ids.size).put("enumeratedSourceCount",enumerated)
+                .put("assessedSourceCount",assessed).put("scopeCurrent",scopeCurrent)
+                .put("evidenceCurrent",evidenceCurrent).put("evidenceRevision",evidenceRevision)
+                .put("retainedCoverageComplete",scopeCurrent&&evidenceCurrent&&expected.isNotEmpty()&&assessed==expected.size)
+                .put("consistency","retained-per-source-observations-not-one-live-provider-revision")
+                .put("thisReportStartsAcquisition",false).put("thisReportStartsTraining",false)
+        }finally{db.endTransaction()}
+    }
     /** Capture the existing complete search index in one consistent metadata
      * transaction. If no suitable retained catalogue exists, continue the
      * real provider traversal; never declare a partial index complete. */
