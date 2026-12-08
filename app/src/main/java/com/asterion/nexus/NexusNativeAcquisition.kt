@@ -124,8 +124,8 @@ internal object NexusNativeAcquisition {
                 if(dependencies.isNotEmpty())options.put("dependencies",pins.bindings)
                 NexusCorpusClient.embedded(c).use{client->
                     NexusCorpusStore(c,File(c.filesDir,"asterion-native-acquisition.sqlite"),METADATA_BYTES).use{store->
-                        if(operation in setOf("start","advance","candidate"))
-                            NexusCorpusPartition.audit(c,client,store,prepared,g.configuration.getJSONArray("protectedGroups"),signal)
+                        val partition=if(operation in setOf("start","advance","candidate"))
+                            NexusCorpusPartition.audit(c,client,store,prepared,g.configuration.getJSONArray("protectedGroups"),signal) else null
                         NexusAcquisition.openPreparedEmbedded(target,options,client,store,prepared,
                             owner.pkg,owner.signer,g.pageSize,g.chunkBytes,g.cacheBytes,g.readWork,g.originals).use{runtime->
                             val actual=JSONObject(runtime.request("{\"method\":\"capabilities\"}"))
@@ -138,7 +138,9 @@ internal object NexusNativeAcquisition {
                             try{
                                 val q=JSONObject().put("method","nativeAcquisition").put("operation",operation).put("job",g.job)
                                 if(operation=="start")q.put("request",g.request)
+                                partition?.let{NexusCorpusPartition.assertCurrent(c,it)}
                                 val result=JSONObject(runtime.request(q.toString()))
+                                partition?.let{NexusCorpusPartition.assertCurrent(c,it)}
                                 if(operation=="candidate"){
                                     require(result.optString("state")=="unaccepted-native-closure"&&
                                         result.get("accepted")==false&&result.get("canonicalWrite")==false)

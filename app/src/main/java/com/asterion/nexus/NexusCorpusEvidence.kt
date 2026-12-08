@@ -24,11 +24,19 @@ internal object NexusCorpusEvidence {
     fun generation()=generation.get()
     internal val fields = listOf("provenance", "groups", "memoryRights")
 
-    private class Store(c: Context): SQLiteOpenHelper(c, DB, null, 2) {
+    private class Store(c: Context): SQLiteOpenHelper(c, DB, null, 3) {
         override fun onCreate(db: SQLiteDatabase) {
             db.execSQL("CREATE TABLE evidence(asset_id TEXT NOT NULL, asset_revision TEXT NOT NULL, sha TEXT NOT NULL, payload TEXT NOT NULL, updated INTEGER NOT NULL, PRIMARY KEY(asset_id,asset_revision,sha))")
             db.execSQL("CREATE INDEX evidence_sha ON evidence(sha)")
             history(db)
+            keyIndex(db)
+        }
+        private fun keyIndex(db:SQLiteDatabase){
+            db.execSQL("CREATE TABLE evidence_epoch(epoch TEXT NOT NULL,revision INTEGER NOT NULL)")
+            db.execSQL("INSERT INTO evidence_epoch VALUES(?,0)",arrayOf(java.util.UUID.randomUUID().toString()))
+            db.execSQL("CREATE TABLE evidence_keys(asset_id TEXT NOT NULL,asset_revision TEXT NOT NULL,sha TEXT NOT NULL,key TEXT NOT NULL,PRIMARY KEY(asset_id,asset_revision,sha,key))")
+            db.execSQL("CREATE INDEX evidence_key_sha ON evidence_keys(key,sha)")
+            db.execSQL("CREATE INDEX evidence_sha_key ON evidence_keys(sha,key)")
         }
         private fun history(db:SQLiteDatabase){
             db.execSQL("CREATE TABLE evidence_imports(id TEXT PRIMARY KEY,manifest_sha TEXT,bytes INTEGER NOT NULL,rows INTEGER NOT NULL,imported INTEGER NOT NULL)")
@@ -36,16 +44,44 @@ internal object NexusCorpusEvidence {
             db.execSQL("CREATE INDEX evidence_history_pin ON evidence_history(asset_id,asset_revision,sha)")
         }
         override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int){
-            require(oldVersion==1&&newVersion==2)
-            history(db)
-            // The previous manifest bytes were never retained; do not
-            // claim an import checksum for the pre-existing assertions.
-            val id=java.util.UUID.randomUUID().toString()
-            db.execSQL("INSERT INTO evidence_imports SELECT ?,NULL,0,COUNT(*),? FROM evidence",arrayOf(id,System.currentTimeMillis()))
-            db.execSQL("INSERT INTO evidence_history SELECT ?,asset_id,asset_revision,sha,payload FROM evidence",arrayOf(id))
+            require(oldVersion in 1..2&&newVersion==3)
+            if(oldVersion<2){
+                history(db)
+                // No fabricated checksum for previously imported assertions.
+                val id=java.util.UUID.randomUUID().toString()
+                db.execSQL("INSERT INTO evidence_imports SELECT ?,NULL,0,COUNT(*),? FROM evidence",arrayOf(id,System.currentTimeMillis()))
+                db.execSQL("INSERT INTO evidence_history SELECT ?,asset_id,asset_revision,sha,payload FROM evidence",arrayOf(id))
+            }
+            keyIndex(db)
+            db.rawQuery("SELECT asset_id,asset_revision,sha,payload FROM evidence",null).use{rows->
+                while(rows.moveToNext())indexKeys(db,rows.getString(0),rows.getString(1),rows.getString(2),JSONObject(rows.getString(3)))
+            }
         }
     }
 
+    internal fun groupingKeys(value:JSONObject):Set<String>{
+        val keys=linkedSetOf<String>()
+        value.optJSONObject("provenance")?.optString("sourceWork")?.takeIf{it.isNotBlank()}?.let(keys::add)
+        val groups=value.optJSONArray("groups")
+        if(groups!=null)for(i in 0 until groups.length()){
+            val group=groups.opt(i)
+            if(group is String&&group.isNotBlank())keys.add(group)
+        }
+        return keys
+    }
+    private fun indexKeys(db:SQLiteDatabase,id:String,rev:String,sha:String,value:JSONObject){
+        db.execSQL("DELETE FROM evidence_keys WHERE asset_id=? AND asset_revision=? AND sha=?",arrayOf(id,rev,sha))
+        for(key in groupingKeys(value))
+            db.execSQL("INSERT OR IGNORE INTO evidence_keys VALUES(?,?,?,?)",arrayOf(id,rev,sha,key))
+    }
+    @Volatile private var schemaReady:String?=null
+    @Synchronized private fun prepareSchema(c:Context){
+        val file=c.getDatabasePath(DB)
+        if(!file.isFile)return
+        if(schemaReady==file.absolutePath)return
+        Store(c).use{it.writableDatabase}
+        schemaReady=file.absolutePath
+    }
     /** Validate without altering any evidence string or synthesizing a grant. */
     internal fun validate(row: JSONObject): JSONObject {
         P.keys(row, setOf("assetId","assetRevision","originalSha256") + fields)
@@ -123,6 +159,7 @@ internal object NexusCorpusEvidence {
                     db.execSQL("INSERT OR REPLACE INTO evidence VALUES(?,?,?,?,?)",
                         arrayOf(id,rev,sha,P.canonical(value),System.currentTimeMillis()))
                     db.execSQL("INSERT INTO evidence_history VALUES(?,?,?,?,?)",arrayOf(importId,id,rev,sha,P.canonical(value)))
+                    indexKeys(db,id,rev,sha,value)
                     count++
                     P.require(count<=1_000_000L,"RESOURCE","Manifest row budget exceeded")
                 }
@@ -150,6 +187,7 @@ internal object NexusCorpusEvidence {
                 P.require(count>0 && !cancelled(),"SCHEMA","No complete owner evidence imported")
                 db.execSQL("INSERT INTO evidence_imports VALUES(?,?,?,?,?)",
                     arrayOf(importId,P.hex(manifestDigest.digest()),bytes,count,System.currentTimeMillis()))
+                db.execSQL("UPDATE evidence_epoch SET revision=revision+1")
                 db.setTransactionSuccessful()
                 changed=true
                 return count
@@ -163,6 +201,7 @@ internal object NexusCorpusEvidence {
     /** One read transaction pins all assertions across an immutable snapshot. */
     internal class Reader(c: Context): java.io.Closeable {
         private val db:SQLiteDatabase? = c.getDatabasePath(DB).takeIf{it.isFile}?.let {
+            prepareSchema(c)
             SQLiteDatabase.openDatabase(it.path,null,
                 (if(android.os.Build.VERSION.SDK_INT>=35) SQLiteDatabase.OPEN_READONLY else SQLiteDatabase.OPEN_READWRITE) or
                     SQLiteDatabase.NO_LOCALIZED_COLLATORS).also { source ->
@@ -170,6 +209,21 @@ internal object NexusCorpusEvidence {
                     if(android.os.Build.VERSION.SDK_INT>=35)source.beginTransactionReadOnly()
                     else source.beginTransactionNonExclusive()
                 } catch(error:Throwable){source.close();throw error}
+            }
+        }
+        val revision:String=db?.rawQuery("SELECT epoch,revision FROM evidence_epoch",null)?.use{
+            check(it.moveToFirst());it.getString(0)+":"+it.getLong(1)
+        }?:"none"
+        fun keysForShas(shas:List<String>,block:(String)->Unit){
+            if(shas.isEmpty())return
+            db?.rawQuery("SELECT DISTINCT key FROM evidence_keys WHERE sha IN ("+shas.joinToString(","){"?"}+")",shas.toTypedArray())?.use{
+                while(it.moveToNext())block(it.getString(0))
+            }
+        }
+        fun shasForKeys(keys:List<String>,block:(String)->Unit){
+            if(keys.isEmpty())return
+            db?.rawQuery("SELECT DISTINCT sha FROM evidence_keys WHERE key IN ("+keys.joinToString(","){"?"}+")",keys.toTypedArray())?.use{
+                while(it.moveToNext())block(it.getString(0))
             }
         }
         fun get(id:String,revision:String,sha:String):JSONObject? =
@@ -184,6 +238,9 @@ internal object NexusCorpusEvidence {
         }
         override fun close(){db?.let{try{it.endTransaction()}finally{it.close()}}}
     }
+    fun revision(c:Context):String=Reader(c).use{it.revision}
+    internal fun pdfReceiptsAvailable(db:SQLiteDatabase):Boolean=
+        db.rawQuery("SELECT 1 FROM sqlite_master WHERE type='table' AND name='pdf_source_receipts'",null).use{it.moveToFirst()}
     fun append(reader:Reader, target:JSONObject, id:String, revision:String, sha:String) {
         val record=reader.get(id,revision,sha) ?: return
         for(key in fields)if(record.has(key))target.put(key,record.get(key))
@@ -211,6 +268,17 @@ internal object NexusCorpusEvidence {
                 P.require(out.length()<4096,"RESOURCE","Source has too many relationship records for one metadata page")
                 out.put(JSONObject().put("outputSha256",it.getString(0)).put("sourceSha256",it.getString(1))
                     .put("kind",it.getString(2)).put("operation",it.getString(3)).put("createdAtEpochMs",it.getLong(4)))
+            }
+        }
+        if(pdfReceiptsAvailable(db))db.rawQuery(
+            "SELECT output_sha,source_sha,source_bytes,format,created_at FROM pdf_source_receipts WHERE output_sha=? UNION SELECT output_sha,source_sha,source_bytes,format,created_at FROM pdf_source_receipts WHERE source_sha=? ORDER BY 1,2,3,4,5",
+            arrayOf(sha,sha)).use{rows->
+            while(rows.moveToNext()){
+                P.require(out.length()<4096,"RESOURCE","Source has too many relationship records for one metadata page")
+                out.put(JSONObject().put("outputSha256",rows.getString(0)).put("sourceSha256",rows.getString(1))
+                    .put("sourceBytes",rows.getLong(2)).put("sourceMime","application/pdf")
+                    .put("kind","derived_from").put("operation","pdf-edition-v1:"+rows.getString(3))
+                    .put("createdAtEpochMs",rows.getLong(4)).put("sourceReceiptOnly",true))
             }
         }
         return out
