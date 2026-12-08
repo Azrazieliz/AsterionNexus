@@ -21,6 +21,8 @@ class AsterionApplication:Application() {
                     .onFailure{Log.w("AsterionAutomation","Catalogue wake deferred",it)}
                 runCatching{com.asterion.nexus.NexusPreviewPreparation.onCatalogueChanged(applicationContext)}
                     .onFailure{Log.w("NexusPreview","Catalogue wake deferred",it)}
+                runCatching{com.asterion.nexus.NexusOrganizationJob.schedule(applicationContext,immediate=true)}
+                    .onFailure{Log.w("NexusOrganization","Catalogue wake deferred",it)}
             }
             val observer=object:android.database.ContentObserver(handler){
                 override fun onChange(selfChange:Boolean){

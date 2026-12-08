@@ -25,15 +25,21 @@ class NexusOrganizationJob:JobService(){
         active.remove(params.jobId)?.let{it.stop.set(true);it.future?.cancel(true)}
         val run=Run(params);active[params.jobId]=run
         run.future=worker.submit{
+            var more=false
             try{
                 for(account in FgTeraboxClient.accounts(applicationContext)){
                     if(run.stop.get()||Thread.currentThread().isInterrupted)break
-                    runCatching{NexusAutomaticOrganization.run(applicationContext,account.scope){run.stop.get()||Thread.currentThread().isInterrupted}}
+                    runCatching{NexusAutomaticOrganization.run(applicationContext,account.scope,params.jobId==CONTINUE_JOB){run.stop.get()||Thread.currentThread().isInterrupted}}
+                        .onSuccess{if(it.moreWork)more=true}
                         .onFailure{android.util.Log.w("NexusOrganization","Cycle unavailable: "+it.javaClass.simpleName)}
                 }
             }finally{
                 main.post{
-                    if(active[params.jobId]===run&&!run.stop.get()){active.remove(params.jobId);jobFinished(params,false)}
+                    if(active[params.jobId]===run&&!run.stop.get()){
+                        active.remove(params.jobId);jobFinished(params,false)
+                        if(more)runCatching{continueWork(applicationContext)}
+                            .onFailure{android.util.Log.w("NexusOrganization","Continuation deferred",it)}
+                    }
                 }
             }
         }
@@ -50,13 +56,24 @@ class NexusOrganizationJob:JobService(){
     companion object{
         private const val JOB=153729
         private const val IMMEDIATE_JOB=153730
+        private const val CONTINUE_JOB=153731
+        private fun continueWork(context:Context){
+            if(!NexusAutomaticOrganization.anyEnabled(context))return
+            val scheduler=context.getSystemService(JobScheduler::class.java)?:return
+            val service=ComponentName(context,NexusOrganizationJob::class.java)
+            check(scheduler.schedule(JobInfo.Builder(CONTINUE_JOB,service)
+                .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY).setRequiresBatteryNotLow(true)
+                .setRequiresStorageNotLow(true).setMinimumLatency(1000L).setPersisted(true).build())==JobScheduler.RESULT_SUCCESS){
+                "Organization continuation could not be queued"
+            }
+        }
         fun schedule(context:Context,immediate:Boolean=false){
             val scheduler=context.getSystemService(JobScheduler::class.java)?:return
-            if(!NexusAutomaticOrganization.anyEnabled(context)){scheduler.cancel(JOB);scheduler.cancel(IMMEDIATE_JOB);return}
+            if(!NexusAutomaticOrganization.anyEnabled(context)){scheduler.cancel(JOB);scheduler.cancel(IMMEDIATE_JOB);scheduler.cancel(CONTINUE_JOB);return}
             val service=ComponentName(context,NexusOrganizationJob::class.java)
             if(scheduler.getPendingJob(JOB)==null){
                 val result=scheduler.schedule(JobInfo.Builder(JOB,service)
-                    .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY)
+                    .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY).setRequiresBatteryNotLow(true).setRequiresStorageNotLow(true)
                     .setPeriodic(15L*60L*1000L).setPersisted(true).build())
                 check(result==JobScheduler.RESULT_SUCCESS){"Automatic organization could not be scheduled"}
             }

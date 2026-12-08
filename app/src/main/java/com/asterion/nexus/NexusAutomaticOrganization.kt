@@ -16,7 +16,7 @@ object NexusAutomaticOrganization {
     private val sourceKinds=setOf("book","comic","pdf","audio","midi","video","document")
     private val independentContainers=setOf("epub","cbz","cbr","cb7","pdf")
     data class Source(val id:String,val name:String,val root:String,val enabled:Boolean,val recursive:Boolean=false)
-    data class Cycle(val scanned:Int,val moved:Int,val review:Int,val deferred:Int,val message:String)
+    data class Cycle(val scanned:Int,val moved:Int,val review:Int,val deferred:Int,val message:String,val moreWork:Boolean=false)
     private fun prefs(c:Context)=c.getSharedPreferences("nexus_automatic_organization_v1",Context.MODE_PRIVATE)
     private fun key(account:String,id:String)=account+":"+id
     private fun scoped(c:Context,account:String,block:(FgTeraboxClient,FgRounderSources)->Unit){
@@ -46,14 +46,18 @@ object NexusAutomaticOrganization {
         check(prefs(c).edit().putBoolean(key(account,id)+":enabled",false).commit())
         if(!enable){NexusOrganizationJob.schedule(c);return}
         synchronized(this){scoped(c,account){client,sources->
+            val base=key(account,id)
+            val settings=prefs(c)
+            val changed=sources.root(id)!=root||settings.getBoolean(base+":recursive",false)!=recursive
             if(enable){
                 require(root.isNotBlank()){"Choose the actual standalone-file ingress folder"}
                 client.listPage(root,1)
                 sources.configure(id,root,false) // legacy automatic worker remains disabled
             }
-            check(prefs(c).edit().putBoolean(key(account,id)+":enabled",enable)
-                .putBoolean(key(account,id)+":recursive",recursive)
-                .remove(key(account,id)+":page").remove(key(account,id)+":cursor").commit())
+            val edit=settings.edit().putBoolean(base+":enabled",enable)
+                .putBoolean(base+":recursive",recursive).remove(base+":pass_done")
+            if(changed)edit.remove(base+":page").remove(base+":cursor")
+            check(edit.commit())
         }}
         NexusOrganizationJob.schedule(c,immediate=enable)
     }
@@ -88,23 +92,31 @@ object NexusAutomaticOrganization {
             .put("child",frame.afterChild).put("filesDone",frame.filesDone))
         check(settings.edit().putString(key,rows.toString()).commit()){"Organization cursor not saved"}
     }
-    @Synchronized fun run(c:Context,account:String,stop:()->Boolean):Cycle{
+    fun run(c:Context,account:String,stop:()->Boolean):Cycle=run(c,account,false,stop)
+    @Synchronized fun run(c:Context,account:String,continuation:Boolean,stop:()->Boolean):Cycle{
         var scanned=0;var moved=0;var review=0;var deferred=0
+        var moreWork=false
         val failures=mutableSetOf<String>()
         val settings=prefs(c)
+        if(!continuation){
+            val edit=settings.edit()
+            for(id in sourceIds)edit.remove(key(account,id)+":pass_done")
+            check(edit.commit()){"Organization pass not saved"}
+        }
         val registry=NexusRegistry(c)
         val blocked=NexusCloudOperations.priorMoves(c,account).toMutableSet()
         scoped(c,account){client,sources->
             val start=settings.getInt(account+":source_cursor",0).coerceIn(0,sourceIds.lastIndex)
             for(step in sourceIds.indices){
-                if(stop()||moved>=12)break
+                if(stop())break
+                if(moved>=12){moreWork=true;break}
                 val position=(start+step)%sourceIds.size
                 val id=sourceIds[position]
                 settings.edit().putInt(account+":source_cursor",(position+1)%sourceIds.size).commit()
                 val base=key(account,id)
-                if(stop()||!settings.getBoolean(base+":enabled",false))continue
+                if(stop()||!settings.getBoolean(base+":enabled",false)||settings.getBoolean(base+":pass_done",false))continue
                 val root=sources.root(id)
-                if(root.isBlank())continue
+                if(root.isBlank()){check(settings.edit().putBoolean(base+":pass_done",true).commit());continue}
                 val recursive=settings.getBoolean(base+":recursive",false)
                 val stack=if(recursive)traversal(settings.getString(base+":cursor",null),root) else mutableListOf(Frame(root,settings.getInt(base+":page",1).coerceIn(1,100000)))
                 val frame=stack.last()
@@ -215,9 +227,11 @@ object NexusAutomaticOrganization {
                     }
                     // A move changes listing offsets. Restart the first page
                     // after successful moves; otherwise advance bounded pages.
+                    var passDone=false
                     if(!recursive){
                         val next=when{changed->1;!completed->page;rows.length()<FgTeraboxClient.pageSize()->1;else->if(page==100000)1 else page+1}
-                        settings.edit().putInt(base+":page",next).commit()
+                        passDone=!changed&&completed&&next==1
+                        check(settings.edit().putInt(base+":page",next).putBoolean(base+":pass_done",passDone).commit())
                     }else{
                         when{
                             changed->{frame.page=1;frame.afterChild="";frame.filesDone=false}
@@ -236,12 +250,14 @@ object NexusAutomaticOrganization {
                                     frame.page++;frame.afterChild="";frame.filesDone=false
                                 }else{
                                     stack.removeAt(stack.lastIndex)
-                                    if(stack.isEmpty())stack.add(Frame(root))
+                                    if(stack.isEmpty()){stack.add(Frame(root));passDone=true}
                                 }
                             }
                         }
                         saveTraversal(settings,base+":cursor",stack)
+                        check(settings.edit().putBoolean(base+":pass_done",passDone).commit())
                     }
+                    if(!passDone&&!stop()&&settings.getBoolean(base+":enabled",false))moreWork=true
                 }catch(e:Exception){
                     failures.add(e.javaClass.simpleName);deferred++
                     // Retain root failures for retry, but a removed/temporarily
@@ -249,6 +265,11 @@ object NexusAutomaticOrganization {
                     if(recursive&&stack.size>1&&!stop()){
                         stack.removeAt(stack.lastIndex)
                         saveTraversal(settings,base+":cursor",stack)
+                        moreWork=true
+                    }else if(!stop()){
+                        // Root failure is retried by a new discovery wake or the
+                        // watchdog, not a tight continuation loop.
+                        check(settings.edit().putBoolean(base+":pass_done",true).commit())
                     }
                 }
             }
@@ -256,6 +277,6 @@ object NexusAutomaticOrganization {
         val message="Scanned $scanned · moved $moved · review $review · deferred $deferred"+
             if(failures.isEmpty())"" else " · "+failures.joinToString(", ")
         settings.edit().putString(account+":status",message).putLong(account+":updated",System.currentTimeMillis()).commit()
-        return Cycle(scanned,moved,review,deferred,message)
+        return Cycle(scanned,moved,review,deferred,message,moreWork&&!stop())
     }
 }
