@@ -14,15 +14,33 @@ import com.azrael.pixivdumpsync.NocturneDesign
  * semantics are replaced here. */
 class NexusAsterionWorkspaceActivity : org.asterion.runtime.DocumentWorkspaceActivity() {
     private var heading:TextView?=null
+
+    // Implement the actual upstream workspace hooks. All legacy workspace
+    // opens, copies, local creates and reopens use the shared Library client.
+    // The historical authoring surface is not a neutral package interpreter.
+    override fun embeddedWorkspaceLibrary():org.asterion.runtime.NexusCorpusClient =
+        NexusNativeHost.workspaceLibrary(applicationContext)
+
+    override fun embeddedWorkspaceOwnerOptions(localFile:java.io.File?,selectedUri:android.net.Uri?,
+                                               componentAllowed:Boolean):org.json.JSONObject {
+        if(localFile!=null){
+            val root=java.io.File(filesDir,"asterion-documents").canonicalFile
+            require(localFile.canonicalFile.parentFile==root){"Workspace edit is outside the authorized document directory"}
+        }
+        // Only the upstream workspace's explicit local authoring grant.
+        // Never translate historical wasm permission into neutral compute.
+        return org.json.JSONObject().put("edit",localFile!=null).put("wasm",componentAllowed)
+    }
+
     override fun home(){
         super.home()
         action("Embedded data and migration source"){
             startActivity(android.content.Intent(this,NexusEmbeddedDataActivity::class.java))
         }
     }
-    // The pinned historical workspace uses private opening paths and the
-    // old v2 presentation protocol. Send its document picker through the
-    // common router so current neutral files never enter that protocol.
+    // The upstream workspace still uses the historical v2 reader/editor
+    // presentation protocol. Route selected neutral files to the genuine
+    // neutral PackageView, while indexed files use the now-bound workspace.
     @Deprecated("Historical shared workspace callback")
     override fun onActivityResult(requestCode:Int,resultCode:Int,data:android.content.Intent?){
         if(requestCode==1&&resultCode==RESULT_OK&&data?.data!=null){

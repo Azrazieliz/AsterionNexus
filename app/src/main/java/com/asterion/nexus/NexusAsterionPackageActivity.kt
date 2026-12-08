@@ -33,10 +33,10 @@ class NexusAsterionPackageActivity : ComponentActivity() {
 
     private data class Admission(val legacy:NexusAsterionPackage.Index?, val neutral:Boolean)
     private fun readIndex(uri: Uri): Admission {
-        val length = contentResolver.query(uri, arrayOf(OpenableColumns.SIZE), null, null, null)
-            ?.use { cursor -> if (cursor.moveToFirst() && !cursor.isNull(0)) cursor.getLong(0) else -1L } ?: -1L
+        // No provider size query or whole-file preparation for neutral
+        // packages. Only the historical inline manifest reader needs size.
         val source = contentResolver.openInputStream(uri) ?: error("Cannot read the selected package")
-        return source.buffered().use { input ->
+        return source.buffered(128).use { input ->
             when(NexusAsterionPackage.wire(input)){
                 NexusAsterionPackage.Wire.INDEXED->{
                     NexusAsterionPackage.requireRuntime()
@@ -46,7 +46,11 @@ class NexusAsterionPackageActivity : ComponentActivity() {
                     NexusAsterionPackage.requireRuntime()
                     Admission(null,true)
                 }
-                NexusAsterionPackage.Wire.LEGACY->Admission(NexusAsterionPackage.read(input,length),false)
+                NexusAsterionPackage.Wire.LEGACY->{
+                    val length=contentResolver.query(uri,arrayOf(OpenableColumns.SIZE),null,null,null)
+                        ?.use{cursor->if(cursor.moveToFirst()&&!cursor.isNull(0))cursor.getLong(0)else -1L}?:-1L
+                    Admission(NexusAsterionPackage.read(input,length),false)
+                }
                 null->throw java.io.IOException("Invalid Asterion package header")
             }
         }

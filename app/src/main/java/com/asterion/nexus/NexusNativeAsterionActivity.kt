@@ -102,10 +102,15 @@ class NexusNativeAsterionActivity:Activity(){
         io.execute{
             var failure:Throwable?=null
             try{
+                // A failed reopen must never leave the old compute grant
+                // active after the owner has requested revocation. Release
+                // the prior exact session before admitting a new one.
+                val previous=active;active=null
+                previous?.close()
+                cancellation.throwIfCanceled()
                 val next=NexusNativeDocumentSession.open(applicationContext,source,trust,expected,cancellation)
-                if(disposed.get()){next.close();return@execute}
-                val previous=active;active=next
-                runCatching{previous?.close()}
+                if(disposed.get()||cancellation.isCanceled){next.close();return@execute}
+                active=next
             }catch(e:Exception){failure=e}
             val session=active
             runOnUiThread{

@@ -34,6 +34,8 @@ internal class NexusNativeDocumentSession private constructor(
             val options=if(trust==null)JSONObject().put("inspectUntrusted",true)
                 else JSONObject(trust.toString()).put("compute",true)
             if(expectedRevision!=null)options.put("revision",expectedRevision)
+            signal.throwIfCanceled()
+            NexusNativeHost.initialize(context)
             val client=NexusCorpusClient.embedded(context.applicationContext)
             var document:DocumentPackage?=null
             try{
