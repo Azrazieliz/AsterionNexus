@@ -468,7 +468,7 @@ internal object NexusCorpusInventory{
             .put("factCount",count).put("complete",i.state=="READY"&&count==i.count)
             .put("distinctKnownContentHashesWithinSource",distinct).put("unknownContentHashLocations",unknown)
             .put("countUnit","observed-source-locations-not-unique-content").put("classification","metadata-and-retained-proof-only")
-            .put("acquisitionStarted",false).put("trainingStarted",false)
+            .put("thisReportStartsAcquisition",false).put("thisReportStartsTraining",false)
     }
     private fun scanPage(c:Context,db:SQLiteDatabase,i:Inventory,stop:()->Boolean):Boolean{
         val p=partner(i);val s=scope(c,p,i)

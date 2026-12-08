@@ -55,16 +55,23 @@ internal object NexusNativePreparation {
         val owner=NexusPartnerBridge.embeddedOwner(c)
         val scope=NexusCorpusConsent.requireScope(c,owner,collection)
         require(scope.kind in setOf("terabox","device-tree")){"Native observed selection requires an actual provider source"}
+        val previous=NexusLibraryInventory.preparedObservation(c,collection)
         val policy=mimes.distinct().sorted()
         require(policy.size in 1..64&&policy.all{it.matches(Regex("[a-zA-Z0-9.+-]+/([a-zA-Z0-9.+-]+|[*])"))})
         val encoded=JSONArray(policy).toString()
         records(c).firstOrNull{it.getString("collection")==collection&&it.getJSONArray("mimes").toString()==encoded&&
-            it.getString("state") in setOf("queued","running","paused")}?.let{
-            val id=it.getString("id");resume(c,id);return id
+            it.getString("state") in setOf("queued","running","paused","blocked","prepared")&&
+            (previous==null||it.getString("inventoryKey")==previous.first)}?.let{
+            val id=it.getString("id")
+            if(it.getString("state")!="prepared")resume(c,id)
+            return id
+        }
+        if(previous!=null)require(records(c).none{it.getString("inventoryKey")==previous.first}){
+            "The retained inventory already has a native selection; recover that exact selection instead of repeating discovery"
         }
         val id=UUID.randomUUID().toString()
         write(c,JSONObject().put("id",id).put("collection",collection).put("mimes",JSONArray(policy))
-            .put("inventoryKey",UUID.randomUUID().toString()).put("snapshotRequestId",UUID.randomUUID().toString())
+            .put("inventoryKey",previous?.first?:UUID.randomUUID().toString()).put("snapshotRequestId",UUID.randomUUID().toString())
             .put("generation",1L).put("state","queued").put("updated",System.currentTimeMillis()))
         schedule(c,id,1L)
         return id

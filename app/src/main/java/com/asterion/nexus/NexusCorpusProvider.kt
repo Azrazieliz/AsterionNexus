@@ -139,6 +139,7 @@ class NexusCorpusProvider:ContentProvider(){
     override fun openFile(uri:Uri,mode:String,signal:CancellationSignal?):ParcelFileDescriptor{
         val uid=Binder.getCallingUid()
         var local:ParcelFileDescriptor?=null
+        var cacheHandle:NexusVerifiedOriginalCache.Handle?=null
         val released=java.util.concurrent.atomic.AtomicBoolean(false)
         var permit=false
         fun returnPermit(){if(released.compareAndSet(false,true))readSlots.release()}
@@ -166,7 +167,7 @@ class NexusCorpusProvider:ContentProvider(){
                 val registry=NexusRegistry(app())
                 local=registry.corpusLocalContent(sha,extent)?.let{
                     ParcelFileDescriptor.open(it,ParcelFileDescriptor.MODE_READ_ONLY)
-                }?:NexusVerifiedOriginalCache.open(app(),sha,extent)
+                }?:NexusVerifiedOriginalCache.open(app(),sha,extent)?.also{cacheHandle=it}?.descriptor
             }else{
                 checkDevice(grant)
                 local=NexusCorpusDevice.open(app(),grant.source.account,grant.source.path,extent,
@@ -229,13 +230,13 @@ class NexusCorpusProvider:ContentProvider(){
                 }
                 @Synchronized override fun onRelease(){
                     cached=null
-                    try{retained?.close()}finally{returnPermit()}
+                    try{if(cacheHandle!=null)cacheHandle?.close()else retained?.close()}finally{returnPermit()}
                 }
             }
             val opened=storage.openProxyFileDescriptor(ParcelFileDescriptor.MODE_READ_ONLY,callback,handler())
             local=null;permit=false;return opened
         }catch(e:Exception){
-            runCatching{local?.close()}
+            runCatching{if(cacheHandle!=null)cacheHandle?.close()else local?.close()}
             if(permit)returnPermit()
             throw FileNotFoundException(if(e is NexusCorpusProtocol.Denied)e.code+": "+e.safeReason else "Original unavailable")
         }finally{Binder.restoreCallingIdentity(identity)}

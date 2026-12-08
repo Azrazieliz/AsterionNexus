@@ -69,7 +69,7 @@ internal object NexusNativeAcquisition {
         }
         val page=positive(j,"pageSize");val chunk=positive(j,"sourceChunkBytes")
         val originals=positive(j,"maximumOpenOriginals")
-        require(page<=512&&chunk>=4096&&originals<=64)
+        require(page<=512&&chunk>=4096&&originals<=3){"Original concurrency exceeds Nexus's three live descriptor permits"}
         return Grant(trust,namespace,revision,config,bindings,job,j.getJSONObject("request"),page.toInt(),
             chunk,positive(j,"maximumOriginalCacheBytes"),positive(j,"maximumOriginalReadWork"),originals.toInt())
     }

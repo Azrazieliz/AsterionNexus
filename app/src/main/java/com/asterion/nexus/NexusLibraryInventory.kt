@@ -47,6 +47,22 @@ internal object NexusLibraryInventory {
             save(c,run)
         }
     }
+    /** Reuse the exact durable provider observation for the first native
+     * preparation. A historical expired or changed inventory never becomes
+     * a silently refreshed native population. */
+    @Synchronized fun preparedObservation(c:Context,collection:String):Pair<String,List<String>>?{
+        val run=load(c)?:return null
+        val rows=run.getJSONArray("sources")
+        val row=(0 until rows.length()).map{rows.getJSONObject(it)}.firstOrNull{it.getString("collectionId")==collection}?:return null
+        require(row.has("inventoryId")){"Complete the retained source inventory first"}
+        val owner=NexusPartnerBridge.embeddedOwner(c)
+        val report=NexusCorpusInventory.report(c,owner,row.getString("inventoryId"))
+        require(report.getJSONObject("inventory").getString("state")=="READY"){"Complete or recover source enumeration first"}
+        val dimensions=report.getJSONObject("dimensions").getJSONObject("mime")
+        val types=dimensions.keys().asSequence().filter{it.matches(Regex("[a-zA-Z0-9.+-]+/[a-zA-Z0-9.+-]+"))}
+            .map{it.substringBefore('/')+"/*"}.distinct().sorted().toList()
+        return row.getString("key") to types
+    }
     @Synchronized fun reports(c:Context):List<JSONObject>{
         val run=load(c)?:return emptyList()
         val owner=NexusPartnerBridge.embeddedOwner(c)

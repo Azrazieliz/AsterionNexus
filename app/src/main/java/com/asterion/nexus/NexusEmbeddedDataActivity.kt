@@ -35,7 +35,7 @@ class NexusEmbeddedDataActivity:ComponentActivity(){
         var pins by remember{mutableStateOf<List<JSONObject>>(emptyList())}
         var nativeJobs by remember{mutableStateOf<List<JSONObject>>(emptyList())}
         var chooseSource by remember{mutableStateOf<NexusCorpusConsent.Scope?>(null)}
-        var selectedTypes by remember{mutableStateOf(setOf("image/*"))}
+        var selectedTypes by remember{mutableStateOf(emptySet<String>())}
         var inventoryReports by remember{mutableStateOf<List<JSONObject>>(emptyList())}
         var evidenceFile by remember{mutableStateOf<android.net.Uri?>(null)}
         var importingEvidence by remember{mutableStateOf(false)}
@@ -62,7 +62,9 @@ class NexusEmbeddedDataActivity:ComponentActivity(){
                 dismissButton={TextButton(onClick={evidenceFile=null}){Text("Cancel")}})
         }
         val mediaTypes=linkedMapOf("image/*" to "Images","video/*" to "Video",
-            "audio/*" to "Audio","model/*" to "3D models","application/*" to "Packages and documents","text/*" to "Text")
+            "audio/*" to "Audio","model/*" to "3D models","application/*" to "Packages and documents","text/*" to "Text",
+            "font/*" to "Fonts","chemical/*" to "Chemical resources","message/*" to "Messages","multipart/*" to "Compound resources")
+        selectedTypes.filter{it !in mediaTypes}.forEach{mediaTypes[it]=it}
         LaunchedEffect(Unit){
             while(true){
                 nativeJobs=withContext(Dispatchers.IO){NexusNativePreparation.records(applicationContext)}
@@ -166,7 +168,13 @@ class NexusEmbeddedDataActivity:ComponentActivity(){
                             Text(when(s.kind){"registry-all"->"Nexus registered originals";"terabox"->"TeraBox Library";else->s.root},style=MaterialTheme.typography.titleMedium)
                             Text("Inherited read-only access")
                             if(s.kind in setOf("terabox","device-tree"))TextButton(enabled=!busy,onClick={
-                                selectedTypes=setOf("image/*");chooseSource=s
+                                jobs.launch{
+                                    try{
+                                        val observed=withContext(Dispatchers.IO){NexusLibraryInventory.preparedObservation(applicationContext,s.id)}
+                                        selectedTypes=(observed?.second?:mediaTypes.keys.toList()).toSet()
+                                        chooseSource=s
+                                    }catch(e:Exception){error=e.message?:"Retained inventory unavailable"}
+                                }
                             }){Text("Prepare native acquisition evidence")}
                             TextButton(enabled=!busy,onClick={work{
                                 val pin=withContext(Dispatchers.IO){host.call("begin",JSONObject()
