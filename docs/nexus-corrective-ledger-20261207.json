@@ -3,7 +3,7 @@
   "recorded_date": "2026-12-08",
   "branch": "work/nexus-production-correction-20261206",
   "starting_checkpoint": "7b8e30bccc38824171794af904583e063e34c8f7",
-  "code_candidate": "962c094ffa0bfb45fcaaad16c87a7a64807987c0",
+  "code_candidate": "dac4ff09c162824a7cbfc35394273ac27459e231",
   "release_ready": false,
   "completion": false,
   "owner_accepted": false,
@@ -123,7 +123,9 @@
         "C70",
         "C75",
         "C76",
-        "C77"
+        "C77",
+        "C86",
+        "C89"
       ],
       "remaining": "Registered website URLs now reuse their existing catalogue; generic adaptation is available in shared controls. Native video/torrent acquisition routing tightened. Complete provider catalogues, actual authorized region, all transport qualification and rollback evidence remain outstanding."
     },
@@ -141,7 +143,8 @@
         "C69",
         "C71",
         "C77",
-        "C78"
+        "C78",
+        "C89"
       ],
       "remaining": "Authenticated X identity count/continuation, registered catalogue reuse and preview account-generation invalidation are in source. Actual Pixiv/X following import, external search relevance, coverage and previews remain unqualified."
     },
@@ -168,7 +171,9 @@
         "C80",
         "C81",
         "C82",
-        "C84"
+        "C84",
+        "C86",
+        "C88"
       ],
       "remaining": "Exact transient native original-verification retry and admitted video/torrent route binding implemented. Actual unrestricted authorized egress, native/OS-service lockdown, TeraBox publication, interruption/retry and RC08 remain outstanding."
     },
@@ -202,9 +207,10 @@
         "C69",
         "C74",
         "C77",
-        "C84"
+        "C84",
+        "C89"
       ],
-      "remaining": "Existing Home/navigation corrections retained; shared registered-site catalogue routing and offline translation language controls connected. Remaining Home and action-route/backstack audit plus visual/physical acceptance open."
+      "remaining": "Existing Home/navigation corrections retained; shared registered-site catalogue routing and offline translation language controls connected. Remaining Home and action-route/backstack audit plus visual/physical acceptance open. C89 removes standalone Creators navigation and active catch-all enrolment; retained historical source identities need explicit content-module reassignment where ambiguous."
     },
     {
       "scope": "E",
@@ -240,9 +246,12 @@
         "C68",
         "C78",
         "C81",
-        "C82"
+        "C82",
+        "C85",
+        "C87",
+        "C88"
       ],
-      "remaining": "Preview account-change invalidation now cancels stale attached generations. Explicitly disconnected source previews require reconnection; no cookie deletion. Gallery cache/performance, visual behavior and broader original source revocation remain unqualified."
+      "remaining": "Original-derived WebP lane, adaptive cache quota, durable gallery geometry, retained folder opening, incremental upload observation and automatic continuation are now implemented in source (C85/C87/C88). Complete background preview prewarming, external-source change discovery, all legacy route reconciliation, actual device performance and acceptance remain open."
     },
     {
       "scope": "F",
@@ -272,9 +281,10 @@
         "C65",
         "C66",
         "C67",
-        "C74"
+        "C74",
+        "C86"
       ],
-      "remaining": "Persistent owner-confirmed offline translation language selection corrects Han-only ambiguity. Existing playback/reader/assembly changes retained; remaining format and assembly/translation qualification open."
+      "remaining": "Written EPUB and illustrated ZIP/CBZ acquisition policy, ordered page archive assembly, vertical reading and unchanged PDF reader support implemented in source (C86). PDF-only reconstruction, complete provider routing, actual format and assembly/translation qualification remain open."
     },
     {
       "scope": "G",
@@ -310,7 +320,8 @@
         "C73",
         "C80",
         "C82",
-        "C84"
+        "C84",
+        "C86"
       ],
       "remaining": "Native glTF external sibling resources resolved through exact authorized cloud directory and verified resource revisions. Remaining specialist editors, other 3D/import formats, explicit local directory grant, archive variants and native-child runtime integration open."
     },
@@ -340,7 +351,9 @@
         "C80",
         "C81",
         "C82",
-        "C83"
+        "C83",
+        "C87",
+        "C88"
       ],
       "remaining": "Exact transient per-asset native retry is wired to the existing native acquisition store. Current upstream inspected at b8b7ff2f50d851f56fc0aaafa3aaecdc05037504 still lacks the necessary embedded-child, mutable URI and complete host contracts. Pin retained; full query/delta, E08 results, E09 signed closure and K07 authority transition/rollback remain outstanding. Source-bound evidence, whole Library inventory, bounded stream reuse and protected-group audit now implemented in source. Remaining actual owner evidence, registered-native admission, complete multimodal preparation, one-pass orchestration and qualified authority transition are open."
     }
@@ -1624,6 +1637,98 @@
         "NexusNativeOpeningMimeTest.java (authored, not executed)"
       ],
       "limits": "These three previously implicit dispatch routes now use one explicit same-app file entry, preserve exact selected location/title, resolve provider MIME/display name off the UI thread, and reject unsupported media without external viewer/installer launch. Other app-wide dispatch paths and specialist handler completeness still require reconciliation. No Android execution."
+    },
+    {
+      "id": "C85",
+      "commit": "7f84b5eb358a8fbc7f92371094ab0a4c2c80f884",
+      "scope": "Persistent revision-bound original-derived WebP previews, storage-scaled quota and complete retained geometry",
+      "status": "implemented/unverified",
+      "files": [
+        "app/src/main/java/com/asterion/nexus/NexusAdaptiveGallery.kt",
+        "app/src/main/java/com/asterion/nexus/NexusMediaPreviews.kt",
+        "app/src/main/java/com/asterion/nexus/NexusUnifiedWorkspace.kt",
+        "app/src/test/java/com/openlocal/office/core/FgPreviewCapacityTest.java",
+        "rounder/src/main/java/com/openlocal/office/core/FgDerivedPreviewCache.java",
+        "rounder/src/main/java/com/openlocal/office/core/FgDerivedPreviewRetention.java",
+        "rounder/src/main/java/com/openlocal/office/core/FgRounderOriginalPreviews.java",
+        "rounder/src/main/java/com/openlocal/office/core/FgTeraboxSearchIndex.java"
+      ],
+      "tests": [
+        "FgPreviewCapacityTest.java (authored, not executed)"
+      ],
+      "limits": "Existing files retained; 1/8 internal storage automatic quota, not preallocated. Provider thumbnail may be replaced by authorized source-derived pixels; no new authorization or bypass of inaccessible originals. Whole-library cache prewarming and device qualification remain open."
+    },
+    {
+      "id": "C86",
+      "commit": "b2093225ed8dab5040c3e4e7c00f948eba2dd768",
+      "scope": "Written EPUB / illustrated ZIP or CBZ policy and durable ordered image-page archive assembly",
+      "status": "implemented/unverified",
+      "files": [
+        "app/src/main/java/com/asterion/nexus/NexusReaderActivity.java",
+        "app/src/main/java/com/asterion/nexus/NexusReaderPagePolicy.java",
+        "app/src/main/java/com/azrael/galleryflow/AdaptiveFileFormat.kt",
+        "app/src/main/java/com/azrael/galleryflow/AdaptiveProviderEngine.kt",
+        "app/src/main/java/com/azrael/galleryflow/IllustratedBookPlan.kt",
+        "app/src/main/java/com/azrael/galleryflow/MediaStoreFiles.kt",
+        "app/src/main/java/com/azrael/galleryflow/Models.kt",
+        "app/src/main/java/com/azrael/galleryflow/SyncEngine.kt",
+        "app/src/main/java/com/azrael/pixivdumpsync/AdaptiveProviderActions.kt",
+        "app/src/main/java/com/azrael/pixivdumpsync/CloudOriginalRouting.kt",
+        "app/src/main/java/com/azrael/pixivdumpsync/NexusBookOutputPolicy.kt",
+        "app/src/main/java/com/azrael/pixivdumpsync/NexusDownloadStaging.kt",
+        "app/src/test/java/com/azrael/pixivdumpsync/NexusBookOutputPolicyTest.kt"
+      ],
+      "tests": [
+        "NexusBookOutputPolicyTest.kt (authored, not executed)"
+      ],
+      "limits": "PDF reading retained. Output validation checks archive integrity; PDF-only reconstruction, full provider-specific discovery and other acquisition routes remain to be qualified."
+    },
+    {
+      "id": "C87",
+      "commit": "c935a681f6273cdea7c9211ca2e19019b6f01cbf",
+      "scope": "Continuous incremental automation wakeups and retained catalogue cursor recovery",
+      "status": "implemented/unverified",
+      "files": [
+        "app/src/main/java/com/asterion/nexus/NexusArtworkCatalogBridge.kt",
+        "app/src/main/java/com/asterion/nexus/NexusCloudMediaPane.kt",
+        "app/src/main/java/com/azrael/galleryflow/MediaStoreFiles.kt",
+        "app/src/main/java/com/azrael/pixivdumpsync/AsterionApplication.kt",
+        "fusion/src/main/java/com/ailm/android/workers/SetupWorkers.kt",
+        "rounder/src/main/java/com/openlocal/office/core/FgTeraboxSearchIndex.java"
+      ],
+      "tests": [],
+      "limits": "Committed changes wake automatic work, runnable slices continue, automatic full-rescan fallback removed. Actual Android worker scheduling and owner pause behavior unverified."
+    },
+    {
+      "id": "C88",
+      "commit": "16628ba5b13bace60fbbc021c3a038e37b91914c",
+      "scope": "Exact verified cloud upload readback admitted incrementally",
+      "status": "implemented/unverified",
+      "files": [
+        "app/src/main/java/com/azrael/pixivdumpsync/NduRemoteProof.kt",
+        "app/src/main/java/com/azrael/pixivdumpsync/NduTeraboxClient.kt",
+        "app/src/main/java/com/azrael/pixivdumpsync/NduUploadEngine.kt",
+        "fusion/src/main/java/com/ailm/android/workers/SetupWorkers.kt",
+        "rounder/src/main/java/com/openlocal/office/core/FgTeraboxSearchIndex.java"
+      ],
+      "tests": [],
+      "limits": "Uses provider mtime and file identity, preserves previous thumbnail flag where receipt lacks it; when mtime absent only affected parent queued without resetting a retained cursor. Actual authorized publication unverified."
+    },
+    {
+      "id": "C89",
+      "commit": "dac4ff09c162824a7cbfc35394273ac27459e231",
+      "scope": "Remove standalone Creators navigation and new generic catch-all enrolment",
+      "status": "implemented/unverified",
+      "files": [
+        "app/src/main/java/com/asterion/nexus/NexusAcquisitionModule.kt",
+        "app/src/main/java/com/asterion/nexus/NexusFollowingPane.kt",
+        "app/src/main/java/com/asterion/nexus/NexusUnifiedWorkspace.kt",
+        "app/src/main/java/com/azrael/pixivdumpsync/AdaptiveProviderActions.kt",
+        "app/src/main/java/com/azrael/pixivdumpsync/SelectedOriginalDestination.kt",
+        "app/src/main/java/com/azrael/pixivdumpsync/SourceIndex.kt"
+      ],
+      "tests": [],
+      "limits": "Models and source-specific follows remain. Saved legacy data retained without silent reassignment; full legacy control/route reconciliation and visual acceptance remain open."
     }
   ],
   "requirements": [
@@ -10747,7 +10852,7 @@
       "new_workflow_runs_observed": 0,
       "all_prior_branch_runs_completed": true,
       "validation_required_after_source_corrections": true,
-      "current_source_candidate": "962c094ffa0bfb45fcaaad16c87a7a64807987c0",
+      "current_source_candidate": "dac4ff09c162824a7cbfc35394273ac27459e231",
       "training_started": false,
       "corpus_acquisition_executed": false,
       "migration_executed": false
@@ -10817,7 +10922,7 @@
     "authority": "Owner 2026-12-08: all embedded Asterion files inherit full Library read access, including metadata/rating/original content; Nexus actual operations; native Asterion intelligence and canonical authority",
     "consumer_checkpoint": "a198698bc555e6103b27a4c0e6107b3eccbe9b75",
     "starting_nexus_checkpoint": "a5e46e94807b6804cb6e6912dab1df363f21c9ae",
-    "code_candidate": "962c094ffa0bfb45fcaaad16c87a7a64807987c0",
+    "code_candidate": "dac4ff09c162824a7cbfc35394273ac27459e231",
     "contract": "spec/nexus-corpus-contract.v1.json",
     "complete": false,
     "commits": [
@@ -10894,7 +10999,7 @@
   "final_native_corpus_20261208": {
     "authority": "Owner explicit final native corpus interoperability directive 2026-12-08",
     "starting_checkpoint": "d3be825e065941acfbf7b91d18f1d0afd3dc1469",
-    "code_candidate": "962c094ffa0bfb45fcaaad16c87a7a64807987c0",
+    "code_candidate": "dac4ff09c162824a7cbfc35394273ac27459e231",
     "complete": false,
     "commits": [
       "C79",
@@ -10912,5 +11017,19 @@
     "inventory_counts": "No actual connected Library inventory executed; 174909 automation candidates and owner estimate approximately 400000 images are not verified whole-Library counts.",
     "classification_changes": false,
     "source_only": true
+  },
+  "owner_clarifications_20261208": {
+    "scope": "Binding owner corrections, 8 December",
+    "book_output": "Predominantly written books: EPUB. Predominantly illustrated books: ZIP/CBZ. PDF reading remains supported.",
+    "catalogue": "Retain completed catalogue; opening app/folder does not restart indexing. Incremental add/change/remove. Exact verified upload observations preferred.",
+    "previews": "Persistent WebP; scalable storage budget; when TeraBox's derived thumbnail is filtered use existing authorized original-derived preview/cache.",
+    "changes": [
+      "C85",
+      "C86",
+      "C87",
+      "C88",
+      "C89"
+    ],
+    "acceptance": "Source implemented/unverified; no build, test execution, deployment, corpus acquisition, training or migration. Broad issue remains open."
   }
 }
