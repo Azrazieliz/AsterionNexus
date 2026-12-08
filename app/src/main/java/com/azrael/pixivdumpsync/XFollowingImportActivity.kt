@@ -138,7 +138,6 @@ class XFollowingImportActivity:Activity(){
         writer.execute{
             runOnUiThread{
                 if(!isDestroyed&&!isFinishing){
-                    runCatching{XPhotoScheduler.ensure(applicationContext)}
                     setResult(RESULT_OK)
                     finish()
                 }
@@ -277,9 +276,8 @@ class XFollowingImportActivity:Activity(){
                             if(receipt.complete){
                                 finished=true
                                 label("Imported "+observed+" followed accounts · "+newlySaved+" new")
-                                runCatching{XPhotoScheduler.ensure(app)}
                                 stop.text="Done"
-                            }else fail("Following ended before its reported account count")
+                            }else fail(if(receipt.total==null)"Following count unavailable; observed accounts retained without a completeness claim" else "Following ended before its reported account count")
                         }else{
                             requested=receipt.next;sentNext=false
                             label("Saved "+observed+(receipt.total?.let{" / "+it}?:"")+" followed accounts · "+newlySaved+" new")

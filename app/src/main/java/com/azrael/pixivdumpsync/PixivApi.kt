@@ -141,6 +141,44 @@ class PixivApi(private val context: Context) {
         )
     }
 
+    internal data class FollowPage(val profiles:List<UserProfile>,val total:Int)
+
+    internal fun followingPage(ownId:String,rest:String,offset:Int):FollowPage{
+        require(ownId.matches(Regex("[0-9]+"))&&rest in listOf("show","hide")&&offset>=0)
+        requireCurrentSession()
+        val limit=24
+        val body=getJson("$BASE/ajax/user/$ownId/following?offset=$offset&limit=$limit&rest=$rest&lang=en")
+            .getJSONObject("body")
+        val users=body.optJSONArray("users")?:throw IOException("Following response has no account list")
+        val page=buildList{
+            for(i in 0 until users.length()){
+                val user=users.optJSONObject(i)?:throw IOException("Invalid followed account")
+                val id=user.optString("userId","")
+                if(!id.matches(Regex("[0-9]+")))throw IOException("Followed account identity unavailable")
+                val previews=buildList{
+                    val inline=user.optJSONArray("illusts")
+                    if(inline!=null)for(j in 0 until inline.length()){
+                        val item=inline.optJSONObject(j)?:continue
+                        val artworkId=item.optString("id")
+                        val artistId=item.optString("userId",id)
+                        if(artworkId.matches(Regex("[0-9]+"))&&artistId==id){
+                            val preview=artworkPreview(artworkId,item,id)
+                            if(!preview.thumbnailUrl.isNullOrBlank())add(preview)
+                        }
+                    }
+                }.distinctBy{it.id}
+                add(UserProfile(id,firstNonBlank(user.optString("userName",""),
+                    user.optString("name",""),"Pixiv user $id")?:"Pixiv user $id",
+                    firstNonBlank(user.optString("profileImageUrl",""),user.optString("profileImageUrlMedium",""),
+                        user.optString("profileImageUrlBig","")),previews))
+            }
+        }
+        val total=body.optInt("total",-1)
+        require(page.size<=limit&&page.map{it.userId}.distinct().size==page.size){"Invalid Following page identities"}
+        requireCurrentSession()
+        return FollowPage(page,total)
+    }
+
     fun followingUsers(): List<UserProfile> = followingUsers({_,_,_,_->}, {false})
 
     /** Enumerate the actual signed-in account page by page. Callers may
@@ -151,39 +189,14 @@ class PixivApi(private val context: Context) {
         val result=linkedMapOf<String,UserProfile>()
         for(rest in listOf("show","hide")){
             var offset=0
-            val limit=24
             val pages=hashSetOf<List<String>>()
             while(true){
                 if(stopped()||Thread.currentThread().isInterrupted)
                     throw java.io.InterruptedIOException("Follow import stopped")
                 requireCurrentSession()
-                val body=getJson("$BASE/ajax/user/$ownId/following?offset=$offset&limit=$limit&rest=$rest&lang=en")
-                    .getJSONObject("body")
-                val users=body.optJSONArray("users")?:throw IOException("Following response has no account list")
-                val page=buildList{
-                    for(i in 0 until users.length()){
-                        val user=users.optJSONObject(i)?:throw IOException("Invalid followed account")
-                        val id=user.optString("userId","")
-                        if(!id.matches(Regex("[0-9]+")))throw IOException("Followed account identity unavailable")
-                        val previews=buildList{
-                            val inline=user.optJSONArray("illusts")
-                            if(inline!=null)for(j in 0 until inline.length()){
-                                val item=inline.optJSONObject(j)?:continue
-                                val artworkId=item.optString("id")
-                                val artistId=item.optString("userId",id)
-                                if(artworkId.matches(Regex("[0-9]+"))&&artistId==id){
-                                    val preview=artworkPreview(artworkId,item,id)
-                                    if(!preview.thumbnailUrl.isNullOrBlank())add(preview)
-                                }
-                            }
-                        }.distinctBy{it.id}
-                        add(UserProfile(id,firstNonBlank(user.optString("userName",""),
-                            user.optString("name",""),"Pixiv user $id")?:"Pixiv user $id",
-                            firstNonBlank(user.optString("profileImageUrl",""),user.optString("profileImageUrlMedium",""),
-                                user.optString("profileImageUrlBig","")),previews))
-                    }
-                }
-                val total=body.optInt("total",-1)
+                val response=followingPage(ownId,rest,offset)
+                val page=response.profiles
+                val total=response.total
                 if(page.isNotEmpty()&&!pages.add(page.map{it.userId}))
                     throw IOException("Pixiv repeated a Following page")
                 if(page.isEmpty()&&total>=0&&offset<total)

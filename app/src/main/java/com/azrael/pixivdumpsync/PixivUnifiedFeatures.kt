@@ -203,7 +203,7 @@ internal object PixivUnifiedFeatures {
         if(!SessionStore.isLoggedIn(a)){notice(a,"Connect Pixiv first");return}
         if(importing.get())return
         AlertDialog.Builder(a).setTitle("Import followed Pixiv artists?")
-            .setMessage("Add your actual followed accounts. Existing records, settings and artwork are retained.")
+            .setMessage("Import or resume your actual followed accounts. Existing records, settings and artwork are retained. New follows are saved without enabling downloads.")
             .setNegativeButton("Cancel",null)
             .setPositiveButton("Import"){_,_->
                 if(!importing.compareAndSet(false,true))return@setPositiveButton
@@ -211,25 +211,27 @@ internal object PixivUnifiedFeatures {
                 importStatus="Reading your Pixiv Following list"
                 val app=a.applicationContext
                 kotlin.concurrent.thread(name="asterion-pixiv-follow-import"){
-                    val committed=hashSetOf<String>()
+                    var committed=0
                     val result=runCatching{
                         val cookie=SessionStore.cookie(app)
                         val api=PixivApi(app)
                         AppDb(app).use{db->
-                            api.followingUsers({page,visibility,position,total->
+                            PixivFollowImport.run(api,db,{
                                 check(SessionStore.cookie(app)==cookie){"Pixiv account changed"}
-                                db.mergeFollowedArtists(page)
-                                committed.addAll(page.map{it.userId})
-                                val extent=if(total>=0)"$position / $total" else position.toString()
-                                importStatus="Saved ${committed.size} followed artists · "+
-                                    (if(visibility=="show")"public " else "private ")+extent
-                            },{stopImport.get()})
+                                if(stopImport.get())throw java.io.InterruptedIOException("Follow import stopped")
+                            }){run->
+                                committed=run.observed
+                                importStatus="Saved ${run.observed} followed artists · ${run.added} new · "+
+                                    (if(run.visibility=="show")"public " else "private ")+run.offset+
+                                    (if(run.total>=0)" / ${run.total}" else "")
+                            }
                         }
                     }
                     importStatus=when{
-                        result.isSuccess->"Imported ${committed.size} followed artists"
-                        stopImport.get()->"Import stopped · ${committed.size} accounts retained"
-                        else->"Import incomplete · ${committed.size} retained · "+(result.exceptionOrNull()?.message?:"request failed")
+                        result.isSuccess&&result.getOrThrow().state=="complete"->"Imported ${committed} followed artists"
+                        result.isSuccess->"Retained ${committed} followed artists · provider count unavailable"
+                        stopImport.get()->"Import stopped · ${committed} accounts retained; resume to continue"
+                        else->"Import incomplete · ${committed} retained · "+(result.exceptionOrNull()?.message?:"request failed")
                     }
                     importing.set(false)
                     a.runOnUiThread{

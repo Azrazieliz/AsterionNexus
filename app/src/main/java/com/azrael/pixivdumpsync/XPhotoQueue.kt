@@ -19,7 +19,7 @@ internal data class XFollowedIdentity(val id:String,val handle:String)
 internal data class XFollowingPageReceipt(val count:Int,val added:Int,val next:String,val total:Int?,
     val exhausted:Boolean,val complete:Boolean)
 
-class XPhotoQueue(private val context:Context):SQLiteOpenHelper(context,"asterion_x_photos.sqlite",null,8) {
+class XPhotoQueue(private val context:Context):SQLiteOpenHelper(context,"asterion_x_photos.sqlite",null,9) {
     private fun createFollowingJournal(db:SQLiteDatabase){
         db.execSQL("CREATE INDEX IF NOT EXISTS x_sources_handle_lookup ON sources(lower(handle))")
         db.execSQL("""CREATE TABLE IF NOT EXISTS following_import(
@@ -51,6 +51,7 @@ class XPhotoQueue(private val context:Context):SQLiteOpenHelper(context,"asterio
             error TEXT, updated INTEGER NOT NULL DEFAULT 0)""")
         db.execSQL("CREATE INDEX photo_queue_idx ON photos(status,id)")
         createFollowingJournal(db)
+        createFollowingReceipts(db)
     }
     override fun onUpgrade(db:SQLiteDatabase,oldVersion:Int,newVersion:Int){
         if(oldVersion<2){
@@ -62,6 +63,7 @@ class XPhotoQueue(private val context:Context):SQLiteOpenHelper(context,"asterio
         if(oldVersion<5)db.execSQL("ALTER TABLE photos ADD COLUMN acquisition_modes INTEGER NOT NULL DEFAULT 0")
         if(oldVersion<6)db.execSQL("ALTER TABLE photos ADD COLUMN automatic INTEGER NOT NULL DEFAULT 1")
         if(oldVersion<8)createFollowingJournal(db)
+        if(oldVersion<9)createFollowingReceipts(db)
         if(oldVersion<3){
             // Owner-confirmed false-positive X import from the previous
             // recommendations-blind importer. Preserve completed originals,
@@ -74,7 +76,19 @@ class XPhotoQueue(private val context:Context):SQLiteOpenHelper(context,"asterio
             db.execSQL("DELETE FROM sources WHERE lower(handle)='bcgame'")
         }
     }
-    fun addSource(value:String):Boolean {
+    private fun createFollowingReceipts(db:SQLiteDatabase){
+        db.execSQL("""CREATE TABLE IF NOT EXISTS following_receipts(
+            receipt_id TEXT PRIMARY KEY,account TEXT NOT NULL,owner TEXT NOT NULL,
+            first_digest TEXT NOT NULL,declared_total INTEGER,observed INTEGER NOT NULL,
+            newly_added INTEGER NOT NULL,confirmed INTEGER NOT NULL,created_at INTEGER NOT NULL)""")
+        db.execSQL("""CREATE TABLE IF NOT EXISTS following_receipt_members(
+            receipt_id TEXT NOT NULL,user_id TEXT NOT NULL,handle TEXT NOT NULL,
+            PRIMARY KEY(receipt_id,user_id)) WITHOUT ROWID""")
+        db.execSQL("CREATE INDEX IF NOT EXISTS following_receipts_account ON following_receipts(account,created_at DESC)")
+    }
+    fun addSource(value:String):Boolean=addSource(value,true)
+
+    private fun addSource(value:String,activate:Boolean):Boolean {
         val profile=XProfileUrlPolicy.parse(value)?:return false
         // Old owner subscriptions can use twitter.com or mixed-case URLs.
         // Never add the same handle a second time under a new hostname;
@@ -86,6 +100,7 @@ class XPhotoQueue(private val context:Context):SQLiteOpenHelper(context,"asterio
         val row=ContentValues().apply{
             put("url",profile.canonical)
             put("handle",profile.handle)
+            if(!activate){put("state","disabled");put("live_enabled",0);put("backfill_enabled",0)}
             put("updated",System.currentTimeMillis())
         }
         return writableDatabase.insertWithOnConflict(
@@ -98,7 +113,7 @@ class XPhotoQueue(private val context:Context):SQLiteOpenHelper(context,"asterio
         db.beginTransactionNonExclusive()
         try{
             val count=handles.distinctBy{it.lowercase(java.util.Locale.ROOT)}
-                .count{addSource("https://x.com/"+it)}
+                .count{addSource("https://x.com/"+it,false)}
             db.setTransactionSuccessful()
             return count
         }finally{db.endTransaction()}
@@ -136,7 +151,8 @@ class XPhotoQueue(private val context:Context):SQLiteOpenHelper(context,"asterio
                 old.next.isNotEmpty()){
                 // The first page revalidates the exact previously retained
                 // request. Its continuation was already committed atomically.
-                val receipt=XFollowingPageReceipt(old.observed,old.added,old.next,old.total,false,false)
+                require(old.total==null||total==null||old.total==total){"Following count changed; reopen the authenticated list"}
+                val receipt=XFollowingPageReceipt(old.observed,old.added,old.next,old.total?:total,false,false)
                 db.setTransactionSuccessful()
                 return receipt
             }
@@ -174,15 +190,24 @@ class XPhotoQueue(private val context:Context):SQLiteOpenHelper(context,"asterio
                     // observed enumeration and keep the existing follows.
                     throw IllegalStateException("Following account changed its handle; reopen the authenticated list")
                 }
-                if(addSource("https://x.com/"+user.handle))added=Math.addExact(added,1)
+                if(addSource("https://x.com/"+user.handle,false))added=Math.addExact(added,1)
             }
             if(cursor.isNotEmpty()){
                 db.insertOrThrow("following_cursors",null,ContentValues().apply{put("account",account);put("cursor",cursor)})
             }
             require(known==null||observed<=known){"Following list exceeds its declared count; reopen the authenticated list"}
-            val complete=terminal&&(known==null||observed==known)
-            if(complete)clearFollowingJournal(db,account)
-            else{
+            val complete=terminal&&known!=null&&observed==known
+            if(terminal){
+                // Keep terminal observations, including unconfirmed extents.
+                // The next explicit import creates a new enumeration, not a
+                // deletion or reassignment of previously observed identities.
+                val receiptId=java.util.UUID.randomUUID().toString()
+                db.execSQL("INSERT INTO following_receipts VALUES(?,?,?,?,?,?,?,?,?)",
+                    arrayOf(receiptId,account,owner,firstDigest,known,observed,added,if(complete)1 else 0,System.currentTimeMillis()))
+                db.execSQL("INSERT INTO following_receipt_members SELECT ?,user_id,handle FROM following_seen WHERE account=?",
+                    arrayOf(receiptId,account))
+                clearFollowingJournal(db,account)
+            }else{
                 val state=ContentValues().apply{
                     put("account",account);put("owner",owner);put("first_digest",firstDigest)
                     put("next_cursor",if(terminal)"" else next)

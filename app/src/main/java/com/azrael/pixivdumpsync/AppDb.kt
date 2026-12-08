@@ -29,7 +29,7 @@ data class ArtistProgress(
         get() = (knownTotal - done - skipped).coerceAtLeast(0)
 }
 
-class AppDb(context: Context) : SQLiteOpenHelper(context.applicationContext, "pixivdump.db", null, 5) {
+class AppDb(context: Context) : SQLiteOpenHelper(context.applicationContext, "pixivdump.db", null, 6) {
     private val signalContext=context.applicationContext
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL("""CREATE TABLE artists(
@@ -64,6 +64,7 @@ class AppDb(context: Context) : SQLiteOpenHelper(context.applicationContext, "pi
                 PRIMARY KEY(illust_id, page_index)
             )""".trimIndent())
         createPublicationAuthorization(db)
+        createFollowingImport(db)
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
@@ -88,7 +89,117 @@ class AppDb(context: Context) : SQLiteOpenHelper(context.applicationContext, "pi
             db.execSQL("ALTER TABLE artists ADD COLUMN preview_json TEXT")
         }
         if(oldVersion<5)createPublicationAuthorization(db)
+        if(oldVersion<6)createFollowingImport(db)
     }
+    private fun createFollowingImport(db:SQLiteDatabase){
+        db.execSQL("""CREATE TABLE IF NOT EXISTS pixiv_follow_runs(
+            run_id TEXT PRIMARY KEY, owner TEXT NOT NULL, state TEXT NOT NULL,
+            visibility TEXT NOT NULL, next_offset INTEGER NOT NULL,
+            declared_total INTEGER NOT NULL, last_offset INTEGER NOT NULL,
+            last_digest TEXT NOT NULL, public_verified INTEGER NOT NULL,
+            added INTEGER NOT NULL, updated INTEGER NOT NULL)""")
+        db.execSQL("CREATE INDEX IF NOT EXISTS pixiv_follow_runs_owner ON pixiv_follow_runs(owner,updated DESC)")
+        db.execSQL("""CREATE TABLE IF NOT EXISTS pixiv_follow_seen(
+            run_id TEXT NOT NULL, visibility TEXT NOT NULL, user_id TEXT NOT NULL,
+            PRIMARY KEY(run_id,visibility,user_id)) WITHOUT ROWID""")
+        db.execSQL("CREATE INDEX IF NOT EXISTS pixiv_follow_seen_identity ON pixiv_follow_seen(run_id,user_id)")
+    }
+
+    internal data class FollowRun(val id:String,val owner:String,val state:String,
+        val visibility:String,val offset:Int,val total:Int,val lastOffset:Int,
+        val lastDigest:String,val publicVerified:Boolean,val added:Int,val observed:Int)
+
+    private fun followRun(db:SQLiteDatabase,id:String):FollowRun=
+        db.rawQuery("""SELECT run_id,owner,state,visibility,next_offset,declared_total,
+            last_offset,last_digest,public_verified,added,
+            (SELECT COUNT(DISTINCT user_id) FROM pixiv_follow_seen WHERE run_id=r.run_id)
+            FROM pixiv_follow_runs r WHERE run_id=?""",arrayOf(id)).use{c->
+            check(c.moveToFirst()){"Following import receipt missing"}
+            FollowRun(c.getString(0),c.getString(1),c.getString(2),c.getString(3),
+                c.getInt(4),c.getInt(5),c.getInt(6),c.getString(7),
+                c.getInt(8)==1,c.getInt(9),c.getInt(10))
+        }
+
+    internal fun beginFollowImport(owner:String):FollowRun{
+        require(owner.matches(Regex("[0-9]+")))
+        val db=writableDatabase
+        db.beginTransactionNonExclusive()
+        try{
+            val retained=db.rawQuery("SELECT run_id FROM pixiv_follow_runs WHERE owner=? AND state='active' ORDER BY updated DESC LIMIT 1",arrayOf(owner))
+                .use{if(it.moveToFirst())it.getString(0)else null}
+            val id=retained?:java.util.UUID.randomUUID().toString().also{
+                db.execSQL("INSERT INTO pixiv_follow_runs VALUES(?,?,'active','show',0,-1,-1,'',0,0,?)",
+                    arrayOf(it,owner,System.currentTimeMillis()))
+            }
+            val run=followRun(db,id)
+            db.setTransactionSuccessful()
+            return run
+        }finally{db.endTransaction()}
+    }
+
+    internal fun markFollowingChanged(run:FollowRun){
+        writableDatabase.execSQL("UPDATE pixiv_follow_runs SET state='changed',updated=? WHERE run_id=? AND state='active'",
+            arrayOf(System.currentTimeMillis(),run.id))
+    }
+
+    /** Metadata observations are not authorization for new downloads. Existing
+     * selected/live flags, cursors, and owner-removed records are preserved. */
+    private fun mergeObservedFollow(db:SQLiteDatabase,owner:String,artist:PixivApi.UserProfile):Boolean{
+        val removed=db.rawQuery("SELECT 1 FROM removed_sources WHERE creator=? AND pixiv_account=?",arrayOf(artist.userId,owner)).use{it.moveToFirst()}
+        if(removed)return false
+        val preview=artist.previews.takeIf{it.isNotEmpty()}?.let(ArtworkPreviewCodec::encode)
+        val inserted=db.insertWithOnConflict("artists",null,ContentValues().apply{
+            put("user_id",artist.userId);put("label",artist.name);put("avatar_url",artist.imageUrl)
+            put("preview_json",preview);put("enabled",1);put("selected",0);put("live_enabled",0)
+        },SQLiteDatabase.CONFLICT_IGNORE)>=0
+        updateArtistIdentity(artist.userId,artist.name,avatarUrl=artist.imageUrl,previewJson=preview)
+        return inserted
+    }
+
+    internal fun commitFollowingObservation(run:FollowRun,page:PixivApi.FollowPage,guard:()->Unit):FollowRun{
+        val db=writableDatabase
+        db.beginTransactionNonExclusive()
+        try{
+            guard()
+            check(followRun(db,run.id)==run&&run.state=="active"){"Following import checkpoint changed"}
+            val total=if(run.total>=0)run.total else page.total
+            if(run.total>=0&&page.total>=0&&run.total!=page.total)
+                throw PixivFollowingChanged("Following count changed; retry to enumerate the new list")
+            val next=Math.addExact(run.offset,page.profiles.size)
+            if(total>=0&&(next>total||(page.profiles.isEmpty()&&next<total)))
+                throw PixivFollowingChanged("Following count and page extent disagree")
+            var added=run.added
+            for(artist in page.profiles){
+                guard()
+                val seen=db.rawQuery("SELECT 1 FROM pixiv_follow_seen WHERE run_id=? AND visibility=? AND user_id=?",
+                    arrayOf(run.id,run.visibility,artist.userId)).use{it.moveToFirst()}
+                if(seen)throw PixivFollowingChanged("Following identities shifted or repeated; retry the changed list")
+                db.execSQL("INSERT INTO pixiv_follow_seen VALUES(?,?,?)",arrayOf(run.id,run.visibility,artist.userId))
+                if(mergeObservedFollow(db,run.owner,artist))added=Math.addExact(added,1)
+            }
+            val terminal=page.profiles.isEmpty()||(total>=0&&next==total)
+            if(terminal&&total>=0){
+                val count=android.database.DatabaseUtils.longForQuery(db,
+                    "SELECT COUNT(*) FROM pixiv_follow_seen WHERE run_id=? AND visibility=?",arrayOf(run.id,run.visibility))
+                if(count!=total.toLong())throw PixivFollowingChanged("Following identity count does not match the provider")
+            }
+            if(terminal&&run.visibility=="show"){
+                db.execSQL("""UPDATE pixiv_follow_runs SET visibility='hide',next_offset=0,
+                    declared_total=-1,last_offset=-1,last_digest='',public_verified=?,added=?,updated=? WHERE run_id=?""",
+                    arrayOf(if(total>=0)1 else 0,added,System.currentTimeMillis(),run.id))
+            }else{
+                val state=if(!terminal)"active" else if(total>=0&&run.publicVerified)"complete" else "unconfirmed"
+                db.execSQL("""UPDATE pixiv_follow_runs SET state=?,next_offset=?,declared_total=?,
+                    last_offset=?,last_digest=?,added=?,updated=? WHERE run_id=?""",
+                    arrayOf(state,next,total,run.offset,PixivFollowImport.digest(page),added,System.currentTimeMillis(),run.id))
+            }
+            guard()
+            val result=followRun(db,run.id)
+            db.setTransactionSuccessful()
+            return result
+        }finally{db.endTransaction()}
+    }
+
     private fun createPublicationAuthorization(db:SQLiteDatabase){
         db.execSQL("CREATE TABLE IF NOT EXISTS publication_settings(name TEXT PRIMARY KEY,value TEXT NOT NULL)")
         db.execSQL("CREATE TABLE IF NOT EXISTS removed_sources(creator TEXT NOT NULL,pixiv_account TEXT NOT NULL,PRIMARY KEY(creator,pixiv_account))")
@@ -192,10 +303,9 @@ class AppDb(context: Context) : SQLiteOpenHelper(context.applicationContext, "pi
         val db=writableDatabase
         db.beginTransactionNonExclusive()
         try{
-            page.forEach{artist->
-                addArtist(artist.userId,artist.name,avatarUrl=artist.imageUrl,
-                    previewJson=artist.previews.takeIf{it.isNotEmpty()}?.let(ArtworkPreviewCodec::encode))
-            }
+            val owner=currentPixivAccount()
+            require(owner.isNotBlank()){"Verified Pixiv account required"}
+            page.forEach{artist->mergeObservedFollow(db,owner,artist)}
             db.setTransactionSuccessful()
         }finally{db.endTransaction()}
     }
