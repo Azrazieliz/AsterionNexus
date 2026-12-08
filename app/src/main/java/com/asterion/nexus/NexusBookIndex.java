@@ -35,7 +35,7 @@ public final class NexusBookIndex {
         }
     }
     private static final class DB extends SQLiteOpenHelper {
-        DB(Context c){super(c,"nexus_book_index_v1.sqlite",null,3);setWriteAheadLoggingEnabled(true);}
+        DB(Context c){super(c,"nexus_book_index_v1.sqlite",null,4);setWriteAheadLoggingEnabled(true);}
         @Override public void onCreate(SQLiteDatabase db){
             db.execSQL("CREATE TABLE books(sha TEXT PRIMARY KEY,title TEXT NOT NULL,mime TEXT NOT NULL,chapter_count INTEGER NOT NULL DEFAULT 0,next_chapter INTEGER NOT NULL DEFAULT 0,state TEXT NOT NULL DEFAULT 'queued',error TEXT,updated INTEGER NOT NULL)");
             db.execSQL("CREATE TABLE chapters(rowid INTEGER PRIMARY KEY AUTOINCREMENT,sha TEXT NOT NULL REFERENCES books(sha),chapter INTEGER NOT NULL,title TEXT NOT NULL,characters INTEGER NOT NULL,UNIQUE(sha,chapter))");
@@ -44,6 +44,10 @@ public final class NexusBookIndex {
             db.execSQL("CREATE INDEX idx_chapter_book ON chapters(sha,chapter)");
             addV2(db);
             addV3(db);
+            addV4(db);
+        }
+        private void addV4(SQLiteDatabase db){
+            db.execSQL("ALTER TABLE books ADD COLUMN declared_languages TEXT");
         }
         private void addV2(SQLiteDatabase db){
             db.execSQL("ALTER TABLE chapters ADD COLUMN source_method TEXT NOT NULL DEFAULT 'legacy_text'");
@@ -67,7 +71,8 @@ public final class NexusBookIndex {
                 db.execSQL("UPDATE books SET state='queued',next_chapter=0 WHERE mime='application/pdf' AND state IN ('partial','unsupported')");
                 before=2;
             }
-            if(before==2&&after==3){addV3(db);return;}
+            if(before==2&&after>=3){addV3(db);before=3;}
+            if(before==3&&after>=4){addV4(db);before=4;}
             if(before==after)return;
             throw new IllegalStateException("No destructive book-index migration");
         }
@@ -185,6 +190,14 @@ public final class NexusBookIndex {
         try(BookArchive archive=new BookArchive(app,uri,true)){
             int count=archive.chapterCount();
             if(count<=0||count>MAX_CHAPTERS)throw new IOException("EPUB chapter count invalid");
+            // This metadata was read as part of the actual package opening.
+            // Retain it once, without re-reading/indexing the chapters.
+            DB helper=new DB(app);
+            try{
+                JSONArray languages=archive.metadata().optJSONArray("declaredLanguages");
+                helper.getWritableDatabase().execSQL("UPDATE books SET declared_languages=? WHERE sha=?",
+                    new Object[]{languages==null?"[]":languages.toString(),p.sha});
+            }finally{helper.close();}
             for(int i=p.next;i<count;i++){
                 if(interrupted(stop)){mark(p.sha,"queued","",i,count);return;}
                 JSONObject chapter=archive.chapter(i);
@@ -406,8 +419,8 @@ public final class NexusBookIndex {
         java.util.ArrayList<String[]> rows=new java.util.ArrayList<>();
         try{
             SQLiteDatabase db=helper.getWritableDatabase();
-            try(Cursor c=db.rawQuery("SELECT sha,mime FROM books WHERE translation_checked=0 AND state IN ('complete','partial') AND NOT EXISTS(SELECT 1 FROM chapters WHERE chapters.sha=books.sha AND cjk_ready=0) LIMIT 8",null)){
-                while(c.moveToNext())rows.add(new String[]{c.getString(0),c.getString(1)});
+            try(Cursor c=db.rawQuery("SELECT sha,mime,declared_languages FROM books WHERE translation_checked=0 AND state IN ('complete','partial') AND NOT EXISTS(SELECT 1 FROM chapters WHERE chapters.sha=books.sha AND cjk_ready=0) LIMIT 8",null)){
+                while(c.moveToNext())rows.add(new String[]{c.getString(0),c.getString(1),c.isNull(2)?"[]":c.getString(2)});
             }
             NexusTranslationQueue queue=new NexusTranslationQueue(app);
             NexusRegistry registry=new NexusRegistry(app);
@@ -428,7 +441,7 @@ public final class NexusBookIndex {
                             }
                         }
                     }
-                    queue.enqueue(row[0],row[1],sample.toString());
+                    queue.enqueue(row[0],row[1],sample.toString(),row[2]);
                 }
                 db.execSQL("UPDATE books SET translation_checked=1 WHERE sha=?",new Object[]{row[0]});
             }

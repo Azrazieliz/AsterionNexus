@@ -38,6 +38,7 @@ public final class BookArchive implements Closeable {
     private boolean fixedLayout = false;
     private String bookTitle = "";
     private String author = "";
+    private final java.util.LinkedHashSet<String> declaredLanguages=new java.util.LinkedHashSet<>();
     private String preferredCoverName = null;
     private final ArrayList<String> archiveImages = new ArrayList<>();
     private final ArrayList<String> archiveAll = new ArrayList<>();
@@ -210,6 +211,7 @@ public final class BookArchive implements Closeable {
         object.put("format","epub");
         object.put("title",bookTitle);
         object.put("author",author);
+        object.put("declaredLanguages",new JSONArray(declaredLanguages));
         object.put("chapters",chapters.size());
         object.put("token",token);
         return object;
@@ -491,6 +493,11 @@ public final class BookArchive implements Closeable {
         org.w3c.dom.Document packageDoc=document(readSmall(opf,MAX_METADATA_BYTES));
         Element root=packageDoc.getDocumentElement();
         bookTitle=contents(root,"title");author=contents(root,"creator");
+        NodeList languages=packageDoc.getElementsByTagNameNS("http://purl.org/dc/elements/1.1/","language");
+        for(int i=0;i<languages.getLength();i++){
+            String value=languages.item(i).getTextContent().trim();
+            if(!value.isEmpty())declaredLanguages.add(value);
+        }
         NodeList layoutMetadata=packageDoc.getElementsByTagNameNS("*","meta");
         for(int i=0;i<layoutMetadata.getLength();i++){
             Element item=element(layoutMetadata.item(i));

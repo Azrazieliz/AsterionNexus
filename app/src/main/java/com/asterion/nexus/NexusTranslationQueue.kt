@@ -22,18 +22,19 @@ class NexusTranslationQueue(context:Context){
     private val app=context.applicationContext
     private val registry=NexusRegistry(app)
     private val lore=NexusLoreStore(app)
-    private class DB(c:Context):SQLiteOpenHelper(c,"nexus_translation_v1.db",null,3){
+    private class DB(c:Context):SQLiteOpenHelper(c,"nexus_translation_v1.db",null,4){
         override fun onCreate(db:SQLiteDatabase){
-            db.execSQL("CREATE TABLE jobs(sha TEXT PRIMARY KEY,mime TEXT NOT NULL,language TEXT NOT NULL,state TEXT NOT NULL,error TEXT,next INTEGER NOT NULL DEFAULT 0,total INTEGER NOT NULL DEFAULT 0,model TEXT,output TEXT,updated INTEGER NOT NULL,run_token TEXT,language_authority TEXT NOT NULL DEFAULT 'detected')")
+            db.execSQL("CREATE TABLE jobs(sha TEXT PRIMARY KEY,mime TEXT NOT NULL,language TEXT NOT NULL,state TEXT NOT NULL,error TEXT,next INTEGER NOT NULL DEFAULT 0,total INTEGER NOT NULL DEFAULT 0,model TEXT,output TEXT,updated INTEGER NOT NULL,run_token TEXT,language_authority TEXT NOT NULL DEFAULT 'detected',declared_languages TEXT NOT NULL DEFAULT '[]')")
             db.execSQL("CREATE INDEX translation_pending ON jobs(state,updated)")
         }
         override fun onUpgrade(db:SQLiteDatabase,old:Int,new:Int){
-            require(old in 1..2&&new==3){"Unsupported translation schema migration"}
+            require(old in 1..3&&new==4){"Unsupported translation schema migration"}
             if(old<2)db.execSQL("ALTER TABLE jobs ADD COLUMN run_token TEXT")
-            db.execSQL("ALTER TABLE jobs ADD COLUMN language_authority TEXT NOT NULL DEFAULT 'detected'")
-            // A Han-only historical heuristic did not prove Chinese.
-            // Retain original/index/drafts and expose the uncertainty.
-            db.execSQL("UPDATE jobs SET language='und',state='language_review',error='Han script alone does not distinguish Japanese and Chinese' WHERE language='zh' AND state='deferred_language'")
+            if(old<3){
+                db.execSQL("ALTER TABLE jobs ADD COLUMN language_authority TEXT NOT NULL DEFAULT 'detected'")
+                db.execSQL("UPDATE jobs SET language='und',state='language_review',error='Han script alone does not distinguish Japanese and Chinese' WHERE language='zh' AND state='deferred_language'")
+            }
+            db.execSQL("ALTER TABLE jobs ADD COLUMN declared_languages TEXT NOT NULL DEFAULT '[]'")
         }
     }
     private data class Work(val sha:String,val mime:String,val language:String,val next:Int,val model:String?,val token:String)
@@ -63,9 +64,12 @@ class NexusTranslationQueue(context:Context){
                 Character.UnicodeScript.KATAKANA,Character.UnicodeScript.HANGUL)
         }
     }
-    fun enqueue(sha:String,mime:String,sample:String){
+    fun enqueue(sha:String,mime:String,sample:String)=enqueue(sha,mime,sample,"[]")
+    fun enqueue(sha:String,mime:String,sample:String,declaredLanguages:String){
         if(!hasCjk(sample))return
-        val language=language(sample)
+        val raw=org.json.JSONArray(declaredLanguages)
+        val evidence=NexusEpubLanguage.choose(raw,language(sample))
+        val language=evidence.language
         val state=when{
             language=="zh"->"deferred_language"
             language==null->"language_review"
@@ -76,10 +80,13 @@ class NexusTranslationQueue(context:Context){
         try{
             val row=ContentValues().apply{
                 put("sha",sha);put("mime",mime);put("language",language?:"und")
+                put("declared_languages",raw.toString());put("language_authority",evidence.authority)
                 put("state",state);put("updated",System.currentTimeMillis())
                 if(state=="blocked_layout")put("error","A layout-preserving native edition adapter is not yet validated")
                 if(state=="deferred_language")put("error","Chinese translation is deferred; original and OCR index retained")
-                if(state=="language_review")put("error","Source language ambiguous; confirm Japanese, Korean or deferred Chinese")
+                if(state=="language_review")put("error",if(evidence.authority=="conflicting-source-evidence")
+                    "Declared source language and script evidence are conflicting; confirm the original language"
+                    else "Source language ambiguous; confirm Japanese, Korean or deferred Chinese")
             }
             val db=helper.writableDatabase
             db.beginTransactionNonExclusive()
@@ -87,11 +94,13 @@ class NexusTranslationQueue(context:Context){
                 db.insertWithOnConflict("jobs",null,row,SQLiteDatabase.CONFLICT_IGNORE)
                 // A later actual text-index pass can resolve ambiguity,
                 // but must never override an explicit owner language.
-                if(language in setOf("ja","ko")&&state=="queued"){
-                    db.update("jobs",ContentValues().apply{
-                        put("language",language);put("state","queued");putNull("error")
-                        put("updated",System.currentTimeMillis())
-                    },"sha=? AND language_authority='detected' AND state='language_review'",arrayOf(sha))
+                db.update("jobs",ContentValues().apply{put("declared_languages",raw.toString())},
+                    "sha=? AND language_authority<>'owner'",arrayOf(sha))
+                if(language!=null||evidence.authority=="conflicting-source-evidence"){
+                    val revised=ContentValues(row).apply{remove("sha");remove("mime")}
+                    // Never overwrite an owner choice, an active invocation
+                    // or a verified edition. Only unresolved source states.
+                    db.update("jobs",revised,"sha=? AND language_authority<>'owner' AND state IN ('language_review','deferred_language','blocked_layout')",arrayOf(sha))
                 }
                 db.setTransactionSuccessful()
             }finally{db.endTransaction()}
@@ -312,18 +321,39 @@ class NexusTranslationQueue(context:Context){
                         }
                     }
                 }
-                if(extension=="opf"){
-                    doc.getAllElements().filter{it.nodeName().substringAfter(':').equals("language",true)}.forEach{it.text("en")}
-                }else if(extension in setOf("xhtml","html","htm")){
-                    doc.getAllElements().filter{it.nodeName().equals("html",true)}.forEach{root->
-                        root.attr("lang","en")
-                        if(root.hasAttr("xml:lang"))root.attr("xml:lang","en")
-                    }
-                }
+                var changedReadable=false
                 for(node in nodes){
                     checkStop(stop)
                     val value=node.getWholeText()
-                    if(hasCjk(value))node.text(translated(value,engine,memory,stop))
+                    if(!hasCjk(value))continue
+                    val declared=generateSequence(node.parent()){it.parent()}.mapNotNull{ancestor->
+                        ancestor.attr("xml:lang").ifBlank{ancestor.attr("lang")}.takeIf{it.isNotBlank()}
+                    }.firstOrNull()
+                    // Preserve explicit other-language quotations, rather
+                    // than running the wrong language model on them.
+                    if(declared!=null&&!NexusEpubLanguage.matches(declared,p.language))continue
+                    val detected=language(value)
+                    require(detected==null||detected==p.language){"Conflicting readable source language in "+entry.path+"; review the original language"}
+                    node.text(translated(value,engine,memory,stop))
+                    changedReadable=true
+                }
+                if(extension=="opf"){
+                    // Rewrite only the source-language declaration; do not
+                    // claim that explicitly retained other languages are English.
+                    val languages=doc.getAllElements().filter{it.nodeName().equals("dc:language",true)||
+                        it.nodeName().equals("language",true)&&it.attr("xmlns")=="http://purl.org/dc/elements/1.1/"}
+                    languages.filter{NexusEpubLanguage.matches(it.text(),p.language)}.forEach{it.text("en")}
+                    if(languages.none{it.text().equals("en",true)}){
+                        doc.getAllElements().firstOrNull{it.nodeName().substringAfter(':').equals("metadata",true)}
+                            ?.appendElement("dc:language")?.attr("xmlns:dc","http://purl.org/dc/elements/1.1/")?.text("en")
+                    }
+                }else if(changedReadable&&extension in setOf("xhtml","html","htm")){
+                    // A declared translation block becomes English. Other
+                    // explicitly labelled quotations keep their source tag.
+                    doc.getAllElements().filter{it.nodeName().equals("html",true)}.forEach{root->
+                        if(root.attr("lang").isBlank()||NexusEpubLanguage.matches(root.attr("lang"),p.language))root.attr("lang","en")
+                        if(root.hasAttr("xml:lang")&&NexusEpubLanguage.matches(root.attr("xml:lang"),p.language))root.attr("xml:lang","en")
+                    }
                 }
                 atomicText(File(work,"part-"+i),doc.outerHtml())
                 update(p,"running",next=i+1,total=content.size,model=p.model)
@@ -383,7 +413,7 @@ class NexusTranslationQueue(context:Context){
             checkStop(shouldStop)
             NexusCloudRetention.requireProcessingSource(app,item)
             val memory=lore.snapshot(job.sha)
-            val revision=engine.identity+":lore-v1:"+memory.policy+(if(NexusComicEdition.supports(job.mime))":comic-paragraph-v3" else ":prose-paragraph-v4")
+            val revision=engine.identity+":lore-v1:"+memory.policy+(if(NexusComicEdition.supports(job.mime))":comic-paragraph-v3" else if(job.mime=="application/epub+zip")":epub-source-language-v5" else ":prose-paragraph-v4")
             // Revision-specific checkpoints prevent mixing old terminology or old layouts.
             val current=if(job.model==revision)job else job.copy(next=0,model=revision)
             val work=File(app.noBackupFilesDir,"nexus-translations/"+job.sha+"/"+NexusLorePolicy.digest(revision)).apply{check(isDirectory||mkdirs()||isDirectory)}
