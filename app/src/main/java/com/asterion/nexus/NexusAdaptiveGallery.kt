@@ -63,10 +63,15 @@ internal object NexusGalleryRows {
     data class Layout(val keys:List<String>,val proportions:List<Float>,val rows:List<Row>,val density:Int)
     /** An append cannot repack already-visible rows. Apply newly learned geometry
      * at the next explicit density change or catalogue replacement. */
-    fun layout(previous:Layout?,keys:List<String>,measured:List<Float>,density:Int):Layout{
+    fun layout(previous:Layout?,keys:List<String>,measured:List<Float>,density:Int):Layout=
+        layout(previous,keys,density){index->measured[index]}
+    fun layout(previous:Layout?,keys:List<String>,density:Int,measured:(Int)->Float):Layout{
         val prefix=previous?.takeIf{it.density==density&&keys.size>=it.keys.size&&keys.subList(0,it.keys.size)==it.keys}
         val start=prefix?.keys?.size?:0
-        val tail=measured.drop(start).map(::ratio)
+        if(prefix!=null&&start==keys.size)return prefix
+        // Only new entries need revision hashing and proportion lookup.
+        // Recompute the full catalogue only after a real density change.
+        val tail=(start until keys.size).map{ratio(measured(it))}
         return Layout(keys,(prefix?.proportions?:emptyList())+tail,
             (prefix?.rows?:emptyList())+plan(tail,density).map{it.copy(start=it.start+start,end=it.end+start)},density)
     }
@@ -110,27 +115,20 @@ internal fun <T> NexusAdaptiveGallery(
     cell:@Composable (T,Modifier,(Float)->Unit)->Unit
 ){
     val context=androidx.compose.ui.platform.LocalContext.current.applicationContext
-    val geometryReady by produceState(false,context){
-        value=try{
-            kotlinx.coroutines.runInterruptible(kotlinx.coroutines.Dispatchers.IO){NexusGalleryRows.restore(context)}
-            true
-        }catch(cancelled:kotlinx.coroutines.CancellationException){throw cancelled}
-        catch(_:Exception){true}
+    LaunchedEffect(context){
+        try{kotlinx.coroutines.runInterruptible(kotlinx.coroutines.Dispatchers.IO){NexusGalleryRows.restore(context)}}
+        catch(cancelled:kotlinx.coroutines.CancellationException){throw cancelled}
+        catch(_:Exception){/* Stable fallback geometry; visible media still load. */}
     }
-    if(!geometryReady){
-        Box(modifier.fillMaxSize(),contentAlignment=androidx.compose.ui.Alignment.Center){
-            androidx.compose.material3.CircularProgressIndicator(Modifier.size(20.dp),strokeWidth=2.dp)
-        }
-        return
-    }
-    val keys=entries.map(keyOf)
+    // A cold geometry cache is not a reason to block the actual catalogue.
+    val keys=remember(entries){entries.map(keyOf)}
     // Keep row identity and geometry through late thumbnails and paging.
     // Preview dimensions are learned without triggering a layout invalidation.
     val previous=remember{arrayOfNulls<NexusGalleryRows.Layout>(1)}
     val layout=remember(keys,density){
-        NexusGalleryRows.layout(previous[0],keys,entries.map{
-            NexusGalleryRows.known(keyOf(it),initialRatio(it))
-        },density)
+        NexusGalleryRows.layout(previous[0],keys,density){index->
+            NexusGalleryRows.known(keys[index],initialRatio(entries[index]))
+        }
     }
     SideEffect{previous[0]=layout}
     val proportions=layout.proportions

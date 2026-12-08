@@ -92,7 +92,7 @@ internal object NexusMediaPreviews {
      * Cancellation does not discard pixels already delivered to the view. */
     suspend fun progressive(context:Context,uri:Uri,version:String=uri.toString(),size:Long=-1,
                             modified:Long=0,parent:String?=null,page:Int=-1,objectId:String="",
-                            warm:Bitmap?=null,onPreview:(Bitmap)->Unit){
+                            warm:Bitmap?=null,allowOriginal:Boolean=true,onPreview:(Bitmap)->Unit){
         var current=warm
         suspend fun attempt(original:Boolean):Bitmap?{
             return try{
@@ -120,7 +120,7 @@ internal object NexusMediaPreviews {
             current?.let(onPreview)
         }
         val initial=current
-        if(initial!=null&&maxOf(initial.width,initial.height)>=1080)return
+        if(!allowOriginal||initial!=null&&maxOf(initial.width,initial.height)>=1080)return
         // Do not demand an original from every tile immediately on scroll.
         // Sharpness improvements run in a separate single-worker lane.
         if(initial!=null)delay(450L)

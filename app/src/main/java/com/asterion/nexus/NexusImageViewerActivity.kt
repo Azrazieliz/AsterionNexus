@@ -28,22 +28,24 @@ class NexusImageViewerActivity : ComponentActivity() {
                 val thumbnail by produceState<android.graphics.Bitmap?>(null,item.key){
                     value=NexusMediaPreviews.thumbnailOnly(this@NexusImageViewerActivity.applicationContext,item.uri)
                 }
-                Column(Modifier.fillMaxSize().background(Color.Black).safeDrawingPadding()){
+                BoxWithConstraints(Modifier.fillMaxSize().background(Color.Black).safeDrawingPadding()){
+                    val panelHeight=(maxHeight*.45f).coerceAtLeast(100.dp).coerceAtMost(maxHeight)
+                    Box(Modifier.fillMaxSize()
+                        .nexusMetadataGesture(true,!zoomed&&!metadata){metadata=true;chrome=false}){
+                        NexusImageSurface(item,Modifier.fillMaxSize(),preview=thumbnail,
+                            onTap={if(metadata)metadata=false else chrome=!chrome},onZoom={zoomed=it},
+                            onLongPress={NexusFileDetails.showRating(this@NexusImageViewerActivity,item.uri,item.mime,item.title)})
+                    }
                     if(chrome&&!metadata){
-                        androidx.compose.material3.Surface(Modifier.fillMaxWidth(),color=NexusVisual.panel){
+                        androidx.compose.material3.Surface(Modifier.align(Alignment.TopCenter).fillMaxWidth(),color=NexusVisual.panel){
                             Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
                                 NexusImageChrome(item,1,1,false,Modifier.weight(1f)){finish()}
                                 NexusImageActions(item)
                             }
                         }
                     }
-                    Box(Modifier.weight(1f).fillMaxWidth()
-                        .nexusMetadataGesture(true,!zoomed&&!metadata){metadata=true;chrome=false}){
-                        NexusImageSurface(item,Modifier.fillMaxSize(),preview=thumbnail,onTap={chrome=!chrome},onZoom={zoomed=it},
-                            onLongPress={NexusFileDetails.showRating(this@NexusImageViewerActivity,item.uri,item.mime,item.title)})
-                    }
                     if(metadata)NexusViewerMetadata(this@NexusImageViewerActivity,item,
-                        Modifier.fillMaxWidth().heightIn(max=(androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp*.45f).dp),true){metadata=false}
+                        Modifier.align(Alignment.BottomCenter).fillMaxWidth().heightIn(max=panelHeight),true){metadata=false}
                 }
             }
         }

@@ -503,14 +503,20 @@ internal fun NexusCloudMediaPane(
     // Keep the directory/grid composed beneath the viewer, including scroll
     // position, original account scopes and the live metadata page cursor.
     gallerySelection?.let{chosen->
-        val images=rows.filter{it.mime.startsWith("image/")}.map{NexusGalleryItem(it.key,it.uri,it.mime,it.name)}
-        if(images.any{it.key==chosen}){
-            NexusGalleryDialog(images,chosen,hasMore,busy,failed,
-                onMore={prefetch(rows.lastIndex,rows.size,1)},
-                onRetry={requestMore(refresh=true)},onClose={gallerySelection=null},
-                preview={entry->rows.firstOrNull{it.key==entry.key}?.let{original->
-                    cloudPreview(original,clients,previewDispatcher,book=false)
-                }})
+        val images=rows.filter{it.mime.startsWith("image/")}.map{NexusGalleryItem(it.version,it.uri,it.mime,it.name,it.version)}
+        val selected=rows.firstOrNull{it.key==chosen}
+        if(selected!=null&&images.any{it.key==selected.version}){
+            // The chosen file's content revision, not just its cloud path,
+            // is the pager identity. A replacement cannot inherit its pixels.
+            val initialVersion=remember(chosen){selected.version}
+            if(images.any{it.key==initialVersion})
+                NexusGalleryDialog(images,initialVersion,hasMore,busy,failed,
+                    onMore={prefetch(rows.lastIndex,rows.size,1)},
+                    onRetry={requestMore(refresh=true)},onClose={gallerySelection=null},
+                    preview={entry->rows.firstOrNull{it.version==entry.key}?.let{original->
+                        cloudPreview(original,clients,previewDispatcher,book=false,allowOriginal=false)
+                    }})
+            else LaunchedEffect(initialVersion){gallerySelection=null}
         }else if(!busy&&directory.next.isNotEmpty()){
             LaunchedEffect(chosen){gallerySelection=null}
         }
@@ -906,7 +912,8 @@ private fun cloudPreview(
     clients: ConcurrentHashMap<String, FgTeraboxClient>,
     dispatcher: kotlinx.coroutines.CoroutineDispatcher,
     book: Boolean,
-    onCard: (() -> Unit)? = null
+    onCard: (() -> Unit)? = null,
+    allowOriginal:Boolean=true
 ): Bitmap? {
     val context = LocalContext.current
     val classifyPng = onCard != null && item.mime == "image/png"
@@ -914,7 +921,7 @@ private fun cloudPreview(
         if(classifyPng&&cloudCardTypes.get(item.version)==true)null
         else NexusMediaPreviews.cachedCloud(context,item.scope,item.path,item.size,item.modified,item.objectId,book)
     }
-    val bitmap by key(item.version,book,classifyPng){produceState<Bitmap?>(warm,item.version,book,classifyPng){
+    val bitmap by key(item.version,book,classifyPng,allowOriginal){produceState<Bitmap?>(warm,item.version,book,classifyPng,allowOriginal){
         if(book){
             if(warm==null)value=try{
                 runInterruptible(dispatcher){
@@ -927,7 +934,7 @@ private fun cloudPreview(
             // for ordinary artwork. Run it in the existing bounded lane
             // independently and remove only a positively identified card.
             NexusMediaPreviews.progressive(context,item.uri,item.version,item.size,item.modified,
-                item.parent,item.listingPage,item.objectId,warm){value=it}
+                item.parent,item.listingPage,item.objectId,warm,allowOriginal){value=it}
         }
     }}
     LaunchedEffect(item.version,classifyPng){

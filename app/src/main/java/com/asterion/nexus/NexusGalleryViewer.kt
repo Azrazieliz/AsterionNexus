@@ -86,7 +86,8 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import kotlin.math.min
 import kotlin.math.max
 
-internal data class NexusGalleryItem(val key:String,val uri:Uri,val mime:String,val title:String)
+internal data class NexusGalleryItem(val key:String,val uri:Uri,val mime:String,val title:String,
+    val geometryKey:String?=null)
 
 /** One original viewer for the Gallery collection and individually opened files.
  * Only the selected image is decoded; neighbouring pages retain their identities
@@ -98,11 +99,16 @@ internal fun NexusGalleryDialog(
     failed:Boolean, onMore:()->Unit, onRetry:()->Unit, onClose:()->Unit,
     preview:@Composable (NexusGalleryItem)->Bitmap?={null}
 ){
-    val initial=items.indexOfFirst{it.key==initialKey}
-    if(initial<0){LaunchedEffect(initialKey){onClose()};return}
+    var selectedKey by rememberSaveable(initialKey){mutableStateOf(initialKey)}
+    val at=items.indexOfFirst{it.key==selectedKey}
+    if(at<0){
+        // Never replace an unavailable selected original by an unrelated
+        // file at the same numerical position after a catalogue refresh.
+        LaunchedEffect(selectedKey,loading){if(!loading)onClose()}
+        return
+    }
     var chrome by rememberSaveable { mutableStateOf(false) }
     var mode by rememberSaveable { mutableStateOf("Pages") }
-    var at by rememberSaveable(initialKey) { mutableIntStateOf(initial) }
     var zoomed by remember { mutableStateOf<String?>(null) }
     var showLayouts by remember { mutableStateOf(false) }
     var scrolling by remember { mutableStateOf(false) }
@@ -116,6 +122,7 @@ internal fun NexusGalleryDialog(
         owner as? Activity
     }
     val current=items.getOrNull(at)
+    val latestItems by rememberUpdatedState(items)
     LaunchedEffect(at,items.size,hasMore,loading,failed){
         if(!loading&&!failed&&hasMore&&at>=items.lastIndex-3)onMore()
     }
@@ -128,9 +135,114 @@ internal fun NexusGalleryDialog(
         }
         val metadataItem=items.firstOrNull{it.key==metadataKey}
         val horizontal=mode=="Pages"||horizontalContinuous
-        Column(Modifier.fillMaxSize().background(Color.Black).safeDrawingPadding()){
+        BoxWithConstraints(Modifier.fillMaxSize().background(Color.Black).safeDrawingPadding()){
+            val panelWidth=(maxWidth*.46f).coerceAtLeast(120.dp).coerceAtMost(maxWidth)
+            val panelHeight=(maxHeight*.45f).coerceAtLeast(100.dp).coerceAtMost(maxHeight)
+            // Navigation and metadata are temporary overlays; neither
+            // changes the actual image viewport, page or zoom transform.
+            Box(Modifier.fillMaxSize().background(Color.Black)
+                .nexusMetadataGesture(horizontal,zoomed==null&&metadataKey==null&&current!=null){
+                    metadataKey=current?.key;chrome=false
+                }){
+            if(mode=="Pages"){
+                val pager=rememberPagerState(initialPage=at.coerceIn(items.indices),pageCount={items.size})
+                LaunchedEffect(pager){
+                    snapshotFlow{
+                        pager.layoutInfo.visiblePagesInfo.firstOrNull{it.index==pager.settledPage}?.key as? String
+                    }.collect{key->if(key!=null&&latestItems.any{it.key==key})selectedKey=key}
+                }
+                LaunchedEffect(pager.isScrollInProgress){
+                    scrolling=pager.isScrollInProgress
+                    if(scrolling){restoreChrome=chrome;chrome=false;showLayouts=false}
+                    else if(restoreChrome){restoreChrome=false;if(metadataKey==null)chrome=true}
+                }
+                HorizontalPager(state=pager,modifier=Modifier.fillMaxSize(),
+                    userScrollEnabled=false,key={items[it].key}){index->
+                    val item=items[index]
+                    val thumbnail=preview(item)
+                    if(index==pager.settledPage)key(item.key){
+                        NexusImageSurface(item,Modifier.fillMaxSize(),preview=thumbnail,
+                            onTap={if(metadataKey!=null)metadataKey=null else chrome=!chrome},
+                            onPageTap={fraction->
+                                if(metadataKey!=null)metadataKey=null
+                                else{
+                                    val delta=NexusReaderPagePolicy.tapDelta(fraction,1f)
+                                    if(delta==0)chrome=!chrome else {
+                                        chrome=false
+                                        navigationScope.launch{
+                                            val count=latestItems.size
+                                            if(count>0)pager.scrollToPage((pager.currentPage+delta).coerceIn(0,count-1))
+                                        }
+                                    }
+                                }
+                            },
+                            onZoom={value->if(value)zoomed=item.key else if(zoomed==item.key)zoomed=null},
+                            onLongPress=activity?.let{owner->{NexusFileDetails.showRating(owner,item.uri,item.mime,item.title)}})
+                    }else if(thumbnail!=null){
+                        Image(thumbnail.asImageBitmap(),item.title,Modifier.fillMaxSize(),contentScale=ContentScale.Fit)
+                    }else{
+                        NexusPendingImage(item,Modifier.fillMaxSize())
+                    }
+                }
+            }else{
+                val list=rememberLazyListState(initialFirstVisibleItemIndex=at.coerceIn(items.indices))
+                // The first visible item may be a tiny remnant of the
+                // previous image. Track the item occupying the largest
+                // part of the viewport, including the metadata/rating target.
+                LaunchedEffect(list){
+                    snapshotFlow{
+                        val info=list.layoutInfo
+                        info.visibleItemsInfo.maxByOrNull{entry->
+                            (minOf(entry.offset+entry.size,info.viewportEndOffset)-
+                                maxOf(entry.offset,info.viewportStartOffset)).coerceAtLeast(0)
+                        }?.key as? String
+                    }.collect{key->if(key!=null&&latestItems.any{it.key==key})selectedKey=key}
+                }
+                LaunchedEffect(list.isScrollInProgress){
+                    scrolling=list.isScrollInProgress
+                    if(scrolling){restoreChrome=chrome;chrome=false;showLayouts=false}
+                    else if(restoreChrome){restoreChrome=false;if(metadataKey==null)chrome=true}
+                }
+                // During a continuous fling do not repeatedly open complete
+                // originals for every image that briefly crosses the viewport.
+                // Keep the existing selected source until the next item settles.
+                var loadedKey by remember(mode){mutableStateOf(items.getOrNull(at)?.key)}
+                LaunchedEffect(at,list.isScrollInProgress,mode,items.getOrNull(at)?.key){
+                    if(list.isScrollInProgress)return@LaunchedEffect
+                    delay(150L)
+                    loadedKey=items.getOrNull(at)?.key
+                }
+                val horizontal=horizontalContinuous
+                val itemContent:@Composable (Int)->Unit={index->
+                    val item=items[index]
+                    val thumbnail=preview(item)
+                    // A late thumbnail cannot resize a page under the
+                    // owner's finger. Use its already-known revision geometry
+                    // or the first available thumbnail for this composition.
+                    val measured=thumbnail?.let{it.width.toFloat()/it.height.coerceAtLeast(1)}
+                    val ratio=remember(item.key,item.geometryKey,horizontal){
+                        val fallback=measured?:.82f
+                        (item.geometryKey?.let{NexusGalleryRows.known(it,fallback)}?:fallback).coerceIn(.18f,8f)
+                    }
+                    val dimensions=if(horizontal)Modifier.fillMaxHeight().aspectRatio(ratio,matchHeightConstraintsFirst=true)
+                        else Modifier.fillMaxWidth().aspectRatio(ratio)
+                    if(loadedKey==item.key||zoomed==item.key){
+                        NexusImageSurface(item,dimensions,preview=thumbnail,onTap={if(metadataKey!=null)metadataKey=null else chrome=!chrome},
+                            onZoom={value->if(value)zoomed=item.key else if(zoomed==item.key)zoomed=null},
+                            onLongPress=activity?.let{owner->{NexusFileDetails.showRating(owner,item.uri,item.mime,item.title)}})
+                    }else if(thumbnail!=null){
+                        Image(thumbnail.asImageBitmap(),item.title,dimensions.pointerInput(item.key){detectTapGestures(onTap={if(metadataKey!=null)metadataKey=null else chrome=!chrome})},contentScale=ContentScale.Fit)
+                    }else NexusPendingImage(item,dimensions)
+                }
+                if(horizontal)LazyRow(state=list,modifier=Modifier.fillMaxSize(),userScrollEnabled=zoomed==null&&metadataKey==null){
+                    items(items.size,key={items[it].key}){itemContent(it)}
+                }else LazyColumn(state=list,modifier=Modifier.fillMaxSize(),userScrollEnabled=zoomed==null&&metadataKey==null){
+                    items(items.size,key={items[it].key}){itemContent(it)}
+                }
+            }
+            }
             if(chrome&&!scrolling&&current!=null&&metadataItem==null){
-                Surface(Modifier.fillMaxWidth(),color=NexusVisual.panel){
+                Surface(Modifier.align(Alignment.TopCenter).fillMaxWidth(),color=NexusVisual.panel){
                 Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
                     Text("${(at+1).coerceIn(1,items.size)} / ${items.size}"+if(hasMore)"+" else "",
                         Modifier.weight(1f).padding(start=12.dp),color=NexusVisual.text,fontSize=12.sp)
@@ -167,103 +279,14 @@ internal fun NexusGalleryDialog(
                 }
                 }
             }
-            Row(Modifier.weight(1f).fillMaxWidth()){
-                Box(Modifier.weight(1f).fillMaxHeight().background(Color.Black)
-                    .nexusMetadataGesture(horizontal,zoomed==null&&metadataKey==null&&current!=null){
-                        metadataKey=current?.key;chrome=false
-                    }){
-            if(mode=="Pages"){
-                val pager=rememberPagerState(initialPage=at.coerceIn(items.indices),pageCount={items.size})
-                LaunchedEffect(pager){
-                    snapshotFlow{pager.settledPage}.collect{at=it}
-                }
-                LaunchedEffect(pager.isScrollInProgress){
-                    scrolling=pager.isScrollInProgress
-                    if(scrolling){restoreChrome=chrome;chrome=false;showLayouts=false}
-                    else if(restoreChrome){restoreChrome=false;if(metadataKey==null)chrome=true}
-                }
-                HorizontalPager(state=pager,modifier=Modifier.fillMaxSize(),
-                    userScrollEnabled=false,key={items[it].key}){index->
-                    val item=items[index]
-                    val thumbnail=preview(item)
-                    if(index==pager.settledPage)key(item.key){
-                        NexusImageSurface(item,Modifier.fillMaxSize(),preview=thumbnail,
-                            onTap={chrome=!chrome},
-                            onPageTap={fraction->
-                                val delta=NexusReaderPagePolicy.tapDelta(fraction,1f)
-                                if(delta==0)chrome=!chrome else {
-                                    chrome=false;metadataKey=null
-                                    navigationScope.launch{pager.scrollToPage((pager.currentPage+delta).coerceIn(items.indices))}
-                                }
-                            },
-                            onZoom={value->if(value)zoomed=item.key else if(zoomed==item.key)zoomed=null},
-                            onLongPress=activity?.let{owner->{NexusFileDetails.showRating(owner,item.uri,item.mime,item.title)}})
-                    }else if(thumbnail!=null){
-                        Image(thumbnail.asImageBitmap(),item.title,Modifier.fillMaxSize(),contentScale=ContentScale.Fit)
-                    }else{
-                        NexusPendingImage(item,Modifier.fillMaxSize())
-                    }
-                }
-            }else{
-                val list=rememberLazyListState(initialFirstVisibleItemIndex=at.coerceIn(items.indices))
-                // The first visible item may be a tiny remnant of the
-                // previous image. Track the item occupying the largest
-                // part of the viewport, including the metadata/rating target.
-                LaunchedEffect(list){
-                    snapshotFlow{
-                        val info=list.layoutInfo
-                        info.visibleItemsInfo.maxByOrNull{entry->
-                            (minOf(entry.offset+entry.size,info.viewportEndOffset)-
-                                maxOf(entry.offset,info.viewportStartOffset)).coerceAtLeast(0)
-                        }?.index?:list.firstVisibleItemIndex
-                    }.collect{at=it}
-                }
-                LaunchedEffect(list.isScrollInProgress){
-                    scrolling=list.isScrollInProgress
-                    if(scrolling){restoreChrome=chrome;chrome=false;showLayouts=false}
-                    else if(restoreChrome){restoreChrome=false;if(metadataKey==null)chrome=true}
-                }
-                // During a continuous fling do not repeatedly open complete
-                // originals for every image that briefly crosses the viewport.
-                // Keep the existing selected source until the next item settles.
-                var loadedKey by remember(mode){mutableStateOf(items.getOrNull(at)?.key)}
-                LaunchedEffect(at,list.isScrollInProgress,mode,items.getOrNull(at)?.key){
-                    if(list.isScrollInProgress)return@LaunchedEffect
-                    delay(150L)
-                    loadedKey=items.getOrNull(at)?.key
-                }
-                val horizontal=horizontalContinuous
-                val itemContent:@Composable (Int)->Unit={index->
-                    val item=items[index]
-                    val thumbnail=preview(item)
-                    val ratio=thumbnail?.let{it.width.toFloat()/it.height}?.coerceIn(0.2f,5f)?:0.82f
-                    val dimensions=if(horizontal)Modifier.fillMaxHeight().aspectRatio(ratio,matchHeightConstraintsFirst=true)
-                        else Modifier.fillMaxWidth().aspectRatio(ratio)
-                    if(loadedKey==item.key||zoomed==item.key){
-                        NexusImageSurface(item,dimensions,preview=thumbnail,onTap={chrome=!chrome},
-                            onZoom={value->if(value)zoomed=item.key else if(zoomed==item.key)zoomed=null},
-                            onLongPress=activity?.let{owner->{NexusFileDetails.showRating(owner,item.uri,item.mime,item.title)}})
-                    }else if(thumbnail!=null){
-                        Image(thumbnail.asImageBitmap(),item.title,dimensions.pointerInput(item.key){detectTapGestures(onTap={chrome=!chrome})},contentScale=ContentScale.Fit)
-                    }else NexusPendingImage(item,dimensions)
-                }
-                if(horizontal)LazyRow(state=list,modifier=Modifier.fillMaxSize(),userScrollEnabled=zoomed==null){
-                    items(items.size,key={items[it].key}){itemContent(it)}
-                }else LazyColumn(state=list,modifier=Modifier.fillMaxSize(),userScrollEnabled=zoomed==null){
-                    items(items.size,key={items[it].key}){itemContent(it)}
-                }
-            }
-                }
-                if(metadataItem!=null&&activity!=null&&!horizontal){
-                    NexusViewerMetadata(activity,metadataItem,Modifier.weight(.85f).fillMaxHeight(),false){metadataKey=null}
-                }
-            }
-            if(metadataItem!=null&&activity!=null&&horizontal){
+            if(metadataItem!=null&&activity!=null){
                 NexusViewerMetadata(activity,metadataItem,
-                    Modifier.fillMaxWidth().heightIn(max=(LocalConfiguration.current.screenHeightDp*.45f).dp),true){metadataKey=null}
+                    if(horizontal)Modifier.align(Alignment.BottomCenter).fillMaxWidth().heightIn(max=panelHeight)
+                    else Modifier.align(Alignment.CenterEnd).fillMaxHeight().width(panelWidth),
+                    horizontal){metadataKey=null}
             }
             if(chrome&&(loading||failed)&&at>=items.lastIndex-1){
-                Surface(modifier=Modifier.fillMaxWidth().padding(6.dp),
+                Surface(modifier=Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(6.dp),
                     color=NexusVisual.panel,shape=RoundedCornerShape(20.dp)){
                     if(failed)TextButton(onClick=onRetry){Text("Retry next page")}
                     else Row(Modifier.padding(12.dp),verticalAlignment=Alignment.CenterVertically){

@@ -14,6 +14,13 @@ class AsterionApplication:Application() {
     override fun onCreate() {
         super.onCreate()
         CrashDiagnostics.install(this)
+        if(Application.getProcessName()==packageName){
+            // Warm presentation metadata concurrently with the first real
+            // library query, not behind a second gallery loading screen.
+            kotlin.concurrent.thread(name="nexus-gallery-geometry",isDaemon=true){
+                runCatching{com.asterion.nexus.NexusGalleryRows.restore(applicationContext)}
+            }
+        }
         com.asterion.nexus.NexusArtworkOrganization.install(this)
         com.asterion.nexus.NexusArtworkCatalogBridge.install(this)
         if(Build.VERSION.SDK_INT>=28) {
