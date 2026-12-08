@@ -424,7 +424,7 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
                 menu.getMenu().add("Text size −").setOnMenuItemClickListener(item->{changeTextScale(-10);return true;});
                 menu.getMenu().add("Text size +").setOnMenuItemClickListener(item->{changeTextScale(10);return true;});
             }
-            if(mode==2&&NexusArchiveOperation.extractable(this,source))
+            if((mode==2||mode==5)&&NexusArchiveOperation.extractable(this,source))
                 menu.getMenu().add("Extract").setOnMenuItemClickListener(item->{NexusArchiveOperation.show(this,source,
                     heading.getText().toString(),getIntent().getType());return true;});
             if(canonicalSha!=null&&mode!=7&&current>=0)
@@ -477,9 +477,7 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
                 if(com.openlocal.office.core.FgTeraboxDocumentsProvider.AUTHORITY.equals(source.getAuthority())){
                     opened=NexusRarBook.scopedCloud(this,source);
                 }else if(NexusArchiveOperation.available(this,source)){
-                    NexusRegistry registry=new NexusRegistry(this);
-                    NexusRegistry.Item original=registry.find(source.getLastPathSegment());
-                    if(original==null)throw new IOException("CBR source verification failed");
+                    NexusRegistry.Item original=NexusLibraryProvider.selectedOriginal(this,source);
                     opened=NexusCloudRetention.openRar(this,original);
                 }else opened=NexusRarBook.scopedDocument(this,source);
                 if(readerClosed||Thread.currentThread().isInterrupted()){opened.close();return;}
@@ -502,7 +500,7 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
                 book=opened;
                 if(mode==2){
                     count=book.imageCount();
-                    if(count==0){archiveEntries=book.fileList();mode=5;count=(archiveEntries.length()+99)/100;}
+                    if(count==0){archiveEntries=book.fileList();mode=5;count=Math.max(1,(archiveEntries.length()+99)/100);}
                 }
                 else count=book.chapterCount();
             }
@@ -837,6 +835,7 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
                     runOnUiThread(()->showDecodedPage(bmp,index,generation,viewport));
                 } else if(mode==5){
                     StringBuilder listing=new StringBuilder("<html><meta name='viewport' content='width=device-width, initial-scale=1'><body style='padding:14px;font:16px sans-serif;overflow-wrap:anywhere'><h2>Archive contents</h2>");
+                    if(archiveEntries.length()==0)listing.append("<p>This archive is empty.</p>");
                     int end=Math.min(archiveEntries.length(),(index+1)*100);
                     for(int i=index*100;i<end;i++){
                         JSONObject entry=archiveEntries.getJSONObject(i);

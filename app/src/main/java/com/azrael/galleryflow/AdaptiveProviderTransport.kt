@@ -299,7 +299,7 @@ internal class AdaptiveProviderTransport(
         internal fun validProbeRange(end: Long, total: Long, received: Long, declared: Long, requested: Long): Boolean =
             requested > 0 && total > 0 && received > 0 && received <= requested &&
                 end == received - 1 && end < total &&
-                received == minOf(total, requested) && (declared < 0 || declared == received)
+                received <= minOf(total, requested) && (declared < 0 || declared == received)
 
         fun verifyFile(file: File, media: MediaRef) {
             if (file.length() <= 0L || media.expectedOriginalBytes?.let { it != file.length() } == true)

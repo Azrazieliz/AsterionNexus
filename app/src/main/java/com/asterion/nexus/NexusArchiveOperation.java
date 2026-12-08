@@ -30,17 +30,13 @@ public final class NexusArchiveOperation {
     }
     private static NexusRegistry.Item source(Context app,Uri uri,String name,String mime,AtomicBoolean cancelled)throws IOException{
         if(FgTeraboxDocumentsProvider.AUTHORITY.equals(uri.getAuthority())){
-            NexusRegistry registry=new NexusRegistry(app);
-            String known=NexusCloudIdentity.INSTANCE.known(app,uri);
-            NexusRegistry.Item item=known==null?null:registry.find(known);
+            NexusRegistry.Item item=NexusCloudIdentity.INSTANCE.verifiedSelectedItem(app,uri);
             if(item!=null)return item;
             return NexusCloudIdentity.INSTANCE.verify(app,uri,name,mime,
                 ()->cancelled.get()||Thread.currentThread().isInterrupted(),(done,total)->kotlin.Unit.INSTANCE);
         }
         if(!available(app,uri))throw new IOException("Verified archive unavailable");
-        NexusRegistry.Item item=new NexusRegistry(app).find(uri.getLastPathSegment());
-        if(item==null)throw new IOException("Verified archive unavailable");
-        return item;
+        return NexusLibraryProvider.selectedOriginal(app,uri);
     }
     private static void write(AtomicFile file,JSONObject value)throws IOException{
         FileOutputStream out=null;

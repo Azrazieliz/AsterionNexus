@@ -103,8 +103,7 @@ object NexusFileDetails {
             NexusCloudIdentity.selected(activity,uri,requireChecksum=false) else null
         val sha=if(uri.authority==activity.packageName+".library"&&
             uri.pathSegments.size==2&&uri.pathSegments[0]=="original"){
-            val item=registry.find(uri.lastPathSegment)
-                ?:throw IllegalStateException("Verified original unavailable")
+            val item=NexusLibraryProvider.selectedOriginal(activity,uri)
             item.sha256
         }else if(remote!=null){
             NexusCloudIdentity.knownForSelected(activity,uri,remote)

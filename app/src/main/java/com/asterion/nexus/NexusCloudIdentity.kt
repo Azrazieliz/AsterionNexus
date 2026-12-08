@@ -56,6 +56,21 @@ object NexusCloudIdentity{
     fun known(context:Context,uri:Uri):String?=
         knownForSelected(context,uri,selected(context,uri,requireChecksum=false))
 
+    /** A verified cloud operation must retain the actual selected account and
+     * remote object, even when another catalogue row has the same SHA-256. */
+    fun verifiedSelectedItem(context:Context,uri:Uri):NexusRegistry.Item?{
+        val remote=selected(context,uri,requireChecksum=false)
+        if(remote.md5.isEmpty())return null
+        val registry=NexusRegistry(context)
+        val item=registry.findSourceIdentity("cloud-verified",remote.account,
+            "terabox:${remote.account}:${remote.fsId}")?:return null
+        val proof=registry.exactVerifiedCloudLocation(item)?:return null
+        if(proof.account!=remote.account||proof.fsId!=remote.fsId||proof.path!=remote.path||
+            proof.length!=remote.bytes||proof.md5!=remote.md5)return null
+        FgTeraboxClient.forScope(context,remote.account).requireScope(remote.account)
+        return item
+    }
+
     /** Reuse one live selection receipt. Do not repeat filemetas solely
      * to discover a previously verified SHA. A local-content comparison
      * still performs its existing independent final revision check. */

@@ -17,18 +17,27 @@ public final class NexusLibraryProvider extends ContentProvider {
         if(uri==null||uri.getPathSegments().size()!=2)
             throw new IllegalArgumentException("Invalid library URI");
         String kind=uri.getPathSegments().get(0);
-        String sha;
         if("grant".equals(kind)){
             if(uri.getEncodedQuery()!=null||uri.getFragment()!=null)throw new IllegalArgumentException("Invalid grant URI");
             return NexusPartnerBridge.grantedItem(getContext(),uri.getLastPathSegment(),android.os.Binder.getCallingUid());
         }
-        if("original".equals(kind))sha=uri.getLastPathSegment();
-        else throw new IllegalArgumentException("Invalid library URI");
-        NexusRegistry registry=new NexusRegistry(getContext());
+        return selectedOriginal(getContext(),uri);
+    }
+
+    /** Resolve the exact user-selected catalogue row. Never substitute another
+     * account or location for a stale selection. Hash-only legacy links retain
+     * their existing content-addressed meaning. */
+    static NexusRegistry.Item selectedOriginal(android.content.Context context,Uri uri){
+        if(uri==null||!(context.getPackageName()+".library").equals(uri.getAuthority())||
+            uri.getPathSegments().size()!=2||!"original".equals(uri.getPathSegments().get(0))||
+            uri.getFragment()!=null)
+            throw new IllegalArgumentException("Invalid library original URI");
+        String sha=uri.getLastPathSegment();
+        NexusRegistry registry=new NexusRegistry(context);
         String location=uri.getQueryParameter("location");
         NexusRegistry.Item item;
         if(location!=null){
-            if(!"original".equals(kind)||!location.matches("[1-9][0-9]{0,18}"))
+            if(uri.getQueryParameters("location").size()!=1||!location.matches("[1-9][0-9]{0,18}"))
                 throw new IllegalArgumentException("Invalid selected location");
             try{item=registry.findLocation(Long.parseLong(location),sha);}
             catch(NumberFormatException invalid){throw new IllegalArgumentException("Invalid selected location",invalid);}
