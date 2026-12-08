@@ -133,7 +133,8 @@ internal class AdaptiveGalleryAdapter(private val context: Context) : SourceAdap
                 expectedOriginalHeight=original.height,expectedOriginalBytes=original.expectedBytes,
                 publicationArea=area)
         }
-        return meta to media
+        return meta to if(area=="COMICS"&&album.recipe.kind==MediaKind.IMAGE)
+            listOf(GalleryIllustratedSelection.compose(meta,media)) else media
     }
 
     private fun engine(seed:String,checkpoint:()->Boolean,area:String?)=AdaptiveProviderEngine(
