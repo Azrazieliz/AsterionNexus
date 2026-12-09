@@ -1,0 +1,29 @@
+#!/usr/bin/env python3
+"""Source-only assertions for the exact shared native retained export bridge."""
+from pathlib import Path
+import json
+import unittest
+
+ROOT = Path(__file__).resolve().parents[1]
+class NativeRuntimeIntegration(unittest.TestCase):
+    def test_retained_export_is_bound_to_explicit_current_document(self):
+        source = (ROOT / "app/src/main/java/com/asterion/nexus/NexusNativeAsterionActivity.kt").read_text()
+        self.assertIn("surface.setOutputPicker", source)
+        self.assertIn("Intent.ACTION_CREATE_DOCUMENT", source)
+        self.assertIn("choice.surface!==view", source)
+        self.assertIn("Intent.FLAG_GRANT_WRITE_URI_PERMISSION", source)
+        self.assertIn("uri==source||uri in dependencyUris", source)
+        self.assertIn("choice.selection.selected(uri)", source)
+        self.assertIn("inputSelection=null;outputChoice=null", source)
+
+    def test_contract_retains_source_only_boundary(self):
+        contract = json.loads((ROOT / "spec/nexus-corpus-contract.v1.json").read_text())
+        self.assertEqual(contract["reviewedConsumer"]["nexusPinnedRuntime"], "1682607deec030a3fd6dbe8dabcad02765bf2fdc")
+        self.assertIn("source candidate only", contract["reviewedConsumer"]["runtimeStatus"])
+        script = (ROOT / "scripts/build_asterion_runtime.sh").read_text()
+        self.assertIn("ASTERION_QAIRT_LOCAL_LICENSE_ACK", script)
+        self.assertNotIn("rustup target add", script)
+        self.assertNotIn("sdkmanager", script)
+
+if __name__ == "__main__":
+    unittest.main()

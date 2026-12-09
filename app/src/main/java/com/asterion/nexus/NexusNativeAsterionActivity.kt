@@ -31,6 +31,8 @@ class NexusNativeAsterionActivity:Activity(){
     private var signal:CancellationSignal?=null
     private var view:PackageView?=null
     private var inputSelection:PackageView.InputSelection?=null
+    private data class OutputChoice(val surface:PackageView,val selection:PackageView.OutputSelection)
+    private var outputChoice:OutputChoice?=null
     private lateinit var source:Uri
     private lateinit var panel:LinearLayout
     private lateinit var status:TextView
@@ -43,6 +45,7 @@ class NexusNativeAsterionActivity:Activity(){
     private val trustRequest=821
     private val mediaRequest=822
     private val dependencyRequest=823
+    private val outputRequest=824
 
     override fun onCreate(state:Bundle?){
         super.onCreate(state)
@@ -104,7 +107,7 @@ class NexusNativeAsterionActivity:Activity(){
     }
 
     private fun releaseView(){
-        inputSelection=null
+        inputSelection=null;outputChoice=null
         view?.close();view=null
         panel.removeAllViews()
     }
@@ -150,7 +153,7 @@ class NexusNativeAsterionActivity:Activity(){
     private fun attach(session:NexusNativeDocumentSession){
         val surface=PackageView(this,session.runtime)
         surface.setInputPicker{types,multiple,selection->
-            if(!disposed.get()&&!busy){
+            if(!disposed.get()&&!busy&&view===surface&&outputChoice==null&&inputSelection==null){
                 inputSelection=selection
                 val picker=Intent(Intent.ACTION_OPEN_DOCUMENT)
                     .setType(if(types.size==1)types[0] else "*/*")
@@ -161,6 +164,23 @@ class NexusNativeAsterionActivity:Activity(){
                 startActivityForResult(picker,mediaRequest)
             }
         }
+        // The shared WP09 retained-result pane supplies the actual admitted
+        // MIME and filename, streams native export ranges and verifies the
+        // destination. Nexus only acquires the explicit Android write grant.
+        surface.setOutputPicker{mime,name,selection->
+            if(!disposed.get()&&!busy&&view===surface&&outputChoice==null&&inputSelection==null){
+                outputChoice=OutputChoice(surface,selection)
+                try{
+                    startActivityForResult(Intent(Intent.ACTION_CREATE_DOCUMENT)
+                        .setType(mime).addCategory(Intent.CATEGORY_OPENABLE)
+                        .putExtra(Intent.EXTRA_TITLE,name)
+                        .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION),outputRequest)
+                }catch(e:Exception){
+                    outputChoice=null
+                    status.text=e.message?:"No authorized export destination picker"
+                }
+            }
+        }
         view=surface
         panel.addView(surface,LinearLayout.LayoutParams(-1,-1))
     }
@@ -168,6 +188,21 @@ class NexusNativeAsterionActivity:Activity(){
     @Deprecated("Android document picker")
     override fun onActivityResult(requestCode:Int,resultCode:Int,data:Intent?){
         super.onActivityResult(requestCode,resultCode,data)
+        if(requestCode==outputRequest){
+            val choice=outputChoice;outputChoice=null
+            if(resultCode!=RESULT_OK||choice==null||choice.surface!==view||busy||disposed.get())return
+            val uri=data?.data
+            if(uri==null||uri.scheme!="content"||
+                data.flags and Intent.FLAG_GRANT_WRITE_URI_PERMISSION==0||
+                uri==source||uri in dependencyUris){
+                status.text="Export rejected: select a new explicitly writable document, not a source or dependency."
+                return
+            }
+            // Never provide a path or write authorization to an original.
+            // The upstream export must verify its actual destination bytes.
+            choice.selection.selected(uri)
+            return
+        }
         if(requestCode==dependencyRequest){
             if(resultCode!=RESULT_OK||data==null||busy||compute||disposed.get())return
             val selected=linkedSetOf<Uri>()

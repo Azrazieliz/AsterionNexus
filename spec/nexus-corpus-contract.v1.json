@@ -4,12 +4,14 @@
   "completeContractAdmission": false,
   "reviewedConsumer": {
     "repository": "Azrazieliz/.asterion",
-    "branch": "implementation/checkpoint19-code-only",
-    "latestInspected": "f77330ead926913364b229fb76b39750e62662af",
+    "branch": "implementation/checkpoint19-wp09-integration",
+    "latestInspected": "1682607deec030a3fd6dbe8dabcad02765bf2fdc",
     "firstContractInspected": "f5a66222c04f5e8526db542a8b15c7dee50e6efb",
     "readOnly": true,
-    "nexusPinnedRuntime": "f77330ead926913364b229fb76b39750e62662af",
-    "architectureReconciliationIssue": "https://github.com/Azrazieliz/.asterion/issues/2"
+    "nexusPinnedRuntime": "1682607deec030a3fd6dbe8dabcad02765bf2fdc",
+    "architectureReconciliationIssue": "https://github.com/Azrazieliz/.asterion/issues/2",
+    "previousNexusPinnedRuntime": "a198698bc555e6103b27a4c0e6107b3eccbe9b75",
+    "runtimeStatus": "integrated source candidate only; upstream WP04 and qualification open; known registry-all, child-library, mutable-URI and other native boundaries remain incomplete"
   },
   "authority": {
     "endpoint": "content://${applicationId}.corpus",

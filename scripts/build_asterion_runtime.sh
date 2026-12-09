@@ -22,9 +22,19 @@ git -C "$source_dir" diff --quiet "$expected" -- native
 # pretend an unqualified CPU fallback is the required phone backend.
 if grep -q 'QNN_SDK_ROOT' "$source_dir/native/android/build.sh"; then
     : "${QNN_SDK_ROOT:?Set QNN_SDK_ROOT to the licensed installed QAIRT SDK}"
-    : "${QNN_DSP_LIB_DIR:?Set QNN_DSP_LIB_DIR to the actual target HTP skeleton directory}"
     test -d "$QNN_SDK_ROOT/include/QNN"
-    test -d "$QNN_DSP_LIB_DIR"
+    if grep -q 'package_qairt.py' "$source_dir/native/android/build.sh"; then
+        # The integrated runtime owns exact QAIRT selection and its ELF/
+        # asset receipt. No host bypass, old skeleton override, or automatic
+        # acceptance of the local SDK packaging license.
+        test -f "$source_dir/native/android/package_qairt.py"
+        : "${ASTERION_QAIRT_LOCAL_LICENSE_ACK:?Explicitly acknowledge the licensed local QAIRT packaging terms}"
+        test "$ASTERION_QAIRT_LOCAL_LICENSE_ACK" = 1
+        command -v python3 >/dev/null
+    else
+        : "${QNN_DSP_LIB_DIR:?Set QNN_DSP_LIB_DIR to the actual target HTP skeleton directory}"
+        test -d "$QNN_DSP_LIB_DIR"
+    fi
 fi
 
 sdk=${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}
@@ -35,14 +45,19 @@ test -n "$sdk" || { echo 'Set ANDROID_HOME to build the shared Asterion runtime'
 export ANDROID_NDK_HOME=${NEXUS_ANDROID_NDK_HOME:-"$sdk/ndk/26.3.11579264"}
 export ANDROID_JAR="$sdk/platforms/android-36/android.jar"
 if [[ ! -d "$ANDROID_NDK_HOME/toolchains/llvm" ]]; then
-    "$sdk/cmdline-tools/latest/bin/sdkmanager" "ndk;26.3.11579264"
+    echo 'Install the authorized Android NDK locally before a qualified build' >&2
+    exit 2
 fi
 test -f "$ANDROID_JAR"
 case "$(uname -s)" in
     Darwin*) export ANDROID_NDK_HOST=darwin-x86_64 ;;
     MINGW*|MSYS*) export ANDROID_NDK_HOST=windows-x86_64 ;;
 esac
-rustup target add aarch64-linux-android x86_64-linux-android
+# Do not install a different toolchain as a side effect of the build.
+for target in aarch64-linux-android x86_64-linux-android; do
+    target_dir=$(rustc --target "$target" --print target-libdir)
+    test -d "$target_dir" || { echo "Install the local Rust target $target first" >&2; exit 2; }
+done
 mkdir -p "$output"
 export CARGO_TARGET_DIR="$(cd "$output" && pwd)/cargo"
 bash "$source_dir/native/android/build.sh" "$output" arm64-v8a x86_64
