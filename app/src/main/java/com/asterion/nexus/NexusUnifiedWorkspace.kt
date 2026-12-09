@@ -191,6 +191,7 @@ fun NexusWorkspace(
     section:String,
     onOpen:(Uri,String,String,Int)->Unit,
     onLibraryRefresh:()->Unit,
+    onSearchFolder:(Uri?,String,String)->Unit={_,_,_->},
     onCoreRoute:(String)->Unit
 ){
     when(section){
@@ -199,7 +200,7 @@ fun NexusWorkspace(
         "Suggestions"->NexusAcquisitionCatalog(true,onLibraryRefresh)
         "Indexed sources"->NexusAcquisitionCatalog(false,onLibraryRefresh,"ALL")
         "Creators"->NexusAcquisitionModule(AcquisitionModule.Sources)
-        "Search"->NexusUnifiedSearch(onLibraryRefresh)
+        "Search"->NexusUnifiedSearch(onLibraryRefresh,onOpen,onSearchFolder)
         "Transfers"->NexusUnifiedTransfers()
         "Asterion Bridges"->NexusPartnerPane()
         "Cloud"->NexusUnifiedCloud(onOpen,onLibraryRefresh)
@@ -416,12 +417,18 @@ private fun NexusCombinedReview(onCoreRoute:(String)->Unit,showFilesInitially:Bo
 
 @Composable
 private fun NexusUnifiedSearch(
-    onLibraryRefresh:()->Unit
+    onLibraryRefresh:()->Unit,
+    onOpen:(Uri,String,String,Int)->Unit,
+    onSearchFolder:(Uri?,String,String)->Unit
 ){
     val ctx=LocalContext.current
     val scope=rememberCoroutineScope()
     var term by rememberSaveable{mutableStateOf("")}
     var onlineMode by rememberSaveable{mutableStateOf(0)}
+    var searchScope by rememberSaveable{mutableStateOf("Library")}
+    var submittedPrivate by rememberSaveable{mutableStateOf("")}
+    var privateRequest by rememberSaveable{mutableIntStateOf(0)}
+    var resultPane by rememberSaveable{mutableStateOf("Library")}
     var status by remember{mutableStateOf("")}
     var loading by remember{mutableStateOf(false)}
     var hits by remember{mutableStateOf<List<NexusUnifiedEntry>>(emptyList())}
@@ -707,11 +714,28 @@ private fun NexusUnifiedSearch(
         }
     }
     fun invalidateSearch(){
+        submittedPrivate=""
         generation.incrementAndGet();activeSearch?.cancel();loading=false;hits=emptyList();providerErrors=emptyList();coverageByPage=emptyMap();routePages=emptyMap();autoContinue=false;providerCount=0
         providerCursor = null
         providerSource = null
         providerVisited = emptySet()
         moreOnline=false;nextPageFailed=false;providerFilter="";creatorFilter="";completedQuery="";completedMode=-1;status=""
+    }
+    fun submit(){
+        val query=term.trim()
+        if(query.length !in 2..180 && searchScope!="Public providers"){
+            status="Enter 2–180 characters for Library search";return
+        }
+        if(searchScope!="Public providers"){
+            submittedPrivate=query;privateRequest++
+            resultPane="Library";status=""
+        }
+        if(searchScope!="Library"){
+            if(searchScope=="Public providers")resultPane="Public"
+            // This branch is reached only by a user-submitted query with
+            // an explicitly selected public search scope.
+            execute()
+        }
     }
     if(openedSource!=null){
         val source=openedSource!!
@@ -740,14 +764,23 @@ private fun NexusUnifiedSearch(
             (creatorFilter.isBlank()||creatorFilter in it.creators)
     }
     Column(Modifier.fillMaxSize()){
+        Row(Modifier.fillMaxWidth().padding(horizontal=6.dp),horizontalArrangement=Arrangement.spacedBy(4.dp)){
+            listOf("Library","Public providers","Both").forEach{choice->
+                FilterChip(selected=searchScope==choice,onClick={
+                    if(searchScope!=choice){invalidateSearch();searchScope=choice;resultPane=if(choice=="Public providers")"Public" else "Library"}
+                },label={Text(choice,fontSize=12.sp)})
+            }
+        }
+        if(searchScope!="Library")Text("Submitting this query sends the entered text to online providers.",
+            color=C_MUTED,fontSize=11.sp,modifier=Modifier.padding(horizontal=10.dp))
         Row(Modifier.fillMaxWidth().padding(horizontal=5.dp,vertical=2.dp),verticalAlignment=Alignment.CenterVertically){
             OutlinedTextField(value=term,onValueChange={if(it!=term){term=it;invalidateSearch()}},singleLine=true,
-                placeholder={Text("Search or enter a provider URL",color=C_MUTED)},modifier=Modifier.weight(1f),
+                placeholder={Text(if(searchScope=="Library")"Search Library" else "Search or enter a provider URL",color=C_MUTED)},modifier=Modifier.weight(1f),
                 shape=RoundedCornerShape(24.dp),keyboardOptions=KeyboardOptions(imeAction=ImeAction.Search),
-                keyboardActions=KeyboardActions(onSearch={if(!loading){focus.clearFocus();execute()}}),
+                keyboardActions=KeyboardActions(onSearch={if(!loading){focus.clearFocus();submit()}}),
                 trailingIcon={Row(verticalAlignment=Alignment.CenterVertically){
-                    Box{
-                        NexusFloatingAction("Filter","Search type and filters"){modesOpen=true}
+                    if(searchScope!="Library")Box{
+                        NexusFloatingAction("Filter","Public search type and filters"){modesOpen=true}
                         DropdownMenu(expanded=modesOpen,onDismissRequest={modesOpen=false}){
                             modes.forEach{(mode,label)->DropdownMenuItem(text={Text(label)},onClick={
                                 if(onlineMode!=mode){onlineMode=mode;invalidateSearch()};modesOpen=false
@@ -767,9 +800,14 @@ private fun NexusUnifiedSearch(
                     }
                     NexusFloatingAction(if(loading)"Close" else "Search",if(loading)"Stop search" else "Search"){
                         if(loading){generation.incrementAndGet();activeSearch?.cancel();loading=false;status="Search stopped"}
-                        else{focus.clearFocus();execute()}
+                        else{focus.clearFocus();submit()}
                     }
                 }})
+        }
+        if(searchScope=="Both")Row(Modifier.fillMaxWidth().padding(horizontal=6.dp)){
+            FilterChip(selected=resultPane=="Library",onClick={resultPane="Library"},label={Text("Library results")})
+            Spacer(Modifier.width(6.dp))
+            FilterChip(selected=resultPane=="Public",onClick={resultPane="Public"},label={Text("Public results")})
         }
         if(loading)LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp))
         if(status.isNotBlank() || acquisitionStatus.isNotBlank()){
@@ -781,6 +819,21 @@ private fun NexusUnifiedSearch(
                 if(providerCount>0||providerErrors.isNotEmpty())TextButton(onClick={diagnostics=true}){Text("Sources")}
             }
         }
+        // Keep private searches composed in Both mode while the public
+        // result pane is selected; they share no result or network payload.
+        if(searchScope!="Public providers"&&submittedPrivate.isNotBlank()){
+            val visible=resultPane=="Library"
+            Box(if(visible)Modifier.weight(1f).fillMaxWidth() else Modifier.size(0.dp)){
+                key(submittedPrivate,privateRequest){
+                    NexusFederatedLibraryResults(submittedPrivate,onOpen,onSearchFolder)
+                }
+            }
+        }else if(searchScope=="Library"){
+            Box(Modifier.weight(1f).fillMaxWidth(),contentAlignment=Alignment.Center){
+                Text("Search connected Library sources",color=C_MUTED)
+            }
+        }
+        if(searchScope!="Library"&&resultPane=="Public"){
         val resultGrid=rememberLazyStaggeredGridState()
         val lastResult by remember{derivedStateOf{resultGrid.layoutInfo.visibleItemsInfo.lastOrNull()?.index?:-1}}
         LaunchedEffect(lastResult,shown.size,loading,moreOnline,nextPageFailed,autoContinue){
@@ -809,6 +862,7 @@ private fun NexusUnifiedSearch(
                     Text(if(loading)"Loading…" else if(nextPageFailed)"Retry next page" else "More results")
                 }
             }
+        }
         }
     }
     if(diagnostics)AlertDialog(onDismissRequest={diagnostics=false},title={Text("Search sources")},

@@ -1,0 +1,297 @@
+package com.asterion.nexus
+
+import android.content.Context
+import android.net.Uri
+import android.os.Handler
+import android.os.Looper
+import android.provider.DocumentsContract
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.openlocal.office.core.FgSearchIndex
+import com.openlocal.office.core.FgTeraboxClient
+import com.openlocal.office.core.FgTeraboxDocumentsProvider
+import kotlinx.coroutines.*
+import org.json.JSONObject
+
+/** Operational metadata/text search, separate from native semantic recognition.
+ * Every source owns its cursor and its failure; private results never enter
+ * the public search engine or its saved discovery seeds. */
+internal object NexusFederationPolicy {
+    fun nextOffset(offset:Int,count:Int,more:Boolean):Int?{
+        require(offset>=0&&count>=0)
+        if(!more)return null
+        require(count>0){"Source page did not advance"}
+        return Math.addExact(offset,count)
+    }
+    fun sameSnapshot(expectedGeneration:Int,expectedCount:Long,generation:Int,count:Long,mutable:Boolean):Boolean=
+        expectedGeneration==generation&&(!mutable||expectedCount==count)
+}
+private data class LibraryHit(
+    val key:String,val name:String,val mime:String,val bytes:Long,val modified:Long,
+    val detail:String,val open:suspend ()->Unit
+)
+
+private class LocalSearchPages(private val taskScope:CoroutineScope,
+    private val load:(Int)->Pair<List<LibraryHit>,Int?>){
+    var rows by mutableStateOf<List<LibraryHit>>(emptyList());private set
+    var next by mutableStateOf<Int?>(0);private set
+    var busy by mutableStateOf(false);private set
+    var problem by mutableStateOf("");private set
+    private var work:Job?=null
+    fun page(reset:Boolean=false){
+        if(busy)return
+        val offset=if(reset)0 else next?:return
+        busy=true;problem=""
+        work=taskScope.launch{
+            try{
+                val (incoming,following)=runInterruptible(Dispatchers.IO){load(offset)}
+                rows=(if(reset)incoming else rows+incoming).distinctBy{it.key}
+                next=following
+            }catch(e:CancellationException){throw e}
+            catch(e:Exception){problem=e.message?:"Search unavailable"}
+            finally{busy=false}
+        }
+    }
+    fun close(){work?.cancel()}
+}
+
+private class DeviceSearchPages(private val context:Context,val root:Uri,
+    private val query:String,private val openFile:(Uri,String,String,Int)->Unit,
+    private val openFolder:(Uri?,String,String)->Unit):FgSearchIndex.Listener,AutoCloseable {
+    private val main=Handler(Looper.getMainLooper())
+    private val index=FgSearchIndex(context,this)
+    private var closed=false
+    private var token=0
+    private var generation=-1
+    private var seen=-1L
+    private var loadedOffset=0
+    var rows by mutableStateOf<List<LibraryHit>>(emptyList());private set
+    var next by mutableStateOf<Int?>(0);private set
+    var busy by mutableStateOf(false);private set
+    var building by mutableStateOf(true);private set
+    var problem by mutableStateOf("");private set
+    private var refreshPending=false
+    val label=runCatching{DocumentsContract.getTreeDocumentId(root).substringAfterLast('/').substringAfterLast(':')}.getOrDefault("Device folder").ifBlank{"Device folder"}
+    fun page(reset:Boolean=false){
+        if(closed||busy)return
+        val offset=if(reset)0 else next?:return
+        if(root !in NexusSourceRegistry(context).roots()){
+            rows=emptyList();next=null;problem="Folder access revoked";building=false;return
+        }
+        busy=true;problem=""
+        index.search(root,query,"all",offset,++token)
+    }
+    fun refresh(){
+        if(closed||busy)return
+        index.ensure(root,true);page(true)
+    }
+    override fun onResult(json:String){
+        main.post{
+            if(closed)return@post
+            val result=runCatching{JSONObject(json)}.getOrNull()?:return@post
+            if(result.optInt("token",-1)!=token||result.optString("root")!=root.toString())return@post
+            busy=false
+            if(root !in NexusSourceRegistry(context).roots()){
+                rows=emptyList();next=null;problem="Folder access revoked";building=false;return@post
+            }
+            problem=result.optString("error")
+            if(!result.has("hasMore")){
+                if(problem.isBlank())problem="Source query failed"
+                return@post
+            }
+            val offset=result.optInt("offset")
+            val gen=result.optInt("generation")
+            val count=result.optLong("indexed")
+            building=result.optBoolean("building")
+            if(offset>0&&!NexusFederationPolicy.sameSnapshot(generation,seen,gen,count,result.optInt("active_generation")==0)){
+                problem="Folder catalogue changed · refresh results";return@post
+            }
+            val items=result.optJSONArray("items")?:org.json.JSONArray()
+            try{
+                val incoming=(0 until items.length()).map{i->
+                    val row=items.getJSONObject(i)
+                    val id=row.getString("id")
+                    val uri=DocumentsContract.buildDocumentUriUsingTree(root,id)
+                    val name=row.getString("name")
+                    val mime=row.optString("mime","application/octet-stream")
+                    val size=row.optLong("size",-1)
+                    val modified=row.optLong("modified",0)
+                    val folder=row.optBoolean("folder")
+                    LibraryHit(uri.toString()+":"+modified+":"+size,name,mime,size,modified,row.optString("searchPath")){
+                        val exact=runInterruptible(Dispatchers.IO){
+                            require(root in NexusSourceRegistry(context).roots()){"Folder access revoked"}
+                            val fields=arrayOf(DocumentsContract.Document.COLUMN_DOCUMENT_ID,DocumentsContract.Document.COLUMN_MIME_TYPE,
+                                DocumentsContract.Document.COLUMN_SIZE,DocumentsContract.Document.COLUMN_LAST_MODIFIED)
+                            context.contentResolver.query(uri,fields,null,null,null)?.use{c->
+                                check(c.moveToFirst()&&c.getString(0)==id&&c.getString(1)==mime){"Selected original changed"}
+                                if(!folder&&size>=0)check(!c.isNull(2)&&c.getLong(2)==size){"Selected original size changed"}
+                                if(!folder&&modified>0)check(!c.isNull(3)&&c.getLong(3)==modified){"Selected original version changed"}
+                            }?:error("Selected original unavailable")
+                            require(root in NexusSourceRegistry(context).roots()){"Folder access revoked"}
+                            uri
+                        }
+                        if(folder)openFolder(root,id,name)else openFile(exact,mime,name,-1)
+                    }
+                }
+                if(offset>0)NexusFolderViewPolicy.requireDisjoint(rows.map{it.key},incoming.map{it.key})
+                val following=NexusFederationPolicy.nextOffset(offset,items.length(),result.optBoolean("hasMore"))
+                rows=if(offset==0)incoming else rows+incoming
+                next=following;generation=gen;seen=count;loadedOffset=offset
+            }catch(e:Exception){problem=e.message?:"Source page unavailable"}
+            if(refreshPending&&loadedOffset==0){refreshPending=false;page(true)}
+        }
+    }
+    override fun onProgress(json:String){
+        main.post{
+            if(closed)return@post
+            val state=runCatching{JSONObject(json)}.getOrNull()?:return@post
+            if(state.optString("root")!=root.toString())return@post
+            val wasBuilding=building
+            building=state.optBoolean("building")
+            if(state.optString("error").isNotBlank())problem=state.optString("error")
+            if(wasBuilding&&!building){
+                if(loadedOffset>0)problem="Folder catalogue updated · refresh results"
+                else if(busy)refreshPending=true else page(true)
+            }
+        }
+    }
+    override fun close(){closed=true;index.close()}
+}
+
+@Composable
+internal fun NexusFederatedLibraryResults(query:String,onOpen:(Uri,String,String,Int)->Unit,
+    onFolder:(Uri?,String,String)->Unit){
+    val context=LocalContext.current.applicationContext
+    val tasks=rememberCoroutineScope()
+    val open by rememberUpdatedState(onOpen)
+    val folder by rememberUpdatedState(onFolder)
+    var accounts by remember{mutableStateOf(emptyList<FgTeraboxClient.Account>())}
+    var roots by remember{mutableStateOf(emptyList<Uri>())}
+    var sourceError by remember{mutableStateOf("")}
+    var opening by remember{mutableStateOf(false)}
+    var openError by remember{mutableStateOf("")}
+    var sourceFilter by rememberSaveable{mutableStateOf("All sources")}
+    var menu by remember{mutableStateOf(false)}
+    val lifecycle=androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
+    var epoch by remember{mutableIntStateOf(0)}
+    DisposableEffect(lifecycle){
+        val observer=androidx.lifecycle.LifecycleEventObserver{_,event->
+            if(event==androidx.lifecycle.Lifecycle.Event.ON_RESUME)epoch++
+        }
+        lifecycle.addObserver(observer);onDispose{lifecycle.removeObserver(observer)}
+    }
+    LaunchedEffect(epoch){
+        try{
+            val sources=runInterruptible(Dispatchers.IO){
+                FgTeraboxClient.accounts(context) to NexusSourceRegistry(context).roots()
+                    .filter{it.authority!=FgTeraboxDocumentsProvider.AUTHORITY}
+            }
+            accounts=sources.first;roots=sources.second;sourceError=""
+        }catch(e:CancellationException){throw e}
+        catch(e:Exception){sourceError="Unable to enumerate connected sources"}
+    }
+    val local=remember(query){
+        LocalSearchPages(tasks){offset->
+            val items=NexusRegistry(context).searchDevicePage(query,offset,64,"All")
+            items.map{item->
+                LibraryHit("registry:"+item.locationId+":"+item.sha256,item.displayName,item.mime,item.length,0,"Registered original"){
+                    val uri=runInterruptible(Dispatchers.IO){
+                        val current=NexusRegistry(context).findLocation(item.locationId,item.sha256)
+                        check(current!=null){"Selected registered location changed"}
+                        NexusLibraryProvider.uriFor(context,item.sha256)
+                    }
+                    open(uri,item.mime,item.displayName,-1)
+                }
+            } to NexusFederationPolicy.nextOffset(offset,items.size,items.size==64)
+        }
+    }
+    val texts=remember(query){
+        LocalSearchPages(tasks){offset->
+            val matches=NexusBookIndex(context).searchPage(query,offset,64)
+            val registry=NexusRegistry(context)
+            matches.mapNotNull{hit->registry.find(hit.sha256)?.let{item->
+                LibraryHit("text:"+hit.sha256+":"+hit.chapter,item.displayName,item.mime,item.length,0,
+                    "Chapter "+(hit.chapter+1)+" · "+hit.excerpt){
+                    val uri=runInterruptible(Dispatchers.IO){
+                        check(NexusRegistry(context).find(hit.sha256)!=null){"Selected original unavailable"}
+                        NexusLibraryProvider.uriFor(context,hit.sha256)
+                    }
+                    open(uri,item.mime,item.displayName,hit.chapter)
+                }
+            }} to NexusFederationPolicy.nextOffset(offset,matches.size,matches.size==64)
+        }
+    }
+    DisposableEffect(local,texts){local.page();texts.page();onDispose{local.close();texts.close()}}
+    val devices=remember(roots,query){roots.map{root->DeviceSearchPages(context,root,query,
+        {u,m,n,p->open(u,m,n,p)},{r,i,n->folder(r,i,n)})}}
+    DisposableEffect(devices){devices.forEach{it.page()};onDispose{devices.forEach{it.close()}}}
+    var cloudRetry by remember{mutableIntStateOf(0)}
+    val clouds=remember(accounts.map{it.scope},query,cloudRetry){
+        accounts.mapNotNull{account->runCatching{ScopedFolderSearch(context,account,"All")}.getOrNull()}
+    }
+    DisposableEffect(clouds){clouds.forEach{it.search(query)};onDispose{clouds.forEach{it.close()}}}
+    val choices=listOf("All sources","Registered originals","Book text","Device folders","TeraBox")
+    fun choose(hit:LibraryHit){
+        if(opening)return
+        opening=true;openError=""
+        tasks.launch{
+            try{hit.open()}catch(e:CancellationException){throw e}
+            catch(e:Exception){openError=e.message?:"Selected original unavailable"}
+            finally{opening=false}
+        }
+    }
+    fun cloudHit(match:FolderMatch)=LibraryHit("cloud:"+match.version,match.name,match.mime,match.size,match.modified,match.parent){
+        runInterruptible(Dispatchers.IO){FgTeraboxClient.forScope(context,match.account.scope).requireScope(match.account.scope)}
+        if(match.directory)folder(null,match.account.scope,match.path)
+        else open(match.uri,match.mime,match.name,-1)
+    }
+    Column(Modifier.fillMaxSize()){
+        Row(Modifier.fillMaxWidth().padding(horizontal=8.dp),verticalAlignment=Alignment.CenterVertically){
+            Box{
+                TextButton(onClick={menu=true}){Text(sourceFilter)}
+                DropdownMenu(menu,{menu=false}){choices.forEach{choice->DropdownMenuItem(text={Text(choice)},onClick={sourceFilter=choice;menu=false})}}
+            }
+            Text((local.rows.size+texts.rows.size+devices.sumOf{it.rows.size}+clouds.sumOf{it.rows.size}).toString()+" matches loaded",
+                fontSize=12.sp,color=NexusVisual.muted,modifier=Modifier.weight(1f))
+            TextButton(onClick={epoch++;local.page(true);texts.page(true);devices.forEach{it.refresh()};clouds.forEach{it.refreshCatalogue()};if(clouds.size!=accounts.size)cloudRetry++}){Text("Refresh")}
+        }
+        if(sourceError.isNotBlank()||openError.isNotBlank())Text(listOf(sourceError,openError).filter{it.isNotBlank()}.joinToString(" · "),color=MaterialTheme.colorScheme.error,modifier=Modifier.padding(8.dp))
+        if(opening)LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp))
+        LazyColumn(Modifier.weight(1f).fillMaxWidth(),contentPadding=PaddingValues(start=6.dp,end=6.dp,bottom=72.dp)){
+            fun visible(group:String)=sourceFilter=="All sources"||sourceFilter==group
+            fun androidx.compose.foundation.lazy.LazyListScope.group(id:String,label:String,hits:List<LibraryHit>,busy:Boolean,
+                pending:Boolean,error:String,more:Boolean,loadMore:()->Unit,retry:()->Unit){
+                item(key="heading:"+id){
+                    Column(Modifier.fillMaxWidth().padding(8.dp)){
+                        Text(label+" · "+hits.size,fontWeight=androidx.compose.ui.text.font.FontWeight.Medium)
+                        if(busy||pending)Text(if(pending)"Catalogue incomplete · available results shown" else "Searching",color=NexusVisual.muted,fontSize=12.sp)
+                        if(error.isNotBlank())Text(error,color=MaterialTheme.colorScheme.error,fontSize=12.sp)
+                        if(error.isNotBlank())TextButton(enabled=!busy,onClick=retry){Text("Retry source")}
+                        if(!busy&&!pending&&error.isBlank()&&hits.isEmpty()&&!more)Text("No matches",color=NexusVisual.muted,fontSize=12.sp)
+                    }
+                }
+                items(hits,key={id+":"+it.key}){hit->
+                    NexusCompactFileRow(hit.name,hit.mime,hit.bytes,hit.modified,account=hit.detail,onOpen={choose(hit)})
+                }
+                if(more)item(key="more:"+id){TextButton(enabled=!busy,onClick=loadMore){Text("More "+label+" results")}}
+            }
+            if(visible("Registered originals"))group("registry","Registered originals",local.rows,local.busy,false,local.problem,local.next!=null,{local.page()},{local.page(true)})
+            if(visible("Book text"))group("text","Book text",texts.rows,texts.busy,false,texts.problem,texts.next!=null,{texts.page()},{texts.page(true)})
+            if(visible("Device folders"))devices.forEach{d->group("device:"+d.root,d.label,d.rows,d.busy,d.building,d.problem,d.next!=null,{d.page()},{d.refresh()})}
+            if(visible("TeraBox")){
+                clouds.forEach{c->group("cloud:"+c.account.scope,c.account.label,c.rows.map(::cloudHit),c.loading,c.building,
+                    c.problem.ifBlank{if(c.catalogueChanged)"Catalogue changed · refresh results" else ""},c.hasMore,{c.more()},{c.refreshCatalogue()})}
+                if(clouds.size!=accounts.size)item{TextButton(onClick={cloudRetry++}){Text("Retry unavailable TeraBox accounts")}}
+            }
+        }
+    }
+}

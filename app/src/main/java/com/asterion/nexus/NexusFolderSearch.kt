@@ -52,7 +52,7 @@ internal data class FolderMatch(
     val book get() = !directory&&NexusFolderPolicy.visible("Books",path,mime,false)
 }
 
-private class ScopedFolderSearch(
+internal class ScopedFolderSearch(
     context: Context,
     val account: FgTeraboxClient.Account,
     private val category: String

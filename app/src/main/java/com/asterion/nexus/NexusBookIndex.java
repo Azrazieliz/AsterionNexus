@@ -499,19 +499,20 @@ public final class NexusBookIndex {
             return c.moveToFirst();
         }finally{helper.close();}
     }
-    public List<Hit> search(String phrase,int limit){
-        if(limit<1||limit>100)throw new IllegalArgumentException("Invalid search limit");
+    public List<Hit> search(String phrase,int limit){return searchPage(phrase,0,limit);}
+    public List<Hit> searchPage(String phrase,int offset,int limit){
+        if(limit<1||limit>100||offset<0)throw new IllegalArgumentException("Invalid search page");
         String sanitized=phrase==null?"":phrase.trim();
-        if(sanitized.isEmpty()||sanitized.length()>160)return Collections.emptyList();
+        if(sanitized.isEmpty()||sanitized.length()>180)return Collections.emptyList();
         String escaped="\""+sanitized.replace("\"","\"\"")+"\"";
         ArrayList<Hit> found=new ArrayList<>();
         DB helper=new DB(app);
         boolean cjk=NexusCjkTerms.contains(sanitized);
         String sql=cjk?
-            "SELECT c.sha,b.title,c.chapter,substr(book_text.body,max(1,instr(book_text.body,?)-60),240) FROM book_text JOIN chapters c ON book_text.docid=c.rowid JOIN books b ON c.sha=b.sha WHERE (c.rowid IN (SELECT docid FROM book_cjk WHERE book_cjk MATCH ?) OR c.cjk_ready=0 OR c.cjk_full=0) AND (instr(book_text.body,?)>0 OR instr(c.title,?)>0) ORDER BY b.updated DESC,c.chapter LIMIT ?":
-            "SELECT c.sha,b.title,c.chapter,snippet(book_text,'','','…',2,36) FROM book_text JOIN chapters c ON book_text.docid=c.rowid JOIN books b ON c.sha=b.sha WHERE book_text MATCH ? ORDER BY b.updated DESC,c.chapter LIMIT ?";
-        String[] args=cjk?new String[]{sanitized,NexusCjkTerms.query(sanitized),sanitized,sanitized,Integer.toString(limit)}:
-            new String[]{escaped,Integer.toString(limit)};
+            "SELECT c.sha,b.title,c.chapter,substr(book_text.body,max(1,instr(book_text.body,?)-60),240) FROM book_text JOIN chapters c ON book_text.docid=c.rowid JOIN books b ON c.sha=b.sha WHERE (c.rowid IN (SELECT docid FROM book_cjk WHERE book_cjk MATCH ?) OR c.cjk_ready=0 OR c.cjk_full=0) AND (instr(book_text.body,?)>0 OR instr(c.title,?)>0) ORDER BY b.updated DESC,c.sha,c.chapter LIMIT ? OFFSET ?":
+            "SELECT c.sha,b.title,c.chapter,snippet(book_text,'','','…',2,36) FROM book_text JOIN chapters c ON book_text.docid=c.rowid JOIN books b ON c.sha=b.sha WHERE book_text MATCH ? ORDER BY b.updated DESC,c.sha,c.chapter LIMIT ? OFFSET ?";
+        String[] args=cjk?new String[]{sanitized,NexusCjkTerms.query(sanitized),sanitized,sanitized,Integer.toString(limit),Integer.toString(offset)}:
+            new String[]{escaped,Integer.toString(limit),Integer.toString(offset)};
         try(Cursor c=helper.getReadableDatabase().rawQuery(sql,args)){
             while(c.moveToNext())found.add(new Hit(c.getString(0),c.getString(1),c.getString(3),c.getInt(2)));
         }finally{helper.close();}

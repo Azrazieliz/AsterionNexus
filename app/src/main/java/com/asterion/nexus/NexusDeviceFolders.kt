@@ -104,6 +104,8 @@ private fun children(context:Context,tree:Uri,id:String,offset:Int):DevicePage{
 internal fun NexusDeviceFolders(
     category:String,query:String,modifier:Modifier=Modifier,
     onOpen:(Uri,String,String,Int)->Unit,
+    requestedFolder:List<String> = emptyList(),
+    onFolderRequestConsumed:()->Unit={},
     indexedContent:@Composable ()->Unit
 ){
     val activity=LocalContext.current as Activity
@@ -152,6 +154,39 @@ internal fun NexusDeviceFolders(
         history=listOf(DocumentsContract.getTreeDocumentId(uri))
         names=listOf(rootName(uri))
         error=""
+    }
+    LaunchedEffect(requestedFolder){
+        if(requestedFolder.size!=3)return@LaunchedEffect
+        val root=Uri.parse(requestedFolder[0])
+        val target=requestedFolder[1]
+        try{
+            val chain=runInterruptible(Dispatchers.IO){
+                require(root in registry.roots()){"Folder access revoked"}
+                val base=DocumentsContract.getTreeDocumentId(root)
+                val document=DocumentsContract.buildDocumentUriUsingTree(root,target)
+                val fields=arrayOf(DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+                    DocumentsContract.Document.COLUMN_DISPLAY_NAME,DocumentsContract.Document.COLUMN_MIME_TYPE)
+                fun name(id:String):String{
+                    val uri=DocumentsContract.buildDocumentUriUsingTree(root,id)
+                    return activity.contentResolver.query(uri,fields,null,null,null)?.use{c->
+                        check(c.moveToFirst()&&c.getString(0)==id&&c.getString(2)==DocumentsContract.Document.MIME_TYPE_DIR){"Folder changed"}
+                        c.getString(1)
+                    }?:throw java.io.IOException("Folder unavailable")
+                }
+                val last=name(target)
+                val path=runCatching{DocumentsContract.findDocumentPath(activity.contentResolver,document)?.path}.getOrNull()
+                // If the provider cannot disclose ancestry, retain a direct
+                // jump from the granted root, not a fabricated path of names.
+                val ids=path?.dropWhile{it!=base}?.takeIf{it.firstOrNull()==base&&it.lastOrNull()==target}
+                    ?:listOf(base,target).distinct()
+                val labels=ids.map{if(it==base)rootName(root)else if(it==target)last else name(it)}
+                require(root in registry.roots()){"Folder access revoked"}
+                ids to labels
+            }
+            treeText=root.toString();history=chain.first;names=chain.second;error=""
+        }catch(e:CancellationException){throw e}
+        catch(e:Exception){error=e.message?:"Selected folder unavailable"}
+        finally{onFolderRequestConsumed()}
     }
     fun up(){
         if(history.size>1){history=history.dropLast(1);names=names.dropLast(1)}

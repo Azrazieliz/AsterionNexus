@@ -558,6 +558,7 @@ private fun NexusHome(
     var customizeHome by rememberSaveable { mutableStateOf(false) }
     var requestedFolderState by rememberSaveable{mutableStateOf(emptyList<String>())}
     val requestedFolder=requestedFolderState.takeIf{it.size==2}?.let{NexusFolderTarget(it[0],it[1])}
+    var requestedDeviceFolder by rememberSaveable{mutableStateOf(emptyList<String>())}
     var showMigration by remember { mutableStateOf(false) }
     var knowledgeImport by remember { mutableStateOf<String?>(null) }
     var importingKnowledge by remember { mutableStateOf(false) }
@@ -853,7 +854,8 @@ private fun NexusHome(
             }else if(section=="Library:RetainedSearch"){
                 NexusRetainedLibrarySearch(Modifier.weight(1f).fillMaxWidth(),onWorkspaceOpen)
             }else if(section=="Library:DeviceFolders"){
-            NexusDeviceFolders(category,query,Modifier.weight(1f).fillMaxWidth(),onWorkspaceOpen){
+            NexusDeviceFolders(category,query,Modifier.weight(1f).fillMaxWidth(),onWorkspaceOpen,
+                requestedFolder=requestedDeviceFolder,onFolderRequestConsumed={requestedDeviceFolder=emptyList()}){
             BoxWithConstraints(Modifier.fillMaxSize()){
                 val defaultColumns=when{
                     maxWidth>=1180.dp->5
@@ -975,7 +977,17 @@ private fun NexusHome(
             } else {
                 Box(Modifier.weight(1f).fillMaxWidth()){
                     NexusWorkspace(section=section,onOpen=onWorkspaceOpen,
-                        onLibraryRefresh=onLibraryRefresh,onCoreRoute={target->
+                        onLibraryRefresh=onLibraryRefresh,onSearchFolder={root,identity,label->
+                            if(root==null){
+                                requestedFolderState=listOf(identity,label)
+                                libraryContext="Folders"
+                                onStorage(true,identity)
+                            }else{
+                                requestedDeviceFolder=listOf(root.toString(),identity,label)
+                                libraryContext="Folders"
+                                onRoute("Library:DeviceFolders")
+                            }
+                        },onCoreRoute={target->
                             when(target){
                                 "CoreGallery"->select("Library","Folders")
                                 "Collections"->onRoute("Collections")
