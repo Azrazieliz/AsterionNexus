@@ -89,6 +89,20 @@ object NexusCloudOperations {
             .sortedByDescending{it.lastModified()}.take(limit)
             .mapNotNull{runCatching{load(context,it.nameWithoutExtension)}.getOrNull()}
     }
+    /** Full retained journal coverage for operation admission, independent
+     * of the visible history limit. No synchronized monitor acquisition
+     * here: callers already hold their ordered account/folder leases. */
+    internal fun pendingConflicts(context:Context,account:String,paths:List<String>,except:String?=null):Boolean{
+        val files=root(context).listFiles()?:error("Cloud move history unavailable")
+        return files.map{it.name.removeSuffix(".bak")}.filter{it.matches(Regex("[0-9a-f-]{36}\\.json"))}
+            .distinct().any{name->
+                val id=name.removeSuffix(".json")
+                if(id==except)return@any false
+                val move=load(context,id)
+                move.original.account==account&&move.state in setOf("PREPARED","REQUESTED","UNKNOWN","UNDO_REQUESTED","UNDO_UNKNOWN")&&
+                    listOf(move.original.path,move.target).any{p->paths.any{q->NexusCloudTreeOrganization.overlaps(p,q)}}
+            }
+    }
     private fun state(context:Context,move:Move,value:String,error:String=""):Move =
         persist(context,move.copy(state=value,updated=System.currentTimeMillis(),error=error))
     private fun note(context:Context,client:FgTeraboxClient,move:Move,from:String,to:String){
@@ -132,6 +146,9 @@ object NexusCloudOperations {
     }
     private fun moveLocked(context:Context,expected:Remote,destination:String,automatic:Boolean,artwork:ArtworkBinding?,canProceed:()->Boolean):Move{
         require(destination!=expected.path){"Source and destination are identical"}
+        check(!NexusCloudTreeOrganization.conflicts(context,expected.account,listOf(expected.path,destination))){
+            "Reconcile the affected cloud operation first"
+        }
         // Root is a valid same-account destination; the server must fail on conflicts.
         val client=FgTeraboxClient.forScope(context,expected.account)
         val current=inspect(client,expected.account,expected.path)
@@ -221,6 +238,9 @@ object NexusCloudOperations {
     private fun undoLocked(context:Context,id:String):Move{
         var entry=load(context,id)
         check(entry.state=="MOVED"){"Only a verified move can be undone"}
+        check(!NexusCloudTreeOrganization.conflicts(context,entry.original.account,listOf(entry.original.path,entry.target),id)){
+            "Reconcile the affected cloud operation first"
+        }
         val client=FgTeraboxClient.forScope(context,entry.original.account)
         val current=inspect(client,entry.original.account,entry.target)
         check(entry.original.same(current)){"Moved object has changed"}

@@ -276,7 +276,8 @@ internal object NexusCloudTreeOrganization {
     internal fun overlaps(first:String,second:String):Boolean=
         first=="/"||second=="/"||first==second||first.startsWith(second+"/")||second.startsWith(first+"/")
     internal fun conflicts(c:Context,scope:String,paths:List<String>,except:String?=null):Boolean=
-        NexusMixedStorageCopy.cloudConflicts(c,scope,paths,except)||history(c).any{j->
+        NexusMixedStorageCopy.cloudConflicts(c,scope,paths,except)||
+            NexusCloudOperations.pendingConflicts(c,scope,paths,except)||history(c).any{j->
         if(j.optString("id")==except||j.getString("state") !in setOf("REQUESTED","UNKNOWN","UNDO_REQUESTED","UNDO_UNKNOWN"))false
         else{
             val affected=ArrayList<String>()

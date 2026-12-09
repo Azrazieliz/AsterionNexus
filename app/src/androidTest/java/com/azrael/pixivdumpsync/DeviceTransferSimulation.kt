@@ -36,11 +36,13 @@ class DeviceTransferSimulation:Instrumentation() {
     private var cacheRestart=false
     private var liveAdaptive=false
     private var archiveFixture=false
+    private var pdfFixture=false
     override fun onCreate(arguments:Bundle?) {
         super.onCreate(arguments)
         cacheRestart=arguments?.getString("nexus_cache_restart")=="true"
         liveAdaptive=arguments?.getString("nexus_live_adaptive")=="true"
         archiveFixture=arguments?.getString("nexus_archive_fixture")=="true"
+        pdfFixture=arguments?.getString("nexus_pdf_fixture")=="true"
         start()
     }
     private fun reportFailure(t:Throwable){
@@ -63,6 +65,14 @@ class DeviceTransferSimulation:Instrumentation() {
     override fun onStart(){
         Log.i("ASTERION_SIM","AST_SIM: INSTRUMENTATION_ON_START")
         super.onStart()
+        if(pdfFixture){
+            try{
+                com.asterion.nexus.NexusPdfReferenceFixture.verify(targetContext)
+                status("NATIVE_PDF_REFERENCE_FIXTURE_PASS")
+                finish(0,Bundle().apply{putString("result","NATIVE_PDF_REFERENCE_FIXTURE_PASS")})
+            }catch(t:Throwable){reportFailure(t)}
+            return
+        }
         if(archiveFixture){
             try{
                 com.asterion.nexus.NexusRar5DecodeTest.verify(targetContext)

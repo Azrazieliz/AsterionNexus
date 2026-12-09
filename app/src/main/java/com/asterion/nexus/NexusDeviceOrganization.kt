@@ -161,6 +161,32 @@ internal object NexusDeviceOrganization {
             read(c,it.name.removeSuffix(".json"))
         }.filter{it.getString("tree")==tree.toString()||it.optString("destinationTree")==tree.toString()}.sortedByDescending{it.getLong("created")}
     }
+    /** Operation admission considers all grants to this provider, not only
+     * the tree URI currently open in the UI. Retained document identities
+     * also protect descendant files in a pending whole-tree copy or move. */
+    internal fun pendingConflicts(c:Context,tree:Uri,ids:Set<String>,except:String?=null):Boolean{
+        val files=directory(c).listFiles()?:error("Device operation history unavailable")
+        return files.mapNotNull{f->
+            val id=f.name.removeSuffix(".bak").removeSuffix(".json")
+            id.takeIf{(f.name.endsWith(".json")||f.name.endsWith(".json.bak"))&&
+                runCatching{UUID.fromString(id).toString()==id}.getOrDefault(false)}
+        }.distinct().any{id->
+            if(id==except)return@any false
+            val j=read(c,id)
+            if(j.getString("state") !in setOf("PENDING","RETURNED","UNCERTAIN"))return@any false
+            val source=Uri.parse(j.getString("tree"))
+            val destination=Uri.parse(j.optString("destinationTree",source.toString()))
+            val sourceIds=linkedSetOf(j.optString("from"),j.optString("originalId"))
+            val destinationIds=linkedSetOf(j.optString("to"),j.optString("returnedId"))
+            j.optJSONArray("sourceIds")?.let{a->for(i in 0 until a.length())sourceIds.add(a.getString(i))}
+            if(j.optString("kind")=="STREAM_COPY"){
+                val recorded=NexusDeviceTreeCopy.recordedIdentities(c,id)
+                sourceIds.addAll(recorded.first);destinationIds.addAll(recorded.second)
+            }
+            (source.authority==tree.authority&&sourceIds.any{it.isNotBlank()&&it in ids})||
+                (destination.authority==tree.authority&&destinationIds.any{it.isNotBlank()&&it in ids})
+        }
+    }
     private fun findAfter(c:Context,tree:Uri,j:JSONObject,cancel:AtomicBoolean):Doc?{
         val oldParent=j.getString("from");val newParent=j.getString("to")
         val oldId=j.getString("originalId");val oldName=j.getString("oldName")
@@ -181,11 +207,7 @@ internal object NexusDeviceOrganization {
         cancel:AtomicBoolean,undoOf:String?=null,expectedProof:String?=null):JSONObject{
         access(c,tree);checkpoint(cancel)
         require(validName(name)){"Enter a valid document name"}
-        check(history(c,tree).none{j->
-            j.getString("state") in setOf("PENDING","RETURNED","UNCERTAIN")&&
-                (j.optString("from") in setOf(from,to)||j.optString("to") in setOf(from,to)||
-                    pick.id in setOf(j.optString("originalId"),j.optString("returnedId")))
-        }){"Reconcile the affected operation in device move history first"}
+        check(!pendingConflicts(c,tree,setOf(from,to,pick.id))){"Reconcile the affected operation in device move history first"}
         val doc=exact(c,tree,from,pick)
         check(!NexusMixedStorageCopy.deviceConflicts(c,tree,setOf(from,to,pick.id))){"Reconcile the affected cross-storage copy first"}
         val moving=from!=to
@@ -197,6 +219,7 @@ internal object NexusDeviceOrganization {
         val verified=proof(c,tree,doc,cancel)
         check(expectedProof==null||verified.hash==expectedProof){"Item contents changed; undo unavailable"}
         check(!NexusMixedStorageCopy.deviceConflicts(c,tree,verified.ids+setOf(from,to))){"Reconcile the affected cross-storage copy first"}
+        check(!pendingConflicts(c,tree,verified.ids+setOf(from,to))){"Reconcile the affected device operation first"}
         check(!moving||to !in verified.ids){"Cannot move a folder inside itself"}
         exact(c,tree,from,pick)
         check(!collision(name,children(c,tree,to).map{it.pick},if(moving)null else pick.id)){"Destination changed"}
@@ -204,7 +227,7 @@ internal object NexusDeviceOrganization {
         val j=JSONObject().put("id",UUID.randomUUID().toString()).put("tree",tree.toString())
             .put("created",System.currentTimeMillis()).put("state","PENDING")
             .put("from",from).put("to",to).put("originalId",pick.id).put("oldName",pick.name)
-            .put("newName",name).put("proof",verified.hash)
+            .put("newName",name).put("proof",verified.hash).put("sourceIds",org.json.JSONArray(verified.ids.sorted()))
         if(undoOf!=null)j.put("undoOf",undoOf)
         write(c,j)
         try{
@@ -228,11 +251,7 @@ internal object NexusDeviceOrganization {
      * Their receipts never authorize removing or renaming the original. */
     private fun pending(c:Context,tree:Uri,from:String,to:String,id:String){
         check(!NexusMixedStorageCopy.deviceConflicts(c,tree,setOf(from,to,id))){"Reconcile the affected cross-storage copy first"}
-        check(history(c,tree).none{j->
-            j.getString("state") in setOf("PENDING","RETURNED","UNCERTAIN")&&
-                (j.optString("from") in setOf(from,to)||j.optString("to") in setOf(from,to)||
-                    id in setOf(j.optString("originalId"),j.optString("returnedId")))
-        }){"Reconcile the affected operation in device organization history first"}
+        check(!pendingConflicts(c,tree,setOf(from,to,id))){"Reconcile the affected operation in device organization history first"}
     }
     private fun created(c:Context,tree:Uri,j:JSONObject,cancel:AtomicBoolean):Doc?{
         checkpoint(cancel)
@@ -287,6 +306,8 @@ internal object NexusDeviceOrganization {
         // response must be reconciled, never followed by another copy.
         check(!collision(pick.name,children(c,tree,to).map{it.pick})){"A document with this name already exists"}
         val verified=proof(c,tree,original,cancel)
+        check(!pendingConflicts(c,tree,verified.ids+setOf(from,to))&&
+            !NexusMixedStorageCopy.deviceConflicts(c,tree,verified.ids+setOf(from,to))){"Reconcile the affected copy first"}
         check(to !in verified.ids){"Cannot copy a folder inside itself"}
         exact(c,tree,from,pick)
         check(!collision(pick.name,children(c,tree,to).map{it.pick})){"Destination changed"}
@@ -294,7 +315,7 @@ internal object NexusDeviceOrganization {
         val j=JSONObject().put("id",UUID.randomUUID().toString()).put("tree",tree.toString())
             .put("created",System.currentTimeMillis()).put("state","PENDING").put("kind","COPY")
             .put("from",from).put("to",to).put("originalId",pick.id).put("oldName",pick.name)
-            .put("newName",pick.name).put("proof",verified.hash)
+            .put("newName",pick.name).put("proof",verified.hash).put("sourceIds",org.json.JSONArray(verified.ids.sorted()))
         return submitted(c,tree,j,cancel){
             DocumentsContract.copyDocument(c.contentResolver,uri(tree,pick.id),uri(tree,to))
         }

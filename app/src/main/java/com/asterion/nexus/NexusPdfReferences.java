@@ -228,7 +228,9 @@ final class NexusPdfReferences {
                 boolean had=get(d,"Dest")!=null||get(d,"A")!=null;
                 sanitizeDestination(d,"Dest");sanitizeAction(d,"A");sanitizeAdditional(d);
                 if(annotation instanceof PDAnnotationLink&&had&&get(d,"Dest")==null&&get(d,"A")==null)continue;
-                // The annotation remains on this exact page object.
+                // The annotation remains on this exact page object. Validate
+                // a widget's existing placement before writing its /P entry.
+                if(annotation instanceof PDAnnotationWidget)widgetPage((PDAnnotationWidget)annotation);
                 annotation.setPage(page);out.add(annotation);
             }
             page.setAnnotations(out);

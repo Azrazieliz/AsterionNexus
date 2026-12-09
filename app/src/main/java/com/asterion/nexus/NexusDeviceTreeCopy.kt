@@ -57,6 +57,21 @@ internal object NexusDeviceTreeCopy {
         try{out.write(value.toString().toByteArray(Charsets.UTF_8));file.finishWrite(out)}
         catch(e:Exception){file.failWrite(out);throw e}
     }
+    internal fun recordedIdentities(c:Context,id:String):Pair<Set<String>,Set<String>>{
+        require(UUID.fromString(id).toString()==id)
+        val directory=File(c.filesDir,"device-copy/"+id)
+        if(!directory.exists())return emptySet<String>() to emptySet()
+        val files=directory.listFiles()?:error("Copy node history unavailable")
+        val sources=linkedSetOf<String>();val outputs=linkedSetOf<String>()
+        files.map{it.name.removeSuffix(".bak")}.filter{it.matches(Regex("[0-9a-f]{64}\\.json"))}
+            .distinct().forEach{name->
+                val j=read(AtomicFile(File(directory,name)))?:error("Copy node record unavailable")
+                sources.add(j.getJSONObject("source").getString("id"))
+                j.optString("id").takeIf{it.isNotBlank()}?.let{outputs.add(it)}
+                j.optString("parent").takeIf{it.isNotBlank()}?.let{outputs.add(it)}
+            }
+        return sources to outputs
+    }
     private fun pickJson(p:NexusDeviceOrganization.Pick)=JSONObject().put("id",p.id).put("name",p.name).put("mime",p.mime)
         .put("size",p.size).put("modified",p.modified)
     private fun pick(j:JSONObject)=NexusDeviceOrganization.Pick(j.getString("id"),j.getString("name"),j.getString("mime"),j.getLong("size"),j.getLong("modified"))
@@ -71,6 +86,9 @@ internal object NexusDeviceTreeCopy {
     fun begin(c:Context,source:Uri,parent:String,original:NexusDeviceOrganization.Doc,dest:Uri,to:String,stop:AtomicBoolean):JSONObject{
         checkpoint(c,source,dest,stop)
         val proof=O.proof(c,source,original,stop)
+        check(!O.pendingConflicts(c,source,proof.ids+parent)&&!O.pendingConflicts(c,dest,setOf(to))&&
+            !NexusMixedStorageCopy.deviceConflicts(c,source,proof.ids+parent)&&
+            !NexusMixedStorageCopy.deviceConflicts(c,dest,setOf(to))){"Reconcile the affected copy first"}
         check(source.authority!=dest.authority||to !in proof.ids){"Cannot copy a folder into itself"}
         check(!O.collision(original.pick.name,O.children(c,dest,to).map{it.pick})){"A document with this name already exists"}
         val j=JSONObject().put("id",UUID.randomUUID().toString()).put("kind","STREAM_COPY")
@@ -79,6 +97,7 @@ internal object NexusDeviceTreeCopy {
             .put("from",parent).put("to",to).put("originalId",original.pick.id)
             .put("oldName",original.pick.name).put("newName",original.pick.name)
             .put("sourcePick",pickJson(original.pick)).put("proof",proof.hash)
+            .put("sourceIds",org.json.JSONArray(proof.ids.sorted()))
         O.write(c,j)
         return resume(c,j,stop)
     }
@@ -96,6 +115,14 @@ internal object NexusDeviceTreeCopy {
                     val verified=O.proof(c,source,original,stop)
                     check(verified.hash==j.getString("proof")){"Original changed since the copy was recorded"}
                     val to=j.getString("to")
+                    val recorded=recordedIdentities(c,id)
+                    val sourceIdsForAdmission=verified.ids+j.getString("from")
+                    val outputIdsForAdmission=recorded.second+to
+                    check(!O.pendingConflicts(c,source,sourceIdsForAdmission,id)&&
+                        !O.pendingConflicts(c,dest,outputIdsForAdmission,id)&&
+                        !NexusMixedStorageCopy.deviceConflicts(c,source,sourceIdsForAdmission)&&
+                        !NexusMixedStorageCopy.deviceConflicts(c,dest,outputIdsForAdmission)){"Reconcile the other affected copy first"}
+                    if(!j.has("sourceIds")){j.put("sourceIds",org.json.JSONArray(verified.ids.sorted()));O.write(c,j)}
                     check(source.authority!=dest.authority||to !in verified.ids){"Cannot copy a folder into itself"}
                     val stack=java.util.ArrayDeque<Pair<NexusDeviceOrganization.Doc,String>>()
                     stack.add(original to to)

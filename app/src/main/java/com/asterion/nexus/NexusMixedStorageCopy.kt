@@ -138,8 +138,7 @@ internal object NexusMixedStorageCopy {
         }
     }
     private fun deviceBusy(c:Context,tree:Uri,ids:Set<String>){
-        check(O.history(c,tree).none{j->j.getString("state") in setOf("PENDING","RETURNED","UNCERTAIN")&&
-            listOf("from","to","originalId","returnedId").any{j.optString(it) in ids}}){
+        check(!O.pendingConflicts(c,tree,ids)){
             "Reconcile the affected operation in device organization history first"
         }
     }
