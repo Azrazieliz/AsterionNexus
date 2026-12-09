@@ -247,7 +247,7 @@ internal object NexusCorpusInventory{
         Journal(c).use{h->
             val s=NexusCorpusConsent.requireScope(c,p,collection)
             P.require(s.inherited&&s.kind in setOf("registry-all","terabox","device-tree"),"PERMISSION","Connected Library source required")
-            h.readableDatabase.rawQuery("SELECT "+COLUMNS+" FROM inventory WHERE pkg=? AND signer=? AND collection_id=? AND purpose='library_read' AND state IN ('READY','PENDING','SCANNING') AND (state='READY' OR NOT EXISTS(SELECT 1 FROM inventory_retained_refresh rr WHERE rr.inventory_id=inventory.id)) ORDER BY created DESC,id DESC LIMIT 1",arrayOf(p.pkg,p.signer,collection)).use{
+            h.readableDatabase.rawQuery("SELECT "+COLUMNS+" FROM inventory WHERE pkg=? AND signer=? AND collection_id=? AND purpose='library_read' AND state IN ('READY','PENDING','SCANNING') AND (state='READY' OR NOT EXISTS(SELECT 1 FROM inventory_retained_refresh rr WHERE rr.inventory_id=inventory.id)) ORDER BY CASE WHEN state='READY' THEN 0 ELSE 1 END,created DESC,id DESC LIMIT 1",arrayOf(p.pkg,p.signer,collection)).use{
                 if(it.moveToFirst()){val i=inventory(it);scope(c,p,i);RetainedObservation(i.id,i.operationKey,i.state)}else null
             }
         }
@@ -306,7 +306,7 @@ internal object NexusCorpusInventory{
         if(android.os.Build.VERSION.SDK_INT>=35)db.beginTransactionReadOnly()else db.beginTransactionNonExclusive()
         try{
             scopes.map{s->
-                val latest=db.rawQuery("SELECT "+COLUMNS+" FROM inventory WHERE pkg=? AND signer=? AND collection_id=? AND purpose='library_read' AND state IN ('READY','PENDING','SCANNING','FAILED') AND (state='READY' OR NOT EXISTS(SELECT 1 FROM inventory_retained_refresh rr WHERE rr.inventory_id=inventory.id)) ORDER BY created DESC,id DESC LIMIT 1",arrayOf(p.pkg,p.signer,s.id)).use{
+                val latest=db.rawQuery("SELECT "+COLUMNS+" FROM inventory WHERE pkg=? AND signer=? AND collection_id=? AND purpose='library_read' AND state IN ('READY','PENDING','SCANNING','FAILED') AND (state='READY' OR NOT EXISTS(SELECT 1 FROM inventory_retained_refresh rr WHERE rr.inventory_id=inventory.id)) ORDER BY CASE WHEN state='READY' THEN 0 ELSE 1 END,created DESC,id DESC LIMIT 1",arrayOf(p.pkg,p.signer,s.id)).use{
                     if(it.moveToFirst())inventory(it)else null
                 }
                 if(latest==null)NexusRetainedLibraryQuery.Source(s.id,s.kind,s.root,"",0L,"NOT_CAPTURED","")

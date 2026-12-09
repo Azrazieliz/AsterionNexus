@@ -11,6 +11,15 @@ class NexusInventoryRefreshPolicyTest{
         assertEquals(NexusInventoryRefreshPolicy.Action.RETRY,p.action("FAILED","UNAVAILABLE"))
         assertEquals(NexusInventoryRefreshPolicy.Action.RETRY,p.action("FAILED","RESOURCE"))
     }
+    @Test fun legacyPendingRecordsRemainDeltaOnlyAndDeviceTargetsMustMatch(){
+        val p=NexusInventoryRefreshPolicy
+        assertEquals(NexusInventoryRefreshPolicy.Mode.RETAINED,p.mode(""))
+        assertTrue(p.matchesDeviceSelection(p.mode("FULL"),"",null))
+        assertTrue(p.matchesDeviceSelection(p.mode("DEVICE"),"parent/child","parent/child"))
+        assertFalse(p.matchesDeviceSelection(p.mode("DEVICE"),"parent/child","parent/other"))
+        assertFalse(p.matchesDeviceSelection(p.mode("DEVICE"),"parent/child",null))
+        assertFalse(p.matchesDeviceSelection(p.mode("RETAINED"),"",null))
+    }
     @Test fun onlySuccessfulObservationCanBePromoted(){
         val p=NexusInventoryRefreshPolicy
         assertEquals(NexusInventoryRefreshPolicy.Action.PROMOTE,p.action("READY",""))

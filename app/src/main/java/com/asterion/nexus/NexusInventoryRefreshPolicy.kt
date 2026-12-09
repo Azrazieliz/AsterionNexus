@@ -2,6 +2,10 @@ package com.asterion.nexus
 
 internal object NexusInventoryRefreshPolicy {
     enum class Action{WAIT,RETRY,PROMOTE,REPLACE}
+    enum class Mode{RETAINED,FULL,DEVICE}
+    // Pre-mode C140 pending records are retained-only, never full traversal.
+    fun mode(value:String)=if(value.isBlank())Mode.RETAINED else Mode.valueOf(value)
+    fun matchesDeviceSelection(mode:Mode,target:String,folder:String?)=if(folder==null)mode==Mode.FULL else mode==Mode.DEVICE&&target==folder
     fun action(state:String,error:String):Action=when(state){
         "PENDING","SCANNING"->Action.WAIT
         "READY"->Action.PROMOTE
