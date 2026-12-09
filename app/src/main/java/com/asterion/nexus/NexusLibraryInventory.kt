@@ -26,8 +26,8 @@ internal object NexusLibraryInventory {
         }else{
             save(c,JSONObject().put("maintainRetainedCatalogues",true).put("sources",JSONArray(sources.map{adopt(c,owner,it)})))
         }
-        NexusLibraryInventoryJob.schedule(c)
         startMissing(c)
+        NexusLibraryInventoryJob.schedule(c)
     }
     /** Explicit new source observation, not a rescan of the Library index.
      * Preserve earlier inventory identities so existing native jobs retain
@@ -81,11 +81,22 @@ internal object NexusLibraryInventory {
         row.remove("retainedRefresh");row.remove("error")
     }
     /** Maintain existing explicitly started whole-Library indexing.
-     * No original reads, verification, acquisition or provider traversal.
+     * No new original reads, verification or acquisition. An interrupted
+     * explicitly requested initial observation may resume; automatic
+     * revision refreshes themselves never traverse provider directories.
      * Keep the last complete observation selected until its delta succeeds. */
     @Synchronized internal fun maintain(c:Context,stop:()->Boolean){
+        val initial=load(c)?:return
+        if(!initial.optBoolean("maintainRetainedCatalogues"))return
+        // Recover an initial explicitly requested observation whose key
+        // survived but whose returned inventory ID did not. Reuse that key.
+        val initialRows=initial.getJSONArray("sources")
+        for(i in 0 until initialRows.length()){
+            if(stop()||Thread.currentThread().isInterrupted)return
+            val row=initialRows.getJSONObject(i)
+            if(!row.has("inventoryId"))startMissing(c,row.getString("collectionId"))
+        }
         val run=load(c)?:return
-        if(!run.optBoolean("maintainRetainedCatalogues"))return
         val owner=NexusPartnerBridge.embeddedOwner(c)
         val scopes=NexusCorpusConsent.scopes(c,owner).associateBy{it.id}
         val rows=run.getJSONArray("sources")

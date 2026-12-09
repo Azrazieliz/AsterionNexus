@@ -32,7 +32,7 @@ internal object NexusCorpusInventory{
     private const val MAX_JOURNALS=64
     private const val PROVIDER_PAGE=100
     private val worker=AtomicBoolean(false)
-    private class Journal(c:Context):SQLiteOpenHelper(c,"nexus_corpus_inventory_v1.sqlite",null,13){
+    private class Journal(c:Context):SQLiteOpenHelper(c,"nexus_corpus_inventory_v1.sqlite",null,14){
         override fun onConfigure(db:SQLiteDatabase){db.setForeignKeyConstraintsEnabled(true)}
         override fun onCreate(db:SQLiteDatabase){
             db.execSQL("CREATE TABLE inventory(id TEXT PRIMARY KEY,pkg TEXT NOT NULL,signer TEXT NOT NULL,collection_id TEXT NOT NULL,purpose TEXT NOT NULL,operation_key TEXT NOT NULL,secret TEXT NOT NULL,created INTEGER NOT NULL,expires INTEGER NOT NULL,state TEXT NOT NULL,error TEXT NOT NULL DEFAULT '',next_ordinal INTEGER NOT NULL DEFAULT 0,UNIQUE(pkg,signer,operation_key))")
@@ -50,6 +50,7 @@ internal object NexusCorpusInventory{
             createDelta(db)
             NexusDeviceInventoryDelta.install(db)
             createRetainedRefresh(db)
+            NexusInventoryFactReuse.install(db)
         }
         private fun createRetainedRefresh(db:SQLiteDatabase){
             db.execSQL("CREATE TABLE inventory_retained_refresh(inventory_id TEXT PRIMARY KEY REFERENCES inventory(id) ON DELETE CASCADE,baseline_id TEXT NOT NULL REFERENCES inventory(id))")
@@ -76,7 +77,7 @@ internal object NexusCorpusInventory{
             db.execSQL("CREATE INDEX inventory_facts_sha ON inventory_facts(inventory_id,sha)")
         }
         override fun onUpgrade(db:SQLiteDatabase,oldVersion:Int,newVersion:Int){
-            check(oldVersion in 1..12&&newVersion==13)
+            check(oldVersion in 1..13&&newVersion==14)
             if(oldVersion<3){
             if(oldVersion<2){
                 db.execSQL("ALTER TABLE inventory_entries ADD COLUMN display_name TEXT NOT NULL DEFAULT ''")
@@ -102,6 +103,7 @@ internal object NexusCorpusInventory{
             if(oldVersion<11)NexusDeviceInventoryDelta.install(db)
             if(oldVersion<12)NexusRegisteredVerificationHistory.migrate(db)
             if(oldVersion<13)createRetainedRefresh(db)
+            if(oldVersion<14)NexusInventoryFactReuse.install(db)
         }
     }
     private data class Inventory(val id:String,val pkg:String,val signer:String,val collection:String,val purpose:String,
@@ -164,7 +166,8 @@ internal object NexusCorpusInventory{
                 val existing=db.rawQuery("SELECT "+COLUMNS+" FROM inventory WHERE pkg=? AND signer=? AND operation_key=?",
                     arrayOf(p.pkg,p.signer,key)).use{if(it.moveToFirst())inventory(it)else null}
                 if(existing!=null){
-                    P.require(existing.collection==s.id&&existing.purpose==purpose&&retainedRefreshBase(db,existing.id)==baseline,
+                    P.require(existing.collection==s.id&&existing.purpose==purpose&&
+                        (baseline==null||retainedRefreshBase(db,existing.id)==baseline),
                         "STALE","Inventory key already binds another scope or refresh base")
                     scope(c,p,existing);db.setTransactionSuccessful();existing
                 }else{
@@ -244,7 +247,7 @@ internal object NexusCorpusInventory{
         Journal(c).use{h->
             val s=NexusCorpusConsent.requireScope(c,p,collection)
             P.require(s.inherited&&s.kind in setOf("registry-all","terabox","device-tree"),"PERMISSION","Connected Library source required")
-            h.readableDatabase.rawQuery("SELECT "+COLUMNS+" FROM inventory WHERE pkg=? AND signer=? AND collection_id=? AND purpose='library_read' AND state IN ('READY','PENDING','SCANNING') ORDER BY created DESC,id DESC LIMIT 1",arrayOf(p.pkg,p.signer,collection)).use{
+            h.readableDatabase.rawQuery("SELECT "+COLUMNS+" FROM inventory WHERE pkg=? AND signer=? AND collection_id=? AND purpose='library_read' AND state IN ('READY','PENDING','SCANNING') AND (state='READY' OR NOT EXISTS(SELECT 1 FROM inventory_retained_refresh rr WHERE rr.inventory_id=inventory.id)) ORDER BY created DESC,id DESC LIMIT 1",arrayOf(p.pkg,p.signer,collection)).use{
                 if(it.moveToFirst()){val i=inventory(it);scope(c,p,i);RetainedObservation(i.id,i.operationKey,i.state)}else null
             }
         }
@@ -785,6 +788,12 @@ internal object NexusCorpusInventory{
                 db.beginTransactionNonExclusive()
                 try{
                     scope(c,partner(i),get(db,i.id))
+                    if(factProgress(db,i.id)==null){
+                        // Preserve the applied frontiers of the exact old
+                        // observations. The existing delta machinery then
+                        // advances them; only changed/missing rows need work.
+                        NexusInventoryFactReuse.seed(db,i.id,i.count,evidence.revision,proof)
+                    }
                     db.execSQL("INSERT OR IGNORE INTO fact_progress(inventory_id,applied_evidence,applied_proof) VALUES(?,?,?)",arrayOf(i.id,evidence.revision,proof))
                     val state=checkNotNull(factProgress(db,i.id))
                     var didWork=true
@@ -847,7 +856,7 @@ internal object NexusCorpusInventory{
             "mime" to "SELECT mime,COUNT(*) FROM inventory_entries WHERE inventory_id=? GROUP BY mime ORDER BY mime",
             "modality" to "SELECT modality,COUNT(*) FROM inventory_facts WHERE inventory_id=? GROUP BY modality ORDER BY modality",
             "availability" to "SELECT availability,COUNT(*) FROM inventory_facts WHERE inventory_id=? GROUP BY availability ORDER BY availability",
-            "integrity" to "SELECT CASE WHEN v.state='READY' THEN 'verified-this-inventory' WHEN v.state='FAILED' THEN 'verification-failed' WHEN v.state='REVALIDATION_REQUIRED' THEN 'historical-verification-needs-revalidation' ELSE f.integrity END,COUNT(*) FROM inventory_facts f LEFT JOIN verification v ON v.inventory_id=f.inventory_id AND v.ordinal=f.ordinal WHERE f.inventory_id=? GROUP BY 1 ORDER BY 1",
+            "integrity" to "SELECT CASE WHEN v.state='READY' THEN 'verified-this-inventory' WHEN v.state='FAILED' THEN 'verification-failed' WHEN v.state='REVALIDATION_REQUIRED' THEN 'historical-revalidation-required' ELSE f.integrity END,COUNT(*) FROM inventory_facts f LEFT JOIN verification v ON v.inventory_id=f.inventory_id AND v.ordinal=f.ordinal WHERE f.inventory_id=? GROUP BY 1 ORDER BY 1",
             "provenance" to "SELECT provenance,COUNT(*) FROM inventory_facts WHERE inventory_id=? GROUP BY provenance ORDER BY provenance",
             "acquisitionEligibility" to "SELECT eligibility,COUNT(*) FROM inventory_facts WHERE inventory_id=? GROUP BY eligibility ORDER BY eligibility")
         for((name,sql) in queries){
@@ -856,8 +865,11 @@ internal object NexusCorpusInventory{
             dimensions.put(name,values)
         }
         val count=db.rawQuery("SELECT COUNT(*) FROM inventory_facts WHERE inventory_id=?",arrayOf(id)).use{it.moveToFirst();it.getLong(0)}
-        val distinct=db.rawQuery("SELECT COUNT(DISTINCT COALESCE(v.sha,f.sha)) FROM inventory_facts f LEFT JOIN verification v ON v.inventory_id=f.inventory_id AND v.ordinal=f.ordinal AND v.state='READY' WHERE f.inventory_id=?",arrayOf(id)).use{it.moveToFirst();it.getLong(0)}
-        val unknown=db.rawQuery("SELECT COUNT(*) FROM inventory_facts f LEFT JOIN verification v ON v.inventory_id=f.inventory_id AND v.ordinal=f.ordinal AND v.state='READY' WHERE f.inventory_id=? AND COALESCE(v.sha,f.sha) IS NULL",arrayOf(id)).use{it.moveToFirst();it.getLong(0)}
+        // Use the same retained/verified identity basis as the cross-source
+        // report, excluding failed verification and unavailable backing.
+        val hashes=NexusInventoryReconciliation.summarize(db,listOf(id))
+        val distinct=hashes.getLong("distinctKnownContentHashes")
+        val unknown=hashes.getLong("locationsWithUnresolvedContentHash")
         val capture=db.rawQuery("SELECT method,generation,revision,completed_at FROM inventory_capture WHERE inventory_id=?",arrayOf(id)).use{
             if(it.moveToFirst())JSONObject().put("method",it.getString(0)).put("generation",it.getInt(1))
                 .put("revision",it.getLong(2)).put("catalogueCompletedAt",it.getLong(3))else null
@@ -870,6 +882,9 @@ internal object NexusCorpusInventory{
         JSONObject().put("inventory",summary(i,s)).put("sourceKind",s.kind).put("dimensions",dimensions)
             .put("capture",capture?:NexusDeviceInventoryDelta.report(db,id)?:JSONObject().put("method","provider-enumeration")).put("delta",delta?:JSONObject.NULL)
             .put("factCount",count).put("factsCurrent",assessmentCurrent).put("evidenceRevision",evidenceRevision)
+            .put("factReuse",NexusInventoryFactReuse.report(db,id)?:JSONObject.NULL)
+            .put("verifiedLocationsInThisInventory",hashes.getLong("verifiedLocationsInSelectedInventories"))
+            .put("distinctVerifiedContentHashes",hashes.getLong("distinctVerifiedContentHashes"))
             .put("registryProofRevision",proof).put("registryProofChangesTracked",NexusCorpusProofRevision.tracked(proof))
             .put("availabilityFreshness","retained-local-assessment-not-live-original-revalidation")
             .put("assessmentFailure",failure?:JSONObject.NULL)

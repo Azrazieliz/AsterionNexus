@@ -43,6 +43,8 @@ object NexusCorpusInteropSimulation{
         status("NEXUS_REGISTRY_INVENTORY_DELTA_OK")
         proofRevision(c.cacheDir)
         status("NEXUS_CORPUS_PROOF_FRONTIER_OK")
+        retainedFactReuse()
+        status("NEXUS_RETAINED_FACT_REUSE_OK")
         registeredVerificationHistory()
         status("NEXUS_REGISTERED_VERIFICATION_HISTORY_OK")
         deviceSubtreeDelta()
@@ -127,6 +129,47 @@ object NexusCorpusInteropSimulation{
             }
         }finally{check(c.deleteDatabase(dbName))}
         status("NEXUS_CORPUS_LEGACY_READ_ONLY_SQLITE_OK")
+    }
+    private fun retainedFactReuse(){
+        android.database.sqlite.SQLiteDatabase.create(null).use{db->
+            db.execSQL("CREATE TABLE inventory(id TEXT PRIMARY KEY,pkg TEXT,signer TEXT,collection_id TEXT,purpose TEXT,state TEXT,next_ordinal INTEGER)")
+            db.execSQL("CREATE TABLE inventory_delta(inventory_id TEXT,baseline_id TEXT)")
+            db.execSQL("CREATE TABLE device_layout(inventory_id TEXT,complete INTEGER,baseline TEXT)")
+            db.execSQL("CREATE TABLE inventory_entries(inventory_id TEXT,ordinal INTEGER,asset_id TEXT,fs_id INTEGER,path TEXT,bytes INTEGER,md5 TEXT,mime TEXT,revision TEXT,display_name TEXT,modified INTEGER,registered_donor TEXT,PRIMARY KEY(inventory_id,ordinal))")
+            db.execSQL("CREATE TABLE inventory_facts(inventory_id TEXT,ordinal INTEGER,sha TEXT,availability TEXT,integrity TEXT,provenance TEXT,eligibility TEXT,modality TEXT,PRIMARY KEY(inventory_id,ordinal))")
+            db.execSQL("CREATE TABLE fact_progress(inventory_id TEXT PRIMARY KEY,next_ordinal INTEGER,applied_evidence TEXT,target_evidence TEXT DEFAULT '',applied_proof TEXT,target_proof TEXT DEFAULT '')")
+            db.execSQL("CREATE TABLE fact_dirty(inventory_id TEXT,ordinal INTEGER,PRIMARY KEY(inventory_id,ordinal))")
+            db.execSQL("CREATE TABLE verification(inventory_id TEXT,ordinal INTEGER)")
+            NexusInventoryFactReuse.install(db)
+            db.execSQL("INSERT INTO inventory VALUES('old','pkg','signer','scope','library_read','READY',4),('new','pkg','signer','scope','library_read','READY',4)")
+            db.execSQL("INSERT INTO inventory_delta VALUES('new','old')")
+            val epoch=UUID.randomUUID().toString()
+            val oldProof=epoch+":7";val currentProof=epoch+":9"
+            check(NexusCorpusProofRevision.tracked(oldProof))
+            db.execSQL("INSERT INTO fact_progress(inventory_id,next_ordinal,applied_evidence,applied_proof) VALUES('old',4,'none',?)",arrayOf(oldProof))
+            fun row(inv:String,ordinal:Int,id:String,revision:String){
+                db.execSQL("INSERT INTO inventory_entries VALUES(?,?,?,?,?,10,'','image/png',?,?,1,'')",
+                    arrayOf(inv,ordinal,id,ordinal+1,id,revision,id))
+            }
+            row("old",0,"unchanged","a");row("old",1,"changed","b");row("old",2,"verified","c");row("old",3,"removed","d")
+            row("new",0,"unchanged","a");row("new",1,"changed","e");row("new",2,"verified","c");row("new",3,"added","f")
+            for(n in 0..3)db.execSQL("INSERT INTO inventory_facts VALUES('old',?,'sha','provider-listed-not-reopened','retained-byte-proof','unknown','authorization-unestablished','image')",arrayOf(n))
+            db.execSQL("INSERT INTO verification VALUES('old',2)")
+            db.beginTransaction()
+            try{
+                check(NexusInventoryFactReuse.seed(db,"new",4,"none",currentProof))
+                val report=NexusInventoryFactReuse.report(db,"new")!!
+                check(report.getLong("initialReusedFacts")==1L&&report.getLong("initialQueuedFacts")==3L)
+                check(report.getString("reusedProofFrontier")==oldProof)
+                db.rawQuery("SELECT ordinal FROM fact_dirty WHERE inventory_id='new' ORDER BY ordinal",null).use{
+                    check(it.moveToFirst()&&it.getInt(0)==1)
+                    check(it.moveToNext()&&it.getInt(0)==2)
+                    check(it.moveToNext()&&it.getInt(0)==3&&!it.moveToNext())
+                }
+                db.rawQuery("SELECT COUNT(*) FROM inventory_facts WHERE inventory_id='old'",null).use{check(it.moveToFirst()&&it.getLong(0)==4L)}
+                db.setTransactionSuccessful()
+            }finally{db.endTransaction()}
+        }
     }
     private fun abandonedOriginalStream(){
         val source=android.os.ParcelFileDescriptor.createPipe()
