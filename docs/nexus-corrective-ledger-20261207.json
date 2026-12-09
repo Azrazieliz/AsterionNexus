@@ -3,12 +3,12 @@
   "recorded_date": "2026-12-09",
   "branch": "work/nexus-production-correction-20261206",
   "starting_checkpoint": "7b8e30bccc38824171794af904583e063e34c8f7",
-  "code_candidate": "276fab2a12595a6a31b62607cea4ae5b08015f74",
+  "code_candidate": "7aa057715606530a78747e5cb740b688920f3f51",
   "release_ready": false,
   "completion": false,
   "owner_accepted": false,
   "authority": "Asterion_Nexus_Complete_Corrective_Roadmap.md; newest explicit owner directive controls",
-  "status_note": "C138–C144 source continuation committed, preserving C1–C137 and all 370 original requirements. No source closure, operational qualification, build, regression execution, activation, actual acquisition/training or canonical transfer claimed.",
+  "status_note": "C145–C154 substantive source changes committed, preserving C1–C144 and all 370 original requirements. No complete source closure, operational qualification, build, regression execution, activation, actual acquisition/training or canonical transfer claimed.",
   "source_registers": [
     {
       "path": "docs/nexus-execution-evidence-20261202.json",
@@ -195,9 +195,12 @@
         "C108",
         "C109",
         "C111",
-        "C116"
+        "C116",
+        "C150",
+        "C151",
+        "C154"
       ],
-      "remaining": "Exact transient native original-verification retry, admitted video/torrent route binding and actual PDF derivative output routing implemented. Actual unrestricted authorized egress, native/OS-service lockdown, TeraBox publication, interruption/retry and RC08 remain outstanding. C107–C109 and C116 retain complete originals, strong-validator range proofs, PDF page/edition and illustrated ZIP checkpoints across transfer failures. Actual publication, authorized egress, storage lifecycle and interruption qualification remain open."
+      "remaining": "Exact transient native original-verification retry, admitted video/torrent route binding and actual PDF derivative output routing implemented. Actual unrestricted authorized egress, native/OS-service lockdown, TeraBox publication, interruption/retry and RC08 remain outstanding. C107–C109 and C116 retain complete originals, strong-validator range proofs, PDF page/edition and illustrated ZIP checkpoints across transfer failures. Actual publication, authorized egress, storage lifecycle and interruption qualification remain open. C150 adds supplementary retained offline OCR evidence to scanned PDF editions. C151/C154 bind multipart publication to complete original manifests and durable part journals, fail closed on unknown destination or stage metadata and preserve interrupted work. Real provider behavior, session-expiry classification, authorized egress, storage lifecycle and RC08 remain unqualified."
     },
     {
       "scope": "D",
@@ -296,9 +299,12 @@
         "C140",
         "C141",
         "C143",
-        "C144"
+        "C144",
+        "C147",
+        "C148",
+        "C152"
       ],
-      "remaining": "Original-derived persistent WebP lane, adaptive cache quota, incremental shard accounting, retained folder opening and incremental upload observations implemented. Explicit background preview preparation over durable cloud revision frontiers (C91), fresh generation revision pin (C95). Actual cache population, local-source preparation, external-source change discovery, all legacy route reconciliation, device performance and acceptance remain open. C98 reuses complete retained TeraBox metadata for native inventories; live capture and lifecycle qualification remain outstanding. C103 reconciles known retained hashes across authorized source journals; C104 adds catalogue event and retry-deadline preview wake; C106 isolates failed assessments. Live counts, modality completeness and device qualification still open. C118/C119/C122 preserve exact original observations and scoped descriptors. C120 consumes retained root catalogue revisions without new complete provider enumeration where a compatible catalogue baseline exists. Live remote and device change discovery, all-source incremental indexing, preview coverage and native delta use remain open. C125/C127 preserve real registered metadata and implement transactional registered revision/deltas; backing-provider change discovery, all-source live coverage and physical verification remain open. C130 adds a retained source-proof change frontier and targeted metadata reassessment. Full device/remote indexing, all-source live freshness, actual native search/delta consumption and operational evidence qualification remain open. C131/C135 implement durable original-derived device preview preparation, common cache and recovery. C133–C135 add retained literal query, exact pinned paging and targeted device subtree observations based on durable membership. Untouched observations are historical; automatic all-source change detection, full native consumption, actual cache population/performance and physical qualification remain open. Existing metadata-only established registry/TeraBox deltas maintain a completed selection and reuse exact facts; automatic discovery of previously unseen provider revisions and device-tree changes, full native Library search/filter and actual connected-source performance remain open. C143–C144 retain complete selections across explicit full and targeted device refresh and preserve durable keys through dispatch failure; automatic all-source discovery and live provider qualification still open."
+      "remaining": "Original-derived persistent WebP lane, adaptive cache quota, incremental shard accounting, retained folder opening and incremental upload observations implemented. Explicit background preview preparation over durable cloud revision frontiers (C91), fresh generation revision pin (C95). Actual cache population, local-source preparation, external-source change discovery, all legacy route reconciliation, device performance and acceptance remain open. C98 reuses complete retained TeraBox metadata for native inventories; live capture and lifecycle qualification remain outstanding. C103 reconciles known retained hashes across authorized source journals; C104 adds catalogue event and retry-deadline preview wake; C106 isolates failed assessments. Live counts, modality completeness and device qualification still open. C118/C119/C122 preserve exact original observations and scoped descriptors. C120 consumes retained root catalogue revisions without new complete provider enumeration where a compatible catalogue baseline exists. Live remote and device change discovery, all-source incremental indexing, preview coverage and native delta use remain open. C125/C127 preserve real registered metadata and implement transactional registered revision/deltas; backing-provider change discovery, all-source live coverage and physical verification remain open. C130 adds a retained source-proof change frontier and targeted metadata reassessment. Full device/remote indexing, all-source live freshness, actual native search/delta consumption and operational evidence qualification remain open. C131/C135 implement durable original-derived device preview preparation, common cache and recovery. C133–C135 add retained literal query, exact pinned paging and targeted device subtree observations based on durable membership. Untouched observations are historical; automatic all-source change detection, full native consumption, actual cache population/performance and physical qualification remain open. Existing metadata-only established registry/TeraBox deltas maintain a completed selection and reuse exact facts; automatic discovery of previously unseen provider revisions and device-tree changes, full native Library search/filter and actual connected-source performance remain open. C143–C144 retain complete selections across explicit full and targeted device refresh and preserve durable keys through dispatch failure; automatic all-source discovery and live provider qualification still open. C147/C148 implement automatic shallow SAF discovery and consumption of the actual retained Rounder catalogue scanner; C152 removes historical-journal admission caps and bounds targeted reassessment. Prior statements of missing automatic discovery are narrowed to external revision coverage, live freshness, unsupported providers, native query/delta consumption and actual scale/physical acceptance."
     },
     {
       "scope": "F",
@@ -336,9 +342,10 @@
         "C101",
         "C109",
         "C111",
-        "C116"
+        "C116",
+        "C150"
       ],
-      "remaining": "Written EPUB and illustrated ZIP/CBZ acquisition policy, vertical reading and unchanged PDF reader retained. Native PDF source-to-edition conversion now implemented (C92) with real text extraction when supported, visual reference pages, SHA-256 source receipts and ordered raster pages. Scanned text remains raster; actual format/rendering/reading-order/provider and translation qualification, recovery efficiency and all specialist routes remain open. C100–C101 retain actual EPUB language metadata and distinguish conflicting/multilingual evidence; translation layout and actual output qualification remain open. C109 adds checkpointed PDF page/edition recovery and conservative reading-order reconstruction; C111 bounds dense layout reconstruction; C116 connects verified ordered comic images to ZIP publication. Ambiguous source layouts retained, no universal OCR/translation or reading-order claim."
+      "remaining": "Written EPUB and illustrated ZIP/CBZ acquisition policy, vertical reading and unchanged PDF reader retained. Native PDF source-to-edition conversion now implemented (C92) with real text extraction when supported, visual reference pages, SHA-256 source receipts and ordered raster pages. Scanned text remains raster; actual format/rendering/reading-order/provider and translation qualification, recovery efficiency and all specialist routes remain open. C100–C101 retain actual EPUB language metadata and distinguish conflicting/multilingual evidence; translation layout and actual output qualification remain open. C109 adds checkpointed PDF page/edition recovery and conservative reading-order reconstruction; C111 bounds dense layout reconstruction; C116 connects verified ordered comic images to ZIP publication. Ambiguous source layouts retained, no universal OCR/translation or reading-order claim. C150 adds supplementary offline OCR with actual model receipts and retained original raster for scanned pages. Complete OCR/reading-order/translation, native rendering and actual edition qualification remain open."
     },
     {
       "scope": "G",
@@ -383,9 +390,10 @@
         "C128",
         "C129",
         "C137",
-        "C142"
+        "C142",
+        "C149"
       ],
-      "remaining": "C96 adds authorized local SAF sibling resolution and external GLB dependencies; C97 implements actual static PMX/PMD surface rendering with diffuse textures. Rigging, animation, physics, MMD-specific shading, complete specialist editors, additional formats, archive variants and physical rendering qualification remain open. C114–C115 add actual glTF structural/index validation and superseded model open cancellation. Native rendering, compressed format coverage, MMD rigging/animation/physics and complete specialist editing remain open. C128/C129 add actual bounded linear skeletal rendering, vertex morph controls and VMD 0002 bone/morph playback. Nonlinear deformation, constraints/IK, physics, additional morphs, shading, complete editors, other format coverage and physical acceptance remain open. C137 resolves exact nested pure vertex PMX group morphs into sparse actual render/animation targets; mixed/flip/nonvertex groups, SDEF/QDEF, IK/constraints, physics, specialist shading, all formats/editors and physical acceptance remain open. Individual authored direct PMX bone morphs now drive bounded linear-skeleton preview clips with reset between poses; simultaneous bone morphs, VMD bone-morph composition, mixed groups, nonlinear skinning, IK, physics, specialist shading, full editors and donor parity remain open."
+      "remaining": "C96 adds authorized local SAF sibling resolution and external GLB dependencies; C97 implements actual static PMX/PMD surface rendering with diffuse textures. Rigging, animation, physics, MMD-specific shading, complete specialist editors, additional formats, archive variants and physical rendering qualification remain open. C114–C115 add actual glTF structural/index validation and superseded model open cancellation. Native rendering, compressed format coverage, MMD rigging/animation/physics and complete specialist editing remain open. C128/C129 add actual bounded linear skeletal rendering, vertex morph controls and VMD 0002 bone/morph playback. Nonlinear deformation, constraints/IK, physics, additional morphs, shading, complete editors, other format coverage and physical acceptance remain open. C137 resolves exact nested pure vertex PMX group morphs into sparse actual render/animation targets; mixed/flip/nonvertex groups, SDEF/QDEF, IK/constraints, physics, specialist shading, all formats/editors and physical acceptance remain open. Individual authored direct PMX bone morphs now drive bounded linear-skeleton preview clips with reset between poses; simultaneous bone morphs, VMD bone-morph composition, mixed groups, nonlinear skinning, IK, physics, specialist shading, full editors and donor parity remain open. C149 composes direct authored bone morphs with VMD skeletal and vertex channels on the existing linear-skin path. Mixed groups, nonlinear skin, IK/physics, shading, editors and physical qualification remain open."
     },
     {
       "scope": "H",
@@ -445,9 +453,15 @@
         "C140",
         "C141",
         "C143",
-        "C144"
+        "C144",
+        "C145",
+        "C146",
+        "C147",
+        "C148",
+        "C152",
+        "C153"
       ],
-      "remaining": "C98 persists inherited inventory journals and captures complete retained TeraBox metadata; C99 updates provenance/eligibility assessments incrementally from exact source assertion and verification changes. Upstream WP09 inspected at 17146d593441712b0e28fba51314e9866bb01a23; registered-original native admission still outstanding. Pinned runtime retained. Native one-pass orchestration, incremental target selection, complete multimodal preparation, embedded-child/mutable URI, query/delta, E08 results, E09 signed closure, K07 sole authority transition/rollback and actual evidence/qualification remain open. C102 exact derivative graph stamps, C103 cross-source reconciliation, C105 standalone pass continuation, C106 independent assessment backoff. Native WP09 checkpoint 1682607deec030a3fd6dbe8dabcad02765bf2fdc still rejects registry-all observed admission. Upstream issue #2 follow-up posted. WP09 branch rechecked unchanged at 1682607deec030a3fd6dbe8dabcad02765bf2fdc; registered-original admission, inherited embedded-child Library binding and mutable URI-backed prepared sessions remain external implementation dependencies. C117–C124: native E09 recovery receipts, registered-original identity and inventory lease, bounded device streams, retained root catalogue deltas, signed K07 staging recovery/abort, exact cloud observation verification, current WP09 gitlink, native retained result/export host admission. These are source changes only. Native registry-all admission, child session inheritance, mutable URI work, full-Library search/filter/deltas, signed-job recovery after revocation, multimodal incremental/fused acquisition, E08/E09 structured operational effects and signed closure, independent K07 reconciliation and exclusive cutover/rollback remain open. C125–C127 implement exact registry provenance, E09 reply/uncertainty binding and transactional registered inventory deltas; native registry-all admission still blocked, including observed SHA rejection. Upstream issue #2 follow-up posted. All broad native closure and operational qualification conditions remain outstanding. C130 adds a retained source-proof change frontier and targeted metadata reassessment. Full device/remote indexing, all-source live freshness, actual native search/delta consumption and operational evidence qualification remain open. C132/C136 independently retain original ZIP/correction populations and typed installed canonical-table source records, compare literal identities and retain exact evidence digests. Native installed-source admission, field/relationship/rating/counter reconciliation, exclusive writer transfer and rollback remain open. C133–C135 improve host retained search, targeted device deltas and exact observation reuse; actual native search/filter/delta consumption and all prior runtime blockers remain. No actual source evidence, training, migration or acceptance. C138–C141 correct registered-original verification, exact reads/disconnect recovery, persisted established catalogue delta scheduling and exact retained fact reuse. Native registered-all admission, created/copied/nested/restored child inheritance, mutable URI-backed native sessions, full native query/filter/delta consumption, signed E08/E09 lifecycle, multimodal acquisition and Knowledge construction, native K07 independent evidence admission/reconciliation and exclusive transfer/rollback remain blocked or unfinished; no live corpus counts or physical qualification. C143–C144 retain complete selections across explicit full and targeted device refresh and preserve durable keys through dispatch failure; automatic all-source discovery and live provider qualification still open."
+      "remaining": "C98 persists inherited inventory journals and captures complete retained TeraBox metadata; C99 updates provenance/eligibility assessments incrementally from exact source assertion and verification changes. Upstream WP09 inspected at 17146d593441712b0e28fba51314e9866bb01a23; registered-original native admission still outstanding. Pinned runtime retained. Native one-pass orchestration, incremental target selection, complete multimodal preparation, embedded-child/mutable URI, query/delta, E08 results, E09 signed closure, K07 sole authority transition/rollback and actual evidence/qualification remain open. C102 exact derivative graph stamps, C103 cross-source reconciliation, C105 standalone pass continuation, C106 independent assessment backoff. Native WP09 checkpoint 1682607deec030a3fd6dbe8dabcad02765bf2fdc still rejects registry-all observed admission. Upstream issue #2 follow-up posted. WP09 branch rechecked unchanged at 1682607deec030a3fd6dbe8dabcad02765bf2fdc; registered-original admission, inherited embedded-child Library binding and mutable URI-backed prepared sessions remain external implementation dependencies. C117–C124: native E09 recovery receipts, registered-original identity and inventory lease, bounded device streams, retained root catalogue deltas, signed K07 staging recovery/abort, exact cloud observation verification, current WP09 gitlink, native retained result/export host admission. These are source changes only. Native registry-all admission, child session inheritance, mutable URI work, full-Library search/filter/deltas, signed-job recovery after revocation, multimodal incremental/fused acquisition, E08/E09 structured operational effects and signed closure, independent K07 reconciliation and exclusive cutover/rollback remain open. C125–C127 implement exact registry provenance, E09 reply/uncertainty binding and transactional registered inventory deltas; native registry-all admission still blocked, including observed SHA rejection. Upstream issue #2 follow-up posted. All broad native closure and operational qualification conditions remain outstanding. C130 adds a retained source-proof change frontier and targeted metadata reassessment. Full device/remote indexing, all-source live freshness, actual native search/delta consumption and operational evidence qualification remain open. C132/C136 independently retain original ZIP/correction populations and typed installed canonical-table source records, compare literal identities and retain exact evidence digests. Native installed-source admission, field/relationship/rating/counter reconciliation, exclusive writer transfer and rollback remain open. C133–C135 improve host retained search, targeted device deltas and exact observation reuse; actual native search/filter/delta consumption and all prior runtime blockers remain. No actual source evidence, training, migration or acceptance. C138–C141 correct registered-original verification, exact reads/disconnect recovery, persisted established catalogue delta scheduling and exact retained fact reuse. Native registered-all admission, created/copied/nested/restored child inheritance, mutable URI-backed native sessions, full native query/filter/delta consumption, signed E08/E09 lifecycle, multimodal acquisition and Knowledge construction, native K07 independent evidence admission/reconciliation and exclusive transfer/rollback remain blocked or unfinished; no live corpus counts or physical qualification. C143–C144 retain complete selections across explicit full and targeted device refresh and preserve durable keys through dispatch failure; automatic all-source discovery and live provider qualification still open. C145/C146 bind exact E09 recovery and independently partition admitted evidence; C147/C148/C152 improve all-source host observation and targeted work. C153 connects actual E09 closure handoff to native private signed construction of a separate new derivative under explicit target-owner trust/key. The existing-revision reconstruction/CAS path, independent evaluation and publication acceptance, native registered-all admission, embedded child inheritance, mutable URI-backed prepared sessions, native whole-Library query/delta and revoked job inspection/cancellation, E08 effects, fused multimodal acquisition, and K07 reconciliation/sole authority/rollback remain open. No source or operational completion."
     }
   ],
   "source_changes": [
@@ -2676,6 +2690,162 @@
         "app/src/test/java/com/asterion/nexus/NexusInventoryRefreshPolicyTest.kt"
       ],
       "limits": "Look up durable operation key before redispatch; persist FAILED_TO_DISPATCH and code for rejected admission. Transient RESOURCE/UNAVAILABLE may retry same key; terminal rejection allows explicit replacement while preserving prior failed request and completed baseline. Do not report unadmitted observation as queued. Actual process interruption, provider authorization and Android lifecycle remain unqualified."
+    },
+    {
+      "id": "C145",
+      "commit": "af1ce66b8873a347effc77201907f38656100581",
+      "scope": "Bind E09 start to exact admitted request and historical grant; monotonic recovery receipts",
+      "status": "implemented/unverified",
+      "files": [
+        "app/src/main/java/com/asterion/nexus/NexusAcquisitionReceipts.kt",
+        "app/src/main/java/com/asterion/nexus/NexusNativeAcquisition.kt",
+        "app/src/main/java/com/asterion/nexus/NexusNativeAcquisitionActivity.kt"
+      ],
+      "tests": [
+        "app/src/test/java/com/asterion/nexus/NexusAcquisitionReceiptTest.kt"
+      ],
+      "limits": "Recovery source changes only. Revoked job inspect/cancel still needs upstream narrow admission."
+    },
+    {
+      "id": "C146",
+      "commit": "cf6cb4c6053bcd9eb10874e64fc78ddbd6cdcff4",
+      "scope": "Persist and audit independent construction, development and sealed evidence partitions",
+      "status": "implemented/unverified",
+      "files": [
+        "app/src/main/java/com/asterion/nexus/NexusAcquisitionReceipts.kt",
+        "app/src/main/java/com/asterion/nexus/NexusCorpusPartition.kt",
+        "app/src/main/java/com/asterion/nexus/NexusNativeAcquisition.kt",
+        "app/src/main/java/com/asterion/nexus/NexusNativeAcquisitionActivity.kt",
+        "app/src/main/java/com/asterion/nexus/NexusPartitionPolicy.kt"
+      ],
+      "tests": [
+        "app/src/test/java/com/asterion/nexus/NexusPartitionPolicyTest.kt"
+      ],
+      "limits": "Native admission receipts and transitive source group disjointness are checked. No evaluation or sealed truth consumed; independent quality and actual owner populations remain unqualified."
+    },
+    {
+      "id": "C147",
+      "commit": "ee33b53575619155f494863eee5557c826816bdb",
+      "scope": "Durable shallow device directory discovery and incremental direct membership deltas",
+      "status": "implemented/unverified",
+      "files": [
+        "app/src/main/java/com/asterion/nexus/NexusCorpusInventory.kt",
+        "app/src/main/java/com/asterion/nexus/NexusDeviceDirectoryDelta.kt",
+        "app/src/main/java/com/asterion/nexus/NexusDeviceInventoryDelta.kt",
+        "app/src/main/java/com/asterion/nexus/NexusInventoryRefreshPolicy.kt",
+        "app/src/main/java/com/asterion/nexus/NexusLibraryInventory.kt"
+      ],
+      "tests": [
+        "app/src/androidTest/java/com/asterion/nexus/NexusCorpusInteropSimulation.kt"
+      ],
+      "limits": "Retain unchanged subtrees, discover new directories and connected roots, and target changed membership. No atomic global SAF revision; cross-parent changes deferred to observations and actual provider coverage remains unqualified."
+    },
+    {
+      "id": "C148",
+      "commit": "d83bfe8cd21ab4ef73059173245767fabc7a4fe7",
+      "scope": "Consume actual Rounder catalogue scanner discovery and revision-bound catalogue observations",
+      "status": "implemented/unverified",
+      "files": [
+        "app/src/main/java/com/asterion/nexus/NexusCorpusInventory.kt",
+        "app/src/main/java/com/asterion/nexus/NexusInventoryRefreshPolicy.kt",
+        "app/src/main/java/com/asterion/nexus/NexusLibraryInventory.kt",
+        "app/src/main/java/com/asterion/nexus/NexusLibraryInventoryJob.kt"
+      ],
+      "tests": [
+        "app/src/test/java/com/asterion/nexus/NexusInventoryRefreshPolicyTest.kt"
+      ],
+      "limits": "Continue existing scanner without separate duplicate traversal. No provider global change feed or live freshness/performance qualification."
+    },
+    {
+      "id": "C149",
+      "commit": "57773206f3abed4c2c6266073eac3fcf8dfde171",
+      "scope": "Compose authored VMD direct bone morphs with linear skeletal motion and vertex morphs",
+      "status": "implemented/unverified",
+      "files": [
+        "app/src/main/java/com/asterion/nexus/NexusGltfActivity.kt",
+        "app/src/main/java/com/asterion/nexus/NexusMmdMotion.java",
+        "app/src/main/java/com/asterion/nexus/NexusMmdPreview.java"
+      ],
+      "tests": [
+        "app/src/test/java/com/asterion/nexus/NexusMmdPreviewTest.java"
+      ],
+      "limits": "Actual authored quaternion-weighted local transforms. Mixed morph groups, SDEF/QDEF, IK/physics, specialist shading, all formats/editors and physical acceptance remain open."
+    },
+    {
+      "id": "C150",
+      "commit": "bbb5201ea0feabdcab5170beaee39c2d62d7334e",
+      "scope": "Supplement scanned PDF EPUB editions with actual offline OCR evidence and preserve visual pages",
+      "status": "implemented/unverified",
+      "files": [
+        "app/src/main/java/com/azrael/pixivdumpsync/NexusPdfBookConversion.kt",
+        "app/src/main/java/com/azrael/pixivdumpsync/NexusPdfEditionJournal.kt",
+        "app/src/main/java/com/azrael/pixivdumpsync/NexusPdfTextEvidence.kt"
+      ],
+      "tests": [
+        "app/src/test/java/com/azrael/pixivdumpsync/NexusPdfTextEvidenceTest.kt"
+      ],
+      "limits": "Uses existing OCR route and retains model/evidence receipts; no fabricated text/order or general translation claim. OCR execution and rendering/edition verification remain unqualified."
+    },
+    {
+      "id": "C151",
+      "commit": "cad730ed5fa33618d8ad65794e9e5f820e5eac40",
+      "scope": "Bind multipart uploads to complete exact original manifests and durable acknowledged part journals",
+      "status": "implemented/unverified",
+      "files": [
+        "app/src/main/java/com/asterion/nexus/NexusCloudPublication.kt",
+        "app/src/main/java/com/azrael/pixivdumpsync/NduBoundUpload.kt",
+        "app/src/main/java/com/azrael/pixivdumpsync/NduTeraboxClient.kt"
+      ],
+      "tests": [
+        "app/src/test/java/com/azrael/pixivdumpsync/NduBoundUploadTest.kt"
+      ],
+      "limits": "Source extent, SHA-256, whole and per-part MD5/SHA-256, account/host/path identity and mutable donor revalidation. Actual provider session recovery and remote verification require qualification."
+    },
+    {
+      "id": "C152",
+      "commit": "95bdd9a8f4d2fcc65be9f406434528ccd0d5bf1e",
+      "scope": "Bound active inventory work without deleting historical selections; targeted fact reassessment",
+      "status": "implemented/unverified",
+      "files": [
+        "app/src/main/java/com/asterion/nexus/NexusCorpusInventory.kt",
+        "app/src/main/java/com/asterion/nexus/NexusInventoryRefreshPolicy.kt",
+        "app/src/main/java/com/asterion/nexus/NexusLibraryInventory.kt"
+      ],
+      "tests": [
+        "app/src/test/java/com/asterion/nexus/NexusInventoryRefreshPolicyTest.kt"
+      ],
+      "limits": "Only active inventory admissions count against concurrent work; disk reserve, durable historical assessment demands, latest source and exact dirty facts. Terminal failures can recover while historical evidence remains. Historical metadata storage growth and live-scale qualification remain open."
+    },
+    {
+      "id": "C153",
+      "commit": "4631e7153c2cd8f3295c32cd5f9cc9c70be2e64d",
+      "scope": "Materialize actual E09 acquired closure via existing native private signed candidate constructor",
+      "status": "implemented/unverified",
+      "files": [
+        "app/src/main/java/com/asterion/nexus/NexusAcquisitionReceipts.kt",
+        "app/src/main/java/com/asterion/nexus/NexusNativeAcquisition.kt",
+        "app/src/main/java/com/asterion/nexus/NexusNativeAcquisitionActivity.kt",
+        "app/src/main/java/com/asterion/nexus/NexusPrivateAcquiredCandidate.kt"
+      ],
+      "tests": [
+        "app/src/test/java/com/asterion/nexus/NexusPrivateAcquiredCandidateTest.kt"
+      ],
+      "limits": "Separate target-owner trust/key/grant, exact native chunks and signed acquisition binding; private stage recovery, read-only reopen and explicit new review copy export with full readback. Original/new independent K/E target only; existing-revision reconstruction and K07 excluded. No quality acceptance, canonical write or publication. Native execution and independent evaluation not performed."
+    },
+    {
+      "id": "C154",
+      "commit": "7aa057715606530a78747e5cb740b688920f3f51",
+      "scope": "Distinguish confirmed absent cloud paths from ambiguous metadata and collisions before creation/finalization",
+      "status": "implemented/unverified",
+      "files": [
+        "app/src/main/java/com/asterion/nexus/NexusCloudPublication.kt",
+        "app/src/main/java/com/azrael/pixivdumpsync/NduRemoteProof.kt",
+        "app/src/main/java/com/azrael/pixivdumpsync/NduTeraboxClient.kt"
+      ],
+      "tests": [
+        "app/src/test/java/com/azrael/pixivdumpsync/NduRemoteProofTest.kt"
+      ],
+      "limits": "Strict exact-path metadata admission; unknown or mismatched metadata blocks creation; exact matching stages recover. Unknown multipart rejection retains journal. Live provider session-expiry classification and concurrency behavior remain unqualified."
     }
   ],
   "requirements": [
@@ -6733,7 +6903,10 @@
         "C140",
         "C141",
         "C143",
-        "C144"
+        "C144",
+        "C147",
+        "C148",
+        "C152"
       ],
       "physical_device_accepted": false,
       "closed": false
@@ -6912,7 +7085,8 @@
       "current_change_ids": [
         "C133",
         "C134",
-        "C135"
+        "C135",
+        "C152"
       ],
       "physical_device_accepted": false,
       "closed": false
@@ -10159,7 +10333,10 @@
         "C140",
         "C141",
         "C143",
-        "C144"
+        "C144",
+        "C147",
+        "C148",
+        "C152"
       ],
       "prior_live_evidence": "https://github.com/Azrazieliz/AsterionNexus/issues/9#issuecomment-7380656372",
       "current_live_retest": "not executed: tool connection rejected the requested retest",
@@ -10180,7 +10357,10 @@
         "C140",
         "C141",
         "C143",
-        "C144"
+        "C144",
+        "C147",
+        "C148",
+        "C152"
       ],
       "prior_live_evidence": "https://github.com/Azrazieliz/AsterionNexus/issues/9#issuecomment-7380656372",
       "current_live_retest": "not executed: tool connection rejected the requested retest",
@@ -10766,7 +10946,10 @@
       "current_change_ids": [
         "C133",
         "C134",
-        "C135"
+        "C135",
+        "C147",
+        "C148",
+        "C152"
       ],
       "physical_device_accepted": false,
       "closed": false
@@ -11872,11 +12055,11 @@
       "new_workflow_runs_observed": 0,
       "all_prior_branch_runs_completed": true,
       "validation_required_after_source_corrections": true,
-      "current_source_candidate": "276fab2a12595a6a31b62607cea4ae5b08015f74",
+      "current_source_candidate": "7aa057715606530a78747e5cb740b688920f3f51",
       "training_started": false,
       "corpus_acquisition_executed": false,
       "migration_executed": false,
-      "latest_workflow_observation_note": "C138–C144 and consolidated ledger update use [skip ci] on existing held branch; no workflow dispatch, application compilation/build, regression execution, APK generation, deployment, actual acquisition, training, migration or activation initiated during this continuation. No fresh workflow or physical qualification asserted.",
+      "latest_workflow_observation_note": "C145–C154 and consolidated ledger update use [skip ci] on existing held branch; no workflow dispatch, application compilation/build, regression execution, APK generation, deployment, actual acquisition, training, migration or activation initiated. Latest branch workflow status must be checked separately. No fresh qualification claimed.",
       "non_build_checks_20261209": [
         {
           "scope": "C135 parent-only directory move delta SQL",
@@ -12459,6 +12642,76 @@
       "requirement": "Recover committed refresh keys after interrupted dispatch and distinguish failed admission from retryable dispatch",
       "status": "source implementation completed, awaiting testing",
       "limits": "Look up durable operation key before redispatch; persist FAILED_TO_DISPATCH and code for rejected admission. Transient RESOURCE/UNAVAILABLE may retry same key; terminal rejection allows explicit replacement while preserving prior failed request and completed baseline. Do not report unadmitted observation as queued. Actual process interruption, provider authorization and Android lifecycle remain unqualified."
+    },
+    {
+      "id": "C145",
+      "commit": "af1ce66b8873a347effc77201907f38656100581",
+      "requirement": "Bind E09 start to exact admitted request and historical grant; monotonic recovery receipts",
+      "status": "source implementation completed, awaiting testing",
+      "limits": "Recovery source changes only. Revoked job inspect/cancel still needs upstream narrow admission."
+    },
+    {
+      "id": "C146",
+      "commit": "cf6cb4c6053bcd9eb10874e64fc78ddbd6cdcff4",
+      "requirement": "Persist and audit independent construction, development and sealed evidence partitions",
+      "status": "source implementation completed, awaiting testing",
+      "limits": "Native admission receipts and transitive source group disjointness are checked. No evaluation or sealed truth consumed; independent quality and actual owner populations remain unqualified."
+    },
+    {
+      "id": "C147",
+      "commit": "ee33b53575619155f494863eee5557c826816bdb",
+      "requirement": "Durable shallow device directory discovery and incremental direct membership deltas",
+      "status": "source implementation completed, awaiting testing",
+      "limits": "Retain unchanged subtrees, discover new directories and connected roots, and target changed membership. No atomic global SAF revision; cross-parent changes deferred to observations and actual provider coverage remains unqualified."
+    },
+    {
+      "id": "C148",
+      "commit": "d83bfe8cd21ab4ef73059173245767fabc7a4fe7",
+      "requirement": "Consume actual Rounder catalogue scanner discovery and revision-bound catalogue observations",
+      "status": "source implementation completed, awaiting testing",
+      "limits": "Continue existing scanner without separate duplicate traversal. No provider global change feed or live freshness/performance qualification."
+    },
+    {
+      "id": "C149",
+      "commit": "57773206f3abed4c2c6266073eac3fcf8dfde171",
+      "requirement": "Compose authored VMD direct bone morphs with linear skeletal motion and vertex morphs",
+      "status": "source implementation completed, awaiting testing",
+      "limits": "Actual authored quaternion-weighted local transforms. Mixed morph groups, SDEF/QDEF, IK/physics, specialist shading, all formats/editors and physical acceptance remain open."
+    },
+    {
+      "id": "C150",
+      "commit": "bbb5201ea0feabdcab5170beaee39c2d62d7334e",
+      "requirement": "Supplement scanned PDF EPUB editions with actual offline OCR evidence and preserve visual pages",
+      "status": "source implementation completed, awaiting testing",
+      "limits": "Uses existing OCR route and retains model/evidence receipts; no fabricated text/order or general translation claim. OCR execution and rendering/edition verification remain unqualified."
+    },
+    {
+      "id": "C151",
+      "commit": "cad730ed5fa33618d8ad65794e9e5f820e5eac40",
+      "requirement": "Bind multipart uploads to complete exact original manifests and durable acknowledged part journals",
+      "status": "source implementation completed, awaiting testing",
+      "limits": "Source extent, SHA-256, whole and per-part MD5/SHA-256, account/host/path identity and mutable donor revalidation. Actual provider session recovery and remote verification require qualification."
+    },
+    {
+      "id": "C152",
+      "commit": "95bdd9a8f4d2fcc65be9f406434528ccd0d5bf1e",
+      "requirement": "Bound active inventory work without deleting historical selections; targeted fact reassessment",
+      "status": "source implementation completed, awaiting testing",
+      "limits": "Only active inventory admissions count against concurrent work; disk reserve, durable historical assessment demands, latest source and exact dirty facts. Terminal failures can recover while historical evidence remains. Historical metadata storage growth and live-scale qualification remain open."
+    },
+    {
+      "id": "C153",
+      "commit": "4631e7153c2cd8f3295c32cd5f9cc9c70be2e64d",
+      "requirement": "Materialize actual E09 acquired closure via existing native private signed candidate constructor",
+      "status": "source implementation completed, awaiting testing",
+      "limits": "Separate target-owner trust/key/grant, exact native chunks and signed acquisition binding; private stage recovery, read-only reopen and explicit new review copy export with full readback. Original/new independent K/E target only; existing-revision reconstruction and K07 excluded. No quality acceptance, canonical write or publication. Native execution and independent evaluation not performed."
+    },
+    {
+      "id": "C154",
+      "commit": "7aa057715606530a78747e5cb740b688920f3f51",
+      "requirement": "Distinguish confirmed absent cloud paths from ambiguous metadata and collisions before creation/finalization",
+      "status": "source implementation completed, awaiting testing",
+      "limits": "Strict exact-path metadata admission; unknown or mismatched metadata blocks creation; exact matching stages recover. Unknown multipart rejection retains journal. Live provider session-expiry classification and concurrency behavior remain unqualified."
     }
   ],
   "continuation_native_20261209": {
@@ -12674,6 +12927,78 @@
       "The full controlling specification, Annex A and O01–O08 were not completely re-reviewed within this continuation; inspected relevant source contracts and excerpts only.",
       "Video continuous review of remaining 2317 samples not completed.",
       "All changes source-only; regression source added but not executed. No fresh physical/provider evidence or canonical transfer."
+    ]
+  },
+  "continuation_c145_c154_20261209": {
+    "starting_checkpoint": "276fab2a12595a6a31b62607cea4ae5b08015f74",
+    "substantive_head": "7aa057715606530a78747e5cb740b688920f3f51",
+    "source_batches": [
+      {
+        "id": "C145",
+        "commit": "af1ce66b8873a347effc77201907f38656100581"
+      },
+      {
+        "id": "C146",
+        "commit": "cf6cb4c6053bcd9eb10874e64fc78ddbd6cdcff4"
+      },
+      {
+        "id": "C147",
+        "commit": "ee33b53575619155f494863eee5557c826816bdb"
+      },
+      {
+        "id": "C148",
+        "commit": "d83bfe8cd21ab4ef73059173245767fabc7a4fe7"
+      },
+      {
+        "id": "C149",
+        "commit": "57773206f3abed4c2c6266073eac3fcf8dfde171"
+      },
+      {
+        "id": "C150",
+        "commit": "bbb5201ea0feabdcab5170beaee39c2d62d7334e"
+      },
+      {
+        "id": "C151",
+        "commit": "cad730ed5fa33618d8ad65794e9e5f820e5eac40"
+      },
+      {
+        "id": "C152",
+        "commit": "95bdd9a8f4d2fcc65be9f406434528ccd0d5bf1e"
+      },
+      {
+        "id": "C153",
+        "commit": "4631e7153c2cd8f3295c32cd5f9cc9c70be2e64d"
+      },
+      {
+        "id": "C154",
+        "commit": "7aa057715606530a78747e5cb740b688920f3f51"
+      }
+    ],
+    "source_only": true,
+    "complete": false,
+    "requirements_conserved": 370,
+    "runtime_pin": "1682607deec030a3fd6dbe8dabcad02765bf2fdc",
+    "upstream_coordination": "https://github.com/Azrazieliz/.asterion/issues/2#issuecomment-7538015410",
+    "remaining_video_samples_continuous_review_not_done": 2317,
+    "decisions": [
+      "Do not treat disjoint partitions or signed private staging as evaluation/acceptance.",
+      "Use existing native constructor only for separate owner-authorized new derivatives, not existing revision reconstruction or canonical K07.",
+      "Distinguish last retained source observations from live all-provider revision; never purge historical evidence to admit active work.",
+      "Retain multipart acknowledgements on unknown rejection, do not infer missing cloud paths from errors."
+    ],
+    "remaining_priorities": [
+      "Finish native registry-all admission, created/copied/nested/restored child inheritance and mutable URI-backed native sessions, narrow revoked-job recovery; integrate actual supported upstream closure rather than duplicate intelligence.",
+      "Native whole-Library search/filter, revision-bound incremental traversal/deltas, all-source ordinary byte access and exact source revocation/recovery; qualify on actual connected Library.",
+      "Targeted multimodal acquisition, fused retrieval/verification/preparation/observation, independently partitioned evaluation, genuine initial competence and Knowledge construction; actual owner evidence/grants and signed closure needed.",
+      "E08 structured recognition and native authorized operational effect integration, owner review and abstention; E09 signed closure and candidate rejection/recovery; actual native organization decisions executed by Nexus.",
+      "Lossless independent owner archive versus installed SQLite comparison, complete native K07 staging, sole canonical writer activation, synchronization and rollback only after qualified authorized cutover.",
+      "All outstanding A–G acquisition/providers/following/downloads/navigation/gallery/previews/books/readers/editors/MMD/3D donor parity and defect evidence, including remaining 2317 unreconciled video samples.",
+      "After genuine source closure and owner-authorized qualification conditions, compile/regress/integrate and physically qualify actual Samsung SM-S948B with evidence; source-only hold remains."
+    ],
+    "evidence_limitations": [
+      "All regression sources unexecuted; no build or deployment initiated.",
+      "No independent acquisition, training, OCR, native materialization, provider transfer or canonical migration executed in this session.",
+      "Upstream WP09 unchanged during continuation. Full native contract closure, remaining video review and actual acceptance outstanding."
     ]
   }
 }
