@@ -1103,15 +1103,25 @@ public final class FgTeraboxClient {
                 return size()>128;
             }
         });
-    private String liveLink(String path) throws Exception{
+    private String linkKey(String path,FgCloudRevision.Selection revision){
+        return revision==null?path:path+"\n"+revision.suffix();
+    }
+    private String liveLink(String path,FgCloudRevision.Selection revision,boolean refresh) throws Exception{
         path=safePath(path);
-        Link cached=linkCache.get(path);
+        if(revision!=null&&!path.equals(revision.path))throw new IOException("Cloud revision path mismatch");
+        String scope=metadataScope();
+        if(!scope.isEmpty())requireScope(scope);
+        String key=linkKey(path,revision);
+        Link cached=linkCache.get(key);
         long now=android.os.SystemClock.elapsedRealtime();
-        if(cached!=null&&now-cached.timestamp<180000)return cached.url;
-        String link=fileDetails(path).optString("dlink","");
+        if(!refresh&&cached!=null&&now-cached.timestamp<180000)return cached.url;
+        JSONObject details=fileDetails(path);
+        if(revision!=null)revision.requireDetails(details);
+        String link=details.optString("dlink","");
         if(!link.startsWith("https://"))
             throw new IOException("TeraBox has not supplied an HTTPS file stream");
-        linkCache.put(path,new Link(link,now));
+        if(!scope.isEmpty())requireScope(scope);
+        linkCache.put(key,new Link(link,now));
         return link;
     }
     /**
@@ -1122,21 +1132,30 @@ public final class FgTeraboxClient {
      */
     public InputStream openRangeStream(String path,long offset) throws Exception {
         if(offset<0)throw new IllegalArgumentException("Negative media offset");
-        return originalStream(path,offset,-1L);
+        return originalStream(path,offset,-1L,null);
     }
 
     /** The caller already has an authorized scoped source length. A ranged
      * media response advertising a different original must not be decoded. */
     public InputStream openRangeStream(String path,long offset,long expectedLength)throws Exception{
-        if(offset<0||expectedLength< -1L||(expectedLength>=0&&offset>=expectedLength))
-            throw new IllegalArgumentException("Invalid media range");
-        return originalStream(path,offset,expectedLength);
+        return openRangeStream(path,offset,expectedLength,null);
     }
 
-    private InputStream originalStream(String path,long offset,long expectedLength)throws Exception{
+    public InputStream openRangeStream(String path,long offset,long expectedLength,FgCloudRevision.Selection revision)throws Exception{
+        if(offset<0||expectedLength< -1L||(expectedLength>=0&&offset>=expectedLength)||
+            (revision!=null&&expectedLength!=revision.size))
+            throw new IllegalArgumentException("Invalid media range");
+        return originalStream(path,offset,expectedLength,revision);
+    }
+
+    private InputStream originalStream(String path,long offset,long expectedLength,FgCloudRevision.Selection revision)throws Exception{
         String safe=safePath(path);
+        String scope=metadataScope();
         for(int attempt=0;attempt<2;attempt++){
-            URL url=new URL(liveLink(safe));
+            if(!scope.isEmpty())requireScope(scope);
+            // Each new media stream/seek revalidates the selected version;
+            // it cannot inherit a link resolved for a newer same-sized path.
+            URL url=new URL(liveLink(safe,revision,revision!=null));
             for(int redirect=0;redirect<7;redirect++){
                 if(!"https".equalsIgnoreCase(url.getProtocol()))
                     throw new IOException("Insecure TeraBox media redirect");
@@ -1167,7 +1186,7 @@ public final class FgTeraboxClient {
                         continue;
                     }
                     if(expiredLinkStatus(status)&&attempt==0){
-                        synchronized(linkCache){linkCache.remove(safe);}
+                        synchronized(linkCache){linkCache.remove(linkKey(safe,revision));}
                         c.disconnect();
                         break;
                     }
@@ -1193,6 +1212,7 @@ public final class FgTeraboxClient {
                             c.getContentLengthLong()!=expectedLength){
                         throw new IOException("Cloud original length changed");
                     }
+                    if(!scope.isEmpty())requireScope(scope);
                     final InputStream response=c.getInputStream();
                     final HttpURLConnection live=c;
                     return new FilterInputStream(response){
@@ -1221,15 +1241,19 @@ public final class FgTeraboxClient {
     /** Exact extent is mandatory for a revision-pinned original. Legacy
      * readers may still request a bounded prefix with unknown total length. */
     public byte[] readRange(String path,long offset,int requested,long expectedLength) throws Exception{
+        return readRange(path,offset,requested,expectedLength,null);
+    }
+    public byte[] readRange(String path,long offset,int requested,long expectedLength,FgCloudRevision.Selection revision) throws Exception{
         if(offset<0||requested<1||requested>2*1024*1024||offset>Long.MAX_VALUE-requested||
-            expectedLength< -1L||(expectedLength>=0&&offset+requested>expectedLength))
+            expectedLength< -1L||(expectedLength>=0&&offset+requested>expectedLength)||
+            (revision!=null&&expectedLength!=revision.size))
             throw new IllegalArgumentException("Invalid byte range");
         String safe=safePath(path);
         String scope=metadataScope();
         long requestedEnd=offset+requested-1L;
         for(int attempt=0;attempt<2;attempt++){
             if(!scope.isEmpty())requireScope(scope);
-            URL url=new URL(liveLink(safe));
+            URL url=new URL(liveLink(safe,revision,false));
             for(int redirect=0;redirect<7;redirect++){
                 if(Thread.currentThread().isInterrupted())throw new InterruptedIOException("Original range interrupted");
                 if(!"https".equalsIgnoreCase(url.getProtocol()))
@@ -1258,7 +1282,7 @@ public final class FgTeraboxClient {
                         continue;
                     }
                     if(expiredLinkStatus(status)&&attempt==0){
-                        synchronized(linkCache){linkCache.remove(safe);}
+                        synchronized(linkCache){linkCache.remove(linkKey(safe,revision));}
                         break;
                     }
                     if(status!=206 && !(status==200&&offset==0))
@@ -1313,7 +1337,7 @@ public final class FgTeraboxClient {
         throw new IOException("TeraBox access denied or too many redirects");
     }
     public InputStream open(String path) throws Exception{
-        return originalStream(path,-1,-1L);
+        return originalStream(path,-1,-1L,null);
     }
     /**
      * Read a cloud-provided thumbnail without downloading a full image.

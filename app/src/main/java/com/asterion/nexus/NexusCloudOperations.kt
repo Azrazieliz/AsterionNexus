@@ -35,9 +35,11 @@ object NexusCloudOperations {
         val folder=directory.trimEnd('/')
         return path(folder+"/"+name)
     }
-    private fun inspect(client:FgTeraboxClient,account:String,location:String):Remote{
+    private fun inspect(client:FgTeraboxClient,account:String,location:String,
+        revision:com.openlocal.office.core.FgCloudRevision.Selection?=null):Remote{
         client.requireScope(account)
         val data=client.fileDetails(path(location))
+        revision?.requireDetails(data)
         require(data.optString("path")==location&&data.optInt("isdir",0)==0){"Not the selected remote file"}
         val md5=data.optString("md5").lowercase(Locale.ROOT).takeIf{it.matches(Regex("[0-9a-f]{32}"))}.orEmpty()
         val remote=Remote(account,data.optLong("fs_id",-1),location,data.optLong("size",-1),md5)
@@ -46,6 +48,11 @@ object NexusCloudOperations {
     }
     fun inspect(context:Context,account:String,location:String):Remote =
         inspect(FgTeraboxClient.forScope(context,account),account,location)
+    internal fun inspectSelected(context:Context,uri:Uri):Remote{
+        val file=com.openlocal.office.core.FgTeraboxDocumentsProvider.scopedFile(uri)
+        val revision=com.openlocal.office.core.FgTeraboxDocumentsProvider.revisionForUri(uri)
+        return inspect(FgTeraboxClient.forScope(context,file.scope),file.scope,file.path,revision)
+    }
     private fun root(context:Context):File=File(context.filesDir,"nexus-cloud-moves").apply{
         check(isDirectory||mkdirs()||isDirectory){"Cloud journal unavailable"}
     }

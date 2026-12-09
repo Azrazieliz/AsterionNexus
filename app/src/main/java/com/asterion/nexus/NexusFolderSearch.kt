@@ -48,7 +48,7 @@ internal data class FolderMatch(
 ) {
     val key get() = account.scope + ":" + path
     val version get() = key + ":" + objectId + ":" + size + ":" + modified
-    val uri get() = FgTeraboxDocumentsProvider.uriForAccount(account.scope,path,size)
+    val uri get() = FgTeraboxDocumentsProvider.uriForAccountVersion(account.scope,path,size,objectId,modified)
     val book get() = !directory&&NexusFolderPolicy.visible("Books",path,mime,false)
 }
 

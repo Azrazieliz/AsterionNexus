@@ -93,7 +93,7 @@ data class NexusCloudPlaybackCursor(
                 row.getString("kind"),row.getInt("page"),row.getInt("generation"),row.getString("after"),row.getString("boundary"))
         }
         @JvmStatic fun playbackItem(scope:String,path:String,name:String,size:Long,modified:Long,objectId:String):NexusFileOpen.PlaybackItem{
-            val uri=FgTeraboxDocumentsProvider.uriForAccount(scope,path,size)
+            val uri=FgTeraboxDocumentsProvider.uriForAccountVersion(scope,path,size,objectId,modified)
             return NexusFileOpen.PlaybackItem(uri,FgTeraboxClient.mime(name),name,
                 objectId.takeIf{it.isNotBlank()}?.let{"$scope:$it:$size:$modified"}?:uri.toString())
         }

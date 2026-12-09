@@ -6,6 +6,47 @@ package com.openlocal.office.core;
  */
 public final class FgCloudRevision {
     private FgCloudRevision(){}
+
+    /** Provider revision evidence, not a byte digest or immutable CDN lease.
+     * Retain both the object identity and the precise observed metadata. */
+    public static final class Selection {
+        public final String path;
+        public final long objectId,size,modified;
+        public Selection(String path,long objectId,long size,long modified){
+            if(path==null||!path.startsWith("/")||objectId<=0||size<0||modified<=0)
+                throw new IllegalArgumentException("Invalid cloud revision");
+            this.path=path;this.objectId=objectId;this.size=size;this.modified=canonicalMillis(modified);
+        }
+        public boolean matches(String actualPath,long actualObject,long actualSize,long actualSeconds){
+            return path.equals(actualPath)&&objectId==actualObject&&size==actualSize&&
+                actualSeconds>0&&modified==fromProviderSeconds(actualSeconds);
+        }
+        public void requireDetails(org.json.JSONObject details)throws java.io.IOException{
+            if(details.optInt("isdir",-1)!=0||
+                !matches(details.optString("path"),details.optLong("fs_id",-1),
+                    details.optLong("size",-1),details.optLong("server_mtime",-1)))
+                throw new java.io.IOException("Selected cloud original changed or cannot be verified; reopen the folder");
+        }
+        public String suffix(){return size+"~"+objectId+"~"+modified;}
+    }
+
+    /** Legacy documents contain length only. Missing observed version fields
+     * are not fabricated; explicit version suffixes must be fully valid. */
+    public static Selection parseSelection(String path,String extent){
+        String[] parts=extent.split("~",-1);
+        if(parts.length==1)return null;
+        if(parts.length!=3)throw new IllegalArgumentException("Invalid cloud revision suffix");
+        return new Selection(path,Long.parseLong(parts[1]),Long.parseLong(parts[0]),Long.parseLong(parts[2]));
+    }
+    public static long parseLength(String extent){
+        String[] parts=extent.split("~",-1);
+        if(parts.length!=1&&parts.length!=3)throw new IllegalArgumentException("Invalid cloud extent");
+        if(parts.length==3&&(Long.parseLong(parts[1])<=0||Long.parseLong(parts[2])<=0))
+            throw new IllegalArgumentException("Invalid cloud revision");
+        long length=Long.parseLong(parts[0]);
+        if(parts.length==3&&length<0)throw new IllegalArgumentException("Invalid cloud revision length");
+        return length;
+    }
     public static long fromProviderSeconds(long seconds){
         return seconds>0 && seconds<=Long.MAX_VALUE/1000L ? seconds*1000L : 0L;
     }

@@ -82,7 +82,7 @@ private data class CloudMedia(
     val key get() = "$scope:$path"
     val version get() = "$key:$objectId:$size:$modified"
     val mime get() = FgTeraboxClient.mime(name)
-    val uri get() = FgTeraboxDocumentsProvider.uriForAccount(scope, path, size)
+    val uri get() = FgTeraboxDocumentsProvider.uriForAccountVersion(scope,path,size,objectId,modified)
     fun playbackItem() = NexusCloudPlaybackCursor.playbackItem(scope,path,name,size,modified,objectId)
 }
 

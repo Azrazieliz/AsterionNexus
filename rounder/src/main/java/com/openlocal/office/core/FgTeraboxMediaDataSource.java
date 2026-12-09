@@ -54,7 +54,8 @@ public final class FgTeraboxMediaDataSource implements DataSource {
                 remaining=remaining==C.LENGTH_UNSET?available:Math.min(remaining,available);
             }
             if(remaining==0)return 0;
-            stream=cloud.openRangeStream(cloudPath,position,length);
+            FgCloudRevision.Selection revision=FgTeraboxDocumentsProvider.revisionForUri(contentUri);
+            stream=cloud.openRangeStream(cloudPath,position,length,revision);
             cloud.requireScope(openedScope);
             return remaining;
         }catch(Exception e){

@@ -22,12 +22,13 @@ internal object NexusPagedAnchorPolicy {
 @Composable
 private fun NexusRestorePagedAnchor(
     owner:Any,keys:List<String>,scope:String,complete:Boolean,canPage:Boolean,onMore:()->Unit,
-    position:()->Pair<Int,Int>?,move:suspend (Int,Int)->Unit
+    position:()->Pair<Int,Int>?,scrolling:()->Boolean,move:suspend (Int,Int)->Unit
 ):Boolean {
     var saved by rememberSaveable(scope){mutableStateOf<String?>(null)}
     var offset by rememberSaveable(scope){mutableIntStateOf(0)}
     val currentPosition by rememberUpdatedState(position)
     val currentMove by rememberUpdatedState(move)
+    val inGesture by rememberUpdatedState(scrolling)
     val requestMore by rememberUpdatedState(onMore)
     val pending=NexusPagedAnchorPolicy.resolve(saved,keys,complete)==NexusPagedAnchorPolicy.WAIT
     LaunchedEffect(owner,keys,scope,complete,canPage){
@@ -38,7 +39,7 @@ private fun NexusRestorePagedAnchor(
             }
             NexusPagedAnchorPolicy.MISSING->{if(complete&&saved!=null){saved=null;offset=0}}
             else->{
-                if(currentPosition()!=Pair(target,offset))currentMove(target,offset)
+                if(!inGesture()&&currentPosition()!=Pair(target,offset))currentMove(target,offset)
             }
         }
         snapshotFlow{currentPosition()}.collect{current->
@@ -59,7 +60,7 @@ internal fun NexusRestoreListAnchor(state:LazyListState,keys:List<String>,scope:
             val i=state.firstVisibleItemIndex
             if(state.isScrollInProgress||state.layoutInfo.visibleItemsInfo.none{it.index==i&&it.key==keys.getOrNull(i)})null
             else Pair(i,state.firstVisibleItemScrollOffset)
-        },move={i,o->state.scrollToItem(i,o)})
+        },scrolling={state.isScrollInProgress},move={i,o->state.scrollToItem(i,o)})
 
 @Composable
 internal fun NexusRestoreGridAnchor(state:LazyGridState,keys:List<String>,scope:String,
@@ -69,7 +70,7 @@ internal fun NexusRestoreGridAnchor(state:LazyGridState,keys:List<String>,scope:
             val i=state.firstVisibleItemIndex
             if(state.isScrollInProgress||state.layoutInfo.visibleItemsInfo.none{it.index==i&&it.key==keys.getOrNull(i)})null
             else Pair(i,state.firstVisibleItemScrollOffset)
-        },move={i,o->state.scrollToItem(i,o)})
+        },scrolling={state.isScrollInProgress},move={i,o->state.scrollToItem(i,o)})
 
 @Composable
 internal fun NexusRestorePagerAnchor(state:PagerState,keys:List<String>,scope:String,
@@ -79,4 +80,4 @@ internal fun NexusRestorePagerAnchor(state:PagerState,keys:List<String>,scope:St
             val i=state.settledPage
             if(state.isScrollInProgress||state.layoutInfo.visiblePagesInfo.none{it.index==i}||i !in keys.indices)null
             else Pair(i,0)
-        },move={i,_->state.scrollToPage(i)})
+        },scrolling={state.isScrollInProgress},move={i,_->state.scrollToPage(i)})

@@ -903,10 +903,10 @@ private fun NexusHome(
                 if(category=="Videos"&&localVideoFeed&&visible.isNotEmpty()){
                     NexusVideoFeed(visible,previewEnabled&&selected.isEmpty(),
                         {item,position->if(selected.isNotEmpty())choose(item)else onOpenAt(item,position)},
-                        hasMore,loading,onMore,anchorScope,indexComplete)
+                        hasMore&&!indexFailure,loading,onMore,anchorScope,indexComplete)
                 }else if(category=="Books"&&localBookDeck&&visible.isNotEmpty()){
                     NexusBookCoverFlow(visible,{item->if(selected.isNotEmpty())choose(item)else onOpen(item)},
-                        hasMore,loading,onMore,anchorScope,indexComplete)
+                        hasMore&&!indexFailure,loading,onMore,anchorScope,indexComplete)
                 }else if(category=="Videos"){
                     NexusTwoColumnVideoGrid(visible,Modifier.fillMaxSize(),
                         keyOf={it.locationId.toString()+":"+it.sha256},onVisible={lastVisible=it},

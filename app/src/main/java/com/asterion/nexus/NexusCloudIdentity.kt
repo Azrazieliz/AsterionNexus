@@ -11,7 +11,7 @@ import java.security.MessageDigest
 object NexusCloudIdentity{
     internal fun selected(context:Context,uri:Uri,requireChecksum:Boolean=true):NexusCloudOperations.Remote{
         val file=FgTeraboxDocumentsProvider.scopedFile(uri)
-        val remote=NexusCloudOperations.inspect(context,file.scope,file.path)
+        val remote=NexusCloudOperations.inspectSelected(context,uri)
         check(remote.bytes==file.size){"Selected cloud file changed"}
         if(requireChecksum)check(remote.md5.matches(Regex("[0-9a-f]{32}"))){"Cloud checksum unavailable"}
         return remote
@@ -22,14 +22,16 @@ object NexusCloudIdentity{
         val client=FgTeraboxDocumentsProvider.clientForUri(context,uri)
         val scope=client.metadataScope()
         val path=FgTeraboxDocumentsProvider.cloudPath(uri)
-        val remote=NexusCloudOperations.inspect(context,scope,path)
+        val revision=FgTeraboxDocumentsProvider.revisionForUri(uri)
+        val remote=if(revision==null)NexusCloudOperations.inspect(context,scope,path)
+            else NexusCloudOperations.inspectSelected(context,uri)
         val hinted=FgTeraboxDocumentsProvider.sizeHint(uri)
         check(hinted<0||hinted==remote.bytes){"Original size changed"}
         check(remote.bytes in 1..256L*1024*1024){"Original is empty or exceeds analysis staging limit"}
         val store=com.ailm.android.runtime.StandaloneRuntime.nexusArtworkCatalogStore()
         check(store.matchesOriginal(imageId,scope,path,remote.fsId,remote.md5)){"Catalogue original changed"}
         val digest=MessageDigest.getInstance("MD5")
-        return object:java.io.FilterInputStream(client.openRangeStream(path,0,remote.bytes)){
+        return object:java.io.FilterInputStream(client.openRangeStream(path,0,remote.bytes,revision)){
             private var received=0L
             private var verified=false
             private val single=ByteArray(1)
@@ -77,6 +79,8 @@ object NexusCloudIdentity{
     internal fun knownForSelected(context:Context,uri:Uri,remote:NexusCloudOperations.Remote):String?{
         val file=FgTeraboxDocumentsProvider.scopedFile(uri)
         check(file.scope==remote.account&&file.path==remote.path&&file.size==remote.bytes)
+        val revision=FgTeraboxDocumentsProvider.revisionForUri(uri)
+        check(revision==null||revision.objectId==remote.fsId){"Selected cloud file changed"}
         FgTeraboxClient.forScope(context,remote.account).requireScope(remote.account)
         if(remote.md5.isEmpty())return null
         val registry=NexusRegistry(context)
@@ -128,7 +132,7 @@ object NexusCloudIdentity{
         var count=0L
         try{
             registry.job(key,"RECEIVING",0,null)
-            client.openRangeStream(remote.path,0,remote.bytes).use{input->
+            client.openRangeStream(remote.path,0,remote.bytes,FgTeraboxDocumentsProvider.revisionForUri(uri)).use{input->
                 val buffer=ByteArray(262144);var last=0L;var emptyReads=0
                 while(true){
                     if(stop()||Thread.currentThread().isInterrupted)throw InterruptedIOException("Verification stopped")

@@ -123,6 +123,28 @@ public final class FgTeraboxDocumentsProvider extends DocumentsProvider {
         if(size<0)throw new IllegalArgumentException("Invalid file length");
         return DocumentsContract.buildDocumentUri(AUTHORITY,scopedId(scope,path,size));
     }
+    /** A listing already provides fs_id, size and mtime. Carry those exact
+     * observations into the ordinary reader/player without hashing or ingest. */
+    public static Uri uriForAccountVersion(String scope,String path,long size,String objectId,long modified){
+        if(size<0)throw new IllegalArgumentException("Invalid file length");
+        long id;
+        try{id=Long.parseLong(objectId);}catch(Exception unknown){id=0;}
+        if(id<=0||modified<=0)return uriForAccount(scope,path,size);
+        FgCloudRevision.Selection revision=new FgCloudRevision.Selection(path,id,size,modified);
+        String unversioned=scopedId(scope,path,size);
+        return DocumentsContract.buildDocumentUri(AUTHORITY,
+            unversioned.substring(0,unversioned.lastIndexOf('.')+1)+revision.suffix());
+    }
+    public static FgCloudRevision.Selection revisionForUri(Uri uri)throws IOException{
+        if(uri==null||!AUTHORITY.equals(uri.getAuthority()))throw new IOException("Not a TeraBox document");
+        String id=DocumentsContract.getDocumentId(uri);
+        return revisionForDocument(id,path(id));
+    }
+    private static FgCloudRevision.Selection revisionForDocument(String id,String path)throws IOException{
+        if(!id.startsWith("tb3:"))return null;
+        try{return FgCloudRevision.parseSelection(path,id.substring(id.lastIndexOf('.')+1));}
+        catch(IllegalArgumentException ex){throw new IOException("Invalid cloud revision",ex);}
+    }
     public static Uri folderUriForAccount(String scope,String path){
         return DocumentsContract.buildDocumentUri(AUTHORITY,scopedId(scope,path,-1L));
     }
@@ -152,7 +174,7 @@ public final class FgTeraboxDocumentsProvider extends DocumentsProvider {
         if(!id.startsWith("tb3:"))throw new IOException("An explicitly scoped file is required");
         String scope=scopeOf(id);
         long size=sizeHint(uri);
-        if(scope==null||!scope.matches("[0-9a-f-]{36}")||size<=0)throw new IOException("Missing scoped file identity");
+        if(scope==null||!scope.matches("[0-9a-f-]{36}")||size<0)throw new IOException("Missing scoped file identity");
         return new ScopedFile(scope,path(id),size);
     }
     public static FgTeraboxClient clientForUri(Context context,Uri uri)throws IOException{
@@ -218,7 +240,9 @@ public final class FgTeraboxDocumentsProvider extends DocumentsProvider {
                 p=new String(android.util.Base64.decode(docId.substring(start,split),
                     android.util.Base64.URL_SAFE|android.util.Base64.NO_WRAP),
                     java.nio.charset.StandardCharsets.UTF_8);
-                long size=Long.parseLong(docId.substring(split+1));
+                String extent=docId.substring(split+1);
+                if(docId.startsWith("tb2:")&&extent.indexOf('~')>=0)throw new IOException("Unscoped revision");
+                long size=FgCloudRevision.parseLength(extent);
                 if(size<0&&!(docId.startsWith("tb3:")&&size==-1))throw new IOException("Invalid cloud size");
             }catch(IllegalArgumentException ex){
                 throw new IOException("Malformed cloud document ID",ex);
@@ -241,7 +265,7 @@ public final class FgTeraboxDocumentsProvider extends DocumentsProvider {
     }
     private static long hintedLength(String docId){
         if(docId==null||!(docId.startsWith("tb2:")||docId.startsWith("tb3:")))return -1;
-        try{return Long.parseLong(docId.substring(docId.lastIndexOf('.')+1));}
+        try{return FgCloudRevision.parseLength(docId.substring(docId.lastIndexOf('.')+1));}
         catch(Exception ignored){return -1;}
     }
     /** Standard Android SAF thumbnail API. AsterionCore can request a
@@ -264,7 +288,9 @@ public final class FgTeraboxDocumentsProvider extends DocumentsProvider {
             long modified=known==null?0L:known.optLong("server_mtime",0L);
             String objectId=known==null?"":known.optString("fs_id");
             if("0".equals(objectId))objectId="";
-            FgTeraboxSearchIndex.PreviewMetadata indexed=(modified<=0||objectId.isEmpty())?
+            FgCloudRevision.Selection revision=revisionForDocument(documentId,cloud);
+            if(revision!=null){modified=revision.modified;objectId=Long.toString(revision.objectId);}
+            FgTeraboxSearchIndex.PreviewMetadata indexed=(revision==null&&(modified<=0||objectId.isEmpty()))?
                 FgTeraboxSearchIndex.cachedPreviewMetadata(getContext(),selected,cloud,length):null;
             if(indexed!=null&&(modified<=0||modified==indexed.modified)){
                 if(modified<=0)modified=indexed.modified;
@@ -657,6 +683,7 @@ public final class FgTeraboxDocumentsProvider extends DocumentsProvider {
             }
             if(size<0)throw new IOException("TeraBox did not supply a valid file length");
             final long fileSize=size;
+            final FgCloudRevision.Selection revision=revisionForDocument(documentId,cloudPath);
             StorageManager storage = (StorageManager)getContext().getSystemService(Context.STORAGE_SERVICE);
             return storage.openProxyFileDescriptor(ParcelFileDescriptor.MODE_READ_ONLY,
                 new ProxyFileDescriptorCallback() {
@@ -676,14 +703,16 @@ public final class FgTeraboxDocumentsProvider extends DocumentsProvider {
                                 long position = offset + done;
                                 if (block == null || position < blockOffset ||
                                     position >= blockOffset + block.length) {
-                                    blockOffset = position;
                                     // Larger image entries in ZIP64 may need many sequential
                                     // byte ranges. Cache a bounded 2 MiB cloud block
                                     // in memory only; do not write page data to disk.
                                     long blockSize=cloudPath.toLowerCase(java.util.Locale.ROOT)
                                         .matches(".*\\.(zip|cbz|epub)$")?2L*1024*1024:512L*1024;
                                     int fetch = (int)Math.min(blockSize, fileSize - position);
-                                    block = selected.readRange(cloudPath, position, fetch);
+                                    byte[] verified=selected.readRange(cloudPath,position,fetch,fileSize,revision);
+                                    // Publish a cached block only after the actual fetch
+                                    // succeeds. Failure must not mislabel the prior bytes.
+                                    block=verified;blockOffset=position;
                                     selected.requireScope(openedScope);
                                     if (block.length == 0) throw new IOException("Unexpected end of cloud file");
                                 }
