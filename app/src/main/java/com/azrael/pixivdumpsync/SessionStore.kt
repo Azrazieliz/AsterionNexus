@@ -74,7 +74,6 @@ object SessionStore {
             .edit()
             .remove(COOKIE_KEY)
             .remove(VERIFIED_KEY)
-            .remove(FOLLOWING_FEED_CURSOR_KEY)
             .commit()){"Pixiv logout could not be saved"}
         db.setPublicationSetting("account","")
         }}

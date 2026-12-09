@@ -175,7 +175,9 @@ class SyncForegroundService : Service() {
         val currentAccount=SessionStore.verifiedAccount(this)
         val requestAccount=intent?.getStringExtra(EXTRA_PIXIV_ACCOUNT)?:currentAccount
         if(mode!=SyncMode.CLOUD&&(requestAccount==null||requestAccount!=currentAccount)){
-            SyncControl.updateMessage("Pixiv request retained for its original account; reconnect before retrying")
+            val retained=mode==SyncMode.BACKFILL&&requestAccount!=null&&
+                runCatching{enqueueBackfill(selectedOnly,targetArtistId,requestAccount)}.isSuccess
+            SyncControl.updateMessage(if(retained)"Pixiv backfill retained for its original account" else "Pixiv account changed; request was not started")
             if(currentRun==null){stopForeground(STOP_FOREGROUND_REMOVE);stopSelfResult(startId)}
             return START_NOT_STICKY
         }

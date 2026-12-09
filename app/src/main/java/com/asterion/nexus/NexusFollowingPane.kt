@@ -49,6 +49,9 @@ internal fun NexusFollowingPane(area:String,onManageSpecialist:((String)->Unit)?
     var search by rememberSaveable{mutableStateOf("")}
     var selectedProvider by rememberSaveable(area){mutableStateOf(if(area=="ALL")"ALL" else area)}
     var specialist by rememberSaveable(area){mutableStateOf("")}
+    var xAccount by rememberSaveable{mutableStateOf<String?>(null)}
+    var xAccounts by remember{mutableStateOf<List<XRetainedFollowingAccount>>(emptyList())}
+    var xObservation by remember{mutableStateOf<XRetainedFollowingAccount?>(null)}
     var busy by remember{mutableStateOf(false)}
     var loading by remember{mutableStateOf(true)}
     var options by remember{mutableStateOf(false)}
@@ -58,7 +61,7 @@ internal fun NexusFollowingPane(area:String,onManageSpecialist:((String)->Unit)?
     var query by remember{mutableStateOf("")}
     data class Subscription(val key:String,val title:String,val detail:String,val provider:String,val live:Boolean?,
         val toggle:((Boolean)->Unit)?=null,val backfill:(()->Unit)?=null,val directoryVisible:Boolean=true,
-        val artist:ArtistRecord?=null,val xSource:XSourceRecord?=null,val legacyArtist:ArtistRecord?=null)
+        val artist:ArtistRecord?=null,val xSource:XSourceRecord?=null,val legacyArtist:ArtistRecord?=null,val xMember:XRetainedFollowingMember?=null)
     var rows by remember{mutableStateOf<List<Subscription>>(emptyList())}
     var selectedKey by rememberSaveable{mutableStateOf<String?>(null)}
     val selected=rows.firstOrNull{it.key==selectedKey}
@@ -96,10 +99,18 @@ internal fun NexusFollowingPane(area:String,onManageSpecialist:((String)->Unit)?
                     "Retained legacy subscription · account not established",provider,null,legacyArtist=artist)
             }
         }
-        "X"->XPhotoQueue(a).use{it.allSources()}.map{source->
-            Subscription("x:"+source.url,"@"+source.handle,source.error?:source.state,provider,source.enabled&&source.liveEnabled,
-                {enabled->XPhotoQueue(a).use{it.setMode(source.url,"live_enabled",enabled)};XPhotoScheduler.ensure(a)},
-                {check(AppPower.enabled(a)){"Resume downloads first"};XPhotoEngine.startSourceBackfill(a,source.url)},xSource=source)
+        "X"->XPhotoQueue(a).use{queue->
+            val owner=xAccount
+            if(owner==null)queue.allSources().map{source->
+                Subscription("x:"+source.url,"@"+source.handle,source.error?:"Local public X tracking",provider,source.enabled&&source.liveEnabled,
+                    {enabled->XPhotoQueue(a).use{it.setMode(source.url,"live_enabled",enabled)};XPhotoScheduler.ensure(a)},
+                    {check(AppPower.enabled(a)){"Resume downloads first"};XPhotoEngine.startSourceBackfill(a,source.url)},xSource=source)
+            }else queue.retainedFollowingSnapshot(owner)?.members.orEmpty().map{member->
+                val observed=member.localSource?:XSourceRecord("https://x.com/i/user/"+member.userId,member.observedHandle,null,false,
+                    "observed",null,0L,false,false,false,member.userId)
+                Subscription("x:account:"+owner+":"+member.userId,"@"+member.observedHandle,
+                    "Retained account observation · not a live session",provider,null,xSource=observed,xMember=member)
+            }
         }
         "COMICS"->ChapterQueue(a).use{it.list()}.map{job->
             Subscription("comic:"+job.id,job.title,job.error?:job.state,provider,job.syncEnabled,
@@ -126,7 +137,7 @@ internal fun NexusFollowingPane(area:String,onManageSpecialist:((String)->Unit)?
         }
         else->emptyList()
     }
-    LaunchedEffect(refresh,area,specialist){
+    LaunchedEffect(refresh,area,specialist,xAccount){
         if(specialist.isNotEmpty())return@LaunchedEffect
         loading=true
         try{
@@ -136,9 +147,12 @@ internal fun NexusFollowingPane(area:String,onManageSpecialist:((String)->Unit)?
                 val entries=choices.flatMap{provider->
                     runCatching{read(provider)}.getOrElse{failures.add(providers[provider]?:provider);emptyList()}
                 }.distinctBy{it.key}.sortedBy{it.title.lowercase(java.util.Locale.ROOT)}
-                entries to failures
+                val accounts=if("X" in choices)runCatching{XPhotoQueue(a).use{it.retainedFollowingAccounts()}}.getOrDefault(emptyList())else emptyList()
+                Triple(entries,failures,accounts)
             }
             rows=result.first
+            xAccounts=result.third
+            xObservation=result.third.firstOrNull{it.id==xAccount}
             if(result.second.isNotEmpty())message="Unavailable: "+result.second.joinToString(", ")
         }catch(e:CancellationException){throw e}
         catch(e:Exception){message="Following unavailable"}
@@ -194,9 +208,17 @@ internal fun NexusFollowingPane(area:String,onManageSpecialist:((String)->Unit)?
             IconButton(onClick={options=true}){NexusActionMark("More",NexusVisual.silver,20,"Following options")}
             DropdownMenu(expanded=options,onDismissRequest={options=false}){
                 DropdownMenuItem(text={Text("Follow account or series")},onClick={options=false;query="";addProvider=if(selectedProvider in setOf("ARTWORK","X","COMICS"))selectedProvider else "ARTWORK";add=true})
-                if(area=="ALL")DropdownMenuItem(text={Text("All following")},onClick={options=false;selectedProvider="ALL"})
+                if(area=="ALL")DropdownMenuItem(text={Text("All following")},onClick={options=false;selectedProvider="ALL";xAccount=null})
                 if(area=="ALL")providers.forEach{(id,label)->
-                    DropdownMenuItem(text={Text("Show "+label)},onClick={options=false;selectedProvider=id})
+                    DropdownMenuItem(text={Text(if(id=="X")"Local X tracking" else "Show "+label)},onClick={options=false;selectedProvider=id;xAccount=null})
+                }
+                if(area=="X"||area=="ALL"){
+                    if(area=="X")DropdownMenuItem(text={Text("Local X tracking")},onClick={options=false;xAccount=null})
+                    xAccounts.forEach{account->
+                        DropdownMenuItem(text={Text("@"+account.handle+" · retained Following ("+account.observed+")")},onClick={
+                            options=false;selectedProvider="X";selectedKey=null;xAccount=account.id
+                        })
+                    }
                 }
                 HorizontalDivider()
                 DropdownMenuItem(text={Text("Source tools")},onClick={options=false;sourceTools=true})
@@ -204,13 +226,18 @@ internal fun NexusFollowingPane(area:String,onManageSpecialist:((String)->Unit)?
             }
         }
         if(loading||busy)LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp))
+        if(selectedProvider=="X")xObservation?.let{observed->
+            Text("@"+observed.handle+" · "+observed.observed+(observed.total?.let{" / "+it}?:"")+" observed · "+
+                (if(observed.inProgress)"Import in progress" else if(observed.complete)"Retained complete import" else "Incomplete retained import"),
+                style=MaterialTheme.typography.bodySmall,color=NexusVisual.muted,modifier=Modifier.padding(vertical=4.dp))
+        }
         if(message.isNotEmpty())Text(message,style=MaterialTheme.typography.bodySmall,modifier=Modifier.padding(vertical=4.dp))
         LazyColumn(Modifier.weight(1f),contentPadding=PaddingValues(vertical=8.dp)){
             items(shown,key={it.key}){row->
                 Column(Modifier.fillMaxWidth().padding(vertical=10.dp,horizontal=6.dp)){
                     Column(Modifier.fillMaxWidth().clickable{selectedKey=row.key}.padding(vertical=3.dp)){
                         Text(row.title,color=NexusVisual.text,maxLines=2,overflow=TextOverflow.Ellipsis)
-                        Text(if(row.provider=="PERFORMERS"||row.legacyArtist!=null)row.detail else providers[row.provider]?:row.provider,
+                        Text(if(row.provider=="PERFORMERS"||row.legacyArtist!=null||row.xMember!=null||row.provider=="X")row.detail else providers[row.provider]?:row.provider,
                             color=NexusVisual.muted,style=MaterialTheme.typography.bodySmall)
                         if(row.live!=null)Text(if(row.live)"Following · automatic sync" else "Following · sync paused",
                             color=NexusVisual.muted,style=MaterialTheme.typography.bodySmall)
@@ -266,7 +293,7 @@ internal fun NexusFollowingPane(area:String,onManageSpecialist:((String)->Unit)?
                 TextButton(enabled=!busy,onClick={open{runAction{
                     check(AppPower.enabled(a)){"Resume downloads first"}
                     XPhotoScheduler.ensure(a);XPhotoEngine.start(a)
-                }}}){Text("Sync new X photos")}
+                }}}){Text("Sync local public X watches")}
                 TextButton(onClick={open{manage("COSPLAY")}}){Text("Gallery source settings")}
                 TextButton(onClick={open{manage("PERFORMERS")}}){Text("Tracked names and profiles")}
                 TextButton(onClick={open{manage("KOIKATSU")}}){Text("Character asset settings")}
@@ -284,8 +311,23 @@ internal fun NexusFollowingPane(area:String,onManageSpecialist:((String)->Unit)?
                         selectedKey=null;runAction{AppDb(a,owner).use{it.adoptLegacyArtist(legacy.userId)}}
                     }){Text("Attach to connected account")}
                 }
+                row.xMember?.let{member->
+                    Text("This is an observed Following identity. Public photo tracking is a separate device-local subscription.")
+                    TextButton(enabled=!busy,onClick={
+                        val observed=member
+                        scope.launch{
+                            busy=true
+                            try{
+                                val local=withContext(Dispatchers.IO){XPhotoQueue(a).use{it.preparePublicWatch(observed.account,observed.userId)}}
+                                xAccount=null;selectedProvider="X";selectedKey="x:"+local;refresh++
+                            }catch(cancelled:CancellationException){throw cancelled}
+                            catch(e:Exception){message=e.message.orEmpty().take(160)}
+                            finally{busy=false}
+                        }
+                    }){Text("Open local public tracking")}
+                }
                 if(row.toggle!=null&&row.live!=null)Row(verticalAlignment=Alignment.CenterVertically){
-                    Text("Automatic live sync",modifier=Modifier.weight(1f))
+                    Text(if(row.provider=="X")"Local public live sync" else "Automatic live sync",modifier=Modifier.weight(1f))
                     Switch(checked=row.live,enabled=!busy,onCheckedChange={enabled->runAction{row.toggle.invoke(enabled)}})
                 }
                 if(row.backfill!=null)TextButton(enabled=!busy,onClick={

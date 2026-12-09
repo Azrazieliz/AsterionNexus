@@ -517,7 +517,7 @@ internal object PixivUnifiedFeatures {
             result.onSuccess{
                 if(SessionStore.cookie(a)==cookie&&feedAccount==account){
                     feedPreview=it
-                    SessionStore.setFollowingPreviewJson(a.applicationContext,ArtworkPreviewCodec.encode(it))
+                    SessionStore.setFollowingPreviewJson(a.applicationContext,ArtworkPreviewCodec.encode(it),account)
                 }
             }.onFailure{feedProblem=it.message?:"Following artwork unavailable"}
             feedLoading.set(false)

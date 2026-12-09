@@ -16,6 +16,11 @@ data class XPhotoTask(val id:Long,val source:String,val photo:String,val state:S
     val saved:String?,val attempts:Int,val error:String?,val updated:Long=0L)
 
 internal data class XFollowedIdentity(val id:String,val handle:String)
+internal data class XRetainedFollowingAccount(val id:String,val handle:String,val observed:Int,val total:Int?,
+    val complete:Boolean,val inProgress:Boolean)
+internal data class XRetainedFollowingMember(val account:String,val userId:String,val observedHandle:String,
+    val localSource:XSourceRecord?)
+internal data class XRetainedFollowingSnapshot(val account:XRetainedFollowingAccount,val members:List<XRetainedFollowingMember>)
 internal data class XFollowingPageReceipt(val count:Int,val added:Int,val next:String,val total:Int?,
     val exhausted:Boolean,val complete:Boolean)
 
@@ -230,6 +235,73 @@ class XPhotoQueue(private val context:Context):SQLiteOpenHelper(context,"asterio
             }
             db.setTransactionSuccessful()
             return XFollowingPageReceipt(observed,added,if(terminal)"" else next,known,terminal,complete)
+        }finally{db.endTransaction()}
+    }
+    /** Account Following is an authenticated observation, not the global
+     * device's public X photo watch list. Never claim these receipts identify
+     * the currently signed-in WebView session or authorize a transfer. */
+    private data class RetainedSelection(val account:XRetainedFollowingAccount,val receipt:String?)
+    private fun retainedSelection(db:SQLiteDatabase,account:String):RetainedSelection?{
+        val active=db.rawQuery("SELECT owner,observed,declared_total FROM following_import WHERE account=?",arrayOf(account)).use{r->
+            if(r.moveToFirst())RetainedSelection(XRetainedFollowingAccount(account,r.getString(0),r.getInt(1),
+                if(r.isNull(2))null else r.getInt(2),false,true),null)else null
+        }
+        if(active!=null)return active
+        return db.rawQuery("SELECT receipt_id,owner,observed,declared_total,confirmed FROM following_receipts WHERE account=? ORDER BY created_at DESC,receipt_id DESC LIMIT 1",
+            arrayOf(account)).use{r->if(r.moveToFirst())RetainedSelection(XRetainedFollowingAccount(account,r.getString(1),r.getInt(2),
+                if(r.isNull(3))null else r.getInt(3),r.getInt(4)==1,false),r.getString(0))else null}
+    }
+    internal fun retainedFollowingAccounts():List<XRetainedFollowingAccount>{
+        val db=readableDatabase;db.beginTransactionNonExclusive()
+        try{
+            val ids=db.rawQuery("SELECT account FROM following_import UNION SELECT account FROM following_receipts",null).use{r->
+                buildList{while(r.moveToNext())add(r.getString(0))}
+            }
+            val result=ids.mapNotNull{retainedSelection(db,it)?.account}.sortedWith(compareBy({it.handle.lowercase(java.util.Locale.ROOT)},{it.id}))
+            db.setTransactionSuccessful();return result
+        }finally{db.endTransaction()}
+    }
+    internal fun retainedFollowingSnapshot(account:String):XRetainedFollowingSnapshot?{
+        val db=readableDatabase;db.beginTransactionNonExclusive()
+        try{
+            val selected=retainedSelection(db,account)?:return null
+            val table=if(selected.receipt==null)"following_seen" else "following_receipt_members"
+            val key=if(selected.receipt==null)"account" else "receipt_id"
+            // Numeric identity, never mutable handle, selects the existing
+            // local watch. A removed watch is distinct from a saved follow.
+            val sql="""SELECT m.user_id,m.handle,s.url,s.handle,s.cursor,s.state,s.last_error,s.updated,
+                s.live_enabled,s.backfill_enabled,s.history_complete
+                FROM $table m LEFT JOIN sources s ON s.url=(
+                    SELECT b.source FROM x_source_identity b JOIN sources a ON a.url=b.source
+                    WHERE b.user_id=m.user_id ORDER BY b.bound_at,b.source LIMIT 1)
+                WHERE m.$key=? ORDER BY lower(m.handle),m.user_id"""
+            val members=db.rawQuery(sql,arrayOf(selected.receipt?:account)).use{r->
+                buildList{while(r.moveToNext()){
+                    val local=if(r.isNull(2))null else XSourceRecord(r.getString(2),r.getString(3).orEmpty(),r.getString(4),
+                        r.getString(5)!="disabled",r.getString(5),r.getString(6),r.getLong(7),r.getInt(8)==1,r.getInt(9)==1,r.getInt(10)==1,r.getString(0))
+                    add(XRetainedFollowingMember(account,r.getString(0),r.getString(1),local))
+                }}
+            }
+            check(members.size==selected.account.observed){"Retained Following receipt extent differs from member rows"}
+            db.setTransactionSuccessful();return XRetainedFollowingSnapshot(selected.account,members)
+        }finally{db.endTransaction()}
+    }
+    /** Explicitly prepare a local, paused PUBLIC watch from a retained
+     * numeric identity; never reuse an account's following as authorization. */
+    internal fun preparePublicWatch(account:String,userId:String):String{
+        val db=writableDatabase;db.beginTransactionNonExclusive()
+        try{
+            val selected=retainedSelection(db,account)?:error("Following account observation unavailable")
+            val table=if(selected.receipt==null)"following_seen" else "following_receipt_members"
+            val key=if(selected.receipt==null)"account" else "receipt_id"
+            val handle=db.rawQuery("SELECT handle FROM $table WHERE $key=? AND user_id=?",arrayOf(selected.receipt?:account,userId)).use{r->
+                check(r.moveToFirst()){"This identity is not in the selected retained account observation"};r.getString(0)
+            }
+            XFollowIdentityStore.importObserved(db,XFollowedIdentity(userId,handle))
+            val source=db.rawQuery("SELECT b.source FROM x_source_identity b JOIN sources s ON s.url=b.source WHERE b.user_id=? ORDER BY b.bound_at,b.source LIMIT 1",arrayOf(userId)).use{r->
+                check(r.moveToFirst());r.getString(0)
+            }
+            db.setTransactionSuccessful();return source
         }finally{db.endTransaction()}
     }
     fun allSources():List<XSourceRecord> {

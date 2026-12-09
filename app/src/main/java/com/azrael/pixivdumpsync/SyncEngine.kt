@@ -1025,7 +1025,7 @@ class SyncEngine(private val context:Context,private val expectedAccount:String?
 
         SessionStore.setLastSyncSummary(
             context,
-            summary
+            summary,pixivSourceAccount.takeIf{it.isNotBlank()}
         )
 
         return stats

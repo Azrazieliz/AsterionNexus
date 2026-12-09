@@ -39,8 +39,17 @@ internal object PixivPublicationSimulation {
         try{
             createLegacyPixiv(context)
             createLegacyOutbox(context,scope,uri,name)
-            AppDb(context).use{pixiv->NduCloudQueue(context).use{queue->
-                check(pixiv.isWorkDoneAndBookmarked("99887766")){"Upgrade lost existing bookmark state"}
+            // Fixture session only; no provider network request is performed.
+            SessionStore.saveCookie(context,"PHPSESSID=777_fixture",verified=true)
+            SessionStore.setAutoSync(context,true)
+            SessionStore.setFollowingFeedEnabled(context,true)
+            AppDb(context,"777").use{pixiv->NduCloudQueue(context).use{queue->
+                check(!pixiv.isWorkDoneAndBookmarked("99887766")){"Unattributed legacy bookmark authorized this account"}
+                pixiv.readableDatabase.rawQuery("SELECT bookmark_marked FROM works WHERE illust_id='99887766'",null).use{
+                    check(it.moveToFirst()&&it.getInt(0)==1){"Upgrade lost existing historical bookmark state"}
+                }
+                pixiv.setWorkState("99887766","DONE",true)
+                check(pixiv.isWorkDoneAndBookmarked("99887766"))
                 check(pixiv.savedPageFilenames("99887766")==listOf(name)){"Upgrade lost saved pages"}
                 val oldReceipt=queue.receiptForPublication(uri,scope,"kuroha",name)
                 check(oldReceipt?.fsId==7001L&&oldReceipt.path=="/Art/Artworks/"+name){"Upgrade lost exact verified receipt"}
@@ -49,8 +58,8 @@ internal object PixivPublicationSimulation {
 
                 pixiv.setPublicationSetting("account","777")
                 pixiv.setPublicationSetting("authorized","1")
-                pixiv.setPublicationSetting("automatic","1")
-                pixiv.setPublicationSetting("feed","1")
+                pixiv.setPublicationSetting("automatic:777","1")
+                pixiv.setPublicationSetting("feed:777","1")
                 pixiv.addArtist("888","Fixture creator")
                 val grant=PixivSourceGrant("888",PixivSourceOrigin.SELECTED_LIVE,"777",true)
                 val pendingUri=Uri.parse(uri.replace("a".repeat(64),"b".repeat(64)))
@@ -67,9 +76,22 @@ internal object PixivPublicationSimulation {
                 check(!forbiddenSubmission){"Disabled source crossed final publication gate"}
                 pixiv.setArtistLiveEnabled("888",true)
                 check(pixiv.publicationAllowed(pendingUri.toString(),scope,pendingName)){"Temporary source restriction stranded a valid grant"}
-                pixiv.setPublicationSetting("account","999")
+                SessionStore.setFollowingFeedCursor(context,"first-account-cursor","777")
+                SessionStore.saveCookie(context,"PHPSESSID=999_fixture",verified=true)
                 check(!pixiv.publicationAllowed(pendingUri.toString(),scope,pendingName))
-                pixiv.setPublicationSetting("account","777")
+                AppDb(context,"999").use{second->
+                    check(second.artist("888")==null){"First account's subscription leaked"}
+                    check(!second.isWorkBookmarked("99887766")){"First account's bookmark leaked"}
+                    second.addArtist("888","Second account",activate=false)
+                    check(second.artist("888")?.liveEnabled==false)
+                    check(!second.sourceAllowed(grant.copy(pixivAccount="999")))
+                    second.setLiveCursor("888","second-cursor")
+                    check(pixiv.artist("888")?.liveCursor!="second-cursor")
+                    check(SessionStore.followingFeedCursor(context)==null)
+                }
+                check(runCatching{pixiv.setArtistSync("888",true)}.isFailure){"Stale UI action authorized another account"}
+                SessionStore.saveCookie(context,"PHPSESSID=777_fixture",verified=true)
+                check(SessionStore.followingFeedCursor(context)=="first-account-cursor")
                 pixiv.setPublicationSetting("authorized","0")
                 check(!pixiv.publicationAllowed(pendingUri.toString(),scope,pendingName))
                 pixiv.setPublicationSetting("authorized","1")
@@ -102,7 +124,7 @@ internal object PixivPublicationSimulation {
                 check(pixiv.isWorkDoneAndBookmarked("99887766"))
                 check(queue.receiptForPublication(uri,scope,"kuroha",name)==oldReceipt)
             }}
-            status("PIXIV_PUBLICATION_AUTHORIZATION_OK v4/v5 migration / source-account grants / reversible holds / durable cancellation")
+            status("PIXIV_PUBLICATION_AUTHORIZATION_OK v4/v5/v7 migration / isolated subscriptions and bookmarks / source-account grants / reversible holds / durable cancellation")
             openPlatform(context,status)
         }finally{context.dispose()}
     }

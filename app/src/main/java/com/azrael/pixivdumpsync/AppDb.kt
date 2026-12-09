@@ -122,7 +122,9 @@ class AppDb @JvmOverloads constructor(context: Context, private val pinnedAccoun
             owner TEXT NOT NULL,illust_id TEXT NOT NULL,marked INTEGER NOT NULL,updated INTEGER NOT NULL,
             PRIMARY KEY(owner,illust_id)) WITHOUT ROWID""")
     }
-    private val artistOwner:String by lazy { pinnedAccount?:currentPixivAccount() }
+    private val artistOwner:String by lazy {
+        pinnedAccount?:SessionStore.verifiedAccount(signalContext)?.takeIf{it==currentPixivAccount()}.orEmpty()
+    }
     private fun requireCurrentOwner(owner:String=artistOwner){
         check(owner.isNotBlank()&&currentPixivAccount()==owner&&
             SessionStore.isLoggedIn(signalContext)&&SessionStore.pixivUserIdFromCookie(signalContext)==owner){
@@ -148,13 +150,15 @@ class AppDb @JvmOverloads constructor(context: Context, private val pinnedAccoun
     fun legacyUnassignedArtists():List<ArtistRecord> = readArtists(
         "SELECT user_id,label,NULL,NULL,0,0,NULL,archive_status,known_total,last_sync_at,last_error,'' FROM artists a "+
         "WHERE enabled=1 AND NOT EXISTS(SELECT 1 FROM pixiv_account_artists p WHERE p.user_id=a.user_id) "+
+        "AND NOT EXISTS(SELECT 1 FROM removed_sources m WHERE m.creator=a.user_id) "+
         "ORDER BY COALESCE(label,user_id) COLLATE NOCASE,user_id",emptyArray())
     fun adoptLegacyArtist(userId:String){
         val db=writableDatabase;db.beginTransactionNonExclusive()
         try{
             requireCurrentOwner()
             val label=db.rawQuery("SELECT label FROM artists a WHERE user_id=? AND enabled=1 AND NOT EXISTS("+
-                "SELECT 1 FROM pixiv_account_artists p WHERE p.user_id=a.user_id)",arrayOf(userId)).use{
+                "SELECT 1 FROM pixiv_account_artists p WHERE p.user_id=a.user_id) AND NOT EXISTS("+
+                "SELECT 1 FROM removed_sources m WHERE m.creator=a.user_id)",arrayOf(userId)).use{
                 check(it.moveToFirst()){"Legacy subscription is no longer unassigned"};it.getString(0)
             }
             addArtist(userId,label=label,activate=false)
