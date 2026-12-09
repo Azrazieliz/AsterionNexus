@@ -79,5 +79,8 @@ internal object PixivBackfillRequests {
         val rows=load(c)
         save(c,rows.filterNot{it.optString("account")==owner})
     }
+    @Synchronized fun isRunning(c:Context,id:String,owner:String):Boolean=load(c).any{
+        it.optString("id")==id&&it.optString("account")==owner&&it.optString("state")=="running"
+    }
     @Synchronized fun count(c:Context,owner:String):Int=load(c).count{it.optString("account")==owner}
 }

@@ -11,6 +11,7 @@ import java.util.concurrent.atomic.AtomicReference
 
 class SyncEngine @JvmOverloads constructor(private val context:Context,private val expectedAccount:String?=null,
     private val cancelled:()->Boolean={false}) {
+    internal var manualBackfillId:String?=null
     private var automaticRun=false
     private var pixivSourceAccount=""
     data class Stats(
@@ -146,6 +147,8 @@ class SyncEngine @JvmOverloads constructor(private val context:Context,private v
 
             finalMessage = artworkDeferred.get() ?: if (SyncControl.snapshot().stopping) {
                 "Stopped"
+            } else if(mode==SyncMode.BACKFILL&&!stats.backfillPassCompleted){
+                "Pixiv backfill incomplete · retained for recovery"
             } else {
                 "${modeLabel(mode)} complete"
             }
@@ -429,33 +432,61 @@ class SyncEngine @JvmOverloads constructor(private val context:Context,private v
         val enumeration="Pixiv backfill · loading selected artist index"
         SyncControl.updateMessage(enumeration)
         progress(enumeration)
-        val artists = if (targetArtistId != null) {
+        val candidates = if (targetArtistId != null) {
             listOfNotNull(db.artist(targetArtistId))
         } else {
             db.listSelectedArtists()
         }
-        require(artists.isNotEmpty()) {
+        val plan=manualBackfillId?.let{request->
+            val scope=com.asterion.nexus.NexusCloudPublication.uploadScope(context)
+            if(scope==null){
+                artworkDeferred.compareAndSet(null,"Pixiv history waiting for its publication account")
+                SyncControl.stop()
+                return
+            }
+            PixivBackfillPlan.open(db,request,pixivSourceAccount,scope,targetArtistId,
+                targetArtistId==null,candidates.map{it.userId}){
+                check(!cancelled()&&!SyncControl.isStopping()&&
+                    SessionStore.verifiedAccount(context)==pixivSourceAccount&&
+                    NduSettings.currentAccountScope(context)==scope&&
+                    PixivBackfillRequests.isRunning(context,request,pixivSourceAccount)){
+                    "Pixiv history request or its account authorization changed"
+                }
+            }
+        }
+        val artistIds=plan?.artists?:candidates.map{it.userId}
+        require(artistIds.isNotEmpty()) {
             if (targetArtistId==null) "No selected Pixiv artists for backfill"
             else "Pixiv artist is not present in the watched list"
         }
-        stats.artists = maxOf(stats.artists, artists.size)
-        val initial="Pixiv backfill · ${artists.size} artists · first request pending ("+
+        stats.artists = maxOf(stats.artists, artistIds.size)
+        val initial="Pixiv backfill · ${artistIds.size} artists · first request pending ("+
             (System.currentTimeMillis()-requestAt)+"ms to enumerate)"
         SyncControl.updateMessage(initial)
         progress(initial)
 
-        for ((artistIndex, artist) in artists.withIndex()) {
+        for ((artistIndex, artistId) in artistIds.withIndex()) {
             if (!SyncControl.checkpoint()) return
-
+            val previous=plan?.completedCount(artistId)
+            if(previous!=null){
+                if(db.artist(artistId)!=null)db.setArchiveMeta(artistId,"COMPLETE",previous,null)
+                progress("Pixiv artist $artistId · retained completed history")
+                continue
+            }
+            val artist=db.artist(artistId)?:run{
+                artworkDeferred.compareAndSet(null,"Pixiv history waiting for its original artist authorization")
+                SyncControl.stop()
+                return
+            }
             val name = artist.label ?: "Pixiv user ${artist.userId}"
             val message =
-                "Archive backfill • ${artistIndex + 1}/${artists.size} • $name"
+                "Archive backfill • ${artistIndex + 1}/${artistIds.size} • $name"
 
             SyncControl.updateMessage(message)
             progress(message)
 
             try {
-                syncBackfillArtist(db, api, artist, stats, progress,targetArtistId==null)
+                syncBackfillArtist(db, api, artist, stats, progress,targetArtistId==null,plan)
             } catch (t: Throwable) {
                 if (SyncControl.isStopping()) return
                 stats.errors++
@@ -477,7 +508,7 @@ class SyncEngine @JvmOverloads constructor(private val context:Context,private v
         // A returned pass is not necessarily a completed history request.
         // Partial archives and deferred publication remain held in the journal.
         stats.backfillPassCompleted=!SyncControl.isStopping()&&!Thread.currentThread().isInterrupted&&
-            artworkDeferred.get()==null&&stats.errors==0&&artists.all{db.artist(it.userId)?.archiveStatus=="COMPLETE"}
+            artworkDeferred.get()==null&&stats.errors==0&&(plan?.allComplete()?:artistIds.all{db.artist(it)?.archiveStatus=="COMPLETE"})
     }
 
     private fun serviceQueuedLiveDuringBackfill(
@@ -620,22 +651,24 @@ class SyncEngine @JvmOverloads constructor(private val context:Context,private v
         artist: ArtistRecord,
         stats: Stats,
         progress: (String) -> Unit,
-        selectedOnly:Boolean
+        selectedOnly:Boolean,
+        plan:PixivBackfillPlan?=null
     ) {
         val origin=if(selectedOnly)PixivSourceOrigin.SELECTED_BACKFILL else PixivSourceOrigin.BACKFILL
         if(!authorize(db,PixivSourceGrant(artist.userId,origin,pixivSourceAccount,automaticRun)))return
         val indexStarted=System.currentTimeMillis()
-        progress("Pixiv artist ${artist.userId} · fetching artwork IDs")
-        val snapshot = api.userArtworkSnapshot(
+        val retained=plan?.manifest(artist.userId)
+        progress("Pixiv artist ${artist.userId} · "+if(retained==null)"fetching artwork IDs" else "resuming retained artwork IDs")
+        val snapshot = if(retained==null)api.userArtworkSnapshot(
             artist.userId,
             previewLimit = 5,
             resolveMissingPreviews = false
-        )
-        val ids = snapshot.ids
+        )else null
+        val ids = retained?:checkNotNull(snapshot).ids.also{plan?.recordManifest(artist.userId,it)}
         progress("Pixiv artist ${artist.userId} · ${ids.size} works indexed in "+
             (System.currentTimeMillis()-indexStarted)+"ms · beginning originals")
 
-        if (snapshot.previews.isNotEmpty()) {
+        if (snapshot!=null&&snapshot.previews.isNotEmpty()) {
             db.updateArtistPresentation(
                 artist.userId,
                 previewJson = ArtworkPreviewCodec.encode(snapshot.previews)
@@ -683,6 +716,7 @@ class SyncEngine @JvmOverloads constructor(private val context:Context,private v
         // works. Completion requires an actual terminal result for every ID
         // in this exact authorized provider enumeration.
         val complete = !batch.hadError&&batch.terminalCount==ids.size
+        if(complete)plan?.finishArtist(artist.userId,batch.terminalCount)
 
         val status = when {
             complete -> "COMPLETE"
@@ -835,8 +869,8 @@ class SyncEngine @JvmOverloads constructor(private val context:Context,private v
         val detail = api.artworkDetail(id)
         if(!authorize(db,grant))return WorkResult.STOPPED
 
-        if (detail.userId != expectedArtistId) {
-            throw java.io.IOException("Pixiv work does not belong to the requested artist identity")
+        if (detail.id!=id||detail.userId != expectedArtistId) {
+            throw java.io.IOException("Pixiv work does not match the requested artwork and artist identity")
         }
 
         val blockedTag = TagExclusionPolicy.firstBlockedTag(
@@ -869,6 +903,8 @@ class SyncEngine @JvmOverloads constructor(private val context:Context,private v
         } else {
             api.pageOriginalUrls(id)
         }
+        check(detail.pageCount>0&&urls.size==detail.pageCount&&urls.distinct().size==urls.size&&
+            urls.all{PixivOriginalSelection.isOriginal(it,id)}){"Pixiv original page enumeration is incomplete or inconsistent"}
         if(!authorize(db,grant))return WorkResult.STOPPED
 
         db.upsertWork(

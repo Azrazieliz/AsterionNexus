@@ -141,6 +141,24 @@ internal object PixivPublicationSimulation {
             val first=PixivBackfillRequests.enqueue(context,"777","888",false)
             val second=PixivBackfillRequests.enqueue(context,"999","888",false)
             check(PixivBackfillRequests.claim(context,first.id,"777").state=="running")
+            AppDb(context,"777").use{db->
+                val plan=PixivBackfillPlan.open(db,first.id,"777",scope,"888",false,listOf("888")){}
+                plan.recordManifest("888",listOf("100","200"))
+                check(runCatching{plan.finishArtist("888",1)}.isFailure)
+                check(runCatching{plan.recordManifest("888",listOf("200"))}.isFailure)
+                check(!plan.allComplete())
+            }
+            AppDb(context,"777").use{db->
+                val restored=PixivBackfillPlan.open(db,first.id,"777",scope,"888",false,emptyList()){}
+                check(restored.artists==listOf("888")&&restored.manifest("888")==listOf("100","200"))
+                check(runCatching{PixivBackfillPlan.open(db,first.id,"999",scope,"888",false,emptyList()) {}}.isFailure)
+                check(runCatching{PixivBackfillPlan.open(db,first.id,"777","different-scope","888",false,emptyList()) {}}.isFailure)
+                restored.finishArtist("888",2)
+                check(restored.allComplete())
+            }
+            check(PixivOriginalSelection.isOriginal("https://i.pximg.net/img-original/img/2026/01/01/00/00/00/100_p0.png","100"))
+            check(!PixivOriginalSelection.isOriginal("https://i.pximg.net/img-master/img/100_p0_master1200.jpg","100"))
+            check(!PixivOriginalSelection.isOriginal("https://i.pximg.net/img-original/img/200_p0.png","100"))
             check(PixivBackfillRequests.count(context,"777")==1){"Claim deleted the recoverable request"}
             check(PixivBackfillRequests.next(context,"777")==null)
             check(PixivBackfillRequests.next(context,"999")?.id==second.id)

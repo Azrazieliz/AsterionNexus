@@ -31,7 +31,7 @@ data class ArtistProgress(
 }
 
 class AppDb @JvmOverloads constructor(context: Context, private val pinnedAccount:String?=null) :
-    SQLiteOpenHelper(context.applicationContext, "pixivdump.db", null, 7) {
+    SQLiteOpenHelper(context.applicationContext, "pixivdump.db", null, 8) {
     private val signalContext=context.applicationContext
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL("""CREATE TABLE artists(
@@ -68,6 +68,7 @@ class AppDb @JvmOverloads constructor(context: Context, private val pinnedAccoun
         createPublicationAuthorization(db)
         createFollowingImport(db)
         createAccountArtists(db)
+        PixivBackfillPlan.schema(db)
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
@@ -110,6 +111,7 @@ class AppDb @JvmOverloads constructor(context: Context, private val pinnedAccoun
             // Legacy bookmark flags and unattributed artists remain intact as
             // historical data; neither authorizes a different account.
         }
+        if(oldVersion<8)PixivBackfillPlan.schema(db)
     }
     private fun createAccountArtists(db:SQLiteDatabase){
         db.execSQL("""CREATE TABLE IF NOT EXISTS pixiv_account_artists(

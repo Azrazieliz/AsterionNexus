@@ -224,7 +224,9 @@ class SyncForegroundService : Service() {
                 if (autoTriggered) {
                     SessionStore.setLastAutoSyncResult(applicationContext,"Running",requestAccount)
                 }
-                val stats = SyncEngine(applicationContext,requestAccount){stopGeneration==thisGeneration}.run(
+                val engine=SyncEngine(applicationContext,requestAccount){stopGeneration==thisGeneration}
+                engine.manualBackfillId=backfill?.id
+                val stats = engine.run(
                     mode = mode,
                     selectedOnly = selectedOnly,
                     targetArtistId = targetArtistId,

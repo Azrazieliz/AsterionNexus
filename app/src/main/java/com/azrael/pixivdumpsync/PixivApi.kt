@@ -86,11 +86,17 @@ class PixivApi @JvmOverloads constructor(private val context: Context,expectedAc
         val previewsById = linkedMapOf<String, ArtworkPreview>()
 
         for (key in listOf("illusts", "manga")) {
-            val obj = body.optJSONObject(key) ?: continue
+            val raw=body.opt(key)
+            // Pixiv uses an empty array for some empty profile categories.
+            // An absent or structurally changed field is not an empty archive.
+            if(raw is JSONArray&&raw.length()==0)continue
+            val obj=raw as? JSONObject?:throw IOException("Pixiv artwork catalogue field unavailable: "+key)
             val iterator = obj.keys()
             while (iterator.hasNext()) {
                 val id = iterator.next()
                 val item = obj.optJSONObject(id)
+                require(id.matches(Regex("[0-9]+"))&&
+                    (item?.optString("userId",userId)?:userId)==userId){"Pixiv artwork catalogue identity changed"}
                 previewsById[id] = artworkPreview(id, item, userId)
             }
         }
