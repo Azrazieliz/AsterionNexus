@@ -5,7 +5,10 @@ import android.app.AlertDialog
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Color
+import android.graphics.Matrix
 import android.graphics.pdf.PdfRenderer
+import android.view.MotionEvent
+import com.tom_roush.pdfbox.rendering.PDFRenderer
 import android.net.Uri
 import android.os.ParcelFileDescriptor
 import android.view.View
@@ -46,8 +49,11 @@ internal object NexusPdfEditor{
     private data class PageEvidence(val sha:String,val boxes:List<List<Float>>,val rotation:Int)
     private data class Field(val key:String,val value:String,val choices:List<String>,val editable:Boolean)
     private data class Original(val count:Int,val evidence:List<PageEvidence>,val fields:List<Field>,
-        val signed:Boolean,val canAssemble:Boolean,val canModify:Boolean,val canFill:Boolean)
-    private data class Plan(val rows:List<NexusPdfEditPolicy.Page>,val values:Map<String,String>,val selected:Int)
+        val signed:Boolean,val canAssemble:Boolean,val canModify:Boolean,val canFill:Boolean,val canAnnotate:Boolean)
+    private data class Plan(val rows:List<NexusPdfEditPolicy.Page>,val values:Map<String,String>,val selected:Int,
+        val nativeText:List<NexusPdfNativeEdits.TextChange> = emptyList(),
+        val marks:List<NexusPdfNativeEdits.Mark> = emptyList(),
+        val annotationEdits:List<NexusPdfNativeEdits.AnnotationChange> = emptyList())
     private fun active(a:Activity)=!a.isDestroyed&&!a.isFinishing
     private fun checkStop(stop:AtomicBoolean){if(stop.get()||Thread.currentThread().isInterrupted)throw InterruptedIOException("PDF operation interrupted")}
     private fun message(a:Activity,text:String){if(active(a))AlertDialog.Builder(a).setTitle("PDF editor").setMessage(text).setPositiveButton("Close",null).show()}
@@ -92,11 +98,22 @@ internal object NexusPdfEditor{
         check(doc.numberOfPages>0){"PDF contains no pages"}
         val permissions=doc.currentAccessPermission
         val rows=(0 until doc.numberOfPages).map{checkStop(stop);evidence(doc.getPage(it),stop)}
-        Original(rows.size,rows,fields(doc),doc.signatureDictionaries.isNotEmpty(),permissions.canAssembleDocument(),permissions.canModify(),permissions.canFillInForm())
+        Original(rows.size,rows,fields(doc),doc.signatureDictionaries.isNotEmpty(),permissions.canAssembleDocument(),
+            permissions.canModify(),permissions.canFillInForm(),permissions.canModifyAnnotations())
     }
     private fun snapshot(plan:Plan)=JSONObject().put("pages",JSONArray(plan.rows.map{
         JSONObject().put("source",it.source).put("rotation",it.rotation).put("included",it.included)
-    })).put("fields",JSONObject(plan.values)).put("selected",plan.selected)
+    })).put("fields",JSONObject(plan.values)).put("selected",plan.selected).also{j->
+        // Keep byte-compatible semantic snapshots for prepared legacy drafts
+        // which contain only the original structural/form fields.
+        if(plan.nativeText.isNotEmpty())j.put("nativeText",JSONArray(plan.nativeText.map{it.json()}))
+        if(plan.marks.isNotEmpty())j.put("marks",JSONArray(plan.marks.map{it.json()}))
+        if(plan.annotationEdits.isNotEmpty())j.put("annotationEdits",JSONArray(plan.annotationEdits.map{it.json()}))
+    }
+    private fun <T> array(json:JSONObject,key:String,decode:(JSONObject)->T):List<T>{
+        val a=json.optJSONArray(key)?:return emptyList()
+        return (0 until a.length()).map{decode(a.getJSONObject(it))}
+    }
     private fun parse(json:JSONObject,original:Original):Plan{
         val array=json.getJSONArray("pages")
         val rows=(0 until array.length()).map{i->array.getJSONObject(i).let{
@@ -106,19 +123,33 @@ internal object NexusPdfEditor{
         val values=json.getJSONObject("fields").let{fields->fields.keys().asSequence().associateWith{fields.getString(it)}}
         require(values.keys.all{k->original.fields.any{it.key==k&&it.editable}}){"A retained form field is no longer editable"}
         val selected=json.getInt("selected");require(selected in 0 until original.count)
-        return Plan(rows,values,selected)
+        val text=array(json,"nativeText",NexusPdfNativeEdits.TextChange.Companion::parse)
+        val marks=array(json,"marks",NexusPdfNativeEdits.Mark.Companion::parse)
+        val annotations=array(json,"annotationEdits",NexusPdfNativeEdits.AnnotationChange.Companion::parse)
+        NexusPdfNativeEdits.validate(original.count,text,marks,annotations)
+        require(text.isEmpty()||original.canModify)
+        require(marks.isEmpty()&&annotations.isEmpty()||original.canAnnotate)
+        return Plan(rows,values,selected,text,marks,annotations)
     }
-    private fun verify(c:Context,file:File,original:Original,plan:Plan,stop:AtomicBoolean){
+    private data class EditedEvidence(val page:PageEvidence,val annotations:List<String>)
+    private fun verify(c:Context,file:File,source:File,original:Original,plan:Plan,stop:AtomicBoolean){
+        // Recreate the requested native state from the exact selected source,
+        // not from the candidate itself. Prepared-copy recovery uses the
+        // same independent structural and edit verification.
+        val expected=document(c,source).use{doc->
+            transform(doc,original,plan,stop)
+            (0 until doc.numberOfPages).map{i->
+                val page=doc.getPage(i);EditedEvidence(evidence(page,stop),NexusPdfNativeEdits.annotationEvidence(page))
+            } to fields(doc).associate{it.key to it.value}
+        }
         document(c,file).use{doc->
-            val chosen=plan.rows.filter{it.included}
-            check(doc.numberOfPages==chosen.size){"Edited PDF page count differs"}
-            chosen.forEachIndexed{i,row->
-                checkStop(stop)
-                val expected=original.evidence[row.source].copy(rotation=row.rotation)
-                check(evidence(doc.getPage(i),stop)==expected){"Edited PDF page content or geometry changed"}
+            check(doc.numberOfPages==expected.first.size){"Edited PDF page count differs"}
+            for(i in expected.first.indices){
+                checkStop(stop);val page=doc.getPage(i)
+                check(evidence(page,stop)==expected.first[i].page){"Edited PDF page content or geometry changed"}
+                check(NexusPdfNativeEdits.annotationEvidence(page)==expected.first[i].annotations){"Edited PDF annotations differ"}
             }
-            val actual=fields(doc).associateBy{it.key}
-            for((name,value) in plan.values)check(actual[name]?.value==value){"Edited PDF form value differs: "+name}
+            check(fields(doc).associate{it.key to it.value}==expected.second){"Edited PDF form state differs"}
         }
         // Independent platform parser must reopen the actual structural output.
         val descriptor=ParcelFileDescriptor.open(file,ParcelFileDescriptor.MODE_READ_ONLY)
@@ -129,14 +160,16 @@ internal object NexusPdfEditor{
             for(i in chosen.indices){checkStop(stop);it.openPage(i).use{page->check(page.width>0&&page.height>0)}}
         }
     }
-    private fun generate(c:Context,source:File,output:File,original:Original,plan:Plan,stop:AtomicBoolean){
+    private fun transform(doc:PDDocument,original:Original,plan:Plan,stop:AtomicBoolean){
         require(NexusPdfEditPolicy.valid(plan.rows,original.count))
         val structural=plan.rows.map{it.source}!=(0 until original.count).toList()||plan.rows.any{!it.included}
         val rotates=plan.rows.any{it.rotation!=original.evidence[it.source].rotation}
         check(!structural||original.canAssemble){"This PDF does not permit page assembly"}
         check(!rotates||original.canModify){"This PDF does not permit page modification"}
         check(plan.values.isEmpty()||original.canFill){"This PDF does not permit form filling"}
-        document(c,source).use{doc->
+        check(plan.nativeText.isEmpty()||original.canModify){"This PDF does not permit content editing"}
+        check(plan.marks.isEmpty()&&plan.annotationEdits.isEmpty()||original.canAnnotate){"This PDF does not permit annotation editing"}
+        NexusPdfNativeEdits.validate(original.count,plan.nativeText,plan.marks,plan.annotationEdits)
             check(doc.numberOfPages==original.count)
             val pages=(0 until doc.numberOfPages).map{doc.getPage(it)}
             pages.forEachIndexed{i,page->check(evidence(page,stop)==original.evidence[i]){"Selected PDF revision changed"}}
@@ -148,6 +181,12 @@ internal object NexusPdfEditor{
                 check(expected.editable&&!field.isReadOnly)
                 require(expected.choices.isEmpty()||value in expected.choices){"Select a declared PDF form value"}
                 field.setValue(value)
+            }
+            plan.rows.filter{it.included}.forEach{row->
+                checkStop(stop);val page=pages[row.source]
+                NexusPdfNativeEdits.applyText(doc,page,plan.nativeText.filter{it.page==row.source},stop)
+                NexusPdfNativeEdits.applyAnnotations(doc,page,plan.annotationEdits.filter{it.page==row.source},
+                    plan.marks.filter{it.page==row.source},stop)
             }
             if(structural){
                 // Moving the same COS page objects within the same document
@@ -168,9 +207,11 @@ internal object NexusPdfEditor{
                 plan.rows.filter{it.included}.forEach{row->checkStop(stop);doc.addPage(pages[row.source])}
             }
             plan.rows.filter{it.included}.forEach{row->checkStop(stop);pages[row.source].rotation=row.rotation}
-            checkStop(stop);doc.save(output);checkStop(stop)
-        }
-        verify(c,output,original,plan,stop)
+        checkStop(stop)
+    }
+    private fun generate(c:Context,source:File,output:File,original:Original,plan:Plan,stop:AtomicBoolean){
+        document(c,source).use{doc->transform(doc,original,plan,stop);doc.save(output);checkStop(stop)}
+        verify(c,output,source,original,plan,stop)
     }
     @JvmStatic fun show(a:Activity,uri:Uri,name:String){
         val stop=AtomicBoolean(false)
@@ -196,16 +237,26 @@ internal object NexusPdfEditor{
             }
         }
     }
-    private fun preview(source:File,index:Int,stop:AtomicBoolean):Bitmap{
+    private fun preview(c:Context,source:File,original:Original,plan:Plan,row:NexusPdfEditPolicy.Page,stop:AtomicBoolean):Bitmap{
         checkStop(stop)
-        val fd=ParcelFileDescriptor.open(source,ParcelFileDescriptor.MODE_READ_ONLY)
-        val renderer=try{PdfRenderer(fd)}catch(e:Exception){fd.close();throw e}
-        renderer.use{r->r.openPage(index).use{page->
-            val dims=NexusReaderPagePolicy.pdfRasterSize(page.width,page.height,720,false)
-            val bitmap=Bitmap.createBitmap(dims[0],dims[1],Bitmap.Config.ARGB_8888)
-            try{bitmap.eraseColor(Color.WHITE);page.render(bitmap,null,null,PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY);checkStop(stop);return bitmap}
-            catch(e:Throwable){bitmap.recycle();throw e}
-        }}
+        return document(c,source).use{doc->
+            val page=doc.getPage(row.source)
+            check(evidence(page,stop)==original.evidence[row.source]){"Selected PDF revision changed"}
+            val form=doc.documentCatalog.acroForm
+            for((key,value) in plan.values){checkStop(stop);form?.getField(key)?.setValue(value)}
+            NexusPdfNativeEdits.applyText(doc,page,plan.nativeText.filter{it.page==row.source},stop)
+            NexusPdfNativeEdits.applyAnnotations(doc,page,plan.annotationEdits.filter{it.page==row.source},
+                plan.marks.filter{it.page==row.source},stop)
+            page.rotation=row.rotation
+            val crop=page.cropBox
+            val rotated=row.rotation==90||row.rotation==270
+            val w=if(rotated)crop.height else crop.width;val h=if(rotated)crop.width else crop.height
+            val dimensions=NexusReaderPagePolicy.pdfRasterSize(w.toInt().coerceAtLeast(1),h.toInt().coerceAtLeast(1),720,false)
+            val scale=minOf(dimensions[0]/w,dimensions[1]/h)
+            check(scale.isFinite()&&scale>0f)
+            val image=PDFRenderer(doc).renderImage(row.source,scale)
+            try{checkStop(stop);image}catch(e:Throwable){image.recycle();throw e}
+        }
     }
     private fun form(a:Activity,source:NexusArchiveSource.Lease,original:Original,opened:NexusOfficeDraft.Opened,name:String){
         val stop=AtomicBoolean(false)
@@ -215,6 +266,10 @@ internal object NexusPdfEditor{
         var busy=false
         var previewToken=0L
         var bitmap:Bitmap?=null
+        var displayedPage=-1
+        var displayedRotation=-1
+        var markMode:String?=null
+        var dragStart:Pair<Float,Float>?=null
         val root=LinearLayout(a).apply{orientation=LinearLayout.VERTICAL;val p=(12*resources.displayMetrics.density).toInt();setPadding(p,p,p,p)}
         val status=TextView(a);root.addView(status)
         val image=ImageView(a).apply{adjustViewBounds=true;scaleType=ImageView.ScaleType.FIT_CENTER;contentDescription="Selected original PDF page"}
@@ -228,6 +283,7 @@ internal object NexusPdfEditor{
         val second=LinearLayout(a).apply{orientation=LinearLayout.HORIZONTAL};root.addView(second)
         val fields=Button(a).apply{text="Form fields";isAllCaps=false};second.addView(fields,LinearLayout.LayoutParams(0,-2,1f))
         val jump=Button(a).apply{text="Move to…";isAllCaps=false};second.addView(jump,LinearLayout.LayoutParams(0,-2,1f))
+        val native=Button(a).apply{text="Page edits";isAllCaps=false};second.addView(native,LinearLayout.LayoutParams(0,-2,1f))
         val dialog=AlertDialog.Builder(a).setTitle("PDF copy · "+name).setView(root)
             .setNegativeButton("Close",null).setNeutralButton("Discard draft",null).setPositiveButton("Save copy",null).create()
         fun selected()=plan.rows.indexOfFirst{it.source==plan.selected}.coerceAtLeast(0)
@@ -236,6 +292,7 @@ internal object NexusPdfEditor{
             controls.forEachIndexed{i,control->control.isEnabled=enabled&&if(i==2)original.canModify else original.canAssemble}
             fields.isEnabled=enabled&&original.canFill&&original.fields.any{it.editable}
             jump.isEnabled=enabled&&original.canAssemble
+            native.isEnabled=enabled&&(original.canModify||original.canAnnotate)
             list.isEnabled=enabled
             if(dialog.isShowing){
                 dialog.getButton(AlertDialog.BUTTON_POSITIVE).isEnabled=!busy
@@ -249,19 +306,23 @@ internal object NexusPdfEditor{
             })
             list.setItemChecked(selected(),true);list.setSelection(selected())
             status.text=plan.rows.count{it.included}.toString()+" / "+original.count+" pages retained"+
+                " · "+(plan.nativeText.size+plan.marks.size+plan.annotationEdits.size)+" page edits"+
                 (if(prepared)" · Prepared copy retained; resume or discard" else "")+
                 (if(original.signed)"\nEdited copies do not preserve signature validity." else "")
             sync()
             if(render){
-                val row=plan.rows[selected()]
+                val row=plan.rows[selected()];val requested=plan
                 val token=++previewToken
-                image.rotation=(row.rotation-original.evidence[row.source].rotation).toFloat()
+                displayedPage=-1;markMode=null;dragStart=null
+                image.rotation=0f
                 worker.execute{
-                    val result=runCatching{source.authority(stop);preview(source.file,row.source,stop)}
+                    val result=runCatching{source.authority(stop);preview(a.applicationContext,source.file,original,requested,row,stop)}
                     a.runOnUiThread{
                         if(!active(a)||!dialog.isShowing||token!=previewToken){result.getOrNull()?.recycle();return@runOnUiThread}
-                        result.onSuccess{b->val old=bitmap;bitmap=b;image.setImageBitmap(b);old?.recycle()}
-                            .onFailure{status.text=it.message?:"Preview unavailable"}
+                        result.onSuccess{b->
+                            val old=bitmap;bitmap=b;image.setImageBitmap(b);old?.recycle()
+                            displayedPage=row.source;displayedRotation=row.rotation
+                        }.onFailure{status.text=it.message?:"Preview unavailable"}
                     }
                 }
             }
@@ -269,9 +330,23 @@ internal object NexusPdfEditor{
         fun retain(next:Plan){
             if(busy||prepared)return
             check(NexusPdfEditPolicy.valid(next.rows,original.count))
+            NexusPdfNativeEdits.validate(original.count,next.nativeText,next.marks,next.annotationEdits)
+            val changedNative=next.nativeText!=plan.nativeText||next.marks!=plan.marks||next.annotationEdits!=plan.annotationEdits
             busy=true;sync()
             worker.execute{
-                val result=runCatching{source.authority(stop);opened.session.retain(snapshot(next))}
+                val result=runCatching{
+                    source.authority(stop)
+                    if(changedNative)document(a.applicationContext,source.file).use{doc->
+                        val affected=(next.nativeText.map{it.page}+next.marks.map{it.page}+next.annotationEdits.map{it.page}).distinct()
+                        for(index in affected){
+                            checkStop(stop);val page=doc.getPage(index)
+                            check(evidence(page,stop)==original.evidence[index]){"Selected PDF revision changed"}
+                            NexusPdfNativeEdits.applyText(doc,page,next.nativeText.filter{it.page==index},stop)
+                            NexusPdfNativeEdits.applyAnnotations(doc,page,next.annotationEdits.filter{it.page==index},next.marks.filter{it.page==index},stop)
+                        }
+                    }
+                    opened.session.retain(snapshot(next))
+                }
                 a.runOnUiThread{
                     if(!active(a)||!dialog.isShowing)return@runOnUiThread
                     busy=false
@@ -306,6 +381,155 @@ internal object NexusPdfEditor{
                 }
             }.setNegativeButton("Close",null).show()
         }
+        fun showTextEdits(){
+            val page=plan.selected
+            busy=true;sync()
+            worker.execute{
+                val result=runCatching{source.authority(stop);document(a.applicationContext,source.file).use{doc->
+                    NexusPdfNativeEdits.textRuns(doc.getPage(page),stop)
+                }}
+                a.runOnUiThread{
+                    if(!active(a)||!dialog.isShowing)return@runOnUiThread
+                    busy=false;sync()
+                    result.onSuccess{runs->
+                        val editable=runs.filter{it.editable}
+                        if(editable.isEmpty()){
+                            message(a,"This page has no directly editable mapped text-showing runs. Raster and nested-form content require their corresponding native editing mechanisms.")
+                        }else{
+                            AlertDialog.Builder(a).setTitle("Native page text"+(if(editable.size!=runs.size)" · "+(runs.size-editable.size)+" unmapped runs" else ""))
+                                .setItems(editable.map{run->
+                                    val current=plan.nativeText.firstOrNull{it.page==page&&it.ordinal==run.ordinal}?.replacement?:run.text
+                                    (run.ordinal+1).toString()+". "+current.replace('\n',' ').take(180)+" · "+run.font
+                                }.toTypedArray()){_,which->
+                                    val run=editable[which]
+                                    val current=plan.nativeText.firstOrNull{it.page==page&&it.ordinal==run.ordinal}?.replacement?:run.text
+                                    val input=EditText(a).apply{setText(current)}
+                                    fun update(value:String){
+                                        val other=plan.nativeText.filterNot{it.page==page&&it.ordinal==run.ordinal}
+                                        val next=if(value==run.text)other else other+NexusPdfNativeEdits.TextChange(page,run.ordinal,run.fingerprint,value)
+                                        retain(plan.copy(nativeText=next))
+                                    }
+                                    AlertDialog.Builder(a).setTitle("Edit native text · "+run.font).setView(input)
+                                        .setNegativeButton("Cancel",null).setNeutralButton("Restore original"){_,_->update(run.text)}
+                                        .setPositiveButton("Apply"){_,_->update(input.text.toString())}.show()
+                                }.setNegativeButton("Close",null).show()
+                        }
+                    }.onFailure{message(a,it.message?:"Native page text unavailable")}
+                }
+            }
+        }
+        fun showOriginalAnnotations(){
+            val page=plan.selected;busy=true;sync()
+            worker.execute{
+                val result=runCatching{source.authority(stop);document(a.applicationContext,source.file).use{
+                    NexusPdfNativeEdits.annotations(it.getPage(page))
+                }}
+                a.runOnUiThread{
+                    if(!active(a)||!dialog.isShowing)return@runOnUiThread
+                    busy=false;sync()
+                    result.onSuccess{rows->
+                        if(rows.isEmpty()){message(a,"No original annotations on this page");return@onSuccess}
+                        AlertDialog.Builder(a).setTitle("Original annotations")
+                            .setItems(rows.map{row->
+                                val changed=plan.annotationEdits.firstOrNull{it.page==page&&it.ordinal==row.ordinal}
+                                row.type+" · "+(if(changed?.remove==true)"Removed in draft" else (changed?.contents?:row.contents).take(120))
+                            }.toTypedArray()){_,i->
+                                val row=rows[i]
+                                val changed=plan.annotationEdits.firstOrNull{it.page==page&&it.ordinal==row.ordinal}
+                                val options=buildList{
+                                    if(row.canEdit)add("Edit contents")
+                                    if(row.canRemove)add("Remove annotation")
+                                    if(changed!=null)add("Restore original")
+                                }
+                                if(options.isEmpty()){message(a,"This annotation is a locked object, navigation link or form widget. Its own native controls govern changes.");return@setItems}
+                                AlertDialog.Builder(a).setTitle(row.type).setItems(options.toTypedArray()){_,which->
+                                    val other=plan.annotationEdits.filterNot{it.page==page&&it.ordinal==row.ordinal}
+                                    when(options[which]){
+                                        "Restore original"->retain(plan.copy(annotationEdits=other))
+                                        "Remove annotation"->AlertDialog.Builder(a).setTitle("Remove this annotation from the edited copy?")
+                                            .setNegativeButton("Cancel",null).setPositiveButton("Remove"){_,_->
+                                                retain(plan.copy(annotationEdits=other+NexusPdfNativeEdits.AnnotationChange(page,row.ordinal,row.fingerprint,true,"")))
+                                            }.show()
+                                        else->{
+                                            val input=EditText(a).apply{setText(changed?.contents?:row.contents)}
+                                            AlertDialog.Builder(a).setTitle("Annotation contents").setView(input).setNegativeButton("Cancel",null)
+                                                .setPositiveButton("Apply"){_,_->
+                                                    val text=input.text.toString()
+                                                    retain(plan.copy(annotationEdits=if(text==row.contents)other else other+NexusPdfNativeEdits.AnnotationChange(page,row.ordinal,row.fingerprint,false,text)))
+                                                }.show()
+                                        }
+                                    }
+                                }.setNegativeButton("Close",null).show()
+                            }.setNegativeButton("Close",null).show()
+                    }.onFailure{message(a,it.message?:"Annotations unavailable")}
+                }
+            }
+        }
+        fun showDraftMarks(){
+            val rows=plan.marks.filter{it.page==plan.selected}
+            if(rows.isEmpty()){message(a,"No added annotations on this page");return}
+            AlertDialog.Builder(a).setTitle("Added annotations").setItems(rows.map{it.kind+" · "+it.text.take(120)}.toTypedArray()){_,i->
+                val mark=rows[i];val input=EditText(a).apply{setText(mark.text)}
+                AlertDialog.Builder(a).setTitle(mark.kind).setView(input).setNegativeButton("Cancel",null)
+                    .setNeutralButton("Remove"){_,_->retain(plan.copy(marks=plan.marks.filterNot{it.id==mark.id}))}
+                    .setPositiveButton("Apply"){_,_->retain(plan.copy(marks=plan.marks.map{if(it.id==mark.id)it.copy(text=input.text.toString())else it}))}.show()
+            }.setNegativeButton("Close",null).show()
+        }
+        native.setOnClickListener{
+            val options=buildList{
+                if(original.canModify)add("Edit native text")
+                if(original.canAnnotate){add("Add annotation");add("Edit original annotations");add("Added annotations")}
+            }
+            AlertDialog.Builder(a).setTitle("Page edits").setItems(options.toTypedArray()){_,i->
+                when(options[i]){
+                    "Edit native text"->showTextEdits()
+                    "Edit original annotations"->showOriginalAnnotations()
+                    "Added annotations"->showDraftMarks()
+                    else->{
+                        if(displayedPage!=plan.selected){status.text="Selected page preview is not ready";return@setItems}
+                        AlertDialog.Builder(a).setTitle("Choose annotation").setItems(NexusPdfNativeEdits.markKinds.toTypedArray()){_,which->
+                            markMode=NexusPdfNativeEdits.markKinds[which];dragStart=null
+                            status.text=if(markMode=="Note")"Tap the page to place a note" else "Drag over the page to place "+markMode
+                        }.setNegativeButton("Cancel",null).show()
+                    }
+                }
+            }.setNegativeButton("Close",null).show()
+        }
+        fun point(event:MotionEvent):Pair<Float,Float>?{
+            val b=bitmap?:return null
+            val inverse=Matrix()
+            if(!image.imageMatrix.invert(inverse))return null
+            val xy=floatArrayOf(event.x-image.paddingLeft,event.y-image.paddingTop);inverse.mapPoints(xy)
+            val x=xy[0]/b.width;val y=xy[1]/b.height
+            if(!x.isFinite()||!y.isFinite()||x !in 0f..1f||y !in 0f..1f)return null
+            return NexusPdfNativeEdits.unrotate(x,y,displayedRotation)
+        }
+        image.setOnTouchListener{_,event->
+            val kind=markMode
+            if(kind==null||busy||prepared||displayedPage!=plan.selected)return@setOnTouchListener false
+            when(event.actionMasked){
+                MotionEvent.ACTION_DOWN->{dragStart=point(event);dragStart!=null}
+                MotionEvent.ACTION_MOVE->dragStart!=null
+                MotionEvent.ACTION_CANCEL->{dragStart=null;markMode=null;true}
+                MotionEvent.ACTION_UP->{
+                    val first=dragStart;val last=point(event);dragStart=null;markMode=null
+                    if(first!=null&&last!=null){
+                        val rect=NexusPdfNativeEdits.rectangle(first,last,kind=="Note")
+                        if(rect.valid()){
+                            val page=plan.selected
+                            val input=EditText(a).apply{hint="Annotation contents"}
+                            AlertDialog.Builder(a).setTitle(kind).setView(input).setNegativeButton("Cancel",null)
+                                .setPositiveButton("Add"){_,_->
+                                    val mark=NexusPdfNativeEdits.Mark(java.util.UUID.randomUUID().toString(),page,kind,rect,input.text.toString())
+                                    retain(plan.copy(marks=plan.marks+mark))
+                                }.show()
+                        }else status.text="Choose a nonempty page region"
+                    }else status.text="Choose a point within the displayed page"
+                    true
+                }
+                else->true
+            }
+        }
         dialog.setOnDismissListener{
             stop.set(true);previewToken++;image.setImageDrawable(null);bitmap?.recycle();bitmap=null
             worker.execute{source.close()}
@@ -325,7 +549,8 @@ internal object NexusPdfEditor{
                 if(busy)return@setOnClickListener
                 val chosen=plan
                 val changed=chosen.rows.map{it.source}!=(0 until original.count).toList()||
-                    chosen.rows.any{!it.included||it.rotation!=original.evidence[it.source].rotation}||chosen.values.isNotEmpty()
+                    chosen.rows.any{!it.included||it.rotation!=original.evidence[it.source].rotation}||chosen.values.isNotEmpty()||
+                    chosen.nativeText.isNotEmpty()||chosen.marks.isNotEmpty()||chosen.annotationEdits.isNotEmpty()
                 if(!changed&&!prepared){status.text="No PDF edits to save";return@setOnClickListener}
                 fun save(){
                     busy=true;sync();status.text="Saving and reopening the edited PDF"
@@ -334,7 +559,7 @@ internal object NexusPdfEditor{
                             source.verifyCurrent(stop)
                             val context=a.applicationContext
                             opened.session.publishFile(snapshot(chosen),{output->generate(context,source.file,output,original,chosen,stop)}){artifact->
-                                verify(context,artifact.file,original,chosen,stop)
+                                verify(context,artifact.file,source.file,original,chosen,stop)
                                 source.verifyCurrent(stop)
                                 val registry=NexusRegistry(context)
                                 val filename=name.substringBeforeLast('.')+" (edited).pdf"

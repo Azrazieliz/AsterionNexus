@@ -138,16 +138,16 @@ internal object NexusPdfNativeEdits {
                     state=state.copy(word=number(operands[0]),character=number(operands[1]))
                 }
                 val fp=fingerprint(index,state,operands,token)
-                val decoded=if(inText&&state.font!=null)runCatching{
+                val before=if(inText&&state.font!=null)runCatching{
                     val expected=if(token.name=="\"")3 else 1
                     check(operands.size==expected)
                     decodeOperand(operands.last(),state)
                 }.getOrNull()else null
-                val editable=decoded!=null
-                runs.add(TextRun(index,fp,decoded?.text.orEmpty(),state.font?.name.orEmpty(),editable))
+                val editable=before!=null
+                runs.add(TextRun(index,fp,before?.text.orEmpty(),state.font?.name.orEmpty(),editable))
                 val change=requested[index]
                 if(change!=null){
-                    check(change.fingerprint==fp&&decoded!=null&&editable){"Selected native PDF text run changed or is not representable"}
+                    check(change.fingerprint==fp&&before!=null&&editable){"Selected native PDF text run changed or is not representable"}
                     val font=checkNotNull(state.font)
                     val encoded=try{font.encode(change.replacement)}
                         catch(e:Exception){throw IllegalArgumentException("The selected PDF font cannot encode the requested text",e)}
@@ -155,7 +155,7 @@ internal object NexusPdfNativeEdits {
                     val next=decoded(replacement,state)
                     check(next.text==change.replacement){"Requested glyphs do not have an exact Unicode round trip in the selected font"}
                     val tj=COSArray();tj.add(replacement)
-                    val offset=compensation(decoded.advance,next.advance)
+                    val offset=compensation(checkNotNull(before).advance,next.advance)
                     if(offset!=0f)tj.add(COSFloat(offset))
                     if(token.name=="\""){
                         output.add(operands[0]);output.add(Operator.getOperator("Tw"))
