@@ -41,7 +41,10 @@ internal data class AdaptiveAlbum(
     val title: String,
     val recipe: AdaptiveRecipe,
     val originals: List<AdaptiveOriginal>,
-    val pages: List<String>
+    val pages: List<String>,
+    // A selected original can prove its own procedure without establishing
+    // that the new procedure is valid for other catalogue entries.
+    val promoteRecipe:Boolean=true
 )
 
 internal interface AdaptiveEvidence {
@@ -131,7 +134,8 @@ internal class AdaptiveProviderEngine(
                     return AdaptiveCatalog(title, recipe, cards, next(page), samples.size)
             }
         }
-        for (selector in listingSelectors(page)) {
+        val discoveredSelectors=listingSelectors(page)
+        for (selector in discoveredSelectors) {
             val cards = cards(page, selector)
             val samples = sample(cards)
             if (samples.isEmpty()) continue
@@ -141,6 +145,33 @@ internal class AdaptiveProviderEngine(
             if (saved.isNotEmpty() && saved.none { it.kind == recipe.kind && it.fileArea == recipe.fileArea }) continue
             return AdaptiveCatalog(title, recipe.copy(listingSelector = selector),
                 cards, next(page), samples.size)
+        }
+        // Some real catalogues have several detail layouts (for example
+        // older image albums and newer image albums). A single selector
+        // need not succeed on every representative detail. For a small
+        // mixed page inspect every entry; for a larger page accept a bank
+        // only if all representative routes agree on the content family.
+        // Never label unsampled entries as a different original kind.
+        if(requestedArea!=null){
+            for(selector in discoveredSelectors){
+                val entries=cards(page,selector)
+                if(entries.size<2)continue
+                val selected=if(entries.size<=MAX_CATALOG_SAMPLES)entries else sample(entries)
+                val verified=linkedMapOf<String,AdaptiveRecipe>()
+                for(card in selected){
+                    val candidate=detail(card).flatMap(::learnOriginal).firstOrNull()
+                        ?:break
+                    if(saved.isNotEmpty()&&saved.none{it.kind==candidate.kind&&it.fileArea==candidate.fileArea}&&
+                        entries.size>MAX_CATALOG_SAMPLES)break
+                    verified[card.url]=candidate.copy(listingSelector=selector)
+                }
+                if(verified.size!=selected.size)continue
+                val families=verified.values.map{it.kind to it.fileArea}.distinct()
+                if(entries.size>selected.size&&families.size!=1)continue
+                val primary=verified.values.first()
+                val routes=entries.associate{it.url to (verified[it.url]?:primary)}
+                return AdaptiveCatalog(title,primary,entries,next(page),verified.size,routes)
+            }
         }
         // A catalog that has changed must still be a catalog. An unrelated
         // cover or video on the new home page must never replace its recipe.
@@ -178,11 +209,13 @@ internal class AdaptiveProviderEngine(
         }
         val listingSelector = saved.firstOrNull()?.listingSelector
         val corroborating = if (listingSelector == null) null else {
-            val listing = availablePage(root) ?: return null
-            val entries = cards(listing, listingSelector).ifEmpty {
-                evidence.rendered(listing.location())?.let { cards(it, listingSelector) }.orEmpty()
+            val listing = availablePage(root)
+            if(listing==null)null else{
+                val entries=cards(listing,listingSelector).ifEmpty{
+                    evidence.rendered(listing.location())?.let{cards(it,listingSelector)}.orEmpty()
+                }
+                entries.firstOrNull{it.url!=page.location()}?.let{detailPage(it.url)}
             }
-            entries.firstOrNull { it.url != page.location() }?.let { detailPage(it.url) }
         }
         for (raw in candidateRules(page).filter(::allowed)) {
             val candidate=if(raw.kind==MediaKind.FILE&&raw.fileArea==null){
@@ -191,13 +224,14 @@ internal class AdaptiveProviderEngine(
             }else raw
             if(!allowed(candidate))continue
             if (saved.isNotEmpty() && saved.none { it.kind == candidate.kind && it.fileArea == candidate.fileArea }) continue
-            if (corroborating != null && findVerified(corroborating, candidate, completeSelection = true) == null) continue
-            // A replacement detail selector from only one unusual album
-            // may serve that album but must not overwrite the site recipe.
-            val recipe = candidate.copy(listingSelector = listingSelector)
-            val album = complete(recipe) ?: continue
-            return if (listingSelector != null && corroborating == null && saved.isNotEmpty())
-                album.copy(recipe = saved.first()) else album
+            // The selected album must be complete on its own evidence.
+            // A second independent detail is required only for promotion
+            // of a replacement procedure to the persistent provider bank.
+            val recipe=candidate.copy(listingSelector=listingSelector)
+            val album=complete(recipe)?:continue
+            val promoted=listingSelector==null||corroborating!=null&&
+                findVerified(corroborating,candidate,completeSelection=true)!=null
+            return album.copy(promoteRecipe=promoted)
         }
         mismatch?.let { throw it }
         return null

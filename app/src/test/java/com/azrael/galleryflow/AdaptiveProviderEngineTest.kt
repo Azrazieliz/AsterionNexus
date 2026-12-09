@@ -37,6 +37,32 @@ class AdaptiveProviderEngineTest {
         assertEquals(initial.recipe, rolledBack.recipe)
     }
 
+    @Test fun mixedVerifiedDetailLayoutsRemainInOneSelectedModule(){
+        evidence.layout("grid","shots","/originals")
+        evidence.pages[second]="""<main><article id="new"><a rel="original" href="/published/second.jpg">Original</a></article></main>"""
+        val scoped=AdaptiveProviderEngine(evidence,"ARTWORK"){AdaptiveProviderUrl.sameProvider(root,it)}
+        val result=scoped.catalog(root,emptyList())
+        assertEquals(listOf(first,second),result.entries.map{it.url})
+        assertEquals(2,result.samples)
+        assertNotEquals(result.routes.getValue(first).originalSelector,result.routes.getValue(second).originalSelector)
+        for(card in result.entries){
+            val resolved=scoped.album(root,card.url,result.routes.values.toList(),allowRepair=false)
+            assertEquals(1,resolved.originals.size)
+        }
+    }
+
+    @Test fun exactSelectedAlbumRepairDoesNotOverwriteUncorroboratedProviderProcedure(){
+        evidence.layout("grid","shots","/originals")
+        val initial=engine.catalog(root,emptyList())
+        evidence.pages[second]="""<main><article id="new"><a rel="original" href="/published/second.jpg">Original</a></article></main>"""
+        val selected=engine.album(root,second,listOf(initial.recipe))
+        assertEquals("${root}published/second.jpg",selected.originals.single().candidate.url)
+        assertFalse(selected.promoteRecipe)
+        assertNotEquals(initial.recipe.originalSelector,selected.recipe.originalSelector)
+        assertEquals("${root}originals/first.jpg",
+            engine.album(root,first,listOf(initial.recipe),allowRepair=false).originals.single().candidate.url)
+    }
+
     @Test fun cataloguePreservesRealPreviewWithoutPromotingItToOriginal() {
         evidence.layout("grid", "shots", "/originals")
         evidence.pages[root] = """

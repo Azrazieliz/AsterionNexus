@@ -725,7 +725,7 @@ class SourceIndexDb(context:Context):
      * A stale fetch following a reset or another worker cannot advance it. */
     internal fun commitListingPage(source:IndexedSource,items:List<IndexedItem>,
         step:AdaptiveHistoryStep?,allowDisabled:Boolean,active:()->Boolean):Boolean{
-        require(source.adapter!=AdaptiveProviderActions.ADAPTER)
+        require(!AdaptiveProviderActions.isRegistration(source.adapter))
         require(items.all{it.source==source.url&&it.area==source.area})
         if(step!=null){
             require(step.epoch==source.historyEpoch&&SourceIndexParser.safe(step.current)&&
@@ -2329,6 +2329,16 @@ object SourceIndex {
             (manual||previewOnly||SiteControls.sync(context,source.url))
         if(!active())return
         val historical=!previewOnly&&!source.historyComplete&&(manual||SiteControls.sync(context,source.url))
+        // Only a positively fetched but unrecognizable generic catalogue
+        // triggers structural adaptation. Authentication, connectivity,
+        // provider availability, explicit cancellation and native account
+        // workflows continue through their existing error paths.
+        fun repairEmpty(page:Listing):Boolean{
+            if(page.records.isNotEmpty()||page.verifiedJson||previewOnly||source.adapter!="generic"||
+                !AdaptiveProviderActions.canRepair(source)||!active())return false
+            AdaptiveProviderActions.repairExisting(context,source,checkpoint=::active)
+            return true
+        }
         fun commit(page:Listing,step:SourceIndexDb.AdaptiveHistoryStep?){
             check(active()){"Source check interrupted"}
             check(page.records.isNotEmpty()||page.verifiedJson){
@@ -2343,6 +2353,7 @@ object SourceIndex {
         // retries details/transfers without replaying the whole catalogue.
         if(previewOnly||!historical&&!manual||historical&&!manual&&source.cursor!=null){
             val head=listing(context,source,source.url,::active,false)
+            if(repairEmpty(head))return
             commit(head,null)
         }
         if(!historical)return
@@ -2354,6 +2365,7 @@ object SourceIndex {
                 "Retained history cursor is outside the registered provider"
             }
             val page=listing(context,source,address,::active,true)
+            if(repairEmpty(page))return
             commit(page,SourceIndexDb.AdaptiveHistoryStep(source.historyEpoch,address,page.next))
             address=page.next?:return
         }

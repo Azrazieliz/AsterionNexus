@@ -112,10 +112,11 @@ internal object AdaptiveProviderActions {
      * No legacy provider implementation, original bytes or transfer receipts
      * are deleted. Other websites are not inspected or modified.
      */
-    fun repairExisting(context:Context,site:IndexedSource,progress:(String)->Unit={}):Enrollment {
+    fun repairExisting(context:Context,site:IndexedSource,progress:(String)->Unit={},
+                       checkpoint:()->Boolean={!Thread.currentThread().isInterrupted&&AppPower.enabled(context)}):Enrollment {
         if(site.adapter==PENDING){
             SourceIndex.retainAdaptationRequest(context,site.url)
-            return resumePending(context,site,progress=progress)
+            return resumePending(context,site,stop={!checkpoint()},progress=progress)
         }
         check(AppPower.enabled(context)){"Resume downloads first"}
         require(canRepair(site)){"This provider is not eligible for automatic original adaptation"}
@@ -126,8 +127,9 @@ internal object AdaptiveProviderActions {
             check(current.area==site.area && current.adapter==site.adapter &&
                 current.historyEpoch==site.historyEpoch){"Website registration changed; reopen its controls"}
             val adapter=AdaptiveGalleryAdapter(context.applicationContext)
-            val catalog=adapter.repairCatalog(current.url,current.area,progress)
+            val catalog=adapter.repairCatalog(current.url,current.area,progress,checkpoint)
             val entries=try{
+                if(!checkpoint())throw InterruptedException("Adaptation interrupted")
                 check(AdaptiveProviderRouting.accepts(current.area,catalog.kind,catalog.fileArea)){
                     "Provider did not expose a verified original in its selected module"
                 }

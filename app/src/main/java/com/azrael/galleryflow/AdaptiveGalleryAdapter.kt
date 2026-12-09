@@ -32,8 +32,9 @@ internal class AdaptiveGalleryAdapter(private val context: Context) : SourceAdap
         progress: (String) -> Unit = {}
     ): IndexedCatalog = catalogInternal(seed,page,{!Thread.currentThread().isInterrupted},progress,requestedArea)
 
-    fun repairCatalog(seed:String,requestedArea:String,progress:(String)->Unit={}):IndexedCatalog=
-        catalogInternal(seed,null,{!Thread.currentThread().isInterrupted},progress,requestedArea,forceRepair=true)
+    fun repairCatalog(seed:String,requestedArea:String,progress:(String)->Unit={},
+                      checkpoint:()->Boolean={!Thread.currentThread().isInterrupted}):IndexedCatalog=
+        catalogInternal(seed,null,checkpoint,progress,requestedArea,forceRepair=true)
 
     fun catalogPending(seed:String,requestedArea:String,checkpoint:()->Boolean,
                        progress:(String)->Unit={}):IndexedCatalog=
@@ -120,7 +121,7 @@ internal class AdaptiveGalleryAdapter(private val context: Context) : SourceAdap
             "Selected original changed content family; refresh the provider catalogue"
         }
         val publicationHost = requireNotNull(AdaptiveProviderUrl.parse(snapshot.seed)).host.removePrefix("www.")
-        if (album.recipe != snapshot.current) {
+        if (album.promoteRecipe && album.recipe != snapshot.current) {
             val current = AdaptiveRecipeHistory.verified(context, gallery.entityStableId,
                 snapshot.seed, snapshot, album.recipe, if (album.recipe.listingSelector == null) 1 else 2)
             SyncControl.updateMessage("Verified updated provider procedure v${current.revision}")
@@ -199,7 +200,14 @@ internal object AdaptiveRecipeHistory {
         val latest=read(context,id)
         if(requireExpected&&latest?.revision!=expected?.revision)
             throw AdapterException("A newer provider procedure was installed; reopen the website and retry")
-        if(latest!=null&&latest.revision!=expected?.revision)return latest
+        // The returned recipe revision must describe this inspection,
+        // never the unrelated procedure a concurrent worker committed.
+        // A matching newer bank can be reused; otherwise let the original
+        // caller retry against the actual newest revision.
+        if(latest!=null&&latest.revision!=expected?.revision){
+            if(recipe in latest.candidates()&&observed.all{it in latest.candidates()})return latest
+            throw AdapterException("Provider procedure changed during verification; retry with the retained revision")
+        }
         val previous=if(latest?.current==recipe)latest?.previous else latest?.current
         // Bound rollback history per family, not globally: a later audio
         // page must not evict the only working book or asset procedure.
