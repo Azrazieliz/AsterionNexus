@@ -33,8 +33,11 @@ def check():
 
     shell=(APP/"java/com/asterion/nexus/NexusPremiumHomeActivity.kt").read_text(encoding="utf-8")
     workspace=(APP/"java/com/asterion/nexus/NexusUnifiedWorkspace.kt").read_text(encoding="utf-8")
-    nav=shell.split("// Direct workspace switches restore",1)[1].split("internal val LocalNexusChromeVisible",1)[0]
-    assert 'listOf("Library","Organising","Downloading").forEach{target->' in nav
+    # Inspect the actual contextual destination function rather than a
+    # historical comment or a presentation-only glyph list.
+    nav=shell.split("@Composable fun DestinationNavigation(){",1)[1].split("CompositionLocalProvider(LocalNexusChromeVisible",1)[0]
+    destinations=re.search(r'listOf\(([^\n]+)\)\.forEach\{\(target,mark\)->',nav)
+    assert destinations and re.findall(r'"([^"]+)"\s+to\s+"[^"]+"',destinations.group(1))==["Library","Organising","Downloading"], "Exactly three persistent destinations"
     assert 'select(target,when(target)' in nav and 'contexts.getValue(target).forEach{choice->' in nav
     assert 'if(target==destination)DropdownMenu(expanded=showMore' in nav
     assert 'AnimatedVisibility(visible=!showSearch&&chromeVisible' in shell
@@ -104,8 +107,11 @@ def check():
     assert "if(rows.length()==0)return null" in proof and "if(rows.length()!=1)throw" in proof
     assert "Existing cloud path lacks the required hash proof" in uploader
     assert "cloud.moveFileChecked(staged.path,folder,safeName" in publication
-    assert 'awaitFirstDown(requireUnconsumed=false' in shell and 'delta.x>=64.dp.toPx()' in shell and 'openNavigation();break' in shell, "Missing contextual corner-swipe navigation"
-    assert 'CustomAccessibilityAction("Open navigation")' in shell and 'else->if(!onReturn())' in shell, "Navigation must also be reachable without the corner gesture"
+    # The current navigation contract restores controls after actual
+    # consumed scroll motion, without intercepting system/reader gestures.
+    assert "NestedScrollSource.UserInput" in shell and "lastMovement.set(android.os.SystemClock.elapsedRealtime())" in shell
+    assert "LaunchedEffect(chromeVisible,section)" in shell and "chromeVisible=true" in shell
+    assert 'CustomAccessibilityAction("Open navigation")' in shell and 'else->if(!onReturn())' in shell, "Navigation must be reachable by accessibility and Back"
     assert all(x in shell for x in ['"Home"','"Folders"','"Activity"','"Taxonomy"','"Review"','"Search"','"Transfers"'])
     assert 'NexusWorkspace(section=section' in shell, "Section routing must stay in the same Activity"
     assert "startActivity(Intent(this,NexusSearchActivity::class.java))" not in shell
