@@ -87,8 +87,9 @@ internal object NexusArchiveFolderExtraction {
                           resume:Boolean,stop:AtomicBoolean):String{
         var j=read(file)
         if(j!=null)sameRow(j,"directory",path,parent,name)
-        if(j?.has("id")==true){
-            val id=j.getString("id")
+        val existingReceipt=j
+        if(existingReceipt?.has("id")==true){
+            val id=existingReceipt.getString("id")
             exact(c,tree,parent,name,id,true,stop)
             return id
         }
@@ -163,27 +164,28 @@ internal object NexusArchiveFolderExtraction {
     private fun materialize(c:Context,tree:Uri,parent:String,entry:NexusZipExtraction.Entry,
         session:NexusZipExtraction.Session,privateDir:File,file:AtomicFile,resume:Boolean,
         source:NexusArchiveSource.Lease,stop:AtomicBoolean):NexusDeviceOrganization.Doc{
-        val name=entry.path.substringAfterLast('/')
+        val name=entry.originalPath.substringAfterLast('/')
         var retained=read(file)
-        if(retained!=null){
-            sameRow(retained,"file",entry.path,parent,name)
-            check(retained.getLong("bytes")==entry.length&&retained.getLong("crc")==entry.crc){"Retained member differs from the selected archive"}
-            if(retained.getString("state")=="VERIFIED"){
-                return verify(c,tree,parent,name,retained.getString("id"),entry.length,retained.getString("sha"),stop)
-                    .also{verifiedRow(file,retained,it)}
+        val before=retained
+        if(before!=null){
+            sameRow(before,"file",entry.originalPath,parent,name)
+            check(before.getLong("bytes")==entry.length&&before.getLong("crc")==entry.crc){"Retained member differs from the selected archive"}
+            if(before.getString("state")=="VERIFIED"){
+                return verify(c,tree,parent,name,before.getString("id"),entry.length,before.getString("sha"),stop)
+                    .also{verifiedRow(file,before,it)}
             }
-            if(retained.getString("state")=="COMMIT_INTENT"||retained.getString("state")=="COMMIT_RETURNED"){
+            if(before.getString("state")=="COMMIT_INTENT"||before.getString("state")=="COMMIT_RETURNED"){
                 val listing=children(c,tree,parent,stop)
                 val final=named(listing,name)
                 if(final!=null){
-                    check(final.pick.name==name&&!final.folder&&named(listing,retained.getString("stageName"))==null){"Rename outcome is ambiguous; no existing file was overwritten"}
-                    if(retained.has("returnedId"))check(final.pick.id==retained.getString("returnedId")){"Committed output identity changed"}
-                    return verify(c,tree,parent,name,final.pick.id,entry.length,retained.getString("sha"),stop)
-                        .also{verifiedRow(file,retained,it)}
+                    check(final.pick.name==name&&!final.folder&&named(listing,before.getString("stageName"))==null){"Rename outcome is ambiguous; no existing file was overwritten"}
+                    if(before.has("returnedId"))check(final.pick.id==before.getString("returnedId")){"Committed output identity changed"}
+                    return verify(c,tree,parent,name,final.pick.id,entry.length,before.getString("sha"),stop)
+                        .also{verifiedRow(file,before,it)}
                 }
             }
         }
-        check(named(children(c,tree,parent,stop),name)==null){"An existing destination file was not overwritten: "+entry.path}
+        check(named(children(c,tree,parent,stop),name)==null){"An existing destination file was not overwritten: "+entry.originalPath}
         source.authority(stop)
         val staged=session.stageOne(entry,privateDir,stop::get)
         try{
@@ -193,7 +195,7 @@ internal object NexusArchiveFolderExtraction {
                 val extension=name.substringAfterLast('.',"").takeIf{it.matches(Regex("[A-Za-z0-9]{1,12}"))}
                 val stageName=".nexus-"+UUID.randomUUID().toString()+(extension?.let{"."+it}?:"")
                 check(named(children(c,tree,parent,stop),stageName)==null){"Private output stage name collision"}
-                retained=JSONObject().put("kind","file").put("path",entry.path).put("parent",parent).put("name",name)
+                retained=JSONObject().put("kind","file").put("path",entry.originalPath).put("parent",parent).put("name",name)
                     .put("bytes",entry.length).put("crc",entry.crc).put("sha",staged.sha256)
                     .put("stageName",stageName).put("state","CREATE_INTENT")
                 write(file,retained)
@@ -295,7 +297,8 @@ internal object NexusArchiveFolderExtraction {
                             j.put("files",plan.files.size).put("directories",plan.directories.size).put("expanded",plan.bytes);write(manifest,j)
                             val rootId=directory(c,tree,parent,name,"",memberRecord(dir,"directory",""),prior!=null,stop)
                             val ids=hashMapOf("" to rootId)
-                            val expected=hashMapOf<String,MutableMap<String,Pair<String,Boolean>>>()
+                            val expected=hashMapOf<String,MutableMap<String,NexusDeviceOrganization.Doc>>()
+                            val folderNames=hashMapOf<String,MutableMap<String,String>>()
                             var complete=0
                             for(path in orderedDirectories(plan.directories)){
                                 source.authority(stop)
@@ -304,25 +307,27 @@ internal object NexusArchiveFolderExtraction {
                                 val leaf=path.substringAfterLast('/')
                                 val actual=directory(c,tree,parentId,leaf,path,memberRecord(dir,"directory",path),prior!=null,stop)
                                 ids[path]=actual
-                                expected.getOrPut(parentId){linkedMapOf()}[leaf]=actual to true
+                                folderNames.getOrPut(parentId){linkedMapOf()}[leaf]=actual
                                 progress(++complete,total)
                             }
                             for(entry in plan.files){
                                 checkpoint(c,tree,stop);source.authority(stop)
-                                val parentId=ids.getValue(entry.path.substringBeforeLast('/',""))
+                                val parentId=ids.getValue(entry.originalPath.substringBeforeLast('/',""))
                                 val doc=materialize(c,tree,parentId,entry,session,privateDir,
-                                    memberRecord(dir,"file",entry.path),prior!=null,source,stop)
-                                expected.getOrPut(parentId){linkedMapOf()}[entry.path.substringAfterLast('/')]=doc.pick.id to false
+                                    memberRecord(dir,"file",entry.originalPath),prior!=null,source,stop)
+                                expected.getOrPut(parentId){linkedMapOf()}[entry.originalPath.substringAfterLast('/')]=doc
                                 progress(++complete,total)
                             }
                             // Confirm hierarchy and exact names/IDs; never
                             // remove outside additions to manufacture a match.
                             for(idAt in ids.values){
                                 val wanted=expected[idAt].orEmpty()
+                                val wantedFolders=folderNames[idAt].orEmpty()
                                 val actual=children(c,tree,idAt,stop)
-                                check(actual.size==wanted.size&&actual.all{doc->
-                                    wanted[doc.pick.name]==(doc.pick.id to doc.folder)
-                                }){"Extracted hierarchy changed; all retained files were preserved"}
+                                check(actual.size==wanted.size+wantedFolders.size&&actual.all{doc->
+                                    if(doc.folder)wantedFolders[doc.pick.name]==doc.pick.id
+                                    else wanted[doc.pick.name]?.pick==doc.pick
+                                }){"Extracted hierarchy or verified file metadata changed; all retained files were preserved"}
                             }
                             exact(c,tree,parent,name,rootId,true,stop)
                             source.verifyCurrent(stop)

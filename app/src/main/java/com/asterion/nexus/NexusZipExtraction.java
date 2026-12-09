@@ -28,11 +28,16 @@ public final class NexusZipExtraction {
     private static final Charset LEGACY=Charset.forName("IBM437");
 
     public static final class Entry {
-        public final String path;
+        // path preserves the historical normalized registry identity.
+        // originalPath retains the exact archive spelling for folder output.
+        public final String path,originalPath;
         public final long length;
         public final long crc;
         private final ZipEntry zip;
-        Entry(String path,ZipEntry zip){this.path=path;this.zip=zip;length=zip.getSize();crc=zip.getCrc();}
+        Entry(String originalPath,ZipEntry zip){
+            this.originalPath=originalPath;this.path=Normalizer.normalize(originalPath,Normalizer.Form.NFC);
+            this.zip=zip;length=zip.getSize();crc=zip.getCrc();
+        }
     }
     public static final class Plan {
         public final List<Entry> files;
@@ -229,9 +234,9 @@ public final class NexusZipExtraction {
             return new Directory(rows,legacy?LEGACY:StandardCharsets.UTF_8);
         }
     }
-    private static String safePath(String raw,boolean directory)throws IOException{
+    static String safePath(String raw,boolean directory)throws IOException{
         require(raw!=null&&!raw.isEmpty()&&raw.length()<=1024,"Invalid ZIP member name");
-        String path=Normalizer.normalize(raw,Normalizer.Form.NFC);
+        String path=raw;
         if(directory&&path.endsWith("/"))path=path.substring(0,path.length()-1);
         require(!path.startsWith("/")&&!path.contains("\\")&&!path.contains(":"),"Unsafe ZIP member path");
         String[] parts=path.split("/",-1);
@@ -243,8 +248,9 @@ public final class NexusZipExtraction {
         }
         return path;
     }
-    private static void recordDirectory(Map<String,String> dirs,String path)throws IOException{
-        String key=path.toLowerCase(Locale.ROOT);
+    static String collisionKey(String path){return Normalizer.normalize(path,Normalizer.Form.NFC).toLowerCase(Locale.ROOT);}
+    static void recordDirectory(Map<String,String> dirs,String path)throws IOException{
+        String key=collisionKey(path);
         String existing=dirs.putIfAbsent(key,path);
         require(existing==null||existing.equals(path),"Case-colliding ZIP directories");
     }
@@ -264,11 +270,11 @@ public final class NexusZipExtraction {
                 member.getCompressedSize()==raw.packed&&member.getCrc()==raw.crc&&member.getMethod()==raw.method,
                 "ZIP decoder disagrees with validated central directory");
             String path=safePath(decoded,member.isDirectory());
-            String key=path.toLowerCase(Locale.ROOT);
+            String key=collisionKey(path);
             require(explicit.add(key),"Duplicate or case-colliding ZIP member");
             for(int slash=path.indexOf('/');slash>=0;slash=path.indexOf('/',slash+1)){
                 String parent=path.substring(0,slash);
-                require(!leaves.contains(parent.toLowerCase(Locale.ROOT)),"ZIP file/directory collision");
+                require(!leaves.contains(collisionKey(parent)),"ZIP file/directory collision");
                 recordDirectory(dirs,parent);
             }
             if(member.isDirectory()){
@@ -302,7 +308,7 @@ public final class NexusZipExtraction {
         @Override public void close()throws IOException{zip.close();}
         private Entry current(Entry expected)throws IOException{
             Entry actual=members.get(expected.zip.getName());
-            require(actual!=null&&actual.path.equals(expected.path)&&actual.length==expected.length&&
+            require(actual!=null&&actual.originalPath.equals(expected.originalPath)&&actual.path.equals(expected.path)&&actual.length==expected.length&&
                 actual.crc==expected.crc&&actual.zip.getCompressedSize()==expected.zip.getCompressedSize()&&
                 actual.zip.getMethod()==expected.zip.getMethod(),"ZIP changed after preview");
             return actual;
@@ -342,7 +348,7 @@ public final class NexusZipExtraction {
      * direct folder extraction, not silently discarded or ingested as media. */
     static boolean matches(File file,long length,String sha)throws IOException{
         if(length!=0)return NexusOriginalStore.matches(file,length,sha);
-        return file.isFile()&&file.length()==0&&
+        return java.nio.file.Files.isRegularFile(file.toPath(),java.nio.file.LinkOption.NOFOLLOW_LINKS)&&file.length()==0&&
             sha.equals("e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
     }
     public static Session open(File source,BooleanSupplier cancelled)throws IOException{return new Session(source,cancelled);}

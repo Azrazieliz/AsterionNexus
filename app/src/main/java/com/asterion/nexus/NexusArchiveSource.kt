@@ -16,12 +16,12 @@ internal object NexusArchiveSource {
     data class Selection(val uri:Uri,val title:String,val mime:String,val sha:String,val bytes:Long,
                          val binding:String,val registered:NexusRegistry.Item?)
     class Lease(val selection:Selection,val file:File,private val live:()->Unit,
-                private val release:()->Unit):Closeable{
+                private val boundary:()->Unit,private val release:()->Unit):Closeable{
         fun verifyCurrent(stop:AtomicBoolean){
-            checkpoint(stop);live()
+            checkpoint(stop);live();boundary()
             check(NexusOriginalStore.matches(file,selection.bytes,selection.sha,
                 java.util.function.LongConsumer{checkpoint(stop)})){"Selected original changed"}
-            checkpoint(stop);live()
+            checkpoint(stop);live();boundary()
         }
         fun authority(stop:AtomicBoolean){checkpoint(stop);live()}
         override fun close(){release()}
@@ -54,7 +54,7 @@ internal object NexusArchiveSource {
                 val actual=NexusLibraryProvider.selectedOriginal(c,uri)
                 check(actual.locationId==item.locationId&&actual.sha256==item.sha256&&actual.length==item.length){"Selected archive location changed"}
                 if(item.sourceKind=="cloud-verified")FgTeraboxClient.forScope(c,item.accountKey).requireScope(item.accountKey)
-            },processing::close)
+            },{NexusCloudRetention.requireProcessingSource(c,item)},processing::close)
         }
         if(uri.authority==FgTeraboxDocumentsProvider.AUTHORITY){
             val expected=NexusCloudIdentity.selected(c,uri)
@@ -69,7 +69,7 @@ internal object NexusArchiveSource {
                     JSONArray(listOf("terabox",expected.account,expected.fsId,expected.path,expected.md5)).toString(),item)
                 return Lease(selection,file,{
                     FgTeraboxClient.forScope(c,expected.account).requireScope(expected.account)
-                },{file.delete()})
+                },{check(NexusCloudIdentity.selected(c,uri)==expected){"Selected cloud archive changed"}},{file.delete()})
             }catch(e:Throwable){file.delete();throw e}
         }
         check(deviceGrant(c,uri)){"Reopen the original through its retained device-folder or document permission"}
@@ -96,7 +96,7 @@ internal object NexusArchiveSource {
             val selection=Selection(uri,title,mime,sha,count,revision.identity(),null)
             return Lease(selection,file,{
                 check(deviceGrant(c,uri)&&NexusDeviceRevision.read(c,uri)==revision){"Selected device archive permission or revision changed"}
-            },{file.delete()})
+            },{check(NexusDeviceRevision.read(c,uri)==revision){"Selected device archive changed"}},{file.delete()})
         }catch(e:Throwable){file.delete();throw e}
     }
     fun same(expected:Selection,actual:Selection):Boolean=expected.uri==actual.uri&&

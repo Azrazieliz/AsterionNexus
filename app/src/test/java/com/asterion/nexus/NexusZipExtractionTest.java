@@ -137,6 +137,13 @@ public final class NexusZipExtractionTest {
         }
         rejected(zip64(true,false));rejected(zip64(false,true));
     }
+    @Test public void retainsActualUnicodeSpellingButKeepsHistoricalRegistryIdentity()throws Exception{
+        String raw="Cafe\u0301/page.txt";
+        NexusZipExtraction.Plan plan=NexusZipExtraction.inspect(zip(raw));
+        assertEquals(raw,plan.files.get(0).originalPath);
+        assertEquals("Caf\u00e9/page.txt",plan.files.get(0).path);
+        assertEquals(List.of("Cafe\u0301"),plan.directories);
+    }
     @Test public void retainsEmptyFilesAndDirectoriesForFolderExtraction()throws Exception{
         File source=temp.newFile();
         try(ZipOutputStream z=new ZipOutputStream(new FileOutputStream(source))){
@@ -152,6 +159,7 @@ public final class NexusZipExtractionTest {
     }
     @Test public void rejectsImplicitCaseCollisionAndLocalNameChange()throws Exception{
         rejected(zip("Book/page1.txt","book/page2.txt"));
+        rejected(zip("Cafe\u0301/page1.txt","Caf\u00e9/page2.txt"));
         File source=zip("page.txt");
         try(RandomAccessFile r=new RandomAccessFile(source,"rw")){r.seek(30);r.write('X');}
         rejected(source);

@@ -84,6 +84,20 @@ final class NexusArchiveRecovery {
             return runLocked(app,original,stop,progress,job,root,stage,receipt);
         }
     }
+    private static AtomicFile rowFile(File stage,int ordinal)throws IOException{
+        File rows=new File(stage,"receipts");
+        require(rows.getCanonicalFile().equals(rows)&&(rows.isDirectory()||rows.mkdirs()||rows.isDirectory()),"Member receipt directory unavailable");
+        File target=new File(rows,ordinal+".json");
+        require(target.getCanonicalFile().equals(target)&&!Files.isSymbolicLink(target.toPath()),"Unsafe private receipt");
+        return new AtomicFile(target);
+    }
+    private static void requireRow(JSONObject row,NexusRegistry.Item original,NexusZipExtraction.Entry member,int i)throws IOException,JSONException{
+        require(original.sha256.equals(row.getString("archive_sha256"))&&row.getInt("ordinal")==i&&
+            member.path.equals(row.getString("path"))&&member.length==row.getLong("bytes")&&
+            member.crc==row.getLong("crc"),"Retained member receipt does not match exact archive directory");
+        String sha=row.optString("sha256","");
+        require(sha.isEmpty()||sha.matches("[0-9a-f]{64}"),"Invalid retained member proof");
+    }
     private static int runLocked(Context app,NexusRegistry.Item original,AtomicBoolean stop,IntConsumer progress,
             String job,File root,File stage,AtomicFile receipt)throws Exception{
         NexusRegistry registry=new NexusRegistry(app);
@@ -94,13 +108,13 @@ final class NexusArchiveRecovery {
             if(previous!=null){
                 require(original.sha256.equals(previous.optString("archive_sha256"))&&
                     previous.optLong("archive_bytes",-1)==original.length,"Receipt does not match selected archive");
-                require(previous.optInt("version")==1||previous.optInt("version")==2,"Unknown extraction receipt version");
-                if(previous.optInt("version")==1){
-                    AtomicFile legacy=new AtomicFile(new File(root,original.sha256+".legacy-v1.json"));
+                int version=previous.optInt("version");
+                require(version>=1&&version<=3,"Unknown extraction receipt version");
+                if(version<3){
+                    AtomicFile legacy=new AtomicFile(new File(root,original.sha256+".legacy-v"+version+".json"));
                     if(read(legacy)==null)write(legacy,previous);
                 }
             }
-            JSONArray entries=new JSONArray();
             ArrayList<NexusRegistry.Item> recovered=new ArrayList<>();
             registry.job(job,"QUEUED",0,null);
             NexusZipExtraction.Plan plan;
@@ -111,34 +125,61 @@ final class NexusArchiveRecovery {
                 plan=session.plan;
                 require(!plan.files.isEmpty()&&plan.files.stream().allMatch(member->member.length>0),
                     "This archive contains empty files; extract to an authorized folder to preserve them exactly");
-                JSONArray old=previous==null?new JSONArray():previous.optJSONArray("members");
-                require(old!=null,"Missing extraction member journal");
-                if(previous!=null)require(previous.optInt("member_count")==plan.files.size(),"Archive member count differs");
-                require(old.length()==0||old.length()==plan.files.size(),"Incomplete archive member manifest");
-                for(int i=0;i<plan.files.size();i++){
+                JSONArray old=previous!=null&&previous.optInt("version")<3?previous.optJSONArray("members"):null;
+                if(previous!=null){
+                    require(previous.optInt("member_count")==plan.files.size(),"Archive member count differs");
+                    if(previous.optInt("version")<3)require(old!=null&&(old.length()==0||old.length()==plan.files.size()),
+                        "Incomplete archive member manifest");
+                }
+                // Validate legacy rows first, then migrate individually. A
+                // crash before the small v3 root is committed leaves the old
+                // complete manifest available and migration idempotent.
+                if(old!=null&&old.length()>0)for(int i=0;i<plan.files.size();i++){
+                    check(stop);
                     NexusZipExtraction.Entry member=plan.files.get(i);
-                    JSONObject row=new JSONObject().put("path",member.path).put("bytes",member.length).put("crc",member.crc);
-                    if(old.length()>0){
-                        JSONObject before=old.getJSONObject(i);
-                        require(member.path.equals(before.getString("path"))&&member.length==before.getLong("bytes")&&
-                            (!before.has("crc")||member.crc==before.getLong("crc")),"Retained member does not match archive directory");
-                        String sha=before.optString("sha256","");
-                        if(!sha.isEmpty()){
-                            require(sha.matches("[0-9a-f]{64}"),"Invalid retained member proof");
-                            row.put("sha256",sha);
+                    JSONObject before=old.getJSONObject(i);
+                    require(member.path.equals(before.getString("path"))&&member.length==before.getLong("bytes")&&
+                        (!before.has("crc")||member.crc==before.getLong("crc")),"Retained member does not match archive directory");
+                    String sha=before.optString("sha256","");
+                    require(sha.isEmpty()||sha.matches("[0-9a-f]{64}"),"Invalid retained member proof");
+                }
+                for(int i=0;i<plan.files.size();i++){
+                    check(stop);
+                    NexusZipExtraction.Entry member=plan.files.get(i);
+                    AtomicFile record=rowFile(stage,i);
+                    JSONObject row=read(record);
+                    if(row==null){
+                        row=new JSONObject().put("archive_sha256",original.sha256).put("ordinal",i)
+                            .put("path",member.path).put("bytes",member.length).put("crc",member.crc);
+                        if(old!=null&&old.length()>0){
+                            JSONObject before=old.getJSONObject(i);
+                            String sha=before.optString("sha256","");
+                            if(!sha.isEmpty())row.put("sha256",sha);
+                            if(before.has("registered"))row.put("registered",before.getBoolean("registered"));
+                            if(before.has("location"))row.put("location",before.getLong("location"));
+                            if(before.has("publication_queued"))row.put("publication_queued",before.getBoolean("publication_queued"));
+                        }
+                        write(record,row);
+                    }else{
+                        requireRow(row,original,member,i);
+                        if(old!=null&&old.length()>0){
+                            String sha=old.getJSONObject(i).optString("sha256","");
+                            require(sha.isEmpty()||sha.equals(row.optString("sha256","")),"Legacy member proof differs from migrated row");
                         }
                     }
-                    entries.put(row);recovered.add(null);
+                    recovered.add(null);
                 }
-                journal=new JSONObject().put("version",2).put("archive_sha256",original.sha256)
+                journal=new JSONObject().put("version",3).put("archive_sha256",original.sha256)
                     .put("archive_name",original.displayName).put("archive_bytes",original.length)
-                    .put("state","VERIFYING").put("member_count",entries.length()).put("members",entries);
+                    .put("state","VERIFYING").put("member_count",plan.files.size()).put("expanded_bytes",plan.bytes);
                 write(receipt,journal);
                 registry.job(job,"RECEIVING",0,null);
                 for(int i=0;i<plan.files.size();i++){
                     check(stop);
                     NexusZipExtraction.Entry member=plan.files.get(i);
-                    JSONObject row=entries.getJSONObject(i);
+                    AtomicFile record=rowFile(stage,i);
+                    JSONObject row=read(record);
+                    require(row!=null,"Missing retained member receipt");requireRow(row,original,member,i);
                     File target=memberFile(stage,i);
                     String sha=row.optString("sha256","");
                     if(!sha.isEmpty()){
@@ -158,7 +199,7 @@ final class NexusArchiveRecovery {
                         if(target.exists())require(target.delete(),"Invalid private stage could not be replaced");
                         Files.move(value.file.toPath(),target.toPath(),StandardCopyOption.ATOMIC_MOVE);
                         require(verified(target,member.length,value.sha256),"Committed member stage failed readback");
-                        row.put("sha256",value.sha256);write(receipt,journal);
+                        row.put("sha256",value.sha256);write(record,row);
                     }finally{
                         File[] files=scratch.listFiles();
                         if(files!=null)for(File f:files)if(f.isFile())f.delete();
@@ -171,9 +212,12 @@ final class NexusArchiveRecovery {
             registry.job(job,"BYTES_COMPLETE",plan.bytes,null);
             registry.job(job,"VERIFIED",plan.bytes,null);
             journal.put("state","REGISTERING");write(receipt,journal);
-            for(int i=0;i<entries.length();i++){
+            int queuedCount=0;
+            for(int i=0;i<plan.files.size();i++){
                 check(stop);
-                JSONObject row=entries.getJSONObject(i);
+                AtomicFile record=rowFile(stage,i);
+                JSONObject row=read(record);
+                require(row!=null,"Missing retained member receipt");requireRow(row,original,plan.files.get(i),i);
                 String path=row.getString("path"),sha=row.getString("sha256");
                 long extent=row.getLong("bytes");
                 String identity=memberIdentity(original.sha256,path);
@@ -189,16 +233,20 @@ final class NexusArchiveRecovery {
                     require(item.sha256.equals(sha)&&item.length==extent&&registry.verifyOriginal(item),"Registered member readback failed");
                 }
                 registry.linkDerivative(item.sha256,original.sha256,"extracted_from",identity);
-                row.put("registered",true).put("location",item.locationId);
+                row.put("registered",true).put("location",item.locationId);write(record,row);
                 registered++;bytes=Math.addExact(bytes,extent);
-                journal.put("registered",registered);write(receipt,journal);
                 // The queue retains previously assigned account obligations.
                 boolean queued=NexusCloudPublication.INSTANCE.enqueueIfConnected(app,item);
-                row.put("publication_queued",queued);write(receipt,journal);
+                row.put("publication_queued",queued);write(record,row);
+                if(queued)queuedCount++;
+                // Keep the summary small and separate from authoritative
+                // per-member receipts. Recovery does not trust aggregate totals.
+                journal.put("registered",registered).put("publication_queued",queuedCount);
+                if(registered%64==0)write(receipt,journal);
                 if(member.isFile())member.delete();
                 progress.accept(registered);
             }
-            journal.put("state","INDEXED");write(receipt,journal);
+            journal.put("state","INDEXED").put("registered",registered).put("publication_queued",queuedCount);write(receipt,journal);
             registry.job(job,"INDEXED",bytes,null);
             return registered;
         }catch(Exception failure){
