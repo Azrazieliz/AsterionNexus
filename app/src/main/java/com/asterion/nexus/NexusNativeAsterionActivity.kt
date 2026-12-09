@@ -40,6 +40,10 @@ class NexusNativeAsterionActivity:Activity(){
     private lateinit var dependencyAction:Button
     private var dependencyUris:List<Uri> = emptyList()
     private val sessionInputs=linkedSetOf<Uri>()
+    private val artworkPins=linkedSetOf<Uri>()
+    private var selectedArtwork:Uri?=null
+    private var selectedArtworkMime:String?=null
+    private var selectedArtworkName:String="Selected artwork"
     private var displayedRevision:String?=null
     private var busy=false
     private var compute=false
@@ -53,6 +57,10 @@ class NexusNativeAsterionActivity:Activity(){
         val selected=intent?.data
         if(selected==null||selected.scheme!="content"){finish();return}
         source=selected
+        selectedArtwork=intent.getStringExtra("selectedArtwork")?.let(Uri::parse)?.takeIf{it.scheme=="content"&&it!=source}
+        selectedArtworkMime=intent.getStringExtra("selectedArtworkMime")?.takeIf{it.startsWith("image/")}
+        selectedArtworkName=intent.getStringExtra("selectedArtworkName")?.takeIf{it.isNotBlank()}?:"Selected artwork"
+        if(selectedArtwork!=null&&selectedArtworkMime==null){finish();return}
         val root=LinearLayout(this).apply{
             orientation=LinearLayout.VERTICAL
             setBackgroundColor(NocturneDesign.background)
@@ -109,6 +117,7 @@ class NexusNativeAsterionActivity:Activity(){
 
     private fun releaseView(){
         inputSelection=null;outputChoice=null;sessionInputs.clear()
+        artworkPins.forEach(NexusNativeArtworkProvider::revoke);artworkPins.clear()
         view?.close();view=null
         panel.removeAllViews()
     }
@@ -130,6 +139,9 @@ class NexusNativeAsterionActivity:Activity(){
                 previous?.close()
                 cancellation.throwIfCanceled()
                 val next=NexusNativeDocumentSession.open(applicationContext,source,grant,expected,cancellation,durable,dependencies)
+                if(selectedArtwork!=null&&next.inspection.optString("profile")!="E08"){
+                    next.close();throw IOException("Select the actual native E08 Identification file for this artwork")
+                }
                 if(disposed.get()||cancellation.isCanceled){next.close();return@execute}
                 active=next
             }catch(e:Exception){failure=e}
@@ -146,7 +158,10 @@ class NexusNativeAsterionActivity:Activity(){
                     compute->"Trusted computation · inherited Library read"
                     else->"Inspection · computation disabled"
                 }
-                if(session!=null)attach(session)
+                if(session!=null){
+                    if(selectedArtwork!=null)status.append(" · selected artwork available in native image input")
+                    attach(session)
+                }
             }
         }
     }
@@ -155,18 +170,38 @@ class NexusNativeAsterionActivity:Activity(){
         val surface=PackageView(this,session.runtime)
         surface.setInputPicker{types,multiple,selection->
             if(!disposed.get()&&!busy&&view===surface&&outputChoice==null&&inputSelection==null){
-                inputSelection=selection
-                val picker=Intent(Intent.ACTION_OPEN_DOCUMENT)
-                    .setType(if(types.size==1)types[0] else "*/*")
-                    .addCategory(Intent.CATEGORY_OPENABLE)
-                    .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                    .putExtra(Intent.EXTRA_ALLOW_MULTIPLE,multiple)
-                if(types.size>1)picker.putExtra(Intent.EXTRA_MIME_TYPES,types)
-                try{startActivityForResult(picker,mediaRequest)}
-                catch(e:Exception){
-                    inputSelection=null
-                    status.text=e.message?:"No authorized original input picker"
+                fun browse(){
+                    inputSelection=selection
+                    val picker=Intent(Intent.ACTION_OPEN_DOCUMENT)
+                        .setType(if(types.size==1)types[0] else "*/*")
+                        .addCategory(Intent.CATEGORY_OPENABLE)
+                        .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                        .putExtra(Intent.EXTRA_ALLOW_MULTIPLE,multiple)
+                    if(types.size>1)picker.putExtra(Intent.EXTRA_MIME_TYPES,types)
+                    try{startActivityForResult(picker,mediaRequest)}
+                    catch(e:Exception){inputSelection=null;status.text=e.message?:"No authorized original input picker"}
                 }
+                val original=selectedArtwork
+                val mime=selectedArtworkMime
+                if(original!=null&&mime!=null&&NexusNativeArtworkProvider.accepts(types,mime)){
+                    AlertDialog.Builder(this).setTitle("Native image input")
+                        .setItems(arrayOf("Capture "+selectedArtworkName,"Choose another original")){_,which->
+                            if(which==1)browse()
+                            else if(!disposed.get()&&view===surface&&!busy){
+                                busy=true;action.isEnabled=false;dependencyAction.isEnabled=false
+                                io.execute{
+                                    val captured=runCatching{NexusNativeArtworkProvider.pin(applicationContext,original,selectedArtworkName)}
+                                    runOnUiThread{
+                                        busy=false;action.isEnabled=true;dependencyAction.isEnabled=!compute
+                                        captured.fold(onSuccess={uri->
+                                            if(disposed.get()||view!==surface)NexusNativeArtworkProvider.revoke(uri)
+                                            else{artworkPins.add(uri);sessionInputs.add(original);selection.selected(listOf(uri))}
+                                        },onFailure={status.text=it.message?:"Selected artwork unavailable"})
+                                    }
+                                }
+                            }
+                        }.setNegativeButton("Cancel",null).show()
+                }else browse()
             }
         }
         // The shared WP09 retained-result pane supplies the actual admitted
@@ -202,7 +237,7 @@ class NexusNativeAsterionActivity:Activity(){
             // Native export reopens the destination to verify the bytes.
             // A write-only grant cannot complete that operation. Keep every
             // source, cooperating file and selected original protected.
-            val protected=listOf(source)+dependencyUris+sessionInputs
+            val protected=listOf(source)+dependencyUris+sessionInputs+listOfNotNull(selectedArtwork)
             if(uri==null||uri.scheme!="content"||
                 !NexusNativeOutputGrant.admitted(flags,required,NexusNativeOutputGrant.identity(this,uri),
                     protected.map{NexusNativeOutputGrant.identity(this,it)})){

@@ -7,6 +7,8 @@ import android.os.Bundle
 import android.graphics.Bitmap
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
@@ -52,6 +54,19 @@ class NexusArtworkMetadataActivity:ComponentActivity(){
                 var status by remember{mutableStateOf("")}
                 var analysing by remember{mutableStateOf(false)}
                 val scope=rememberCoroutineScope()
+                val nativePicker=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()){file->
+                    if(file!=null&&file.scheme=="content"&&file!=uri){
+                        val open=Intent(this@NexusArtworkMetadataActivity,NexusNativeAsterionActivity::class.java)
+                            .setData(file).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                            .putExtra("title","Native Identification")
+                            .putExtra("selectedArtwork",uri.toString()).putExtra("selectedArtworkMime",mime)
+                            .putExtra("selectedArtworkName",title)
+                        open.clipData=android.content.ClipData.newRawUri("Selected originals",file).apply{
+                            addItem(android.content.ClipData.Item(uri))
+                        }
+                        startActivity(open)
+                    }
+                }
                 LaunchedEffect(retry){
                     id=0;error=null
                     try{
@@ -84,6 +99,7 @@ class NexusArtworkMetadataActivity:ComponentActivity(){
                     Row(Modifier.fillMaxWidth().padding(horizontal=6.dp),verticalAlignment=Alignment.CenterVertically){
                         TextButton(onClick={finish()}){NexusActionMark("Back",NexusVisual.silver,22,"Return to artwork")}
                         Text(title,Modifier.weight(1f),maxLines=1,overflow=TextOverflow.Ellipsis)
+                        TextButton(enabled=!analysing,onClick={nativePicker.launch(arrayOf("*/*"))}){Text("Identify")}
                         TextButton(enabled=id>0&&!analysing,onClick={
                             analysing=true;status="Analysing original"
                             scope.launch{
@@ -94,7 +110,7 @@ class NexusArtworkMetadataActivity:ComponentActivity(){
                                 catch(failure:Exception){status=failure.message?:"Analysis unavailable"}
                                 finally{analysing=false}
                             }
-                        }){Text("Analyse")}
+                        }){Text("Legacy analysis")}
                     }
                     // Keep the selected artwork visible with its metadata,
                     // including while Core registration/analysis is pending.

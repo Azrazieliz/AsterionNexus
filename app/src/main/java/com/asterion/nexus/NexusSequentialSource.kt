@@ -61,6 +61,10 @@ internal object NexusSequentialSource {
      * Permit release is paired with all worker exits, including cancellation,
      * reader disconnect, short reads, and reliable-pipe errors. */
     fun open(executor:Executor,source:ParcelFileDescriptor,extent:Long,expectedSha:String?,
+             signal:CancellationSignal?,live:()->Unit,revision:()->Unit,release:()->Unit):ParcelFileDescriptor=
+        openVerified(executor,source,extent,expectedSha,null,signal,live,revision,release)
+
+    fun openVerified(executor:Executor,source:ParcelFileDescriptor,extent:Long,expectedSha:String?,expectedMd5:String?,
              signal:CancellationSignal?,live:()->Unit,revision:()->Unit,release:()->Unit):ParcelFileDescriptor{
         val ends=ParcelFileDescriptor.createReliablePipe()
         val reader=ends[0];val writer=ends[1]
@@ -78,6 +82,7 @@ internal object NexusSequentialSource {
                     val pollInput=OsConstants.S_ISFIFO(mode)||OsConstants.S_ISSOCK(mode)
                     val progress=Extent(extent)
                     val digest=expectedSha?.let{MessageDigest.getInstance("SHA-256")}
+                    val md5=expectedMd5?.let{MessageDigest.getInstance("MD5")}
                     val bytes=ByteArray(256*1024)
                     var lastRevision=0L
                     var checkedAt=0L
@@ -103,7 +108,7 @@ internal object NexusSequentialSource {
                             throw e
                         }
                         if(n==0){source.checkError();break}
-                        progress.add(n);digest?.update(bytes,0,n)
+                        progress.add(n);digest?.update(bytes,0,n);md5?.update(bytes,0,n)
                         current()
                         var written=0
                         while(written<n){
@@ -119,6 +124,8 @@ internal object NexusSequentialSource {
                     current(true);progress.complete()
                     if(expectedSha!=null)P.require(P.hex(checkNotNull(digest).digest())==expectedSha,
                         "INTEGRITY","Original stream digest changed")
+                    if(expectedMd5!=null)P.require(P.hex(checkNotNull(md5).digest())==expectedMd5,
+                        "INTEGRITY","Original provider checksum changed")
                 }catch(e:Exception){
                     failure=if(e is NexusCorpusProtocol.Denied)e.code
                         else if(signal?.isCanceled==true||e is InterruptedIOException)"CANCELLED" else "UNAVAILABLE"
