@@ -501,7 +501,7 @@ class NexusTranslationQueue(context:Context){
             NexusCloudRetention.requireProcessingSource(app,item)
             val memory=lore.snapshot(job.sha)
             val comic=if(NexusComicEdition.supports(job.mime))comicCorrections(job.sha) else null
-            val revision=engine.identity+":lore-v1:"+memory.policy+(if(comic!=null)":comic-paragraph-v4:review:"+comic.fingerprint else if(job.mime=="application/epub+zip")":epub-source-language-v5" else ":prose-paragraph-v4")
+            val revision=engine.identity+":lore-v1:"+memory.policy+(if(comic!=null)":comic-paragraph-v5:review:"+comic.fingerprint else if(job.mime=="application/epub+zip")":epub-source-language-v5" else ":prose-paragraph-v4")
             // Revision-specific checkpoints prevent mixing old terminology or old layouts.
             val current=if(job.model==revision)job else job.copy(next=0,model=revision)
             val work=File(app.noBackupFilesDir,"nexus-translations/"+job.sha+"/"+NexusLorePolicy.digest(revision)).apply{check(isDirectory||mkdirs()||isDirectory)}

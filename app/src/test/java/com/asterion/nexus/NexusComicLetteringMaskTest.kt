@@ -1,0 +1,42 @@
+package com.asterion.nexus
+
+import org.junit.Assert.*
+import org.junit.Test
+
+class NexusComicLetteringMaskTest{
+    private val w=40;private val h=32
+    private val box=NexusComicLetteringMask.Box(7,7,33,25)
+    private fun rgb(r:Int,g:Int,b:Int)=0xff000000.toInt() or (r shl 16) or (g shl 8) or b
+    private fun gradient()=IntArray(w*h){i->val x=i%w;val y=i/w;rgb(135+x*2,120+y*2,100+x+y)}
+    @Test fun nonflatBackgroundReconstructedOnlyAtSupportedInkPixels(){
+        val background=gradient()
+        val source=background.copyOf()
+        for(x in listOf(10,18,26))for(y in 11..21)source[y*w+x]=0xff000000.toInt()
+        val plan=NexusComicLetteringMask.plan(source,w,h,listOf(box))!!
+        assertFalse(plan.lightInk);assertEquals(33,plan.pixels)
+        for(i in source.indices){
+            if(plan.mask[i])assertEquals(background[i],plan.background[i])
+            else assertEquals(background[i],source[i])
+        }
+        assertTrue(plan.heldOut>24);assertTrue(plan.heldOutMaximum<=1)
+    }
+    @Test fun lightLetteringOverDarkGradientSupported(){
+        val source=IntArray(w*h){i->val x=i%w;val y=i/w;rgb(30+x,20+y,25+x/2)}
+        for(x in listOf(10,18,26))for(y in 11..21)source[y*w+x]=0xffffffff.toInt()
+        assertTrue(NexusComicLetteringMask.plan(source,w,h,listOf(box))!!.lightInk)
+    }
+    @Test fun texturedOrConnectedOutsideArtworkIsNotReconstructed(){
+        val source=gradient()
+        for(y in 0 until h)source[y*w+19]=0xff000000.toInt()
+        assertNull(NexusComicLetteringMask.plan(source,w,h,listOf(box)))
+        val texture=IntArray(w*h){i->if((i+i/w)%2==0)0xffbbbbbb.toInt() else 0xff222222.toInt()}
+        assertNull(NexusComicLetteringMask.plan(texture,w,h,listOf(box)))
+    }
+    @Test fun unexplainedColorAndCompetingInkPolaritiesAreRejected(){
+        val source=gradient()
+        for(y in 11..21){source[y*w+10]=0xff000000.toInt();source[y*w+20]=0xffffffff.toInt()}
+        assertNull(NexusComicLetteringMask.plan(source,w,h,listOf(box)))
+        for(y in 11..21)source[y*w+20]=0xffff0000.toInt()
+        assertNull(NexusComicLetteringMask.plan(source,w,h,listOf(box)))
+    }
+}
