@@ -8,12 +8,15 @@ import android.content.ComponentName
 import android.content.Context
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.ConcurrentHashMap
 
 /** Metadata-only retained catalogue advance discovery; ordinary reads
  * never depend on this persisted periodic job. */
 class NexusLibraryInventoryJob:JobService(){
     companion object{
         private const val JOB=0x4e4c4931
+        private const val CONTINUE_A=0x4e4c4932
+        private const val CONTINUE_B=0x4e4c4933
         internal fun schedule(c:Context){
             val scheduler=c.getSystemService(JobScheduler::class.java)
             if(scheduler.getPendingJob(JOB)!=null)return
@@ -23,17 +26,34 @@ class NexusLibraryInventoryJob:JobService(){
             NexusCorpusProtocol.require(scheduler.schedule(job)==JobScheduler.RESULT_SUCCESS,
                 "RESOURCE","Retained catalogue maintenance could not be scheduled")
         }
+        internal fun scheduleContinuation(c:Context,active:Int=-1){
+            val scheduler=c.getSystemService(JobScheduler::class.java)
+            val next=if(active==CONTINUE_A)CONTINUE_B else CONTINUE_A
+            if(listOf(CONTINUE_A,CONTINUE_B).any{it!=active&&scheduler.getPendingJob(it)!=null})return
+            val job=JobInfo.Builder(next,ComponentName(c,NexusLibraryInventoryJob::class.java))
+                .setPersisted(true).setRequiresStorageNotLow(true).setMinimumLatency(15_000L).build()
+            NexusCorpusProtocol.require(scheduler.schedule(job)==JobScheduler.RESULT_SUCCESS,
+                "RESOURCE","Catalogue continuation could not be scheduled")
+        }
     }
     private val worker=Executors.newSingleThreadExecutor()
-    @Volatile private var stopped=AtomicBoolean()
+    private val running=ConcurrentHashMap<Int,AtomicBoolean>()
     override fun onStartJob(params:JobParameters):Boolean{
-        val token=AtomicBoolean();stopped=token
+        val token=AtomicBoolean();running.put(params.jobId,token)?.set(true)
         worker.execute{
-            try{NexusLibraryInventory.maintain(applicationContext){token.get()}}
-            finally{if(!token.get())jobFinished(params,false)}
+            try{
+                if(!token.get()&&NexusLibraryInventory.maintain(applicationContext){token.get()}&&!token.get())
+                    scheduleContinuation(applicationContext,params.jobId)
+            }catch(_:Exception){
+                // The periodic job and retained source cursors remain the
+                // durable recovery path if a one-shot dispatch fails.
+            }finally{
+                running.remove(params.jobId,token)
+                if(!token.get())jobFinished(params,false)
+            }
         }
         return true
     }
-    override fun onStopJob(params:JobParameters):Boolean{stopped.set(true);return true}
-    override fun onDestroy(){stopped.set(true);worker.shutdownNow();super.onDestroy()}
+    override fun onStopJob(params:JobParameters):Boolean{running.remove(params.jobId)?.set(true);return true}
+    override fun onDestroy(){running.values.forEach{it.set(true)};worker.shutdownNow();super.onDestroy()}
 }

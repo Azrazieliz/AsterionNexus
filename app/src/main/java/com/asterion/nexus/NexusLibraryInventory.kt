@@ -4,6 +4,8 @@ import android.content.Context
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.UUID
+import com.openlocal.office.core.FgTeraboxClient
+import com.openlocal.office.core.FgTeraboxSearchIndex
 
 /** Explicit metadata-only whole-Library inventory. Each actual source
  * uses the existing durable provider cursor; no acquisition or originals
@@ -28,6 +30,7 @@ internal object NexusLibraryInventory {
         }
         startMissing(c)
         NexusLibraryInventoryJob.schedule(c)
+        NexusLibraryInventoryJob.scheduleContinuation(c)
     }
     /** Explicit new source observation, not a rescan of the Library index.
      * Preserve earlier inventory identities so existing native jobs retain
@@ -59,7 +62,10 @@ internal object NexusLibraryInventory {
         if(oldState.getString("state")=="READY"){
             // Explicit refresh may re-observe its source; never replace the
             // complete selected baseline with the in-flight observation.
-            startPending(c,owner,run,prior,source,NexusInventoryRefreshPolicy.Mode.FULL)
+            if(source.kind=="terabox"&&run.optBoolean("maintainRetainedCatalogues")){
+                // Wake the existing scanner rather than start another traversal.
+                NexusLibraryInventoryJob.scheduleContinuation(c)
+            }else startPending(c,owner,run,prior,source,NexusInventoryRefreshPolicy.Mode.FULL)
             return
         }
         val history=prior.optJSONArray("history")?:JSONArray()
@@ -110,6 +116,7 @@ internal object NexusLibraryInventory {
                 val actual=try{
                     when(NexusInventoryRefreshPolicy.mode(pending.optString("mode"))){
                         NexusInventoryRefreshPolicy.Mode.RETAINED->NexusCorpusInventory.beginRetainedRefresh(c,owner,source.id,pending.getString("baseline"),key)
+                        NexusInventoryRefreshPolicy.Mode.CATALOGUE->NexusCorpusInventory.beginCatalogueObservation(c,owner,source.id,key)
                         NexusInventoryRefreshPolicy.Mode.FULL->NexusCorpusInventory.begin(c,owner,JSONObject().put("collectionId",source.id).put("purpose","library_read").put("inventoryKey",key))
                         NexusInventoryRefreshPolicy.Mode.DEVICE->NexusCorpusInventory.beginDeviceRefresh(c,owner,source.id,pending.getString("deviceBaseline"),pending.getString("target"),key)
                         NexusInventoryRefreshPolicy.Mode.DIRECTORY->NexusCorpusInventory.beginDeviceDirectoryRefresh(c,owner,source.id,pending.getString("deviceBaseline"),pending.getString("target"),pending.getString("probeKey"),key)
@@ -150,8 +157,9 @@ internal object NexusLibraryInventory {
      * maintenance consumes existing catalogue deltas; SAF maintenance
      * probes bounded shallow metadata pages and traverses only new branches.
      * Keep the last complete observation selected until its delta succeeds. */
-    @Synchronized internal fun maintain(c:Context,stop:()->Boolean){
-        val initial=load(c)?:return
+    @Synchronized internal fun maintain(c:Context,stop:()->Boolean):Boolean{
+        val initial=load(c)?:return false
+        var moreCloudWork=false
         // Recover an initial explicitly requested observation whose key
         // survived but whose returned inventory ID did not. Reuse that key.
         val initialRows=initial.getJSONArray("sources")
@@ -162,29 +170,64 @@ internal object NexusLibraryInventory {
             for(source in connected)if(source.id !in known)initialRows.put(adopt(c,initialOwner,source))
             save(c,initial)
         }
-        val authorizedIds=connected.map{it.id}.toSet()
+        val authorized=connected.associateBy{it.id}
         for(i in 0 until initialRows.length()){
-            if(stop()||Thread.currentThread().isInterrupted)return
+            if(stop()||Thread.currentThread().isInterrupted)return false
             val row=initialRows.getJSONObject(i)
-            if(!row.has("inventoryId")&&row.getString("collectionId") in authorizedIds)startMissing(c,row.getString("collectionId"))
+            val source=authorized[row.getString("collectionId")]?:continue
+            if(!row.has("inventoryId")&&(source.kind!="terabox"||!initial.optBoolean("maintainRetainedCatalogues")))startMissing(c,source.id)
         }
-        val run=load(c)?:return
+        val run=load(c)?:return false
         val owner=NexusPartnerBridge.embeddedOwner(c)
         val scopes=NexusCorpusConsent.scopes(c,owner).associateBy{it.id}
         val rows=run.getJSONArray("sources")
         for(i in 0 until rows.length()){
-            if(stop()||Thread.currentThread().isInterrupted)return
+
+            if(stop()||Thread.currentThread().isInterrupted)return false
             val row=rows.getJSONObject(i)
             val source=scopes[row.getString("collectionId")]?:continue
-            val baseline=row.optString("inventoryId")
-            if(baseline.isBlank())continue
             try{
+                val cloudManaged=source.kind=="terabox"&&run.optBoolean("maintainRetainedCatalogues")
+                val baseline=row.optString("inventoryId")
+                val existing=if(baseline.isBlank())null else NexusCorpusInventory.status(c,owner,baseline).getJSONObject("inventory")
+                // Resume admitted initial requests without allocating a new key.
+                if(existing!=null&&NexusInventoryRefreshPolicy.action(existing.getString("state"),existing.optString("errorCode"))==NexusInventoryRefreshPolicy.Action.WAIT)continue
+                val cloud=if(cloudManaged){
+                    val client=FgTeraboxClient.forScope(c,source.account)
+                    FgTeraboxSearchIndex(c,client,source.account,null).use{index->
+                        index.prepareArtworkCatalogSlice{!stop()&&!Thread.currentThread().isInterrupted}
+                    }.also{slice->
+                        row.put("cloudDiscovery",JSONObject().put("generation",slice.generation).put("revision",slice.revision)
+                            .put("complete",slice.complete).put("reason",slice.reason).put("continuationReady",slice.continuationReady))
+                        moreCloudWork=moreCloudWork||slice.continuationReady
+                        save(c,run)
+                    }
+                }else null
+                if(existing==null){
+                    if(cloud?.complete==true){
+                        val key=row.getString("key")
+                        val recovered=NexusCorpusInventory.findObservationByKey(c,owner,source.id,key)
+                        val id=recovered?.id?:NexusCorpusInventory.beginCatalogueObservation(c,owner,source.id,key).getJSONObject("inventory").getString("inventoryId")
+                        row.put("inventoryId",id);row.remove("error");save(c,run)
+                    }
+                    continue
+                }
+                if(NexusInventoryRefreshPolicy.action(existing.getString("state"),existing.optString("errorCode"))==NexusInventoryRefreshPolicy.Action.RETRY){
+                    if(!cloudManaged||cloud?.complete==true)NexusCorpusInventory.resume(c,owner,baseline)
+                    continue
+                }
+                if(existing.getString("state")!="READY")continue
                 val pending=row.optJSONObject("retainedRefresh")
                 if(pending!=null){
                     val action=advancePending(c,owner,run,row,source)
-                    if(action==NexusInventoryRefreshPolicy.Action.REPLACE&&NexusInventoryRefreshPolicy.mode(pending.optString("mode"))==NexusInventoryRefreshPolicy.Mode.DIRECTORY){
-                        NexusCorpusInventory.abandonDeviceProbe(c,owner,source.id,pending.getString("deviceBaseline"),pending.getString("probeKey"))
-                        archiveFailedRefresh(c,run,row)
+                    if(action==NexusInventoryRefreshPolicy.Action.REPLACE){
+                        val mode=NexusInventoryRefreshPolicy.mode(pending.optString("mode"))
+                        if(mode==NexusInventoryRefreshPolicy.Mode.DIRECTORY){
+                            NexusCorpusInventory.abandonDeviceProbe(c,owner,source.id,pending.getString("deviceBaseline"),pending.getString("probeKey"))
+                            archiveFailedRefresh(c,run,row)
+                        }else if(cloudManaged&&mode in setOf(NexusInventoryRefreshPolicy.Mode.RETAINED,NexusInventoryRefreshPolicy.Mode.CATALOGUE)){
+                            archiveFailedRefresh(c,run,row)
+                        }
                     }
                     continue
                 }
@@ -192,15 +235,20 @@ internal object NexusLibraryInventory {
                 if(source.kind=="device-tree"){
                     val ready=NexusCorpusInventory.probeDevice(c,owner,baseline,stop)
                     if(ready!=null)startPending(c,owner,run,row,source,NexusInventoryRefreshPolicy.Mode.DIRECTORY,ready.baseline,ready.target,ready.key)
-                }else if(source.kind in setOf("registry-all","terabox")&&NexusCorpusInventory.retainedCatalogueAdvanced(c,owner,baseline))
+                }else if(cloudManaged){
+                    val mode=NexusInventoryRefreshPolicy.cloudCaptureMode(cloud?.complete==true,
+                        NexusCorpusInventory.retainedCatalogueCurrent(c,owner,baseline),NexusCorpusInventory.retainedCatalogueAdvanced(c,owner,baseline))
+                    if(mode!=null)startPending(c,owner,run,row,source,mode)
+                }else if(source.kind=="registry-all"&&NexusCorpusInventory.retainedCatalogueAdvanced(c,owner,baseline))
                     startPending(c,owner,run,row,source,NexusInventoryRefreshPolicy.Mode.RETAINED)
             }catch(e:Exception){
-                if(stop()||Thread.currentThread().isInterrupted)return
+                if(stop()||Thread.currentThread().isInterrupted)return false
                 val error=if(e is NexusCorpusProtocol.Denied)e.safeReason else "Retained catalogue refresh unavailable"
                 row.optJSONObject("retainedRefresh")?.put("error",error)?:row.put("error",error)
                 save(c,run)
             }
         }
+        return moreCloudWork
     }
     /** Explicit single device observation, with the operation key retained
      * before scheduling. No other source is enumerated by this action. */
@@ -290,6 +338,8 @@ internal object NexusLibraryInventory {
                 continue
             }
             try{
+                val source=NexusCorpusConsent.requireScope(c,owner,row.getString("collectionId"))
+                if(source.kind=="terabox"&&run.optBoolean("maintainRetainedCatalogues"))continue
                 val targeted=row.optJSONObject("deviceRefresh")
                 val actual=if(targeted!=null)NexusCorpusInventory.beginDeviceRefresh(c,owner,row.getString("collectionId"),
                     targeted.getString("baseline"),targeted.getString("target"),row.getString("key")).getJSONObject("inventory")

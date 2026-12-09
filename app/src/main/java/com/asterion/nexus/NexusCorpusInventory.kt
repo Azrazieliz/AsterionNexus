@@ -32,7 +32,7 @@ internal object NexusCorpusInventory{
     private const val MAX_JOURNALS=64
     private const val PROVIDER_PAGE=100
     private val worker=AtomicBoolean(false)
-    private class Journal(c:Context):SQLiteOpenHelper(c,"nexus_corpus_inventory_v1.sqlite",null,15){
+    private class Journal(c:Context):SQLiteOpenHelper(c,"nexus_corpus_inventory_v1.sqlite",null,16){
         override fun onConfigure(db:SQLiteDatabase){db.setForeignKeyConstraintsEnabled(true)}
         override fun onCreate(db:SQLiteDatabase){
             db.execSQL("CREATE TABLE inventory(id TEXT PRIMARY KEY,pkg TEXT NOT NULL,signer TEXT NOT NULL,collection_id TEXT NOT NULL,purpose TEXT NOT NULL,operation_key TEXT NOT NULL,secret TEXT NOT NULL,created INTEGER NOT NULL,expires INTEGER NOT NULL,state TEXT NOT NULL,error TEXT NOT NULL DEFAULT '',next_ordinal INTEGER NOT NULL DEFAULT 0,UNIQUE(pkg,signer,operation_key))")
@@ -52,6 +52,10 @@ internal object NexusCorpusInventory{
             createRetainedRefresh(db)
             NexusInventoryFactReuse.install(db)
             NexusDeviceDirectoryDelta.install(db)
+            createCatalogueOnly(db)
+        }
+        private fun createCatalogueOnly(db:SQLiteDatabase){
+            db.execSQL("CREATE TABLE inventory_catalogue_only(inventory_id TEXT PRIMARY KEY REFERENCES inventory(id) ON DELETE CASCADE)")
         }
         private fun createRetainedRefresh(db:SQLiteDatabase){
             db.execSQL("CREATE TABLE inventory_retained_refresh(inventory_id TEXT PRIMARY KEY REFERENCES inventory(id) ON DELETE CASCADE,baseline_id TEXT NOT NULL REFERENCES inventory(id))")
@@ -78,7 +82,7 @@ internal object NexusCorpusInventory{
             db.execSQL("CREATE INDEX inventory_facts_sha ON inventory_facts(inventory_id,sha)")
         }
         override fun onUpgrade(db:SQLiteDatabase,oldVersion:Int,newVersion:Int){
-            check(oldVersion in 1..14&&newVersion==15)
+            check(oldVersion in 1..15&&newVersion==16)
             if(oldVersion<3){
             if(oldVersion<2){
                 db.execSQL("ALTER TABLE inventory_entries ADD COLUMN display_name TEXT NOT NULL DEFAULT ''")
@@ -106,6 +110,7 @@ internal object NexusCorpusInventory{
             if(oldVersion<13)createRetainedRefresh(db)
             if(oldVersion<14)NexusInventoryFactReuse.install(db)
             if(oldVersion<15)NexusDeviceDirectoryDelta.install(db)
+            if(oldVersion<16)createCatalogueOnly(db)
         }
     }
     private data class Inventory(val id:String,val pkg:String,val signer:String,val collection:String,val purpose:String,
@@ -156,9 +161,16 @@ internal object NexusCorpusInventory{
     @Synchronized internal fun beginRetainedRefresh(c:Context,p:NexusPartnerBridge.Partner,collection:String,
                                                      baseline:String,key:String):JSONObject=
         beginInternal(c,p,JSONObject().put("collectionId",collection).put("purpose","library_read").put("inventoryKey",key),baseline)
-    private fun beginInternal(c:Context,p:NexusPartnerBridge.Partner,b:JSONObject,baseline:String?):JSONObject{
+    private fun catalogueOnly(db:SQLiteDatabase,id:String):Boolean=
+        db.rawQuery("SELECT 1 FROM inventory_catalogue_only WHERE inventory_id=?",arrayOf(id)).use{it.moveToFirst()}
+    /** Whole-Library intake uses the existing scanner exclusively. A missing
+     * or concurrently changing catalogue must not start another traversal. */
+    @Synchronized internal fun beginCatalogueObservation(c:Context,p:NexusPartnerBridge.Partner,collection:String,key:String):JSONObject=
+        beginInternal(c,p,JSONObject().put("collectionId",collection).put("purpose","library_read").put("inventoryKey",key),null,true)
+    private fun beginInternal(c:Context,p:NexusPartnerBridge.Partner,b:JSONObject,baseline:String?,onlyCatalogue:Boolean=false):JSONObject{
         val s=NexusCorpusConsent.requireScope(c,p,P.text(b,"collectionId",64))
         val purpose=P.purposes(JSONArray().put(P.text(b,"purpose",80))).single()
+        P.require(!onlyCatalogue||(s.inherited&&s.kind=="terabox"&&s.root=="/"&&purpose=="library_read"),"PERMISSION","Catalogue-only observation requires an inherited cloud account root")
         P.require(s.kind in setOf("terabox","device-tree","registry-all")&&s.allowsPurpose(purpose),"PERMISSION","Authorize an exact provider folder and purpose")
         val key=P.text(b,"inventoryKey",128)
         P.require(key.matches(Regex("^[A-Za-z0-9._:-]+$")),"SCHEMA","Invalid inventory key")
@@ -169,7 +181,7 @@ internal object NexusCorpusInventory{
                     arrayOf(p.pkg,p.signer,key)).use{if(it.moveToFirst())inventory(it)else null}
                 if(existing!=null){
                     P.require(existing.collection==s.id&&existing.purpose==purpose&&
-                        (baseline==null||retainedRefreshBase(db,existing.id)==baseline),
+                        (baseline==null||retainedRefreshBase(db,existing.id)==baseline)&&(!onlyCatalogue||catalogueOnly(db,existing.id)),
                         "STALE","Inventory key already binds another scope or refresh base")
                     scope(c,p,existing);db.setTransactionSuccessful();existing
                 }else{
@@ -190,6 +202,7 @@ internal object NexusCorpusInventory{
                     db.execSQL("INSERT INTO folders(inventory_id,path) VALUES(?,?)",arrayOf(id,root))
                     if(s.kind=="device-tree")NexusDeviceInventoryDelta.begin(db,id,root)
                     if(baseline!=null)db.execSQL("INSERT INTO inventory_retained_refresh VALUES(?,?)",arrayOf(id,baseline))
+                    if(onlyCatalogue)db.execSQL("INSERT INTO inventory_catalogue_only VALUES(?)",arrayOf(id))
                     val created=get(db,id);db.setTransactionSuccessful();created
                 }
             }finally{db.endTransaction()}
@@ -1161,6 +1174,7 @@ internal object NexusCorpusInventory{
         if(s.kind=="device-tree")return scanDevicePage(c,db,i,s,folder,stop)
         if(s.kind=="registry-all")return scanRegistryPage(c,db,i,s,folder,stop)
         if(captureCatalogue(c,db,i,s,folder,stop))return true
+        P.require(!catalogueOnly(db,i.id),"UNAVAILABLE","Wait for a complete compatible cloud catalogue; no second provider traversal was started")
         P.require(retainedRefreshBase(db,i.id)==null,"STALE","Tracked cloud delta unavailable; establish a new baseline explicitly")
         P.require(folder.page in 1..100000&&P.inside(s.root,folder.path),"INTEGRITY","Invalid provider traversal continuation")
         val client=FgTeraboxClient.forScope(c,s.account);client.requireScope(s.account)

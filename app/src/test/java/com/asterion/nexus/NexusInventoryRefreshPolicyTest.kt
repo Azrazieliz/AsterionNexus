@@ -27,6 +27,14 @@ class NexusInventoryRefreshPolicyTest{
         for(code in listOf("STALE","PERMISSION","INTEGRITY","SCHEMA"))
             assertEquals(NexusInventoryRefreshPolicy.Action.REPLACE,p.dispatchFailure(code))
     }
+    @Test fun cloudDiscoveryCannotPublishAnIncompleteOrCurrentCatalogue(){
+        val p=NexusInventoryRefreshPolicy
+        assertNull(p.cloudCaptureMode(false,false,true))
+        assertNull(p.cloudCaptureMode(true,true,false))
+        assertEquals(NexusInventoryRefreshPolicy.Mode.RETAINED,p.cloudCaptureMode(true,false,true))
+        assertEquals(NexusInventoryRefreshPolicy.Mode.CATALOGUE,p.cloudCaptureMode(true,false,false))
+        assertFalse(p.matchesDeviceSelection(NexusInventoryRefreshPolicy.Mode.CATALOGUE,"",null))
+    }
     @Test fun onlySuccessfulObservationCanBePromoted(){
         val p=NexusInventoryRefreshPolicy
         assertEquals(NexusInventoryRefreshPolicy.Action.PROMOTE,p.action("READY",""))
