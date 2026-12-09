@@ -227,7 +227,9 @@ class NexusGltfActivity : Activity() {
         val morph=f.optJSONArray("vertexMorphNames")?.length()?:0
         val motion=f.optJSONObject("motion")
         val clip=if(motion!=null)" · VMD FK ${motion.optInt("boneTracks")} bone / ${motion.optInt("vertexMorphTracks")} morph tracks; ${motion.optInt("unappliedBoneTracks")+motion.optInt("unappliedMorphTracks")} unmatched or unsupported" else ""
-        val morphState=if(morphAdmissionError)"vertex morph admission failed" else "$morph vertex morphs"
+        val groups=f.optInt("vertexGroupMorphs")
+        val unsupported=f.optInt("unsupportedMorphs")
+        val morphState=if(morphAdmissionError)"vertex morph admission failed" else "${morph-groups} vertex / $groups pure vertex group morphs; $unsupported unapplied"
         return "MMD · $rig · $morphState$clip · MMD constraints, physics and specialist shading not applied"
     }
     private fun showModel(buffer:ByteBuffer) {

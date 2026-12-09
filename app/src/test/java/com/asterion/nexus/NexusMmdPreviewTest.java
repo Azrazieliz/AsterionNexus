@@ -92,6 +92,68 @@ public class NexusMmdPreviewTest {
         assertEquals(1f,b.getFloat(start+offset+15*12+4),.0001f);
         assertEquals(-.5f,b.getFloat(start+offset+15*12+8),.0001f);
     }
+    private static void text(ByteBuffer b,String s){
+        byte[] value=s.getBytes(StandardCharsets.UTF_8);b.putInt(value.length).put(value);
+    }
+    private static void morph(ByteBuffer b,String name,int type,int count){
+        text(b,name);text(b,"");b.put((byte)1).put((byte)type).putInt(count);
+    }
+    private static byte[] pmxGroups(int firstTarget){
+        ByteBuffer b=ByteBuffer.allocate(4096).order(ByteOrder.LITTLE_ENDIAN);
+        b.put(new byte[]{'P','M','X',' '}).putFloat(2).put((byte)8)
+            .put(new byte[]{1,0,1,1,1,1,1,1});
+        text(b,"fixture");text(b,"");text(b,"");text(b,"");
+        b.putInt(3);
+        for(float[] p:new float[][]{{0,0,0},{1,0,0},{0,1,0}}){
+            for(float f:p)b.putFloat(f);
+            b.putFloat(0).putFloat(0).putFloat(1).putFloat(0).putFloat(0);
+            b.put((byte)0).put((byte)0).putFloat(1);
+        }
+        b.putInt(3).put(new byte[]{0,1,2});
+        b.putInt(0); // textures
+        b.putInt(1);text(b,"mat");text(b,"");
+        for(int i=0;i<4;i++)b.putFloat(1);
+        b.position(b.position()+28);b.put((byte)1);b.position(b.position()+20);
+        b.put(new byte[]{-1,-1,0,1,0});text(b,"");b.putInt(3);
+        b.putInt(1);text(b,"root");text(b,"");
+        b.putFloat(0).putFloat(0).putFloat(0).put((byte)-1).putInt(0).putShort((short)1).put((byte)-1);
+        b.putInt(5);
+        // Group declared ahead of its child: 0.5 * (2 * vertex).
+        morph(b,"outer",0,1);b.put((byte)firstTarget).putFloat(.5f);
+        morph(b,"inner",0,1);b.put((byte)2).putFloat(2);
+        morph(b,"vertex",1,1);b.put((byte)2).putFloat(.25f).putFloat(.5f).putFloat(.75f);
+        morph(b,"bone",2,1);b.put((byte)0);for(int i=0;i<7;i++)b.putFloat(i==6?1:0);
+        morph(b,"mixed",0,2);b.put((byte)2).putFloat(1).put((byte)3).putFloat(1);
+        return Arrays.copyOf(b.array(),b.position());
+    }
+    @Test public void pmxNestedPureVertexGroupAppliesExactWeightsButMixedGroupIsNotProjected()throws Exception{
+        byte[] result=NexusMmdPreview.asGlb(pmxGroups(1),null);
+        NexusGltfAdmission.verify(result);
+        JSONObject features=NexusMmdPreview.features(ByteBuffer.wrap(result));
+        assertEquals(2,features.getInt("vertexGroupMorphs"));
+        assertEquals(2,features.getInt("unsupportedMorphs"));
+        assertEquals(3,features.getJSONArray("vertexMorphNames").length());
+        assertEquals("outer",features.getJSONArray("vertexMorphNames").getString(0));
+        ByteBuffer b=ByteBuffer.wrap(result).order(ByteOrder.LITTLE_ENDIAN);b.position(12);
+        int length=b.getInt();b.getInt();byte[] json=new byte[length];b.get(json);b.getInt();b.getInt();int start=b.position();
+        JSONObject root=new JSONObject(new String(json,StandardCharsets.UTF_8));
+        JSONArray targets=root.getJSONArray("meshes").getJSONObject(0).getJSONArray("primitives").getJSONObject(0).getJSONArray("targets");
+        JSONArray access=root.getJSONArray("accessors"),views=root.getJSONArray("bufferViews");
+        for(int i=0;i<3;i++){
+            JSONObject sparse=access.getJSONObject(targets.getJSONObject(i).getInt("POSITION")).getJSONObject("sparse");
+            int offset=views.getJSONObject(sparse.getJSONObject("values").getInt("bufferView")).getInt("byteOffset");
+            float scale=i==1?2:1;
+            assertEquals(.25f*scale,b.getFloat(start+offset),0f);
+            assertEquals(.5f*scale,b.getFloat(start+offset+4),0f);
+            assertEquals(-.75f*scale,b.getFloat(start+offset+8),0f);
+        }
+    }
+    @Test public void pmxGroupCyclesAndInvalidReferencesAreRejected()throws Exception{
+        for(int target:new int[]{0,7}){
+            try{NexusMmdPreview.asGlb(pmxGroups(target),null);fail("Malformed group admitted");}
+            catch(java.io.IOException expected){}
+        }
+    }
     @Test public void rejectsBadIndicesAndIncompleteMaterialSpans()throws Exception{
         for(byte[] malformed:new byte[][]{pmd(3,3),pmd(2,0)}){
             try{NexusMmdPreview.asGlb(malformed,null);fail("Malformed source admitted");}catch(java.io.IOException expected){}

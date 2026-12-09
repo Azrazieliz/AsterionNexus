@@ -9,9 +9,10 @@ import java.util.*;
 
 /** Actual MMD geometry, linear skinning hierarchy and vertex morphs are
  * transferred into a transient glTF rendering representation. Original
- * PMX/PMD bytes are never edited. Nonlinear SDEF/QDEF, MMD constraints,
- * nonvertex morphs, physics and toon/sphere shading are not approximated
- * as complete MMD operation. */
+ * PMX/PMD bytes are never edited. Pure vertex group morphs are expanded
+ * with their exact authored coefficients. Nonlinear SDEF/QDEF, MMD
+ * constraints, nonvertex/mixed groups, physics and toon/sphere shading
+ * are not approximated as complete MMD operation. */
 final class NexusMmdPreview {
     private static final int LIMIT=NexusMesh.MAX_BYTES;
     private static final int MAX_VERTICES=500000,MAX_INDICES=900000;
@@ -27,7 +28,10 @@ final class NexusMmdPreview {
     private boolean nonlinearDeform,constrainedRig;
     private final ArrayList<Bone> bones=new ArrayList<>();
     private final ArrayList<Morph> morphs=new ArrayList<>();
-    private int unsupportedMorphs;
+    private int unsupportedMorphs,vertexGroups;
+    private long groupExpansionWork;
+    private record MorphLink(int target,float weight){}
+    private record PmxMorph(String name,int type,SortedMap<Integer,float[]> offsets,List<MorphLink> links){}
     private record Bone(String local,String english,int parent,float[] position){}
     private record Morph(String name,SortedMap<Integer,float[]> offsets){}
     private final ArrayList<Material> materials=new ArrayList<>();
@@ -220,15 +224,21 @@ final class NexusMmdPreview {
         }
         int morphCount=count(16384,"morphs");
         long records=0;
+        ArrayList<PmxMorph> declared=new ArrayList<>(morphCount);
         for(int i=0;i<morphCount;i++){
             cancelled();String local=text(),english=text();u8();int type=u8();
             int n=count(MAX_VERTICES,"morph offsets");
             require((records+=n)<=4_000_000L,"MMD morph working extent exceeded");
             SortedMap<Integer,float[]> offsets=type==1?new TreeMap<>():null;
+            ArrayList<MorphLink> links=type==0||type==9?new ArrayList<>():null;
+            require(type>=0&&type<=10&&(type!=9&&type!=10||version>2.05f),"Unsupported PMX morph type/version");
             for(int j=0;j<n;j++){
                 if((j&255)==0)cancelled();
                 switch(type){
-                    case 0:case 9:index(morphIndex,false);f();break;
+                    case 0:case 9:
+                        int target=index(morphIndex,false);float coefficient=f();
+                        require(target>=0&&target<morphCount,"PMX morph reference outside declared population");
+                        links.add(new MorphLink(target,coefficient));break;
                     case 1:addOffset(offsets,index(vertexIndex,true),vector());break;
                     case 2:index(boneIndex,false);scalars(7);break;
                     case 3:case 4:case 5:case 6:case 7:index(vertexIndex,true);scalars(4);break;
@@ -237,9 +247,61 @@ final class NexusMmdPreview {
                     default:throw new IOException("Unknown PMX morph type");
                 }
             }
-            if(offsets!=null&&!offsets.isEmpty())morphs.add(new Morph(local.isBlank()?english:local,offsets));
-            else unsupportedMorphs++;
+            declared.add(new PmxMorph(local.isBlank()?english:local,type,offsets,links));
         }
+        // Resolve the original index graph before admitting any targets.
+        // Unsupported descendants invalidate the entire parent group rather
+        // than silently dropping a bone/material/UV/flip/impulse effect.
+        ArrayList<SortedMap<Integer,float[]>> resolved=new ArrayList<>(Collections.nCopies(morphCount,null));
+        byte[] visit=new byte[morphCount];
+        for(int i=0;i<morphCount;i++){
+            cancelled();
+            SortedMap<Integer,float[]> offsets=resolveVertexMorph(declared,i,visit,resolved,0);
+            PmxMorph source=declared.get(i);
+            if(offsets!=null&&!offsets.isEmpty()){
+                morphs.add(new Morph(source.name,offsets));
+                if(source.type==0)vertexGroups++;
+            }else unsupportedMorphs++;
+        }
+    }
+    /** Memoized, bounded graph traversal of additive PMX group weights.
+     * Flip morphs are not linear group morphs and are never flattened. */
+    private SortedMap<Integer,float[]> resolveVertexMorph(List<PmxMorph> declared,int index,byte[] visit,
+                List<SortedMap<Integer,float[]>> resolved,int depth)throws IOException{
+        cancelled();
+        require(depth<=128,"PMX group morph nesting exceeds working extent");
+        require(visit[index]!=1,"Cyclic PMX group morph");
+        if(visit[index]==2)return resolved.get(index);
+        visit[index]=1;
+        PmxMorph morph=declared.get(index);
+        SortedMap<Integer,float[]> result=null;
+        if(morph.type==1)result=morph.offsets;
+        else if(morph.type==0||morph.type==9){
+            // Visit even unsupported flip descendants so malformed group
+            // references/cycles cannot masquerade as an admissible model.
+            boolean supported=morph.type==0;
+            for(MorphLink link:morph.links){
+                if(resolveVertexMorph(declared,link.target,visit,resolved,depth+1)==null)supported=false;
+            }
+            if(supported){
+                result=new TreeMap<>();
+                for(MorphLink link:morph.links){
+                    SortedMap<Integer,float[]> child=resolved.get(link.target);
+                    require((groupExpansionWork+=child.size())<=4_000_000L,"PMX group expansion exceeds working extent");
+                    for(Map.Entry<Integer,float[]> row:child.entrySet()){
+                        if((groupExpansionWork&255)==0)cancelled();
+                        float[] delta=row.getValue().clone();
+                        for(int k=0;k<3;k++){
+                            delta[k]*=link.weight;
+                            require(Float.isFinite(delta[k]),"Invalid PMX weighted group offset");
+                        }
+                        addOffset(result,row.getKey(),delta);
+                    }
+                }
+                result.values().removeIf(v->v[0]==0&&v[1]==0&&v[2]==0);
+            }
+        }
+        visit[index]=2;resolved.set(index,result);return result;
     }
     private void readPmdRig()throws IOException{
         int boneCount=Short.toUnsignedInt(input.getShort());
@@ -544,7 +606,7 @@ final class NexusMmdPreview {
         }
         JSONObject features=new JSONObject().put("boneCount",bones.size()).put("linearSkin",skin!=null)
             .put("nonlinearDeform",nonlinearDeform).put("constraintsNotApplied",constrainedRig)
-            .put("vertexMorphNames",morphNames).put("unsupportedMorphs",unsupportedMorphs)
+            .put("vertexMorphNames",morphNames).put("vertexGroupMorphs",vertexGroups).put("unsupportedMorphs",unsupportedMorphs)
             .put("physicsApplied",false).put("mmdShadingApplied",false);
         JSONObject animation=motion==null?null:buildMotion(motion,skin!=null,morphNames,binary,views,accessors,features);
         JSONObject root=new JSONObject().put("asset",new JSONObject().put("version","2.0").put("generator","Nexus MMD rendering representation"))
