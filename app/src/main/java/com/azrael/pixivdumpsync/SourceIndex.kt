@@ -648,13 +648,18 @@ class SourceIndexDb(context:Context):
         return out
     }
     fun upsert(item:IndexedItem):Boolean {
+        val inserted=upsertRow(writableDatabase,item)
+        if(inserted||!item.preview.isNullOrBlank())DownloadStateSignals.changed(signalContext)
+        DownloadStateSignals.catalogChanged(signalContext)
+        return inserted
+    }
+    private fun upsertRow(db:SQLiteDatabase,item:IndexedItem):Boolean {
         val v=ContentValues().apply{
             put("url",item.url);put("title",item.title.take(220))
             put("source",item.source);put("area",item.area);put("kind",item.kind)
             if(item.preview!=null)put("preview",item.preview)
             put("discovered_at",item.discoveredAt)
         }
-        val db=writableDatabase
         val inserted=db.insertWithOnConflict("entries",null,v,
             SQLiteDatabase.CONFLICT_IGNORE)!=-1L
         if(!inserted){
@@ -664,7 +669,7 @@ class SourceIndexDb(context:Context):
                 put("title",item.title.take(220))
                 if(!item.preview.isNullOrBlank())put("preview",item.preview)
             }
-            db.update("entries",refreshed,"url=?",arrayOf(item.url))
+            db.update("entries",refreshed,"url=? AND (source=? OR discovery_only=1)",arrayOf(item.url,item.source))
             // A genuine source scan can promote an external suggestion to
             // that source's established policy without resetting queue state.
             val native=ContentValues().apply{
@@ -672,10 +677,73 @@ class SourceIndexDb(context:Context):
             }
             db.update("entries",native,"url=? AND discovery_only=1",arrayOf(item.url))
         }
-        if(inserted || !item.preview.isNullOrBlank())
-            DownloadStateSignals.changed(signalContext)
-        DownloadStateSignals.catalogChanged(signalContext)
         return inserted
+    }
+
+    /** Commit catalogue rows and the exact next history cursor together.
+     * A stale fetch following a reset or another worker cannot advance it. */
+    internal fun commitListingPage(source:IndexedSource,items:List<IndexedItem>,
+        step:AdaptiveHistoryStep?,allowDisabled:Boolean,active:()->Boolean):Boolean{
+        require(source.adapter!=AdaptiveProviderActions.ADAPTER)
+        require(items.all{it.source==source.url&&it.area==source.area})
+        if(step!=null){
+            require(step.epoch==source.historyEpoch&&SourceIndexParser.safe(step.current)&&
+                SourceIndexParser.sameSite(source.url,step.current))
+            require(step.next==null||SourceIndexParser.safe(step.next)&&
+                SourceIndexParser.sameSite(source.url,step.next))
+        }
+        val db=writableDatabase
+        db.beginTransactionNonExclusive()
+        try{
+            if(!active()||ProviderRetirement.isRetired(source.url))return false
+            data class Current(val area:String,val adapter:String,val epoch:Long,val cursor:String?,val complete:Boolean,val enabled:Boolean)
+            val actual=db.rawQuery("SELECT area,adapter,history_epoch,cursor,history_complete,enabled FROM sources WHERE url=?",
+                arrayOf(source.url)).use{c->if(c.moveToFirst())Current(c.getString(0),c.getString(1),c.getLong(2),
+                    c.getString(3),c.getInt(4)==1,c.getInt(5)==1)else null}?:return false
+            if(actual.area!=source.area||actual.adapter!=source.adapter||actual.epoch!=source.historyEpoch||
+                !actual.enabled&&!allowDisabled)return false
+            if(step!=null){
+                if(actual.complete||(actual.cursor?:source.url)!=step.current)return false
+                fun visited(address:String)=db.rawQuery("SELECT 1 FROM adaptive_history_pages WHERE source=? AND page=?",
+                    arrayOf(source.url,address)).use{it.moveToFirst()}
+                check(!visited(step.current)&&step.next!=step.current&&(step.next==null||!visited(step.next))){
+                    "Repeated provider history cursor; previous coverage retained"
+                }
+            }
+            var fresh=0
+            for(item in items){if(!active())return false;if(upsertRow(db,item))fresh++}
+            db.execSQL("UPDATE sources SET discovered=discovered+?,last_check=? WHERE url=?",
+                arrayOf(fresh,System.currentTimeMillis(),source.url))
+            if(step!=null){
+                db.insertOrThrow("adaptive_history_pages",null,ContentValues().apply{
+                    put("source",source.url);put("page",step.current)
+                })
+                db.update("sources",ContentValues().apply{
+                    if(step.next==null)putNull("cursor")else put("cursor",step.next)
+                    put("history_complete",if(step.next==null)1 else 0);putNull("error")
+                },"url=?",arrayOf(source.url))
+            }
+            if(!active())return false
+            db.setTransactionSuccessful()
+        }finally{db.endTransaction()}
+        DownloadStateSignals.changed(signalContext);DownloadStateSignals.catalogChanged(signalContext)
+        return true
+    }
+
+    internal fun commitResolvedDetails(item:IndexedItem,files:List<IndexedItem>){
+        require(files.all{it.source==item.source&&it.area==item.area})
+        val db=writableDatabase
+        db.beginTransactionNonExclusive()
+        try{
+            check(db.rawQuery("SELECT 1 FROM entries WHERE url=? AND source=? AND area=? AND discovery_only=0",
+                arrayOf(item.url,item.source,item.area)).use{it.moveToFirst()}){"Registered detail identity changed"}
+            for(file in files)upsertRow(db,file)
+            db.update("entries",ContentValues().apply{
+                put("detail_checked",1);putNull("detail_error");put("detail_retry_after",0)
+            },"url=? AND source=?",arrayOf(item.url,item.source))
+            db.setTransactionSuccessful()
+        }finally{db.endTransaction()}
+        DownloadStateSignals.changed(signalContext);DownloadStateSignals.catalogChanged(signalContext)
     }
     fun markQueued(url:String){
         val v=ContentValues().apply{
@@ -1378,8 +1446,11 @@ internal object SourceIndexParser {
         return Regex("(?i)(?:^|/)(?:page|paged)/([0-9]+)(?:/|$)")
             .find(path)?.groupValues?.get(1)?.toIntOrNull()
     }
-    internal fun next(doc:Document,base:String,current:String=doc.location()):String? {
-        SiteBackfillProfiles.next(doc,base,current)?.let{return it}
+    internal fun next(doc:Document,base:String,current:String=doc.location(),strict:Boolean=false):String? {
+        SiteBackfillProfiles.next(doc,base,current)?.let{next->
+            if(strict)check(safe(next)&&sameSite(base,next)&&next!=current){"Invalid provider continuation"}
+            return next
+        }
         val explicit=doc.select("a[rel=next][href],link[rel=next][href],"+
             "a.next[href],.pagination a.next[href],"+
             "a[aria-label=Next][href],a[aria-label='Next page'][href]")
@@ -1387,6 +1458,7 @@ internal object SourceIndexParser {
             val link=anchor.absUrl("href").substringBefore('#')
             if(safe(link)&&sameSite(link,base)&&link!=current)return link
         }
+        if(strict&&explicit.isNotEmpty())error("Provider next-page link did not identify an advancing same-site cursor")
         val expected=(pageNumber(current)?:1)+1
         val controls=doc.select(".pagination a[href],.pager a[href],"+
             "nav[aria-label*=Pagination] a[href],a.page-numbers[href]")
@@ -1395,6 +1467,10 @@ internal object SourceIndexParser {
             if(safe(link) && sameSite(link,base) && link!=current &&
                 pageNumber(link)==expected)return link
         }
+        if(strict&&controls.any{anchor->
+            val link=anchor.absUrl("href").substringBefore('#')
+            safe(link)&&sameSite(base,link)&&(pageNumber(link)?:0)>expected
+        })error("Provider pagination skipped the next expected page")
         return null
     }
 }
@@ -1718,6 +1794,10 @@ object SourceIndex {
             }
             return
         }
+        if(source.adapter=="generic"){
+            SiteRunControl.start(app,source.url,source.area)
+            return
+        }
         val prefs=requests(app)
         synchronized(prefs){
             check(prefs.edit().putLong(address,System.currentTimeMillis()).commit()){
@@ -1743,7 +1823,7 @@ object SourceIndex {
             val source=SourceIndexDb(context).use{db->
                 db.sources().firstOrNull{it.url==address}
             }?:return@thread
-            runCatching{scanOne(context,source)}.onFailure{
+            runCatching{scanOne(context,source,previewOnly=true)}.onFailure{
                 SourceIndexDb(context).use{db->
                     db.failure(address,it.message?:"Source unavailable")
                 }
@@ -1771,7 +1851,8 @@ object SourceIndex {
                         SourceIndexDb(context).use{db->db.failure(address,error.message?:"Source-specific check failed")}
                     }
                     if(stop()||Thread.currentThread().isInterrupted||!AppPower.enabled(context))return true
-                    finishCheck(context,address,stamp)
+                    val current=SourceIndexDb(context).use{db->db.sources().singleOrNull{it.url==address}}
+                    if(current==null||current.historyComplete)finishCheck(context,address,stamp)
                 }
             }
             val all=SourceIndexDb(context).use{it.sourcesForArea(area).filter{source->
@@ -1841,14 +1922,7 @@ object SourceIndex {
                     require(files.isNotEmpty() || routed){
                         "No accessible original found in this post; provider-specific adapter needed"
                     }
-                    SourceIndexDb(context).use{db->
-                        for(file in files){
-                            db.upsert(file)
-                            // The module's two claimed agents enqueue this
-                            // original after the source detail is persisted.
-                        }
-                        db.detailsFinished(item.url)
-                    }
+                    SourceIndexDb(context).use{db->db.commitResolvedDetails(item,files)}
                 }.onFailure{failure->
                     if(!stop())SourceIndexDb(context).use{db->db.detailsFailed(item.url,
                         failure.message?:"Post detail unavailable")}
@@ -2021,21 +2095,13 @@ object SourceIndex {
                         // a provider BACKFILL into a bulk-download command.
                         acceptedVideoPage=true
                     }
+                    if(stop()||!AppPower.enabled(context))return
                     SourceIndexDb(context).use{db->
-                        for(file in originals){
-                            db.upsert(file)
-                            if(SourceIndexParser.autoOriginal(file) &&
-                                submitOriginal(context,file)){
-                                db.markQueued(file.url)
-                                enqueued++
-                            }
-                        }
-                        if(originals.isNotEmpty() || acceptedVideoPage)
-                            db.detailsFinished(item.url)
-                        else db.detailsFailed(item.url,
-                            "No accessible original; provider parser or sign-in required")
+                        if(originals.isNotEmpty()||acceptedVideoPage)db.commitResolvedDetails(item,originals)
+                        else db.detailsFailed(item.url,"No accessible original; provider parser or sign-in required")
                     }
                 }catch(t:Exception){
+                    if(stop()||Thread.currentThread().isInterrupted)return
                     SourceIndexDb(context).use{it.detailsFailed(item.url,
                         t.message?:"Unable to inspect original")}
                 }
@@ -2045,10 +2111,15 @@ object SourceIndex {
                 it.pendingForSource(address,false,40)
             }){
                 if(stop() || !AppPower.enabled(context))return
-                if(SourceIndexParser.autoOriginal(item) && submitOriginal(context,item)){
-                    SourceIndexDb(context).use{it.markQueued(item.url)}
-                    enqueued++
-                }
+                if(!SourceIndexParser.autoOriginal(item)||item.kind=="video")continue
+                if(!SourceIndexDb(context).use{it.claimDirect(item.url)})continue
+                try{
+                    if(stop()||!AppPower.enabled(context))return
+                    if(submitOriginal(context,item)){
+                        SourceIndexDb(context).use{it.markQueued(item.url)}
+                        enqueued++
+                    }else SourceIndexDb(context).use{it.defer(item.url)}
+                }finally{SourceIndexDb(context).use{it.releaseDirect(item.url)}}
             }
             if(enqueued>0)VideoEngine.launch(context,false)
         }catch(e:Exception){
@@ -2057,173 +2128,109 @@ object SourceIndex {
             throw e
         }
     }
+    private data class Listing(val records:List<IndexedItem>,val next:String?,val verifiedJson:Boolean=false)
+    private fun listing(context:Context,source:IndexedSource,address:String,active:()->Boolean,history:Boolean):Listing{
+        val specialist=VerifiedSiteCatalogApi.supports(source)
+        if(specialist&&(address==source.url||VerifiedSiteCatalogApi.isContinuation(source,address))){
+            try{
+                val result=checkNotNull(VerifiedSiteCatalogApi.fetch(context,source,address.takeUnless{it==source.url}))
+                check(active()){"Source check interrupted"}
+                if(result.media.isNotEmpty()||result.rawCount>0||result.next!=null||address!=source.url)
+                    return Listing(result.media,result.next,true)
+            }catch(e:Exception){
+                if(!active()||e is InterruptedException||address!=source.url)throw e
+                // Only an initial head request may switch to HTML. A saved
+                // API page must never silently become page one.
+            }
+        }
+        if(specialist&&address!=source.url&&VerifiedSiteCatalogApi.looksLikeApi(address))
+            error("Recorded provider API cursor is no longer supported")
+        check(active()){"Source check interrupted"}
+        var doc=fetchPage(context,source,address)
+        check(active()){"Source check interrupted"}
+        // A JS-only website may reply HTTP 200 with no actual content.
+        // Re-read the authorized browser DOM before treating it as empty.
+        if((SiteSession.bound(context,address) ||
+            BrowserPageFetch.publicEligible(address)) &&
+            SourceIndexParser.entries(doc,source.url,source.area,
+                System.currentTimeMillis()).isEmpty()){
+            val browser=runCatching{BrowserPageFetch.html(context,address)}
+                .getOrNull()
+            if(!browser.isNullOrBlank())doc=Jsoup.parse(browser,address)
+        }
+        check(active()){"Source check interrupted"}
+        val landing=doc.location()
+        require(SourceIndexParser.safe(landing) &&
+            SourceIndexParser.sameSite(source.url,landing)){
+            "Source redirected outside its approved provider"
+        }
+        // Only explicit social links in a real creator profile are candidates;
+        // never infer same identity from unrelated names or site listing cards.
+        if(source.area in setOf("CREATORS","ARTWORK","COSPLAY","ASSETS")){
+            val links=CrossPlatformProfileParser.linkedProfiles(doc,source.url)
+            if(links.isNotEmpty())CrossPlatformCreatorDb(context).use{
+                it.observe(links)
+            }
+        }
+        val stamp=System.currentTimeMillis()
+        // Public Kyora covers from known gallery-post URL formats can
+        // repair native-index/parser disagreement without pretending the
+        // corresponding original has already downloaded.
+        val nativeGalleryCards=if(source.area=="COSPLAY")
+            KyoraCreatorPreviews.parse(doc.outerHtml(),doc.location())
+                .asSequence()
+                .filter{SiteBackfillProfiles.recognizesGalleryPage(
+                    source.url,it.url) && SourceIndexParser.safe(it.cover)}
+                .map{IndexedItem(it.url,it.title,it.cover,source.url,
+                    source.area,"cosplay",stamp,false)}
+                .toList() else emptyList()
+        val records=(SourceIndexParser.entries(doc,source.url,source.area,stamp)+
+            SourceIndexParser.authenticVideoPreviews(
+                doc,source.url,source.area,stamp)+nativeGalleryCards)
+            .distinctBy{it.url+"|"+(it.preview?:"")}
+        val next=if(history)SourceIndexParser.next(doc,source.url,address,strict=true)else null
+        return Listing(records,next)
+    }
     private fun scanOne(context:Context,source:IndexedSource,
-                        stop:()->Boolean={false},manual:Boolean=false,
-                        previewOnly:Boolean=false){
+                        stop:()->Boolean={false},manual:Boolean=false,previewOnly:Boolean=false){
         if(ProviderRetirement.isRetired(source.url))return
-        if (!AdultGalleryActions.automaticCatalogAllowed(source.url))
+        if(!AdultGalleryActions.automaticCatalogAllowed(source.url))
             throw IllegalStateException(AdultGalleryActions.AUTOMATION_RESTRICTED)
-        if (source.adapter == AdaptiveProviderActions.ADAPTER) {
-            AdaptiveProviderActions.scan(context, source, stop, manual, previewOnly)
+        if(source.adapter==AdaptiveProviderActions.ADAPTER){
+            AdaptiveProviderActions.scan(context,source,stop,manual,previewOnly)
             return
         }
-        // For providers with a verified, first-party JSON listing, parse the
-        // published catalog directly. An authentic cover is not an original
-        // download, and a preview-only refresh must not move history cursors.
-        val specialist=source.url.let{
-            val host=runCatching{URI(it).host.orEmpty().lowercase()
-                .removePrefix("www.")}.getOrDefault("")
-            host in setOf("eporner.com","hentaibros.net","3dhentaix.com") &&
-                source.area in setOf("ADULT","HENTAI")
+        fun active()=!stop()&&!Thread.currentThread().isInterrupted&&AppPower.enabled(context)&&
+            (manual||previewOnly||SiteControls.sync(context,source.url))
+        if(!active())return
+        val historical=!previewOnly&&!source.historyComplete&&(manual||SiteControls.sync(context,source.url))
+        fun commit(page:Listing,step:SourceIndexDb.AdaptiveHistoryStep?){
+            check(active()){"Source check interrupted"}
+            check(page.records.isNotEmpty()||page.verifiedJson){
+                "No supported catalogue entries; access or provider parser requires review"
+            }
+            check(SourceIndexDb(context).use{it.commitListingPage(source,page.records,step,manual||previewOnly,::active)}){
+                "Source registration or history cursor changed; reopen the source"
+            }
         }
-        if(specialist){
-            var cursor=if(previewOnly) null else source.cursor
-            var fresh=0
-            var pageCount=0
-            var more:String?
-            do {
-                if(stop() || Thread.currentThread().isInterrupted ||
-                    !AppPower.enabled(context))return
-                // A provider may disable its JSON catalog while leaving
-                // legitimate first-party HTML listing cards accessible.
-                // 403/empty JSON must not prevent the HTML/browser fallback.
-                val result=runCatching{
-                    VerifiedSiteCatalogApi.fetch(context,source,cursor)
-                }.getOrNull()
-                if(stop()||Thread.currentThread().isInterrupted)return
-                if(result==null || (pageCount==0 && result.media.isEmpty()))
-                    break
-                synchronized(previewDbLock){
-                    SourceIndexDb(context).use{db->
-                        for(item in result.media){
-                            if(db.upsert(item))fresh++
-                        }
-                    }
-                }
-                more=result.next
-                pageCount++
-                cursor=more
-                if(!previewOnly)SourceIndexDb(context).use{db->
-                    db.update(source.url,cursor,null,source.discovered+fresh,
-                        if(manual && cursor==null)true else null)
-                }
-            }while(!previewOnly && manual && more!=null &&
-                pageCount<8 && !stop())
-            if(pageCount>0){
-                if(previewOnly)SourceIndexDb(context).use{db->
-                    db.recordPreview(source.url,fresh)
-                }
-                return
-            }
-            // The API was inaccessible or empty: scan the real website
-            // through the normal same-site, authorized-session HTML adapter.
+        // Live head discovery cannot overwrite the historical cursor.
+        // Manual history starts at its retained cursor and, once indexed,
+        // retries details/transfers without replaying the whole catalogue.
+        if(previewOnly||!historical&&!manual||historical&&!manual&&source.cursor!=null){
+            val head=listing(context,source,source.url,::active,false)
+            commit(head,null)
         }
-        var cursor=source.cursor
-        var fresh=0
-        val pages=ArrayList<String>()
-        pages+=source.url
-        val saved=source.cursor?.takeIf{
-            it!=source.url && SourceIndexParser.safe(it) &&
-                SourceIndexParser.sameSite(source.url,it)
-        }
-        val historyEnabled=manual || SiteControls.sync(context,source.url,source.enabled)
-        if(saved!=null && historyEnabled && !source.historyComplete)pages+=saved
-        var index=0
-        val visited=HashSet<String>()
-        val pageBudget=if(previewOnly)1 else if(manual)8 else 5
-        while(index<pages.size && index<pageBudget &&
-            (historyEnabled && !source.historyComplete || index==0)){
-            if(stop()||Thread.currentThread().isInterrupted) return
-            if(!AppPower.enabled(context) ||
-                (!manual && !previewOnly && !SiteControls.sync(context,source.url)))break
-            val address=pages[index++]
-            if(!visited.add(address))continue
-            var doc=fetchPage(context,source,address)
-            if(stop()||Thread.currentThread().isInterrupted)return
-            // A JS-only website may reply HTTP 200 with no actual content.
-            // Re-read the authorized browser DOM before treating it as empty.
-            if((SiteSession.bound(context,address) ||
-                BrowserPageFetch.publicEligible(address)) &&
-                SourceIndexParser.entries(doc,source.url,source.area,
-                    System.currentTimeMillis()).isEmpty()){
-                val browser=runCatching{BrowserPageFetch.html(context,address)}
-                    .getOrNull()
-                if(!browser.isNullOrBlank())doc=Jsoup.parse(browser,address)
+        if(!historical)return
+        var address=source.cursor?:source.url
+        val pageBudget=if(manual)8 else 5
+        repeat(pageBudget){
+            if(!active())return
+            check(SourceIndexParser.safe(address)&&SourceIndexParser.sameSite(source.url,address)){
+                "Retained history cursor is outside the registered provider"
             }
-            if(stop()||Thread.currentThread().isInterrupted)return
-            val landing=doc.location()
-            require(SourceIndexParser.safe(landing) &&
-                SourceIndexParser.sameSite(source.url,landing)){
-                "Source redirected outside its approved provider"
-            }
-            // Only explicit social links in a real creator profile are candidates;
-            // never infer same identity from unrelated names or site listing cards.
-            if(source.area in setOf("CREATORS","ARTWORK","COSPLAY","ASSETS")){
-                val links=CrossPlatformProfileParser.linkedProfiles(doc,source.url)
-                if(links.isNotEmpty())CrossPlatformCreatorDb(context).use{
-                    it.observe(links)
-                }
-            }
-            val stamp=System.currentTimeMillis()
-            // Public Kyora covers from known gallery-post URL formats can
-            // repair native-index/parser disagreement without pretending the
-            // corresponding original has already downloaded.
-            val nativeGalleryCards=if(source.area=="COSPLAY")
-                KyoraCreatorPreviews.parse(doc.outerHtml(),doc.location())
-                    .asSequence()
-                    .filter{SiteBackfillProfiles.recognizesGalleryPage(
-                        source.url,it.url) && SourceIndexParser.safe(it.cover)}
-                    .map{IndexedItem(it.url,it.title,it.cover,source.url,
-                        source.area,"cosplay",stamp,false)}
-                    .toList() else emptyList()
-            val records=(SourceIndexParser.entries(doc,source.url,source.area,stamp)+
-                SourceIndexParser.authenticVideoPreviews(
-                    doc,source.url,source.area,stamp)+nativeGalleryCards)
-                .distinctBy{it.url+"|"+(it.preview?:"")}
-            synchronized(previewDbLock){
-                SourceIndexDb(context).use{db->
-                    for(item in records){
-                        if(db.upsert(item))fresh++
-                    }
-                }
-            }
-            // All original downloads remain owned by the existing queue.
-            // Catalog discovery itself never enqueues originals.
-            // Catalog-only checks update last-check/index count, but never
-            // advance a historical backfill cursor or queue any downloads.
-            if(previewOnly){
-                SourceIndexDb(context).use{db->
-                    db.recordPreview(source.url,fresh)
-                    if(records.isEmpty()){
-                        val archived=SiteControls.key(source.url)=="archivebate.com"
-                        db.failure(source.url,
-                            if(archived)
-                                "Archivebate exposes no public video cards here; connect an authorized session or repair its provider adapter"
-                            else "No supported public media on listing; login or adapter may be required")
-                    }
-                }
-                return
-            }
-            val next=SourceIndexParser.next(doc,source.url,address)
-            if(historyEnabled && index==1 && saved==null && next!=null && next !in visited)
-                pages+=next
-            else if(historyEnabled && index>1 && next!=null && next !in visited)
-                pages+=next
-            if(records.isEmpty() && fresh==0 && index==1 && saved==null)
-                throw IllegalStateException(
-                    if(SiteControls.key(source.url)=="archivebate.com")
-                        "Archivebate listing has no accessible video entries; authorized session or provider adapter required"
-                    else "No supported originals found; dedicated adapter or login required")
-            // Persist each successful page before the next request. A network failure
-            // on the following page must resume here instead of restarting history.
-            if(historyEnabled && !source.historyComplete)
-                cursor=if(index==1 && saved!=null)saved else next
-            val complete:Boolean?=if(historyEnabled)
-                source.historyComplete || (next==null && (saved==null || index>1))
-                else null
-            SourceIndexDb(context).use{db->
-                db.update(source.url,cursor,null,source.discovered+fresh,complete)
-            }
+            val page=listing(context,source,address,::active,true)
+            commit(page,SourceIndexDb.AdaptiveHistoryStep(source.historyEpoch,address,page.next))
+            address=page.next?:return
         }
     }
     /** Discover and index all sources, but never enqueue unrequested

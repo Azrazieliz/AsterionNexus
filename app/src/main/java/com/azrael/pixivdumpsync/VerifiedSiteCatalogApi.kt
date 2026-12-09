@@ -16,7 +16,21 @@ import java.net.URLEncoder
  * the existing verified original transfer engine and explicit user consent.
  */
 internal object VerifiedSiteCatalogApi {
-    data class Result(val media:List<IndexedItem>,val next:String?)
+    data class Result(val media:List<IndexedItem>,val next:String?,val rawCount:Int=media.size)
+
+    private fun host(source:IndexedSource)=URI(source.url).host.orEmpty().lowercase().removePrefix("www.")
+    fun supports(source:IndexedSource)=source.area in setOf("ADULT","HENTAI")&&host(source) in
+        setOf("eporner.com","hentaibros.net","3dhentaix.com")
+    fun looksLikeApi(address:String):Boolean=runCatching{
+        val path=URI(address).path.orEmpty()
+        path.startsWith("/api/v2/video/search/")||path=="/wp-json/wp/v2/posts"
+    }.getOrDefault(false)
+    fun isContinuation(source:IndexedSource,address:String):Boolean{
+        if(!supports(source)||!trusted(source.url,address))return false
+        val uri=runCatching{URI(address)}.getOrNull()?:return false
+        val expected=if(host(source)=="eporner.com")"/api/v2/video/search/" else "/wp-json/wp/v2/posts"
+        return uri.scheme=="https"&&uri.path==expected&&Regex("(?:^|&)page=[1-9][0-9]*(?:&|$)").containsMatchIn(uri.rawQuery.orEmpty())
+    }
 
     private fun trusted(source:String,target:String):Boolean =
         SourceIndexParser.safe(target) && SourceIndexParser.sameSite(source,target)
@@ -24,7 +38,8 @@ internal object VerifiedSiteCatalogApi {
     internal fun eporner(json:String,source:String,area:String,
                          stamp:Long=System.currentTimeMillis()):Result {
         val data=JSONObject(json)
-        val videos=data.optJSONArray("videos")?:JSONArray()
+        val videos=data.getJSONArray("videos")
+        require(videos.length()<=100){"Provider returned an unaccounted listing extent"}
         val results=LinkedHashMap<String,IndexedItem>()
         for(i in 0 until minOf(videos.length(),100)){
             val row=videos.optJSONObject(i)?:continue
@@ -54,13 +69,14 @@ internal object VerifiedSiteCatalogApi {
             results.putIfAbsent(identity,IndexedItem(
                 identity,title,image,source,area,"video",stamp,false))
         }
-        val page=data.optInt("page",1)
-        val total=data.optInt("total_pages",page)
-        val next=if(page in 1 until total && page<1000)
+        val page=data.getInt("page")
+        val total=data.getInt("total_pages")
+        require(page>=1&&total>=0&&(page<=total||page==1&&total==0)){"Invalid provider page coverage"}
+        val next=if(page<total)
             "https://www.eporner.com/api/v2/video/search/?per_page=50"+
                 "&order=latest&thumbsize=big&query=all&page="+(page+1)
             else null
-        return Result(results.values.toList(),next)
+        return Result(results.values.toList(),next,videos.length())
     }
 
     internal fun hentaiBros(json:String,source:String,area:String,
@@ -102,12 +118,22 @@ internal object VerifiedSiteCatalogApi {
             // The post may require its separate authorized video extractor.
             result[link]=IndexedItem(link,title,image,source,area,"video",stamp,false)
         }
-        return Result(result.values.toList(),null)
+        return Result(result.values.toList(),null,posts.length())
+    }
+
+    internal fun wordpressNext(current:Int,total:Int?,rawCount:Int):Int?{
+        require(current>=1&&rawCount in 0..30)
+        if(total!=null){
+            require(total>=0&&(current<=total||current==1&&total==0)){"Invalid WordPress page coverage"}
+            return if(current<total)Math.addExact(current,1)else null
+        }
+        return if(rawCount==30)Math.addExact(current,1)else null
     }
 
     fun fetch(context:Context,source:IndexedSource,cursor:String?=null):Result?{
-        val host=URI(source.url).host.orEmpty().lowercase().removePrefix("www.")
-        if(source.area !in setOf("ADULT","HENTAI"))return null
+        val host=host(source)
+        if(!supports(source))return null
+        require(cursor==null||isContinuation(source,cursor)){"Invalid retained API cursor"}
         val api=when(host){
             "eporner.com"->cursor?.takeIf{it.startsWith(
                 "https://www.eporner.com/api/v2/video/search/?")} ?:
@@ -135,7 +161,10 @@ internal object VerifiedSiteCatalogApi {
             "Provider catalog API HTTP "+response.statusCode()
         }
         return if(host=="eporner.com"){
-            eporner(response.body(),source.url,source.area)
+            val parsed=eporner(response.body(),source.url,source.area)
+            val requested=Regex("""[?&]page=(\d+)""").find(api)?.groupValues?.get(1)?.toIntOrNull()?:1
+            check(JSONObject(response.body()).getInt("page")==requested){"Provider returned a different page"}
+            parsed
         }else{
             val parsed=hentaiBros(response.body(),source.url,source.area)
             // WordPress API supports numbered catalog pages without requiring
@@ -146,9 +175,9 @@ internal object VerifiedSiteCatalogApi {
             val verified=parsed.media.filter{
                 com.asterion.videoflow.VideoSiteProfiles.isVideoPage(it.url)
             }
-            parsed.copy(media=verified,next=if(parsed.media.size>=30 && current<200)
-                "https://"+host+"/wp-json/wp/v2/posts?per_page=30&page="+(current+1)
-                else null)
+            val total=response.header("X-WP-TotalPages")?.toIntOrNull()
+            val nextPage=wordpressNext(current,total,parsed.rawCount)
+            parsed.copy(media=verified,next=nextPage?.let{"https://"+host+"/wp-json/wp/v2/posts?per_page=30&page="+it})
         }
     }
 }
