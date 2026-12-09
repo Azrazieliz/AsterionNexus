@@ -39,18 +39,20 @@ final class NexusGltfBundle {
             return safePath(String.join("/",parts));
         }catch(java.net.URISyntaxException ex){throw new IOException("Invalid packaged resource URI",ex);}
     }
-    private static byte[] model(byte[] input,NexusGltfEmbedded.Resource resources)throws IOException{
-        if(NexusMmdPreview.recognizes(input))return NexusMmdPreview.asGlb(input,resources);
+    private static byte[] model(byte[] input,NexusGltfEmbedded.Resource resources,byte[] motion)throws IOException{
+        if(NexusMmdPreview.recognizes(input))return NexusMmdPreview.asGlb(input,resources,motion);
+        if(motion!=null)throw new IOException("VMD motion can only be applied to an MMD model");
         return NexusGltfEmbedded.asGlb(input,resources);
     }
     static byte[] normalize(byte[] input)throws IOException{return normalize(input,null);}
-    static byte[] normalize(byte[] input,NexusGltfEmbedded.Resource sibling)throws IOException{
-        if(input.length<4||input.length>LIMIT)throw new IOException("Model size invalid");
-        if(input[0]!='P'||input[1]!='K'||input[2]!=3||input[3]!=4)return model(input,sibling);
+    static byte[] normalize(byte[] input,NexusGltfEmbedded.Resource sibling)throws IOException{return normalize(input,null,sibling);}
+    static byte[] normalize(byte[] input,byte[] motion,NexusGltfEmbedded.Resource sibling)throws IOException{
+        if(input.length<4||input.length>LIMIT||(motion!=null&&(long)input.length+motion.length>LIMIT))throw new IOException("Model and motion size invalid");
+        if(input[0]!='P'||input[1]!='K'||input[2]!=3||input[3]!=4)return model(input,sibling,motion);
         // Packaged dependencies never fall back to the surrounding folder:
         // the archive's own manifest and root are the complete authority.
         Map<String,byte[]> files=new HashMap<>();
-        long total=0;int count=0;String model=null;
+        long total=motion==null?0:motion.length;int count=0;String model=null;
         try(ZipInputStream zip=new ZipInputStream(new ByteArrayInputStream(input))){
             for(ZipEntry entry;(entry=zip.getNextEntry())!=null;){
                 if(++count>512)throw new IOException("Model archive has too many entries");
@@ -82,6 +84,6 @@ final class NexusGltfBundle {
             byte[] bytes=files.get(name);
             if(bytes==null)throw new IOException("Missing packaged model resource: "+name);
             return bytes;
-        });
+        },motion);
     }
 }

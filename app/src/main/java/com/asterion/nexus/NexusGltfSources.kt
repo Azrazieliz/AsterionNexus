@@ -39,16 +39,31 @@ internal object NexusGltfSources {
         checkCancelled();return out.toByteArray()
     }
 
-    fun load(context:Context,uri:Uri,chosenTree:Uri?=null):ByteArray{
+    private fun motionBytes(context:Context,uri:Uri):ByteArray{
+        require(uri.scheme=="content"){"A granted VMD document is required"}
+        if(uri.authority==FgTeraboxDocumentsProvider.AUTHORITY){
+            val selected=FgTeraboxDocumentsProvider.scopedFile(uri)
+            val pin=NexusCloudOperations.inspect(context,selected.scope,selected.path)
+            require(pin.bytes in 1..LIMIT.toLong()&&pin.md5.matches(Regex("[0-9a-f]{32}"))){"VMD source has no stable cloud checksum"}
+            val raw=read(context,uri,LIMIT,pin.bytes,pin.md5)
+            require(NexusCloudOperations.inspect(context,pin.account,pin.path)==pin){"VMD source changed"}
+            return raw
+        }
+        // Exact bytes selected by the owner; do not claim a provider-wide
+        // revision when a SAF provider supplies no immutable version.
+        return read(context,uri,LIMIT)
+    }
+    fun load(context:Context,uri:Uri,chosenTree:Uri?=null,motionUri:Uri?=null):ByteArray{
+        val motion=motionUri?.let{motionBytes(context,it)}
         if(uri.authority!=FgTeraboxDocumentsProvider.AUTHORITY){
-            return NexusGltfLocalSources.load(context,uri,chosenTree,::read)
+            return NexusGltfLocalSources.load(context,uri,chosenTree,motion,::read)
         }
         val selected=FgTeraboxDocumentsProvider.scopedFile(uri)
         val root=selected.path.substringBeforeLast('/',"").ifEmpty{"/"}
         val model=selected.path.substringAfterLast('/')
         val pins=linkedMapOf<String,NexusCloudOperations.Remote>()
         val resources=hashMapOf<String,ByteArray>()
-        var retained=0
+        var retained=motion?.size?:0
         fun fetch(path:String,expected:Long=-1,dependency:Boolean=false):ByteArray{
             checkCancelled()
             resources[path]?.let{return it}
@@ -66,7 +81,7 @@ internal object NexusGltfSources {
             return actual
         }
         val bytes=fetch(selected.path,selected.size)
-        val glb=NexusGltfBundle.normalize(bytes){reference->
+        val glb=NexusGltfBundle.normalize(bytes,motion){reference->
             // Use the same strict URI/path resolver as archive resources.
             // A standalone model's explicit parent directory is its root.
             val relative=NexusGltfBundle.resolveResource(model,reference)

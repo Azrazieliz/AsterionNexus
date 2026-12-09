@@ -57,6 +57,10 @@ class NexusGltfActivity : Activity() {
     private var openingGeneration=0
     private var opening:java.util.concurrent.Future<*>?=null
     private lateinit var chooseFolder:Button
+    private lateinit var chooseMotion:Button
+    private var motionUri:Uri?=null
+    private var openingError:String?=null
+    private var morphAdmissionError=false
     private val callback=object:Choreographer.FrameCallback {
         override fun doFrame(now:Long) {
             if(!active)return
@@ -103,7 +107,7 @@ class NexusGltfActivity : Activity() {
                         " primed="+scenePrimed+
                         " backend="+renderBackend)
                 }
-                val label=if(v.progress<1f) "Loading model resources…" else if((animator?.animationCount?:0)>0) "Model · ${animator!!.animationCount} animation clips" else if(mmdStatic||mmdFeatures!=null) mmdStatus() else "Model"
+                val label=openingError?:if(opening!=null)"Reading model resources…" else if(v.progress<1f) "Loading model resources…" else if(mmdStatic||mmdFeatures!=null) mmdStatus() else if((animator?.animationCount?:0)>0) "Model · ${animator!!.animationCount} animation clips" else "Model"
                 if(status.text.toString()!=label)status.text=label
                 if(v.progress>=1f&&!renderReady){renderReady=true;updateChrome()}
                 Choreographer.getInstance().postFrameCallback(this)
@@ -143,6 +147,23 @@ class NexusGltfActivity : Activity() {
             }
         }
         chrome.addView(chooseFolder)
+        motionUri=state?.getString("motionUri")?.let(Uri::parse)
+        chooseMotion=Button(this).apply{
+            text=if(motionUri==null)"Open VMD motion" else "Change VMD motion"
+            visibility=if(mmdStatic)View.VISIBLE else View.GONE
+            setOnClickListener{
+                startActivityForResult(android.content.Intent(android.content.Intent.ACTION_OPEN_DOCUMENT)
+                    .setType("*/*").addCategory(android.content.Intent.CATEGORY_OPENABLE)
+                    .addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION),914)
+            }
+            setOnLongClickListener{
+                if(motionUri==null)false else{
+                    motionUri=null;text="Open VMD motion";restoredElapsed=0f
+                    intent.data?.let(::openModel);true
+                }
+            }
+        }
+        chrome.addView(chooseMotion)
         root.addView(chrome,FrameLayout.LayoutParams(-1,-2,Gravity.TOP))
         androidx.core.view.WindowCompat.setDecorFitsSystemWindows(window,false)
         androidx.core.view.ViewCompat.setOnApplyWindowInsetsListener(root){view,insets->
@@ -158,20 +179,22 @@ class NexusGltfActivity : Activity() {
         val generation=++openingGeneration
         opening?.cancel(true)
         val selectedTree=resourceTree
+        val selectedMotion=motionUri
         chooseFolder.visibility=View.GONE
+        openingError=null
         status.text="Reading model resources…"
         opening=worker.submit {
             val result=runCatching {
-                val glb=NexusGltfSources.load(applicationContext,uri,selectedTree)
+                val glb=NexusGltfSources.load(applicationContext,uri,selectedTree,selectedMotion)
                 NexusGltfAdmission.verify(glb)
                 ByteBuffer.allocateDirect(glb.size).apply{put(glb);flip()}
             }
             runOnUiThread {
                 if(isDestroyed||isFinishing||generation!=openingGeneration)return@runOnUiThread
                 opening=null
-                result.onSuccess{buffer->runCatching{showModel(buffer)}.onFailure{status.text="Model unavailable: "+it.message}}
+                result.onSuccess{buffer->runCatching{showModel(buffer)}.onFailure{openingError="Model unavailable: "+it.message;status.text=openingError}}
                     .onFailure{
-                        status.text="Model unavailable: "+it.message
+                        openingError="Model unavailable: "+it.message;status.text=openingError
                         if(uri.authority!=com.openlocal.office.core.FgTeraboxDocumentsProvider.AUTHORITY&&
                             (it is NexusGltfEmbedded.MissingResource||selectedTree!=null))
                             chooseFolder.visibility=View.VISIBLE
@@ -187,15 +210,32 @@ class NexusGltfActivity : Activity() {
             resourceTree=tree
             intent.data?.let(::openModel)
         }
+        if(requestCode==914&&resultCode==RESULT_OK){
+            val result=data?:return
+            val selected=result.data?.takeIf{it.scheme=="content"}?:return
+            if((result.flags and android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)==0)return
+            if((result.flags and android.content.Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION)!=0)
+                runCatching{contentResolver.takePersistableUriPermission(selected,android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)}
+            motionUri=selected;chooseMotion.text="Change VMD motion"
+            restoredElapsed=0f;restoredAnimation=0
+            intent.data?.let(::openModel)
+        }
     }
     private fun mmdStatus():String{
         val f=mmdFeatures?:return "MMD · static rendering"
         val rig=if(f.optBoolean("linearSkin"))"linear rig" else "rest pose"
         val morph=f.optJSONArray("vertexMorphNames")?.length()?:0
-        return "MMD · $rig · $morph vertex morphs · MMD constraints, physics and specialist shading not applied"
+        val motion=f.optJSONObject("motion")
+        val clip=if(motion!=null)" · VMD FK ${motion.optInt("boneTracks")} bone / ${motion.optInt("vertexMorphTracks")} morph tracks; ${motion.optInt("unappliedBoneTracks")+motion.optInt("unappliedMorphTracks")} unmatched or unsupported" else ""
+        val morphState=if(morphAdmissionError)"vertex morph admission failed" else "$morph vertex morphs"
+        return "MMD · $rig · $morphState$clip · MMD constraints, physics and specialist shading not applied"
     }
     private fun showModel(buffer:ByteBuffer) {
+        releaseRenderer()
         mmdFeatures=NexusMmdPreview.features(buffer)
+        chooseMotion.visibility=if(mmdFeatures!=null||mmdStatic)View.VISIBLE else View.GONE
+        chooseMotion.text=if(motionUri==null)"Open VMD motion" else "Change VMD motion"
+        val generation=openingGeneration
         Utils.init()
         val surface=SurfaceView(this)
         renderSurface=surface
@@ -212,7 +252,7 @@ class NexusGltfActivity : Activity() {
                 // callbacks and adding playback controls cannot invalidate
                 // the in-progress layout or start with an empty viewport.
                 surface.post {
-                    if(isDestroyed||isFinishing||!surface.isAttachedToWindow)return@post
+                    if(isDestroyed||isFinishing||generation!=openingGeneration||renderSurface!==surface||!surface.isAttachedToWindow)return@post
                     runCatching{initializeModel(surface,buffer)}.onFailure{
                         status.text="Model unavailable: "+(it.message?:it.javaClass.simpleName)
                     }
@@ -347,12 +387,14 @@ class NexusGltfActivity : Activity() {
     }
     private fun installMorphControls(v:ModelViewer){
         val names=mmdFeatures?.optJSONArray("vertexMorphNames")?:return
-        if(names.length()==0)return
+        // A VMD animation owns its authored morph weights. Manual controls
+        // must not silently fight the animator's per-frame values.
+        if(names.length()==0||mmdFeatures?.optJSONObject("motion")!=null)return
         val asset=v.asset?:return
         val manager=v.engine.renderableManager
         val instances=asset.renderableEntities.map{manager.getInstance(it)}.filter{it!=0&&manager.getMorphTargetCount(it)>0}
         if(instances.isEmpty()||instances.any{manager.getMorphTargetCount(it)!=names.length()}){
-            status.text="MMD vertex morphs cannot be admitted by this rendering backend";return
+            morphAdmissionError=true;status.text="MMD vertex morphs cannot be admitted by this rendering backend";return
         }
         morphWeights=FloatArray(names.length())
         val panel=LinearLayout(this).apply{
@@ -398,19 +440,28 @@ class NexusGltfActivity : Activity() {
         state.putInt("animation",animation);state.putFloat("elapsed",elapsed)
         state.putBoolean("playing",playing);state.putBoolean("chrome",chromeVisible)
         resourceTree?.let{state.putString("resourceTree",it.toString())}
+        motionUri?.let{state.putString("motionUri",it.toString())}
     }
     private var lifecycleActive=false
     private fun startFrames(){if(viewer!=null&&!active){active=true;previous=0;Choreographer.getInstance().postFrameCallback(callback)}}
     override fun onResume(){super.onResume();lifecycleActive=true;startFrames()}
     override fun onPause(){lifecycleActive=false;active=false;Choreographer.getInstance().removeFrameCallback(callback);super.onPause()}
-    override fun onDestroy(){
-        openingGeneration++;opening?.cancel(true);opening=null
-        active=false;Choreographer.getInstance().removeFrameCallback(callback);worker.shutdownNow()
+    private fun releaseRenderer(){
+        active=false;Choreographer.getInstance().removeFrameCallback(callback)
         viewer?.let{v->runCatching{
             v.scene.skybox=null;sky?.let{v.engine.destroySkybox(it)}
             v.scene.indirectLight=null;ambient?.let{v.engine.destroyIndirectLight(it)}
         }}
-        // ModelViewer owns the engine and destroys it on TextureView detach.
-        viewer=null;renderSurface=null;renderStage=null;super.onDestroy()
+        // ModelViewer owns its engine and releases it on surface detach.
+        viewer=null;renderSurface=null;sky=null;ambient=null
+        renderStage?.let{root.removeView(it)};renderStage=null
+        seek=null;animationControls=null;morphControls=null;morphWeights=FloatArray(0)
+        renderReady=false;scenePrimed=false;morphAdmissionError=false;previous=0L
+        animation=0;elapsed=0f;lastRenderDiagnosticNs=0L;updateChrome()
+    }
+    override fun onDestroy(){
+        openingGeneration++;opening?.cancel(true);opening=null;worker.shutdownNow()
+        if(::root.isInitialized)releaseRenderer()
+        super.onDestroy()
     }
 }

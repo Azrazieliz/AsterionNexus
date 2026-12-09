@@ -70,18 +70,19 @@ internal object NexusGltfLocalSources{
         }
         return null
     }
-    fun load(c:Context,uri:Uri,chosen:Uri?,read:(Context,Uri,Int,Long,String)->ByteArray):ByteArray{
-        val limit=NexusMesh.MAX_BYTES
+    fun load(c:Context,uri:Uri,chosen:Uri?,motion:ByteArray?,read:(Context,Uri,Int,Long,String)->ByteArray):ByteArray{
+        val limit=NexusMesh.MAX_BYTES-(motion?.size?:0)
+        require(limit>0){"Model and motion exceed preview budget"}
         val id=if(DocumentsContract.isDocumentUri(c,uri))DocumentsContract.getDocumentId(uri)else null
         // First try embedded/package data. A standalone document without
         // sibling authority never triggers a provider-wide search.
         if(id==null){
             require(chosen==null){"The selected file provider exposes no stable document identity"}
-            return NexusGltfBundle.normalize(read(c,uri,limit,-1,""))
+            return NexusGltfBundle.normalize(read(c,uri,limit,-1,""),motion,null)
         }
         var original=read(c,uri,limit,-1,"")
         if(chosen==null){
-            try{return NexusGltfBundle.normalize(original)}
+            try{return NexusGltfBundle.normalize(original,motion,null)}
             catch(e:NexusGltfEmbedded.MissingResource){/* actual external reference */}
         }
         val parent=parent(c,uri,id,chosen)?:throw NexusGltfEmbedded.MissingResource()
@@ -97,7 +98,7 @@ internal object NexusGltfLocalSources{
         var retained=original.size
         val pins=linkedMapOf(id to selected)
         val cache=hashMapOf<String,ByteArray>()
-        val glb=NexusGltfBundle.normalize(original){reference->
+        val glb=NexusGltfBundle.normalize(original,motion){reference->
             active()
             val path=NexusGltfBundle.resolveResource(selected.name,reference)
             cache[path]?.let{return@normalize it}

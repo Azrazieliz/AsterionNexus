@@ -55,6 +55,43 @@ public class NexusMmdPreviewTest {
         assertEquals(.5f,b.getFloat(start+vo+4),0);assertEquals(-.75f,b.getFloat(start+vo+8),0);
         assertTrue(NexusMmdPreview.features(ByteBuffer.wrap(result)).getBoolean("linearSkin"));
     }
+    private static byte[] vmd(){
+        ByteBuffer b=ByteBuffer.allocate(512).order(ByteOrder.LITTLE_ENDIAN);
+        b.put("Vocaloid Motion Data 0002".getBytes(StandardCharsets.US_ASCII));b.position(30);
+        b.put("fixture".getBytes(StandardCharsets.US_ASCII));b.position(50);b.putInt(2);
+        for(int frame:new int[]{0,30}){
+            int end=b.position()+15;b.put("bone1".getBytes(StandardCharsets.US_ASCII));b.position(end);
+            b.putInt(frame).putFloat(frame==0?0:2).putFloat(0).putFloat(frame==0?0:1);
+            b.putFloat(0).putFloat(0).putFloat(0).putFloat(1);
+            byte[] curves=new byte[64];for(int i=0;i<4;i++){curves[i]=20;curves[i+4]=20;curves[i+8]=107;curves[i+12]=107;}
+            b.put(curves);
+        }
+        b.putInt(2);
+        for(int frame:new int[]{0,30}){
+            int end=b.position()+15;b.put("smile".getBytes(StandardCharsets.US_ASCII));b.position(end);
+            b.putInt(frame).putFloat(frame==0?0:1);
+        }
+        b.putInt(0).putInt(0).putInt(0).putInt(0);
+        return Arrays.copyOf(b.array(),b.position());
+    }
+    @Test public void selectedMotionProducesActualBoneAndMorphTracks()throws Exception{
+        byte[] result=NexusMmdPreview.asGlb(pmd(2,3),null,vmd());
+        NexusGltfAdmission.verify(result);
+        ByteBuffer b=ByteBuffer.wrap(result).order(ByteOrder.LITTLE_ENDIAN);b.position(12);int length=b.getInt();b.getInt();
+        byte[] json=new byte[length];b.get(json);b.getInt();b.getInt();int start=b.position();
+        JSONObject root=new JSONObject(new String(json,StandardCharsets.UTF_8));
+        JSONObject animation=root.getJSONArray("animations").getJSONObject(0);
+        assertEquals(3,animation.getJSONArray("channels").length());
+        JSONObject info=NexusMmdPreview.features(ByteBuffer.wrap(result)).getJSONObject("motion");
+        assertEquals(1,info.getInt("boneTracks"));assertEquals(1,info.getInt("vertexMorphTracks"));
+        JSONArray access=root.getJSONArray("accessors"),views=root.getJSONArray("bufferViews");
+        JSONObject output=access.getJSONObject(animation.getJSONArray("samplers").getJSONObject(0).getInt("output"));
+        int offset=views.getJSONObject(output.getInt("bufferView")).getInt("byteOffset");
+        assertEquals(31,output.getInt("count"));
+        assertEquals(1f,b.getFloat(start+offset+15*12),.0001f);
+        assertEquals(1f,b.getFloat(start+offset+15*12+4),.0001f);
+        assertEquals(-.5f,b.getFloat(start+offset+15*12+8),.0001f);
+    }
     @Test public void rejectsBadIndicesAndIncompleteMaterialSpans()throws Exception{
         for(byte[] malformed:new byte[][]{pmd(3,3),pmd(2,0)}){
             try{NexusMmdPreview.asGlb(malformed,null);fail("Malformed source admitted");}catch(java.io.IOException expected){}

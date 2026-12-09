@@ -406,7 +406,87 @@ final class NexusMmdPreview {
             return extras==null?null:extras.optJSONObject("nexusMmd");
         }catch(Exception e){return null;}
     }
-    private byte[] glb(NexusGltfEmbedded.Resource resource)throws Exception{
+    private static String digest(byte[] raw)throws Exception{
+        byte[] hash=java.security.MessageDigest.getInstance("SHA-256").digest(raw);StringBuilder out=new StringBuilder(64);
+        for(byte b:hash)out.append(String.format(Locale.ROOT,"%02x",b&255));return out.toString();
+    }
+    private static int floatAccessor(ByteArrayOutputStream binary,JSONArray views,JSONArray accessors,ByteBuffer data,int count,String shape)throws Exception{
+        int a=accessors.length();
+        accessors.put(accessor(append(binary,views,data.array(),0),0,5126,count,shape));return a;
+    }
+    private static void track(JSONArray samplers,JSONArray channels,int input,int output,int node,String path)throws Exception{
+        int s=samplers.length();samplers.put(new JSONObject().put("input",input).put("output",output).put("interpolation","LINEAR"));
+        channels.put(new JSONObject().put("sampler",s).put("target",new JSONObject().put("node",node).put("path",path)));
+    }
+    private static void budget(ByteArrayOutputStream binary,long bytes)throws IOException{
+        require(bytes>0&&bytes<=LIMIT-binary.size(),"VMD animation exceeds bounded preview memory");
+    }
+    private JSONObject buildMotion(byte[] raw,boolean linear,JSONArray names,ByteArrayOutputStream binary,
+                                   JSONArray views,JSONArray accessors,JSONObject features)throws Exception{
+        NexusMmdMotion motion=NexusMmdMotion.read(raw);
+        JSONArray samplers=new JSONArray(),channels=new JSONArray();
+        Map<String,Integer> byName=new HashMap<>();Set<String> ambiguous=new HashSet<>();
+        for(int i=0;i<bones.size();i++){
+            String name=bones.get(i).local;
+            if(byName.putIfAbsent(name,i)!=null)ambiguous.add(name);
+        }
+        int boneTracks=0,ignoredBones=0,morphTracks=0,ignoredMorphs=0;
+        for(Map.Entry<String,NavigableMap<Integer,NexusMmdMotion.BoneKey>> entry:motion.bones.entrySet()){
+            cancelled();Integer index=byName.get(entry.getKey());
+            if(!linear||index==null||ambiguous.contains(entry.getKey())){ignoredBones++;continue;}
+            NavigableMap<Integer,NexusMmdMotion.BoneKey> keys=entry.getValue();
+            int first=keys.firstKey(),last=keys.lastKey(),n=last-first+1;
+            budget(binary,(long)n*32);
+            ByteBuffer time=ByteBuffer.allocate(n*4).order(ByteOrder.LITTLE_ENDIAN),
+                translation=ByteBuffer.allocate(n*12).order(ByteOrder.LITTLE_ENDIAN),
+                rotation=ByteBuffer.allocate(n*16).order(ByteOrder.LITTLE_ENDIAN);
+            Bone bone=bones.get(index);float[] rest=bone.position.clone();
+            if(bone.parent>=0){float[] parent=bones.get(bone.parent).position;for(int j=0;j<3;j++)rest[j]-=parent[j];}
+            float[] previous=null;
+            for(int frame=first;frame<=last;frame++){
+                if((frame&255)==0)cancelled();
+                NexusMmdMotion.BoneKey key=NexusMmdMotion.bone(keys,frame);time.putFloat(frame/30f);
+                for(int j=0;j<3;j++)translation.putFloat(rest[j]+key.translation()[j]);
+                float[] q=key.rotation().clone();double dot=0;
+                if(previous!=null){for(int j=0;j<4;j++)dot+=(double)q[j]*previous[j];if(dot<0)for(int j=0;j<4;j++)q[j]=-q[j];}
+                for(float v:q)rotation.putFloat(v);previous=q;
+            }
+            int t=floatAccessor(binary,views,accessors,time,n,"SCALAR");
+            accessors.getJSONObject(t).put("min",new JSONArray().put(first/30f)).put("max",new JSONArray().put(last/30f));
+            int x=floatAccessor(binary,views,accessors,translation,n,"VEC3"),q=floatAccessor(binary,views,accessors,rotation,n,"VEC4");
+            track(samplers,channels,t,x,index+1,"translation");track(samplers,channels,t,q,index+1,"rotation");boneTracks++;
+        }
+        Map<String,Integer> morphIndices=new HashMap<>();Set<String> ambiguousMorphs=new HashSet<>();
+        for(int i=0;i<names.length();i++){String name=names.getString(i);if(morphIndices.putIfAbsent(name,i)!=null)ambiguousMorphs.add(name);}
+        TreeSet<Integer> frames=new TreeSet<>();
+        Map<Integer,NavigableMap<Integer,NexusMmdMotion.MorphKey>> mapped=new HashMap<>();
+        for(Map.Entry<String,NavigableMap<Integer,NexusMmdMotion.MorphKey>> entry:motion.morphs.entrySet()){
+            Integer index=morphIndices.get(entry.getKey());
+            if(index==null||ambiguousMorphs.contains(entry.getKey())){ignoredMorphs++;continue;}
+            mapped.put(index,entry.getValue());frames.addAll(entry.getValue().keySet());morphTracks++;
+        }
+        if(!frames.isEmpty()){
+            int n=frames.size(),count=names.length();
+            budget(binary,(long)n*(4+count*4L));
+            ByteBuffer time=ByteBuffer.allocate(n*4).order(ByteOrder.LITTLE_ENDIAN),weights=ByteBuffer.allocate(Math.multiplyExact(n,count)*4).order(ByteOrder.LITTLE_ENDIAN);
+            for(int frame:frames){
+                cancelled();time.putFloat(frame/30f);
+                for(int j=0;j<count;j++)weights.putFloat(NexusMmdMotion.morph(mapped.get(j),frame));
+            }
+            int t=floatAccessor(binary,views,accessors,time,n,"SCALAR");
+            accessors.getJSONObject(t).put("min",new JSONArray().put(frames.first()/30f)).put("max",new JSONArray().put(frames.last()/30f));
+            int w=floatAccessor(binary,views,accessors,weights,n*count,"SCALAR");track(samplers,channels,t,w,0,"weights");
+        }
+        require(channels.length()>0,"The selected VMD contains no exactly matched supported bone or vertex-morph tracks");
+        features.put("motion",new JSONObject().put("modelName",motion.modelName)
+            .put("boneTracks",boneTracks).put("vertexMorphTracks",morphTracks)
+            .put("unappliedBoneTracks",ignoredBones).put("unappliedMorphTracks",ignoredMorphs)
+            .put("unappliedCameraKeys",motion.cameras).put("unappliedLightKeys",motion.lights)
+            .put("unappliedShadowKeys",motion.shadows).put("unappliedIkKeys",motion.ik)
+            .put("boneInterpolation","VMD Bezier sampled at authored 30 Hz frames").put("sha256",digest(raw)));
+        return new JSONObject().put("name","VMD · "+motion.modelName).put("samplers",samplers).put("channels",channels);
+    }
+    private byte[] glb(NexusGltfEmbedded.Resource resource,byte[] motion)throws Exception{
         long assigned=0;for(Material m:materials){require(m.count>=0&&m.count%3==0,"Invalid MMD material triangle span");assigned+=m.count;}
         require(assigned==indices.length,"MMD materials do not cover the actual index buffer");
         int n=vertices.length/8;
@@ -466,6 +546,7 @@ final class NexusMmdPreview {
             .put("nonlinearDeform",nonlinearDeform).put("constraintsNotApplied",constrainedRig)
             .put("vertexMorphNames",morphNames).put("unsupportedMorphs",unsupportedMorphs)
             .put("physicsApplied",false).put("mmdShadingApplied",false);
+        JSONObject animation=motion==null?null:buildMotion(motion,skin!=null,morphNames,binary,views,accessors,features);
         JSONObject root=new JSONObject().put("asset",new JSONObject().put("version","2.0").put("generator","Nexus MMD rendering representation"))
             .put("extras",new JSONObject().put("nexusMmd",features))
             .put("scene",0).put("scenes",new JSONArray().put(new JSONObject().put("nodes",sceneNodes)))
@@ -474,6 +555,7 @@ final class NexusMmdPreview {
             .put("buffers",new JSONArray().put(new JSONObject().put("byteLength",binary.size())))
             .put("bufferViews",views).put("accessors",accessors).put("materials",glMaterials);
         if(skin!=null)root.put("skins",new JSONArray().put(skin));
+        if(animation!=null)root.put("animations",new JSONArray().put(animation));
         if(images.length()>0)root.put("images",images).put("textures",glTextures);
         byte[] json=root.toString().getBytes(StandardCharsets.UTF_8);
         int aligned=(json.length+3)&~3;
@@ -487,11 +569,12 @@ final class NexusMmdPreview {
     private static JSONArray array(float[] values)throws JSONException{
         JSONArray a=new JSONArray();for(float v:values)a.put((double)v);return a;
     }
-    static byte[] asGlb(byte[] raw,NexusGltfEmbedded.Resource resource)throws IOException{
+    static byte[] asGlb(byte[] raw,NexusGltfEmbedded.Resource resource)throws IOException{return asGlb(raw,resource,null);}
+    static byte[] asGlb(byte[] raw,NexusGltfEmbedded.Resource resource,byte[] motion)throws IOException{
         try{
             NexusMmdPreview source=new NexusMmdPreview(raw);
             if(source.pmx)source.parsePmx();else source.parsePmd();
-            return source.glb(resource);
+            return source.glb(resource,motion);
         }catch(IOException e){throw e;}catch(Exception e){throw new IOException("Malformed MMD preview sections",e);}
     }
 }
