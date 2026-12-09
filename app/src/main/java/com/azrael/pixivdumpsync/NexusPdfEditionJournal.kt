@@ -86,7 +86,7 @@ internal class NexusPdfEditionJournal private constructor(
             require(locks.isDirectory||locks.mkdirs()){"PDF checkpoint storage unavailable"}
             val key=MessageDigest.getInstance("SHA-256").digest(
                 (sourceSha+"|"+extent+"|"+format+"|"+title).toByteArray(Charsets.UTF_8)).joinToString(""){"%02x".format(Locale.ROOT,it)}
-            val binding="pdf-pages-v2:"+Build.VERSION.SDK_INT+":"+key
+            val binding=(if(format=="EPUB")"pdf-pages-v3-ocr-secondary:" else "pdf-pages-v2:")+Build.VERSION.SDK_INT+":"+key
             val handle=RandomAccessFile(File(locks,key.take(4)+".lock"),"rw")
             try{
                 val lock=try{handle.channel.tryLock()}catch(_:OverlappingFileLockException){null}

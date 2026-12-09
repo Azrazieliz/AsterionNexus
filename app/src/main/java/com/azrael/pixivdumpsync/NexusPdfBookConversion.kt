@@ -8,6 +8,7 @@ import android.graphics.pdf.PdfRenderer
 import android.os.Build
 import android.os.ParcelFileDescriptor
 import com.azrael.galleryflow.AdaptiveFileFormat
+import com.asterion.nexus.NexusBookOcr
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
@@ -22,9 +23,9 @@ import kotlin.math.*
 
 /** Actual source-derived edition. The input is a verified seekable PDF,
  * never a guessed publisher preview. Every source page is accounted for.
- * On API 35+ native text is extracted without an external AI or OCR model;
- * when no text layer exists the exact rendered page is the readable fallback.
- * All written-page appearances remain available as reference images. */
+ * On API 35+ native text is extracted directly. Scanned EPUB pages may
+ * use the retained offline OCR engine for a supplementary, unreviewed
+ * text layer; the source raster remains primary on those pages. */
 internal object NexusPdfBookConversion {
     class Edition internal constructor(val file:File,val name:String,val mime:String,val format:String,
                        val sha:String,val sourceSha:String,val sourceBytes:Long,
@@ -72,6 +73,7 @@ internal object NexusPdfBookConversion {
             val fd=ParcelFileDescriptor.open(source,ParcelFileDescriptor.MODE_READ_ONLY)
             val renderer=try{PdfRenderer(fd)}catch(e:Exception){fd.close();throw e}
             var count=0
+            var ocrUnavailable=false
             renderer.use{pdf->
                 count=pdf.pageCount
                 require(count>0){"PDF has no pages"}
@@ -102,11 +104,26 @@ internal object NexusPdfBookConversion {
                                 raw.fd.sync()
                             }
                             if(!part.renameTo(image))throw IOException("Cannot retain converted PDF page")
+                            val layer=if(format!="EPUB"||reading.text.isNotEmpty())NexusPdfTextEvidence.native(reading)
+                            else if(ocrUnavailable)NexusPdfTextEvidence.unavailable("compatible-offline-engine-unavailable")
+                            else try{
+                                checkActive()
+                                val recognized=image.inputStream().buffered().use{NexusBookOcr.recognize(c,it)}
+                                checkActive()
+                                NexusPdfTextEvidence.recognized(recognized)
+                            }catch(e:NexusBookOcr.EngineUnavailable){
+                                checkActive();ocrUnavailable=true
+                                NexusPdfTextEvidence.unavailable("compatible-offline-engine-unavailable")
+                            }catch(e:InterruptedIOException){throw e}
+                            catch(e:Exception){
+                                checkActive()
+                                NexusPdfTextEvidence.unavailable("offline-recognition-failed")
+                            }
                             working.retainPage(number,count,org.json.JSONObject()
                                 .put("sourceWidth",page.width).put("sourceHeight",page.height)
                                 .put("rasterWidth",width).put("rasterHeight",height)
-                                .put("text",org.json.JSONArray(reading.text)).put("readingOrder",reading.method)
-                                .put("reflow",reading.reflow),::checkActive)
+                                .put("text",org.json.JSONArray(layer.text)).put("readingOrder",layer.method)
+                                .put("reflow",layer.reflow).put("textEvidence",layer.evidence),::checkActive)
                         }finally{bitmap.recycle();part.delete()}
                     }
                 }
@@ -153,6 +170,8 @@ internal object NexusPdfBookConversion {
                             val prose=(0 until text.length()).joinToString(""){"<p dir=\"auto\" style=\"white-space:pre-wrap\">"+quote(text.getString(it))+"</p>"}
                             val body=when{
                                 text.length()==0->raster
+                                row.optJSONObject("textEvidence")?.optString("kind")=="offline-ocr"->
+                                    raster+"""<details><summary>Offline OCR text (unreviewed recognition and reading order)</summary>$prose</details>"""
                                 row.getBoolean("reflow")->prose+"""<details><summary>Source page layout</summary>$raster</details>"""
                                 else->raster+"""<details><summary>Extracted text (logical reading order unverified)</summary>$prose</details>"""
                             }
@@ -161,7 +180,7 @@ internal object NexusPdfBookConversion {
                             spine.append("""<itemref idref="$id"/>""");nav.append("""<li><a href="$chapter">Page $number</a></li>""")
                         }
                     }
-                    val provenance=org.json.JSONObject().put("version",2).put("operation","pdf-edition-v1")
+                    val provenance=org.json.JSONObject().put("version",if(format=="EPUB")3 else 2).put("operation","pdf-edition-v1")
                         .put("sourceSha256",sourceSha).put("sourceBytes",extent).put("sourceMime","application/pdf")
                         .put("format",format).put("pageCount",count).put("pages",pages)
                     if(format=="EPUB"){
