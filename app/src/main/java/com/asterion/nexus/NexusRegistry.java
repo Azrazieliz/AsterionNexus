@@ -686,6 +686,17 @@ public final class NexusRegistry {
         return rows;
     }
     public void bindRemote(Item item,String account,long fsId,String path,long bytes,String md5,boolean pinned)throws IOException{
+        bindRemote(item,account,fsId,path,bytes,md5,pinned,0L);
+    }
+    /** Only callers that read and verified every final remote byte against
+     * the registered original use this path. Preserve the existing location
+     * and commit its exact-content proof with the binding in one transaction. */
+    void bindReadbackRemote(Item item,String account,long fsId,String path,long bytes,String md5,long verifiedAt)throws IOException{
+        if(md5==null||!md5.matches("[0-9a-f]{32}")||verifiedAt<=0||Math.abs(System.currentTimeMillis()-verifiedAt)>300000L)
+            throw new IOException("Fresh complete cloud readback required");
+        bindRemote(item,account,fsId,path,bytes,md5,false,verifiedAt);
+    }
+    private void bindRemote(Item item,String account,long fsId,String path,long bytes,String md5,boolean pinned,long readbackAt)throws IOException{
         remoteIdentity(account,fsId,path,bytes,md5);
         if(item==null||item.length!=bytes)throw new IOException("Verified content required for remote binding");
         Database helper=new Database(app);
@@ -709,6 +720,13 @@ public final class NexusRegistry {
             row.put("verified_at",System.currentTimeMillis());
             if(db.insertWithOnConflict("remote_locations",null,row,SQLiteDatabase.CONFLICT_REPLACE)<0)
                 throw new IOException("Remote location not recorded");
+            if(readbackAt>0){
+                ContentValues proof=new ContentValues();
+                proof.put("account",account);proof.put("fs_id",fsId);proof.put("sha256",item.sha256);
+                proof.put("bytes",bytes);proof.put("md5",md5);proof.put("verified_at",readbackAt);
+                if(db.insertWithOnConflict("remote_content_proofs",null,proof,SQLiteDatabase.CONFLICT_REPLACE)<0)
+                    throw new IOException("Cloud readback proof not stored");
+            }
             db.setTransactionSuccessful();
         }finally{db.endTransaction();helper.close();}
     }

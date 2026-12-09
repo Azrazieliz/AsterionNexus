@@ -502,8 +502,8 @@ object NexusCloudPublication {
         // remote whole-file hash matches the original.
         val existing=client.verifyPinned(plan,safeName,folder,::stop)
         if(existing?.hashVerified==true){
-            requireReadable(context,item,cloud,existing)
-            recordLocation(context,item,account.browserScope,existing)
+            val verifiedAt=verifyRemoteBytes(context,cloud,account.browserScope,existing,plan,::stop)
+            recordLocation(context,item,account.browserScope,existing,verifiedAt)
             return existing
         }
         check(!stop()){"Publication cancelled"}
@@ -528,18 +528,30 @@ object NexusCloudPublication {
         val final=client.verifyPinned(plan,safeName,folder,::stop)
             ?:throw IllegalStateException("Remote final file not verified")
         check(final.hashVerified){"Remote final checksum is unavailable"}
-        requireReadable(context,item,cloud,final)
-        recordLocation(context,item,account.browserScope,final)
+        val verifiedAt=verifyRemoteBytes(context,cloud,account.browserScope,final,plan,::stop)
+        recordLocation(context,item,account.browserScope,final,verifiedAt)
         return final
     }
 
-    private fun requireReadable(context:Context,item:NexusRegistry.Item,cloud:FgTeraboxClient,receipt:NduRemoteReceipt){
-        val length=minOf(4096L,item.length).toInt()
-        val expected=ByteArray(length)
-        NexusRegistry(context).original(item).inputStream().use{
-            java.io.DataInputStream(it).readFully(expected)
+    /** Provider MD5 is a transfer receipt, not full SHA-256 evidence.
+     * Prove each exact source-manifest part against actual final remote bytes
+     * before completing the outbox or admitting a verified cloud location. */
+    private fun verifyRemoteBytes(context:Context,cloud:FgTeraboxClient,scope:String,receipt:NduRemoteReceipt,
+                                  plan:com.azrael.pixivdumpsync.NduBoundUpload.Plan,stop:()->Boolean):Long{
+        fun current(){
+            check(!stop()&&receipt.size==plan.bytes&&receipt.remoteMd5.equals(plan.md5,true)){"Publication cancelled or original changed"}
+            cloud.requireScope(scope)
+            val actual=NexusCloudOperations.inspect(context,scope,receipt.path)
+            check(actual.fsId==receipt.fsId&&actual.bytes==plan.bytes&&actual.md5.equals(plan.md5,true)){"Remote publication revision changed"}
         }
-        check(cloud.readRange(receipt.path,0,length).contentEquals(expected)){"TeraBox original cannot be read back"}
+        current()
+        cloud.openRangeStream(receipt.path,0,plan.bytes).use{
+            com.azrael.pixivdumpsync.NduBoundUpload.verifyStream(it,plan){
+                cloud.requireScope(scope);stop()
+            }
+        }
+        current()
+        return System.currentTimeMillis()
     }
     /** Donor-owned content URIs retain the same fail-on-conflict publication
      * guarantee as registered Nexus originals. No replacement of user files. */
@@ -562,13 +574,7 @@ object NexusCloudPublication {
             context.contentResolver.openInputStream(uri)?.buffered()?.use{
                 com.azrael.pixivdumpsync.NduBoundUpload.verifyStream(it,plan,::stop)
             }?:error("Original unavailable")
-            cloud.openRangeStream(receipt.path,0,size).use{
-                com.azrael.pixivdumpsync.NduBoundUpload.verifyStream(it,plan,::stop)
-            }
-            cloud.requireScope(account.browserScope)
-            val current=NexusCloudOperations.inspect(context,account.browserScope,receipt.path)
-            check(current.fsId==receipt.fsId&&current.bytes==size&&current.md5.equals(plan.md5,true)){"Remote donor revision changed"}
-            check(!stop()){"Publication cancelled"}
+            verifyRemoteBytes(context,cloud,account.browserScope,receipt,plan,::stop)
         }
         val existing=client.verifyPinned(plan,safeName,folder,::stop)
         if(existing!=null){
@@ -590,9 +596,10 @@ object NexusCloudPublication {
         requireReadable(final)
         return final
     }
-    private fun recordLocation(context:Context,item:NexusRegistry.Item,scope:String,receipt:NduRemoteReceipt){
+    private fun recordLocation(context:Context,item:NexusRegistry.Item,scope:String,receipt:NduRemoteReceipt,verifiedAt:Long){
         val md5=receipt.remoteMd5.orEmpty().lowercase(java.util.Locale.ROOT)
             .takeIf{it.matches(Regex("[0-9a-f]{32}"))}.orEmpty()
-        NexusRegistry(context).bindRemote(item,scope,receipt.fsId,receipt.path,receipt.size,md5,false)
+        FgTeraboxClient.forScope(context,scope).requireScope(scope)
+        NexusRegistry(context).bindReadbackRemote(item,scope,receipt.fsId,receipt.path,receipt.size,md5,verifiedAt)
     }
 }
