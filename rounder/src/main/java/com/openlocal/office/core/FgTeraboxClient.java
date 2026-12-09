@@ -708,6 +708,35 @@ public final class FgTeraboxClient {
         }
         return result;
     }
+    /** Explicit tree operation. A successful provider response is only
+     * request acceptance; the caller must reconcile actual tree contents. */
+    public void transferSelectedCloud(String scope,String source,long objectId,boolean directory,
+            long bytes,long modified,String md5,String destination,long destinationId,String newName,
+            boolean copy)throws Exception{
+        String from=safePath(source),dest=safePath(destination),name=checkedCloudName(newName);
+        String target=cloudJoin(dest,name);
+        requireScope(scope);
+        if("/".equals(from)||objectId<=0||from.equals(target)||dest.equals(from)||dest.startsWith(from+"/"))
+            throw new IllegalArgumentException("Invalid selected cloud transfer");
+        if(directory){
+            if(directoryIdentity(scope,from)!=objectId)throw new IOException("Selected source folder changed");
+        }else{
+            JSONObject row=fileDetails(from);
+            requireMovedIdentity(row,from,bytes,objectId,md5);
+            if(modified>0)new FgCloudRevision.Selection(from,objectId,bytes,modified).requireDetails(row);
+        }
+        if(directoryIdentity(scope,dest)!=destinationId)throw new IOException("Selected destination folder changed");
+        requireScope(scope);
+        JSONArray items=new JSONArray().put(new JSONObject().put("path",from).put("dest",dest).put("newname",name));
+        try{
+            manageCloudFile(copy?"copy":cloudParent(from).equals(dest)?"rename":"move",items);
+        }finally{
+            // A lost response can still have changed the provider state.
+            invalidateCloudFolder(cloudParent(from));invalidateCloudFolder(dest);
+            if(directory){invalidateCloudFolder(from);invalidateCloudFolder(target);}
+        }
+        requireScope(scope);
+    }
     public void renameCloud(String source,String newName)throws Exception {
         String from=safePath(source), name=checkedCloudName(newName);
         if("/".equals(from))throw new IllegalArgumentException("Cannot rename cloud root");

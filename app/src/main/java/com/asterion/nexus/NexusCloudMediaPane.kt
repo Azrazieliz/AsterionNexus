@@ -509,15 +509,16 @@ internal fun NexusCloudMediaPane(
     var selectedKeys by rememberSaveable{mutableStateOf(emptyList<String>())}
     var selectionQuery by rememberSaveable{mutableStateOf(query)}
     var selectionFilter by rememberSaveable{mutableStateOf(viewFilter)}
-    val selectedFiles=selectedKeys.mapNotNull{key->directory.files.firstOrNull{it.version==key}}
+    val selectedItems=selectedKeys.mapNotNull{key->(directory.folders+directory.files).firstOrNull{it.version==key}}
+    val selectedFiles=selectedItems.filterNot{it.folder}
     val allPagesLoaded=selectedIds.isNotEmpty()&&!busy&&!failed&&selectedIds.all{directory.next[it]==0}
     LaunchedEffect(query,viewFilter){
         if(selectionQuery!=query||selectionFilter!=viewFilter){
             selectedKeys=emptyList();gallerySelection=null;selectionQuery=query;selectionFilter=viewFilter
         }
     }
-    LaunchedEffect(directory.files.map{it.version},allPagesLoaded){
-        selectedKeys=NexusFolderSelectionPolicy.retain(selectedKeys,directory.files.map{it.version},allPagesLoaded)
+    LaunchedEffect((directory.folders+directory.files).map{it.version},allPagesLoaded){
+        selectedKeys=NexusFolderSelectionPolicy.retain(selectedKeys,(directory.folders+directory.files).map{it.version},allPagesLoaded)
     }
     fun toggle(item:CloudMedia){
         selectedKeys=if(item.version in selectedKeys)selectedKeys-item.version else selectedKeys+item.version
@@ -575,8 +576,8 @@ internal fun NexusCloudMediaPane(
                         // A mixed directory keeps its media viewport. Do not
                         // launch a nested cover scan for every folder in the rail.
                         FolderTile(item, labels[item.scope].takeIf { selected.size > 1 }, Modifier.width(154.dp),
-                            null) {
-                            navigate(item.path, item.scope)
+                            null,selected=item.version in selectedKeys,onSelect={toggle(item)}) {
+                            if(selectedKeys.isNotEmpty())toggle(item) else navigate(item.path,item.scope)
                         }
                     }
                 }
@@ -593,9 +594,8 @@ internal fun NexusCloudMediaPane(
                         NexusCompactFileRow(item.name,item.mime,item.size,item.modified,
                             folder=item.folder,account=labels[item.scope].takeIf{selected.size>1},
                             selected=item.version in selectedKeys,
-                            onOpen={if(item.folder)navigate(item.path,item.scope)
-                                else if(selectedKeys.isNotEmpty())toggle(item) else open(item)},
-                            onSelect=if(item.folder)null else ({toggle(item)}),
+                            onOpen={if(selectedKeys.isNotEmpty())toggle(item) else if(item.folder)navigate(item.path,item.scope) else open(item)},
+                            onSelect={toggle(item)},
                             onDetails=if(item.folder)null else ({details(item)}))
                     }
                     if(busy)item{LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp))}
@@ -624,9 +624,9 @@ internal fun NexusCloudMediaPane(
                             rotationZ=offset*1.5f
                             alpha=1f-.18f*distance
                         }.combinedClickable(onLongClick={
-                            if(item.folder)navigate(item.path,item.scope) else toggle(item)
+                            toggle(item)
                         },onClick={
-                            if(item.folder)navigate(item.path,item.scope) else open(item)
+                            if(selectedKeys.isNotEmpty())toggle(item) else if(item.folder)navigate(item.path,item.scope) else open(item)
                         }),contentAlignment=Alignment.Center){
                             CloudPoster(item,preview)
                             if(item.version in selectedKeys)Surface(Modifier.align(Alignment.TopStart).padding(10.dp),shape=RoundedCornerShape(20.dp),color=NexusVisual.panel){Text("Selected",Modifier.padding(8.dp),color=NexusVisual.silver)}
@@ -645,8 +645,9 @@ internal fun NexusCloudMediaPane(
                     verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     items(folders, key = { it.version }) { item ->
                         FolderTile(item, labels[item.scope].takeIf { selected.size > 1 }, Modifier.fillMaxWidth(),
-                            folderPreview(item,clients,listingDispatcher,previewDispatcher)) {
-                            navigate(item.path, item.scope)
+                            folderPreview(item,clients,listingDispatcher,previewDispatcher),
+                            selected=item.version in selectedKeys,onSelect={toggle(item)}) {
+                            if(selectedKeys.isNotEmpty())toggle(item) else navigate(item.path,item.scope)
                         }
                     }
                 }
@@ -775,8 +776,15 @@ internal fun NexusCloudMediaPane(
                         var selectionMenu by remember{mutableStateOf(false)}
                         NexusFloatingAction("Review","Selection actions"){selectionMenu=true}
                         DropdownMenu(expanded=selectionMenu,onDismissRequest={selectionMenu=false}){
-                            DropdownMenuItem(text={Text(selectedKeys.size.toString()+" selected · "+selectedFiles.size+" loaded")},enabled=false,onClick={})
-                            DropdownMenuItem(text={Text("Select all loaded files")},onClick={selectionMenu=false;selectedKeys=rows.map{it.version}})
+                            DropdownMenuItem(text={Text(selectedKeys.size.toString()+" selected · "+selectedItems.size+" loaded")},enabled=false,onClick={})
+                            DropdownMenuItem(text={Text("Select all loaded items")},onClick={selectionMenu=false;selectedKeys=(folders+rows).map{it.version}})
+                            if(selectedItems.size==selectedKeys.size&&selectedItems.isNotEmpty()&&selectedItems.all{it.objectId.toLongOrNull()?.let{v->v>0}==true})
+                                DropdownMenuItem(text={Text("Organize selected items")},onClick={
+                                    selectionMenu=false
+                                    NexusCloudTreeActions.show(activity,selectedItems.map{
+                                        NexusCloudTreeOrganization.Pick(it.scope,it.path,it.objectId.toLong(),it.folder,it.size,it.modified)
+                                    }){selectedKeys=emptyList();requestMore(refresh=true)}
+                                })
                             if(selectedKeys.size==1&&selectedFiles.size==1)DropdownMenuItem(text={Text("File actions")},onClick={selectionMenu=false;details(selectedFiles.single())})
                             if(selectedFiles.size==selectedKeys.size&&selectedFiles.size>1&&selectedFiles.all{it.mime.startsWith("video/")})
                                 DropdownMenuItem(text={Text("Assemble")},onClick={
@@ -812,6 +820,7 @@ internal fun NexusCloudMediaPane(
                                 }
                             }
                             DropdownMenuItem(text={Text("Manage TeraBox")},onClick={folderMenu=false;onManageSources()})
+                            DropdownMenuItem(text={Text("Organization history")},onClick={folderMenu=false;NexusCloudTreeActions.history(activity){requestMore(refresh=true)}})
                             DropdownMenuItem(text={Text("Refresh folder")},enabled=selected.isNotEmpty(),onClick={folderMenu=false;requestMore(refresh=true)})
                             DropdownMenuItem(text={Text("Prepare previews")},enabled=selected.isNotEmpty(),onClick={folderMenu=false;previewPreparation=true})
                         }
@@ -933,8 +942,10 @@ private fun folderPreview(
 }
 
 @Composable
-private fun FolderTile(item: CloudMedia, account: String?, modifier: Modifier, preview:Bitmap?, onOpen: () -> Unit) {
-    Surface(modifier=modifier.clickable(onClick=onOpen),color=NexusVisual.panel,
+@OptIn(ExperimentalFoundationApi::class)
+private fun FolderTile(item: CloudMedia, account: String?, modifier: Modifier, preview:Bitmap?,
+                       selected:Boolean=false,onSelect:(()->Unit)?=null,onOpen: () -> Unit) {
+    Surface(modifier=modifier.combinedClickable(onClick=onOpen,onLongClick=onSelect),color=if(selected)NexusVisual.raisedPanel else NexusVisual.panel,
         shape=RoundedCornerShape(12.dp),border=BorderStroke(.6.dp,NexusVisual.border)){
         // A cover is an enhancement to the same folder slot, never a
         // reason to grow one tile into a separate oversized card.
