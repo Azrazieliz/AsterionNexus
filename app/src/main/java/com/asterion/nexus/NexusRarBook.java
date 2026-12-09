@@ -87,10 +87,24 @@ public final class NexusRarBook implements Closeable {
     }
     private static void preflight(SeekableReadOnlyByteChannel file,long length,boolean extraction,
                                   java.util.function.BooleanSupplier cancelled)throws IOException{
+        preflight(file,length,extraction,false,cancelled);
+    }
+    static boolean nativeRar4Eligible(SeekableReadOnlyByteChannel file,long length,boolean extraction,
+                                      java.util.function.BooleanSupplier cancelled)throws IOException{
+        file.setPosition(0);
+        return preflight(file,length,extraction,true,cancelled);
+    }
+    static boolean nativeRar4Eligible(File source,java.util.function.BooleanSupplier cancelled)throws IOException{
+        try(SeekableReadOnlyByteChannel channel=new FileVolume(null,source).getChannel()){
+            return nativeRar4Eligible(channel,source.length(),true,cancelled);
+        }
+    }
+    private static boolean preflight(SeekableReadOnlyByteChannel file,long length,boolean extraction,
+                                  boolean allowSolid,java.util.function.BooleanSupplier cancelled)throws IOException{
             require(length>7&&(extraction||length<=MAX_ARCHIVE),"RAR source unavailable or exceeds reader staging budget");
             byte[] marker={0x52,0x61,0x72,0x21,0x1a,0x07,0x00};
             for(byte b:marker)require(file.read()==(b&255),"Unsupported RAR generation; RAR4 required");
-            long position=7,metadataBytes=0;int headers=0;boolean main=false,end=false;
+            long position=7,metadataBytes=0;int headers=0;boolean main=false,end=false,needsNative=false;
             while(position<length){
                 if(cancelled.getAsBoolean()||Thread.currentThread().isInterrupted())throw new InterruptedIOException("RAR opening cancelled");
                 require(++headers<=(extraction?250000:MAX_ENTRIES)+2&&length-position>=7,"RAR header count or bounds invalid");
@@ -106,14 +120,15 @@ public final class NexusRarBook implements Closeable {
                 require((headerCrc.getValue()&65535)==expectedCrc,"RAR header CRC mismatch");
                 file.setPosition(position+7);
                 if(!main){
-                    require(type==0x73&&size>=13&&(flags&0x89)==0&&(flags&0x8000)==0,"Unsupported main RAR header");
-                    main=true;
+                    require(type==0x73&&size>=13&&(flags&(allowSolid?0x81:0x89))==0&&(flags&0x8000)==0,"Unsupported main RAR header");
+                    needsNative|=(flags&0x08)!=0;main=true;
                 }else if(type==0x74){
-                    require(size>=32&&(flags&0x8000)!=0&&(flags&0x0017)==0&&
-                        (extraction||(flags&0x0100)==0),"Unsupported file RAR header");
+                    require(size>=32&&(flags&0x8000)!=0&&(flags&(allowSolid?0x0007:0x0017))==0&&
+                        (extraction||allowSolid||(flags&0x0100)==0),"Unsupported file RAR header");
+                    needsNative|=(flags&0x0010)!=0||(!extraction&&(flags&0x0100)!=0);
                     if((flags&0x0100)!=0)require(size>=40,"Truncated large RAR file header");
                 }else if(type==0x7b){
-                    require((flags&0x8000)==0,"Unsupported end header");
+                    require((flags&0x8001)==0,"Unsupported end header or missing volume");
                     end=true;
                 }else throw new IOException("Unsupported RAR extension header");
                 long packed=0;
@@ -129,6 +144,7 @@ public final class NexusRarBook implements Closeable {
                 if(end){require(position==length,"Trailing data after RAR end");break;}
             }
             require(main&&end,"RAR archive is incomplete");
+            return needsNative;
     }
 
     private static ArchiveOptions archiveOptions(){
@@ -156,7 +172,7 @@ public final class NexusRarBook implements Closeable {
             try{
                 preflight(channel,size);channel.setPosition(0);
             }catch(IOException legacyRejected){
-                if(Thread.currentThread().isInterrupted())throw legacyRejected;
+                if(Thread.currentThread().isInterrupted()||!nativeRar4Eligible(channel,size,false,()->false))throw legacyRejected;
                 channel.setPosition(0);
                 return new Decoder(null,new NexusNativeRar(channel,size,4,MAX_ENTRIES,MAX_EXPANDED,()->false));
             }

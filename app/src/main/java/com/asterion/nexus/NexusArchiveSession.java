@@ -71,6 +71,9 @@ public final class NexusArchiveSession implements Closeable {
             }catch(Exception e){
                 if(archive!=null)try{archive.close();}catch(Exception close){e.addSuppressed(close);}
                 check(stop);
+                try{
+                    if(!NexusRarBook.nativeRar4Eligible(source,stop))throw e;
+                }catch(IOException invalid){if(invalid!=e)invalid.addSuppressed(e);throw invalid;}
                 try{return openNative(source,generation,stop);}
                 catch(Exception nativeFailure){nativeFailure.addSuppressed(e);throw nativeFailure;}
             }
