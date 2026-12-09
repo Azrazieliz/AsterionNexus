@@ -461,9 +461,7 @@ object NexusCloudPublication {
         "nexus-comic","nexus-novel","nexus-assembly","nexus-video-edit","nexus-derivative",
         "nexus-translation","nexus-extraction","nexus-extraction-folder","office-edit")
     fun enqueueIfConnected(context:Context,item:NexusRegistry.Item):Boolean=withArtworkIntakeLock(context){
-        if(item.sourceKind=="nexus-extraction-folder")return@withArtworkIntakeLock NduCloudQueue(context).use{
-            it.hasAnyPublication(NexusLibraryProvider.uriFor(context,item.sha256).toString())
-        }
+        if(item.sourceKind=="nexus-extraction-folder")return@withArtworkIntakeLock false
         val registry=NexusRegistry(context)
         val route=registry.galleryRouteForLocation(item.locationId)
         val uri=NexusLibraryProvider.uriFor(context,item.sha256)
@@ -486,6 +484,7 @@ object NexusCloudPublication {
         }.onFailure{NduUploadEngine.reconsiderUnassigned()}.getOrDefault(false)
     }
     fun status(context:Context,item:NexusRegistry.Item):String{
+        if(item.sourceKind=="nexus-extraction-folder")return "Archive member · review exact destination receipts in Activity"
         val uri=NexusLibraryProvider.uriFor(context,item.sha256).toString()
         val route=NexusRegistry(context).galleryRouteForLocation(item.locationId)
         return runCatching{

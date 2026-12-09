@@ -30,9 +30,9 @@ internal object NexusCloudArchiveExtraction {
 
     internal fun destination(c:Context):Destination?=runCatching{
         val browser=NexusCloudPublication.publicationScope(c)
-        val cloud=FgTeraboxClient.accounts(c).singleOrNull{it.scope==browser}?:return null
-        val upload=NduSettings.uploadAccounts(c).singleOrNull{it.browserScope==browser}?:return null
-        if(!NduSettings.stillAuthorized(c,upload))return null
+        val cloud=FgTeraboxClient.accounts(c).singleOrNull{it.scope==browser}?:return@runCatching null
+        val upload=NduSettings.uploadAccounts(c).singleOrNull{it.browserScope==browser}?:return@runCatching null
+        if(!NduSettings.stillAuthorized(c,upload))return@runCatching null
         Destination(browser,upload.scope,cloud.label)
     }.getOrNull()
     private fun checkpoint(c:Context,d:Destination,cloud:FgTeraboxClient,stop:AtomicBoolean){
@@ -334,7 +334,7 @@ internal object NexusCloudArchiveExtraction {
                 val target=runCatching{childPath(parent.path,name)}.getOrElse{input.error="Invalid folder name";return@setOnClickListener}
                 dialog.dismiss()
                 AlertDialog.Builder(a).setTitle("Confirm TeraBox extraction")
-                    .setMessage(d.label+" · "+target+"\n\nRetain all archive directories and queue every supported member to its exact folder. The original archive is retained.")
+                    .setMessage(d.label+" · "+target+"\n\nRetain all archive directories and queue every supported member to its exact folder. Cancel stops preparing new members; committed transfers remain in Activity, where they can be paused or cancelled. The original archive is retained.")
                     .setNegativeButton("Cancel",null).setPositiveButton("Extract / resume"){_,_->
                         NexusArchiveFolderExtraction.task(a,"Preparing TeraBox extraction",{stop,progress->
                             extract(a.applicationContext,selection,d,parent,name,stop,progress)
