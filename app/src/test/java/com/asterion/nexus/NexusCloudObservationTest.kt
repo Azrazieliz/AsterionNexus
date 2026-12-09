@@ -17,6 +17,19 @@ class NexusCloudObservationTest {
             assertThrows(NexusCorpusProtocol.Denied::class.java){NexusCloudObservation.requireExact(entry,details,true)}
         }
     }
+    @Test fun retainedBytesNeedLiveIdentityAndAnExistingDigest(){
+        val digest="b".repeat(64)
+        assertEquals(digest,NexusCloudObservation.retainedByteIdentity(entry,metadata(),digest))
+        assertNull(NexusCloudObservation.retainedByteIdentity(entry,metadata(),null))
+        assertNull(NexusCloudObservation.retainedByteIdentity(entry,metadata(),sha))
+        assertNull(NexusCloudObservation.retainedByteIdentity(entry.copy(md5=""),metadata(),digest))
+        assertThrows(NexusCorpusProtocol.Denied::class.java){
+            NexusCloudObservation.retainedByteIdentity(entry,metadata().put("server_mtime",1235),digest)
+        }
+        assertThrows(NexusCorpusProtocol.Denied::class.java){
+            NexusCloudObservation.retainedByteIdentity(entry,metadata().put("md5","c".repeat(32)),digest)
+        }
+    }
     @Test fun ordinaryUnknownChecksumDoesNotBecomeVerified(){
         val unknown=entry.copy(md5="")
         NexusCloudObservation.requireExact(unknown,metadata(),false)

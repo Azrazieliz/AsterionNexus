@@ -84,6 +84,15 @@ internal object NexusObservedLibrary{
                 arrayOf(s.root,e.path,e.bytes.toString(),e.modified.toString(),e.mime)).use{if(it.moveToFirst())it.getString(0) else null}
         }
     }
+    /** The caller has already checked the live observed source. Only an
+     * existing exact account/fsId/path/extent/MD5-to-SHA proof is eligible.
+     * This is a read optimization, not another verification or permission. */
+    fun retainedCloudDigest(c:Context,selected:NexusCorpusInventory.Observed,source:Live):String?{
+        val s=selected.scope;val e=selected.entry
+        if(s.kind!="terabox"||source.cloud==null||source.bytes!=e.bytes||e.md5.isEmpty())return null
+        val details=source.details?:return null
+        return NexusCloudObservation.retainedByteIdentity(e,details,knownDigest(c,s,e))
+    }
     // Share exact proof admission with inventory verification and explicit
     // rating lookup. A small fixed set of interruptible gates serializes
     // concurrent requests for the same source revision, without a growing

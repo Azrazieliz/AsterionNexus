@@ -344,32 +344,72 @@ class NexusCorpusProvider:ContentProvider(){
         fun check():NexusObservedLibrary.Live{
             signal?.throwIfCanceled()
             val current=resolveCurrent()
-            return NexusObservedLibrary.check(c,current)
+            val actual=NexusObservedLibrary.check(c,current)
+            P.require(actual.uri==source.uri&&actual.bytes==source.bytes&&actual.cloud!=null,
+                "STALE","Cloud original changed")
+            return actual
+        }
+        var retained:ParcelFileDescriptor?=null
+        var cache:NexusVerifiedOriginalCache.Handle?=null
+        fun closeRetained(){
+            try{if(cache!=null)cache?.close()else retained?.close()}
+            finally{cache=null;retained=null}
         }
         try{
+            // The verification pass may already have the exact bytes in the
+            // original store or disposable verification cache. Never retrieve
+            // them again merely because this is an ordinary Library opening.
+            // A missing proof/cache is not a read permission failure.
+            val sha=NexusObservedLibrary.retainedCloudDigest(c,original,source)
+            if(sha!=null){
+                try{
+                    retained=NexusRegistry(c).corpusLocalContent(sha,source.bytes)?.let{
+                        ParcelFileDescriptor.open(it,ParcelFileDescriptor.MODE_READ_ONLY)
+                    }?:NexusVerifiedOriginalCache.open(c,sha,source.bytes)?.also{cache=it}?.descriptor
+                }catch(_:java.io.IOException){closeRetained()}
+            }
+            val fd=retained
+            val stat=fd?.let{Os.fstat(it.fileDescriptor)}
+            if(stat!=null)P.require(OsConstants.S_ISREG(stat.st_mode)&&stat.st_size==source.bytes,
+                "STALE","Retained original extent changed")
+            fun inode(){
+                val initial=checkNotNull(stat)
+                val now=Os.fstat(checkNotNull(fd).fileDescriptor)
+                P.require(now.st_dev==initial.st_dev&&now.st_ino==initial.st_ino&&now.st_size==initial.st_size&&
+                    now.st_mtime==initial.st_mtime&&now.st_ctime==initial.st_ctime,
+                    "STALE","Retained original changed during read")
+            }
             val callback=object:ProxyFileDescriptorCallback(){
                 private var offsetAt=-1L
                 private var block:ByteArray?=null
                 override fun onGetSize():Long{
-                    return try{resolveCurrent();source.bytes}
+                    return try{check();if(fd!=null)inode();source.bytes}
                     catch(_:Exception){throw ErrnoException("Original unavailable",OsConstants.EACCES)}
                 }
                 @Synchronized override fun onRead(offset:Long,size:Int,data:ByteArray):Int{
                     try{
                         signal?.throwIfCanceled()
-                        resolveCurrent()
+                        // Recheck the provider pin even on a cached range hit.
+                        // A remembered byte block is not a new source grant.
+                        var live=check()
                         P.require(offset>=0&&size>=0&&size<=data.size,"SCHEMA","Invalid original range")
                         if(offset>=source.bytes||size==0)return 0
                         val n=minOf(size.toLong(),source.bytes-offset).toInt()
+                        if(fd!=null){
+                            inode()
+                            val count=readExact(fd,data,n,offset){
+                                signal?.throwIfCanceled();resolveCurrent();inode()
+                            }
+                            inode();check();return count
+                        }
                         var done=0
                         while(done<n){
                             val position=offset+done
                             if(block==null||position<offsetAt||position>=offsetAt+block!!.size){
-                                val live=check()
                                 val fetch=minOf(2L*1024*1024,source.bytes-position).toInt()
                                 val bytes=checkNotNull(live.cloud).readRange(original.entry.path,position,fetch,source.bytes)
                                 P.require(bytes.size==fetch,"INTEGRITY","Original range incomplete")
-                                check();offsetAt=position;block=bytes
+                                live=check();offsetAt=position;block=bytes
                             }
                             val start=(position-offsetAt).toInt()
                             val count=minOf(n-done,block!!.size-start)
@@ -379,11 +419,11 @@ class NexusCorpusProvider:ContentProvider(){
                         return done
                     }catch(_:Exception){throw ErrnoException("Observed original unavailable",OsConstants.EIO)}
                 }
-                @Synchronized override fun onRelease(){block=null;release()}
+                @Synchronized override fun onRelease(){block=null;try{closeRetained()}finally{release()}}
             }
             return c.getSystemService(StorageManager::class.java).openProxyFileDescriptor(
                 ParcelFileDescriptor.MODE_READ_ONLY,callback,handler())
-        }catch(e:Exception){release();throw e}
+        }catch(e:Exception){try{closeRetained()}finally{release()};throw e}
     }
     /** A registered content source is not an ordinary Library provider
      * re-open: use the corpus read-only registry and enforce the original
