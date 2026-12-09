@@ -28,7 +28,10 @@ final class NexusMmdPreview {
     private boolean nonlinearDeform,constrainedRig;
     private final ArrayList<Bone> bones=new ArrayList<>();
     private final ArrayList<Morph> morphs=new ArrayList<>();
+    private final ArrayList<BoneMorph> boneMorphs=new ArrayList<>();
     private int unsupportedMorphs,vertexGroups;
+    private record BoneOffset(float[] translation,float[] rotation){}
+    private record BoneMorph(String name,SortedMap<Integer,BoneOffset> offsets){}
     private long groupExpansionWork;
     private record MorphLink(int target,float weight){}
     private record PmxMorph(String name,int type,SortedMap<Integer,float[]> offsets,List<MorphLink> links){}
@@ -200,6 +203,17 @@ final class NexusMmdPreview {
         if(previous==null)offsets.put(vertex,delta);
         else for(int i=0;i<3;i++){previous[i]+=delta[i];require(Float.isFinite(previous[i]),"Invalid combined morph offset");}
     }
+    private float[] boneRotation()throws IOException{
+        // Reflection of a left-handed rotation: (x,y,z,w) -> (-x,-y,z,w).
+        float[] q={-f(),-f(),f(),f()};
+        double n=0;for(float v:q)n+=(double)v*v;
+        require(Double.isFinite(n)&&n>1e-20,"Invalid PMX bone morph quaternion");
+        double length=Math.sqrt(n);
+        for(int i=0;i<4;i++)q[i]=(float)(q[i]/length);
+        // Keep the shortest interpolation from the identity.
+        if(q[3]<0)for(int i=0;i<4;i++)q[i]=-q[i];
+        return q;
+    }
     private void readPmxRig()throws IOException{
         int boneCount=count(65535,"bones");
         for(int i=0;i<boneCount;i++){
@@ -231,6 +245,8 @@ final class NexusMmdPreview {
             require((records+=n)<=4_000_000L,"MMD morph working extent exceeded");
             SortedMap<Integer,float[]> offsets=type==1?new TreeMap<>():null;
             ArrayList<MorphLink> links=type==0||type==9?new ArrayList<>():null;
+            SortedMap<Integer,BoneOffset> boneOffsets=type==2?new TreeMap<>():null;
+            boolean duplicateBoneOffset=false;
             require(type>=0&&type<=10&&(type!=9&&type!=10||version>2.05f),"Unsupported PMX morph type/version");
             for(int j=0;j<n;j++){
                 if((j&255)==0)cancelled();
@@ -240,14 +256,24 @@ final class NexusMmdPreview {
                         require(target>=0&&target<morphCount,"PMX morph reference outside declared population");
                         links.add(new MorphLink(target,coefficient));break;
                     case 1:addOffset(offsets,index(vertexIndex,true),vector());break;
-                    case 2:index(boneIndex,false);scalars(7);break;
+                    case 2:{
+                        int bone=index(boneIndex,false);
+                        require(bone>=0&&bone<boneCount,"PMX bone morph index outside skeleton");
+                        float[] translation=vector(),rotation=boneRotation();
+                        if(boneOffsets.putIfAbsent(bone,new BoneOffset(translation,rotation))!=null)duplicateBoneOffset=true;
+                        break;
+                    }
                     case 3:case 4:case 5:case 6:case 7:index(vertexIndex,true);scalars(4);break;
                     case 8:index(materialIndex,false);require(u8()<=1,"Invalid PMX material morph operation");scalars(28);break;
                     case 10:index(bodyIndex,false);require(u8()<=1,"Invalid PMX impulse locality");scalars(6);break;
                     default:throw new IOException("Unknown PMX morph type");
                 }
             }
-            declared.add(new PmxMorph(local.isBlank()?english:local,type,offsets,links));
+            String morphName=local.isBlank()?english:local;
+            declared.add(new PmxMorph(morphName,type,offsets,links));
+            // Multiple authored offsets on the same joint have composition semantics
+            // that a single two-key quaternion channel cannot reproduce.
+            if(type==2&&!duplicateBoneOffset&&!boneOffsets.isEmpty())boneMorphs.add(new BoneMorph(morphName,boneOffsets));
         }
         // Resolve the original index graph before admitting any targets.
         // Unsupported descendants invalidate the entire parent group rather
@@ -483,6 +509,59 @@ final class NexusMmdPreview {
     private static void budget(ByteArrayOutputStream binary,long bytes)throws IOException{
         require(bytes>0&&bytes<=LIMIT-binary.size(),"VMD animation exceeds bounded preview memory");
     }
+    private float[] restTranslation(int index){
+        Bone bone=bones.get(index);float[] rest=bone.position.clone();
+        if(bone.parent>=0){float[] parent=bones.get(bone.parent).position;for(int j=0;j<3;j++)rest[j]-=parent[j];}
+        return rest;
+    }
+    /**
+     * Actual individual direct bone-morph previews on the admitted linear skin.
+     * Each selectable clip maps time 0..1 to authored morph weight 0..1.
+     * Every clip resets every joint affected by the admitted morph population,
+     * so switching clips cannot retain an earlier joint deformation.
+     * No VMD/bone-morph composition, duplicate offsets, groups or IK are inferred.
+     */
+    private JSONArray buildBoneMorphClips(ByteArrayOutputStream binary,JSONArray views,JSONArray accessors,JSONObject features)throws Exception{
+        JSONArray clips=new JSONArray();
+        TreeSet<Integer> affected=new TreeSet<>();
+        ArrayList<BoneMorph> admitted=new ArrayList<>();
+        long available=Math.max(0L,LIMIT-binary.size()-8L*1024*1024);
+        for(BoneMorph morph:boneMorphs){
+            cancelled();
+            TreeSet<Integer> next=new TreeSet<>(affected);next.addAll(morph.offsets.keySet());
+            long pairs=(long)(admitted.size()+1)*next.size();
+            // Bound transient binary and JSON work; never truncate an individual morph.
+            if(pairs>4096||pairs*56L+8L>available)continue;
+            admitted.add(morph);affected=next;
+        }
+        if(admitted.isEmpty())return clips;
+        ByteBuffer times=ByteBuffer.allocate(8).order(ByteOrder.LITTLE_ENDIAN).putFloat(0).putFloat(1);
+        int time=floatAccessor(binary,views,accessors,times,2,"SCALAR");
+        accessors.getJSONObject(time).put("min",new JSONArray().put(0)).put("max",new JSONArray().put(1));
+        for(BoneMorph morph:admitted){
+            cancelled();
+            JSONArray samplers=new JSONArray(),channels=new JSONArray();
+            for(int index:affected){
+                cancelled();BoneOffset offset=morph.offsets.get(index);
+                float[] rest=restTranslation(index);
+                ByteBuffer translation=ByteBuffer.allocate(24).order(ByteOrder.LITTLE_ENDIAN);
+                for(float x:rest)translation.putFloat(x);
+                for(int j=0;j<3;j++){
+                    float value=rest[j]+(offset==null?0:offset.translation[j]);
+                    require(Float.isFinite(value),"PMX bone morph translation overflow");translation.putFloat(value);
+                }
+                ByteBuffer rotation=ByteBuffer.allocate(32).order(ByteOrder.LITTLE_ENDIAN);
+                rotation.putFloat(0).putFloat(0).putFloat(0).putFloat(1);
+                for(float x:offset==null?new float[]{0,0,0,1}:offset.rotation)rotation.putFloat(x);
+                track(samplers,channels,time,floatAccessor(binary,views,accessors,translation,2,"VEC3"),index+1,"translation");
+                track(samplers,channels,time,floatAccessor(binary,views,accessors,rotation,2,"VEC4"),index+1,"rotation");
+            }
+            clips.put(new JSONObject().put("name","Bone morph · "+(morph.name.isBlank()?"#"+(clips.length()+1):morph.name))
+                .put("samplers",samplers).put("channels",channels));
+        }
+        features.put("boneMorphPreviewCount",clips.length()).put("unsupportedMorphs",unsupportedMorphs-clips.length());
+        return clips;
+    }
     private JSONObject buildMotion(byte[] raw,boolean linear,JSONArray names,ByteArrayOutputStream binary,
                                    JSONArray views,JSONArray accessors,JSONObject features)throws Exception{
         NexusMmdMotion motion=NexusMmdMotion.read(raw);
@@ -608,7 +687,9 @@ final class NexusMmdPreview {
             .put("nonlinearDeform",nonlinearDeform).put("constraintsNotApplied",constrainedRig)
             .put("vertexMorphNames",morphNames).put("vertexGroupMorphs",vertexGroups).put("unsupportedMorphs",unsupportedMorphs)
             .put("physicsApplied",false).put("mmdShadingApplied",false);
-        JSONObject animation=motion==null?null:buildMotion(motion,skin!=null,morphNames,binary,views,accessors,features);
+        features.put("boneMorphPreviewCount",0);
+        JSONArray animations=motion!=null?new JSONArray().put(buildMotion(motion,skin!=null,morphNames,binary,views,accessors,features)):
+            skin!=null?buildBoneMorphClips(binary,views,accessors,features):new JSONArray();
         JSONObject root=new JSONObject().put("asset",new JSONObject().put("version","2.0").put("generator","Nexus MMD rendering representation"))
             .put("extras",new JSONObject().put("nexusMmd",features))
             .put("scene",0).put("scenes",new JSONArray().put(new JSONObject().put("nodes",sceneNodes)))
@@ -617,7 +698,7 @@ final class NexusMmdPreview {
             .put("buffers",new JSONArray().put(new JSONObject().put("byteLength",binary.size())))
             .put("bufferViews",views).put("accessors",accessors).put("materials",glMaterials);
         if(skin!=null)root.put("skins",new JSONArray().put(skin));
-        if(animation!=null)root.put("animations",new JSONArray().put(animation));
+        if(animations.length()>0)root.put("animations",animations);
         if(images.length()>0)root.put("images",images).put("textures",glTextures);
         byte[] json=root.toString().getBytes(StandardCharsets.UTF_8);
         int aligned=(json.length+3)&~3;

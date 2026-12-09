@@ -115,15 +115,18 @@ public class NexusMmdPreviewTest {
         for(int i=0;i<4;i++)b.putFloat(1);
         b.position(b.position()+28);b.put((byte)1);b.position(b.position()+20);
         b.put(new byte[]{-1,-1,0,1,0});text(b,"");b.putInt(3);
-        b.putInt(1);text(b,"root");text(b,"");
+        b.putInt(2);text(b,"root");text(b,"");
         b.putFloat(0).putFloat(0).putFloat(0).put((byte)-1).putInt(0).putShort((short)1).put((byte)-1);
-        b.putInt(5);
+        text(b,"child");text(b,"");
+        b.putFloat(0).putFloat(2).putFloat(0).put((byte)0).putInt(0).putShort((short)1).put((byte)-1);
+        b.putInt(6);
         // Group declared ahead of its child: 0.5 * (2 * vertex).
         morph(b,"outer",0,1);b.put((byte)firstTarget).putFloat(.5f);
         morph(b,"inner",0,1);b.put((byte)2).putFloat(2);
         morph(b,"vertex",1,1);b.put((byte)2).putFloat(.25f).putFloat(.5f).putFloat(.75f);
-        morph(b,"bone",2,1);b.put((byte)0);for(int i=0;i<7;i++)b.putFloat(i==6?1:0);
+        morph(b,"bone",2,1);b.put((byte)0).putFloat(1).putFloat(2).putFloat(3).putFloat(0).putFloat(.70710677f).putFloat(0).putFloat(.70710677f);
         morph(b,"mixed",0,2);b.put((byte)2).putFloat(1).put((byte)3).putFloat(1);
+        morph(b,"child pose",2,1);b.put((byte)1).putFloat(4).putFloat(0).putFloat(0).putFloat(0).putFloat(0).putFloat(0).putFloat(1);
         return Arrays.copyOf(b.array(),b.position());
     }
     @Test public void pmxNestedPureVertexGroupAppliesExactWeightsButMixedGroupIsNotProjected()throws Exception{
@@ -131,7 +134,8 @@ public class NexusMmdPreviewTest {
         NexusGltfAdmission.verify(result);
         JSONObject features=NexusMmdPreview.features(ByteBuffer.wrap(result));
         assertEquals(2,features.getInt("vertexGroupMorphs"));
-        assertEquals(2,features.getInt("unsupportedMorphs"));
+        assertEquals(1,features.getInt("unsupportedMorphs"));
+        assertEquals(2,features.getInt("boneMorphPreviewCount"));
         assertEquals(3,features.getJSONArray("vertexMorphNames").length());
         assertEquals("outer",features.getJSONArray("vertexMorphNames").getString(0));
         ByteBuffer b=ByteBuffer.wrap(result).order(ByteOrder.LITTLE_ENDIAN);b.position(12);
@@ -146,6 +150,38 @@ public class NexusMmdPreviewTest {
             assertEquals(.25f*scale,b.getFloat(start+offset),0f);
             assertEquals(.5f*scale,b.getFloat(start+offset+4),0f);
             assertEquals(-.75f*scale,b.getFloat(start+offset+8),0f);
+        }
+    }
+    @Test public void pmxDirectBoneMorphClipsContainAuthoredTransformsAndResetOtherJoints()throws Exception{
+        byte[] result=NexusMmdPreview.asGlb(pmxGroups(1),null);
+        NexusGltfAdmission.verify(result);
+        ByteBuffer b=ByteBuffer.wrap(result).order(ByteOrder.LITTLE_ENDIAN);b.position(12);
+        int length=b.getInt();b.getInt();byte[] json=new byte[length];b.get(json);b.getInt();b.getInt();int start=b.position();
+        JSONObject root=new JSONObject(new String(json,StandardCharsets.UTF_8));
+        JSONArray clips=root.getJSONArray("animations"),access=root.getJSONArray("accessors"),views=root.getJSONArray("bufferViews");
+        assertEquals(2,clips.length());
+        for(int i=0;i<2;i++){
+            JSONObject clip=clips.getJSONObject(i);
+            JSONArray channels=clip.getJSONArray("channels"),samplers=clip.getJSONArray("samplers");
+            assertEquals(4,channels.length());
+            for(int j=0;j<4;j++){
+                JSONObject target=channels.getJSONObject(j).getJSONObject("target");
+                JSONObject out=access.getJSONObject(samplers.getJSONObject(channels.getJSONObject(j).getInt("sampler")).getInt("output"));
+                int offset=start+views.getJSONObject(out.getInt("bufferView")).getInt("byteOffset");
+                assertEquals(2,out.getInt("count"));
+                int node=target.getInt("node");
+                if(target.getString("path").equals("translation")){
+                    assertEquals(0f,b.getFloat(offset),0);
+                    assertEquals(node==2?2f:0f,b.getFloat(offset+4),0);
+                    assertEquals(i==0&&node==1?1f:i==1&&node==2?4f:0f,b.getFloat(offset+12),0);
+                    assertEquals(node==2||i==0?2f:0f,b.getFloat(offset+16),0);
+                    assertEquals(i==0&&node==1?-3f:0f,b.getFloat(offset+20),0);
+                }else{
+                    assertEquals(1f,b.getFloat(offset+12),0);
+                    assertEquals(i==0&&node==1?-.70710677f:0f,b.getFloat(offset+20),.00001f);
+                    assertEquals(i==0&&node==1?.70710677f:1f,b.getFloat(offset+28),.00001f);
+                }
+            }
         }
     }
     @Test public void pmxGroupCyclesAndInvalidReferencesAreRejected()throws Exception{

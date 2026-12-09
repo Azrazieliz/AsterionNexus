@@ -229,7 +229,8 @@ class NexusGltfActivity : Activity() {
         val clip=if(motion!=null)" · VMD FK ${motion.optInt("boneTracks")} bone / ${motion.optInt("vertexMorphTracks")} morph tracks; ${motion.optInt("unappliedBoneTracks")+motion.optInt("unappliedMorphTracks")} unmatched or unsupported" else ""
         val groups=f.optInt("vertexGroupMorphs")
         val unsupported=f.optInt("unsupportedMorphs")
-        val morphState=if(morphAdmissionError)"vertex morph admission failed" else "${morph-groups} vertex / $groups pure vertex group morphs; $unsupported unapplied"
+        val boneMorphs=f.optInt("boneMorphPreviewCount")
+        val morphState=if(morphAdmissionError)"vertex morph admission failed" else "${morph-groups} vertex / $groups pure vertex group morphs / $boneMorphs individual bone morph previews; $unsupported unapplied"
         return "MMD · $rig · $morphState$clip · MMD constraints, physics and specialist shading not applied"
     }
     private fun showModel(buffer:ByteBuffer) {
@@ -342,6 +343,8 @@ class NexusGltfActivity : Activity() {
         val animator=v.animator
         val count=animator?.animationCount?:0
         if(count>0 && animator!=null) {
+            val boneMorphPreview=mmdFeatures?.optInt("boneMorphPreviewCount",0)?.let{it>0}==true
+            if(boneMorphPreview)playing=false
             val names=(0 until count).map { i -> animator.getAnimationName(i).takeIf{!it.isNullOrBlank()}?:"Animation ${i+1}" }
             val selector=Spinner(this)
             selector.adapter=ArrayAdapter(this,android.R.layout.simple_spinner_dropdown_item,names)
@@ -363,7 +366,7 @@ class NexusGltfActivity : Activity() {
             }
             overlay.addView(selector,LinearLayout.LayoutParams((148*density).toInt(),-2))
             seek=SeekBar(this).apply {
-                max=1000;contentDescription="Animation position"
+                max=1000;contentDescription=if(boneMorphPreview)"Selected bone morph weight" else "Animation position"
                 setOnSeekBarChangeListener(object:SeekBar.OnSeekBarChangeListener {
                     override fun onStartTrackingTouch(bar:SeekBar) {}
                     override fun onStopTrackingTouch(bar:SeekBar) {}
@@ -374,8 +377,11 @@ class NexusGltfActivity : Activity() {
             }
             overlay.addView(seek,LinearLayout.LayoutParams(0,-2,1f))
             overlay.addView(Button(this).apply{
-                text=if(playing)"Pause" else "Play"
-                setOnClickListener{playing=!playing;previous=0;text=if(playing)"Pause" else "Play"}
+                text=if(boneMorphPreview)"Reset pose" else if(playing)"Pause" else "Play"
+                setOnClickListener{
+                    if(boneMorphPreview){elapsed=0f;previous=0}
+                    else{playing=!playing;previous=0;text=if(playing)"Pause" else "Play"}
+                }
             },LinearLayout.LayoutParams(-2,-2))
             // Overlay is a child of the stage, not of its vertically weighted
             // parent: showing / hiding animation controls leaves surface size
