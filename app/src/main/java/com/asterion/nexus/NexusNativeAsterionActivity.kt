@@ -39,6 +39,7 @@ class NexusNativeAsterionActivity:Activity(){
     private lateinit var action:Button
     private lateinit var dependencyAction:Button
     private var dependencyUris:List<Uri> = emptyList()
+    private val sessionInputs=linkedSetOf<Uri>()
     private var displayedRevision:String?=null
     private var busy=false
     private var compute=false
@@ -107,13 +108,13 @@ class NexusNativeAsterionActivity:Activity(){
     }
 
     private fun releaseView(){
-        inputSelection=null;outputChoice=null
+        inputSelection=null;outputChoice=null;sessionInputs.clear()
         view?.close();view=null
         panel.removeAllViews()
     }
 
     private fun open(grant:NexusNativeTaskOptions.Admission?,expected:String?,durable:Boolean=false){
-        if(busy||disposed.get())return
+        if(busy||disposed.get()||inputSelection!=null||outputChoice!=null)return
         val dependencies=if(grant!=null)dependencyUris.toList()else emptyList()
         busy=true;action.isEnabled=false;dependencyAction.isEnabled=false;releaseView()
         status.text="Opening exact package revision…"
@@ -161,7 +162,11 @@ class NexusNativeAsterionActivity:Activity(){
                     .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                     .putExtra(Intent.EXTRA_ALLOW_MULTIPLE,multiple)
                 if(types.size>1)picker.putExtra(Intent.EXTRA_MIME_TYPES,types)
-                startActivityForResult(picker,mediaRequest)
+                try{startActivityForResult(picker,mediaRequest)}
+                catch(e:Exception){
+                    inputSelection=null
+                    status.text=e.message?:"No authorized original input picker"
+                }
             }
         }
         // The shared WP09 retained-result pane supplies the actual admitted
@@ -192,10 +197,16 @@ class NexusNativeAsterionActivity:Activity(){
             val choice=outputChoice;outputChoice=null
             if(resultCode!=RESULT_OK||choice==null||choice.surface!==view||busy||disposed.get())return
             val uri=data?.data
+            val flags=data?.flags?:0
+            val required=Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+            // Native export reopens the destination to verify the bytes.
+            // A write-only grant cannot complete that operation. Keep every
+            // source, cooperating file and selected original protected.
+            val protected=listOf(source)+dependencyUris+sessionInputs
             if(uri==null||uri.scheme!="content"||
-                data.flags and Intent.FLAG_GRANT_WRITE_URI_PERMISSION==0||
-                uri==source||uri in dependencyUris){
-                status.text="Export rejected: select a new explicitly writable document, not a source or dependency."
+                !NexusNativeOutputGrant.admitted(flags,required,NexusNativeOutputGrant.identity(this,uri),
+                    protected.map{NexusNativeOutputGrant.identity(this,it)})){
+                status.text="Export rejected: select a new readable and writable document, not an original or dependency."
                 return
             }
             // Never provide a path or write authorization to an original.
@@ -225,7 +236,10 @@ class NexusNativeAsterionActivity:Activity(){
                 if(uri?.scheme=="content")uris.add(uri)
             }}
             if(uris.isEmpty())data.data?.takeIf{it.scheme=="content"}?.let{uris.add(it)}
-            if(uris.isNotEmpty())selection.selected(uris)
+            if(uris.isNotEmpty()){
+                sessionInputs.addAll(uris)
+                selection.selected(uris)
+            }
             return
         }
         if(requestCode!=trustRequest||resultCode!=RESULT_OK||data?.data==null||busy)return

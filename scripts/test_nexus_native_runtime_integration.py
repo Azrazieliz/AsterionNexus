@@ -12,7 +12,9 @@ class NativeRuntimeIntegration(unittest.TestCase):
         self.assertIn("Intent.ACTION_CREATE_DOCUMENT", source)
         self.assertIn("choice.surface!==view", source)
         self.assertIn("Intent.FLAG_GRANT_WRITE_URI_PERMISSION", source)
-        self.assertIn("uri==source||uri in dependencyUris", source)
+        self.assertIn("val protected=listOf(source)+dependencyUris+sessionInputs", source)
+        self.assertIn("NexusNativeOutputGrant.admitted", source)
+        self.assertIn("Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION", source)
         self.assertIn("choice.selection.selected(uri)", source)
         self.assertIn("inputSelection=null;outputChoice=null", source)
 
