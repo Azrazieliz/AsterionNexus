@@ -124,11 +124,18 @@ object NexusCloudPublication {
                     // Scoped intake can share a content hash with an original
                     // previously published to another account. That receipt
                     // is not proof of publication to this account.
-                    val assigned=if(recordedUploadScope(item)!=null)
-                        queue.hasPublicationObligation(uri.toString(),scope,category(item),item.displayName)
-                    else if(independentEdition(item))queue.publicationScopes(uri.toString(),category(item),item.displayName).isNotEmpty()
-                    else queue.hasAnyPublication(uri.toString())
-                    if(!assigned)withArtworkIntakeLock(context){queue.enqueueScoped(category(item),item.displayName,uri,scope)}
+                    withArtworkIntakeLock(context){
+                        // Check and reserve under the same intake lock used
+                        // by an editor or extraction finishing concurrently.
+                        val assigned=if(recordedUploadScope(item)!=null)
+                            queue.hasPublicationObligation(uri.toString(),scope,category(item),item.displayName)
+                        else if(independentEdition(item))queue.publicationScopes(uri.toString(),category(item),item.displayName).isNotEmpty()
+                        else queue.hasAnyPublication(uri.toString())
+                        if(!assigned){
+                            val current=targetUploadScope(context,item)
+                            if(current==scope)queue.enqueueScoped(category(item),item.displayName,uri,scope)
+                        }
+                    }
                 }
                 if(page.size<200)break
                 offset+=page.size

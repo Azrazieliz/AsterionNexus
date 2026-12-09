@@ -63,13 +63,24 @@ final class NexusArchiveRecovery {
     static int run(Context app,NexusRegistry.Item original,AtomicBoolean stop,IntConsumer progress)throws Exception{
         require(original.sha256.matches("[0-9a-f]{64}")&&original.length>0,"Archive identity unavailable");
         File root=new File(app.getFilesDir(),"nexus-extractions").getCanonicalFile();
-        require(root.isDirectory()||root.mkdirs(),"Extraction directory unavailable");
+        require(root.isDirectory()||root.mkdirs()||root.isDirectory(),"Extraction directory unavailable");
         String job="nexus-zip-extraction-v1:"+original.sha256;
         File stage=new File(root,original.sha256+".members");
-        require(stage.getCanonicalFile().equals(stage)&&(stage.isDirectory()||stage.mkdirs()),"Member stage unavailable");
+        require(stage.getCanonicalFile().equals(stage)&&(stage.isDirectory()||stage.mkdirs()||stage.isDirectory()),"Member stage unavailable");
         AtomicFile receipt=new AtomicFile(new File(root,original.sha256+".json"));
         try(RandomAccessFile lock=new RandomAccessFile(new File(root,original.sha256+".lock"),"rw");
             java.nio.channels.FileLock lease=lock.getChannel().lock()){
+            // Only a dead lease holder can have left these uncommitted
+            // decompression files. Committed member files are never reaped.
+            File[] leftovers=stage.listFiles();
+            if(leftovers!=null)for(File scratch:leftovers){
+                if(!scratch.getName().startsWith("scratch-")||!Files.isDirectory(scratch.toPath(),LinkOption.NOFOLLOW_LINKS))continue;
+                File[] children=scratch.listFiles();
+                if(children!=null)for(File child:children)
+                    if(child.getName().startsWith("entry-")&&child.getName().endsWith(".part")&&
+                        Files.isRegularFile(child.toPath(),LinkOption.NOFOLLOW_LINKS))child.delete();
+                scratch.delete();
+            }
             return runLocked(app,original,stop,progress,job,root,stage,receipt);
         }
     }

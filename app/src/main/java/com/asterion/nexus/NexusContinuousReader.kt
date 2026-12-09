@@ -56,7 +56,7 @@ import kotlinx.coroutines.sync.withPermit
 /** Virtualized native scrolling with one shared bounded page decoder. */
 internal class NexusContinuousReader(
     context: Context,
-    count: Int,
+    private val count: Int,
     initial: Int,
     initialOffset: Int,
     initialFraction:Double,
