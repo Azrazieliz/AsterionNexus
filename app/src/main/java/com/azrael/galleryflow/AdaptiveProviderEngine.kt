@@ -208,13 +208,21 @@ internal class AdaptiveProviderEngine(
             return null
         }
         val listingSelector = saved.firstOrNull()?.listingSelector
-        val corroborating = if (listingSelector == null) null else {
-            val listing = availablePage(root)
-            if(listing==null)null else{
+        // Corroboration is optional for an already fully verified selected
+        // album. A temporary publisher denial on a different listing/detail
+        // must not erase the selected album or become a global procedure.
+        fun corroborates(candidate:AdaptiveRecipe):Boolean{
+            if(listingSelector==null)return true
+            return try{
+                val listing=availablePage(root)?:return false
                 val entries=cards(listing,listingSelector).ifEmpty{
                     evidence.rendered(listing.location())?.let{cards(it,listingSelector)}.orEmpty()
                 }
-                entries.firstOrNull{it.url!=page.location()}?.let{detailPage(it.url)}
+                val other=entries.firstOrNull{it.url!=page.location()}?.let{detailPage(it.url)}?:return false
+                findVerified(other,candidate,completeSelection=true)!=null
+            }catch(e:HttpStatusException){
+                if(Thread.currentThread().isInterrupted)throw SyncCancelledException()
+                false
             }
         }
         for (raw in candidateRules(page).filter(::allowed)) {
@@ -229,9 +237,7 @@ internal class AdaptiveProviderEngine(
             // of a replacement procedure to the persistent provider bank.
             val recipe=candidate.copy(listingSelector=listingSelector)
             val album=complete(recipe)?:continue
-            val promoted=listingSelector==null||corroborating!=null&&
-                findVerified(corroborating,candidate,completeSelection=true)!=null
-            return album.copy(promoteRecipe=promoted)
+            return album.copy(promoteRecipe=corroborates(candidate))
         }
         mismatch?.let { throw it }
         return null

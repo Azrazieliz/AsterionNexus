@@ -63,6 +63,19 @@ class AdaptiveProviderEngineTest {
             engine.album(root,first,listOf(initial.recipe),allowRepair=false).originals.single().candidate.url)
     }
 
+    @Test fun selectedCompleteAlbumDoesNotDependOnUnrelatedUnavailableListing(){
+        evidence.layout("grid","shots","/originals")
+        val initial=engine.catalog(root,emptyList())
+        evidence.pages[second]="""<main><article id="new"><a rel="original" href="/published/second.jpg">Original</a></article></main>"""
+        evidence.errors[root]=403
+        val selected=engine.album(root,second,listOf(initial.recipe))
+        assertEquals("${root}published/second.jpg",selected.originals.single().candidate.url)
+        assertFalse(selected.promoteRecipe)
+        // Denial of the selected page itself must still propagate.
+        evidence.errors[second]=403
+        assertThrows(HttpStatusException::class.java){engine.album(root,second,listOf(initial.recipe))}
+    }
+
     @Test fun cataloguePreservesRealPreviewWithoutPromotingItToOriginal() {
         evidence.layout("grid", "shots", "/originals")
         evidence.pages[root] = """
@@ -370,6 +383,7 @@ class AdaptiveProviderEngineTest {
 
     private inner class Publisher : AdaptiveEvidence {
         val pages = mutableMapOf<String, String>()
+        val errors = mutableMapOf<String, Int>()
         val invalid = mutableSetOf<String>()
         val requests = mutableListOf<String>()
         val probed = mutableListOf<String>()
@@ -396,10 +410,13 @@ class AdaptiveProviderEngineTest {
             </section></main>
         """
 
-        override fun page(address: String) = Jsoup.parse(
-            pages[address]?.also { requests += address } ?: throw HttpStatusException(404, "Missing sample"),
-            address
-        )
+        override fun page(address: String):org.jsoup.nodes.Document{
+            errors[address]?.let{throw HttpStatusException(it,"Publisher fixture unavailable")}
+            return Jsoup.parse(
+                pages[address]?.also { requests += address } ?: throw HttpStatusException(404, "Missing sample"),
+                address
+            )
+        }
 
         override fun rendered(address: String) = renderedPages[address]?.let {
             renderRequests += address
