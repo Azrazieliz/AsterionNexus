@@ -109,7 +109,7 @@ internal class NexusOfficeDraft private constructor(
         val last=old?.optString("lastSaved")?.takeIf{hashPattern.matches(it)}
         val existing=old?.optJSONObject("prepared")
         val candidate=if(existing!=null){
-            require(equal(old.optJSONObject("draft"),snapshot)){"Prepared copy belongs to different staged edits"}
+            require(equal(old?.optJSONObject("draft"),snapshot)){"Prepared copy belongs to different staged edits"}
             prepared(existing)
         }else{
             write(snapshot,null,last)

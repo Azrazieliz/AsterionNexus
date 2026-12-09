@@ -61,7 +61,8 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
             @Override public void handleOnBackPressed(){closeReaderMetadata();}
         };
     private PopupMenu activeReaderMenu;
-    private int restoredPage=-1,restoredLayout=-1;
+    private int restoredPage=-1,restoredLayout=-1,restoredRasterAnchor=-1,restoredRasterOffset=0,restoredMode=-1;
+    private double restoredRasterFraction=-1;
     private boolean restoredSession;
     private double restoredTextFraction=-1;
     private boolean boundaryGesture,boundaryStart,boundaryEnd;
@@ -143,6 +144,10 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
             restoredPage=saved.getInt("displayed-page",-1);
             restoredLayout=saved.getInt("reader-layout",-1);
             restoredTextFraction=saved.getDouble("text-fraction",-1);
+            restoredRasterAnchor=saved.getInt("raster-anchor",-1);
+            restoredRasterOffset=saved.getInt("raster-offset",0);
+            restoredRasterFraction=saved.getDouble("raster-fraction",-1);
+            restoredMode=saved.getInt("reader-mode",-1);
             restoredRevision=saved.getString("reader-revision");
         }
         source=getIntent().getData();
@@ -430,10 +435,21 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
         super.onSaveInstanceState(state);
         state.putInt("displayed-page",current);
         state.putInt("reader-layout",layoutMode);
+        state.putInt("reader-mode",mode);
         String revision=cloudRevision!=null?cloudRevision:deviceRevision!=null?deviceRevision.identity():canonicalSha;
-        if(revision!=null)state.putString("reader-revision",revision);
-        if(web!=null&&web.getVisibility()==View.VISIBLE&&current==requestedPage)
-            state.putDouble("text-fraction",fraction());
+        if(revision!=null){
+            state.putString("reader-revision",revision);
+            if(continuous!=null){
+                NexusContinuousReader.Anchor anchor=continuous.readingAnchor();
+                if(anchor!=null){
+                    state.putInt("raster-anchor",anchor.getIndex());
+                    state.putInt("raster-offset",anchor.getOffset());
+                    state.putDouble("raster-fraction",anchor.getFraction());
+                }
+            }else if(web!=null&&web.getVisibility()==View.VISIBLE&&current==requestedPage&&
+                htmlGeneration==renderGeneration&&!renderFailed&&restoreGeneration<0)
+                state.putDouble("text-fraction",fraction());
+        }
     }
     private void startInitialization(){
         if(initializing||ready||readerClosed)return;
@@ -610,23 +626,23 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
             if(count<=0)throw new IOException("No readable pages in this source");
             int saved=(scopedCloud&&cloudRevision==null)||(canonicalSha==null&&!scopedCloud&&deviceRevision==null)?
                 0:getPreferences(Context.MODE_PRIVATE).getInt(sourceKey,0);
-            if(cloudRevision!=null){
+            if(cloudRevision!=null&&mode!=5&&mode!=7){
                 long retained=new NexusRegistry(this).cloudPosition(source,cloudRevision,false);
                 if(retained>=0&&retained<Integer.MAX_VALUE)saved=(int)retained;
             }
-            if(deviceRevision!=null){
+            if(deviceRevision!=null&&mode!=5&&mode!=7){
                 long retained=new NexusRegistry(this).devicePosition(source,deviceRevision.identity(),false);
                 saved=retained>=0&&retained<Integer.MAX_VALUE?(int)retained:0;
             }
             NexusRegistry.Bookmark bookmark=null;
             int canonical=-1;
-            if(canonicalSha!=null){
+            if(canonicalSha!=null&&mode!=5&&mode!=7){
                 NexusRegistry registry=new NexusRegistry(this);
                 canonical=registry.readingPosition(canonicalSha);
                 if(canonical>=0)saved=canonical;
                 else bookmark=registry.bookmark(canonicalSha);
             }
-            int requested=restoredSession?(restoredRevision!=null?restoredPage:-1):getIntent().getIntExtra("chapter",-1);
+            int requested=restoredSession?(restoredRevision!=null&&(restoredMode<0||restoredMode==mode)?restoredPage:-1):getIntent().getIntExtra("chapter",-1);
             if((scopedCloud&&cloudRevision==null)||(canonicalSha==null&&!scopedCloud&&deviceRevision==null))requested=-1;
             if(cloudRevision!=null){
                 var currentBinding=NexusPlaybackHistory.bind(getApplicationContext(),
@@ -642,13 +658,16 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
                 initializing=false;ready=true;
                 textScale=Math.max(80,Math.min(180,getPreferences(Context.MODE_PRIVATE).getInt(sourceKey+":text-scale",100)));
                 web.getSettings().setTextZoom(textScale);
-                int savedLayout=!supportsContinuous()?0:restoredLayout>=0?restoredLayout:
+                boolean bound=canonicalSha!=null||cloudRevision!=null||deviceRevision!=null;
+                boolean restoredBound=bound&&restoredRevision!=null&&(restoredMode<0||restoredMode==mode);
+                int savedLayout=!supportsContinuous()?0:restoredBound&&restoredLayout>=0?restoredLayout:
                     getPreferences(Context.MODE_PRIVATE).getInt(sourceKey+":layout",1);
                 layoutMode=NexusReaderPagePolicy.restoreLayout(savedLayout,landscape());
                 var preferences=getPreferences(Context.MODE_PRIVATE);
-                boolean samePosition=(canonicalSha!=null||cloudRevision!=null||deviceRevision!=null)&&initial==preferences.getInt(sourceKey+":scroll-page",-1)&&
+                boolean samePosition=bound&&initial==preferences.getInt(sourceKey+":scroll-page",-1)&&
+                    preferences.getInt(sourceKey+":scroll-mode",mode)==mode&&
                     (mode==0||layoutMode==preferences.getInt(sourceKey+":scroll-layout",-1));
-                if(restoredSession&&restoredRevision!=null&&restoredPage==initial&&restoredTextFraction>=0&&!rasterMode()){
+                if(restoredSession&&restoredBound&&restoredPage==initial&&restoredTextFraction>=0&&!rasterMode()){
                     restoreChapter=initial;restoreFraction=restoredTextFraction;
                 }else if(useBookmark){restoreChapter=initial;restoreFraction=initialBookmark.fraction;}
                 else if(!rasterContinuous()&&samePosition){
@@ -657,9 +676,13 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
                 updateLayoutControls();
                 if(rasterContinuous()){
                     requestedPage=initial;position.setText("Opening page "+(initial+1)+" / "+count);
-                    int anchor=samePosition?preferences.getInt(sourceKey+":scroll-anchor",initial):initial;
-                    openContinuous(samePosition?preferences.getInt(sourceKey+":scroll-offset",0):0,
-                        Math.max(0,Math.min(count-1,anchor)));
+                    boolean exactInstance=restoredBound&&restoredPage==initial&&restoredRasterAnchor>=0&&
+                        restoredLayout==layoutMode;
+                    int anchor=exactInstance?restoredRasterAnchor:samePosition?preferences.getInt(sourceKey+":scroll-anchor",initial):initial;
+                    int offset=exactInstance?restoredRasterOffset:samePosition?preferences.getInt(sourceKey+":scroll-offset",0):0;
+                    double relative=exactInstance?restoredRasterFraction:samePosition?preferences.getFloat(sourceKey+":raster-fraction",-1f):-1;
+                    if(anchor<0||anchor>=count){anchor=initial;offset=0;relative=-1;}
+                    openContinuous(offset,anchor,relative);
                 }
                 else display(initial);
             });
@@ -750,7 +773,8 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
         String label=mode==0&&book!=null?book.chapterTitle(index):
             mode==7&&spreadsheet!=null?spreadsheet.label(index):"";
         position.setText((index+1)+" / "+count+(label.isBlank()?"":" · "+label));
-        getPreferences(Context.MODE_PRIVATE).edit().putInt(sourceKey,current).apply();
+        if(canonicalSha!=null||cloudRevision!=null||deviceRevision!=null)
+            getPreferences(Context.MODE_PRIVATE).edit().putInt(sourceKey,current).apply();
         if(pendingProgress!=null)progressHandler.removeCallbacks(pendingProgress);
         pendingProgress=()->{pendingProgress=null;persistReadingPosition();};
         progressHandler.postDelayed(pendingProgress,700L);
@@ -882,12 +906,13 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
     }
 
     private void openContinuous(int offset){openContinuous(offset,Math.max(0,current>=0?current:requestedPage));}
-    private void openContinuous(int offset,int anchor){
+    private void openContinuous(int offset,int anchor){openContinuous(offset,anchor,-1);}
+    private void openContinuous(int offset,int anchor,double relative){
         closeContinuous();
         image.setVisibility(View.GONE);
         web.stopLoading();web.setVisibility(View.GONE);
         final boolean horizontal=layoutMode==2;
-        NexusContinuousReader reader=new NexusContinuousReader(this,count,anchor,Math.max(0,offset),horizontal,
+        NexusContinuousReader reader=new NexusContinuousReader(this,count,anchor,Math.max(0,offset),relative,horizontal,
             (index,viewport)->decodePage(index,viewport,horizontal),
             (index,viewport)->cachedPage(index,viewport,horizontal),
             index->pageAspects.getOrDefault(index,0f),
@@ -920,7 +945,8 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
             // Preserve the last genuinely read offset if the next chapter
             // fails or the activity closes while its content is still pending.
             getPreferences(Context.MODE_PRIVATE).edit().putInt(sourceKey+":scroll-page",current)
-                .putInt(sourceKey+":scroll-layout",layoutMode).putFloat(sourceKey+":scroll-fraction",(float)fraction()).apply();
+                .putInt(sourceKey+":scroll-layout",layoutMode).putInt(sourceKey+":scroll-mode",mode)
+                .putFloat(sourceKey+":scroll-fraction",(float)fraction()).remove(sourceKey+":raster-fraction").apply();
         }
         requestedPage=requested;renderFailed=false;
         opening.setVisibility(View.VISIBLE);
@@ -1065,14 +1091,19 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
     @Override protected void onPause(){
         if(pendingProgress!=null){progressHandler.removeCallbacks(pendingProgress);pendingProgress=null;}
         persistReadingPosition();
-        if(count>0&&current>=0&&sourceKey!=null){
-            var editor=getPreferences(Context.MODE_PRIVATE).edit().putInt(sourceKey+":scroll-page",current)
-                .putInt(sourceKey+":scroll-layout",layoutMode);
-            if(continuous!=null&&continuous.hasDisplayed(current))editor.putInt(sourceKey+":scroll-offset",continuous.scrollOffset())
-                .putInt(sourceKey+":scroll-anchor",continuous.scrollAnchor());
-            else if(continuous!=null)editor.putInt(sourceKey+":scroll-offset",0).putInt(sourceKey+":scroll-anchor",current);
-            else if(requestedPage==current&&!renderFailed&&restoreGeneration<0)editor.putFloat(sourceKey+":scroll-fraction",(float)fraction());
-            editor.apply();
+        if(count>0&&current>=0&&sourceKey!=null&&(canonicalSha!=null||cloudRevision!=null||deviceRevision!=null)){
+            if(continuous!=null){
+                NexusContinuousReader.Anchor anchor=continuous.readingAnchor();
+                if(anchor!=null)getPreferences(Context.MODE_PRIVATE).edit().putInt(sourceKey+":scroll-page",current)
+                    .putInt(sourceKey+":scroll-layout",layoutMode).putInt(sourceKey+":scroll-mode",mode)
+                    .putInt(sourceKey+":scroll-offset",anchor.getOffset()).putInt(sourceKey+":scroll-anchor",anchor.getIndex())
+                    .putFloat(sourceKey+":raster-fraction",(float)anchor.getFraction()).apply();
+            }else if(requestedPage==current&&!renderFailed&&restoreGeneration<0&&
+                web.getVisibility()==View.VISIBLE&&htmlGeneration==renderGeneration){
+                getPreferences(Context.MODE_PRIVATE).edit().putInt(sourceKey+":scroll-page",current)
+                    .putInt(sourceKey+":scroll-layout",layoutMode).putInt(sourceKey+":scroll-mode",mode)
+                    .putFloat(sourceKey+":scroll-fraction",(float)fraction()).remove(sourceKey+":raster-fraction").apply();
+            }
         }
         super.onPause();
     }

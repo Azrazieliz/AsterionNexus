@@ -45,4 +45,10 @@ public class NexusReaderPagePolicyTest {
         assertTrue((long)huge[0]*huge[1]<=6_000_000L);
         assertTrue(Math.max(huge[0],huge[1])<=4096);
     }
+    @org.junit.Test public void normalizedContinuousAnchorSurvivesViewportChange(){
+        org.junit.Assert.assertEquals(0.25,NexusReaderPagePolicy.anchorFraction(300,1200),0.00001);
+        org.junit.Assert.assertEquals(500,NexusReaderPagePolicy.anchorOffset(0.25,2000));
+        org.junit.Assert.assertEquals(0,NexusReaderPagePolicy.anchorOffset(Double.NaN,2000));
+        org.junit.Assert.assertEquals(1999,NexusReaderPagePolicy.anchorOffset(1.0,2000));
+    }
 }

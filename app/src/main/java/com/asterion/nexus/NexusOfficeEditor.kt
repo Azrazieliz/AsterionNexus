@@ -137,7 +137,11 @@ internal object NexusOfficeEditor {
                 require(canonical==null||canonical==document.sourceHash){"Selected original hash changed"}
                 val opened=NexusOfficeDraft.open(File(activity.noBackupFilesDir,"nexus-office-drafts"),
                     original.toString(),document.sourceHash,kind)
-                opened.snapshot?.let{changes(it,document);it.optJSONObject("selected")?.let{p->document.checkAddress(position(p))}}
+                opened.snapshot?.let{
+                    changes(it,document);it.optJSONObject("selected")?.let{p->document.checkAddress(position(p))}
+                    field(it.getJSONObject("raw"))
+                    require(!opened.prepared||it.optJSONObject("selected")!=null)
+                }
                 document to opened
             }
             activity.runOnUiThread {
@@ -231,13 +235,13 @@ internal object NexusOfficeEditor {
         val closed=AtomicBoolean(false)
         fun drain(){
             if(!draining.compareAndSet(false,true))return
-            writer.execute{
+            try{writer.execute{
                 try{
                     while(true){
                         val next=latest.getAndSet(null)?:break
                         val result=runCatching{opened.session.retain(next)}
                         activity.runOnUiThread{
-                            if(!closed.get()&&dialog.isShowing&&!activity.isDestroyed){
+                            if(!closed.get()&&dialog.isShowing&&!activity.isDestroyed&&latest.get()==null){
                                 retention.text=result.fold({"Draft retained"},{"Draft not retained: "+(it.message?:"Write failed")})
                             }
                         }
@@ -246,7 +250,7 @@ internal object NexusOfficeEditor {
                     draining.set(false)
                     if(latest.get()!=null&&!writer.isShutdown)drain()
                 }
-            }
+            }}catch(rejected:java.util.concurrent.RejectedExecutionException){draining.set(false)}
         }
         dialog.setOnDismissListener{
             closed.set(true)
@@ -454,7 +458,7 @@ internal object NexusOfficeEditor {
             controls()
             save.setOnClickListener{
                 val point=selected
-                if(point==null||runCatching{selection()}.getOrNull()!=point){status.text="Open the selected field before saving";return@setOnClickListener}
+                if(point==null||(!prepared&&runCatching{selection()}.getOrNull()!=point)){status.text="Open the selected field before saving";return@setOnClickListener}
                 if(!prepared&&!stage())return@setOnClickListener
                 if(pending.isEmpty()){status.text="No changes to save";return@setOnClickListener}
                 val changes=pending.toMap()

@@ -31,6 +31,15 @@ final class NexusReaderPagePolicy {
         int h=Math.max(1,(int)Math.floor(height*scale));
         return new int[]{w,h};
     }
+    /** A continuous reading anchor is expressed in actual page extent, not
+     * screen pixels from a previous orientation or viewport. */
+    static double anchorFraction(int offset,int extent){
+        return extent<=0?0:Math.max(0,Math.min(1,offset/(double)extent));
+    }
+    static int anchorOffset(double fraction,int extent){
+        if(!Double.isFinite(fraction)||extent<=0)return 0;
+        return (int)Math.min(extent-1,Math.max(0,Math.round(Math.max(0,Math.min(1,fraction))*extent)));
+    }
     static int tapDelta(float x,float width){
         if(!Float.isFinite(x)||!Float.isFinite(width)||width<=0)return 0;
         float fraction=x/width;
