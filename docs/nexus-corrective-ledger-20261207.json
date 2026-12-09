@@ -2626,8 +2626,7 @@
       "files": [
         "app/src/main/java/com/asterion/nexus/NexusCorpusInventory.kt",
         "app/src/main/java/com/asterion/nexus/NexusLibraryInventory.kt",
-        "app/src/main/java/com/asterion/nexus/NexusInventoryFactReuse.kt",
-        "app/src/main/java/com/asterion/nexus/NexusInventoryReconciliation.kt"
+        "app/src/main/java/com/asterion/nexus/NexusInventoryFactReuse.kt"
       ],
       "tests": [
         "app/src/androidTest/java/com/asterion/nexus/NexusCorpusInteropSimulation.kt"
