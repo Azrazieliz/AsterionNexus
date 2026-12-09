@@ -39,7 +39,7 @@ internal object NexusDevicePreviews {
         val kind=kind(name,mime)?:return null
         val initial=observed(c,uri,bytes,modified)
         if(initial==null){
-            if(durable)throw IOException("Provider has no retained size/time revision")
+            if(durable)throw NexusCorpusProtocol.Denied("UNSUPPORTED","Provider has no retained size/time revision")
             return c.contentResolver.loadThumbnail(uri,Size(512,640),null)
         }
         val cacheKey=key(uri.toString(),initial.identity(),kind)
@@ -75,6 +75,7 @@ internal object NexusDevicePreviews {
      * document. Re-open only the exact registered tree and observed revision. */
     fun prepare(c:Context,s:NexusCorpusConsent.Scope,e:NexusCorpusInventory.Entry):Boolean{
         if(kind(e.name,e.mime)==null)return false
+        P.require(e.bytes>=0&&e.modified>0,"UNSUPPORTED","Provider exposes no stable metadata revision for persistent previews")
         val actual=NexusCorpusDevice.stat(c,s.root,e.path)
         P.require(!actual.directory&&NexusCorpusDevice.revision(s.root,actual)==e.revision&&actual.name==e.name,
             "STALE","Device document changed since inventory observation")

@@ -20,10 +20,10 @@ internal object NexusLibraryInventory {
             val known=(0 until rows.length()).map{rows.getJSONObject(it).getString("collectionId")}.toSet()
             // Recover existing request keys instead of silently abandoning
             // interrupted inventories. New connections get independent rows.
-            for(source in sources)if(source.id !in known)rows.put(row(source))
+            for(source in sources)if(source.id !in known)rows.put(adopt(c,owner,source))
             save(c,current)
         }else{
-            save(c,JSONObject().put("sources",JSONArray(sources.map{row(it)})))
+            save(c,JSONObject().put("sources",JSONArray(sources.map{adopt(c,owner,it)})))
         }
         startMissing(c)
     }
@@ -48,7 +48,7 @@ internal object NexusLibraryInventory {
         history.put(JSONObject().put("inventoryId",oldId).put("key",prior.getString("key")))
         rows.put(index,row(source).put("history",history))
         save(c,run)
-        startMissing(c)
+        startMissing(c,collection)
     }
     /** Explicit single device observation, with the operation key retained
      * before scheduling. No other source is enumerated by this action. */
@@ -61,7 +61,15 @@ internal object NexusLibraryInventory {
         val index=(0 until rows.length()).firstOrNull{rows.getJSONObject(it).getString("collectionId")==collection}
         val prior=index?.let{rows.getJSONObject(it)}
         if(prior!=null&&!prior.has("inventoryId")){
-            startMissing(c);return
+            val recovered=NexusCorpusInventory.findObservationByKey(c,owner,collection,prior.getString("key"))
+            if(recovered!=null){
+                prior.put("inventoryId",recovered.id);save(c,run)
+                if(recovered.state in setOf("PENDING","SCANNING")){
+                    startMissing(c,collection);return
+                }
+            }
+            // If no journal exists, the failed request is historical only;
+            // this explicit new selection can proceed with a fresh key.
         }
         val baseline=if(folder!=null)NexusCorpusInventory.latestDeviceBaseline(c,owner,collection)
             ?:throw IllegalStateException("Observe the whole device tree once to establish directory membership") else null
@@ -72,12 +80,12 @@ internal object NexusLibraryInventory {
         }
         val next=row(source)
         val history=prior?.optJSONArray("history")?:JSONArray()
-        if(current!=null)history.put(JSONObject().put("inventoryId",current).put("key",prior!!.getString("key")))
+        if(prior!=null)history.put(JSONObject().put("inventoryId",current?:JSONObject.NULL).put("key",prior.getString("key")).put("error",prior.optString("error")))
         next.put("history",history)
         if(baseline!=null)next.put("deviceRefresh",JSONObject().put("baseline",baseline).put("target",folder))
         if(index==null)rows.put(next)else rows.put(index,next)
         save(c,run)
-        startMissing(c)
+        startMissing(c,collection)
         val result=load(c)!!.getJSONArray("sources")
         val actual=(0 until result.length()).map{result.getJSONObject(it)}.first{it.getString("collectionId")==collection}
         require(actual.has("inventoryId")){actual.optString("error","Device observation unavailable")}
@@ -85,14 +93,19 @@ internal object NexusLibraryInventory {
     private fun row(source:NexusCorpusConsent.Scope)=JSONObject().put("collectionId",source.id)
         .put("sourceLabel",when(source.kind){"registry-all"->"Registered originals";"terabox"->"TeraBox "+source.id.take(8);else->"Device tree "+source.id.take(8)})
         .put("key",UUID.randomUUID().toString())
+    private fun adopt(c:Context,owner:NexusPartnerBridge.Partner,source:NexusCorpusConsent.Scope):JSONObject{
+        val retained=NexusCorpusInventory.latestRetainedObservation(c,owner,source.id)
+        return row(source).apply{if(retained!=null){put("inventoryId",retained.id);put("key",retained.key)}}
+    }
     private fun load(c:Context)=prefs(c).getString("run",null)?.let{JSONObject(it)}
     private fun save(c:Context,j:JSONObject){check(prefs(c).edit().putString("run",j.toString()).commit())}
-    private fun startMissing(c:Context){
+    private fun startMissing(c:Context,only:String?=null){
         val run=load(c)?:return
         val owner=NexusPartnerBridge.embeddedOwner(c)
         val rows=run.getJSONArray("sources")
         for(i in 0 until rows.length()){
             val row=rows.getJSONObject(i)
+            if(only!=null&&row.getString("collectionId")!=only)continue
             if(row.has("inventoryId")){
                 // Recover a request retained before JobScheduler accepted it.
                 try{NexusCorpusInventory.status(c,owner,row.getString("inventoryId"));row.remove("error")}
@@ -115,17 +128,19 @@ internal object NexusLibraryInventory {
      * preparation. A historical expired or changed inventory never becomes
      * a silently refreshed native population. */
     @Synchronized fun preparedObservation(c:Context,collection:String):Pair<String,List<String>>?{
-        val run=load(c)?:return null
-        val rows=run.getJSONArray("sources")
-        val row=(0 until rows.length()).map{rows.getJSONObject(it)}.firstOrNull{it.getString("collectionId")==collection}?:return null
-        require(row.has("inventoryId")){"Complete the retained source inventory first"}
         val owner=NexusPartnerBridge.embeddedOwner(c)
-        val report=NexusCorpusInventory.report(c,owner,row.getString("inventoryId"))
+        val rows=load(c)?.getJSONArray("sources")
+        val row=rows?.let{a->(0 until a.length()).map{a.getJSONObject(it)}.firstOrNull{it.getString("collectionId")==collection}}
+        val retained=if(row==null)NexusCorpusInventory.latestRetainedObservation(c,owner,collection)?:return null else null
+        val id=row?.optString("inventoryId")?.takeIf{it.isNotBlank()}?:retained?.id
+            ?:throw IllegalStateException("Complete the retained source inventory first")
+        val key=row?.getString("key")?:retained!!.key
+        val report=NexusCorpusInventory.report(c,owner,id)
         require(report.getJSONObject("inventory").getString("state")=="READY"){"Complete or recover source enumeration first"}
         val dimensions=report.getJSONObject("dimensions").getJSONObject("mime")
         val types=dimensions.keys().asSequence().filter{it.matches(Regex("[a-zA-Z0-9.+-]+/[a-zA-Z0-9.+-]+"))}
             .map{it.substringBefore('/')+"/*"}.distinct().sorted().toList()
-        return row.getString("key") to types
+        return key to types
     }
     @Synchronized fun reconciliation(c:Context):JSONObject?{
         val run=load(c)?:return null

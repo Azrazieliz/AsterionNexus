@@ -55,11 +55,12 @@ internal object NexusRetainedLibraryQuery{
         authorize(c,result);return result
     }
     private fun authorize(c:Context,pin:Pin){
-        require(pin.digest==pin(pin.filter,pin.sources).digest){"Retained query was altered"}
+        require(pin.digest==NexusRetainedLibraryQuery.pin(pin.filter,pin.sources).digest){"Retained query was altered"}
         val current=NexusCorpusConsent.scopes(c,NexusPartnerBridge.embeddedOwner(c))
         P.require(current.map{it.id}.toSet()==pin.sources.map{it.collection}.toSet()&&
             pin.sources.all{source->current.any{it.id==source.collection&&it.kind==source.kind&&it.root==source.root}},
             "REVOKED","Authorized Library sources changed; reopen the query")
+        NexusCorpusInventory.validateRetainedQuerySources(c,NexusPartnerBridge.embeddedOwner(c),pin.sources)
     }
     fun page(c:Context,pin:Pin,cursor:Cursor?,limit:Int=64):Page{
         require(limit in 1..128)

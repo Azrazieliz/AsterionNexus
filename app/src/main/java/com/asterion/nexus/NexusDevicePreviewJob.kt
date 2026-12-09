@@ -20,6 +20,8 @@ import java.util.concurrent.Future
  * Explicit refresh creates a new observation, not a silent replacement. */
 internal object NexusDevicePreviewPreparation{
     private const val JOB=9564
+    private const val NEXT_JOB=9565
+    private const val WATCHDOG=9566
     private val P=NexusCorpusProtocol
     private class Db(c:Context):SQLiteOpenHelper(c.applicationContext,"nexus-device-preview-v1.sqlite",null,1){
         override fun onConfigure(db:SQLiteDatabase){db.setForeignKeyConstraintsEnabled(true)}
@@ -63,18 +65,24 @@ internal object NexusDevicePreviewPreparation{
         }
         wake(c,1000L)
     }
-    private fun wake(c:Context,delay:Long){
+    @Synchronized private fun wake(c:Context,delay:Long,finished:Int=-1){
         val scheduler=c.getSystemService(JobScheduler::class.java)
-        val due=Db(c).use{h->h.readableDatabase.rawQuery("SELECT MIN(next_at) FROM work WHERE enabled=1 AND state NOT IN ('prepared','source changed','revoked')",null).use{if(it.moveToFirst()&&!it.isNull(0))it.getLong(0)else null}}
-        if(due==null)return
-        // Schedule only an idle job; a running activation's completion or
-        // system retry owns its next wake.
-        if(scheduler.getPendingJob(JOB)!=null)return
-        check(scheduler.schedule(JobInfo.Builder(JOB,ComponentName(c,NexusDevicePreviewJob::class.java))
+        val due=Db(c).use{h->h.readableDatabase.rawQuery("SELECT MIN(next_at) FROM work WHERE enabled=1 AND state NOT IN ('prepared','source changed','revoked','unresolved originals')",null).use{if(it.moveToFirst()&&!it.isNull(0))it.getLong(0)else null}}
+        if(due==null){scheduler.cancel(WATCHDOG);return}
+        val component=ComponentName(c,NexusDevicePreviewJob::class.java)
+        // Periodic recovery survives a killed process between journal commit
+        // and one-shot scheduling. It performs no provider reads when idle.
+        if(scheduler.getPendingJob(WATCHDOG)==null)
+            check(scheduler.schedule(JobInfo.Builder(WATCHDOG,component).setPersisted(true)
+                .setRequiresBatteryNotLow(true).setRequiresStorageNotLow(true)
+                .setPeriodic(15*60_000L).build())==JobScheduler.RESULT_SUCCESS){"Device preview recovery unavailable"}
+        val next=if(finished==JOB)NEXT_JOB else JOB
+        if(listOf(JOB,NEXT_JOB).any{it!=finished&&scheduler.getPendingJob(it)!=null})return
+        check(scheduler.schedule(JobInfo.Builder(next,component)
             .setPersisted(true).setRequiresBatteryNotLow(true).setRequiresStorageNotLow(true)
             .setMinimumLatency(maxOf(delay,due-System.currentTimeMillis())).build())==JobScheduler.RESULT_SUCCESS){"Device preview wake unavailable"}
     }
-    fun afterJob(c:Context){wake(c,1000L)}
+    fun afterJob(c:Context,finished:Int){wake(c,1000L,finished)}
     private fun active(db:SQLiteDatabase,w:Work,stop:()->Boolean){
         if(stop()||Thread.currentThread().isInterrupted||!db.rawQuery("SELECT 1 FROM work WHERE collection=? AND epoch=? AND enabled=1",arrayOf(w.collection,w.epoch)).use{it.moveToFirst()})
             throw InterruptedIOException("Device preview paused")
@@ -86,7 +94,7 @@ internal object NexusDevicePreviewPreparation{
         val reason=if(e is NexusCorpusProtocol.Denied)e.code else e.javaClass.simpleName
         // A stale row remains visible and requires a new observation.
         // Never retry it against a different version under its old identity.
-        val next=if(reason in setOf("STALE","REVOKED"))Long.MAX_VALUE else
+        val next=if(reason in setOf("STALE","REVOKED","PERMISSION","UNSUPPORTED"))Long.MAX_VALUE else
             System.currentTimeMillis()+minOf(24*60*60_000L,60_000L*(1L shl attempt.coerceIn(0,10)))
         db.execSQL("INSERT OR REPLACE INTO retry VALUES(?,?,?,?,?)",arrayOf(w.collection,ordinal,attempt+1,next,reason))
     }
@@ -110,7 +118,7 @@ internal object NexusDevicePreviewPreparation{
     }
     fun slice(c:Context,stop:()->Boolean)=Db(c).use{h->
         val db=h.writableDatabase;val owner=NexusPartnerBridge.embeddedOwner(c)
-        val jobs=db.rawQuery("SELECT collection,request_key,inventory,epoch,next_ordinal FROM work WHERE enabled=1 AND next_at<=? AND state NOT IN ('prepared','source changed','revoked') ORDER BY next_at,collection LIMIT 8",arrayOf(System.currentTimeMillis().toString())).use{r->
+        val jobs=db.rawQuery("SELECT collection,request_key,inventory,epoch,next_ordinal FROM work WHERE enabled=1 AND next_at<=? AND state NOT IN ('prepared','source changed','revoked','unresolved originals') ORDER BY next_at,collection LIMIT 8",arrayOf(System.currentTimeMillis().toString())).use{r->
             buildList{while(r.moveToNext())add(Work(r.getString(0),r.getString(1),r.getString(2),r.getString(3),r.getLong(4)))}
         }
         val deadline=SystemClock.elapsedRealtime()+25_000L
@@ -151,7 +159,7 @@ internal object NexusDevicePreviewPreparation{
                 when{
                     !complete->state(db,w,"waiting for inventory",System.currentTimeMillis()+10_000L)
                     retry.first==0L->state(db,w,"prepared",Long.MAX_VALUE)
-                    retry.second==Long.MAX_VALUE->state(db,w,"source changed",Long.MAX_VALUE)
+                    retry.second==Long.MAX_VALUE->state(db,w,"unresolved originals",Long.MAX_VALUE)
                     else->state(db,w,"previews awaiting retry",retry.second)
                 }
             }catch(e:InterruptedIOException){if(stop()||Thread.currentThread().isInterrupted)break}
@@ -166,12 +174,13 @@ class NexusDevicePreviewJob:JobService(){
     @Volatile private var running:JobParameters?=null
     private var future:Future<*>?=null
     @Synchronized override fun onStartJob(params:JobParameters):Boolean{
+        if(running!=null)return false
         running=params
         future=executor.submit{
             try{NexusDevicePreviewPreparation.slice(applicationContext){running!==params}}
             finally{synchronized(this){
                 if(running===params){running=null;jobFinished(params,false)
-                    runCatching{NexusDevicePreviewPreparation.afterJob(applicationContext)}}
+                    runCatching{NexusDevicePreviewPreparation.afterJob(applicationContext,params.jobId)}}
             }}
         };return true
     }

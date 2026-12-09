@@ -160,6 +160,13 @@ internal object NexusMediaPreviews {
             cloud.requireScope(scope)
             return bitmap
         }
+        // Device cards, Fusion artwork and the preparation journal share the
+        // same revision-bound still-image cache. Arbitrary transient URI grants
+        // remain outside the durable device lane.
+        if(NexusDeviceRevision.read(context,uri)!=null){
+            return NexusDevicePreviews.load(context,uri,uri.lastPathSegment.orEmpty(),"image/*",-1L,0L,false)
+                ?:throw java.io.IOException("No device artwork preview")
+        }
         val file = if(uri.scheme=="file")uri.path?.let(::File) else null
         fun revision():String?{
             if(file?.isFile==true)return file.takeIf{it.lastModified()>0}?.let{"${it.length()}:${it.lastModified()}"}

@@ -75,12 +75,15 @@ internal object NexusDeviceInventoryDelta{
         if(info.first.isNotEmpty()){
             // A baseline cannot be silently cancelled before delta closure.
             P.require(root(db,info.first)!=null,"STALE","Retained device baseline unavailable")
-            val changed=COLUMNS.split(",").filter{it!="asset_id"}.joinToString(" OR "){"n.$it<>o.$it"}
+            val changed=COLUMNS.split(",").filter{it!="asset_id"}.joinToString(" OR "){"n.$it<>o.$it"}+" OR nm.parent<>om.parent"
             val counts=db.rawQuery("""SELECT
                 COALESCE(SUM(CASE WHEN o.asset_id IS NULL THEN 1 ELSE 0 END),0),
                 COALESCE(SUM(CASE WHEN o.asset_id IS NOT NULL AND ($changed) THEN 1 ELSE 0 END),0),
                 COALESCE(SUM(CASE WHEN o.asset_id IS NOT NULL AND NOT ($changed) THEN 1 ELSE 0 END),0)
-                FROM inventory_entries n LEFT JOIN inventory_entries o ON o.inventory_id=? AND o.asset_id=n.asset_id WHERE n.inventory_id=?""",arrayOf(info.first,id)).use{
+                FROM inventory_entries n LEFT JOIN inventory_entries o ON o.inventory_id=? AND o.asset_id=n.asset_id
+                JOIN device_members nm ON nm.inventory_id=n.inventory_id AND nm.child=n.path
+                LEFT JOIN device_members om ON om.inventory_id=o.inventory_id AND om.child=o.path
+                WHERE n.inventory_id=?""",arrayOf(info.first,id)).use{
                 it.moveToFirst();longArrayOf(it.getLong(0),it.getLong(1),it.getLong(2))
             }
             val removed=info.second-counts[1]-counts[2]
@@ -92,7 +95,7 @@ internal object NexusDeviceInventoryDelta{
         if(!it.moveToFirst())null else {
             val root=it.getString(0);val baseline=it.getString(1);val target=it.getString(2)
             JSONObject().put("method",if(baseline.isEmpty())"device-full-traversal" else "device-targeted-subtree")
-                .put("rootDocumentId",root).put("baselineInventoryId",baseline.ifEmpty{null}?:JSONObject.NULL)
+                .put("rootDocumentId",root).put("baselineInventoryId",baseline.takeIf{it.isNotEmpty()}?:JSONObject.NULL)
                 .put("observedSubtreeDocumentId",target).put("complete",it.getInt(3)==1)
                 .put("untouchedMetadataReobserved",baseline.isEmpty()||root==target)
                 .put("providerAtomicRevision",false).put("baselinePopulation",if(baseline.isEmpty())JSONObject.NULL else it.getLong(4))

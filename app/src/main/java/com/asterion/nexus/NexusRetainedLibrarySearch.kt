@@ -24,6 +24,7 @@ import kotlinx.coroutines.runInterruptible
     var minimum by remember{mutableStateOf("")}
     var maximum by remember{mutableStateOf("")}
     var pin by remember{mutableStateOf<NexusRetainedLibraryQuery.Pin?>(null)}
+    var availableSources by remember{mutableStateOf<List<NexusRetainedLibraryQuery.Source>>(emptyList())}
     var cursor by remember{mutableStateOf<NexusRetainedLibraryQuery.Cursor?>(null)}
     var rows by remember{mutableStateOf<List<NexusRetainedLibraryQuery.Row>>(emptyList())}
     var busy by remember{mutableStateOf(false)}
@@ -43,7 +44,7 @@ import kotlinx.coroutines.runInterruptible
                     val p=if(more)checkNotNull(previous) else NexusRetainedLibraryQuery.open(c,filter)
                     p to NexusRetainedLibraryQuery.page(c,p,if(more)cursor else null)
                 }
-                pin=result.first;cursor=result.second.next
+                pin=result.first;availableSources=result.first.sources;cursor=result.second.next
                 rows=if(more)rows+result.second.rows else result.second.rows
             }catch(cancelled:CancellationException){throw cancelled}
             catch(e:Exception){invalidate();error=e.message?:"Retained source search unavailable"}
@@ -64,7 +65,7 @@ import kotlinx.coroutines.runInterruptible
                 }
             }
             Box{
-                val choices=pin?.sources.orEmpty()
+                val choices=availableSources
                 OutlinedButton(enabled=!busy,onClick={sourceMenu=true}){Text(if(source.isEmpty())"All sources" else source.take(8))}
                 DropdownMenu(sourceMenu,{sourceMenu=false}){
                     DropdownMenuItem(text={Text("All sources")},onClick={source="";sourceMenu=false;invalidate()})
@@ -98,7 +99,12 @@ import kotlinx.coroutines.runInterruptible
         LazyColumn(Modifier.weight(1f).fillMaxWidth(),verticalArrangement=Arrangement.spacedBy(4.dp)){
             items(rows,key={it.source.inventory+":"+it.entry.ordinal}){row->
                 val e=row.entry
-                NexusCompactFileRow(e.name.ifBlank{e.path},e.mime,e.bytes,e.modified,
+                val modified=when(row.source.kind){
+                    "terabox"->com.openlocal.office.core.FgCloudRevision.canonicalMillis(e.modified)
+                    "device-tree"->e.modified
+                    else->0L
+                }
+                NexusCompactFileRow(e.name.ifBlank{e.path},e.mime,e.bytes,modified,
                     account=row.source.kind+" · "+row.source.collection.take(8),
                     onOpen={
                         val p=pin

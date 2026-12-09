@@ -212,12 +212,50 @@ internal object NexusCorpusInventory{
     }
     // Host-only metadata read for optional preview preparation. Never
     // starts evidence verification, intelligence or a new provider traversal.
-    internal fun latestPreviewInventory(c:Context,p:NexusPartnerBridge.Partner,collection:String):String?=Journal(c).use{h->
+    internal data class RetainedObservation(val id:String,val key:String,val state:String)
+    /** Reuse one existing request identity across host entry points. No provider I/O. */
+    internal fun latestRetainedObservation(c:Context,p:NexusPartnerBridge.Partner,collection:String):RetainedObservation?=
+        Journal(c).use{h->
+            val s=NexusCorpusConsent.requireScope(c,p,collection)
+            P.require(s.inherited&&s.kind in setOf("registry-all","terabox","device-tree"),"PERMISSION","Connected Library source required")
+            h.readableDatabase.rawQuery("SELECT "+COLUMNS+" FROM inventory WHERE pkg=? AND signer=? AND collection_id=? AND purpose='library_read' AND state IN ('READY','PENDING','SCANNING') ORDER BY created DESC,id DESC LIMIT 1",arrayOf(p.pkg,p.signer,collection)).use{
+                if(it.moveToFirst()){val i=inventory(it);scope(c,p,i);RetainedObservation(i.id,i.operationKey,i.state)}else null
+            }
+        }
+    internal fun findObservationByKey(c:Context,p:NexusPartnerBridge.Partner,collection:String,key:String):RetainedObservation?=
+        Journal(c).use{h->
+            NexusCorpusConsent.requireScope(c,p,collection)
+            h.readableDatabase.rawQuery("SELECT "+COLUMNS+" FROM inventory WHERE pkg=? AND signer=? AND operation_key=?",arrayOf(p.pkg,p.signer,key)).use{
+                if(!it.moveToFirst())null else {
+                    val i=inventory(it)
+                    P.require(i.collection==collection&&i.purpose=="library_read","STALE","Retained request belongs to another scope")
+                    if(i.state=="CANCELLED")null else {scope(c,p,i);RetainedObservation(i.id,i.operationKey,i.state)}
+                }
+            }
+        }
+    internal fun latestPreviewInventory(c:Context,p:NexusPartnerBridge.Partner,collection:String):String?{
         val s=NexusCorpusConsent.requireScope(c,p,collection)
         P.require(s.kind=="device-tree"&&s.inherited,"PERMISSION","Connected device folder required")
-        val db=h.readableDatabase
-        db.rawQuery("SELECT "+COLUMNS+" FROM inventory WHERE pkg=? AND signer=? AND collection_id=? AND purpose='library_read' AND state IN ('READY','PENDING','SCANNING') ORDER BY created DESC,id DESC LIMIT 1",arrayOf(p.pkg,p.signer,collection)).use{
-            if(it.moveToFirst()){val i=inventory(it);scope(c,p,i);i.id}else null
+        return latestRetainedObservation(c,p,collection)?.id
+    }
+    /** Every page and open rechecks all pinned observations, including
+     * those traversed on previous pages. An unfinished journal may append
+     * rows but may not replace or cancel the originally pinned extent. */
+    internal fun validateRetainedQuerySources(c:Context,p:NexusPartnerBridge.Partner,sources:List<NexusRetainedLibraryQuery.Source>){
+        Journal(c).use{h->
+            val db=h.readableDatabase
+            if(android.os.Build.VERSION.SDK_INT>=35)db.beginTransactionReadOnly()else db.beginTransactionNonExclusive()
+            try{
+                for(source in sources){
+                    if(source.inventory.isEmpty())continue
+                    val i=get(db,source.inventory);val s=scope(c,p,i)
+                    P.require(s.id==source.collection&&s.kind==source.kind&&s.root==source.root&&s.inherited&&
+                        i.purpose=="library_read"&&i.count>=source.count&&
+                        (source.state!="READY"||i.state=="READY"&&i.count==source.count),
+                        "STALE","Pinned Library observation changed; reopen the query")
+                }
+                db.setTransactionSuccessful()
+            }finally{db.endTransaction()}
         }
     }
     internal fun previewRows(c:Context,p:NexusPartnerBridge.Partner,id:String,first:Long,limit:Int):List<Entry> = Journal(c).use{h->
@@ -796,7 +834,7 @@ internal object NexusCorpusInventory{
             if(it.moveToFirst())JSONObject().put("baselineInventoryId",it.getString(0)).put("baselineCatalogueRevision",it.getLong(1))
                 .put("added",it.getLong(2)).put("updated",it.getLong(3)).put("removed",it.getLong(4)).put("unchanged",it.getLong(5))else null
         }
-        val assessmentCurrent=!pendingFacts&&evidenceRevision==NexusCorpusEvidence.revision(c)&&proof==proofRevision(c)
+        val assessmentCurrent=!pendingFacts&&evidenceRevision==NexusCorpusEvidence.revision(c)&&NexusCorpusProofRevision.tracked(proof)&&proof==proofRevision(c)
         JSONObject().put("inventory",summary(i,s)).put("sourceKind",s.kind).put("dimensions",dimensions)
             .put("capture",capture?:NexusDeviceInventoryDelta.report(db,id)?:JSONObject().put("method","provider-enumeration")).put("delta",delta?:JSONObject.NULL)
             .put("factCount",count).put("factsCurrent",assessmentCurrent).put("evidenceRevision",evidenceRevision)
@@ -857,7 +895,7 @@ internal object NexusCorpusInventory{
         NexusPartnerBridge.requireCorpusApproval(c,p)
         val scopeCurrent=expected==NexusCorpusConsent.scopes(c,p).map{it.id}.toSet()
         val evidenceCurrent=evidenceRevision==NexusCorpusEvidence.revision(c)
-        val proofCurrent=proof==proofRevision(c)
+        val proofCurrent=NexusCorpusProofRevision.tracked(proof)&&proof==proofRevision(c)
         // Do not return old observations for revoked scopes, even labelled
         // stale. The caller can repeat the report with current authorization.
         P.require(scopeCurrent,"STALE","Authorized Library scope changed during reconciliation")
