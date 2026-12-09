@@ -230,9 +230,17 @@ internal fun NexusDeviceFolders(
                 if(!busy&&next&&rows.isNotEmpty()&&loadedOffset==offset)offset+=96
             }
             var columns by rememberSaveable{mutableIntStateOf(3)}
+            var viewFilter by rememberSaveable{mutableStateOf("All")}
+            var viewOrder by rememberSaveable{mutableStateOf("Folder order")}
+            var viewMenu by remember{mutableStateOf(false)}
             var selected by rememberSaveable{mutableStateOf(emptyList<String>())}
             var selectionQuery by rememberSaveable{mutableStateOf(query)}
-            LaunchedEffect(query){if(selectionQuery!=query){selectionQuery=query;selected=emptyList()}}
+            var selectionFilter by rememberSaveable{mutableStateOf(viewFilter)}
+            LaunchedEffect(query,viewFilter){
+                if(selectionQuery!=query||selectionFilter!=viewFilter){
+                    selectionQuery=query;selectionFilter=viewFilter;selected=emptyList()
+                }
+            }
             BackHandler(enabled=selected.isNotEmpty()){selected=emptyList()}
             var last by remember(treeText,id){mutableIntStateOf(-1)}
             LaunchedEffect(treeText,id,refresh,offset){
@@ -251,9 +259,15 @@ internal fun NexusDeviceFolders(
                 finally{busy=false}
             }
             // Physical folders retain all actual children; a text query only narrows the view.
-            val shown=rows.filter{row->query.isBlank()||row.name.contains(query.trim(),ignoreCase=true)}
-            LaunchedEffect(last,shown.size,busy,next){
-                if(!busy&&next&&rows.isNotEmpty()&&(shown.isEmpty()||last>=shown.lastIndex-3))requestPage()
+            val orderReady=!next&&problem.isBlank()
+            val filtered=rows.filter{row->
+                (query.isBlank()||row.name.contains(query.trim(),ignoreCase=true))&&
+                    NexusFolderViewPolicy.accepts(viewFilter,names.joinToString("/")+"/"+row.name,row.mime,row.folder)
+            }
+            val shown=NexusFolderViewPolicy.ordered(filtered,viewOrder,orderReady,{it.name},{it.modified},{it.size},{it.uri.toString()},{it.folder})
+            val anchorContext=org.json.JSONArray(listOf(query,viewFilter)).toString()
+            LaunchedEffect(last,shown.size,busy,next,viewOrder,offset,loadedOffset){
+                if(!busy&&next&&rows.isNotEmpty()&&(viewOrder!="Folder order"||shown.isEmpty()||last>=shown.lastIndex-3))requestPage()
             }
             fun version(row:DeviceChild)=row.uri.toString()+":"+row.modified+":"+row.size
             LaunchedEffect(rows,busy,next,problem){
@@ -273,7 +287,7 @@ internal fun NexusDeviceFolders(
                 initialRatio={if(it.folder)1.3f else if(it.mime.startsWith("video/"))16f/9f else if(it.mime.startsWith("image/"))1f else 3.8f},
                 onVisible={last=it},
                 contentPadding=PaddingValues(bottom=68.dp),
-                anchorScope=query,entriesComplete=!busy&&!next&&problem.isBlank(),
+                anchorScope=anchorContext,entriesComplete=!busy&&!next&&problem.isBlank(),
                 restoreCanPage=next&&!busy&&rows.isNotEmpty(),onMissingAnchor={requestPage()},
                 footer={
                     if(shown.isEmpty()&&!busy&&!next&&problem.isBlank())Text("No matching files",color=NexusVisual.muted,modifier=Modifier.padding(12.dp))
@@ -284,6 +298,35 @@ internal fun NexusDeviceFolders(
                         else if(row.folder){history=history+row.id;names=names+row.name}
                         else onOpen(row.uri,row.mime,row.name,-1)
                     })
+                }
+            }
+            if(selected.isEmpty()&&chromeVisible)NexusFloatingPill(Modifier.align(Alignment.TopStart).padding(8.dp)){
+                Box{
+                    NexusFloatingAction("Filter","Folder filter and order"){viewMenu=true}
+                    DropdownMenu(expanded=viewMenu,onDismissRequest={viewMenu=false}){
+                        Text("File type",Modifier.padding(horizontal=12.dp,vertical=6.dp),fontSize=11.sp,color=NexusVisual.muted)
+                        NexusFolderViewPolicy.filters.forEach{filter->
+                            DropdownMenuItem(text={Text(if(filter=="All")"All files" else filter)},
+                                trailingIcon=if(filter==viewFilter){{NexusActionMark("Review",NexusVisual.silver,18)}}else null,
+                                onClick={viewFilter=filter;viewMenu=false})
+                        }
+                        HorizontalDivider()
+                        Text("Sort folder",Modifier.padding(horizontal=12.dp,vertical=6.dp),fontSize=11.sp,color=NexusVisual.muted)
+                        NexusFolderViewPolicy.orders.forEach{order->
+                            DropdownMenuItem(text={Text(order)},trailingIcon=if(order==viewOrder){{NexusActionMark("Review",NexusVisual.silver,18)}}else null,
+                                onClick={viewOrder=order;viewMenu=false})
+                        }
+                    }
+                }
+            }
+            if(viewOrder!="Folder order"&&!orderReady){
+                Surface(Modifier.align(Alignment.BottomCenter).padding(start=12.dp,end=12.dp,bottom=68.dp),
+                    shape=RoundedCornerShape(12.dp),color=NexusVisual.panel){
+                    Row(Modifier.padding(horizontal=10.dp),verticalAlignment=Alignment.CenterVertically){
+                        Text(if(problem.isBlank())"Ordering folder · ${rows.size} entries read" else "Sort pending: folder read incomplete",
+                            Modifier.weight(1f),fontSize=12.sp,color=NexusVisual.text)
+                        TextButton(onClick={viewOrder="Folder order"}){Text("Cancel sort")}
+                    }
                 }
             }
             if(selected.isNotEmpty()&&chromeVisible)NexusFloatingPill(Modifier.align(Alignment.TopStart).padding(8.dp)){

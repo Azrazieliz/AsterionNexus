@@ -709,6 +709,12 @@ private fun NexusHome(
                         }
                         when(toolGroup){
                              "filters"->{
+                                listOf("All","Images","Books","Videos","Audio","Assets","Other").forEach{filter->
+                                    DropdownMenuItem(text={Text(if(filter=="All")"All files" else filter)},
+                                        trailingIcon=if(category==filter){{NexusActionMark("Review",NexusVisual.silver,18)}}else null,
+                                        onClick={done{onCategory(filter)}})
+                                }
+                                HorizontalDivider()
                                 if(category=="Books"||category=="Videos")DropdownMenuItem(
                                     text={Text(if(category=="Books") {if(localBookDeck)"Files" else "Covers"} else {if(localVideoFeed)"Grid" else "Playback feed"})},
                                     onClick={done{if(category=="Books")localBookDeck=!localBookDeck else localVideoFeed=!localVideoFeed}})
@@ -743,7 +749,7 @@ private fun NexusHome(
                                 "Library"->{
                                     DropdownMenuItem(text={Text("Open file")},onClick={done(onOpenFile)})
                                     if(section=="Home")DropdownMenuItem(text={Text("Customize Home")},onClick={done{customizeHome=true}})
-                                    if(section=="Library:DeviceFolders"&&category in setOf("Books","Videos"))DropdownMenuItem(text={Text("View layout")},onClick={toolGroup="filters"})
+                                    if(section=="Library:DeviceFolders")DropdownMenuItem(text={Text("Filter registered originals")},onClick={toolGroup="filters"})
                                     if(section!="Library"&&section!="Home")DropdownMenuItem(text={Text("TeraBox folders")},onClick={done{onRoute("Library")}})
                                     if(section!="Library:DeviceFolders")DropdownMenuItem(text={Text("Device folders and registered originals")},onClick={done{onRoute("Library:DeviceFolders")}})
                                     if(section!="Library:RetainedSearch")DropdownMenuItem(text={Text("Search retained Library sources")},onClick={done{onRoute("Library:RetainedSearch")}})

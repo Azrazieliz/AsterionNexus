@@ -441,14 +441,18 @@ internal fun NexusCloudMediaPane(
     folderStates.SaveableStateProvider(directoryKey) {
     var coverView by rememberSaveable { mutableStateOf<Boolean?>(null) }
     var videoFeed by rememberSaveable { mutableStateOf(false) }
-
-    val folders by remember(directory, query) { derivedStateOf {
-        directory.folders.filter { query.isBlank() || it.name.contains(query, true) }
-    } }
-    val rows by remember(directory, query) { derivedStateOf {
-        val available = directory.files.toList()
-        if (query.isBlank()) available else available.filter { it.name.contains(query, true) }
-    } }
+    var viewFilter by rememberSaveable{mutableStateOf("All")}
+    var viewOrder by rememberSaveable{mutableStateOf("Folder order")}
+    val orderReady=selectedIds.isNotEmpty()&&selectedIds.all{directory.next[it]==0}&&
+        directory.errors.isEmpty()&&directory.refreshErrors.isEmpty()
+    val anchorContext=org.json.JSONArray(listOf(query,viewFilter)).toString()
+    fun ordered(items:List<CloudMedia>)=NexusFolderViewPolicy.ordered(items,viewOrder,orderReady,
+        {it.name},{it.modified},{it.size},{it.version},{it.folder})
+    val folders=ordered(directory.folders.filter { query.isBlank() || it.name.contains(query,true) })
+    val rows=ordered(directory.files.filter {
+        (query.isBlank()||it.name.contains(query,true))&&
+            NexusFolderViewPolicy.accepts(viewFilter,it.path,it.mime,false)
+    })
     // Query changes affect visibility, never the physical folder's type.
     // Wait for a real page before adopting its presentation; an initially
     // mixed folder cannot turn into a homogeneous deck on a later subset.
@@ -459,20 +463,27 @@ internal fun NexusCloudMediaPane(
     SideEffect{
         if(observedFiles>0||directory.next.isNotEmpty())retainedLayout=physicalLayout
     }
-    val bookEligible=physicalLayout==NexusFolderPolicy.PhysicalLayout.BOOKS
-    val videoShelf=physicalLayout==NexusFolderPolicy.PhysicalLayout.VIDEOS
+    val bookEligible=viewFilter=="Books"||viewFilter=="All"&&physicalLayout==NexusFolderPolicy.PhysicalLayout.BOOKS
+    val videoShelf=viewFilter=="Videos"||viewFilter=="All"&&physicalLayout==NexusFolderPolicy.PhysicalLayout.VIDEOS
     val bookLayout=(coverView?:true)&&bookEligible
     val bookShelf=if(bookLayout&&NexusFolderPolicy.bookLocation(path))folders+rows else rows
-    val compact=physicalLayout==NexusFolderPolicy.PhysicalLayout.COMPACT
+    val compact=viewFilter in setOf("Audio","Documents","Other")||
+        viewFilter=="All"&&physicalLayout==NexusFolderPolicy.PhysicalLayout.COMPACT
     val folderHasContent = directory.folders.isNotEmpty() || directory.files.isNotEmpty()
     val hasMore = directory.next.any { (id, page) -> page > 0 && id !in directory.errors }
     val failed = directory.errors.isNotEmpty() || directory.refreshErrors.isNotEmpty()
     val busy = directory.busy
-    var lastAutoPageFrom by remember(directory, query) { mutableStateOf<Map<String, Int>>(emptyMap()) }
+    var lastAutoPageFrom by remember(directory, query,viewFilter) { mutableStateOf<Map<String, Int>>(emptyMap()) }
     fun requestMore(refresh: Boolean = false) {
         if (paging?.isActive != true) paging = scope.launch { loadPages(refresh = refresh) }
     }
     fun more() = requestMore()
+    // Sorting is a real whole-directory metadata operation. Do not label
+    // an arbitrary loaded prefix as a complete sorted folder.
+    LaunchedEffect(viewOrder,viewFilter,query,rows.size,hasMore,busy,failed,directory.next.toMap()){
+        if(!busy&&!failed&&hasMore&&
+            (viewOrder!="Folder order"||rows.isEmpty()&&(viewFilter!="All"||query.isNotBlank())))more()
+    }
     fun prefetch(current: Int, count: Int, margin: Int) {
         if (hasMore && !busy && current >= 0 && current >= count - margin && lastAutoPageFrom != directory.next.toMap()) {
             lastAutoPageFrom = directory.next.toMap()
@@ -484,10 +495,13 @@ internal fun NexusCloudMediaPane(
     var gallerySelection by rememberSaveable{mutableStateOf<String?>(null)}
     var selectedKeys by rememberSaveable{mutableStateOf(emptyList<String>())}
     var selectionQuery by rememberSaveable{mutableStateOf(query)}
+    var selectionFilter by rememberSaveable{mutableStateOf(viewFilter)}
     val selectedFiles=selectedKeys.mapNotNull{key->directory.files.firstOrNull{it.version==key}}
     val allPagesLoaded=selectedIds.isNotEmpty()&&!busy&&!failed&&selectedIds.all{directory.next[it]==0}
-    LaunchedEffect(query){
-        if(selectionQuery!=query){selectedKeys=emptyList();gallerySelection=null;selectionQuery=query}
+    LaunchedEffect(query,viewFilter){
+        if(selectionQuery!=query||selectionFilter!=viewFilter){
+            selectedKeys=emptyList();gallerySelection=null;selectionQuery=query;selectionFilter=viewFilter
+        }
     }
     LaunchedEffect(directory.files.map{it.version},allPagesLoaded){
         selectedKeys=NexusFolderSelectionPolicy.retain(selectedKeys,directory.files.map{it.version},allPagesLoaded)
@@ -537,7 +551,7 @@ internal fun NexusCloudMediaPane(
         Column(Modifier.fillMaxSize()){
             if (!compact&&folders.isNotEmpty() && rows.isNotEmpty() && !(bookLayout&&NexusFolderPolicy.bookLocation(path))) {
                 val rail = rememberLazyListState()
-                NexusRestoreListAnchor(rail,folders.map{it.version},query,allPagesLoaded,hasMore&&!busy,::more)
+                NexusRestoreListAnchor(rail,folders.map{it.version},anchorContext,allPagesLoaded,hasMore&&!busy,::more)
                 val last by remember { derivedStateOf { rail.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1 } }
                 LaunchedEffect(last, folders.size, hasMore, busy) {
                     prefetch(last, folders.size, 3)
@@ -557,7 +571,7 @@ internal fun NexusCloudMediaPane(
             if(compact&&(folders.isNotEmpty()||rows.isNotEmpty())){
                 val list=rememberLazyListState()
                 val files=folders+rows
-                NexusRestoreListAnchor(list,files.map{it.version},query,allPagesLoaded,hasMore&&!busy,::more)
+                NexusRestoreListAnchor(list,files.map{it.version},anchorContext,allPagesLoaded,hasMore&&!busy,::more)
                 val last by remember{derivedStateOf{list.layoutInfo.visibleItemsInfo.lastOrNull()?.index?:-1}}
                 LaunchedEffect(last,files.size,hasMore,busy){prefetch(last,files.size,8)}
                 LazyColumn(state=list,modifier=Modifier.weight(1f).fillMaxWidth(),
@@ -578,7 +592,7 @@ internal fun NexusCloudMediaPane(
                 }
             }else if (bookLayout&&bookShelf.isNotEmpty()) {
                 val pager = rememberPagerState(pageCount = { bookShelf.size })
-                NexusRestorePagerAnchor(pager,bookShelf.map{it.version},query,allPagesLoaded,hasMore&&!busy,::more)
+                NexusRestorePagerAnchor(pager,bookShelf.map{it.version},anchorContext,allPagesLoaded,hasMore&&!busy,::more)
                 LaunchedEffect(pager.settledPage, bookShelf.size, hasMore, busy) {
                     prefetch(pager.settledPage,bookShelf.size,3)
                 }
@@ -608,7 +622,7 @@ internal fun NexusCloudMediaPane(
                 }
             } else if (rows.isEmpty() && folders.isNotEmpty()) {
                 val grid = rememberLazyGridState()
-                NexusRestoreGridAnchor(grid,folders.map{it.version},query,allPagesLoaded,hasMore&&!busy,::more)
+                NexusRestoreGridAnchor(grid,folders.map{it.version},anchorContext,allPagesLoaded,hasMore&&!busy,::more)
                 val last by remember { derivedStateOf { grid.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1 } }
                 LaunchedEffect(last, folders.size, hasMore, busy) {
                     prefetch(last, folders.size, 4)
@@ -653,7 +667,7 @@ internal fun NexusCloudMediaPane(
                 }
             } else if (bookEligible&&!bookLayout) {
                 val grid=rememberLazyGridState()
-                NexusRestoreGridAnchor(grid,rows.map{it.version},query,allPagesLoaded,hasMore&&!busy,::more)
+                NexusRestoreGridAnchor(grid,rows.map{it.version},anchorContext,allPagesLoaded,hasMore&&!busy,::more)
                 val last by remember{derivedStateOf{grid.layoutInfo.visibleItemsInfo.lastOrNull()?.index?:-1}}
                 LaunchedEffect(last,rows.size,hasMore,busy){prefetch(last,rows.size,6)}
                 LazyVerticalGrid(columns=GridCells.Fixed(2),state=grid,modifier=Modifier.weight(1f),
@@ -677,7 +691,7 @@ internal fun NexusCloudMediaPane(
                 LaunchedEffect(last,rows.size,hasMore,busy){prefetch(last,rows.size,6)}
                 NexusTwoColumnVideoGrid(rows,Modifier.weight(1f),keyOf={it.version},onVisible={last=it},
                     autoplayEnabled=previewEnabled&&selectedKeys.isEmpty(),
-                    anchorScope=query,entriesComplete=allPagesLoaded,restoreCanPage=hasMore&&!busy,onMissingAnchor=::more,
+                    anchorScope=anchorContext,entriesComplete=allPagesLoaded,restoreCanPage=hasMore&&!busy,onMissingAnchor=::more,
                     footer={if(busy)LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp))
                         Spacer(Modifier.height(64.dp))}){item,active->
                     NexusVideoTile(item.name,cloudPreview(item,clients,previewDispatcher,false),
@@ -696,7 +710,7 @@ internal fun NexusCloudMediaPane(
                             else->3.8f
                         }
                     },onVisible={last=it},contentPadding=PaddingValues(bottom=64.dp),
-                    anchorScope=query,entriesComplete=allPagesLoaded,
+                    anchorScope=anchorContext,entriesComplete=allPagesLoaded,
                     restoreCanPage=hasMore&&!busy,onMissingAnchor={requestMore()}){item,cellSize,onRatio->
                         val book=NexusFolderPolicy.visible("Books",item.path,item.mime,false)
                         val visual=book||item.mime.startsWith("image/")||item.mime.startsWith("video/")
@@ -726,7 +740,7 @@ internal fun NexusCloudMediaPane(
                 }
             } else if (videoShelf) {
                 val pager = rememberPagerState(pageCount = { rows.size })
-                val restoring=NexusRestorePagerAnchor(pager,rows.map{it.version},query,allPagesLoaded,hasMore&&!busy,::more)
+                val restoring=NexusRestorePagerAnchor(pager,rows.map{it.version},anchorContext,allPagesLoaded,hasMore&&!busy,::more)
                 LaunchedEffect(pager.settledPage, rows.size, hasMore, busy) {
                     prefetch(pager.settledPage, rows.size, 3)
                 }
@@ -789,10 +803,23 @@ internal fun NexusCloudMediaPane(
                             DropdownMenuItem(text={Text("Prepare previews")},enabled=selected.isNotEmpty(),onClick={folderMenu=false;previewPreparation=true})
                         }
                     }
-                    if(bookEligible||videoShelf||query.trim().length>=2)Box{
+                    if(browse.available&&selected.isNotEmpty())Box{
                         var mediaMenu by remember{mutableStateOf(false)}
                         NexusFloatingAction("Filter","Folder presentation"){mediaMenu=true}
                         DropdownMenu(expanded=mediaMenu,onDismissRequest={mediaMenu=false}){
+                            Text("File type",Modifier.padding(horizontal=12.dp,vertical=6.dp),color=NexusVisual.muted,fontSize=11.sp)
+                            NexusFolderViewPolicy.filters.forEach{filter->
+                                DropdownMenuItem(text={Text(if(filter=="All")"All files" else filter)},
+                                    trailingIcon=if(filter==viewFilter){{NexusActionMark("Review",NexusVisual.silver,18)}}else null,
+                                    onClick={viewFilter=filter;mediaMenu=false})
+                            }
+                            HorizontalDivider()
+                            Text("Sort folder",Modifier.padding(horizontal=12.dp,vertical=6.dp),color=NexusVisual.muted,fontSize=11.sp)
+                            NexusFolderViewPolicy.orders.forEach{order->
+                                DropdownMenuItem(text={Text(order)},trailingIcon=if(order==viewOrder){{NexusActionMark("Review",NexusVisual.silver,18)}}else null,
+                                    onClick={viewOrder=order;mediaMenu=false})
+                            }
+                            HorizontalDivider()
                             if(query.trim().length>=2)DropdownMenuItem(text={Text("Search all folders")},onClick={mediaMenu=false;searchAllFolders=true})
                             if(bookEligible)DropdownMenuItem(text={Text(if(bookLayout)"Show book files" else "Book cover deck")},onClick={
                                 mediaMenu=false;coverView=!bookLayout
@@ -807,6 +834,16 @@ internal fun NexusCloudMediaPane(
             }
         }
 
+        if(viewOrder!="Folder order"&&!orderReady&&browse.available&&selected.isNotEmpty()){
+            Surface(Modifier.align(Alignment.BottomCenter).padding(start=12.dp,end=12.dp,bottom=72.dp),
+                color=NexusVisual.panel,shape=RoundedCornerShape(12.dp)){
+                Row(Modifier.padding(horizontal=10.dp),verticalAlignment=Alignment.CenterVertically){
+                    Text(if(failed)"Sort pending: folder read incomplete" else "Ordering folder · ${directory.cachedRows} entries read",
+                        Modifier.weight(1f),fontSize=12.sp,color=NexusVisual.text)
+                    TextButton(onClick={viewOrder="Folder order"}){Text("Cancel sort")}
+                }
+            }
+        }
         if(busy&&folderHasContent)LinearProgressIndicator(Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(2.dp),
             color=NexusVisual.silver,trackColor=NexusVisual.panel)
 
