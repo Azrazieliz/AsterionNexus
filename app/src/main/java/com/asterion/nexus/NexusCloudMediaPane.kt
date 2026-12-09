@@ -742,18 +742,6 @@ internal fun NexusCloudMediaPane(
                     }
                 }else{
                     Box{
-                        var accountMenu by remember{mutableStateOf(false)}
-                        NexusFloatingAction("Cloud","Storage accounts"){accountMenu=true}
-                        DropdownMenu(expanded=accountMenu,onDismissRequest={accountMenu=false}){
-                            DropdownMenuItem(text={Text("All connected accounts")},trailingIcon=if(accountScope.isEmpty()&&activeAccount.isEmpty()){{NexusActionMark("Review",NexusVisual.silver,18)}}else null,onClick={accountMenu=false;if(accountScope.isEmpty())navigate("/","")else onAccount("")})
-                            accounts.forEach{account->
-                                DropdownMenuItem(text={Text(account.label)},onClick={accountMenu=false;onAccount(account.scope)},
-                                    trailingIcon=if((activeAccount.ifBlank{accountScope})==account.scope){{NexusActionMark("Review",NexusVisual.silver,18)}}else null)
-                            }
-                            DropdownMenuItem(text={Text("Manage TeraBox")},onClick={accountMenu=false;onManageSources()})
-                        }
-                    }
-                    Box{
                         var folderMenu by remember{mutableStateOf(false)}
                         NexusFloatingAction("Folder","Folder path and actions"){folderMenu=true}
                         DropdownMenu(expanded=folderMenu,onDismissRequest={folderMenu=false}){
@@ -770,6 +758,16 @@ internal fun NexusCloudMediaPane(
                             if(path!="/"&&activeAccount.isNotBlank())DropdownMenuItem(text={Text("Use as download destination")},onClick={
                                 folderMenu=false;NexusPublicationFolders.choose(activity,activeAccount,path)
                             })
+                            if(accounts.size>1||selected.isEmpty()){
+                                DropdownMenuItem(text={Text("All connected accounts")},trailingIcon=if(accountScope.isEmpty()&&activeAccount.isEmpty()){{NexusActionMark("Review",NexusVisual.silver,18)}}else null,onClick={
+                                    folderMenu=false;if(accountScope.isEmpty())navigate("/","")else onAccount("")
+                                })
+                                accounts.forEach{account->
+                                    DropdownMenuItem(text={Text(account.label)},onClick={folderMenu=false;onAccount(account.scope)},
+                                        trailingIcon=if((activeAccount.ifBlank{accountScope})==account.scope){{NexusActionMark("Review",NexusVisual.silver,18)}}else null)
+                                }
+                            }
+                            DropdownMenuItem(text={Text("Manage TeraBox")},onClick={folderMenu=false;onManageSources()})
                             DropdownMenuItem(text={Text("Refresh folder")},onClick={folderMenu=false;requestMore(refresh=true)})
                             DropdownMenuItem(text={Text("Prepare previews")},onClick={folderMenu=false;previewPreparation=true})
                         }

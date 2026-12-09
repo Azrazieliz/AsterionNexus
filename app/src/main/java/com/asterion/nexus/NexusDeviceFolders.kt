@@ -230,15 +230,6 @@ internal fun NexusDeviceFolders(
                 Text(problem,Modifier.weight(1f).padding(10.dp),fontSize=12.sp)
                 TextButton(onClick={refresh++}){Text("Retry")}
             }
-            if(selected.isNotEmpty()&&chromeVisible)Row(Modifier.fillMaxWidth().padding(horizontal=8.dp),verticalAlignment=Alignment.CenterVertically){
-                Text("${selected.size} selected",Modifier.weight(1f))
-                NexusFloatingAction("Close","Clear selection"){selected=emptyList()}
-                NexusFloatingAction("Review","Select all loaded files"){selected=shown.filterNot{it.folder}.map(::version)}
-                val item=shown.singleOrNull{selected.size==1&&version(it)==selected.first()}
-                if(item!=null&&!item.folder)NexusFloatingAction("More","File actions"){
-                    NexusFileDetails.show(activity,item.uri,item.mime,item.name)
-                }
-            }
             Box(Modifier.weight(1f).fillMaxWidth()){
             key(treeText,id){
             NexusAdaptiveGallery(shown,columns,{columns=it},Modifier.fillMaxSize(),
@@ -255,6 +246,14 @@ internal fun NexusDeviceFolders(
                         else if(selected.isNotEmpty())toggle(row)
                         else onOpen(row.uri,row.mime,row.name,-1)
                     })
+                }
+            }
+            if(selected.isNotEmpty()&&chromeVisible)NexusFloatingPill(Modifier.align(Alignment.TopStart).padding(8.dp)){
+                NexusFloatingAction("Close","Clear selection"){selected=emptyList()}
+                NexusFloatingAction("Review",selected.size.toString()+" selected; select all loaded files"){selected=shown.filterNot{it.folder}.map(::version)}
+                val item=shown.singleOrNull{selected.size==1&&version(it)==selected.first()}
+                if(item!=null&&!item.folder)NexusFloatingAction("More","File actions"){
+                    NexusFileDetails.show(activity,item.uri,item.mime,item.name)
                 }
             }
 

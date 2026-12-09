@@ -188,8 +188,18 @@ internal class NexusNativeRecognitionReview(private val namespace:String,private
         val selected=comparison.proof.getJSONObject("selection")
         require(selected.getString("namespace")==namespace&&selected.getString("revision")==revision&&
             selected.getString("object")==comparison.alternative.id)
-        return JSONObject().put("method","derivativeSelect").put("namespace",namespace).put("revision",revision)
-            .put("object",selected.getString("object")).put("nativePath",selected.getString("nativePath"))
+        // The native certificate addresses the selected semantic field.
+        // Render the corresponding actual subject instead: a hypothesis
+        // field path alone does not establish a retained mask selection.
+        val subjectIdentity=comparison.baseline.subject.offer.getString("subject")
+        var cursor=0L
+        while(true){
+            val page=subjects(comparison.alternative,comparison.reading,cursor).page
+            val matches=page.items.filter{it.offer.getString("subject")==subjectIdentity}
+            require(matches.size<=1){"Ambiguous retained alternative subject"}
+            if(matches.size==1)return subjectView(Decision(comparison.alternative,comparison.reading,matches.single(),null,null))
+            cursor=page.next?:error("Alternative subject unavailable")
+        }
     }
     fun candidates(decision:Decision,page:Int?):List<Candidate>{
         val value=checkNotNull(decision.value)

@@ -5,7 +5,6 @@ import android.app.AlertDialog
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.Typeface
-import android.graphics.drawable.GradientDrawable
 import android.widget.ImageView
 import android.widget.ProgressBar
 import org.json.JSONArray
@@ -121,11 +120,11 @@ internal class NexusNativeRecognitionReviewDialog(private val activity:Activity,
         val panel=LinearLayout(activity).apply{orientation=LinearLayout.VERTICAL;setPadding(dp(16),dp(8),dp(16),dp(12));setBackgroundColor(charcoal)}
         val pageScroll=ScrollView(activity).apply{addView(panel)}
         val window=AlertDialog.Builder(activity).setTitle(title).setView(pageScroll).setNegativeButton("Close",null).create()
-        fun render(current:Any?,offset:Int,trail:List<Pair<String,Any?>>){
+        fun render(labelTitle:String,current:Any?,offset:Int,trail:List<Pair<String,Any?>>){
             panel.removeAllViews();pageScroll.scrollTo(0,0)
             fun line(value:String){panel.addView(TextView(activity).apply{text=value;setTextColor(silver);setTextIsSelectable(true);setPadding(0,dp(6),0,dp(6))})}
             fun action(label:String,run:()->Unit){panel.addView(Button(activity).apply{text=label;isAllCaps=false;setOnClickListener{if(open)run()}})}
-            if(trail.isNotEmpty())action("Back to parent"){val parent=trail.last();window.setTitle(parent.first);render(parent.second,0,trail.dropLast(1))}
+            if(trail.isNotEmpty())action("Back to parent"){val parent=trail.last();window.setTitle(parent.first);render(parent.first,parent.second,0,trail.dropLast(1))}
             val total=when(current){is JSONObject->current.length();is JSONArray->current.length();else->0}
             if(current !is JSONObject&&current !is JSONArray)line(NexusNativeReviewPresentation.display(current))
             else{
@@ -135,18 +134,16 @@ internal class NexusNativeRecognitionReviewDialog(private val activity:Activity,
                     val child=if(current is JSONObject)current.opt(key) else (current as JSONArray).opt(i)
                     val label=NexusNativeReviewPresentation.label(key)
                     if(child is JSONObject||child is JSONArray)action(label+" · "+NexusNativeReviewPresentation.display(child)){
-                        val previous=windowTitle(trail,title)
-                        window.setTitle(label);render(child,0,trail+Pair(previous,current))
+                        window.setTitle(label);render(label,child,0,trail+Pair(labelTitle,current))
                     }else line(label+" · "+NexusNativeReviewPresentation.display(child))
                 }
-                if(offset>0)action("Previous entries"){render(current,maxOf(0,offset-20),trail)}
-                if(offset+20<total)action("Next entries"){render(current,offset+20,trail)}
+                if(offset>0)action("Previous entries"){render(labelTitle,current,maxOf(0,offset-20),trail)}
+                if(offset+20<total)action("Next entries"){render(labelTitle,current,offset+20,trail)}
                 line("Entries "+(if(total==0)0 else offset+1)+"–"+minOf(total,offset+20)+" of "+total)
             }
         }
-        render(value,0,emptyList());window.show()
+        render(title,value,0,emptyList());window.show()
     }
-    private fun windowTitle(trail:List<Pair<String,Any?>>,root:String)=if(trail.isEmpty())root else "Evidence"
     private fun <T> job(message:String,action:()->T,retry:Boolean=true,done:(T)->Unit){
         clear();text(message)
         worker.execute{
@@ -360,7 +357,7 @@ internal class NexusNativeRecognitionReviewDialog(private val activity:Activity,
     }){links->
         clear();text("Exact-source reinspection tasks. Execution status is read from the native journal.")
         if(links.isEmpty())text("No retained task locators. An interrupted submission can still be inspected in the native task journal.")
-        for(link in links)button(link.getString("task")+" · "+link.getJSONObject("selection").getString("kind")){reinspectionState(link,"state")}
+        for((index,link) in links.withIndex())button("Reinspection "+(index+1)+" · "+NexusNativeReviewPresentation.label(link.getJSONObject("selection").getString("kind"))){reinspectionState(link,"state")}
         if(links.size==16)button("Next page"){reinspectionLinks(links.last().getString("task"))}
         if(after.isNotEmpty())button("First page"){reinspectionLinks("")}
         button("Back to retained tasks"){tasks(null)}
@@ -373,7 +370,8 @@ internal class NexusNativeRecognitionReviewDialog(private val activity:Activity,
         review.taskState(link,operation)
     },retry=operation=="state"){state->
         clear();val task=state.getJSONObject("task");val status=task.getString("status")
-        text("Native task "+task.getString("id")+"\n"+status+" · stage "+task.optLong("stage"))
+        heading(NexusNativeReviewPresentation.label(status));text("Stage "+task.optLong("stage"))
+        button("Task evidence"){details("Retained task",task)}
         state.optJSONObject("checkpoint")?.let{checkpoint->button("Checkpoint evidence"){details("Native checkpoint",checkpoint)}}
         when(status){
             "completed"->button("Inspect completed native outputs"){outputs(NexusNativeRecognitionReview.Task(task.getString("id"),"Scoped reinspection"))}
@@ -422,9 +420,9 @@ internal class NexusNativeRecognitionReviewDialog(private val activity:Activity,
         clear();text("Retained local owner evidence for this exact source and content. Historical decisions are not canonical claims.")
         if(rows.isEmpty())text("No saved reviews in this page.")
         rows.forEach{row->
-            text("Review "+row.getLong("localEventRow")+" · "+row.getString("choice")+"\nRevision "+row.getString("revision")+
-                "\nSubject "+row.getJSONObject("subject").getString("subject"))
-            button("Inspect saved receipt"){clear();button("Review evidence"){details("Saved review evidence",row)};button("Back to saved reviews"){history(before)}}
+            heading(NexusNativeReviewPresentation.label(row.getString("choice")))
+            text("Observed region "+(row.getJSONObject("subject").getLong("region")+1))
+            button("Inspect saved receipt"){details("Saved review evidence",row)}
         }
         if(rows.size==16)button("Older reviews"){history(rows.last().getLong("localEventRow"))}
         if(before!=Long.MAX_VALUE)button("Newest reviews"){history(Long.MAX_VALUE)}
