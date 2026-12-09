@@ -3,12 +3,12 @@
   "recorded_date": "2026-12-09",
   "branch": "work/nexus-production-correction-20261206",
   "starting_checkpoint": "7b8e30bccc38824171794af904583e063e34c8f7",
-  "code_candidate": "3c860533dab9edcbdf2bb4586cfde826796e0890",
+  "code_candidate": "7059194251304dbafb7bf6d3b7984b378b20d7e7",
   "release_ready": false,
   "completion": false,
   "owner_accepted": false,
   "authority": "Asterion_Nexus_Complete_Corrective_Roadmap.md; newest explicit owner directive controls",
-  "status_note": "Corrective source continuation through C116. C107–C116 named source subrequirements implemented awaiting testing; broad A–H and native interoperability remain open. No build/test execution, installation, deployment, corpus acquisition, training or migration initiated in this continuation.",
+  "status_note": "Corrective source continuation through C124; C117–C124 named source subrequirements implemented awaiting testing. Actual WP09 gitlink advanced. All broad A–H and native interoperability closure remain open. No build/test execution, installation, deployment, corpus acquisition, training, migration or activation initiated in this continuation.",
   "source_registers": [
     {
       "path": "docs/nexus-execution-evidence-20261202.json",
@@ -63,7 +63,7 @@
     },
     {
       "issue": "https://github.com/Azrazieliz/AsterionNexus/issues/8",
-      "returned_comment_count": 16,
+      "returned_comment_count": 23,
       "comments": [
         "https://github.com/Azrazieliz/AsterionNexus/issues/8#issuecomment-7372920490",
         "https://github.com/Azrazieliz/AsterionNexus/issues/8#issuecomment-7373339258",
@@ -80,7 +80,14 @@
         "https://github.com/Azrazieliz/AsterionNexus/issues/8#issuecomment-7481083275",
         "https://github.com/Azrazieliz/AsterionNexus/issues/8#issuecomment-7481349185",
         "https://github.com/Azrazieliz/AsterionNexus/issues/8#issuecomment-7481515597",
-        "https://github.com/Azrazieliz/AsterionNexus/issues/8#issuecomment-7517035260"
+        "https://github.com/Azrazieliz/AsterionNexus/issues/8#issuecomment-7517035260",
+        "https://github.com/Azrazieliz/AsterionNexus/issues/8#issuecomment-7518282533",
+        "https://github.com/Azrazieliz/AsterionNexus/issues/8#issuecomment-7519322763",
+        "https://github.com/Azrazieliz/AsterionNexus/issues/8#issuecomment-7520551102",
+        "https://github.com/Azrazieliz/AsterionNexus/issues/8#issuecomment-7528631531",
+        "https://github.com/Azrazieliz/AsterionNexus/issues/8#issuecomment-7529609404",
+        "https://github.com/Azrazieliz/AsterionNexus/issues/8#issuecomment-7534820315",
+        "https://github.com/Azrazieliz/AsterionNexus/issues/8#issuecomment-7535281729"
       ]
     },
     {
@@ -105,7 +112,7 @@
     "total_samples": 6433,
     "recordings": "Historical private evidence retained; remaining annotations and donor-wide crosswalk not fully reconciled.",
     "continuation_full_roadmap_reread": false,
-    "continuation_specification_scope": "Selected governing sections and actual upstream APIs inspected; not a new complete architecture or recording reread. WP09 contract and actual relevant implementation inspected at 1682607deec030a3fd6dbe8dabcad02765bf2fdc. C107–C116 selected acquisition, transfer, following, book and 3D source paths inspected; no full source/recording reread."
+    "continuation_specification_scope": "Selected governing sections and actual upstream APIs inspected; not a new complete architecture or recording reread. WP09 contract and actual relevant implementation inspected at 1682607deec030a3fd6dbe8dabcad02765bf2fdc. C107–C116 selected acquisition, transfer, following, book and 3D source paths inspected; no full source/recording reread. C117–C124: reviewed selected Checkpoint 19 governing sections, Annex A and relevant gates; inspected actual native APIs at the existing and new integrated pins. Not a complete renewed architecture/O01–O08, source or recording review."
   },
   "workstreams": [
     {
@@ -272,9 +279,13 @@
         "C98",
         "C103",
         "C104",
-        "C106"
+        "C106",
+        "C118",
+        "C119",
+        "C120",
+        "C122"
       ],
-      "remaining": "Original-derived persistent WebP lane, adaptive cache quota, incremental shard accounting, retained folder opening and incremental upload observations implemented. Explicit background preview preparation over durable cloud revision frontiers (C91), fresh generation revision pin (C95). Actual cache population, local-source preparation, external-source change discovery, all legacy route reconciliation, device performance and acceptance remain open. C98 reuses complete retained TeraBox metadata for native inventories; live capture and lifecycle qualification remain outstanding. C103 reconciles known retained hashes across authorized source journals; C104 adds catalogue event and retry-deadline preview wake; C106 isolates failed assessments. Live counts, modality completeness and device qualification still open."
+      "remaining": "Original-derived persistent WebP lane, adaptive cache quota, incremental shard accounting, retained folder opening and incremental upload observations implemented. Explicit background preview preparation over durable cloud revision frontiers (C91), fresh generation revision pin (C95). Actual cache population, local-source preparation, external-source change discovery, all legacy route reconciliation, device performance and acceptance remain open. C98 reuses complete retained TeraBox metadata for native inventories; live capture and lifecycle qualification remain outstanding. C103 reconciles known retained hashes across authorized source journals; C104 adds catalogue event and retry-deadline preview wake; C106 isolates failed assessments. Live counts, modality completeness and device qualification still open. C118/C119/C122 preserve exact original observations and scoped descriptors. C120 consumes retained root catalogue revisions without new complete provider enumeration where a compatible catalogue baseline exists. Live remote and device change discovery, all-source incremental indexing, preview coverage and native delta use remain open."
     },
     {
       "scope": "F",
@@ -394,9 +405,17 @@
         "C102",
         "C103",
         "C105",
-        "C106"
+        "C106",
+        "C117",
+        "C118",
+        "C119",
+        "C120",
+        "C121",
+        "C122",
+        "C123",
+        "C124"
       ],
-      "remaining": "C98 persists inherited inventory journals and captures complete retained TeraBox metadata; C99 updates provenance/eligibility assessments incrementally from exact source assertion and verification changes. Upstream WP09 inspected at 17146d593441712b0e28fba51314e9866bb01a23; registered-original native admission still outstanding. Pinned runtime retained. Native one-pass orchestration, incremental target selection, complete multimodal preparation, embedded-child/mutable URI, query/delta, E08 results, E09 signed closure, K07 sole authority transition/rollback and actual evidence/qualification remain open. C102 exact derivative graph stamps, C103 cross-source reconciliation, C105 standalone pass continuation, C106 independent assessment backoff. Native WP09 checkpoint 1682607deec030a3fd6dbe8dabcad02765bf2fdc still rejects registry-all observed admission. Upstream issue #2 follow-up posted. WP09 branch rechecked unchanged at 1682607deec030a3fd6dbe8dabcad02765bf2fdc; registered-original admission, inherited embedded-child Library binding and mutable URI-backed prepared sessions remain external implementation dependencies."
+      "remaining": "C98 persists inherited inventory journals and captures complete retained TeraBox metadata; C99 updates provenance/eligibility assessments incrementally from exact source assertion and verification changes. Upstream WP09 inspected at 17146d593441712b0e28fba51314e9866bb01a23; registered-original native admission still outstanding. Pinned runtime retained. Native one-pass orchestration, incremental target selection, complete multimodal preparation, embedded-child/mutable URI, query/delta, E08 results, E09 signed closure, K07 sole authority transition/rollback and actual evidence/qualification remain open. C102 exact derivative graph stamps, C103 cross-source reconciliation, C105 standalone pass continuation, C106 independent assessment backoff. Native WP09 checkpoint 1682607deec030a3fd6dbe8dabcad02765bf2fdc still rejects registry-all observed admission. Upstream issue #2 follow-up posted. WP09 branch rechecked unchanged at 1682607deec030a3fd6dbe8dabcad02765bf2fdc; registered-original admission, inherited embedded-child Library binding and mutable URI-backed prepared sessions remain external implementation dependencies. C117–C124: native E09 recovery receipts, registered-original identity and inventory lease, bounded device streams, retained root catalogue deltas, signed K07 staging recovery/abort, exact cloud observation verification, current WP09 gitlink, native retained result/export host admission. These are source changes only. Native registry-all admission, child session inheritance, mutable URI work, full-Library search/filter/deltas, signed-job recovery after revocation, multimodal incremental/fused acquisition, E08/E09 structured operational effects and signed closure, independent K07 reconciliation and exclusive cutover/rollback remain open."
     }
   ],
   "source_changes": [
@@ -2184,6 +2203,131 @@
         "app/src/test/java/com/azrael/galleryflow/GalleryIllustratedSelectionTest.kt"
       ],
       "limits": "Ordered page identities produce one derived ZIP selection, preserve original identities and page/finished archive receipts with source-bound checksums. Reuse verified page transfer and finished output across interruption. Actual chapter completeness, provider resolution, rendering and publication qualification remain open."
+    },
+    {
+      "id": "C117",
+      "commit": "1db189a28e5843b5523ed13329d6d2d01f77de14",
+      "scope": "Retain exact native E09 job-operation and unaccepted candidate receipts",
+      "status": "implemented/unverified",
+      "files": [
+        "app/src/main/java/com/asterion/nexus/NexusAcquisitionReceipts.kt",
+        "app/src/main/java/com/asterion/nexus/NexusNativeAcquisition.kt",
+        "app/src/main/java/com/asterion/nexus/NexusNativeAcquisitionActivity.kt"
+      ],
+      "tests": [
+        "app/src/test/java/com/asterion/nexus/NexusAcquisitionReceiptTest.kt"
+      ],
+      "limits": "Scope-bound durable pending/returned receipts and native reply validation. Interrupted operation must be inspected; index preparation is not numerical progress. Native candidate projection digest is historical host evidence, not signed closure, accepted competence, or a materialized Knowledge file. Revoked-source native inspection/cancellation still blocked by opening contract."
+    },
+    {
+      "id": "C118",
+      "commit": "49887431b3c4e0be38d52d67bbf45c91bc04c27f",
+      "scope": "Preserve registered-original identity/revision and inventory-scoped descriptor lifecycle",
+      "status": "implemented/unverified",
+      "files": [
+        "app/src/main/java/com/asterion/nexus/NexusCorpusInventory.kt",
+        "app/src/main/java/com/asterion/nexus/NexusCorpusProvider.kt",
+        "app/src/main/java/com/asterion/nexus/NexusCorpusSnapshots.kt",
+        "app/src/main/java/com/asterion/nexus/NexusLiveLibrary.kt",
+        "app/src/main/java/com/asterion/nexus/NexusObservedLibrary.kt",
+        "app/src/main/java/com/asterion/nexus/NexusRegisteredSource.kt"
+      ],
+      "tests": [
+        "app/src/test/java/com/asterion/nexus/NexusRegisteredSourceTest.kt"
+      ],
+      "limits": "Exact registry-location ID, real donor kind, registry-all source group, original SHA/extent and consistent revision pin; no fabricated MD5. Live and observed reads remain separate; observed handle validates the originating inventory. Native NexusCorpusStore registry-all admission remains externally blocked."
+    },
+    {
+      "id": "C119",
+      "commit": "b90b739088fc57c51ae83026cd161de534c77d04",
+      "scope": "Bound ordinary device originals and nonseekable sequential streaming",
+      "status": "implemented/unverified",
+      "files": [
+        "app/src/main/java/com/asterion/nexus/NexusCorpusProvider.kt",
+        "app/src/main/java/com/asterion/nexus/NexusSequentialSource.kt"
+      ],
+      "tests": [
+        "app/src/test/java/com/asterion/nexus/NexusSequentialSourceTest.kt"
+      ],
+      "limits": "Reliable bounded pipe, backpressure, cancellation/revocation checks and permit release; verified snapshot streams additionally verify exact extent and SHA. Ordinary reads do not force staging or prehashing. Actual SAF/cloud behavior, nonseekable interruption, descriptor lifecycle and native stream execution unqualified."
+    },
+    {
+      "id": "C120",
+      "commit": "184a957308f439d2a6dd38b382e7346fdea06f9e",
+      "scope": "Consume retained complete TeraBox catalogue changes and preserve exact inventory baselines",
+      "status": "implemented/unverified",
+      "files": [
+        "app/src/main/java/com/asterion/nexus/NexusCatalogueDelta.kt",
+        "app/src/main/java/com/asterion/nexus/NexusCorpusInventory.kt",
+        "app/src/main/java/com/asterion/nexus/NexusEmbeddedDataActivity.kt",
+        "app/src/main/java/com/asterion/nexus/NexusLibraryInventory.kt",
+        "rounder/src/main/java/com/openlocal/office/core/FgTeraboxSearchIndex.java"
+      ],
+      "tests": [
+        "scripts/test_nexus_catalogue_delta.py"
+      ],
+      "limits": "Catalogue epoch, bounded revision delta, transactional changed rows/removals, conservation counts, preserved historical inventory, reuse of unchanged catalogue, existing-job recovery. Complete local metadata may be materialized; no provider full enumeration on a compatible retained delta. Applies to eligible complete root catalogues, not unseen remote changes, every device source, or genuine native query/delta consumption. Not an actual connected Library population count."
+    },
+    {
+      "id": "C121",
+      "commit": "735c46854804fbbf17eea192287419028cf2a3ec",
+      "scope": "Recover signed K07 staging frontier and reject the exact unactivated migration",
+      "status": "implemented/unverified",
+      "files": [
+        "app/src/main/java/com/asterion/nexus/NexusMigrationFrontier.kt",
+        "app/src/main/java/com/asterion/nexus/NexusNativeMigration.kt",
+        "app/src/main/java/com/asterion/nexus/NexusNativeMigrationActivity.kt"
+      ],
+      "tests": [
+        "app/src/test/java/com/asterion/nexus/NexusMigrationFrontierTest.kt"
+      ],
+      "limits": "Match native namespace, source grant and signed revision ancestry; replay uncertain member cursor conservatively and require manifest member count before projection. Native authority independently validates members. Explicit owner-confirmed native abort only before activation. Exact independent installed/archive reconciliation, exclusive cutover and rollback remain open; no actual migration."
+    },
+    {
+      "id": "C122",
+      "commit": "31b6871c55dfed5d96c007a5235898b8937d6d32",
+      "scope": "Bind cloud verification to exact before/after source observation",
+      "status": "implemented/unverified",
+      "files": [
+        "app/src/main/java/com/asterion/nexus/NexusCloudObservation.kt",
+        "app/src/main/java/com/asterion/nexus/NexusCorpusInventory.kt",
+        "app/src/main/java/com/asterion/nexus/NexusObservedLibrary.kt"
+      ],
+      "tests": [
+        "app/src/test/java/com/asterion/nexus/NexusCloudObservationTest.kt"
+      ],
+      "limits": "Exact path/ID/extent/checksum/known mtime before and after original access or retained proof reuse. Commit verified state under current inventory lease and state; device proof MIME comparison tightened. Matching checksum alone does not establish current source observation. Missing stable provider evidence still cannot be represented as verified."
+    },
+    {
+      "id": "C123",
+      "commit": "6a19944eaeae106ca31cd171acb6b0373d439f6a",
+      "scope": "Integrate exact current WP09 runtime and shared native retained result/export surface",
+      "status": "implemented/unverified",
+      "files": [
+        "app/src/main/java/com/asterion/nexus/NexusNativeAsterionActivity.kt",
+        "scripts/build_asterion_runtime.sh",
+        "spec/nexus-corpus-contract.v1.json",
+        "vendor/asterion-format"
+      ],
+      "tests": [
+        "scripts/test_nexus_native_runtime_integration.py"
+      ],
+      "limits": "Gitlink advanced from a198698bc555e6103b27a4c0e6107b3eccbe9b75 to 1682607deec030a3fd6dbe8dabcad02765bf2fdc. Genuine native retained-result and protected Identification review, session-scoped stream operations, shared bounded export/digest/readback; host binds explicit Android output picker. Build wrapper matches upstream licensed QAIRT interface without implicit toolchain installation. No build. WP04, native child Library/output binding, mutable URI work, native registry-all admission, query/delta and operational qualification remain open."
+    },
+    {
+      "id": "C124",
+      "commit": "7059194251304dbafb7bf6d3b7984b378b20d7e7",
+      "scope": "Protect native export originals and require readable/writable destination grants",
+      "status": "implemented/unverified",
+      "files": [
+        "app/src/main/java/com/asterion/nexus/NexusNativeAsterionActivity.kt",
+        "app/src/main/java/com/asterion/nexus/NexusNativeOutputGrant.kt"
+      ],
+      "tests": [
+        "app/src/test/java/com/asterion/nexus/NexusNativeOutputGrantTest.kt",
+        "scripts/test_nexus_native_runtime_integration.py"
+      ],
+      "limits": "Reject exact source/dependency/selected original URI and same-provider document-ID aliases; require both grants for native readback, retain session input identities, prevent reopening while picker active and recover picker-launch failure. Native export still owns byte verification. No assertion that arbitrary provider aliases or interrupted SAF publication are fully transactional."
     }
   ],
   "requirements": [
@@ -11313,11 +11457,11 @@
       "new_workflow_runs_observed": 0,
       "all_prior_branch_runs_completed": true,
       "validation_required_after_source_corrections": true,
-      "current_source_candidate": "3c860533dab9edcbdf2bb4586cfde826796e0890",
+      "current_source_candidate": "7059194251304dbafb7bf6d3b7984b378b20d7e7",
       "training_started": false,
       "corpus_acquisition_executed": false,
       "migration_executed": false,
-      "latest_workflow_observation_note": "No new workflow dispatch initiated; historical observations preserved, no new run qualification asserted."
+      "latest_workflow_observation_note": "No workflow dispatch, build, regression execution, deployment, corpus acquisition, training, migration or activation initiated in this continuation. Historical workflow observations preserved; no fresh workflow-run qualification asserted."
     }
   },
   "owner_dependencies": [
@@ -11382,9 +11526,9 @@
   },
   "interoperability_20261207": {
     "authority": "Owner 2026-12-08: all embedded Asterion files inherit full Library read access, including metadata/rating/original content; Nexus actual operations; native Asterion intelligence and canonical authority",
-    "consumer_checkpoint": "a198698bc555e6103b27a4c0e6107b3eccbe9b75",
+    "consumer_checkpoint": "1682607deec030a3fd6dbe8dabcad02765bf2fdc",
     "starting_nexus_checkpoint": "a5e46e94807b6804cb6e6912dab1df363f21c9ae",
-    "code_candidate": "d2543e300ee76e3575f17fd7ab41acbd25b28b11",
+    "code_candidate": "7059194251304dbafb7bf6d3b7984b378b20d7e7",
     "contract": "spec/nexus-corpus-contract.v1.json",
     "complete": false,
     "commits": [
@@ -11432,7 +11576,15 @@
       "e235b6c820ddab890c70deb3a44dd94ed40c35a1",
       "3917dd4821f0a4339256bfb042bfeda74e722451",
       "b5628b58839e40f54d50da8396d63cb90947873d",
-      "d2543e300ee76e3575f17fd7ab41acbd25b28b11"
+      "d2543e300ee76e3575f17fd7ab41acbd25b28b11",
+      "1db189a28e5843b5523ed13329d6d2d01f77de14",
+      "49887431b3c4e0be38d52d67bbf45c91bc04c27f",
+      "b90b739088fc57c51ae83026cd161de534c77d04",
+      "184a957308f439d2a6dd38b382e7346fdea06f9e",
+      "735c46854804fbbf17eea192287419028cf2a3ec",
+      "31b6871c55dfed5d96c007a5235898b8937d6d32",
+      "6a19944eaeae106ca31cd171acb6b0373d439f6a",
+      "7059194251304dbafb7bf6d3b7984b378b20d7e7"
     ],
     "remaining": [
       "Upstream PackageView.openCreatedFile still constructs a NativePackage without the embedded Library client; no host extension hook at pinned revision. Must be corrected upstream, not by forking the runtime.",
@@ -11446,7 +11598,11 @@
       "Embedded native NexusCorpusStore currently accepts observed reconciliation only for terabox and device-tree. Registry-all has Nexus-side live inventory/read/verified snapshot support but cannot honestly be admitted as those provider kinds.",
       "Upstream whole-population verification precedes actual E09 acquisition; bounded cache reuse does not establish a fused single retrieval/decode/observation pass for a very large corpus. Native targeted incremental selection and modality/dependency preparation remain to integrate.",
       "Persistent independent partition audit now expands exact recorded source-work, identity/session groups, duplicate hashes and transitive derivative relationships, including PDF input receipts, over indexed evidence revisions. Actual owner evidence completeness and independent qualification remain open.",
-      "C98/C99 persist inherited observed inventories, reuse complete TeraBox metadata and update assessments from exact assertion and verification deltas. Real provider catalogue capture, actual counts, retention management and native target-selection integration remain unqualified."
+      "C98/C99 persist inherited observed inventories, reuse complete TeraBox metadata and update assessments from exact assertion and verification deltas. Real provider catalogue capture, actual counts, retention management and native target-selection integration remain unqualified.",
+      "WP09 current source pin includes native session-scoped originalStreamOpen/Next/Close and retained Identification/result panes. C119 supplies ordinary bounded device streams; C123/C124 bind host output grants. Actual native execution, transactional export recovery and operational effects remain unqualified.",
+      "C117 host receipts do not substitute for native signed closure. Existing prepared opening requires current source rights/lease even for inspect/cancel; narrow supported native inspection/cancellation after revocation is still needed.",
+      "C120 retained TeraBox root catalogue delta is a host inventory path; native full-library query/delta consumer, changed-source preparation and all-source lifecycle remain open.",
+      "C121 signed-history recovery and native abort only stage; no K07 activation, installed legacy writer freeze or independent population/revision comparison performed."
     ],
     "validation": {
       "sourceCommitted": true,
@@ -11459,16 +11615,16 @@
       "embeddedIntelligenceQualified": false,
       "physicalAcceptance": false
     },
-    "pinned_runtime": "a198698bc555e6103b27a4c0e6107b3eccbe9b75",
+    "pinned_runtime": "1682607deec030a3fd6dbe8dabcad02765bf2fdc",
     "upstream_issue": "https://github.com/Azrazieliz/.asterion/issues/2",
-    "upstream_followup": "https://github.com/Azrazieliz/.asterion/issues/2#issuecomment-7534797800",
-    "previous_consumer_checkpoint": "942e84e80a40a89a40c2707b5af51cc6b1de9e86",
+    "upstream_followup": "https://github.com/Azrazieliz/.asterion/issues/2#issuecomment-7535823596",
+    "previous_consumer_checkpoint": "a198698bc555e6103b27a4c0e6107b3eccbe9b75",
     "latest_upstream_contract_inspection": "1682607deec030a3fd6dbe8dabcad02765bf2fdc"
   },
   "final_native_corpus_20261208": {
     "authority": "Owner explicit final native corpus interoperability directive 2026-12-08",
     "starting_checkpoint": "d3be825e065941acfbf7b91d18f1d0afd3dc1469",
-    "code_candidate": "d2543e300ee76e3575f17fd7ab41acbd25b28b11",
+    "code_candidate": "7059194251304dbafb7bf6d3b7984b378b20d7e7",
     "complete": false,
     "commits": [
       "C79",
@@ -11481,7 +11637,15 @@
       "C99",
       "C102",
       "C103",
-      "C106"
+      "C106",
+      "C117",
+      "C118",
+      "C119",
+      "C120",
+      "C121",
+      "C122",
+      "C123",
+      "C124"
     ],
     "upstream_inspected": {
       "implementation/checkpoint19-code-only": "b8b7ff2f50d851f56fc0aaafa3aaecdc05037504",
@@ -11503,8 +11667,25 @@
         "status": "blocked by identified external dependency",
         "source": "PackageView.openCreatedFile; DocumentPackage.openBounded; NexusAcquisition.openPreparedEmbedded at same checkpoint",
         "requirement": "Inherited embedded corpus client for native-created child and mutable URI-backed prepared sessions with native authority and integrity."
+      },
+      {
+        "status": "blocked by identified external dependency",
+        "source": "PackageView.openCreatedFile at WP09 1682607deec030a3fd6dbe8dabcad02765bf2fdc",
+        "requirement": "Propagate shared native result output picker to child alongside inherited Library client and correct close ownership."
+      },
+      {
+        "status": "blocked by identified external dependency",
+        "source": "NexusAcquisition.openPreparedEmbedded/openObserved at WP09 1682607deec030a3fd6dbe8dabcad02765bf2fdc",
+        "requirement": "Narrow native signed-job inspect/cancel opening after source lease/rights revocation without renewed original access or authority escalation."
+      },
+      {
+        "status": "blocked by identified external dependency",
+        "source": "native.query embeddedLibraryRead at WP09 1682607deec030a3fd6dbe8dabcad02765bf2fdc",
+        "requirement": "Actual supported full-Library query/filter and revision-bound incremental traversal/delta consumption, targeted/fused acquisition and structured result/effect/closure integration."
       }
-    ]
+    ],
+    "upstream_followup": "https://github.com/Azrazieliz/.asterion/issues/2#issuecomment-7535823596",
+    "pinned_runtime": "1682607deec030a3fd6dbe8dabcad02765bf2fdc"
   },
   "owner_clarifications_20261208": {
     "scope": "Binding owner corrections, 8 December",
@@ -11639,6 +11820,123 @@
       "requirement": "Wire adaptive illustrated originals to one recoverable verified ZIP publication",
       "status": "source implementation completed, awaiting testing",
       "limits": "Ordered page identities produce one derived ZIP selection, preserve original identities and page/finished archive receipts with source-bound checksums. Reuse verified page transfer and finished output across interruption. Actual chapter completeness, provider resolution, rendering and publication qualification remain open."
+    },
+    {
+      "id": "C117",
+      "commit": "1db189a28e5843b5523ed13329d6d2d01f77de14",
+      "requirement": "Retain exact native E09 job-operation and unaccepted candidate receipts",
+      "status": "source implementation completed, awaiting testing",
+      "limits": "Scope-bound durable pending/returned receipts and native reply validation. Interrupted operation must be inspected; index preparation is not numerical progress. Native candidate projection digest is historical host evidence, not signed closure, accepted competence, or a materialized Knowledge file. Revoked-source native inspection/cancellation still blocked by opening contract."
+    },
+    {
+      "id": "C118",
+      "commit": "49887431b3c4e0be38d52d67bbf45c91bc04c27f",
+      "requirement": "Preserve registered-original identity/revision and inventory-scoped descriptor lifecycle",
+      "status": "source implementation completed, awaiting testing",
+      "limits": "Exact registry-location ID, real donor kind, registry-all source group, original SHA/extent and consistent revision pin; no fabricated MD5. Live and observed reads remain separate; observed handle validates the originating inventory. Native NexusCorpusStore registry-all admission remains externally blocked."
+    },
+    {
+      "id": "C119",
+      "commit": "b90b739088fc57c51ae83026cd161de534c77d04",
+      "requirement": "Bound ordinary device originals and nonseekable sequential streaming",
+      "status": "source implementation completed, awaiting testing",
+      "limits": "Reliable bounded pipe, backpressure, cancellation/revocation checks and permit release; verified snapshot streams additionally verify exact extent and SHA. Ordinary reads do not force staging or prehashing. Actual SAF/cloud behavior, nonseekable interruption, descriptor lifecycle and native stream execution unqualified."
+    },
+    {
+      "id": "C120",
+      "commit": "184a957308f439d2a6dd38b382e7346fdea06f9e",
+      "requirement": "Consume retained complete TeraBox catalogue changes and preserve exact inventory baselines",
+      "status": "source implementation completed, awaiting testing",
+      "limits": "Catalogue epoch, bounded revision delta, transactional changed rows/removals, conservation counts, preserved historical inventory, reuse of unchanged catalogue, existing-job recovery. Complete local metadata may be materialized; no provider full enumeration on a compatible retained delta. Applies to eligible complete root catalogues, not unseen remote changes, every device source, or genuine native query/delta consumption. Not an actual connected Library population count."
+    },
+    {
+      "id": "C121",
+      "commit": "735c46854804fbbf17eea192287419028cf2a3ec",
+      "requirement": "Recover signed K07 staging frontier and reject the exact unactivated migration",
+      "status": "source implementation completed, awaiting testing",
+      "limits": "Match native namespace, source grant and signed revision ancestry; replay uncertain member cursor conservatively and require manifest member count before projection. Native authority independently validates members. Explicit owner-confirmed native abort only before activation. Exact independent installed/archive reconciliation, exclusive cutover and rollback remain open; no actual migration."
+    },
+    {
+      "id": "C122",
+      "commit": "31b6871c55dfed5d96c007a5235898b8937d6d32",
+      "requirement": "Bind cloud verification to exact before/after source observation",
+      "status": "source implementation completed, awaiting testing",
+      "limits": "Exact path/ID/extent/checksum/known mtime before and after original access or retained proof reuse. Commit verified state under current inventory lease and state; device proof MIME comparison tightened. Matching checksum alone does not establish current source observation. Missing stable provider evidence still cannot be represented as verified."
+    },
+    {
+      "id": "C123",
+      "commit": "6a19944eaeae106ca31cd171acb6b0373d439f6a",
+      "requirement": "Integrate exact current WP09 runtime and shared native retained result/export surface",
+      "status": "source implementation completed, awaiting testing",
+      "limits": "Gitlink advanced from a198698bc555e6103b27a4c0e6107b3eccbe9b75 to 1682607deec030a3fd6dbe8dabcad02765bf2fdc. Genuine native retained-result and protected Identification review, session-scoped stream operations, shared bounded export/digest/readback; host binds explicit Android output picker. Build wrapper matches upstream licensed QAIRT interface without implicit toolchain installation. No build. WP04, native child Library/output binding, mutable URI work, native registry-all admission, query/delta and operational qualification remain open."
+    },
+    {
+      "id": "C124",
+      "commit": "7059194251304dbafb7bf6d3b7984b378b20d7e7",
+      "requirement": "Protect native export originals and require readable/writable destination grants",
+      "status": "source implementation completed, awaiting testing",
+      "limits": "Reject exact source/dependency/selected original URI and same-provider document-ID aliases; require both grants for native readback, retain session input identities, prevent reopening while picker active and recover picker-launch failure. Native export still owns byte verification. No assertion that arbitrary provider aliases or interrupted SAF publication are fully transactional."
     }
-  ]
+  ],
+  "continuation_native_20261209": {
+    "starting_head": "10acf7fac19e30de37bda92ae282e8fe6957b698",
+    "substantive_head": "7059194251304dbafb7bf6d3b7984b378b20d7e7",
+    "previous_substantive_head": "3c860533dab9edcbdf2bb4586cfde826796e0890",
+    "runtime_pin": "1682607deec030a3fd6dbe8dabcad02765bf2fdc",
+    "source_batches": [
+      {
+        "id": "C117",
+        "commit": "1db189a28e5843b5523ed13329d6d2d01f77de14"
+      },
+      {
+        "id": "C118",
+        "commit": "49887431b3c4e0be38d52d67bbf45c91bc04c27f"
+      },
+      {
+        "id": "C119",
+        "commit": "b90b739088fc57c51ae83026cd161de534c77d04"
+      },
+      {
+        "id": "C120",
+        "commit": "184a957308f439d2a6dd38b382e7346fdea06f9e"
+      },
+      {
+        "id": "C121",
+        "commit": "735c46854804fbbf17eea192287419028cf2a3ec"
+      },
+      {
+        "id": "C122",
+        "commit": "31b6871c55dfed5d96c007a5235898b8937d6d32"
+      },
+      {
+        "id": "C123",
+        "commit": "6a19944eaeae106ca31cd171acb6b0373d439f6a"
+      },
+      {
+        "id": "C124",
+        "commit": "7059194251304dbafb7bf6d3b7984b378b20d7e7"
+      }
+    ],
+    "upstream_coordination": "https://github.com/Azrazieliz/.asterion/issues/2#issuecomment-7535823596",
+    "source_only": true,
+    "remaining_video_samples_continuous_review_not_done": 2317,
+    "requirements_conserved": 370,
+    "complete": false,
+    "decisions": [
+      "Advance only Nexus gitlink to actual WP09 source; no upstream code modification.",
+      "Host operational receipts and indexes are not semantic/canonical authority or qualified competence.",
+      "Use retained exact compatible catalogue deltas, not new full provider enumeration; preserve old evidence snapshots.",
+      "Allow only native unactivated K07 abort, exact signed history and conservative replay; no authority transfer.",
+      "Require a separate explicit readable/writable output destination; native shared runtime retains export and verification authority."
+    ],
+    "remaining_priorities": [
+      "Finish native registry-all admission, created/copied/nested/restored child inheritance and mutable URI-backed native sessions, narrow revoked-job recovery; integrate actual supported upstream closure rather than duplicate intelligence.",
+      "Native whole-Library search/filter, revision-bound incremental traversal/deltas, all-source ordinary byte access and exact source revocation/recovery; qualify on actual connected Library.",
+      "Targeted multimodal acquisition, fused retrieval/verification/preparation/observation, independently partitioned evaluation, genuine initial competence and Knowledge construction; actual owner evidence/grants and signed closure needed.",
+      "E08 structured recognition and native authorized operational effect integration, owner review and abstention; E09 signed closure and candidate rejection/recovery; actual native organization decisions executed by Nexus.",
+      "Lossless independent owner archive versus installed SQLite comparison, complete native K07 staging, sole canonical writer activation, synchronization and rollback only after qualified authorized cutover.",
+      "All outstanding A–G acquisition/providers/following/downloads/navigation/gallery/previews/books/readers/editors/MMD/3D donor parity and defect evidence, including remaining 2317 unreconciled video samples.",
+      "After genuine source closure and owner-authorized qualification conditions, compile/regress/integrate and physically qualify actual Samsung SM-S948B with evidence; source-only hold remains."
+    ]
+  }
 }
