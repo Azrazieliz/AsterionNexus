@@ -37,6 +37,8 @@ object NexusCorpusInteropSimulation{
         check(runCatching{P.root("/Authorized/../Other")}.isFailure)
         status("NEXUS_CORPUS_CURSOR_SCOPE_OK")
         val c=instrumentation.targetContext
+        registryInventoryRevision(c.cacheDir)
+        status("NEXUS_REGISTRY_INVENTORY_DELTA_OK")
         // Replacing an edge at the same timestamp and population used to
         // reuse a completed audit. Check legacy reads and the writer epoch.
         val relationFile=java.io.File.createTempFile("corpus-relation-", ".sqlite",c.cacheDir)
@@ -113,5 +115,66 @@ object NexusCorpusInteropSimulation{
             }
         }finally{check(c.deleteDatabase(dbName))}
         status("NEXUS_CORPUS_LEGACY_READ_ONLY_SQLITE_OK")
+    }
+    private fun registryInventoryRevision(dir:java.io.File){
+        val f=java.io.File.createTempFile("corpus-registry-", ".sqlite",dir)
+        try{
+            android.database.sqlite.SQLiteDatabase.openOrCreateDatabase(f,null).use{reg->
+                reg.execSQL("CREATE TABLE locations(id INTEGER PRIMARY KEY,sha256 TEXT,display_name TEXT,source_kind TEXT)")
+                reg.execSQL("CREATE INDEX locations_sha ON locations(sha256)")
+                reg.execSQL("CREATE TABLE originals(sha256 TEXT PRIMARY KEY,mime TEXT,byte_length INTEGER,verified_at INTEGER)")
+                reg.execSQL("CREATE TABLE publication_staging(sha256 TEXT PRIMARY KEY)")
+                val sha=NexusCorpusProtocol.digest("original")
+                reg.execSQL("INSERT INTO originals VALUES(?,?,?,?)",arrayOf(sha,"image/png",42,100))
+                reg.execSQL("INSERT INTO locations VALUES(1,?,'one','device')",arrayOf(sha))
+                reg.execSQL("INSERT INTO locations VALUES(2,?,'two','download')",arrayOf(sha))
+                check(NexusRegistryInventoryRevision.stamp(reg)==null)
+                NexusRegistryInventoryRevision.install(reg)
+                val before=NexusRegistryInventoryRevision.stamp(reg)!!
+                reg.beginTransaction()
+                try{reg.execSQL("UPDATE locations SET display_name='rolled-back' WHERE id=1")}finally{reg.endTransaction()}
+                check(NexusRegistryInventoryRevision.stamp(reg)!!.revision==before.revision)
+                reg.execSQL("UPDATE locations SET display_name='renamed' WHERE id=1")
+                reg.execSQL("DELETE FROM locations WHERE id=2")
+                reg.execSQL("INSERT INTO locations VALUES(3,?,'third','device')",arrayOf(sha))
+                reg.execSQL("INSERT INTO publication_staging VALUES(?)",arrayOf(sha))
+                val hidden=NexusRegistryInventoryRevision.stamp(reg)!!
+                NexusRegistryInventoryRevision.changes(reg,before.revision,hidden.revision).use{r->
+                    val ids=mutableListOf<Long>()
+                    while(r.moveToNext()){ids.add(r.getLong(0));check(r.isNull(1))}
+                    check(ids==listOf(1L,2L,3L))
+                }
+                reg.execSQL("DELETE FROM publication_staging")
+                val after=NexusRegistryInventoryRevision.stamp(reg)!!
+                check(after.epoch==before.epoch&&after.revision>hidden.revision)
+                android.database.sqlite.SQLiteDatabase.create(null).use{db->
+                    db.execSQL("CREATE TABLE inventory_entries(inventory_id TEXT,ordinal INTEGER,asset_id TEXT,fs_id INTEGER,path TEXT,bytes INTEGER,md5 TEXT,mime TEXT,revision TEXT,display_name TEXT,modified INTEGER,registered_donor TEXT,PRIMARY KEY(inventory_id,ordinal))")
+                    fun row(id:Long,name:String,donor:String)=NexusCorpusInventory.Entry(0,"registry-location:"+id,id,id.toString()+":"+sha,42,"","image/png",NexusRegisteredSource.revision(id,sha,42),name,100,donor)
+                    for(id in 1L..2L){
+                        val e=row(id,if(id==1L)"one" else "two",if(id==1L)"device" else "download")
+                        db.execSQL("INSERT INTO inventory_entries VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",arrayOf("old",id-1,e.id,e.fsId,e.path,e.bytes,e.md5,e.mime,e.revision,e.name,e.modified,e.registeredDonor))
+                    }
+                    NexusRegistryInventoryDelta.stage(db)
+                    try{
+                        NexusRegistryInventoryRevision.changes(reg,before.revision,after.revision).use{r->
+                            while(r.moveToNext()){
+                                val id=r.getLong(0)
+                                NexusRegistryInventoryDelta.touch(db,id,if(r.isNull(1))null else row(id,r.getString(3),r.getString(7)))
+                            }
+                        }
+                        val counts=NexusRegistryInventoryDelta.materialize(db,"new","old",2)
+                        check(counts.getLong("population")==2L&&counts.getLong("added")==1L&&counts.getLong("updated")==1L&&counts.getLong("removed")==1L)
+                        db.rawQuery("SELECT fs_id,display_name FROM inventory_entries WHERE inventory_id='new' ORDER BY ordinal",null).use{
+                            check(it.moveToNext()&&it.getLong(0)==1L&&it.getString(1)=="renamed")
+                            check(it.moveToNext()&&it.getLong(0)==3L&&!it.moveToNext())
+                        }
+                        db.rawQuery("SELECT display_name FROM inventory_entries WHERE inventory_id='old' ORDER BY ordinal",null).use{
+                            check(it.moveToNext()&&it.getString(0)=="one")
+                            check(it.moveToNext()&&it.getString(0)=="two")
+                        }
+                    }finally{NexusRegistryInventoryDelta.drop(db)}
+                }
+            }
+        }finally{android.database.sqlite.SQLiteDatabase.deleteDatabase(f)}
     }
 }

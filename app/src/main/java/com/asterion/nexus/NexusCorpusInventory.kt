@@ -369,54 +369,104 @@ internal object NexusCorpusInventory{
             (e.registeredDonor.isEmpty()||item.sourceKind==e.registeredDonor),"STALE","Registered source changed")
         return item!!
     }
+    private fun registeredEntry(r:Cursor,offset:Int):Entry{
+        val location=r.getLong(offset);val sha=r.getString(offset+1);val bytes=r.getLong(offset+4)
+        val id=NexusRegisteredSource.id(location)
+        P.require(location>0&&P.sha.matches(sha)&&bytes>0&&!r.isNull(offset+6),"INTEGRITY","Invalid registered source row")
+        return Entry(0,id,location,location.toString()+":"+sha,bytes,"",
+            NexusRegistry.canonicalComicMime(r.getString(offset+2),r.getString(offset+3)),
+            NexusRegisteredSource.revision(location,sha,bytes),r.getString(offset+2),r.getLong(offset+5),r.getString(offset+6))
+    }
     private fun registeredPage(reg:SQLiteDatabase,after:Long,ceiling:Long):List<Entry>{
         val rows=ArrayList<Entry>()
         reg.rawQuery("SELECT l.id,l.sha256,l.display_name,o.mime,o.byte_length,o.verified_at,l.source_kind FROM locations l JOIN originals o ON o.sha256=l.sha256 WHERE l.id>? AND l.id<=? AND l.source_kind<>'cloud-verified' AND NOT EXISTS(SELECT 1 FROM publication_staging p WHERE p.sha256=l.sha256) ORDER BY l.id LIMIT ?",
-            arrayOf(after.toString(),ceiling.toString(),PROVIDER_PAGE.toString())).use{r->
-            while(r.moveToNext()){
-                val location=r.getLong(0);val sha=r.getString(1);val bytes=r.getLong(4)
-                val id=NexusRegisteredSource.id(location)
-                rows.add(Entry(0,id,location,location.toString()+":"+sha,bytes,"",
-                    NexusRegistry.canonicalComicMime(r.getString(2),r.getString(3)),NexusRegisteredSource.revision(location,sha,bytes),r.getString(2),r.getLong(5),r.getString(6)))
-            }
-        }
+            arrayOf(after.toString(),ceiling.toString(),PROVIDER_PAGE.toString())).use{r->while(r.moveToNext())rows.add(registeredEntry(r,0))}
         return rows
     }
     private fun registryBoundary(rows:List<Entry>,donorBound:Boolean)=P.digest(P.canonical(JSONArray(rows.map{e->
         JSONArray().put(e.id).put(e.path).put(e.bytes).put(e.mime).put(e.revision).put(e.name).put(e.modified)
             .apply{if(donorBound)put(e.registeredDonor)}
     })))
+    private fun captureRegistryDelta(c:Context,db:SQLiteDatabase,i:Inventory,reg:SQLiteDatabase,stamp:NexusRegistryInventoryRevision.Stamp,stop:()->Boolean):Boolean{
+        val prior=db.rawQuery("""SELECT a.id,b.revision,a.next_ordinal FROM inventory a
+            JOIN inventory_capture b ON b.inventory_id=a.id WHERE a.id<>? AND a.pkg=? AND a.signer=? AND a.collection_id=?
+            AND a.purpose=? AND a.state='READY' AND b.method='retained-registry-revision' AND b.catalogue_identity=? AND b.revision<=?
+            ORDER BY b.revision DESC,a.created DESC LIMIT 1""",arrayOf(i.id,i.pkg,i.signer,i.collection,i.purpose,stamp.epoch,stamp.revision.toString())).use{
+            if(it.moveToFirst())Triple(it.getString(0),it.getLong(1),it.getLong(2))else null
+        }?:return false
+        NexusRegistryInventoryDelta.stage(db)
+        try{
+            NexusRegistryInventoryRevision.changes(reg,prior.second,stamp.revision).use{r->
+                var n=0L
+                while(r.moveToNext()){
+                    if(stop()||Thread.currentThread().isInterrupted)throw InterruptedIOException("Registry delta cancelled")
+                    if(++n%512L==0L)P.require(c.filesDir.usableSpace>64L*1024*1024,"RESOURCE","Inventory metadata storage exhausted")
+                    val e=if(r.isNull(1))null else{
+                        P.require(!r.isNull(4)&&!r.isNull(5),"INTEGRITY","Registered location has no original record")
+                        registeredEntry(r,1)
+                    }
+                    NexusRegistryInventoryDelta.touch(db,r.getLong(0),e)
+                }
+            }
+            P.require(c.filesDir.usableSpace>64L*1024*1024,"RESOURCE","Inventory metadata storage exhausted")
+            val result=NexusRegistryInventoryDelta.materialize(db,i.id,prior.first,prior.third)
+            if(stop())throw InterruptedIOException("Registry delta cancelled")
+            scope(c,partner(i),get(db,i.id))
+            db.execSQL("INSERT INTO inventory_capture VALUES(?,?,?,?,?,?)",arrayOf(i.id,"retained-registry-revision",0,stamp.revision,System.currentTimeMillis(),stamp.epoch))
+            db.execSQL("INSERT INTO inventory_delta VALUES(?,?,?,?,?,?,?)",arrayOf(i.id,prior.first,prior.second,
+                result.getLong("added"),result.getLong("updated"),result.getLong("removed"),result.getLong("unchanged")))
+            db.execSQL("UPDATE folders SET complete=1 WHERE inventory_id=?",arrayOf(i.id))
+            db.execSQL("UPDATE inventory SET state='READY',next_ordinal=?,error='' WHERE id=?",arrayOf(result.getLong("population"),i.id))
+            return true
+        }finally{NexusRegistryInventoryDelta.drop(db)}
+    }
     private fun scanRegistryPage(c:Context,db:SQLiteDatabase,i:Inventory,s:NexusCorpusConsent.Scope,
                                  folder:Folder,stop:()->Boolean):Boolean{
         val state=folder.boundary.takeIf{it.isNotBlank()}?.let{JSONObject(it)}
         val after=state?.getLong("after")?:0L
-        val rows:List<Entry>
-        val ceiling:Long
-        NexusRegistry(c).corpusReadDatabase().use{reg->
-            ceiling=state?.getLong("ceiling")?:reg.rawQuery("SELECT COALESCE(MAX(id),0) FROM locations",null).use{it.moveToFirst();it.getLong(0)}
-            if(state!=null){
-                val previous=registeredPage(reg,state.getLong("previousAfter"),ceiling)
-                P.require(registryBoundary(previous,state.optBoolean("donorBound",false))==state.getString("digest"),"STALE","Registered Library changed at retained page boundary")
-            }
-            rows=registeredPage(reg,after,ceiling)
-        }
-        if(stop())throw InterruptedIOException()
-        db.beginTransaction()
+        db.beginTransactionNonExclusive()
         try{
             val current=get(db,i.id);scope(c,partner(i),current)
             P.require(current.state in setOf("PENDING","SCANNING"),"REVOKED","Inventory cancelled")
-            var ordinal=current.count
-            for(e in rows){
-                if(stop())throw InterruptedIOException()
-                P.require(ordinal<MAX_ENTRIES,"RESOURCE","Inventory entry budget exceeded")
-                db.execSQL("INSERT INTO inventory_entries(inventory_id,"+ENTRY_COLUMNS+") VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",arrayOf(i.id,ordinal,e.id,e.fsId,e.path,e.bytes,e.md5,e.mime,e.revision,e.name,e.modified,e.registeredDonor))
-                ordinal++
+            NexusRegistry(c).corpusReadDatabase().use{reg->
+                if(android.os.Build.VERSION.SDK_INT>=35)reg.beginTransactionReadOnly() else reg.beginTransactionNonExclusive()
+                try{
+                    val stamp=NexusRegistryInventoryRevision.stamp(reg)
+                    if(state==null&&current.count==0L&&stamp!=null&&captureRegistryDelta(c,db,current,reg,stamp,stop)){
+                        db.setTransactionSuccessful();return true
+                    }
+                    val pinned=if(state==null)stamp else if(state.has("registryEpoch")){
+                        P.require(stamp!=null&&stamp.epoch==state.getString("registryEpoch")&&stamp.revision==state.getLong("registryRevision"),
+                            "STALE","Registered Library changed during revision-bound traversal; begin a new inventory")
+                        stamp
+                    }else null
+                    val ceiling=state?.getLong("ceiling")?:reg.rawQuery("SELECT COALESCE(MAX(id),0) FROM locations",null).use{it.moveToFirst();it.getLong(0)}
+                    if(state!=null){
+                        val previous=registeredPage(reg,state.getLong("previousAfter"),ceiling)
+                        P.require(registryBoundary(previous,state.optBoolean("donorBound",false))==state.getString("digest"),"STALE","Registered Library changed at retained page boundary")
+                    }
+                    val rows=registeredPage(reg,after,ceiling)
+                    if(stop())throw InterruptedIOException()
+                    var ordinal=current.count
+                    for(e in rows){
+                        if(stop())throw InterruptedIOException()
+                        P.require(ordinal<MAX_ENTRIES,"RESOURCE","Inventory entry budget exceeded")
+                        db.execSQL("INSERT INTO inventory_entries(inventory_id,"+ENTRY_COLUMNS+") VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",arrayOf(i.id,ordinal,e.id,e.fsId,e.path,e.bytes,e.md5,e.mime,e.revision,e.name,e.modified,e.registeredDonor))
+                        ordinal++
+                    }
+                    val done=rows.size<PROVIDER_PAGE
+                    val next=JSONObject().put("ceiling",ceiling).put("previousAfter",after)
+                        .put("after",rows.lastOrNull()?.fsId?:after).put("donorBound",true).put("digest",registryBoundary(rows,true))
+                    if(pinned!=null){
+                        next.put("registryEpoch",pinned.epoch).put("registryRevision",pinned.revision)
+                        if(done)db.execSQL("INSERT INTO inventory_capture VALUES(?,?,?,?,?,?)",arrayOf(i.id,"retained-registry-revision",0,pinned.revision,System.currentTimeMillis(),pinned.epoch))
+                    }
+                    P.require(c.filesDir.usableSpace>64L*1024*1024,"RESOURCE","Inventory storage budget exhausted")
+                    scope(c,partner(i),get(db,i.id))
+                    db.execSQL("UPDATE folders SET page=?,complete=?,boundary=? WHERE id=? AND inventory_id=?",arrayOf(folder.page+1,if(done)1 else 0,next.toString(),folder.id,i.id))
+                    db.execSQL("UPDATE inventory SET state=?,next_ordinal=?,error='' WHERE id=?",arrayOf(if(done)"READY" else "SCANNING",ordinal,i.id))
+                }finally{reg.endTransaction()}
             }
-            val next=JSONObject().put("ceiling",ceiling).put("previousAfter",after)
-                .put("after",rows.lastOrNull()?.fsId?:after).put("donorBound",true).put("digest",registryBoundary(rows,true))
-            P.require(c.filesDir.usableSpace>64L*1024*1024,"RESOURCE","Inventory storage budget exhausted")
-            db.execSQL("UPDATE folders SET page=?,complete=?,boundary=? WHERE id=? AND inventory_id=?",arrayOf(folder.page+1,if(rows.size<PROVIDER_PAGE)1 else 0,next.toString(),folder.id,i.id))
-            db.execSQL("UPDATE inventory SET state='SCANNING',next_ordinal=?,error='' WHERE id=?",arrayOf(ordinal,i.id))
             db.setTransactionSuccessful()
         }finally{db.endTransaction()}
         return true
@@ -636,10 +686,17 @@ internal object NexusCorpusInventory{
     fun retainedCatalogueCurrent(c:Context,p:NexusPartnerBridge.Partner,id:String):Boolean{
         val pin=Journal(c).use{h->
             val db=h.readableDatabase;val i=get(db,id);val s=scope(c,p,i)
-            if(i.state!="READY"||s.kind!="terabox")return false
-            val receipt=db.rawQuery("SELECT catalogue_identity,generation,revision FROM inventory_capture WHERE inventory_id=? AND method='retained-terabox-catalogue'",arrayOf(id)).use{
+            if(i.state!="READY"||s.kind !in setOf("terabox","registry-all"))return false
+            val method=if(s.kind=="registry-all")"retained-registry-revision" else "retained-terabox-catalogue"
+            val receipt=db.rawQuery("SELECT catalogue_identity,generation,revision FROM inventory_capture WHERE inventory_id=? AND method=?",arrayOf(id,method)).use{
                 if(it.moveToFirst())Triple(it.getString(0),it.getInt(1),it.getLong(2)) else null
             }?:return false
+            if(s.kind=="registry-all"){
+                return NexusRegistry(c).corpusReadDatabase().use{reg->
+                    val stamp=NexusRegistryInventoryRevision.stamp(reg)
+                    stamp!=null&&stamp.epoch==receipt.first&&stamp.revision==receipt.third
+                }
+            }
             s.account to receipt
         }
         val client=FgTeraboxClient.forScope(c,pin.first)
