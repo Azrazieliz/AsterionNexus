@@ -530,7 +530,7 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
         if(NexusOfficeDocuments.editable(getIntent().getType(),heading.getText().toString()))
             menu.getMenu().add("Edit a copy").setOnMenuItemClickListener(item->{
                 NexusOfficeEditor.show(this,source,getIntent().getType(),heading.getText().toString(),work,
-                    ()->document!=null?document:readBounded(source,24*1024*1024));return true;});
+                    this::readOfficeOriginal);return true;});
         menu.getMenu().add("Close reader").setOnMenuItemClickListener(item->{finish();return true;});
         menu.show();
     }
@@ -677,6 +677,17 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
                 }
             });
         }
+    }
+    private byte[] readOfficeOriginal()throws Exception{
+        String expected=cloudRevision!=null?cloudRevision:deviceRevision!=null?deviceRevision.identity():canonicalSha;
+        String mime=getIntent().getType()==null?"application/octet-stream":getIntent().getType();
+        var item=new NexusFileOpen.PlaybackItem(source,mime,heading.getText().toString(),expected==null?source.toString():expected);
+        if(expected!=null)NexusPlaybackHistory.bind(getApplicationContext(),item,expected);
+        byte[] bytes=readBounded(source,24*1024*1024);
+        if(expected!=null)NexusPlaybackHistory.bind(getApplicationContext(),item,expected);
+        if(document!=null&&!java.util.Arrays.equals(document,bytes))
+            throw new IOException("The open document changed; reopen the current original before editing.");
+        return bytes;
     }
     private byte[] readBounded(Uri uri,int limit)throws IOException{
         ByteArrayOutputStream out=new ByteArrayOutputStream();

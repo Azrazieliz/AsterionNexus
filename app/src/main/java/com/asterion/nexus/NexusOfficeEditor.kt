@@ -15,10 +15,17 @@ import com.openlocal.office.core.DocxSession
 import com.openlocal.office.core.FgTeraboxClient
 import com.openlocal.office.core.SdocxSession
 import com.openlocal.office.core.XlsxSession
-import java.io.ByteArrayInputStream
 import java.util.Locale
 import java.util.concurrent.Callable
 import java.util.concurrent.Executor
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
+import android.text.TextWatcher
+import android.text.Editable
+import org.json.JSONObject
+import org.json.JSONArray
+import java.io.File
 
 /** Native office editing uses the original Rounder sessions and saves an independent copy. */
 internal object NexusOfficeEditor {
@@ -38,7 +45,13 @@ internal object NexusOfficeEditor {
         fun rows(index:Int)=when{word!=null->paragraphCount;sheet!=null->sheet.maxRow(index);table!=null->table.rowCount();else->1}
         fun columns(index:Int)=when{sheet!=null->sheet.maxCol(index);table!=null->table.columnCount();else->1}
         fun checkAddress(point:Position){
-            if(table!=null)require(point.row<=table.rowCount()&&point.column<=1023){"Choose an existing CSV row or its next row"}
+            require(point.sheet>=0&&point.row>=0&&point.column>=0){"Invalid edit address"}
+            when{
+                word!=null->require(point.sheet==0&&point.row<paragraphCount&&point.column==0)
+                sheet!=null->require(point.sheet<sheetNames.size&&point.row<1048576&&point.column<16384)
+                table!=null->require(point.sheet==0&&point.row<=table.rowCount()&&point.column<=1023){"Choose an existing CSV row or its next row"}
+                else->require(point==Position(0,0,0))
+            }
         }
         fun editable(point:Position):Boolean=when{
             word!=null->word.paragraphEditable(point.row)
@@ -55,6 +68,10 @@ internal object NexusOfficeEditor {
         }
         fun edit(changes:Map<Position,Field>):ByteArray{
             require(changes.isNotEmpty())
+            changes.forEach{(point,value)->
+                checkAddress(point);require(editable(point)){"This field is protected"}
+                require(if(kind=="xlsx")value.kind!=null else value.kind==null)
+            }
             val result=when(kind){
                 "docx"->DocxSession.open(bytes).apply{
                     changes.forEach{(point,value)->replaceParagraphText(point.row,value.text)}
@@ -68,11 +85,44 @@ internal object NexusOfficeEditor {
                 else->SdocxSession.open(bytes).apply{setText(changes.values.single().text)}.serialize()
             }
             check(result.isNotEmpty()){"Edited copy is empty"}
-            val reopened=Document(result,kind)
-            check(changes.all{(point,value)->reopened.field(point)==value}){"Edited copy did not preserve all selected values and types"}
+            verifyEdited(result,changes)
             return result
         }
+        fun verifyEdited(result:ByteArray,changes:Map<Position,Field>){
+            val reopened=Document(result,kind)
+            check(changes.all{(point,value)->reopened.field(point)==value}){"Edited copy did not preserve all selected values and types"}
+            if(word!=null){
+                check(reopened.paragraphCount==paragraphCount){"Edited copy changed paragraph structure"}
+                for(index in 0 until paragraphCount){
+                    val p=Position(0,index,0)
+                    if(p !in changes)check(reopened.field(p)==field(p)){"An unselected paragraph changed"}
+                }
+            }
+            if(sheet!=null)check(reopened.sheetNames==sheetNames){"Edited copy changed workbook sheet identity"}
+        }
     }
+
+    private fun position(p:Position)=JSONObject().put("sheet",p.sheet).put("row",p.row).put("column",p.column)
+    private fun position(value:JSONObject)=Position(value.getInt("sheet"),value.getInt("row"),value.getInt("column"))
+    private fun field(value:Field)=JSONObject().put("text",value.text).put("kind",value.kind?.name?:JSONObject.NULL)
+    private fun field(value:JSONObject)=Field(value.getString("text"),
+        if(value.isNull("kind"))null else XlsxSession.CellKind.valueOf(value.getString("kind")))
+    private fun snapshot(pending:Map<Position,Field>,selected:Position?,raw:Field):JSONObject=
+        JSONObject().put("pending",JSONArray().apply{
+            pending.forEach{(p,f)->put(JSONObject().put("position",position(p)).put("field",field(f)))}
+        }).put("selected",selected?.let(::position)?:JSONObject.NULL).put("raw",field(raw))
+    private fun changes(value:JSONObject,document:Document):LinkedHashMap<Position,Field>{
+        val result=linkedMapOf<Position,Field>()
+        val rows=value.getJSONArray("pending")
+        for(i in 0 until rows.length()){
+            val row=rows.getJSONObject(i);val p=position(row.getJSONObject("position"));val f=field(row.getJSONObject("field"))
+            document.checkAddress(p);require(document.editable(p)){"Draft field is no longer editable"}
+            require((document.kind=="xlsx")== (f.kind!=null))
+            require(result.put(p,f)==null){"Duplicate Office draft field"}
+        }
+        return result
+    }
+
 
     private val address = Regex("([A-Z]{1,3})([1-9][0-9]{0,6})")
 
@@ -81,12 +131,20 @@ internal object NexusOfficeEditor {
         if (!NexusOfficeDocuments.editable(mime, name)) return
         val loading = AlertDialog.Builder(activity).setMessage("Opening original").setPositiveButton("Cancel", null).show()
         val task=java.util.concurrent.FutureTask<Unit> {
-            val result = runCatching { Document(read.call(), kind) }
+            val result = runCatching {
+                val document=Document(read.call(),kind)
+                val canonical=NexusPlaybackHistory.retainedSha(activity,original)
+                require(canonical==null||canonical==document.sourceHash){"Selected original hash changed"}
+                val opened=NexusOfficeDraft.open(File(activity.noBackupFilesDir,"nexus-office-drafts"),
+                    original.toString(),document.sourceHash,kind)
+                opened.snapshot?.let{changes(it,document);it.optJSONObject("selected")?.let{p->document.checkAddress(position(p))}}
+                document to opened
+            }
             activity.runOnUiThread {
                 if (activity.isFinishing || activity.isDestroyed || !loading.isShowing) return@runOnUiThread
                 loading.dismiss()
-                result.onSuccess { document ->
-                    if (document.canEdit) form(activity, original, name, document, executor)
+                result.onSuccess { (document,opened) ->
+                    if (document.canEdit) form(activity, name, document, opened)
                     else message(activity, "This original can be read but cannot be edited here.")
                 }.onFailure { message(activity, "The original could not be opened for editing: "+(it.message?:"Read failed")) }
             }
@@ -95,7 +153,7 @@ internal object NexusOfficeEditor {
         executor.execute(task)
     }
 
-    private fun form(activity:Activity,original:Uri,name:String,document:Document,executor:Executor){
+    private fun form(activity:Activity,name:String,document:Document,opened:NexusOfficeDraft.Opened){
         val sheets=document.sheetNames
         val isParagraph=document.kind=="docx"
         val isNote=document.kind=="sdocx"
@@ -118,6 +176,7 @@ internal object NexusOfficeEditor {
             inputType=InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE
         }
         val status=TextView(activity)
+        val retention=TextView(activity)
         val contextRows=LinearLayout(activity).apply{orientation=LinearLayout.VERTICAL}
         val browsing=LinearLayout(activity).apply{orientation=LinearLayout.HORIZONTAL}
         val previous=android.widget.Button(activity).apply{text="Previous"}
@@ -127,6 +186,7 @@ internal object NexusOfficeEditor {
         val jump=android.widget.Button(activity).apply{text="Open"}
         val review=android.widget.Button(activity).apply{text="Review changes"}
         val revert=android.widget.Button(activity).apply{text="Revert selected"}
+        val discard=android.widget.Button(activity).apply{text="Discard draft"}
         browsing.addView(previous);browsing.addView(next)
         if(!isParagraph){browsing.addView(left);browsing.addView(right)}
         val body=LinearLayout(activity).apply{
@@ -143,8 +203,9 @@ internal object NexusOfficeEditor {
                 else addView(android.widget.HorizontalScrollView(activity).apply{addView(contextRows)})
             }
             if(isWorkbook)addView(typeChoice)
-            addView(valueEditor);addView(status)
+            addView(valueEditor);addView(status);addView(retention)
             addView(LinearLayout(activity).apply{orientation=LinearLayout.HORIZONTAL;addView(review);addView(revert)})
+            addView(discard)
         }
         fun selection():Position{
             if(isNote)return Position(0,0,0)
@@ -161,13 +222,70 @@ internal object NexusOfficeEditor {
             return Position(sheetChoice.selectedItemPosition.coerceAtLeast(0),row-1,column-1).also(document::checkAddress)
         }
         val dialog=AlertDialog.Builder(activity).setTitle(name).setView(ScrollView(activity).apply{addView(body)})
-            .setNegativeButton("Cancel",null).setPositiveButton("Save a copy",null).create()
+            .setNegativeButton("Close (keep draft)",null).setPositiveButton("Save a copy",null).create()
+        // Independent serial journal owner: closing the Activity's reader
+        // executor cannot discard already enqueued draft snapshots.
+        val writer=Executors.newSingleThreadExecutor()
+        val latest=AtomicReference<JSONObject?>(null)
+        val draining=AtomicBoolean(false)
+        val closed=AtomicBoolean(false)
+        fun drain(){
+            if(!draining.compareAndSet(false,true))return
+            writer.execute{
+                try{
+                    while(true){
+                        val next=latest.getAndSet(null)?:break
+                        val result=runCatching{opened.session.retain(next)}
+                        activity.runOnUiThread{
+                            if(!closed.get()&&dialog.isShowing&&!activity.isDestroyed){
+                                retention.text=result.fold({"Draft retained"},{"Draft not retained: "+(it.message?:"Write failed")})
+                            }
+                        }
+                    }
+                }finally{
+                    draining.set(false)
+                    if(latest.get()!=null&&!writer.isShutdown)drain()
+                }
+            }
+        }
+        dialog.setOnDismissListener{
+            closed.set(true)
+            // Queue a final drain before shutdown; no future UI updates.
+            if(latest.get()!=null)writer.execute{
+                latest.getAndSet(null)?.let{runCatching{opened.session.retain(it)}}
+            }
+            writer.shutdown()
+        }
         dialog.setOnShowListener{
             val save=dialog.getButton(AlertDialog.BUTTON_POSITIVE)
             var selected:Position?=null
-            val pending=linkedMapOf<Position,Field>()
+            val pending=opened.snapshot?.let{changes(it,document)}?:linkedMapOf<Position,Field>()
             var firstRow=0;var firstCol=0
             var working=false
+            var prepared=opened.prepared
+            var rendering=false
+            var initialized=false
+            var preparedSnapshot=if(opened.prepared)opened.snapshot else null
+            fun raw()=Field(valueEditor.text.toString(),if(isWorkbook)kinds[typeChoice.selectedItemPosition.coerceIn(0,kinds.lastIndex)]else null)
+            fun state()=snapshot(pending,selected,raw())
+            fun retain(){
+                if(!initialized||rendering||working||prepared||closed.get())return
+                retention.text="Retaining draft"
+                latest.set(state());drain()
+            }
+            fun controls(){
+                for(view in listOf(target,sheetChoice,typeChoice,valueEditor,jump,previous,next,left,right,review,revert))
+                    view.isEnabled=!working&&!prepared
+                selected?.let{p->
+                    valueEditor.isEnabled=!working&&!prepared&&document.editable(p)
+                    typeChoice.isEnabled=valueEditor.isEnabled
+                }
+                discard.isEnabled=!working
+                save.isEnabled=!working
+                dialog.getButton(AlertDialog.BUTTON_NEGATIVE).isEnabled=!working
+                dialog.setCancelable(!working)
+                save.text=if(prepared)"Resume save" else "Save a copy"
+            }
             fun description(point:Position)=when{
                 isNote->"Note"
                 isParagraph->"Paragraph ${point.row+1} / ${document.paragraphCount}"
@@ -247,8 +365,9 @@ internal object NexusOfficeEditor {
                 }
             }
             openPoint={point->
-                if(!working&&stage())runCatching{
+                if(!working&&!prepared&&stage())runCatching{
                     document.checkAddress(point);val field=current(point)
+                    rendering=true
                     selected=point
                     if(sheets.isNotEmpty())sheetChoice.setSelection(point.sheet)
                     if(!isNote)target.setText(if(isParagraph)(point.row+1).toString() else columnLabel(point.column)+(point.row+1))
@@ -258,29 +377,33 @@ internal object NexusOfficeEditor {
                     firstRow=point.row/(if(isParagraph)6 else 5)*(if(isParagraph)6 else 5)
                     firstCol=point.column/4*4
                     showStatus(point);renderContext()
-                }.onFailure{status.text=it.message?:"Field unavailable"}
+                    rendering=false;retain()
+                }.onFailure{rendering=false;status.text=it.message?:"Field unavailable"}
             }
             jump.setOnClickListener{runCatching{selection()}.onSuccess(openPoint).onFailure{status.text=it.message?:"Invalid address"}}
-            previous.setOnClickListener{selected?.let{p->if(stage()){firstRow=(firstRow-(if(isParagraph)6 else 5)).coerceAtLeast(0);renderContext()}}}
+            previous.setOnClickListener{selected?.let{p->if(stage()){firstRow=(firstRow-(if(isParagraph)6 else 5)).coerceAtLeast(0);renderContext();retain()}}}
             next.setOnClickListener{selected?.let{p->if(stage()){
                 val max=if(isParagraph)document.paragraphCount else if(isWorkbook)1048576 else document.rows(p.sheet)+1
                 val step=if(isParagraph)6 else 5
                 if(firstRow+step<max)firstRow+=step
-                renderContext()
+                renderContext();retain()
             }}}
-            left.setOnClickListener{if(stage()){firstCol=(firstCol-4).coerceAtLeast(0);renderContext()}}
-            right.setOnClickListener{if(stage()){firstCol=(firstCol+4).coerceAtMost(if(isWorkbook)16380 else 1020);renderContext()}}
+            left.setOnClickListener{if(stage()){firstCol=(firstCol-4).coerceAtLeast(0);renderContext();retain()}}
+            right.setOnClickListener{if(stage()){firstCol=(firstCol+4).coerceAtMost(if(isWorkbook)16380 else 1020);renderContext();retain()}}
             revert.setOnClickListener{
                 selected?.let{point->
                     pending.remove(point)
+                    rendering=true
                     val value=document.field(point)
                     valueEditor.setText(value.text)
                     if(isWorkbook)typeChoice.setSelection(if(value.kind==XlsxSession.CellKind.BLANK)0 else kinds.indexOf(value.kind?:XlsxSession.CellKind.TEXT).coerceAtLeast(0))
                     showStatus(point);renderContext()
+                    rendering=false;retain()
                 }
             }
             review.setOnClickListener{
                 if(!stage())return@setOnClickListener
+                retain()
                 val items=pending.toList()
                 if(items.isEmpty()){status.text="No staged changes";return@setOnClickListener}
                 AlertDialog.Builder(activity).setTitle("Staged changes")
@@ -288,41 +411,85 @@ internal object NexusOfficeEditor {
                         document.field(point).text.take(100)+" → "+value.text.take(100)}.toTypedArray()){_,which->openPoint(items[which].first)}
                     .setPositiveButton("Close",null).show()
             }
-            openPoint(Position(0,0,0))
+            // Restore staged changes and the raw, possibly not yet valid
+            // input of the exact selected field. Do not normalize on recovery.
+            val recovered=opened.snapshot
+            val point=recovered?.optJSONObject("selected")?.let(::position)?:Position(0,0,0)
+            val wasPrepared=prepared;prepared=false
+            openPoint(point)
+            rendering=true
+            recovered?.optJSONObject("raw")?.let{saved->
+                val f=field(saved)
+                valueEditor.setText(f.text)
+                if(isWorkbook&&f.kind!=null)typeChoice.setSelection(kinds.indexOf(f.kind).coerceAtLeast(0))
+            }
+            rendering=false;prepared=wasPrepared;initialized=true
+            // The initialization itself must not overwrite a prepared copy.
+            retention.text=when{prepared->"Exact prepared copy retained · resume save";recovered!=null->"Recovered draft";else->"Edits will be retained on this device"}
+            valueEditor.addTextChangedListener(object:TextWatcher{
+                override fun beforeTextChanged(s:CharSequence?,start:Int,count:Int,after:Int){}
+                override fun onTextChanged(s:CharSequence?,start:Int,before:Int,count:Int){retain()}
+                override fun afterTextChanged(s:Editable?){}
+            })
+            if(isWorkbook)typeChoice.onItemSelectedListener=object:android.widget.AdapterView.OnItemSelectedListener{
+                override fun onNothingSelected(parent:android.widget.AdapterView<*>?){}
+                override fun onItemSelected(parent:android.widget.AdapterView<*>?,view:android.view.View?,position:Int,id:Long){retain()}
+            }
+            discard.setOnClickListener{
+                AlertDialog.Builder(activity).setTitle("Discard retained draft?")
+                    .setMessage("Remove only this private draft and any prepared copy. The original and any already registered edited copies remain unchanged.")
+                    .setNegativeButton("Keep draft",null).setPositiveButton("Discard"){_,_->
+                        working=true;controls();latest.set(null)
+                        writer.execute{
+                            val result=runCatching{opened.session.discard()}
+                            activity.runOnUiThread{
+                                if(closed.get()||activity.isDestroyed)return@runOnUiThread
+                                result.onSuccess{dialog.dismiss()}.onFailure{
+                                    working=false;controls();retention.text=it.message?:"Draft not discarded"
+                                }
+                            }
+                        }
+                    }.show()
+            }
+            controls()
             save.setOnClickListener{
                 val point=selected
                 if(point==null||runCatching{selection()}.getOrNull()!=point){status.text="Open the selected field before saving";return@setOnClickListener}
-                if(!stage())return@setOnClickListener
+                if(!prepared&&!stage())return@setOnClickListener
                 if(pending.isEmpty()){status.text="No changes to save";return@setOnClickListener}
-                val changes=pending.toMap();working=true;save.isEnabled=false
-                dialog.getButton(AlertDialog.BUTTON_NEGATIVE).isEnabled=false
-                body.isEnabled=false
-                for(view in listOf(target,sheetChoice,typeChoice,valueEditor,jump,previous,next,left,right,review,revert))view.isEnabled=false
-                dialog.setCancelable(false);status.text="Saving and verifying ${changes.size} changes"
-                executor.execute{
+                val changes=pending.toMap()
+                // Resume must use the exact retained snapshot, not a new
+                // serialization of the edit or a UI-normalized value.
+                val selectedSnapshot=if(prepared)checkNotNull(preparedSnapshot)else state()
+                working=true;controls();latest.set(null)
+                status.text="Saving and verifying ${changes.size} changes"
+                writer.execute{
                     val result=runCatching{
-                        val bytes=document.edit(changes);val outputHash=hash(bytes)
-                        val fileName=name.substringBeforeLast('.')+" (edited)."+document.kind
-                        val context=activity.applicationContext;val registry=NexusRegistry(context)
-                        val mime=FgTeraboxClient.mime(fileName)
-                        val operation="office-edit:"+document.sourceHash+":"+outputHash
-                        val item=ByteArrayInputStream(bytes).use{
-                            registry.ingestForPublication(it,fileName,mime,"office-edit","reader",operation,bytes.size.toLong(),outputHash)
+                        opened.session.publish(selectedSnapshot,{document.edit(changes)}){artifact->
+                            document.verifyEdited(artifact.file.readBytes(),changes)
+                            val fileName=name.substringBeforeLast('.')+" (edited)."+document.kind
+                            val context=activity.applicationContext;val registry=NexusRegistry(context)
+                            val mime=FgTeraboxClient.mime(fileName)
+                            val operation="office-edit:"+document.sourceHash+":"+artifact.sha
+                            val item=artifact.file.inputStream().use{
+                                registry.ingestForPublication(it,fileName,mime,"office-edit","reader",operation,artifact.bytes,artifact.sha)
+                            }
+                            check(item.sha256==artifact.sha&&registry.verifyOriginal(item)){"Edited file integrity could not be verified"}
+                            if(registry.find(document.sourceHash)!=null)registry.linkDerivative(item.sha256,document.sourceHash,"derived_from",operation)
+                            NexusCloudPublication.enqueueIfConnected(context,item);item
                         }
-                        check(registry.verifyOriginal(item)){"Edited file integrity could not be verified"}
-                        if(registry.find(document.sourceHash)!=null)registry.linkDerivative(item.sha256,document.sourceHash,"derived_from",operation)
-                        NexusCloudPublication.enqueueIfConnected(context,item);item
                     }
+                    val hasPrepared=runCatching{opened.session.hasPrepared()}.getOrDefault(false)
                     activity.runOnUiThread{
                         if(activity.isFinishing||activity.isDestroyed||!dialog.isShowing)return@runOnUiThread
                         result.onSuccess{item->
                             dialog.dismiss();NexusFileOpen.open(activity,NexusLibraryProvider.uriForItem(activity,item),item.mime,item.displayName)
                         }.onFailure{
-                            working=false;save.isEnabled=true;body.isEnabled=true
-                            dialog.getButton(AlertDialog.BUTTON_NEGATIVE).isEnabled=true
-                            for(view in listOf(target,sheetChoice,typeChoice,valueEditor,jump,previous,next,left,right,review,revert))view.isEnabled=true
-                            valueEditor.isEnabled=document.editable(point);typeChoice.isEnabled=document.editable(point)
-                            dialog.setCancelable(true);status.text=it.message?:"Edited copy could not be verified"
+                            working=false;prepared=hasPrepared
+                            if(hasPrepared)preparedSnapshot=selectedSnapshot
+                            controls()
+                            status.text=it.message?:"Edited copy could not be verified"
+                            retention.text=if(hasPrepared)"Exact prepared bytes retained. Resume or discard." else "Review and retry the retained draft."
                         }
                     }
                 }
