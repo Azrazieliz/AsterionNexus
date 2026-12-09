@@ -230,16 +230,18 @@ internal fun NexusCloudMediaPane(
     // New Library queries search the account catalog by default. The current-folder
     // view remains an explicit alternative for narrowing a search.
     LaunchedEffect(query) { if (query.isBlank()) searchAllFolders = true }
-    val accountIds = accounts.map { it.scope }
-    val activeAccount = folderScope.takeIf { it in accountIds && (accountScope.isEmpty() || it == accountScope) }.orEmpty()
-    val path = folder.takeIf { activeAccount.isNotEmpty() } ?: "/"
-    val selected = accounts.filter {
-        (accountScope.isEmpty() || it.scope == accountScope) &&
-            (activeAccount.isEmpty() || it.scope == activeAccount)
-    }
+    val accountIds = accounts.map { it.scope }.sorted()
+    val browse = NexusFolderPolicy.browseScope(accountScope,folderScope,folder,accountIds.toSet())
+    val activeAccount = browse.owner
+    val path = browse.path
+    val selected = if(!browse.available)emptyList() else accounts.filter {
+        activeAccount.isEmpty() || it.scope == activeAccount
+    }.sortedBy{it.scope}
     val selectedIds = selected.map { it.scope }
     val labels = selected.associate { it.scope to it.label }
-    val directoryKey = org.json.JSONArray(listOf(path)+selectedIds).toString()
+    // A disconnected account retains its own state key; it cannot inherit
+    // an unrelated account's root or selection state.
+    val directoryKey = org.json.JSONArray(listOf(path,activeAccount)+selectedIds).toString()
     val folderStates = rememberSaveableStateHolder()
     val recentDirectories = remember(context, accountIds) {
         LinkedHashMap<String,CloudDirectory>(8,.75f,true)
@@ -283,20 +285,19 @@ internal fun NexusCloudMediaPane(
     }
 
     fun up() {
-        val parent = path.substringBeforeLast('/').ifBlank { "/" }
-        // Back walks one physical parent and keeps the connected account
-        // instead of returning to a synthetic aggregate root.
-        navigate(parent,activeAccount.ifBlank{selectedIds.singleOrNull().orEmpty()})
+        val parent=NexusFolderPolicy.parentScope(accountScope,browse)
+        navigate(parent.path,parent.owner)
     }
 
-    // A nested directory always owns Back before the outer workspace;
-    // a folder-scoped search is cleared before moving up one level.
-    BackHandler(enabled = path != "/" || query.isNotBlank()) {
+    // In aggregate browsing, reaching the top-level parent restores the
+    // aggregate root. Explicit account selection keeps its own root.
+    BackHandler(enabled = path != "/" || query.isNotBlank() ||
+        accountScope.isEmpty()&&activeAccount.isNotEmpty()) {
         if(query.isNotBlank())onClearQuery() else up()
     }
-    if (searchAllFolders && query.trim().length >= 2) {
+    if (browse.available && selected.isNotEmpty() && searchAllFolders && query.trim().length >= 2) {
         BackHandler { searchAllFolders = false; onClearQuery() }
-        val searchableAccounts=accounts.filter { accountScope.isEmpty() || it.scope == accountScope }
+        val searchableAccounts=selected
         // Already browsed account-scoped metadata must not disappear just
         // because the recursive index has not reached that folder.
         val knownMatches=(directory.folders+directory.files).mapNotNull{item->
@@ -621,6 +622,13 @@ internal fun NexusCloudMediaPane(
             } else if (rows.isEmpty()) {
                 Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
                     when {
+                        !browse.available -> Column(horizontalAlignment=Alignment.CenterHorizontally){
+                            Text("This folder's account is unavailable",color=NexusVisual.muted)
+                            TextButton(onClick=onManageSources){Text("Reconnect TeraBox")}
+                            TextButton(onClick={
+                                if(accountScope.isEmpty())navigate("/","")else onAccount("")
+                            }){Text("Return to connected accounts")}
+                        }
                         accounts.isEmpty() -> TextButton(onClick = onManageSources) { Text("Connect TeraBox") }
                         selected.isEmpty() -> Column(horizontalAlignment=Alignment.CenterHorizontally){
                             Text("Selected cloud account is unavailable",color=NexusVisual.muted)
@@ -681,7 +689,9 @@ internal fun NexusCloudMediaPane(
                             item.mime.startsWith("image/")->1f
                             else->3.8f
                         }
-                    },onVisible={last=it},contentPadding=PaddingValues(bottom=64.dp)){item,cellSize,onRatio->
+                    },onVisible={last=it},contentPadding=PaddingValues(bottom=64.dp),
+                    anchorScope=query,entriesComplete=allPagesLoaded,
+                    restoreCanPage=hasMore&&!busy,onMissingAnchor={requestMore()}){item,cellSize,onRatio->
                         val book=NexusFolderPolicy.visible("Books",item.path,item.mime,false)
                         val visual=book||item.mime.startsWith("image/")||item.mime.startsWith("video/")
                         val bitmap=if(visual)cloudPreview(item,clients,previewDispatcher,book) else null
@@ -747,7 +757,7 @@ internal fun NexusCloudMediaPane(
                         DropdownMenu(expanded=folderMenu,onDismissRequest={folderMenu=false}){
                             if(path!="/")DropdownMenuItem(text={Text("Parent folder")},onClick={folderMenu=false;up()})
                             DropdownMenuItem(text={Text("Root")},onClick={
-                                folderMenu=false;navigate("/",activeAccount.ifBlank{selectedIds.singleOrNull().orEmpty()})
+                                folderMenu=false;navigate("/",accountScope)
                             })
                             val parts=path.split('/').filter(String::isNotBlank)
                             parts.forEachIndexed{index,part->
@@ -755,7 +765,7 @@ internal fun NexusCloudMediaPane(
                                     folderMenu=false;navigate("/"+parts.take(index+1).joinToString("/"),activeAccount)
                                 })
                             }
-                            if(path!="/"&&activeAccount.isNotBlank())DropdownMenuItem(text={Text("Use as download destination")},onClick={
+                            if(path!="/"&&browse.available&&activeAccount.isNotBlank())DropdownMenuItem(text={Text("Use as download destination")},onClick={
                                 folderMenu=false;NexusPublicationFolders.choose(activity,activeAccount,path)
                             })
                             if(accounts.size>1||selected.isEmpty()){
@@ -768,8 +778,8 @@ internal fun NexusCloudMediaPane(
                                 }
                             }
                             DropdownMenuItem(text={Text("Manage TeraBox")},onClick={folderMenu=false;onManageSources()})
-                            DropdownMenuItem(text={Text("Refresh folder")},onClick={folderMenu=false;requestMore(refresh=true)})
-                            DropdownMenuItem(text={Text("Prepare previews")},onClick={folderMenu=false;previewPreparation=true})
+                            DropdownMenuItem(text={Text("Refresh folder")},enabled=selected.isNotEmpty(),onClick={folderMenu=false;requestMore(refresh=true)})
+                            DropdownMenuItem(text={Text("Prepare previews")},enabled=selected.isNotEmpty(),onClick={folderMenu=false;previewPreparation=true})
                         }
                     }
                     if(bookEligible||videoShelf||query.trim().length>=2)Box{

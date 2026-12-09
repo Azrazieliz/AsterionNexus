@@ -113,6 +113,11 @@ internal object NexusGalleryRows {
         return Layout(keys,(prefix?.proportions?:emptyList())+tail,
             (prefix?.rows?:emptyList())+plan(tail,density).map{it.copy(start=it.start+start,end=it.end+start)},density)
     }
+    fun anchorRow(keys:List<String>,rows:List<Row>,key:String):Int{
+        val entry=keys.indexOf(key)
+        if(entry<0)return -1
+        return rows.indexOfFirst{entry>=it.start&&entry<it.end}
+    }
     fun ratio(value:Float):Float=if(value.isFinite()&&value>0f)value.coerceIn(.18f,8f) else 1f
     fun plan(values:List<Float>,density:Int):List<Row>{
         val target=density.coerceIn(2,5)*.76f
@@ -150,6 +155,10 @@ internal fun <T> NexusAdaptiveGallery(
     onVisible:(Int)->Unit={},
     footer:@Composable ()->Unit={},
     contentPadding:PaddingValues=PaddingValues(0.dp),
+    anchorScope:String="",
+    entriesComplete:Boolean=true,
+    restoreCanPage:Boolean=false,
+    onMissingAnchor:()->Unit={},
     cell:@Composable (T,Modifier,(Float)->Unit)->Unit
 ){
     val context=androidx.compose.ui.platform.LocalContext.current.applicationContext
@@ -183,14 +192,27 @@ internal fun <T> NexusAdaptiveGallery(
     val onVisibleCurrent by rememberUpdatedState(onVisible)
     val updateDensity by rememberUpdatedState(onDensity)
     val currentDensity by rememberUpdatedState(density)
-    var anchorKey by androidx.compose.runtime.saveable.rememberSaveable{mutableStateOf<String?>(null)}
-    var anchorOffset by androidx.compose.runtime.saveable.rememberSaveable{mutableIntStateOf(0)}
-    LaunchedEffect(list,rows,keys){
+    var anchorKey by androidx.compose.runtime.saveable.rememberSaveable(anchorScope){mutableStateOf<String?>(null)}
+    var anchorOffset by androidx.compose.runtime.saveable.rememberSaveable(anchorScope){mutableIntStateOf(0)}
+    val requestAnchorPage by rememberUpdatedState(onMissingAnchor)
+    LaunchedEffect(list,rows,keys,entriesComplete,restoreCanPage,anchorScope){
         val prior=anchorKey
         if(prior!=null&&!list.isScrollInProgress){
-            val entry=keys.indexOf(prior)
-            val row=rows.indexOfFirst{entry>=it.start&&entry<it.end}
-            if(row>=0&&row!=list.firstVisibleItemIndex)list.scrollToItem(row,anchorOffset)
+            val row=NexusGalleryRows.anchorRow(keys,rows,prior)
+            if(row>=0){
+                if(row!=list.firstVisibleItemIndex||anchorOffset!=list.firstVisibleItemScrollOffset)
+                    list.scrollToItem(row,anchorOffset)
+            }else if(prior in keys||!entriesComplete){
+                // A cold restoration can initially have only page one.
+                // Neither a partial catalogue nor unprimed row geometry
+                // establishes the saved version's absence. Preserve its
+                // identity and continue normal bounded metadata paging.
+                if(prior !in keys&&restoreCanPage)requestAnchorPage()
+                return@LaunchedEffect
+            }else{
+                anchorKey=null
+                anchorOffset=0
+            }
         }
         snapshotFlow{list.firstVisibleItemIndex to list.firstVisibleItemScrollOffset}.collect{position->
             rows.getOrNull(position.first)?.let{

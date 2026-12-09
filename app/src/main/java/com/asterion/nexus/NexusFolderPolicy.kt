@@ -83,6 +83,25 @@ internal object NexusFolderPolicy {
         return if(previous==observed)previous else PhysicalLayout.MIXED
     }
 
+    /** Resolve the retained folder before choosing clients. A revoked account
+     * is still the requested account, never an implicit all-account grant. */
+    data class BrowseScope(val owner:String,val path:String,val available:Boolean)
+    fun browseScope(requestedAccount:String,retainedOwner:String,retainedPath:String,
+                    authorized:Set<String>):BrowseScope{
+        val owner=requestedAccount.ifBlank{retainedOwner}
+        val safePath=retainedPath=="/" || retainedPath.startsWith("/") &&
+            retainedPath.length<=4096 && retainedPath.split('/').drop(1).all{
+                it.isNotBlank()&&it!="."&&it!=".."&&'\\' !in it&&it.none(Char::isISOControl)
+            }
+        val path=if(owner.isNotBlank()&&owner==retainedOwner&&safePath)retainedPath else "/"
+        return BrowseScope(owner,path,owner.isBlank()||owner in authorized)
+    }
+    fun parentScope(requestedAccount:String,current:BrowseScope):BrowseScope{
+        val parent=current.path.substringBeforeLast('/').ifBlank{"/"}
+        val owner=if(parent=="/")requestedAccount else current.owner
+        return BrowseScope(owner,parent,current.available||owner.isBlank())
+    }
+
     fun preferredFolder(category: String, path: String): Boolean {
         val folder = normalized(path.substringAfterLast('/'))
         return when (category) {

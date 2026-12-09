@@ -109,6 +109,15 @@ internal fun NexusDeviceFolders(
     val activity=LocalContext.current as Activity
     val registry=remember(activity){NexusSourceRegistry(activity)}
     var roots by remember{mutableStateOf(registry.roots().filter{it.authority!=FgTeraboxDocumentsProvider.AUTHORITY})}
+    val lifecycle=androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
+    DisposableEffect(lifecycle,registry){
+        val observer=androidx.lifecycle.LifecycleEventObserver{_,event->
+            if(event==androidx.lifecycle.Lifecycle.Event.ON_RESUME)
+                roots=registry.roots().filter{it.authority!=FgTeraboxDocumentsProvider.AUTHORITY}
+        }
+        lifecycle.addObserver(observer)
+        onDispose{lifecycle.removeObserver(observer)}
+    }
     var treeText by rememberSaveable{mutableStateOf("")}
     var history by rememberSaveable{mutableStateOf(emptyList<String>())}
     var names by rememberSaveable{mutableStateOf(emptyList<String>())}
@@ -149,7 +158,7 @@ internal fun NexusDeviceFolders(
         else{treeText="";history=emptyList();names=emptyList()}
         error=""
     }
-    BackHandler(enabled=tree!=null&&history.isNotEmpty()){up()}
+    BackHandler(enabled=treeText.isNotEmpty()){if(tree==null){treeText="";history=emptyList();names=emptyList()}else up()}
     val picker=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()){uri->
         if(uri!=null){
             runCatching{
@@ -176,7 +185,15 @@ internal fun NexusDeviceFolders(
     Column(Modifier.fillMaxSize().safeDrawingPadding()){
         if(observationBusy)LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp))
         if(observationMessage.isNotBlank())Text(observationMessage,color=NexusVisual.muted,fontSize=12.sp,modifier=Modifier.padding(horizontal=10.dp,vertical=4.dp))
-        if(tree==null||history.isEmpty()){
+        if(tree==null&&treeText.isNotEmpty()){
+            Box(Modifier.weight(1f).fillMaxWidth(),contentAlignment=Alignment.Center){
+                Column(horizontalAlignment=Alignment.CenterHorizontally){
+                    Text("This device folder is no longer connected",color=NexusVisual.muted)
+                    TextButton(onClick={picker.launch(null)}){Text("Reconnect folder")}
+                    TextButton(onClick={treeText="";history=emptyList();names=emptyList();error=""}){Text("Return to device Library")}
+                }
+            }
+        }else if(tree==null||history.isEmpty()){
             if(roots.isNotEmpty())LazyRow(contentPadding=PaddingValues(horizontal=10.dp,vertical=4.dp),
                 horizontalArrangement=Arrangement.spacedBy(8.dp)){
                 items(roots,key={it.toString()}){uri->
@@ -206,6 +223,13 @@ internal fun NexusDeviceFolders(
             var next by remember(treeText,id,refresh){mutableStateOf(true)}
             var busy by remember(treeText,id,refresh){mutableStateOf(false)}
             var problem by remember(treeText,id,refresh){mutableStateOf("")}
+            var requestedFrom by remember(treeText,id,refresh){mutableIntStateOf(-1)}
+            fun requestPage(){
+                if(!busy&&next&&rows.isNotEmpty()&&requestedFrom!=offset){
+                    requestedFrom=offset
+                    offset+=96
+                }
+            }
             var columns by rememberSaveable{mutableIntStateOf(3)}
             var selected by rememberSaveable{mutableStateOf(emptyList<String>())}
             var selectionQuery by rememberSaveable{mutableStateOf(query)}
@@ -218,7 +242,9 @@ internal fun NexusDeviceFolders(
                 try{
                     val page=runInterruptible(Dispatchers.IO){children(activity.applicationContext,tree,id,offset)}
                     val combined=(rows+page.rows).distinctBy{it.id}
-                    next=page.more&&combined.size>rows.size
+                    if(page.more&&combined.size==rows.size)
+                        throw java.io.IOException("Folder page did not advance; retry the folder")
+                    next=page.more
                     rows=combined;problem=""
                 }catch(e:CancellationException){throw e}
                 catch(e:Exception){problem=e.message?:"Could not read folder";next=false}
@@ -227,7 +253,7 @@ internal fun NexusDeviceFolders(
             // Physical folders retain all actual children; a text query only narrows the view.
             val shown=rows.filter{row->query.isBlank()||row.name.contains(query.trim(),ignoreCase=true)}
             LaunchedEffect(last,shown.size,busy,next){
-                if(!busy&&next&&rows.isNotEmpty()&&(shown.isEmpty()||last>=shown.lastIndex-3))offset+=96
+                if(!busy&&next&&rows.isNotEmpty()&&(shown.isEmpty()||last>=shown.lastIndex-3))requestPage()
             }
             fun version(row:DeviceChild)=row.uri.toString()+":"+row.modified+":"+row.size
             LaunchedEffect(rows,busy,next,problem){
@@ -247,9 +273,11 @@ internal fun NexusDeviceFolders(
                 initialRatio={if(it.folder)1.3f else if(it.mime.startsWith("video/"))16f/9f else if(it.mime.startsWith("image/"))1f else 3.8f},
                 onVisible={last=it},
                 contentPadding=PaddingValues(bottom=68.dp),
+                anchorScope=query,entriesComplete=!busy&&!next&&problem.isBlank(),
+                restoreCanPage=next&&!busy&&rows.isNotEmpty(),onMissingAnchor={requestPage()},
                 footer={
                     if(shown.isEmpty()&&!busy&&!next&&problem.isBlank())Text("No matching files",color=NexusVisual.muted,modifier=Modifier.padding(12.dp))
-                    if(next&&!busy)TextButton(onClick={offset+=96},modifier=Modifier.fillMaxWidth()){Text("More files")}
+                    if(next&&!busy&&rows.isNotEmpty())TextButton(onClick={requestPage()},modifier=Modifier.fillMaxWidth()){Text("More files")}
                 }){row,cellSize,onRatio->
                     DeviceTile(row,version(row) in selected,cellSize,onRatio,onLong={toggle(row)},onOpen={
                         if(selected.isNotEmpty())toggle(row)

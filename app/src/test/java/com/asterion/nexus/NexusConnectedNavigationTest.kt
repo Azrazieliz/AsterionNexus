@@ -15,6 +15,23 @@ class NexusConnectedNavigationTest {
         assertEquals(listOf("account-a:path:v1"),NexusFolderSelectionPolicy.retain(selected,listOf("account-a:path:v1","account-b:path:v3"),true))
         assertEquals(emptyList<String>(),NexusFolderSelectionPolicy.retain(selected,emptyList(),true))
     }
+    @Test fun disconnectedRetainedAccountNeverWidensToAnotherAccount(){
+        val scope=NexusFolderPolicy.browseScope("","a","/Art/Series",setOf("b"))
+        assertEquals("a",scope.owner)
+        assertEquals("/Art/Series",scope.path)
+        assertFalse(scope.available)
+        assertFalse(NexusFolderPolicy.browseScope("a","","/",setOf("b")).available)
+        val explicit=NexusFolderPolicy.browseScope("b","a","/Art/Series",setOf("b"))
+        assertEquals(NexusFolderPolicy.BrowseScope("b","/",true),explicit)
+    }
+    @Test fun nestedBackRestoresPhysicalParentsAndOriginalRootScope(){
+        val deep=NexusFolderPolicy.BrowseScope("a","/Art/Series",true)
+        val parent=NexusFolderPolicy.parentScope("",deep)
+        assertEquals(NexusFolderPolicy.BrowseScope("a","/Art",true),parent)
+        assertEquals(NexusFolderPolicy.BrowseScope("","/",true),NexusFolderPolicy.parentScope("",parent))
+        assertEquals(NexusFolderPolicy.BrowseScope("a","/",true),NexusFolderPolicy.parentScope("a",parent))
+        assertEquals("/",NexusFolderPolicy.browseScope("a","a","/../other",setOf("a")).path)
+    }
     @Test fun boardDoesNotReportPreparationOrPublicationAsDownloads() {
         assertTrue(NexusDownloadBoardPolicy.isBoardRow(true,false))
         assertFalse(NexusDownloadBoardPolicy.isBoardRow(false,false))

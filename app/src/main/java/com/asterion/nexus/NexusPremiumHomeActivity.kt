@@ -622,7 +622,7 @@ private fun NexusHome(
             showMore->showMore=false
              showTools->{showTools=false;toolGroup=""}
             showSearch->{focus.clearFocus();onShowSearch(false);onQuery("")}
-            else->if(!onReturn()){chromeVisible=true;showMore=false}
+            else->if(!onReturn()){chromeVisible=true;showMore=true}
         }
     }
     val searchOpen by rememberUpdatedState(showSearch)
@@ -663,7 +663,7 @@ private fun NexusHome(
                 if(destination=="Library"||destination=="Downloading"&&section!="Search"){
                     NexusFloatingAction("Search",if(destination=="Library")"Search Library" else "External search"){
                         if(destination=="Library"){
-                            if(section=="Library:RetainedSearch")onRoute("Library")
+                            if(section=="Library:RetainedSearch"){onRoute("Library");onShowSearch(true)}
                             else if(!librarySearch){select("Library","Folders");onShowSearch(true)}
                             else onShowSearch(true)
                         }else select("Downloading","Search")

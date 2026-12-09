@@ -11,6 +11,13 @@ class NexusStableGalleryTest {
         assertEquals(first.proportions,next.proportions.take(2))
         assertEquals(2,next.rows.last().start)
     }
+    @Test fun savedVersionAnchorResolvesOnlyWhenItsPageIsPresent(){
+        val first=NexusGalleryRows.layout(null,listOf("a:v1","b:v1"),listOf(1f,1f),3)
+        assertEquals(-1,NexusGalleryRows.anchorRow(first.keys,first.rows,"c:v1"))
+        val next=NexusGalleryRows.layout(first,listOf("a:v1","b:v1","c:v1"),listOf(1f,1f,2f),3)
+        assertEquals(next.rows.lastIndex,NexusGalleryRows.anchorRow(next.keys,next.rows,"c:v1"))
+        assertEquals(-1,NexusGalleryRows.anchorRow(next.keys,next.rows,"c:v2"))
+    }
     @Test fun explicitDensityChangeAppliesLearnedGeometry(){
         val first=NexusGalleryRows.layout(null,listOf("a","b"),listOf(1f,1f),3)
         val next=NexusGalleryRows.layout(first,first.keys,listOf(2f,.5f),4)
