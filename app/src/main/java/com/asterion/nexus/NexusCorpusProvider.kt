@@ -96,7 +96,9 @@ class NexusCorpusProvider:ContentProvider(){
         val sha=g.source.asset.getString("originalSha256")
         val item=registry.corpusFindLocation(g.source.locationId,sha)
         P.require(item!=null&&item.sourceKind!="cloud-verified"&&item.length==g.source.asset.getLong("originalBytes")&&
-            item.mime==g.source.asset.getString("mime"),"STALE","Registered local original changed")
+            item.mime==g.source.asset.getString("mime")&&item.sourceKind==g.source.asset.getJSONObject("metadata").getString("sourceKind")&&
+            NexusRegisteredSource.revision(item.locationId,item.sha256,item.length)==g.source.asset.getString("assetRevision"),
+            "STALE","Registered local original changed")
         val scope=live(g).scope
         registry.corpusReadDatabase().use{helper->
             val allowed=if(scope.kind=="registry-all")helper.rawQuery(
@@ -292,6 +294,15 @@ class NexusCorpusProvider:ContentProvider(){
         fun resolveCurrent():NexusCorpusInventory.Observed=if(direct)NexusLiveLibrary.resolveProvider(c,caller(uid),uri)
             else NexusCorpusInventory.resolveOriginal(c,caller(uid),uri)
         val original=resolveCurrent()
+        if(original.scope.kind=="registry-all"){
+            val item=NexusCorpusInventory.registered(c,original.entry)
+            return openRegisteredSource(item,signal){
+                // Validate the exact observed inventory on every read.
+                val current=resolveCurrent()
+                P.require(current.scope.kind=="registry-all","STALE","Registered inventory source changed")
+                NexusCorpusInventory.registered(c,current.entry)
+            }
+        }
         val source=NexusObservedLibrary.check(c,original)
         // Do not impose a hashing or seekability gate on ordinary device
         // access. Native consumers can read sequential content as needed.
@@ -354,7 +365,7 @@ class NexusCorpusProvider:ContentProvider(){
             signal?.throwIfCanceled()
             val current=NexusLiveLibrary.registeredForRead(c,caller(uid),uri)
             P.require(current!=null&&current.locationId==item.locationId&&current.sha256==item.sha256&&
-                current.length==item.length&&current.mime==item.mime,"STALE","Registered original changed")
+                current.length==item.length&&current.mime==item.mime&&current.sourceKind==item.sourceKind,"STALE","Registered original changed")
             return current!!
         }
         return openRegisteredSource(item,signal,::checkItem)
@@ -468,6 +479,7 @@ class NexusCorpusProvider:ContentProvider(){
                     .put("metadata",JSONObject().put("displayName",item.displayName))
             }
             val selected=if(direct)NexusLiveLibrary.resolveProvider(c,p,uri)else NexusCorpusInventory.resolveOriginal(c,p,uri)
+            if(selected.scope.kind=="registry-all")NexusCorpusInventory.registered(c,selected.entry)
             val row=NexusCorpusInventory.asset(selected.entry,selected.scope)
             return row.put("metadata",JSONObject().put("displayName",row.getString("displayName")))
         }finally{Binder.restoreCallingIdentity(identity)}

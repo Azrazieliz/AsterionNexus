@@ -187,11 +187,10 @@ internal object NexusLiveLibrary{
                     if(rows.length()==limit){more=true;break}
                     val id=r.getLong(0);val sha=r.getString(1);val name=r.getString(2)
                     val mime=NexusRegistry.canonicalComicMime(name,r.getString(5))
-                    val token=sign(c,JSONObject().put("kind","registered").put("collectionId",s.id).put("location",id).put("sha",sha))
-                    val row=JSONObject().put("kind","file").put("assetId","registry-location:"+id)
-                        .put("assetToken",token).put("displayName",name).put("mime",mime)
-                        .put("originalSha256",sha).put("originalBytes",r.getLong(4))
-                        .put("sourceKind",r.getString(3)).put("verifiedAtEpochMs",r.getLong(8))
+                    val bytes=r.getLong(4)
+                    val token=registeredToken(c,s,id,sha,bytes)
+                    val row=NexusRegisteredSource.pin(s.id,id,sha,bytes,name,mime,r.getString(3))
+                        .put("kind","file").put("assetToken",token).put("verifiedAtEpochMs",r.getLong(8))
                         .put("ratingStatus",if(r.isNull(6))"unrated-or-artwork-rating-not-yet-resolved" else "saved-content-rating")
                         .put("savedContentRating",if(r.isNull(6))JSONObject.NULL else r.getInt(6))
                     val continuation=if(r.isLast)null else cursor(c,s,path,1,0,"",ceiling,id)
@@ -215,8 +214,13 @@ internal object NexusLiveLibrary{
         val item=registry.corpusFindLocation(j.getLong("location"),j.getString("sha"))
         P.require(item!=null,
             "UNAVAILABLE","Registered original no longer belongs to Library")
-        return item!!
+        val actual=item!!
+        NexusRegisteredSource.checkToken(j,actual.locationId,actual.sha256,actual.length)
+        return actual
     }
+    private fun registeredToken(c:Context,s:NexusCorpusConsent.Scope,id:Long,sha:String,bytes:Long)=sign(c,
+        JSONObject().put("kind","registered").put("collectionId",s.id).put("location",id).put("sha",sha)
+            .put("sourceRevision",NexusRegisteredSource.revision(id,sha,bytes)))
     private fun isRegistered(c:Context,token:String):Boolean{
         P.require(token.length<=32833,"SCHEMA","Library locator extent exceeded")
         val raw=token.substringBeforeLast('.',"")
@@ -226,7 +230,7 @@ internal object NexusLiveLibrary{
     }
     fun registeredOriginal(c:Context,p:NexusPartnerBridge.Partner,s:NexusCorpusConsent.Scope,item:NexusRegistry.Item):JSONObject{
         P.require(s.kind=="registry-all","PERMISSION","Expected registered Library source")
-        val token=sign(c,JSONObject().put("kind","registered").put("collectionId",s.id).put("location",item.locationId).put("sha",item.sha256))
+        val token=registeredToken(c,s,item.locationId,item.sha256,item.length)
         return original(c,p,JSONObject().put("assetToken",token))
     }
     fun original(c:Context,p:NexusPartnerBridge.Partner,b:JSONObject):JSONObject{
@@ -238,8 +242,9 @@ internal object NexusLiveLibrary{
             scope(c,p,decode(c,token,"registered").getString("collectionId")).expires)
         val row=if(registered){
             val item=registeredItem(c,p,token)
-            JSONObject().put("assetId","registry-location:"+item.locationId).put("displayName",item.displayName)
-                .put("mime",item.mime).put("originalBytes",item.length).put("originalSha256",item.sha256)
+            val locator=decode(c,token,"registered")
+            NexusRegisteredSource.pin(locator.getString("collectionId"),item.locationId,item.sha256,item.length,
+                item.displayName,item.mime,item.sourceKind,!locator.has("sourceRevision"))
         }else{
             val entry=checkNotNull(selected);NexusObservedLibrary.check(c,entry)
             NexusCorpusInventory.asset(entry.entry,entry.scope)
@@ -273,6 +278,9 @@ internal object NexusLiveLibrary{
         if(!isRegistered(c,token))return JSONObject().put("asset",
             NexusObservedLibrary.metadata(c,observed(c,p,token),b.optBoolean("resolveContentRating",false)))
         val item=registeredItem(c,p,token)
-        return JSONObject().put("asset",NexusObservedLibrary.registeredMetadata(c,item))
+        val locator=decode(c,token,"registered")
+        val metadata=NexusObservedLibrary.registeredMetadata(c,item,locator.getString("collectionId"),!locator.has("sourceRevision"))
+        registeredItem(c,p,token)
+        return JSONObject().put("asset",metadata)
     }
 }

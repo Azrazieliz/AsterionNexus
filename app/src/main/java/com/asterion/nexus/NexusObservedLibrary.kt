@@ -95,7 +95,7 @@ internal object NexusObservedLibrary{
         return P.hex(md.digest())
     }
     /** Metadata for a registered original without a full-corpus snapshot. */
-    fun registeredMetadata(c:Context,item:NexusRegistry.Item):JSONObject{
+    fun registeredMetadata(c:Context,item:NexusRegistry.Item,collection:String,legacy:Boolean=false):JSONObject{
         val sha=item.sha256;val registry=NexusRegistry(c)
         val ratings=JSONArray();var generic:JSONObject?=null
         registry.corpusReadDatabase().use{h->
@@ -120,16 +120,15 @@ internal object NexusObservedLibrary{
         generic?.let{ratings.put(if(artwork)it.put("kind","saved-content-rating")else it)}
         if(core!=null)ratings.put(core)
         val effective=if(artwork)core?.getInt("score")else generic?.getInt("score")
-        val out=JSONObject().put("assetId","registry-location:"+item.locationId).put("displayName",item.displayName)
-            .put("originalSha256",sha).put("originalBytes",item.length).put("mime",item.mime)
-            .put("sourceKind",item.sourceKind).put("ratings",ratings).put("effectiveOwnerRating",effective?:JSONObject.NULL)
+        val out=NexusRegisteredSource.pin(collection,item.locationId,sha,item.length,item.displayName,item.mime,item.sourceKind,legacy)
+            .put("verificationStatus","registered-byte-verified")
+            .put("ratings",ratings).put("effectiveOwnerRating",effective?:JSONObject.NULL)
             .put("ratingStatus",when{effective!=null->"owner-rated";artwork||!item.mime.startsWith("image/")->"unrated";!dbFile.isFile->"legacy-rating-unavailable";else->"no-bound-artwork-rating"})
             .put("canonicalAssociations",evidence?.optJSONArray("canonicalAssociations")?:JSONArray())
             .put("observations",evidence?.optJSONArray("observations")?:JSONArray())
             .put("corrections",evidence?.optJSONArray("corrections")?:JSONArray())
         evidence?.optJSONObject("fingerprintMetadata")?.let{out.put("fingerprintMetadata",it)}
-        val revision=P.digest(out.getString("assetId")+":"+sha+":"+item.length+":")
-        out.put("assetRevision",revision)
+        val revision=out.getString("assetRevision")
         NexusCorpusEvidence.Reader(c).use{NexusCorpusEvidence.append(it,out,out.getString("assetId"),revision,sha)}
         registry.corpusReadDatabase().use{db->
             val relations=NexusCorpusEvidence.relations(db,sha)

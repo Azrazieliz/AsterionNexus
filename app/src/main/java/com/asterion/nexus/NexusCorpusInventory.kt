@@ -230,13 +230,10 @@ internal object NexusCorpusInventory{
     }
     fun original(c:Context,p:NexusPartnerBridge.Partner,b:JSONObject):JSONObject{
         val selected=observed(c,p,b)
-        if(selected.scope.kind=="registry-all"){
-            val item=registered(c,selected.entry)
-            val read=NexusLiveLibrary.registeredOriginal(c,p,selected.scope,item).getJSONObject("original")
-            return JSONObject().put("original",asset(selected.entry,selected.scope).put("uri",read.getString("uri"))
-                .put("expiresAtEpochMs",read.getLong("expiresAtEpochMs")).put("readOnly",true).put("contentDigestVerified",false))
-        }
-        NexusObservedLibrary.check(c,selected)
+        // A registered inventory read must retain its inventory lease:
+        // delegating to an ordinary live locator loses cancellation authority.
+        if(selected.scope.kind=="registry-all")registered(c,selected.entry)
+        else NexusObservedLibrary.check(c,selected)
         return Journal(c).use{h->
             val i=get(h.readableDatabase,selected.inventoryId);scope(c,p,i)
             val e=selected.entry
@@ -267,13 +264,11 @@ internal object NexusCorpusInventory{
         val selected=observed(c,p,b)
         val result=if(selected.scope.kind=="registry-all"){
             val item=registered(c,selected.entry)
-            NexusObservedLibrary.registeredMetadata(c,item).apply{
-                remove("metadataRevision");put("sourceRevision",selected.entry.revision)
-                put("metadataRevision",P.digest(this))
-            }
+            NexusObservedLibrary.registeredMetadata(c,item,selected.scope.id)
         }else NexusObservedLibrary.metadata(c,selected,b.optBoolean("resolveContentRating",false))
         // Recheck the live library source before returning any result.
-        observed(c,p,b)
+        val current=observed(c,p,b)
+        if(current.scope.kind=="registry-all")registered(c,current.entry)
         return JSONObject().put("asset",result)
     }
     /** Read actual retained transient failures for an explicitly resumed
@@ -347,11 +342,11 @@ internal object NexusCorpusInventory{
     private fun deviceBoundary(page:NexusCorpusDevice.Page):String=P.digest(P.canonical(JSONArray(page.entries.map{
         JSONArray().put(it.id).put(it.name).put(it.mime).put(it.bytes).put(it.modified)
     })))
-    private fun registered(c:Context,e:Entry):NexusRegistry.Item {
+    internal fun registered(c:Context,e:Entry):NexusRegistry.Item {
         val hash=e.path.substringAfter(':',"")
         val item=NexusRegistry(c).corpusFindLocation(e.fsId,hash)
-        P.require(item!=null&&e.id=="registry-location:"+e.fsId&&item.length==e.bytes&&item.mime==e.mime&&
-            P.digest(e.id+":"+hash+":"+e.bytes+":")==e.revision,"STALE","Registered source changed")
+        P.require(item!=null&&e.id==NexusRegisteredSource.id(e.fsId)&&item.length==e.bytes&&item.mime==e.mime&&
+            NexusRegisteredSource.revision(e.fsId,hash,e.bytes)==e.revision,"STALE","Registered source changed")
         return item!!
     }
     private fun registeredPage(reg:SQLiteDatabase,after:Long,ceiling:Long):List<Entry>{
@@ -360,9 +355,9 @@ internal object NexusCorpusInventory{
             arrayOf(after.toString(),ceiling.toString(),PROVIDER_PAGE.toString())).use{r->
             while(r.moveToNext()){
                 val location=r.getLong(0);val sha=r.getString(1);val bytes=r.getLong(4)
-                val id="registry-location:"+location
+                val id=NexusRegisteredSource.id(location)
                 rows.add(Entry(0,id,location,location.toString()+":"+sha,bytes,"",
-                    NexusRegistry.canonicalComicMime(r.getString(2),r.getString(3)),P.digest(id+":"+sha+":"+bytes+":"),r.getString(2),r.getLong(5)))
+                    NexusRegistry.canonicalComicMime(r.getString(2),r.getString(3)),NexusRegisteredSource.revision(location,sha,bytes),r.getString(2),r.getLong(5)))
             }
         }
         return rows

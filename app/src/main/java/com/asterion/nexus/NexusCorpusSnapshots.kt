@@ -371,8 +371,9 @@ internal object NexusCorpusSnapshots {
                         if(requestedMime.isNotEmpty()&&requestedMime!=mime&&
                             !(requestedMime.endsWith("/*")&&mime.startsWith(requestedMime.substringBefore('/')+"/")))continue
                         val rating=if(cursor.isNull(7))null else cursor.getInt(7)
-                        val assetId=if(cloud)"terabox:"+P.digest(scope.account)+":"+fsId else if(device)NexusCorpusDevice.assetId(scope.root,path) else "registry-location:"+location
-                        val revision=P.digest(assetId+":"+sha+":"+bytes+":"+md5+(if(device)":"+cursor.getLong(9) else ""))
+                        val assetId=if(cloud)"terabox:"+P.digest(scope.account)+":"+fsId else if(device)NexusCorpusDevice.assetId(scope.root,path) else NexusRegisteredSource.id(location)
+                        val revision=if(!cloud&&!device)NexusRegisteredSource.revision(location,sha,bytes)
+                            else P.digest(assetId+":"+sha+":"+bytes+":"+md5+(if(device)":"+cursor.getLong(9) else ""))
                         val meta=JSONObject().put("displayName",label).put("sourceKind",if(cloud)"terabox" else if(device)"device-tree" else cursor.getString(2))
                             .put("verifiedAtEpochMs",cursor.getLong(6)).put("verificationStatus","registered-byte-verified")
                             .put("ratingStatus",if(rating==null)"unrated" else "owner-rated")
