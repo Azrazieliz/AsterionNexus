@@ -50,7 +50,8 @@ internal object NexusEpisodeFallback {
         return AtomicFile(File(dir,NexusOriginalStore.sourceKey(identity(title,ids))+".transcode.json"))
     }
     internal fun decode(raw:JSONObject,title:String,ids:List<String>):Plan{
-        require(raw.getString("schema")=="nexus-episode-transcode/1"&&raw.getString("identity")==identity(title,ids))
+        val schema=raw.getString("schema")
+        require(schema in setOf("nexus-episode-transcode/1","nexus-episode-transcode/2")&&raw.getString("identity")==identity(title,ids))
         val profile=raw.getJSONObject("profile")
         val p=NexusVideoExport.Profile(profile.getInt("width"),profile.getInt("height"),profile.getInt("bitrate"),
             false,profile.getBoolean("mute"),true,profile.getInt("channels"),profile.getInt("rate"))
@@ -59,17 +60,34 @@ internal object NexusEpisodeFallback {
         val rows=raw.getJSONArray("clips")
         require(rows.length()==ids.size)
         val evidence=JSONArray()
-        val clips=ids.mapIndexed{i,id->
+        val clips=ids.flatMapIndexed{i,id->
             val row=rows.getJSONObject(i)
-            val duration=row.getLong("duration_ms");val start=row.getLong("start_ms");val end=row.getLong("end_ms")
+            val duration=row.getLong("duration_ms")
             val track=row.getInt("audio_track")
-            require(row.getString("sha256")==id&&duration>0&&start>=0&&start<end&&end<=duration&&end-start>=duration/2)
+            require(row.getString("sha256")==id&&duration>0)
             require(if(p.mute)track==-1 else track>=0)
-            val cut=start>0||end<duration
-            require(row.getString("decision")==if(cut)"exact_repeated_edge" else "keep_unproven")
-            evidence.put(JSONObject(row.toString()).put("policy","exact-av-packet-edge/1")
+            val ranges=if(schema=="nexus-episode-transcode/1")
+                listOf(row.getLong("start_ms") to row.getLong("end_ms"))
+            else{
+                val kept=row.getJSONArray("keep")
+                require(kept.length() in 1..3)
+                (0 until kept.length()).map{k->kept.getJSONObject(k).let{it.getLong("start_ms") to it.getLong("end_ms")}}
+            }
+            var previous=-1L;var total=0L
+            val retained=ranges.map{(start,end)->
+                require(start>=0&&start>=previous&&start<end&&end<=duration)
+                previous=end;total=Math.addExact(total,end-start)
+                NexusVideoExport.Clip(id,start,end,track)
+            }
+            require(total>=duration/2)
+            val cut=total<duration
+            require(row.getString("decision")==if(cut){
+                if(schema=="nexus-episode-transcode/1")"exact_repeated_edge" else "exact_repeated_segments"
+            }else "keep_unproven")
+            evidence.put(JSONObject(row.toString()).put("policy",
+                if(schema=="nexus-episode-transcode/1")"exact-av-packet-edge/1" else "exact-av-multiple-retained-intervals/1")
                 .put("audio_policy",if(p.mute)"mute" else "main"))
-            NexusVideoExport.Clip(id,start,end,track)
+            retained
         }
         return Plan(clips,p,evidence.toString())
     }
@@ -85,16 +103,17 @@ internal object NexusEpisodeFallback {
         load(context,title,ids)?.let{return it}
         require(sources.map{it.item.sha256}==ids)
         val main=sources.map{it.audioTracks.firstOrNull()?.index?:-1}
-        val bounds=NexusEpisodeAssembly.transcodePlanForSources(sources,main,progress)
+        val bounds=NexusEpisodeAssembly.transcodeTimelinesForSources(sources,main,progress)
         val clips=JSONArray()
         sources.forEachIndexed{i,source->
-            val range=bounds[i]
+            val ranges=bounds[i]
+            val keep=JSONArray()
+            ranges.forEach{range->keep.put(JSONObject().put("start_ms",range[0]).put("end_ms",range[1]))}
             clips.put(JSONObject().put("sha256",ids[i]).put("duration_ms",source.duration)
-                .put("start_ms",range[0]).put("end_ms",range[1])
-                .put("audio_track",if(profile.mute)-1 else main[i])
-                .put("decision",if(range[0]>0||range[1]<source.duration)"exact_repeated_edge" else "keep_unproven"))
+                .put("keep",keep).put("audio_track",if(profile.mute)-1 else main[i])
+                .put("decision",if(ranges.sumOf{it[1]-it[0]}<source.duration)"exact_repeated_segments" else "keep_unproven"))
         }
-        val value=JSONObject().put("schema","nexus-episode-transcode/1").put("identity",identity(title,ids))
+        val value=JSONObject().put("schema","nexus-episode-transcode/2").put("identity",identity(title,ids))
             .put("profile",JSONObject().put("width",profile.width).put("height",profile.height)
                 .put("bitrate",profile.bitrate).put("mute",profile.mute)
                 .put("channels",profile.requiredAudioChannels).put("rate",profile.requiredAudioRate))

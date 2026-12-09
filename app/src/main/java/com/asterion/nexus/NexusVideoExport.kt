@@ -117,7 +117,9 @@ object NexusVideoExport {
     private fun stopped(cancel:AtomicBoolean){if(cancel.get()||Thread.currentThread().isInterrupted)throw IOException("Export cancelled")}
     @Synchronized fun export(context:Context,title:String,clips:List<Clip>,profile:Profile,cancel:AtomicBoolean,reviewEvidence:String="[]",onProgress:(Int)->Unit):NexusRegistry.Item {
         require(title.isNotBlank()&&title.length<=150&&title.none{it=='/'||it=='\\'||it.isISOControl()}){"Invalid output name"}
-        require(clips.size in 1..100&&profile.width in 320..3840&&profile.height in 240..2160&&profile.width%2==0&&profile.height%2==0&&profile.bitrate in 500000..50000000)
+        // One automatically retained episode may contain up to three
+        // intervals. The number of distinct admitted originals stays bounded.
+        require(clips.size in 1..300&&clips.map{it.sha}.distinct().size<=100&&profile.width in 320..3840&&profile.height in 240..2160&&profile.width%2==0&&profile.height%2==0&&profile.bitrate in 500000..50000000)
         val registry=NexusRegistry(context)
         val inputs=clips.map{it.sha}.distinct().associateWith{stopped(cancel);source(context,it)}
         val sources=clips.map{inputs.getValue(it.sha)}

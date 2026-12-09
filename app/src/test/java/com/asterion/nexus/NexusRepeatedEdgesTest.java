@@ -58,6 +58,44 @@ public class NexusRepeatedEdgesTest {
         assertEquals(100_000_000L,cuts.get(0).end);
         assertEquals(0,cuts.get(1).start);
     }
+    private static NexusRepeatedEdges.Episode internal(String id,long cold,long post){
+        // Identical packet sequences at varying edge offsets; the other
+        // spans have independent source-specific fingerprints.
+        long d=120_000_000L,opEnd=cold+10_000_000L,edEnd=d-post,edStart=edEnd-10_000_000L;
+        return new NexusRepeatedEdges.Episode(d,Arrays.asList(
+            new NexusRepeatedEdges.Span(0,cold,id+"cold"),
+            new NexusRepeatedEdges.Span(cold,cold+5_000_000L,"op-a"),
+            new NexusRepeatedEdges.Span(cold+5_000_000L,opEnd,"op-b"),
+            new NexusRepeatedEdges.Span(opEnd,edStart,null),
+            new NexusRepeatedEdges.Span(edStart,edStart+5_000_000L,"ed-a"),
+            new NexusRepeatedEdges.Span(edStart+5_000_000L,edEnd,"ed-b"),
+            new NexusRepeatedEdges.Span(edEnd,d,id+"post")));
+    }
+    @Test public void internalOpeningAndEndingPreserveColdOpenAndPostCredits(){
+        List<List<NexusRepeatedEdges.Cut>> kept=NexusRepeatedEdges.timelines(Arrays.asList(
+            internal("a",3_000_000L,5_000_000L),internal("b",7_000_000L,4_000_000L),internal("c",9_000_000L,6_000_000L)));
+        assertEquals(2,kept.get(0).size());
+        assertEquals(3,kept.get(1).size());
+        assertEquals(2,kept.get(2).size());
+        assertEquals(0,kept.get(1).get(0).start);
+        assertEquals(7_000_000L,kept.get(1).get(0).end);
+        assertEquals(17_000_000L,kept.get(1).get(1).start);
+        assertEquals(106_000_000L,kept.get(1).get(1).end);
+        assertEquals(116_000_000L,kept.get(1).get(2).start);
+        assertEquals(120_000_000L,kept.get(1).get(2).end);
+        assertTrue(kept.get(0).stream().anyMatch(r->r.start<=3_000_000L&&r.end>=13_000_000L));
+        assertTrue(kept.get(2).stream().anyMatch(r->r.start<=104_000_000L&&r.end>=114_000_000L));
+    }
+    @Test public void twoEpisodesOrUnverifiedInteriorDoNotCreateInternalCuts(){
+        List<List<NexusRepeatedEdges.Cut>> two=NexusRepeatedEdges.timelines(Arrays.asList(
+            internal("a",3_000_000L,5_000_000L),internal("b",7_000_000L,4_000_000L)));
+        for(List<NexusRepeatedEdges.Cut> ep:two)assertEquals(1,ep.size());
+        List<List<NexusRepeatedEdges.Cut>> uncertain=NexusRepeatedEdges.timelines(Arrays.asList(
+            internal("a",3_000_000L,5_000_000L),new NexusRepeatedEdges.Episode(120_000_000L,Collections.emptyList()),
+            internal("c",9_000_000L,6_000_000L)));
+        for(List<NexusRepeatedEdges.Cut> ep:uncertain)assertEquals(1,ep.size());
+    }
+
     @Test public void uncertainAdjacentFootagePreserved(){
         List<NexusRepeatedEdges.Cut> cuts=NexusRepeatedEdges.plan(Arrays.asList(
             neighbor("op1","e1","story1","l1","a"),neighbor("b","e2","story2","l2","ed2")));

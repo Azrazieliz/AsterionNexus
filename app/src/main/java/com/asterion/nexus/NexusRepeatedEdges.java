@@ -27,6 +27,9 @@ final class NexusRepeatedEdges {
         Cut(long start,long end){this.start=start;this.end=end;}
     }
     static List<Cut> plan(List<Episode> episodes){
+        return basePlan(episodes,new ArrayList<>());
+    }
+    private static List<Cut> basePlan(List<Episode> episodes,List<List<Cut>> protectedSpans){
         List<Cut> result=new ArrayList<>();
         long prefix=0,suffix=0;
         if(episodes.size()>=3){
@@ -70,8 +73,15 @@ final class NexusRepeatedEdges {
         // Adjacent duplicate footage is removable only when exact A/V packet
         // evidence proves the same continuous material survives in another episode.
         // Never consume a witness used to justify another cut.
-        List<List<Cut>> protectedSpans=new ArrayList<>();
         for(Episode ep:episodes)protectedSpans.add(new ArrayList<>());
+        if(!episodes.isEmpty()){
+            // Retain the common first opening and final ending as witnesses.
+            if(prefix>0)protectedSpans.get(0).add(new Cut(0,prefix));
+            if(suffix>0){
+                int last=episodes.size()-1;
+                protectedSpans.get(last).add(new Cut(episodes.get(last).duration-suffix,episodes.get(last).duration));
+            }
+        }
         for(int i=1;i<episodes.size();i++)
             extend(episodes,result,protectedSpans,i,i-1,true);
         for(int i=episodes.size()-2;i>=0;i--)
@@ -79,6 +89,126 @@ final class NexusRepeatedEdges {
         return result;
     }
     private static boolean overlaps(Cut a,Cut b){return a.start<b.end&&b.start<a.end;}
+    private static final class CommonRun {
+        final List<Cut> occurrences;
+        final long length;
+        CommonRun(List<Cut> occurrences,long length){this.occurrences=occurrences;this.length=length;}
+    }
+    private static String key(Span s){return s.digest+":"+s.length();}
+    private static boolean eligible(Span s,Cut kept,Episode ep,boolean early){
+        long limit=Math.min(MAX,ep.duration/4);
+        return s.digest!=null&&s.length()>0&&s.start>=kept.start&&s.end<=kept.end&&
+            (early?s.end<=limit:s.start>=ep.duration-limit);
+    }
+    /** Find one unambiguous, continuous, exact repeated sequence in the
+     * bounded early/late window of every selected episode. Unlike the
+     * prefix/suffix planner, the copies may occur at different offsets.
+     * Each constituent packet digest/length must occur exactly once in
+     * each respective retained edge. Repeated static or ambiguous tokens
+     * break the run. There is no inferred semantic score. */
+    private static CommonRun commonRun(List<Episode> episodes,List<Cut> kept,boolean early){
+        if(episodes.size()<3)return null;
+        ArrayList<Map<String,Integer>> positions=new ArrayList<>();
+        for(int i=0;i<episodes.size();i++){
+            Episode ep=episodes.get(i);Map<String,Integer> index=new HashMap<>();
+            for(int j=0;j<ep.spans.size();j++){
+                Span s=ep.spans.get(j);
+                if(eligible(s,kept.get(i),ep,early)){
+                    String k=key(s);
+                    index.put(k,index.containsKey(k)?-1:j);
+                }
+            }
+            positions.add(index);
+        }
+        Episode first=episodes.get(0);
+        int n=episodes.size();
+        int[] previous=new int[n],start=new int[n];
+        Arrays.fill(previous,-1);
+        int count=0;long length=0;
+        CommonRun best=null;
+        boolean tied=false;
+        for(int j=0;j<first.spans.size();j++){
+            Span candidate=first.spans.get(j);
+            int[] current=new int[n];
+            boolean match=eligible(candidate,kept.get(0),first,early);
+            if(match)for(int i=0;i<n;i++){
+                current[i]=positions.get(i).getOrDefault(key(candidate),-1);
+                if(current[i]<0||!candidate.same(episodes.get(i).spans.get(current[i]))){match=false;break;}
+            }
+            if(!match){count=0;length=0;Arrays.fill(previous,-1);continue;}
+            boolean contiguous=count>0;
+            if(contiguous)for(int i=0;i<n;i++){
+                List<Span> spans=episodes.get(i).spans;
+                if(current[i]!=previous[i]+1||spans.get(previous[i]).end!=spans.get(current[i]).start){
+                    contiguous=false;break;
+                }
+            }
+            if(!contiguous){count=0;length=0;start=current.clone();}
+            count++;length+=candidate.length();previous=current;
+            // Unique positions exclude repeated identical span tokens. Two
+            // different consecutive exact spans are required for new cuts.
+            if(count<2||length<MIN||length>MAX)continue;
+            if(best!=null&&length<best.length)continue;
+            ArrayList<Cut> copies=new ArrayList<>();
+            for(int i=0;i<n;i++){
+                List<Span> spans=episodes.get(i).spans;
+                copies.add(new Cut(spans.get(start[i]).start,spans.get(current[i]).end));
+            }
+            if(best!=null&&length==best.length){
+                boolean same=true;
+                for(int i=0;i<n;i++)if(best.occurrences.get(i).start!=copies.get(i).start||
+                    best.occurrences.get(i).end!=copies.get(i).end){same=false;break;}
+                if(!same)tied=true;
+            }else{best=new CommonRun(copies,length);tied=false;}
+        }
+        return tied?null:best;
+    }
+    private static List<Cut> subtract(List<Cut> input,Cut removal){
+        ArrayList<Cut> out=new ArrayList<>();
+        for(Cut kept:input){
+            if(!overlaps(kept,removal)){out.add(kept);continue;}
+            if(kept.start<removal.start)out.add(new Cut(kept.start,removal.start));
+            if(removal.end<kept.end)out.add(new Cut(removal.end,kept.end));
+        }
+        return out;
+    }
+    private static long retainedLength(List<Cut> ranges){
+        long total=0;for(Cut range:ranges)total+=range.end-range.start;return total;
+    }
+    /** Up to three retained intervals per episode. Preserve the previous
+     * exact edge cuts and their witnesses, then remove a repeated internal
+     * early/late sequence only if the entire group has a surviving copy.
+     * A unique cold open or post-credit scene remains in the timeline. */
+    static List<List<Cut>> timelines(List<Episode> episodes){
+        List<List<Cut>> protections=new ArrayList<>();
+        List<Cut> base=basePlan(episodes,protections);
+        List<List<Cut>> kept=new ArrayList<>();
+        for(Cut range:base)kept.add(new ArrayList<>(Collections.singletonList(range)));
+        for(boolean early:new boolean[]{true,false}){
+            CommonRun run=commonRun(episodes,base,early);
+            if(run==null)continue;
+            int witness=early?0:episodes.size()-1;
+            Cut proof=run.occurrences.get(witness);
+            if(kept.get(witness).stream().noneMatch(r->r.start<=proof.start&&r.end>=proof.end))continue;
+            ArrayList<List<Cut>> proposed=new ArrayList<>(kept);
+            boolean valid=true;
+            for(int i=0;i<episodes.size();i++){
+                if(i==witness)continue;
+                Cut remove=run.occurrences.get(i);
+                if(protections.get(i).stream().anyMatch(p->overlaps(p,remove))||
+                    kept.get(i).stream().noneMatch(r->r.start<=remove.start&&r.end>=remove.end)){
+                    valid=false;break;
+                }
+                List<Cut> next=subtract(kept.get(i),remove);
+                if(next.isEmpty()||next.size()>3||retainedLength(next)<episodes.get(i).duration/2){
+                    valid=false;break;
+                }
+                proposed.set(i,next);
+            }
+            if(valid){kept=proposed;protections.get(witness).add(proof);}
+        }
+        return kept;
+    }
     private static void extend(List<Episode> episodes,List<Cut> kept,List<List<Cut>> protectedSpans,
                                int targetIndex,int witnessIndex,boolean early){
         Episode target=episodes.get(targetIndex), witness=episodes.get(witnessIndex);

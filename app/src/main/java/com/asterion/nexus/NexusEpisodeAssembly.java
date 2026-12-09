@@ -373,11 +373,35 @@ public final class NexusEpisodeAssembly {
         }
         return result;
     }
+    /** Validate each retained range with the existing packet and A/V
+     * boundary checks. Separate scans read only the retained packet bytes;
+     * at most three ordered ranges per original are admitted. */
+    private static long transferTimeline(File file,Layout expected,MediaMuxer muxer,int[] tracks,long offset,
+            Evidence evidence,List<NexusRepeatedEdges.Cut> ranges,long duration,LongConsumer progress)throws Exception{
+        long result=offset;
+        require(!ranges.isEmpty()&&ranges.size()<=3,"Invalid exact assembly timeline");
+        long previous=-1;
+        for(NexusRepeatedEdges.Cut range:ranges){
+            checkpoint();
+            require(range.start>=0&&range.start>=previous&&range.end>range.start&&range.end<=duration,"Invalid retained source interval");
+            MediaExtractor ex=open(file);
+            try{
+                Layout l=layout(ex);compatible(expected,l);
+                long until=range.end==duration?Long.MAX_VALUE:range.end;
+                result=Math.addExact(result,transfer(ex,l,muxer,tracks,result,evidence,range.start,until,progress));
+            }finally{ex.release();}
+            previous=range.end;
+        }
+        return result;
+    }
+    private static boolean unchanged(List<NexusRepeatedEdges.Cut> ranges,long duration){
+        return ranges.size()==1&&ranges.get(0).start==0&&ranges.get(0).end==duration;
+    }
     /** Automatic transcode planning reuses the already admitted source files.
-     * Each candidate is checked against the selected main A/V pair; an
-     * unsupported or uncertain boundary retains the entire source. No
+     * All proposed intervals must pass the selected main A/V boundary checks.
+     * An unsupported boundary preserves the entire affected episode. No
      * perceptual/semantic classifier is claimed by this exact-packet path. */
-    public static List<long[]> transcodePlanForSources(List<NexusVideoExport.Source> sources,
+    public static List<List<long[]>> transcodeTimelinesForSources(List<NexusVideoExport.Source> sources,
             List<Integer> mainAudio,ProgressListener progress)throws Exception{
         require(sources.size()>=2&&sources.size()<=100&&sources.size()==mainAudio.size(),"Invalid episode selection");
         ArrayList<NexusRepeatedEdges.Episode> edges=new ArrayList<>();
@@ -395,28 +419,47 @@ public final class NexusEpisodeAssembly {
             }catch(Exception uncertain){preserveOrCancel(uncertain);}
             edges.add(ep);
         }
-        List<NexusRepeatedEdges.Cut> cuts=NexusRepeatedEdges.plan(edges);
-        ArrayList<long[]> result=new ArrayList<>();
+        List<List<NexusRepeatedEdges.Cut>> timelines=NexusRepeatedEdges.timelines(edges);
+        ArrayList<List<long[]>> result=new ArrayList<>();
         for(int i=0;i<sources.size();i++){
             checkpoint();
             NexusVideoExport.Source source=sources.get(i);
-            long duration=source.getDuration(),start=0,end=duration;
-            NexusRepeatedEdges.Cut cut=cuts.get(i);
-            long until=cut.end==edges.get(i).duration?Long.MAX_VALUE:cut.end;
-            if(cut.start!=0||until!=Long.MAX_VALUE){
+            long duration=source.getDuration(),edgeDuration=edges.get(i).duration;
+            List<long[]> selected=Collections.singletonList(new long[]{0,duration});
+            List<NexusRepeatedEdges.Cut> ranges=timelines.get(i);
+            if(!unchanged(ranges,edgeDuration)){
                 progress.report("boundaries",i+1,sources.size(),0);
                 try{
-                    MediaExtractor ex=open(source.getFile());
-                    try{transfer(ex,analysisLayout(ex,source.getVideoTrack(),mainAudio.get(i)),null,null,0,new Evidence(),cut.start,until);}
-                    finally{ex.release();}
-                    long candidateStart=cut.start/1000;
-                    long candidateEnd=until==Long.MAX_VALUE?duration:Math.min(duration,Math.addExact(until,999L)/1000);
-                    if(candidateStart>=0&&candidateStart<candidateEnd&&candidateEnd<=duration){
-                        start=candidateStart;end=candidateEnd;
+                    ArrayList<long[]> verified=new ArrayList<>();
+                    long previous=-1,total=0;
+                    for(NexusRepeatedEdges.Cut range:ranges){
+                        long until=range.end==edgeDuration?Long.MAX_VALUE:range.end;
+                        MediaExtractor ex=open(source.getFile());
+                        try{transfer(ex,analysisLayout(ex,source.getVideoTrack(),mainAudio.get(i)),null,null,0,new Evidence(),range.start,until);}
+                        finally{ex.release();}
+                        // Round outwards: preserve any fractional-ms footage.
+                        long start=range.start/1000;
+                        long end=until==Long.MAX_VALUE?duration:Math.min(duration,Math.addExact(until,999L)/1000);
+                        require(start>=0&&start>=previous&&start<end&&end<=duration,"Uncertain millisecond cut boundary");
+                        verified.add(new long[]{start,end});previous=end;total+=end-start;
                     }
+                    require(total>=duration/2,"Retained episode coverage is insufficient");
+                    selected=verified;
                 }catch(Exception uncertain){preserveOrCancel(uncertain);}
             }
-            result.add(new long[]{start,end});
+            result.add(selected);
+        }
+        return result;
+    }
+    /** Compatibility entry point for older one-range callers. Never hide
+     * an internal gap in a single bounding interval as a successful cut. */
+    public static List<long[]> transcodePlanForSources(List<NexusVideoExport.Source> sources,
+            List<Integer> mainAudio,ProgressListener progress)throws Exception{
+        List<List<long[]>> timelines=transcodeTimelinesForSources(sources,mainAudio,progress);
+        ArrayList<long[]> result=new ArrayList<>();
+        for(int i=0;i<sources.size();i++){
+            List<long[]> ranges=timelines.get(i);
+            result.add(ranges.size()==1?ranges.get(0):new long[]{0,sources.get(i).getDuration()});
         }
         return result;
     }
@@ -539,26 +582,37 @@ public final class NexusEpisodeAssembly {
                     episodeEdges.add(new NexusRepeatedEdges.Episode(1,Collections.emptyList()));
                 }
             }
-            List<NexusRepeatedEdges.Cut> cuts=NexusRepeatedEdges.plan(episodeEdges);
+            List<List<NexusRepeatedEdges.Cut>> timelines=NexusRepeatedEdges.timelines(episodeEdges);
             // Reject the entire automatic cut plan if any boundary does not
             // preserve source A/V synchronization. Full assembly remains available.
             boolean cutsVerified=true;
             for(int i=0;i<inputs.size();i++){
                 checkpoint();
-                NexusRepeatedEdges.Cut cut=cuts.get(i);
-                long until=cut.end==episodeEdges.get(i).duration?Long.MAX_VALUE:cut.end;
-                if(cut.start==0&&until==Long.MAX_VALUE)continue;
+                long duration=episodeEdges.get(i).duration;
+                List<NexusRepeatedEdges.Cut> ranges=timelines.get(i);
+                if(unchanged(ranges,duration))continue;
                 progress.report("boundaries",i+1,ids.size(),0);
-                MediaExtractor check=open(inputs.get(i));
-                try{transfer(check,layout(check),null,null,0,new Evidence(),cut.start,until);}
+                try{transferTimeline(inputs.get(i),expected,null,null,0,new Evidence(),ranges,duration,null);}
                 catch(Exception uncertain){preserveOrCancel(uncertain);cutsVerified=false;break;}
-                finally{check.release();}
             }
             if(!cutsVerified){
-                cuts=new ArrayList<>();
-                for(NexusRepeatedEdges.Episode ep:episodeEdges)cuts.add(new NexusRepeatedEdges.Cut(0,ep.duration));
+                timelines=new ArrayList<>();
+                for(NexusRepeatedEdges.Episode ep:episodeEdges)
+                    timelines.add(Collections.singletonList(new NexusRepeatedEdges.Cut(0,ep.duration)));
                 project.put("cut_plan_status","unproven_boundaries_preserved");
             }else project.put("cut_plan_status","validated_sample_boundaries");
+            project.put("timeline_policy","exact-av-multiple-retained-intervals/1");
+            // Persist every actual keep interval before opening the muxer.
+            for(int i=0;i<ids.size();i++){
+                List<NexusRepeatedEdges.Cut> ranges=timelines.get(i);
+                long duration=episodeEdges.get(i).duration;
+                JSONArray intervals=new JSONArray();
+                for(NexusRepeatedEdges.Cut range:ranges)intervals.put(new JSONObject()
+                    .put("from_us",range.start).put("until_us",range.end==duration?JSONObject.NULL:range.end));
+                sources.getJSONObject(i).put("source_keep_ranges_us",intervals)
+                    .put("cut_evidence",unchanged(ranges,duration)?"no_proven_repeated_edge":"exact_audio_video_packet_match_with_retained_witness");
+            }
+            journal(manifest,project);
             require(projects.getUsableSpace()>Math.addExact(Math.multiplyExact(bytes,2),64L*1024*1024),"Insufficient free space for verified output");
             output=preparedFile;
             muxer=new MediaMuxer(output.getAbsolutePath(),MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4);
@@ -574,24 +628,24 @@ public final class NexusEpisodeAssembly {
                 checkpoint();
                 final int episode=i+1;
                 progress.report("assembling",episode,ids.size(),0);
-                MediaExtractor extractor=open(inputs.get(i));
                 try{
-                    Layout l=layout(extractor);compatible(expected,l);
                     sources.getJSONObject(i).put("start_us",offset);
-                    NexusRepeatedEdges.Cut cut=cuts.get(i);
-                    long from=cut.start,until=cut.end==episodeEdges.get(i).duration?Long.MAX_VALUE:cut.end;
-                    sources.getJSONObject(i).put("source_keep_from_us",from)
-                        .put("source_keep_until_us",until==Long.MAX_VALUE?JSONObject.NULL:until)
-                        .put("cut_evidence",from>0||until!=Long.MAX_VALUE?"exact_audio_video_packet_match_with_retained_witness":"no_proven_repeated_edge");
-                    offset=Math.addExact(offset,transfer(extractor,l,muxer,tracks,offset,evidence,from,until,
-                        time->progress.report("assembling",episode,ids.size(),time)));
+                    List<NexusRepeatedEdges.Cut> ranges=timelines.get(i);
+                    long duration=episodeEdges.get(i).duration;
+                    if(ranges.size()==1){
+                        NexusRepeatedEdges.Cut range=ranges.get(0);
+                        sources.getJSONObject(i).put("source_keep_from_us",range.start)
+                            .put("source_keep_until_us",range.end==duration?JSONObject.NULL:range.end);
+                    }
+                    offset=transferTimeline(inputs.get(i),expected,muxer,tracks,offset,evidence,ranges,duration,
+                        time->progress.report("assembling",episode,ids.size(),time));
                     sources.getJSONObject(i).put("end_us",offset);
                 }catch(RemuxIncompatible mismatch){
                     // The partially muxed output is discarded in finally.
                     // Only input packet/layout incompatibility is eligible
-                    // for the existing verified full-episode transcode route.
+                    // for the existing verified transcode route.
                     throw new TranscodingRequiredException(mismatch.getMessage(),mismatch);
-                }finally{extractor.release();}
+                }
             }
             muxer.stop();started=false;muxer.release();muxer=null;
             registry.job(identity,"BYTES_COMPLETE",output.length(),null);
