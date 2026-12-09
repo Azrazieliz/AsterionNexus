@@ -1,6 +1,7 @@
 package com.azrael.pixivdumpsync
 
 import org.json.JSONObject
+import org.json.JSONArray
 import org.jsoup.Jsoup
 import org.jsoup.parser.Parser
 import java.net.URI
@@ -19,7 +20,8 @@ data class CatalogHit(val title:String, val source:String, val url:String,
                       val kind:CatalogKind, val filename:String="", val details:String="",
                       val coverUrl:String="")
 data class CatalogOutcome(val hits:List<CatalogHit>, val failures:List<String>, val searched:Int,
-    val successful:Int=searched,val hasMore:Boolean=false,val routePages:List<SearchRoutePage> = emptyList())
+    val successful:Int=searched,val hasMore:Boolean=false,val routePages:List<SearchRoutePage> = emptyList(),
+    val totalHits:Int?=null)
 
 object CatalogDiscovery {
     private fun enc(s:String)=URLEncoder.encode(s.trim(),"UTF-8")
@@ -191,8 +193,21 @@ object CatalogDiscovery {
         val hits:List<CatalogHit>, val observed:List<String>, val next:String?,
         val errors:List<String> = emptyList()
     )
+    internal fun hitJson(h:CatalogHit)=JSONObject().put("title",h.title).put("source",h.source)
+        .put("url",h.url).put("kind",h.kind.name).put("filename",h.filename).put("details",h.details).put("cover",h.coverUrl)
+    internal fun parseHit(j:JSONObject)=CatalogHit(j.getString("title"),j.getString("source"),j.getString("url"),
+        CatalogKind.valueOf(j.getString("kind")),j.getString("filename"),j.getString("details"),j.getString("cover"))
+    private fun stringList(a:JSONArray):List<String> = (0 until a.length()).map{a.getString(it)}
+    private fun hitList(a:JSONArray):List<CatalogHit> = (0 until a.length()).map{parseHit(a.getJSONObject(it))}
+    private fun nullable(j:JSONObject,key:String):String?=if(j.isNull(key))null else j.getString(key)
+    private fun resultJson(r:BookRouteResult)=JSONObject().put("hits",JSONArray(r.hits.map(::hitJson)))
+        .put("observed",JSONArray(r.observed)).put("next",r.next?:JSONObject.NULL).put("errors",JSONArray(r.errors))
+    private fun parseResult(j:JSONObject)=BookRouteResult(hitList(j.getJSONArray("hits")),stringList(j.getJSONArray("observed")),
+        nullable(j,"next"),stringList(j.getJSONArray("errors")))
     internal class BookPages(
         private val query:String,
+        retained:JSONObject?=null,
+        private val checkpoint:(JSONObject)->Unit={},
         private val fetch:(String,String)->BookRouteResult
     ){
         private data class Route(var cursor:String?="1",var blocked:Int?=null,
@@ -205,12 +220,61 @@ object CatalogDiscovery {
         private val routes=linkedMapOf("Internet Archive" to Route(),"Project Gutenberg" to Route(),
             "Standard Ebooks" to Route(),"Wikisource" to Route())
         private val history=linkedMapOf<Int,LogicalPage>()
+        init{
+            if(retained!=null){
+                check(retained.getInt("version")==1&&retained.getString("query")==query){"Book search checkpoint belongs to another request"}
+                val routeRows=retained.getJSONObject("routes")
+                check(routeRows.keys().asSequence().toSet()==routes.keys)
+                for((id,r) in routes){
+                    val j=routeRows.getJSONObject(id)
+                    r.cursor=nullable(j,"cursor");r.blocked=if(j.isNull("blocked"))null else j.getInt("blocked")
+                    r.seen.addAll(stringList(j.getJSONArray("seen")));r.pages.addAll(stringList(j.getJSONArray("fingerprints")))
+                }
+                val entries=retained.getJSONArray("history")
+                for(i in 0 until entries.length()){
+                    val row=entries.getJSONObject(i);check(row.getInt("page")==i)
+                    val requests=row.getJSONObject("requests")
+                    val requested=requests.keys().asSequence().associateWith{requests.getString(it)}
+                    check(requested.keys.all{it in routes})
+                    val result=row.getJSONObject("results");val failure=row.getJSONObject("failures")
+                    val results=result.keys().asSequence().associateWith{parseResult(result.getJSONObject(it))}
+                    val failures=failure.keys().asSequence().associateWith{stringList(failure.getJSONArray(it))}
+                    check(results.keys.all{it in requested}&&failures.keys.all{it in requested})
+                    history[i]=LogicalPage(requested,results.toMutableMap(),failures.toMutableMap())
+                }
+                for((id,r) in routes){
+                    val blocked=r.blocked
+                    if(blocked!=null)check(history[blocked]?.requests?.get(id)==r.cursor&&id in history.getValue(blocked).failures)
+                }
+            }
+        }
+        @Synchronized fun snapshot():JSONObject{
+            val routeRows=JSONObject()
+            for((id,r) in routes)routeRows.put(id,JSONObject().put("cursor",r.cursor?:JSONObject.NULL)
+                .put("blocked",r.blocked?:JSONObject.NULL).put("seen",JSONArray(r.seen.toList()))
+                .put("fingerprints",JSONArray(r.pages.toList())))
+            val pages=JSONArray()
+            for((number,p) in history){
+                val results=JSONObject();p.results.forEach{(id,r)->results.put(id,resultJson(r))}
+                val errors=JSONObject();p.failures.forEach{(id,r)->errors.put(id,JSONArray(r))}
+                pages.put(JSONObject().put("page",number).put("requests",JSONObject(p.requests))
+                    .put("results",results).put("failures",errors))
+            }
+            return JSONObject().put("version",1).put("query",query).put("routes",routeRows).put("history",pages)
+        }
         @Synchronized fun page(number:Int):CatalogOutcome{
             require(number in 0..1000)
             val state=history[number]?:run{
                 require(number==history.size){"Search pages must be requested in sequence"}
                 val selected=routes.mapNotNull{(id,r)->r.cursor?.takeIf{r.blocked==null}?.let{id to it}}.toMap()
-                LogicalPage(selected).also{history[number]=it}
+                LogicalPage(selected).also{p->
+                    history[number]=p
+                    for(id in selected.keys){
+                        routes.getValue(id).blocked=number
+                        p.failures[id]=listOf("Provider request pending")
+                    }
+                    checkpoint(snapshot())
+                }
             }
             val missing=state.requests.filterKeys{it !in state.results||it in state.failures}
             if(missing.isNotEmpty()){
@@ -248,11 +312,13 @@ object CatalogDiscovery {
                             state.failures[id]=listOf((error.message?:error.javaClass.simpleName).take(240))
                             route.blocked=number
                         }
+                        checkpoint(snapshot())
                     }
                     for(id in pending){
                         state.failures[id]=listOf("Catalogue deadline exceeded")
                         routes.getValue(id).blocked=number
                     }
+                    checkpoint(snapshot())
                 }finally{pool.shutdownNow()}
             }
             val errors=state.failures.flatMap{(id,messages)->messages.map{"$id: $it"}}
@@ -409,7 +475,8 @@ object CatalogDiscovery {
         return BookRouteResult(hits,entries.map{"https://archive.org/details/"+it.first},next,problems)
     }
 
-    private fun bookPages(query:String)=BookPages(query){id,cursor->
+    private fun bookPages(query:String,retained:JSONObject?=null,checkpoint:(JSONObject)->Unit={})=
+        BookPages(query,retained,checkpoint){id,cursor->
         when(id){
             "Internet Archive"->archivePage(query,cursor)
             "Project Gutenberg"->gutenbergPage(query,cursor)
@@ -421,9 +488,10 @@ object CatalogDiscovery {
     private data class BookSession(val pages:BookPages,var used:Long)
     private val bookLock=Any()
     private val bookSessions=LinkedHashMap<Triple<String,String,Boolean>,BookSession>(8,.75f,true)
-    private fun searchBooks(query:String,page:Int,session:String?):CatalogOutcome{
+    private fun searchBooks(query:String,page:Int,session:String?,engine:NexusPublicSearchJournal.Engine?):CatalogOutcome{
         val title=query.trim()
         require(title.length in 2..150&&page in 0..1000)
+        if(engine!=null)return bookPages(title,engine.read("books")){state->engine.save("books",state)}.page(page)
         val key=Triple(title,session.orEmpty(),false)
         val now=System.nanoTime()
         val selected=synchronized(bookLock){
@@ -448,16 +516,39 @@ object CatalogDiscovery {
         val first=page*PAGE_SIZE
         return outcome.copy(
             hits=outcome.hits.drop(first).take(PAGE_SIZE),
-            hasMore=first+PAGE_SIZE<outcome.hits.size
+            hasMore=first+PAGE_SIZE<outcome.hits.size,
+            totalHits=outcome.hits.size
         )
     }
 
     /** Stable pagination over the actual bounded provider snapshot. Providers
      * that only expose a single search response are never queried repeatedly
      * under a fake next-page parameter. An expired snapshot must be refreshed. */
-    fun searchPage(query:String,games:Boolean,page:Int,session:String?=null):CatalogOutcome{
+    fun searchPage(query:String,games:Boolean,page:Int,session:String?=null):CatalogOutcome=
+        searchPage(query,games,page,session,null)
+    internal fun searchPage(query:String,games:Boolean,page:Int,session:String?,
+                            engine:NexusPublicSearchJournal.Engine?):CatalogOutcome{
         require(page in 0..1000)
-        if(!games)return searchBooks(query,page,session)
+        if(!games)return searchBooks(query,page,session,engine)
+        if(engine!=null){
+            val old=engine.read("games")?.let{j->
+                check(j.getInt("version")==1&&j.getString("query")==query)
+                CatalogOutcome(hitList(j.getJSONArray("hits")),stringList(j.getJSONArray("errors")),
+                    j.getInt("searched"),j.getInt("successful"))
+            }
+            val outcome=if(old==null||page==0&&old.failures.isNotEmpty()){
+                check(page==0){"Original torrent catalogue request is not retained"}
+                val next=search(query,true)
+                val hits=MultiTorrentSearch.mergeExactResults(old?.hits.orEmpty()+next.hits)
+                CatalogOutcome(hits,next.failures,maxOf(old?.searched?:0,next.searched),maxOf(old?.successful?:0,next.successful)).also{result->
+                    engine.save("games",JSONObject().put("version",1).put("query",query)
+                        .put("hits",JSONArray(result.hits.map(::hitJson))).put("errors",JSONArray(result.failures))
+                        .put("searched",result.searched).put("successful",result.successful))
+                }
+            }else old
+            val result=pageSlice(outcome,page)
+            return if(page==0)result else result.copy(failures=emptyList())
+        }
         val key=query.trim() to games
         val now=System.nanoTime()
         val outcome=if(page==0){

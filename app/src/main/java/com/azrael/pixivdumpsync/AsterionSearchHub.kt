@@ -50,7 +50,7 @@ object AsterionSearchHub {
                              val sources:List<String> = listOf(source),val videoEvidence:Boolean=false)
     private data class Reply(val results:List<Found>,val errors:List<String>,val searched:Int,
                              val hasMore:Boolean=results.isNotEmpty(),
-                             val routePages:List<SearchRoutePage> = emptyList())
+                             val routePages:List<SearchRoutePage> = emptyList(),val totalHits:Int?=null)
     private fun preferences(a:Activity)=a.getSharedPreferences("asterion_unified_search",0)
     private fun stored(a:Activity,mode:Int):List<Found> = runCatching{
         val prefs=preferences(a)
@@ -113,7 +113,7 @@ object AsterionSearchHub {
                 videoEvidence=true)
         }
     }
-    private fun search(context:Context,term:String,mode:Int,indexPage:Int=0,pagedCatalog:Boolean=false,saveManualHistory:Boolean=true,externalOnly:Boolean=false,session:String?=null):Reply {
+    private fun search(context:Context,term:String,mode:Int,indexPage:Int=0,pagedCatalog:Boolean=false,saveManualHistory:Boolean=true,externalOnly:Boolean=false,session:String?=null,engine:NexusPublicSearchJournal.Engine?=null):Reply {
         require(!isDirectAddress(term)) { "Open links directly to keep their address out of public searches" }
         val ctx=context.applicationContext
         if(mode==COMICS){
@@ -131,7 +131,7 @@ object AsterionSearchHub {
                 models.routePages.any{it.paged&&it.count>0},models.routePages)
         }
         if(mode>=3){
-            val catalog=if(pagedCatalog)CatalogDiscovery.searchPage(term,mode==3,indexPage,session)
+            val catalog=if(pagedCatalog)CatalogDiscovery.searchPage(term,mode==3,indexPage,session,engine)
                 else CatalogDiscovery.search(term,mode==3)
             val results=if(mode==3)catalog.hits.filter{
                 (it.kind==CatalogKind.TORRENT || it.kind==CatalogKind.GAME_ARCHIVE ||
@@ -139,7 +139,7 @@ object AsterionSearchHub {
             }else catalog.hits.filter{it.kind==CatalogKind.EPUB}
             return Reply(results.map{Found(it.title,it.url,it.source,it.coverUrl,
                 it.filename,it.details,it.kind.name.lowercase(java.util.Locale.ROOT))},catalog.failures,catalog.successful,
-                catalog.hasMore,catalog.routePages)
+                catalog.hasMore,catalog.routePages,catalog.totalHits)
         }
         val areas=when(mode){
             1->listOf(VideoSearchArea.PORN)
@@ -320,7 +320,8 @@ object AsterionSearchHub {
         val requested=term.trim()
         require(requested.length in 2..180) { "Search query must contain 2–180 characters" }
         require(mode in 0..MODELS && page >= 0) { "Unsupported source search mode/page" }
-        val answer=externalResults(a,search(a,requested,mode,page,pagedCatalog=true,saveManualHistory=false,externalOnly=true,session=session))
+        fun execute(engine:NexusPublicSearchJournal.Engine?):JSONObject{
+        val answer=externalResults(a,search(a,requested,mode,page,pagedCatalog=true,saveManualHistory=false,externalOnly=true,session=session,engine=engine))
         if(Thread.currentThread().isInterrupted)throw InterruptedException("Public search stopped")
         runCatching{
             saveDiscovery(a.applicationContext,requested,mode,answer)
@@ -346,7 +347,9 @@ object AsterionSearchHub {
                 JSONObject().put("id",route.id).put("label",route.label).put("paged",route.paged)
                     .put("count",route.count).put("fingerprint",route.fingerprint)
             }))
-            .put("provenance","public_provider_index")
+            .put("provenance","public_provider_index").also{result->answer.totalHits?.let{result.put("total_hits",it)}}
+        }
+        return if(session==null)execute(null) else NexusPublicSearchJournal.request(a.applicationContext,session,requested,mode,page){engine->execute(engine)}
     }
 
     fun render(a:Activity,p:LinearLayout,refresh:()->Unit,
