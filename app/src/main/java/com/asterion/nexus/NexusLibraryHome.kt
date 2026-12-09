@@ -329,15 +329,8 @@ internal fun NexusLibraryHome(
     // Actual destinations and active work precede a bounded selection of
     // media. No repeated module directory or placeholder media shelves.
     LazyColumn(modifier=modifier,
-        contentPadding=PaddingValues(start=10.dp,end=10.dp,top=8.dp,bottom=12.dp),
+        contentPadding=PaddingValues(start=10.dp,end=10.dp,top=8.dp,bottom=68.dp),
         verticalArrangement=Arrangement.spacedBy(12.dp)){
-        item(key="open-entry"){
-            Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
-                Text("Home",Modifier.weight(1f),color=NexusVisual.text,fontSize=24.sp,fontWeight=FontWeight.SemiBold)
-                TextButton(onClick=onOpenFile){Text("Open file")}
-                TextButton(onClick={onRoute("Folders")}){Text("Library")}
-            }
-        }
         if(status.isNotBlank())item(key="home-action-status"){
             Text(status,color=NexusVisual.muted,fontSize=12.sp)
         }
@@ -401,7 +394,7 @@ internal fun NexusLibraryHome(
                 Row(Modifier.padding(12.dp),verticalAlignment=Alignment.CenterVertically){
                     Column(Modifier.weight(1f)){
                         Text("Downloads",fontWeight=FontWeight.Medium)
-                        Text(listOfNotNull("$active downloading".takeIf{active>0},"$queued queued".takeIf{queued>0},
+                        Text(listOfNotNull("$active active".takeIf{active>0},"$queued queued".takeIf{queued>0},
                             "$paused paused or held".takeIf{paused>0}).joinToString(" · "),color=NexusVisual.muted,fontSize=12.sp)
                     }
                     Text("Open",color=NexusVisual.silver,fontSize=12.sp)

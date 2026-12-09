@@ -1503,14 +1503,13 @@ private fun NexusUnifiedTransfers(){
             val duplicateReceipt=row.isStorageStage&&row.state=="DONE"&&
                 row.perform==null&&row.savedUri!=null&&row.savedUri in saved
             !duplicateReceipt&&when(filter){
-                "Board"->row.isDownloading||row.isStorageStage&&row.state!="DONE"||
-                    row.state=="ACTIVE"
+                "Board"->NexusDownloadBoardPolicy.isBoardRow(row.isDownloading,row.isStorageStage)
                 "Active"->row.state=="ACTIVE"
                 "Downloaded"->row.state=="DONE"
                 "Failed"->row.state=="FAILED"
                 "Queued"->row.state=="QUEUED"
                 "Needs action"->row.state in setOf("HELD","PAUSED")||
-                    row.isStorageStage&&row.state=="DONE"&&row.perform!=null
+                    row.isStorageStage&&(row.state!="DONE"||row.perform!=null)
                 "All"->true
                 else->false
             }
@@ -1724,7 +1723,7 @@ private fun NexusUnifiedTransfers(){
                 Text(if(!loaded&&refreshing)"Reading download records…"
                     else if(!latestReadOk)"Download records unavailable"
                     else if(filter=="Board"&&(activeCount?:0)>0)"Source work is running. Open Active work for preparation and verification."
-                    else if(filter=="Board")"No active downloads or pending storage records"
+                    else if(filter=="Board")"No active downloads"
                     else if((expectedCount?:0)>0)"The source ledger contains "+expectedCount+
                         " records in this state, but none are available in the recent detail window."
                     else "No recent "+filter.lowercase()+" records",color=C_MUTED,fontSize=13.sp,

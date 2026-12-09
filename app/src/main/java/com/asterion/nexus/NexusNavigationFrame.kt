@@ -10,6 +10,9 @@ internal data class NexusNavigationFrame(
     fun encode():String=JSONObject().put("section",section).put("category",category)
         .put("query",query).put("cloud",cloud).put("account",account).put("search",search).toString()
     companion object{
+        /** Aggregate scope remains aggregate; an explicit account must follow the selected real folder. */
+        fun folderAccount(current:String,target:String):String=if(current.isEmpty())current else target
+
         fun encodeTrail(frames:List<NexusNavigationFrame>):String=
             org.json.JSONArray(frames.takeLast(40).map{it.encode()}).toString()
         fun decodeTrail(raw:String):List<NexusNavigationFrame> = runCatching{

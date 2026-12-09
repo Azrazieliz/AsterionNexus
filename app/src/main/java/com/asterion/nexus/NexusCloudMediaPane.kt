@@ -206,6 +206,7 @@ internal fun NexusCloudMediaPane(
     accountScope: String,
     onOpen: (Uri, String, String, Int) -> Unit,
     onCategory: (String) -> Unit,
+    onAccount: (String) -> Unit = {},
     requestedFolder:NexusFolderTarget?=null,
     onFolderRequestConsumed:()->Unit={},
     onClearQuery: () -> Unit,
@@ -525,66 +526,7 @@ internal fun NexusCloudMediaPane(
 
     folderStates.SaveableStateProvider(directoryKey) {
         Box(Modifier.fillMaxSize()){
-        // Folder-specific actions live in the header, never above media.
-        Column(Modifier.fillMaxSize().safeDrawingPadding()){
-        if(accounts.isNotEmpty()&&LocalNexusChromeVisible.current){
-            Row(Modifier.fillMaxWidth().padding(horizontal=8.dp),verticalAlignment=Alignment.CenterVertically){
-                Text(if(selectedFiles.isNotEmpty())"${selectedFiles.size} selected" else path.substringAfterLast('/').ifBlank{"Library"},Modifier.weight(1f),maxLines=1,overflow=TextOverflow.Ellipsis,fontSize=13.sp)
-                if(selectedFiles.isNotEmpty()){
-                    NexusFloatingAction("Close","Clear selection"){selectedKeys=emptyList()}
-                    Box{
-                        var selectionMenu by remember{mutableStateOf(false)}
-                        NexusFloatingAction("Review","Selection actions"){selectionMenu=true}
-                        DropdownMenu(expanded=selectionMenu,onDismissRequest={selectionMenu=false}){
-                            DropdownMenuItem(text={Text("${selectedFiles.size} selected")},enabled=false,onClick={})
-                            DropdownMenuItem(text={Text("Select all loaded files")},onClick={selectionMenu=false;selectedKeys=rows.map{it.key}})
-                            if(selectedFiles.size==1)DropdownMenuItem(text={Text("File actions")},onClick={selectionMenu=false;details(selectedFiles.single())})
-                            if(selectedFiles.size>1&&selectedFiles.all{it.mime.startsWith("video/")})
-                                DropdownMenuItem(text={Text("Assemble")},onClick={
-                                    selectionMenu=false;NexusVideoCloudEdit.openAssembly(activity,selectedFiles.map{it.playbackItem()})
-                                })
-                        }
-                    }
-                }else{
-                    Box{
-                        var folderMenu by remember{mutableStateOf(false)}
-                        NexusFloatingAction("Folder","Folder path and actions"){folderMenu=true}
-                        DropdownMenu(expanded=folderMenu,onDismissRequest={folderMenu=false}){
-                            if(path!="/")DropdownMenuItem(text={Text("Parent folder")},onClick={folderMenu=false;up()})
-                            DropdownMenuItem(text={Text("Root")},onClick={
-                                folderMenu=false;navigate("/",activeAccount.ifBlank{selectedIds.singleOrNull().orEmpty()})
-                            })
-                            val parts=path.split('/').filter(String::isNotBlank)
-                            parts.forEachIndexed{index,part->
-                                DropdownMenuItem(text={Text(part)},onClick={
-                                    folderMenu=false;navigate("/"+parts.take(index+1).joinToString("/"),activeAccount)
-                                })
-                            }
-                            if(path!="/"&&activeAccount.isNotBlank())DropdownMenuItem(text={Text("Use as download destination")},onClick={
-                                folderMenu=false;NexusPublicationFolders.choose(activity,activeAccount,path)
-                            })
-                            DropdownMenuItem(text={Text("Refresh folder")},onClick={folderMenu=false;requestMore(refresh=true)})
-                            DropdownMenuItem(text={Text("Prepare previews")},onClick={folderMenu=false;previewPreparation=true})
-                        }
-                    }
-                    if(bookEligible||videoShelf||query.trim().length>=2)Box{
-                        var mediaMenu by remember{mutableStateOf(false)}
-                        NexusFloatingAction("Filter","Folder presentation"){mediaMenu=true}
-                        DropdownMenu(expanded=mediaMenu,onDismissRequest={mediaMenu=false}){
-                            if(query.trim().length>=2)DropdownMenuItem(text={Text("Search all folders")},onClick={mediaMenu=false;searchAllFolders=true})
-                            if(bookEligible)DropdownMenuItem(text={Text(if(bookLayout)"Show book files" else "Book cover deck")},onClick={
-                                mediaMenu=false;coverView=!bookLayout
-                            })
-                            if(videoShelf)DropdownMenuItem(text={Text(if(videoFeed)"Video files" else "Video playback feed")},onClick={
-                                mediaMenu=false;videoFeed=!videoFeed
-                            })
-                        }
-                    }
-                }
-                if(failed)TextButton(onClick={requestMore(refresh=true)}){Text("Retry")}
-            }
-        }
-
+        Column(Modifier.fillMaxSize()){
             if (!compact&&folders.isNotEmpty() && rows.isNotEmpty() && !(bookLayout&&NexusFolderPolicy.bookLocation(path))) {
                 val rail = rememberLazyListState()
                 val last by remember { derivedStateOf { rail.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1 } }
@@ -609,7 +551,7 @@ internal fun NexusCloudMediaPane(
                 val last by remember{derivedStateOf{list.layoutInfo.visibleItemsInfo.lastOrNull()?.index?:-1}}
                 LaunchedEffect(last,files.size,hasMore,busy){prefetch(last,files.size,8)}
                 LazyColumn(state=list,modifier=Modifier.weight(1f).fillMaxWidth(),
-                    contentPadding=PaddingValues(start=8.dp,end=8.dp,top=6.dp,bottom=8.dp)){
+                    contentPadding=PaddingValues(start=8.dp,end=8.dp,top=6.dp,bottom=68.dp)){
                     rowItems(files,key={it.version}){item->
                         NexusCompactFileRow(item.name,item.mime,item.size,item.modified,
                             folder=item.folder,account=labels[item.scope].takeIf{selected.size>1},
@@ -774,6 +716,75 @@ internal fun NexusCloudMediaPane(
                 }
             }
         }
+        if(accounts.isNotEmpty()&&LocalNexusChromeVisible.current){
+            NexusFloatingPill(Modifier.align(Alignment.TopEnd).statusBarsPadding().displayCutoutPadding().padding(8.dp)){
+                if(selectedFiles.isNotEmpty()){
+                    NexusFloatingAction("Close","Clear selection"){selectedKeys=emptyList()}
+                    Box{
+                        var selectionMenu by remember{mutableStateOf(false)}
+                        NexusFloatingAction("Review","Selection actions"){selectionMenu=true}
+                        DropdownMenu(expanded=selectionMenu,onDismissRequest={selectionMenu=false}){
+                            DropdownMenuItem(text={Text("${selectedFiles.size} selected")},enabled=false,onClick={})
+                            DropdownMenuItem(text={Text("Select all loaded files")},onClick={selectionMenu=false;selectedKeys=rows.map{it.key}})
+                            if(selectedFiles.size==1)DropdownMenuItem(text={Text("File actions")},onClick={selectionMenu=false;details(selectedFiles.single())})
+                            if(selectedFiles.size>1&&selectedFiles.all{it.mime.startsWith("video/")})
+                                DropdownMenuItem(text={Text("Assemble")},onClick={
+                                    selectionMenu=false;NexusVideoCloudEdit.openAssembly(activity,selectedFiles.map{it.playbackItem()})
+                                })
+                        }
+                    }
+                }else{
+                    Box{
+                        var accountMenu by remember{mutableStateOf(false)}
+                        NexusFloatingAction("Cloud","Storage accounts"){accountMenu=true}
+                        DropdownMenu(expanded=accountMenu,onDismissRequest={accountMenu=false}){
+                            DropdownMenuItem(text={Text("All connected accounts")},onClick={accountMenu=false;onAccount("")})
+                            accounts.forEach{account->
+                                DropdownMenuItem(text={Text(account.label)},onClick={accountMenu=false;onAccount(account.scope)},
+                                    trailingIcon=if(accountScope==account.scope){{NexusActionMark("Review",NexusVisual.silver,18)}}else null)
+                            }
+                            DropdownMenuItem(text={Text("Manage TeraBox")},onClick={accountMenu=false;onManageSources()})
+                        }
+                    }
+                    Box{
+                        var folderMenu by remember{mutableStateOf(false)}
+                        NexusFloatingAction("Folder","Folder path and actions"){folderMenu=true}
+                        DropdownMenu(expanded=folderMenu,onDismissRequest={folderMenu=false}){
+                            if(path!="/")DropdownMenuItem(text={Text("Parent folder")},onClick={folderMenu=false;up()})
+                            DropdownMenuItem(text={Text("Root")},onClick={
+                                folderMenu=false;navigate("/",activeAccount.ifBlank{selectedIds.singleOrNull().orEmpty()})
+                            })
+                            val parts=path.split('/').filter(String::isNotBlank)
+                            parts.forEachIndexed{index,part->
+                                DropdownMenuItem(text={Text(part)},onClick={
+                                    folderMenu=false;navigate("/"+parts.take(index+1).joinToString("/"),activeAccount)
+                                })
+                            }
+                            if(path!="/"&&activeAccount.isNotBlank())DropdownMenuItem(text={Text("Use as download destination")},onClick={
+                                folderMenu=false;NexusPublicationFolders.choose(activity,activeAccount,path)
+                            })
+                            DropdownMenuItem(text={Text("Refresh folder")},onClick={folderMenu=false;requestMore(refresh=true)})
+                            DropdownMenuItem(text={Text("Prepare previews")},onClick={folderMenu=false;previewPreparation=true})
+                        }
+                    }
+                    if(bookEligible||videoShelf||query.trim().length>=2)Box{
+                        var mediaMenu by remember{mutableStateOf(false)}
+                        NexusFloatingAction("Filter","Folder presentation"){mediaMenu=true}
+                        DropdownMenu(expanded=mediaMenu,onDismissRequest={mediaMenu=false}){
+                            if(query.trim().length>=2)DropdownMenuItem(text={Text("Search all folders")},onClick={mediaMenu=false;searchAllFolders=true})
+                            if(bookEligible)DropdownMenuItem(text={Text(if(bookLayout)"Show book files" else "Book cover deck")},onClick={
+                                mediaMenu=false;coverView=!bookLayout
+                            })
+                            if(videoShelf)DropdownMenuItem(text={Text(if(videoFeed)"Video files" else "Video playback feed")},onClick={
+                                mediaMenu=false;videoFeed=!videoFeed
+                            })
+                        }
+                    }
+                }
+                if(failed)NexusFloatingAction("Review","Retry folder"){requestMore(refresh=true)}
+            }
+        }
+
         if(busy&&folderHasContent)LinearProgressIndicator(Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(2.dp),
             color=NexusVisual.silver,trackColor=NexusVisual.panel)
 
