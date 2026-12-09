@@ -211,6 +211,8 @@ dependencies {
     implementation("com.github.junrar:junrar:8.1.1")
     // Native RAR5 decoder. 1.1.6 is built against SDK 36, matching Nexus.
     implementation("me.zhanghai.android.libarchive:library:1.1.6")
+    // Structural PDF editing: preserve original content streams, not raster copies.
+    implementation("com.tom-roush:pdfbox-android:2.0.27.0")
     implementation("dev.ffmpegkit-maintained:yt-dlp-android:2.0.2")
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.json:json:20240303")

@@ -543,6 +543,9 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
         menu.getMenu().add("File metadata").setOnMenuItemClickListener(item->{showReaderMetadata();return true;});
         menu.getMenu().add("File actions").setOnMenuItemClickListener(item->{
             NexusFileDetails.show(this,source,getIntent().getType(),heading.getText().toString());return true;});
+        if(mode==1)
+            menu.getMenu().add("Edit PDF copy").setOnMenuItemClickListener(item->{
+                NexusPdfEditor.show(this,source,heading.getText().toString());return true;});
         if(NexusOfficeDocuments.editable(getIntent().getType(),heading.getText().toString()))
             menu.getMenu().add("Edit a copy").setOnMenuItemClickListener(item->{
                 NexusOfficeEditor.show(this,source,getIntent().getType(),heading.getText().toString(),work,

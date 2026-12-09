@@ -88,7 +88,7 @@ object NexusFileDetails {
         }
         group("Organise",setOf("Add to collection","Move or rename","Confirm cosplay identity","Confirm model identity"))
         group("Media tools",setOf("Extract archive","Media inspection","Extract audio track","Extract video frame","Resize or convert","Edit cloud video / transcode","Edit video / transcode"))
-        group("Book tools",setOf("Offline translation","Offline translation & book tools","Series lore & terminology","Book index"))
+        group("Book tools",setOf("Offline translation","Offline translation & book tools","Series lore & terminology","Book index","Edit PDF copy"))
         group("Related files and integrations",setOf("Send to specialist","Related editions and outputs","Find similar artwork"))
         group("Storage and integrity",setOf("Verify cloud identity","Pin offline","Local storage and cloud copy","Verify or recover original"))
         if(remaining.isNotEmpty())group("Other file actions",remaining.map{it.text.toString()}.toSet())
@@ -339,6 +339,12 @@ object NexusFileDetails {
                     activity.startActivity(android.content.Intent(activity,NexusRecoveryActivity::class.java)
                         .putExtra("sha256",uri.lastPathSegment))
                 }
+            })
+        }
+        if(type=="application/pdf"||title.orEmpty().endsWith(".pdf",true)){
+            body.addView(android.widget.Button(activity).apply{
+                text="Edit PDF copy"
+                setOnClickListener{dialog.dismiss();NexusPdfEditor.show(activity,uri,title?:"Document.pdf")}
             })
         }
         if(uri.authority==FgTeraboxDocumentsProvider.AUTHORITY&&NexusBookIndex.supported(type)){
