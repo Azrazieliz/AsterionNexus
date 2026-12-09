@@ -17,47 +17,59 @@ if [[ ! -f "$source_dir/native/android/build.sh" ]] || [[ "$(git -C "$source_dir
 fi
 test "$(git -C "$source_dir" rev-parse HEAD)" = "$expected"
 git -C "$source_dir" diff --quiet "$expected" -- native
-# The Checkpoint 19 shared build uses the licensed generic QNN runtime and
-# exact device-selected HTP skeletons. Do not fetch an arbitrary SDK or
-# pretend an unqualified CPU fallback is the required phone backend.
-if grep -q 'QNN_SDK_ROOT' "$source_dir/native/android/build.sh"; then
-    : "${QNN_SDK_ROOT:?Set QNN_SDK_ROOT to the licensed installed QAIRT SDK}"
-    test -d "$QNN_SDK_ROOT/include/QNN"
-    if grep -q 'package_qairt.py' "$source_dir/native/android/build.sh"; then
-        # The integrated runtime owns exact QAIRT selection and its ELF/
-        # asset receipt. No host bypass, old skeleton override, or automatic
-        # acceptance of the local SDK packaging license.
-        test -f "$source_dir/native/android/package_qairt.py"
-        : "${ASTERION_QAIRT_LOCAL_LICENSE_ACK:?Explicitly acknowledge the licensed local QAIRT packaging terms}"
-        test "$ASTERION_QAIRT_LOCAL_LICENSE_ACK" = 1
-        command -v python3 >/dev/null
+# Select the existing upstream build profile. The phone host must never
+# be sent through the desktop NDK or asked to build an unrelated ABI.
+profile=${ASTERION_ANDROID_HOST:-}
+if [[ -z "$profile" ]]; then
+    if [[ "$(uname -m)" == aarch64 && -n "${PREFIX:-}" && "$(uname -o 2>/dev/null || true)" == Android ]]; then
+        profile=phone
     else
-        : "${QNN_DSP_LIB_DIR:?Set QNN_DSP_LIB_DIR to the actual target HTP skeleton directory}"
-        test -d "$QNN_DSP_LIB_DIR"
+        profile=ndk
     fi
 fi
-
+export ASTERION_ANDROID_HOST="$profile"
+case "$profile" in
+    phone|ndk) ;;
+    *) echo "Unsupported Asterion host profile: $profile" >&2; exit 2 ;;
+esac
+: "${ASTERION_QAIRT_LOCAL_LICENSE_ACK:?Explicitly acknowledge the licensed local QAIRT packaging terms}"
+test "$ASTERION_QAIRT_LOCAL_LICENSE_ACK" = 1
+command -v python3 >/dev/null
+test -f "$source_dir/native/android/package_qairt.py"
 sdk=${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}
 if [[ -z "$sdk" && -f "$repo/local.properties" ]]; then
     sdk=$(sed -n 's/^sdk\.dir=//p' "$repo/local.properties" | head -n 1)
 fi
-test -n "$sdk" || { echo 'Set ANDROID_HOME to build the shared Asterion runtime'; exit 2; }
-export ANDROID_NDK_HOME=${NEXUS_ANDROID_NDK_HOME:-"$sdk/ndk/26.3.11579264"}
+test -n "$sdk" || { echo 'Set ANDROID_HOME to the installed Nexus Android SDK'; exit 2; }
+# Match Nexus compileSdk; preserve application target SDK and signing identity.
 export ANDROID_JAR="$sdk/platforms/android-36/android.jar"
-if [[ ! -d "$ANDROID_NDK_HOME/toolchains/llvm" ]]; then
-    echo 'Install the authorized Android NDK locally before a qualified build' >&2
-    exit 2
-fi
 test -f "$ANDROID_JAR"
-case "$(uname -s)" in
-    Darwin*) export ANDROID_NDK_HOST=darwin-x86_64 ;;
-    MINGW*|MSYS*) export ANDROID_NDK_HOST=windows-x86_64 ;;
-esac
-# Do not install a different toolchain as a side effect of the build.
-for target in aarch64-linux-android x86_64-linux-android; do
-    target_dir=$(rustc --target "$target" --print target-libdir)
-    test -d "$target_dir" || { echo "Install the local Rust target $target first" >&2; exit 2; }
-done
+if [[ "$profile" == phone ]]; then
+    [[ "$(uname -m)" == aarch64 && -n "${PREFIX:-}" && "$(uname -o 2>/dev/null || true)" == Android ]] || {
+        echo 'Phone profile requires the local ARM64/Bionic Android host' >&2; exit 2;
+    }
+    export QNN_SDK_ARCHIVE=${QNN_SDK_ARCHIVE:-/sdcard/Download/v2.50.40.260831.zip}
+    test -f "$QNN_SDK_ARCHIVE" || { echo 'Provide the exact licensed local QAIRT archive'; exit 2; }
+    # Upstream validates the real Bionic tools, archive, offline locked
+    # dependency graph and packaged ELF closure. No SDK/library installation.
+    abis=(arm64-v8a)
+else
+    : "${QNN_SDK_ROOT:?Set QNN_SDK_ROOT to the licensed installed QAIRT SDK}"
+    test -d "$QNN_SDK_ROOT/include/QNN"
+    export ANDROID_NDK_HOME=${NEXUS_ANDROID_NDK_HOME:-${ANDROID_NDK_HOME:-"$sdk/ndk/26.3.11579264"}}
+    test -d "$ANDROID_NDK_HOME/toolchains/llvm" || {
+        echo 'Install the authorized Android NDK locally before a qualified build' >&2; exit 2;
+    }
+    case "$(uname -s)" in
+        Darwin*) export ANDROID_NDK_HOST=darwin-x86_64 ;;
+        MINGW*|MSYS*) export ANDROID_NDK_HOST=windows-x86_64 ;;
+    esac
+    for target in aarch64-linux-android x86_64-linux-android; do
+        target_dir=$(rustc --target "$target" --print target-libdir)
+        test -d "$target_dir" || { echo "Install the local Rust target $target first" >&2; exit 2; }
+    done
+    abis=(arm64-v8a x86_64)
+fi
 mkdir -p "$output"
 export CARGO_TARGET_DIR="$(cd "$output" && pwd)/cargo"
-bash "$source_dir/native/android/build.sh" "$output" arm64-v8a x86_64
+bash "$source_dir/native/android/build.sh" "$output" "${abis[@]}"

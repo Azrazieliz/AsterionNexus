@@ -27,6 +27,16 @@ val hasStablePreviewKey = listOf(
     previewKeyStorePath, previewStorePassword, previewKeyAlias, previewKeyPassword
 ).all { !it.isNullOrBlank() }
 
+// Match the existing shared runtime profile; do not package a partial
+// x86_64 application when the selected local runtime is ARM64 only.
+val nativeRuntimeHost = providers.environmentVariable("ASTERION_ANDROID_HOST").orNull
+    ?.takeIf { it.isNotBlank() } ?: if (
+    System.getProperty("os.arch") in listOf("aarch64", "arm64") &&
+    !System.getenv("PREFIX").isNullOrBlank() &&
+    file("/system/bin").isDirectory
+) "phone" else "ndk"
+require(nativeRuntimeHost in setOf("phone", "ndk")) { "Unsupported Asterion native runtime host" }
+
 android {
     namespace = "com.azrael.pixivdumpsync"
     compileSdk = 36
@@ -38,6 +48,7 @@ android {
 
     defaultConfig {
         applicationId = "com.asterion.nexus"
+        if (nativeRuntimeHost == "phone") ndk { abiFilters += "arm64-v8a" }
         externalNativeBuild { cmake { targets += listOf("asterioncwd", "nexus_sentencepiece").filter { it == "asterioncwd" || file("src/main/cpp/third_party/sentencepiece/CMakeLists.txt").isFile } } }
         minSdk = 30
         targetSdk = 35
@@ -173,7 +184,12 @@ val buildAsterionSdk by tasks.registering(Exec::class) {
     }.standardOutput.asText.map { it.trim() })
     // The pinned revision and actual installed accelerator/toolchain
     // selections are part of the artifact identity.
-    for (name in listOf("ANDROID_HOME","ANDROID_SDK_ROOT","NEXUS_ANDROID_NDK_HOME","QNN_SDK_ROOT","QNN_ANDROID_LIB_DIR","QNN_DSP_LIB_DIR","GLSLC")) {
+    inputs.property("selectedNativeRuntimeHost", nativeRuntimeHost)
+    environment("ASTERION_ANDROID_HOST", nativeRuntimeHost)
+    for (name in listOf("ANDROID_HOME","ANDROID_SDK_ROOT","NEXUS_ANDROID_NDK_HOME","ANDROID_NDK_HOME",
+            "ANDROID_NDK_HOST","JAVA_HOME","PREFIX","QNN_SDK_ROOT","QNN_ANDROID_LIB_DIR","QNN_DSP_LIB_DIR",
+            "QNN_SDK_ARCHIVE","ASTERION_QAIRT_LOCAL_LICENSE_ACK","ASTERION_ANDROID_API",
+            "ASTERION_COOPERATIVE_SHADERS","ASTERION_PHONE_QUALIFICATION_FIXTURES","GLSLC","RUSTFLAGS")) {
         inputs.property(name, providers.environmentVariable(name).orElse(""))
     }
     for (name in listOf("QNN_SDK_ROOT","QNN_ANDROID_LIB_DIR","QNN_DSP_LIB_DIR")) {
@@ -181,7 +197,14 @@ val buildAsterionSdk by tasks.registering(Exec::class) {
             inputs.files(fileTree(it) { include("**/*.so","**/*.h","**/*.hpp") })
         }
     }
+    if (nativeRuntimeHost == "phone") {
+        val archive = file(providers.environmentVariable("QNN_SDK_ARCHIVE")
+            .orElse("/sdcard/Download/v2.50.40.260831.zip").get())
+        inputs.file(archive)
+    }
     outputs.file(asterionSdk.map { it.file("asterion-runtime.aar") })
+    outputs.file(asterionSdk.map { it.file("native-build-receipt.json") })
+    outputs.file(asterionSdk.map { it.file("asterion-runtime.aar.sha256") })
     commandLine("bash", script.asFile, asterionSdk.get().asFile)
 }
 
