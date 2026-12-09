@@ -931,29 +931,38 @@ class SourceIndexDb(context:Context):
         }
         return out
     }
-    fun pendingForSource(source:String,details:Boolean,limit:Int=30):List<IndexedItem>{
-        val sql=if(details)
-            "SELECT url,title,preview,source,area,kind,discovered_at,queued "+
-                "FROM entries WHERE source=? AND discovery_only=0 AND detail_checked=0 AND detail_retry_after<=? "+
-                "AND kind NOT IN ('epub','archive','apk','model','video','image',"+
-                "'torrent','original','creative','mod','audio') "+
-                "ORDER BY discovered_at ASC LIMIT ?"
-        else
-            "SELECT url,title,preview,source,area,kind,discovered_at,queued "+
-                "FROM entries WHERE source=? AND discovery_only=0 AND queued=0 AND retry_after<=? "+
-                "AND kind IN ('epub','archive','apk','model','video',"+
-                "'torrent','original','creative','mod','audio','books','comics') "+
-                "ORDER BY discovered_at ASC LIMIT ?"
-        val out=ArrayList<IndexedItem>()
-        readableDatabase.rawQuery(sql,
-            arrayOf(source,System.currentTimeMillis().toString(),
-                limit.coerceIn(1,60).toString())).use{c->
-            while(c.moveToNext())out+=IndexedItem(c.getString(0),c.getString(1),
-                c.getString(2),c.getString(3),c.getString(4),c.getString(5),
-                c.getLong(6),c.getInt(7)==1)
+    /** Manual dispatch uses the same original-admission rules as the
+     * existing engine. Ineligible catalogue cards cannot occupy the first
+     * bounded batch forever, or make unresolved eligible rows disappear. */
+    private fun manualDirect(item:IndexedItem):Boolean=
+        item.kind!="video"&&SourceIndexParser.autoOriginal(item)
+    private fun manualRows(source:String,details:Boolean,limit:Int,dueOnly:Boolean):List<Pair<IndexedItem,Long>>{
+        val due=if(details)"detail_retry_after" else "MAX(retry_after,dispatch_until)"
+        val condition=if(details)
+            "detail_checked=0 AND kind NOT IN ('epub','archive','apk','model','video','image','torrent','original','creative','mod','audio')"
+        else "queued=0 AND kind IN ('epub','archive','apk','model','torrent','original','creative','mod','audio','books','comics')"
+        val where="source=? AND discovery_only=0 AND "+condition+(if(dueOnly)" AND $due<=?" else "")
+        val args=if(dueOnly)arrayOf(source,System.currentTimeMillis().toString())else arrayOf(source)
+        val out=ArrayList<Pair<IndexedItem,Long>>()
+        readableDatabase.rawQuery("SELECT url,title,preview,source,area,kind,discovered_at,queued,$due FROM entries WHERE $where "+
+            "ORDER BY $due,discovered_at,url",args).use{c->
+            while(out.size<limit&&c.moveToNext()){
+                val item=IndexedItem(c.getString(0),c.getString(1),c.getString(2),c.getString(3),
+                    c.getString(4),c.getString(5),c.getLong(6),c.getInt(7)==1)
+                if(if(details)!manualDirect(item) else manualDirect(item))out.add(item to c.getLong(8))
+            }
         }
         return out
     }
+    fun pendingForSource(source:String,details:Boolean,limit:Int=30):List<IndexedItem> =
+        manualRows(source,details,limit.coerceIn(1,60),true).map{it.first}
+    internal data class ManualPending(val detailDue:Long?,val originalDue:Long?){
+        val complete get()=detailDue==null&&originalDue==null
+        val earliest get()=listOfNotNull(detailDue,originalDue).minOrNull()
+    }
+    internal fun manualPending(source:String):ManualPending=ManualPending(
+        manualRows(source,true,1,false).firstOrNull()?.second,
+        manualRows(source,false,1,false).firstOrNull()?.second)
     /** Filter the actual index before paging; never search only the newest N rows. */
     fun nexusPage(term:String,area:String?,source:String?,offset:Int,limit:Int,unqueuedOnly:Boolean,
                   registeredCatalogue:Boolean=false):List<IndexedItem>{
@@ -1482,7 +1491,6 @@ object SourceIndex {
     private const val STATE="asterion_source_index_cursor"
     private val busy=AtomicBoolean(false)
     private val previewBusy=AtomicBoolean(false)
-    private val previewDbLock=Any()
     // Manual index requests survive an occupied worker and process restarts.
     // These are catalogue requests, not grants to acquire additional media.
     private const val REQUESTS="nexus_pending_source_checks_v1"
