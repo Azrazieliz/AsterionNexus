@@ -86,6 +86,29 @@ class NexusAcquisitionReceiptTest {
         NexusAcquisitionReceipts.requireRecoverableOperation(pending,"start")
         NexusAcquisitionReceipts.requireRecoverableOperation(JSONObject().put("state","native-returned"),"advance")
     }
+    @Test fun exactStartCannotBeReplacedByInspectOrAnotherOwnerObjective(){
+        val scope="scope";val pin="request"
+        val historical=JSONObject().put("state","native-returned")
+        for(operation in listOf("advance","candidate","cancel"))
+            rejects{NexusAcquisitionReceipts.requireExactNativeStart(historical,operation,pin,scope)}
+        val bound=JSONObject().put("nativeStartBinding",JSONObject().put("requestPin",pin).put("scopeDigest",scope))
+        for(operation in listOf("advance","candidate","cancel")){
+            NexusAcquisitionReceipts.requireExactNativeStart(bound,operation,pin,scope)
+            rejects{NexusAcquisitionReceipts.requireExactNativeStart(bound,operation,"different",scope)}
+            rejects{NexusAcquisitionReceipts.requireExactNativeStart(bound,operation,pin,"renewed")}
+        }
+        rejects{NexusAcquisitionReceipts.requireExactNativeStart(bound,"start","different",scope)}
+        NexusAcquisitionReceipts.requireExactNativeStart(bound,"start",pin,"renewed")
+        NexusAcquisitionReceipts.requireExactNativeStart(bound,"inspect","different",scope)
+    }
+    @Test fun signedSummarySequenceCannotRegressOrChangePhaseWithoutCheckpoint(){
+        fun stamp(sequence:Long,phase:String)=JSONObject().put("requestPin","request").put("sequence",sequence).put("phase",phase)
+        val prior=stamp(10,"acquisition")
+        NexusAcquisitionReceipts.requireMonotonicSummary(prior,stamp(10,"acquisition"))
+        NexusAcquisitionReceipts.requireMonotonicSummary(prior,stamp(11,"fitting"))
+        rejects{NexusAcquisitionReceipts.requireMonotonicSummary(prior,stamp(9,"acquisition"))}
+        rejects{NexusAcquisitionReceipts.requireMonotonicSummary(prior,stamp(10,"complete"))}
+    }
     @Test fun hostJobIdentitySeparatesBaselinesAndWorkingFiles(){
         val first=NexusAcquisitionReceipts.identity("source",revision,"job","first.asterion")
         assertNotEquals(first,NexusAcquisitionReceipts.identity("source",revision,"job","second.asterion"))

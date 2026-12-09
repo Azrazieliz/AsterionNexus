@@ -20,6 +20,13 @@ internal object NexusAcquisitionReceipts {
         P.digest(JSONObject().put("namespace",namespace).put("revision",revision)
             .put("job",job).put("workingName",workingName))
 
+    // A native start is idempotent and actually compares the full signed
+    // request digest. A summary/inspect does not expose that digest. The
+    // host pin below records which owner request the native start checked;
+    // it is not itself a native signature or digest.
+    private fun requestPin(g:NexusNativeAcquisition.Grant)=
+        P.digest(JSONObject().put("request",g.request).put("preparedBindings",g.bindings))
+
     private fun scope(g:NexusNativeAcquisition.Grant,dependencies:List<Uri>):String =
         P.digest(JSONObject().put("trust",g.trust.trust).put("resources",g.trust.resources)
             .put("maximumStoreBytes",g.trust.maximumStoreBytes).put("configuration",g.configuration)
@@ -65,17 +72,21 @@ internal object NexusAcquisitionReceipts {
     @Synchronized fun begin(c:Context,f:File,g:NexusNativeAcquisition.Grant,dependencies:List<Uri>,operation:String):String {
         val target=file(c,f,g);val previous=read(target)
         val digest=scope(g,dependencies)
+        val requestPin=requestPin(g)
         requireRecoverableOperation(previous,operation)
+        requireExactNativeStart(previous,operation,requestPin,digest)
         val id=UUID.randomUUID().toString()
         val record=JSONObject().put("job",g.job).put("sourceRevision",g.revision)
             .put("sourceNamespace",g.namespace).put("scopeDigest",digest)
-            .put("operation",operation).put("operationId",id).put("state","pending-native-inspection")
+            .put("requestPin",requestPin).put("operation",operation).put("operationId",id).put("state","pending-native-inspection")
             .put("updated",System.currentTimeMillis())
         if(previous!=null){
             // Preserve the last actual native return even when a new intent
             // was interrupted. It is explicitly historical, not live truth.
             previous.optJSONObject("lastNative")?.let{record.put("lastNative",it)}
             previous.optJSONObject("candidate")?.let{record.put("candidate",it)}
+            previous.optJSONObject("nativeStartBinding")?.let{record.put("nativeStartBinding",it)}
+            previous.optJSONObject("lastSignedSummary")?.let{record.put("lastSignedSummary",it)}
         }
         write(target,record)
         return id
@@ -87,8 +98,24 @@ internal object NexusAcquisitionReceipts {
         require(record.getString("operationId")==id){"Acquisition operation was superseded"}
         val retained=JSONObject().put("scopeDigest",record.getString("scopeDigest"))
             .put("operation",record.getString("operation")).put("receipt",result)
+        val operation=record.getString("operation")
+        val requestPin=record.getString("requestPin")
+        val scope=record.getString("scopeDigest")
+        val summary=result.optString("protocol")=="asterion.native-corpus-acquisition/1"
+        // Only a successful native start proves the exact requested objective
+        // was admitted by the signed journal. A legacy/foreign inspect cannot.
+        if(operation=="start"){
+            require(summary){"Native start did not return a signed job summary"}
+            record.put("nativeStartBinding",JSONObject().put("requestPin",requestPin).put("scopeDigest",scope))
+        }
+        if(summary&&matchesStart(record,requestPin,scope)){
+            val next=JSONObject().put("requestPin",requestPin)
+                .put("sequence",result.getLong("sequence")).put("phase",result.getString("phase"))
+            requireMonotonicSummary(record.optJSONObject("lastSignedSummary"),next)
+            record.put("lastSignedSummary",next)
+        }
         record.put("state","native-returned").put("lastNative",retained).put("updated",System.currentTimeMillis())
-        if(record.getString("operation")=="candidate")record.put("candidate",retained)
+        if(operation=="candidate")record.put("candidate",retained)
         write(target,record)
     }
 
@@ -106,7 +133,31 @@ internal object NexusAcquisitionReceipts {
         read(file(c,f,g))?.apply{
             put("selectedScopeMatches",optString("scopeDigest")==scope(g,dependencies))
             put("authoritativeLiveState",false)
+            put("exactNativeStartConfirmed",matchesStart(this,requestPin(g),scope(g,dependencies)))
         }
+
+    internal fun matchesStart(previous:JSONObject?,requestPin:String,scope:String):Boolean{
+        val binding=previous?.optJSONObject("nativeStartBinding")?:return false
+        return binding.optString("requestPin")==requestPin&&binding.optString("scopeDigest")==scope
+    }
+
+    internal fun requireExactNativeStart(previous:JSONObject?,operation:String,requestPin:String,scope:String){
+        val binding=previous?.optJSONObject("nativeStartBinding")
+        if(operation=="start"&&binding!=null)
+            require(binding.optString("requestPin")==requestPin){"This native job already binds a different owner objective or prepared population"}
+        if(operation in setOf("advance","candidate","cancel"))
+            require(matchesStart(previous,requestPin,scope)){
+                "Start or reopen this exact owner request in the native signed journal before advancing, requesting a candidate or cancelling it"
+            }
+    }
+
+    internal fun requireMonotonicSummary(previous:JSONObject?,next:JSONObject){
+        if(previous==null||previous.optString("requestPin")!=next.getString("requestPin"))return
+        val old=previous.getLong("sequence");val current=next.getLong("sequence")
+        require(current>=old&&(current!=old||previous.getString("phase")==next.getString("phase"))){
+            "Native job checkpoint regressed or changed phase without advancing its sequence"
+        }
+    }
 
     /** Start is idempotent in the native journal for the exact request;
      * inspect and explicit cancel are also safe after interruption. Never

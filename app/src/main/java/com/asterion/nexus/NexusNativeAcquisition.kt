@@ -62,7 +62,9 @@ internal object NexusNativeAcquisition {
             require(declaration.getString("rightsReceipt").isNotBlank()&&declaration.getJSONArray("preparations").length()>0)
             val purposes=declaration.getJSONArray("purposes")
             require((0 until purposes.length()).any{purposes.getString(it)=="train_owned_candidate"})
-            require(declaration.getLong("notBefore")<=System.currentTimeMillis()/1000&&declaration.getLong("expires")>System.currentTimeMillis()/1000)
+            // Retained grant documents must remain selectable for historical
+            // recovery after expiry. This is structural parsing, not admission.
+            require(declaration.getLong("notBefore")<declaration.getLong("expires"))
             val binding=bindings.getJSONObject(name)
             require(binding.keys().asSequence().toSet()==setOf("jobId","inventoryId","snapshotId","selectionDigest","selectionCount","snapshotRevision"))
             require(hash.matches(binding.getString("selectionDigest"))&&positive(binding,"selectionCount")>0)
@@ -72,6 +74,15 @@ internal object NexusNativeAcquisition {
         require(page<=512&&chunk>=4096&&originals<=3){"Original concurrency exceeds Nexus's three live descriptor permits"}
         return Grant(trust,namespace,revision,config,bindings,job,j.getJSONObject("request"),page.toInt(),
             chunk,positive(j,"maximumOriginalCacheBytes"),positive(j,"maximumOriginalReadWork"),originals.toInt())
+    }
+    internal fun requireLiveGrant(g:Grant,now:Long=System.currentTimeMillis()/1000){
+        val corpora=g.configuration.getJSONObject("corpora")
+        for(name in corpora.keys()){
+            val declaration=corpora.getJSONObject(name)
+            require(declaration.getLong("notBefore")<=now&&declaration.getLong("expires")>now){
+                "The retained owner learning grant is not currently valid: "+name
+            }
+        }
     }
     fun frontiers(c:Context,g:Grant):JSONObject{
         val owner=NexusPartnerBridge.embeddedOwner(c)
@@ -109,6 +120,10 @@ internal object NexusNativeAcquisition {
         val target=file.canonicalFile
         require(target.parentFile==File(c.filesDir,"asterion-documents").canonicalFile&&target.isFile)
         signal.throwIfCanceled()
+        // The current upstream opening path still requires live corpus
+        // admission even for native inspect/cancel. Do not renew rights
+        // or pretend a historical host receipt grants those operations.
+        requireLiveGrant(g)
         val operationId=NexusAcquisitionReceipts.begin(c,target,g,dependencies,operation)
         try{
         val prepared=frontiers(c,g)

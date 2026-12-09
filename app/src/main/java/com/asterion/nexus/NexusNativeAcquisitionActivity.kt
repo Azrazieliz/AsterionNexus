@@ -62,8 +62,9 @@ class NexusNativeAcquisitionActivity:ComponentActivity(){
         }
         val planPicker=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()){uri->
             if(uri!=null)run{signal->
-                val g=withContext(Dispatchers.IO){NexusNativeAcquisition.parse(NexusNativeMigration.readText(applicationContext,uri,signal))
-                    .also{NexusNativeAcquisition.frontiers(applicationContext,it)}}
+                // Retained grant/receipt inspection must not require a live
+                // Library scope or a newly admitted acquisition population.
+                val g=withContext(Dispatchers.IO){NexusNativeAcquisition.parse(NexusNativeMigration.readText(applicationContext,uri,signal))}
                 grant=g;authorized=false;receipt=null
             }
         }
@@ -130,9 +131,12 @@ class NexusNativeAcquisitionActivity:ComponentActivity(){
             if(authorized){
                 Button(enabled=!busy,onClick={execute("inspect")}){Text("Inspect retained native job")}
                 Button(enabled=!busy,onClick={execute("start")}){Text("Start or reopen exact native job")}
-                Button(enabled=!busy,onClick={execute("advance")}){Text("Advance one native slice")}
-                TextButton(enabled=!busy,onClick={execute("candidate")}){Text("Inspect unaccepted candidate receipt")}
-                TextButton(enabled=!busy,onClick={confirming="cancel"}){Text("Cancel native job")}
+                val exactStart=retained?.optBoolean("exactNativeStartConfirmed")==true
+                val recovered=retained?.optString("state")!="pending-native-inspection"
+                Button(enabled=!busy&&exactStart&&recovered,onClick={execute("advance")}){Text("Advance one native slice")}
+                TextButton(enabled=!busy&&exactStart&&recovered,onClick={execute("candidate")}){Text("Inspect unaccepted candidate receipt")}
+                TextButton(enabled=!busy&&exactStart,onClick={confirming="cancel"}){Text("Cancel native job")}
+                if(!exactStart)Text("Start or reopen the exact request to bind this owner grant to the signed native job. Inspect alone does not establish its objective.")
             }
             retained?.let{r->
                 Text("Retained host recovery receipt",style=MaterialTheme.typography.titleMedium)
