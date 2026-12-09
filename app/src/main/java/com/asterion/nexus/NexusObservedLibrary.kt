@@ -30,17 +30,16 @@ internal object NexusObservedLibrary{
                 "STALE","Device source changed; refresh the Library observation")
             return Live(NexusCorpusDevice.document(c,s.root,e.path),actual.bytes,null,null)
         }
+        return cloud(c,s,e,false)
+    }
+    /** The inventory worker is authorized through the original inventory
+     * lease. Reuse its exact metadata checks without creating a live handle. */
+    fun cloud(c:Context,s:NexusCorpusConsent.Scope,e:NexusCorpusInventory.Entry,verification:Boolean):Live{
         P.require(s.kind=="terabox"&&P.inside(s.root,e.path),"PERMISSION","Source is outside Nexus Library")
         val client=FgTeraboxClient.forScope(c,s.account)
         client.requireScope(s.account)
         val details=client.fileDetails(e.path)
-        val checksum=details.optString("md5").lowercase(java.util.Locale.ROOT)
-            .takeIf{it.matches(Regex("^[0-9a-f]{32}$"))}.orEmpty()
-        val modified=details.optLong("server_mtime",-1)
-        P.require(details.optString("path")==e.path&&details.optInt("isdir",0)==0&&
-            details.optLong("fs_id",-1)==e.fsId&&details.optLong("size",-1)==e.bytes&&
-            (e.md5.isEmpty()||e.md5==checksum)&&(e.modified<=0||modified==e.modified),
-            "STALE","Cloud source changed; refresh the Library observation")
+        NexusCloudObservation.requireExact(e,details,verification)
         client.requireScope(s.account)
         return Live(FgTeraboxDocumentsProvider.uriForAccount(s.account,e.path,e.bytes),e.bytes,client,details)
     }
@@ -69,8 +68,8 @@ internal object NexusObservedLibrary{
         }
         if(e.bytes<=0||e.modified<=0)return null
         return registry.corpusReadDatabase().use{h->
-            h.rawQuery("SELECT sha256 FROM device_content_proofs WHERE tree_uri=? AND document_id=? AND bytes=? AND modified=?",
-                arrayOf(s.root,e.path,e.bytes.toString(),e.modified.toString())).use{if(it.moveToFirst())it.getString(0) else null}
+            h.rawQuery("SELECT sha256 FROM device_content_proofs WHERE tree_uri=? AND document_id=? AND bytes=? AND modified=? AND mime=?",
+                arrayOf(s.root,e.path,e.bytes.toString(),e.modified.toString(),e.mime)).use{if(it.moveToFirst())it.getString(0) else null}
         }
     }
     private fun digest(c:Context,selected:NexusCorpusInventory.Observed,source:Live):String{

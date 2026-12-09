@@ -865,18 +865,26 @@ internal object NexusCorpusInventory{
             }else if(s.kind=="device-tree"){
                 NexusCorpusDevice.verify(c,s.root,e.path,e.revision,stopped)
             }else{
-                val remote=NexusCloudOperations.inspect(c,s.account,e.path)
-                P.require(P.inside(s.root,e.path)&&remote.fsId==e.fsId&&remote.bytes==e.bytes&&remote.md5==e.md5,
-                    "STALE","Original changed since provider enumeration")
-                val uri=FgTeraboxDocumentsProvider.uriForAccount(s.account,e.path,e.bytes)
+                val observed=NexusObservedLibrary.cloud(c,s,e,true)
+                val remote=NexusCloudOperations.Remote(s.account,e.fsId,e.path,e.bytes,e.md5)
                 val registry=NexusRegistry(c)
                 val binding=registry.remote(s.account,e.fsId)
                 val existing=if(binding!=null&&binding.path==e.path&&binding.length==e.bytes&&binding.md5==e.md5&&
                     registry.verifiedCloudLocations(binding.sha256).any{it.account==s.account&&it.fsId==e.fsId})binding.sha256 else null
-                existing?:NexusVerifiedOriginalCache.verify(c,remote,uri,e.path.substringAfterLast('/'),e.mime,stopped).sha256
+                val verified=existing?:NexusVerifiedOriginalCache.verify(c,remote,observed.uri,e.name,e.mime,stopped).sha256
+                // A proof of bytes may remain historically valid, while the
+                // exact observed path/mtime has changed. Never admit it as
+                // the old inventory revision after a provider mutation.
+                if(stopped())throw InterruptedIOException("Original verification interrupted")
+                NexusObservedLibrary.cloud(c,s,e,true)
+                verified
             }
-            scope(c,p,get(db,i.id));P.require(!stop(),"REVOKED","Verification interrupted")
-            db.execSQL("UPDATE verification SET state='READY',sha=?,error='',updated=? WHERE id=?",arrayOf(sha,System.currentTimeMillis(),pending.first))
+            db.beginTransactionNonExclusive()
+            try{
+                scope(c,p,get(db,i.id));P.require(!stop()&&!Thread.currentThread().isInterrupted,"REVOKED","Verification interrupted")
+                db.execSQL("UPDATE verification SET state='READY',sha=?,error='',updated=? WHERE id=? AND state='VERIFYING'",arrayOf(sha,System.currentTimeMillis(),pending.first))
+                db.setTransactionSuccessful()
+            }finally{db.endTransaction()}
         }catch(e:Exception){
             val interrupted=e is InterruptedIOException||stop()
             db.execSQL("UPDATE verification SET state=?,error=?,updated=? WHERE id=?",
