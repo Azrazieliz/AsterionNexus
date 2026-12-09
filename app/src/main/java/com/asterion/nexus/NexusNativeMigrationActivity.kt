@@ -43,6 +43,7 @@ class NexusNativeMigrationActivity:ComponentActivity(){
         var busy by remember{mutableStateOf(false)}
         var message by remember{mutableStateOf("")}
         var status by remember{mutableStateOf<JSONObject?>(null)}
+        var comparison by remember{mutableStateOf<JSONObject?>(null)}
         fun run(action:suspend(CancellationSignal)->Unit){
             if(busy)return
             busy=true;message=""
@@ -72,7 +73,8 @@ class NexusNativeMigrationActivity:ComponentActivity(){
                 val loaded=withContext(Dispatchers.IO){
                     NexusNativeMigration.parse(NexusNativeMigration.readText(applicationContext,uri,signal))
                 }
-                grant=loaded;authorized=false;status=null;member=""
+                grant=loaded;authorized=false;status=null;member="";comparison=null
+                runCatching{withContext(Dispatchers.IO){NexusMigrationSourceAudit.latest(applicationContext,loaded)}}.onSuccess{comparison=it}
             }
         }
         val packagePicker=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()){uri->
@@ -86,7 +88,7 @@ class NexusNativeMigrationActivity:ComponentActivity(){
         val keyPicker=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()){uri->
             if(uri!=null){key=uri;authorized=false;status=null}
         }
-        val archivePicker=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()){uri->if(uri!=null)archive=uri}
+        val archivePicker=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()){uri->if(uri!=null){archive=uri;comparison=null}}
         val correctionPicker=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()){uri->
             val selected=member
             if(uri!=null&&selected.isNotBlank())operation{f,g,k,s->NexusNativeMigration.retainCorrection(applicationContext,f,g,k,selected,uri,s)}
@@ -122,6 +124,25 @@ class NexusNativeMigrationActivity:ComponentActivity(){
             TextButton(enabled=!busy&&grant!=null,onClick={packagePicker.launch(arrayOf("*/*"))}){Text("Adopt verified portable K07 as working package")}
             Button(enabled=!busy,onClick={keyPicker.launch(arrayOf("*/*"))}){Text(if(key==null)"Select owner signing key" else "Change selected signing key")}
             Button(enabled=!busy,onClick={archivePicker.launch(arrayOf("*/*"))}){Text(if(archive==null)"Select original Fusion ZIP" else "Change selected Fusion ZIP")}
+            Text("Independent source reconciliation",style=MaterialTheme.typography.titleMedium)
+            Text("Read the exact original ZIP and installed Fusion/Knowledge databases without writing to either. Keep identity differences and raw typed records, not an inferred canonical merge.")
+            OutlinedButton(enabled=!busy&&grant!=null&&archive!=null,onClick={
+                val admitted=grant?:return@OutlinedButton
+                val source=archive?:return@OutlinedButton
+                run{signal->
+                    comparison=withContext(Dispatchers.IO){NexusMigrationSourceAudit.capture(applicationContext,admitted,source,signal)}
+                    message="Independent source evidence retained; native K07 authority remains unchanged."
+                }
+            }){Text("Capture and compare independent source populations")}
+            comparison?.let{result->
+                Text("Evidence capture: "+result.getString("captureId"))
+                Text("Archive records: "+result.getLong("archivePopulationRows")+" · exact installed typed records: "+result.getLong("installedRecords"))
+                val counts=result.getJSONObject("identityComparison")
+                Text("Archive-only IDs: "+counts.getLong("archiveOnly")+" · installed-only IDs: "+counts.getLong("installedOnly")+" · in both: "+counts.getLong("both"))
+                Text("Fusion-only IDs: "+counts.getLong("fusionOnly")+" · ImportedKnowledge-only IDs: "+counts.getLong("knowledgeOnly"))
+                Text("Separate correction files pending: "+result.getJSONArray("uninspectedCorrectionFiles").length())
+                Text("Historical structural comparison only. Revalidate exact source revisions and semantic fields before any cutover.")
+            }
             Button(enabled=!busy&&grant!=null&&key!=null&&local!=null&&!authorized,onClick={confirmation=true}){Text("Authorize this staging session")}
             if(authorized){
                 TextButton(enabled=!busy,onClick={
