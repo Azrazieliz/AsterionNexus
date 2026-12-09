@@ -275,7 +275,8 @@ internal object NexusCloudTreeOrganization {
     }
     internal fun overlaps(first:String,second:String):Boolean=
         first=="/"||second=="/"||first==second||first.startsWith(second+"/")||second.startsWith(first+"/")
-    internal fun conflicts(c:Context,scope:String,paths:List<String>,except:String?=null):Boolean=history(c).any{j->
+    internal fun conflicts(c:Context,scope:String,paths:List<String>,except:String?=null):Boolean=
+        NexusMixedStorageCopy.cloudConflicts(c,scope,paths,except)||history(c).any{j->
         if(j.optString("id")==except||j.getString("state") !in setOf("REQUESTED","UNKNOWN","UNDO_REQUESTED","UNDO_UNKNOWN"))false
         else{
             val affected=ArrayList<String>()
@@ -626,10 +627,12 @@ internal object NexusCloudTreeActions{
         val options=buildList{
             add("Move");if(items.size==1)add("Rename");add("Copy")
             if(NduSettings.uploadAccounts(a).any{it.browserScope!=items.first().scope})add("Copy to another account")
+            add("Copy to device")
         }.toTypedArray()
         AlertDialog.Builder(a).setTitle("Organize ${items.size} selected item(s)").setItems(options){_,which->
             val mode=options[which]
             if(mode=="Copy to another account"){chooseCross(a,items,changed);return@setItems}
+            if(mode=="Copy to device"){NexusMixedStorageActions.chooseDevice(a,items,changed);return@setItems}
             val layout=LinearLayout(a).apply{orientation=LinearLayout.VERTICAL;val p=(20*resources.displayMetrics.density).toInt();setPadding(p,p,p,p)}
             val directory=EditText(a).apply{hint="Existing destination folder";setText(items.first().path.substringBeforeLast('/').ifEmpty{"/"});setSingleLine()}
             val name=EditText(a).apply{hint="Name";setText(items.first().path.substringAfterLast('/'));setSingleLine()}

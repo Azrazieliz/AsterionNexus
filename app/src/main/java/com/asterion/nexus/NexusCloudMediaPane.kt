@@ -825,6 +825,7 @@ internal fun NexusCloudMediaPane(
                                 folderMenu=false;NexusCloudTreeActions.createFolder(activity,creationScope,path){requestMore(refresh=true)}
                             })
                             DropdownMenuItem(text={Text("Organization history")},onClick={folderMenu=false;NexusCloudTreeActions.history(activity){requestMore(refresh=true)}})
+                            DropdownMenuItem(text={Text("Cross-storage copy history")},onClick={folderMenu=false;NexusMixedStorageActions.history(activity){requestMore(refresh=true)}})
                             DropdownMenuItem(text={Text("Refresh folder")},enabled=selected.isNotEmpty(),onClick={folderMenu=false;requestMore(refresh=true)})
                             DropdownMenuItem(text={Text("Prepare previews")},enabled=selected.isNotEmpty(),onClick={folderMenu=false;previewPreparation=true})
                         }

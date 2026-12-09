@@ -408,6 +408,7 @@ internal fun NexusDeviceFolders(
                     })
                     if(NexusDeviceOrganization.hasRead(activity,tree))
                         DropdownMenuItem(text={Text("Device organization history")},onClick={menu=false;NexusDeviceOrganizationActions.history(activity,tree){refresh++}})
+                    DropdownMenuItem(text={Text("Cross-storage copy history")},onClick={menu=false;NexusMixedStorageActions.history(activity){refresh++}})
                     DropdownMenuItem(text={Text("Prepare device-tree previews")},onClick={menu=false;previewTree=tree})
                     DropdownMenuItem(text={Text("Observe selected subtree incrementally")},enabled=!observationBusy,onClick={menu=false;observe(tree,history.last())})
                     DropdownMenuItem(text={Text("Observe entire device tree")},enabled=!observationBusy,onClick={menu=false;observe(tree,null)})

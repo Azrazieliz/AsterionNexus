@@ -187,6 +187,7 @@ internal object NexusDeviceOrganization {
                     pick.id in setOf(j.optString("originalId"),j.optString("returnedId")))
         }){"Reconcile the affected operation in device move history first"}
         val doc=exact(c,tree,from,pick)
+        check(!NexusMixedStorageCopy.deviceConflicts(c,tree,setOf(from,to,pick.id))){"Reconcile the affected cross-storage copy first"}
         val moving=from!=to
         require(moving||name!=pick.name){"No change requested"}
         require(!moving||name==pick.name){"Move and rename are separate operations"}
@@ -195,6 +196,7 @@ internal object NexusDeviceOrganization {
         check(!collision(name,children(c,tree,to).map{it.pick},if(moving)null else pick.id)){"A document with this name already exists"}
         val verified=proof(c,tree,doc,cancel)
         check(expectedProof==null||verified.hash==expectedProof){"Item contents changed; undo unavailable"}
+        check(!NexusMixedStorageCopy.deviceConflicts(c,tree,verified.ids+setOf(from,to))){"Reconcile the affected cross-storage copy first"}
         check(!moving||to !in verified.ids){"Cannot move a folder inside itself"}
         exact(c,tree,from,pick)
         check(!collision(name,children(c,tree,to).map{it.pick},if(moving)null else pick.id)){"Destination changed"}
@@ -225,6 +227,7 @@ internal object NexusDeviceOrganization {
     /** Copy and folder creation have different postconditions from a move.
      * Their receipts never authorize removing or renaming the original. */
     private fun pending(c:Context,tree:Uri,from:String,to:String,id:String){
+        check(!NexusMixedStorageCopy.deviceConflicts(c,tree,setOf(from,to,id))){"Reconcile the affected cross-storage copy first"}
         check(history(c,tree).none{j->
             j.getString("state") in setOf("PENDING","RETURNED","UNCERTAIN")&&
                 (j.optString("from") in setOf(from,to)||j.optString("to") in setOf(from,to)||
@@ -382,8 +385,10 @@ internal object NexusDeviceOrganizationActions{
     }
     fun show(a:Activity,tree:Uri,parent:String,picks:List<NexusDeviceOrganization.Pick>,changed:()->Unit){
         if(picks.isEmpty())return
-        val options=if(!NexusDeviceOrganization.hasWrite(a,tree))arrayOf("Copy to folder")
-            else if(picks.size==1)arrayOf("Rename","Move to folder","Copy to folder")else arrayOf("Move to folder","Copy to folder")
+        val options=buildList{
+            if(NexusDeviceOrganization.hasWrite(a,tree)){if(picks.size==1)add("Rename");add("Move to folder")}
+            add("Copy to folder");add("Copy to cloud")
+        }.toTypedArray()
         AlertDialog.Builder(a).setTitle("Organize "+picks.size+" selected").setItems(options){_,which->
             if(options[which]=="Rename"){
                 val pick=picks.single();val name=EditText(a).apply{setSingleLine();setText(pick.name)}
@@ -393,6 +398,7 @@ internal object NexusDeviceOrganizationActions{
                         task(a,"Renaming",{cancel->NexusDeviceOrganization.perform(a,tree,parent,pick,parent,next,cancel)},changed){}
                     }.show()
             }else if(options[which]=="Copy to folder")chooseCopy(a,tree,parent,picks,changed)
+            else if(options[which]=="Copy to cloud")NexusMixedStorageActions.chooseCloud(a,tree,parent,picks,changed)
             else browse(a,tree,tree,listOf(DocumentsContract.getTreeDocumentId(tree)),parent,picks,false,changed)
         }.setNegativeButton("Cancel",null).show()
     }

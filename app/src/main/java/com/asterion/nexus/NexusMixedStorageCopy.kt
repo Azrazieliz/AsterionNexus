@@ -1,0 +1,496 @@
+package com.asterion.nexus
+
+import android.app.Activity
+import android.app.AlertDialog
+import android.content.Context
+import android.net.Uri
+import android.provider.DocumentsContract
+import android.util.AtomicFile
+import com.azrael.pixivdumpsync.NduBoundUpload
+import com.azrael.pixivdumpsync.NduSettings
+import com.azrael.pixivdumpsync.NduTeraboxClient
+import com.openlocal.office.core.FgCloudRevision
+import com.openlocal.office.core.FgTeraboxClient
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.ByteArrayInputStream
+import java.io.File
+import java.io.InputStream
+import java.io.OutputStream
+import java.security.MessageDigest
+import java.util.ArrayDeque
+import java.util.UUID
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
+
+/** Explicit cloud/device copies use existing source grants and publication
+ * mechanisms. This journal records operational effects, not a second
+ * catalogue or canonical corpus. No operation deletes or moves its source. */
+internal object NexusMixedStorageCopy {
+    private val O=NexusDeviceOrganization
+    private val C=NexusCloudTreeOrganization
+    private const val UP="DEVICE_TO_CLOUD"
+    private const val DOWN="CLOUD_TO_DEVICE"
+    data class Node(val relative:String,val id:String,val mime:String,val declared:Long,
+                    val modified:Long,val bytes:Long,val sha:String){
+        val folder get()=mime==DocumentsContract.Document.MIME_TYPE_DIR
+        fun json()=JSONObject().put("relative",relative).put("id",id).put("mime",mime)
+            .put("declared",declared).put("modified",modified).put("bytes",bytes).put("sha",sha)
+        companion object{
+            fun parse(j:JSONObject)=Node(j.getString("relative"),j.getString("id"),j.getString("mime"),
+                j.getLong("declared"),j.getLong("modified"),j.getLong("bytes"),j.getString("sha"))
+        }
+        fun pick(name:String)=NexusDeviceOrganization.Pick(id,name,mime,declared,modified)
+    }
+    private fun root(c:Context)=File(c.filesDir,"nexus-mixed-storage-copies").apply{
+        check(isDirectory||mkdirs()||isDirectory)
+    }
+    private fun jobFile(c:Context,id:String):AtomicFile{
+        require(UUID.fromString(id).toString()==id)
+        return AtomicFile(File(root(c),id+".json"))
+    }
+    private fun nodeFile(c:Context,id:String,relative:String):AtomicFile{
+        require(UUID.fromString(id).toString()==id)
+        val directory=File(root(c),id).apply{check(isDirectory||mkdirs()||isDirectory)}
+        return AtomicFile(File(directory,NexusOriginalStore.sourceKey(relative)+".json"))
+    }
+    private fun save(c:Context,j:JSONObject):JSONObject{
+        C.writeRecord(jobFile(c,j.getString("id")),j);return j
+    }
+    private fun load(c:Context,id:String):JSONObject=checkNotNull(C.readRecord(jobFile(c,id))).also{
+        check(it.getInt("version")==1&&it.getString("id")==id&&it.getString("kind") in setOf(UP,DOWN))
+    }
+    fun history(c:Context):List<JSONObject> = root(c).listFiles().orEmpty().filter{it.extension=="json"}
+        .map{load(c,it.nameWithoutExtension)}.sortedByDescending{it.getLong("created")}
+    private fun rows(j:JSONObject):List<Node>{
+        val a=j.getJSONArray("nodes")
+        return (0 until a.length()).map{Node.parse(a.getJSONObject(it))}
+    }
+    private fun pending(j:JSONObject)=j.getString("state") in setOf("PENDING","UNCERTAIN")
+    internal fun cloudConflicts(c:Context,scope:String,paths:List<String>,except:String?=null):Boolean=
+        history(c).any{j->pending(j)&&j.getString("id")!=except&&j.getString("scope")==scope&&
+            paths.any{C.overlaps(it,j.getString("cloudPath"))}}
+    internal fun deviceConflicts(c:Context,tree:Uri,ids:Set<String>,except:String?=null):Boolean=
+        history(c).any{j->
+            if(!pending(j)||j.getString("id")==except||Uri.parse(j.getString("tree")).authority!=tree.authority)false
+            else{
+                val affected=hashSetOf(j.getString("deviceParent"))
+                if(j.getString("kind")==UP)affected.addAll(rows(j).map{it.id})
+                else for(node in rows(j)){
+                    C.readRecord(nodeFile(c,j.getString("id"),node.relative))?.optString("id")
+                        ?.takeIf{it.isNotBlank()}?.let{affected.add(it)}
+                }
+                affected.any{it in ids}
+            }
+        }
+    private fun path(root:String,relative:String)=if(relative.isEmpty())root else "$root/$relative"
+    private fun leaf(relative:String,root:String)=if(relative.isEmpty())root else relative.substringAfterLast('/')
+    private fun parent(relative:String)=relative.substringBeforeLast('/',"")
+    private fun digest(input:InputStream,output:OutputStream?,expected:Long,active:()->Unit):Pair<Long,String>{
+        val hash=MessageDigest.getInstance("SHA-256");val buffer=ByteArray(128*1024);var bytes=0L
+        while(true){
+            active();val n=input.read(buffer);if(n<0)break
+            check(n>0){"Source stream made no progress"}
+            bytes=Math.addExact(bytes,n.toLong())
+            check(expected<0||bytes<=expected){"Original grew during transfer"}
+            hash.update(buffer,0,n);output?.write(buffer,0,n)
+        }
+        active();check(expected<0||bytes==expected){"Original extent changed"}
+        return bytes to NduBoundUpload.hex(hash.digest())
+    }
+    private fun captureDevice(c:Context,tree:Uri,root:NexusDeviceOrganization.Doc,active:()->Unit):List<Node>{
+        val pending=ArrayDeque<Pair<NexusDeviceOrganization.Doc,String>>();pending.add(root to "")
+        val found=ArrayList<Node>();val ids=HashSet<String>();val names=HashSet<String>()
+        while(pending.isNotEmpty()){
+            active();val (doc,relative)=pending.removeLast();val p=doc.pick
+            check(ids.add(p.id)&&names.add(C.fold(relative))&&O.validName(p.name)){"Repeated identity or colliding source name"}
+            check(O.document(c,tree,p.id).pick==p){"Selected source metadata changed"}
+            if(doc.folder){
+                found.add(Node(relative,p.id,p.mime,p.size,p.modified,0L,""))
+                O.readChildren(c,tree,p.id).asReversed().forEach{child->
+                    pending.add(child to path(relative,child.pick.name).trimStart('/'))
+                }
+            }else{
+                val result=(c.contentResolver.openInputStream(O.uri(tree,p.id))?:error("Original bytes unavailable")).use{
+                    digest(it,null,p.size,active)
+                }
+                found.add(Node(relative,p.id,p.mime,p.size,p.modified,result.first,result.second))
+            }
+            check(O.document(c,tree,p.id).pick==p){"Selected source changed during reading"}
+        }
+        return found.sortedBy{it.relative}
+    }
+    private fun captureCloud(client:FgTeraboxClient,scope:String,selected:NexusCloudTreeOrganization.Child,stop:AtomicBoolean):List<Node> =
+        C.snapshot(client,scope,selected,true,stop).map{n->
+            val name=leaf(n.relative,selected.path.substringAfterLast('/'))
+            Node(n.relative,n.id.toString(),if(n.folder)DocumentsContract.Document.MIME_TYPE_DIR else FgTeraboxClient.mime(name),
+                n.bytes,n.modified,n.bytes,n.sha)
+        }
+    internal fun sameContent(expected:List<Node>,actual:List<Node>,ids:Map<String,String>,preserveMime:Boolean):Boolean{
+        if(expected.isEmpty()||expected.size!=actual.size||expected.size!=ids.size||
+            actual.map{it.id}.distinct().size!=actual.size||ids.values.toSet().size!=ids.size)return false
+        val byPath=actual.associateBy{it.relative}
+        return byPath.size==actual.size&&expected.all{old->
+            val now=byPath[old.relative]?:return@all false
+            now.id==ids[old.relative]&&now.folder==old.folder&&now.bytes==old.bytes&&
+                (!preserveMime||now.mime==old.mime)&&
+                (old.folder||old.sha.matches(Regex("[0-9a-f]{64}"))&&old.sha==now.sha)
+        }
+    }
+    private fun deviceBusy(c:Context,tree:Uri,ids:Set<String>){
+        check(O.history(c,tree).none{j->j.getString("state") in setOf("PENDING","RETURNED","UNCERTAIN")&&
+            listOf("from","to","originalId","returnedId").any{j.optString(it) in ids}}){
+            "Reconcile the affected operation in device organization history first"
+        }
+    }
+    private fun admission(c:Context,tree:Uri,parent:String,scope:String,cloudPath:String,
+                          id:Long,kind:String,name:String,nodes:List<Node>):JSONObject{
+        check(nodes.isNotEmpty()&&nodes.first().relative==""&&nodes.map{it.relative}.distinct().size==nodes.size)
+        check(nodes.all{it.id.isNotBlank()&&it.bytes>=0&&(it.folder||it.sha.matches(Regex("[0-9a-f]{64}")))})
+        check(O.document(c,tree,parent).folder){"Selected device folder changed"}
+        check(O.validName(name))
+        return JSONObject().put("version",1).put("id",UUID.randomUUID().toString()).put("kind",kind)
+            .put("scope",scope).put("cloudPath",cloudPath).put("cloudParentId",id).put("tree",tree.toString())
+            .put("deviceParent",parent).put("name",name).put("created",System.currentTimeMillis())
+            .put("state","PENDING").put("nodes",JSONArray(nodes.map{it.json()}))
+    }
+    fun fromDevice(c:Context,tree:Uri,parent:String,pick:NexusDeviceOrganization.Pick,scope:String,folder:String,
+                   folderId:Long,stop:AtomicBoolean):JSONObject = synchronized(O){synchronized(C){
+        O.readAccess(c,tree);O.checkpoint(stop)
+        val source=O.exact(c,tree,parent,pick)
+        val client=FgTeraboxClient.forScope(c,scope)
+        fun active(){O.checkpoint(stop);O.readAccess(c,tree);client.requireScope(scope)}
+        val account=NduSettings.uploadAccounts(c).singleOrNull{it.browserScope==scope}?:error("Connect the destination account for uploads")
+        check(NduSettings.enabled(c)&&NduSettings.cloudOnly(c)&&NduSettings.stillAuthorized(c,account)){"Destination upload authorization unavailable"}
+        val target=NexusCloudOperations.target(folder,pick.name)
+        check(client.directoryIdentity(scope,folder)==folderId){"Selected destination folder changed"}
+        check(C.locate(client,scope,target,stop)==null){"Destination already contains the selected name"}
+        val nodes=captureDevice(c,tree,source,::active)
+        for(node in nodes){
+            val output=path(target,node.relative)
+            check(NexusCloudOperations.target(C.parent(output),output.substringAfterLast('/'))==output)
+            if(!node.folder)NduBoundUpload.operationStageName(0L,node.sha,output.substringAfterLast('/'),"0".repeat(64))
+        }
+        val j=admission(c,tree,parent,scope,target,folderId,UP,pick.name,nodes).put("uploadScope",account.scope)
+        run(c,j,stop,true)
+    }}
+    fun fromCloud(c:Context,pick:NexusCloudTreeOrganization.Pick,tree:Uri,parent:String,stop:AtomicBoolean):JSONObject =
+        synchronized(O){synchronized(C){
+            check(O.hasWrite(c,tree)){"Choose a connected writable destination folder"}
+            val client=FgTeraboxClient.forScope(c,pick.scope)
+            val selected=C.locate(client,pick.scope,pick.path,stop)?:error("Selected cloud original unavailable")
+            check(selected.id==pick.id&&selected.folder==pick.folder&&(pick.folder||selected.bytes==pick.bytes)&&
+                (pick.folder||pick.modified<=0||selected.modified==pick.modified)){"Selected cloud original changed"}
+            val name=pick.path.substringAfterLast('/')
+            check(O.children(c,tree,parent).none{C.fold(it.pick.name)==C.fold(name)}){"Destination already contains the selected name"}
+            val nodes=captureCloud(client,pick.scope,selected,stop)
+            val parentId=client.directoryIdentity(pick.scope,C.parent(pick.path))
+            val j=admission(c,tree,parent,pick.scope,pick.path,parentId,DOWN,name,nodes)
+            run(c,j,stop,true)
+        }}
+    fun resume(c:Context,id:String,stop:AtomicBoolean):JSONObject=synchronized(O){synchronized(C){
+        val j=load(c,id);check(pending(j)){"Copy is already complete"};run(c,j,stop,false)
+    }}
+    private fun run(c:Context,j:JSONObject,stop:AtomicBoolean,fresh:Boolean):JSONObject{
+        val kind=j.getString("kind");val up=kind==UP
+        val tree=Uri.parse(j.getString("tree"));val deviceParent=j.getString("deviceParent")
+        val scope=j.getString("scope");val cloudPath=j.getString("cloudPath");val name=j.getString("name")
+        val cloudParent=C.parent(cloudPath);val cloudParentId=j.getLong("cloudParentId")
+        val job=j.getString("id");val manifest=rows(j);val first=manifest.first()
+        val client=FgTeraboxClient.forScope(c,scope)
+        val account=if(up)NduSettings.uploadAccounts(c).singleOrNull{it.scope==j.getString("uploadScope")&&it.browserScope==scope}
+            ?:error("Reconnect the recorded destination account") else null
+        fun active(){
+            O.checkpoint(stop);O.readAccess(c,tree);client.requireScope(scope)
+            if(up)check(NduSettings.enabled(c)&&NduSettings.cloudOnly(c)&&NduSettings.stillAuthorized(c,checkNotNull(account))){
+                "Recorded destination upload authorization changed"
+            }else check(O.hasWrite(c,tree)){"Recorded device destination authorization changed"}
+        }
+        fun sourceCurrent(){
+            active()
+            val actual=if(up)captureDevice(c,tree,O.exact(c,tree,deviceParent,first.pick(name)),::active)
+                else captureCloud(client,scope,C.locate(client,scope,cloudPath,stop)?:error("Selected cloud source disappeared"),stop)
+            check(actual==manifest){"Recorded original hierarchy or bytes changed"}
+        }
+        val folders=listOf(cloudParent)+manifest.filter{it.folder}.map{path(cloudPath,it.relative)}
+        return NexusPublicationLock.withFolderLocks(c.filesDir,scope,folders,stop::get){
+            var recorded=!fresh
+            try{
+                active()
+                check(client.directoryIdentity(scope,cloudParent)==cloudParentId){"Recorded cloud parent changed"}
+                val deviceIds=hashSetOf(deviceParent)
+                if(up)deviceIds.addAll(manifest.map{it.id})
+                else for(node in manifest)C.readRecord(nodeFile(c,job,node.relative))?.optString("id")
+                    ?.takeIf{it.isNotBlank()}?.let{deviceIds.add(it)}
+                deviceBusy(c,tree,deviceIds)
+                check(!deviceConflicts(c,tree,deviceIds,job)&&!C.conflicts(c,scope,listOf(cloudPath),job)){
+                    "Reconcile the other affected storage operation first"
+                }
+                sourceCurrent()
+                if(fresh){
+                    if(up)check(C.locate(client,scope,cloudPath,stop)==null){"Destination already exists"}
+                    else check(O.children(c,tree,deviceParent).none{C.fold(it.pick.name)==C.fold(name)}){"Destination already exists"}
+                    save(c,j);recorded=true
+                }
+                val result=if(up)toCloud(c,j,tree,client,checkNotNull(account),manifest,stop,::active)
+                    else toDevice(c,j,tree,client,manifest,stop,::active)
+                sourceCurrent();active()
+                check(client.directoryIdentity(scope,cloudParent)==cloudParentId){"Recorded cloud parent changed"}
+                NexusLibraryInventoryJob.scheduleContinuation(c)
+                save(c,j.put("state","COMPLETED").put("resultId",result).put("error","").put("verifiedAt",System.currentTimeMillis()))
+            }catch(e:Exception){
+                if(!recorded)throw e
+                save(c,j.put("state","UNCERTAIN").put("error",e.message.orEmpty().take(500)))
+            }
+        }
+    }
+    private fun toCloud(c:Context,j:JSONObject,tree:Uri,client:FgTeraboxClient,account:NduSettings.UploadAccount,
+                        manifest:List<Node>,stop:AtomicBoolean,active:()->Unit):String{
+        val scope=j.getString("scope");val root=j.getString("cloudPath");val job=j.getString("id");val name=j.getString("name")
+        val ids=linkedMapOf<String,String>();val outputPaths=manifest.map{C.fold(path(root,it.relative))}.toSet()
+        check(outputPaths.size==manifest.size){"Colliding cloud output paths"}
+        var uploader:NduTeraboxClient?=null
+        fun upload():NduTeraboxClient{
+            uploader?.let{return it}
+            active();return NduTeraboxClient(account.token,account.host).also{it.connect();uploader=it;active()}
+        }
+        for(node in manifest){
+            active()
+            val output=path(root,node.relative);val outputParent=C.parent(output);val outputName=leaf(node.relative,name)
+            val folderId=if(node.relative.isEmpty())j.getLong("cloudParentId") else checkNotNull(ids[parent(node.relative)]).toLong()
+            val doc=O.document(c,tree,node.id)
+            check(doc.pick==node.pick(outputName)){"Selected device source changed"}
+            fun folderCheck(){active();check(client.directoryIdentity(scope,outputParent)==folderId){"Destination parent changed"}}
+            val file=nodeFile(c,job,node.relative);val saved=C.readRecord(file)
+            if(saved!=null)check(saved.getString("relative")==node.relative&&saved.getString("sourceId")==node.id&&
+                saved.getString("target")==output&&saved.getLong("parentId")==folderId&&saved.getString("sha")==node.sha){"Copy node receipt changed"}
+            val row=saved?:JSONObject().put("relative",node.relative).put("sourceId",node.id)
+                .put("target",output).put("parentId",folderId).put("sha",node.sha)
+            folderCheck()
+            val id=if(node.folder){
+                val created=if(saved==null){
+                    check(C.locate(client,scope,output,stop)==null){"Destination folder exists"}
+                    C.writeRecord(file,row.put("state","CREATE_INTENT"));folderCheck()
+                    val returned=client.createDirectorySelected(scope,outputParent,folderId,outputName)
+                    C.writeRecord(file,row.put("state","BOUND").put("id",returned));returned
+                }else{check(row.has("id")){"Unconfirmed folder creation; no unbound object will be adopted"};row.getLong("id")}
+                val at=C.locate(client,scope,output,stop)
+                check(at!=null&&at.folder&&at.id==created&&client.directoryIdentity(scope,output)==created){"Recorded cloud folder changed"}
+                created
+            }else{
+                val uri=O.uri(tree,node.id)
+                if(node.bytes==0L){
+                    val empty=(c.contentResolver.openInputStream(uri)?:error("Empty original unavailable")).use{digest(it,null,0L,active)}
+                    check(empty.second==node.sha){"Empty source changed"}
+                }
+                C.publishCopyFile(c,client,account,scope,output,folderId,job,node.relative,node.bytes,node.sha,uri,
+                    outputPaths,file,row,saved!=null,stop,active,::upload)
+            }
+            ids[node.relative]=id.toString()
+        }
+        val at=C.locate(client,scope,root,stop)?:error("Copied tree unavailable")
+        check(sameContent(manifest,captureCloud(client,scope,at,stop),ids,false)){"Copied cloud hierarchy or bytes differ"}
+        val folders=linkedMapOf(C.parent(root) to j.getLong("cloudParentId"))
+        manifest.filter{it.folder}.forEach{folders[path(root,it.relative)]=checkNotNull(ids[it.relative]).toLong()}
+        for((folder,id) in folders){
+            active();check(client.directoryIdentity(scope,folder)==id){"Copied directory changed"}
+            var page=1
+            while(true){active();if(client.refreshDirectoryPage(folder,page).length()<FgTeraboxClient.pageSize())break
+                check(page<Int.MAX_VALUE);page++}
+            check(client.directoryIdentity(scope,folder)==id){"Copied directory changed"}
+        }
+        return at.id.toString()
+    }
+    private fun openCloud(client:FgTeraboxClient,scope:String,source:String,node:Node,active:()->Unit):InputStream{
+        active()
+        if(node.bytes==0L){client.verifyEmptyOriginal(scope,source,node.id.toLong());return ByteArrayInputStream(byteArrayOf())}
+        val revision=FgCloudRevision.Selection(source,node.id.toLong(),node.bytes,node.modified)
+        revision.requireDetails(client.fileDetails(source))
+        return client.openRangeStream(source,0L,node.bytes,revision)
+    }
+    private fun toDevice(c:Context,j:JSONObject,tree:Uri,client:FgTeraboxClient,
+                         manifest:List<Node>,stop:AtomicBoolean,active:()->Unit):String{
+        val job=j.getString("id");val scope=j.getString("scope");val root=j.getString("cloudPath");val name=j.getString("name")
+        val destParent=j.getString("deviceParent");val ids=linkedMapOf<String,String>()
+        fun exact(parent:String,name:String,id:String,mime:String):NexusDeviceOrganization.Doc{
+            active();val list=O.children(c,tree,parent)
+            val same=list.filter{C.fold(it.pick.name)==C.fold(name)}
+            val at=same.singleOrNull()?.takeIf{it.pick.id==id&&it.pick.name==name&&it.pick.mime==mime}
+                ?:error("Recorded device output changed")
+            check(O.document(c,tree,id).pick==at.pick){"Recorded device output metadata changed"}
+            return at
+        }
+        for(node in manifest){
+            active()
+            val parent=if(node.relative.isEmpty())destParent else checkNotNull(ids[parent(node.relative)])
+            val outputName=leaf(node.relative,name);check(O.validName(outputName))
+            val file=nodeFile(c,job,node.relative);val saved=C.readRecord(file)
+            val row=saved?:JSONObject().put("relative",node.relative).put("sourceId",node.id).put("parent",parent)
+                .put("name",outputName).put("sha",node.sha)
+            if(saved!=null)check(row.getString("relative")==node.relative&&row.getString("sourceId")==node.id&&
+                row.getString("parent")==parent&&row.getString("name")==outputName&&row.getString("sha")==node.sha){"Device copy receipt changed"}
+            val id=if(saved==null){
+                check(O.children(c,tree,parent).none{C.fold(it.pick.name)==C.fold(outputName)}){"Destination already exists"}
+                C.writeRecord(file,row.put("state","CREATE_INTENT"));active()
+                check(O.children(c,tree,parent).none{C.fold(it.pick.name)==C.fold(outputName)}){"Destination changed before creation"}
+                val created=DocumentsContract.createDocument(c.contentResolver,O.uri(tree,parent),node.mime,outputName)
+                check(created!=null&&created.authority==tree.authority){"Provider did not return an exact document identity"}
+                val returned=DocumentsContract.getDocumentId(created)
+                C.writeRecord(file,row.put("id",returned).put("state","BOUND"));returned
+            }else{check(row.has("id")){"Unconfirmed document creation; inspect destination before retrying"};row.getString("id")}
+            check(id !in ids.values){"Repeated destination document identity"}
+            val at=exact(parent,outputName,id,node.mime);ids[node.relative]=id
+            if(node.folder)continue
+            val source=path(root,node.relative)
+            fun prefix():Pair<Long,Boolean>{
+                val before=exact(parent,outputName,id,node.mime).pick
+                val result=openCloud(client,scope,source,node,active).use{input->
+                    (c.contentResolver.openInputStream(O.uri(tree,id))?:error("Destination readback unavailable")).use{out->
+                        NexusDeviceTreeCopy.prefixEqual(input,out,active)
+                    }
+                }
+                check(exact(parent,outputName,id,node.mime).pick==before){"Destination changed during readback"}
+                return result
+            }
+            val (length,complete)=prefix()
+            check(length<=node.bytes){"Destination exceeds recorded original"}
+            if(!complete){
+                check(row.getString("state")!="VERIFIED"){"Previously verified output changed"}
+                check(at.flags and DocumentsContract.Document.FLAG_SUPPORTS_WRITE!=0){"Destination provider does not allow writing the created file"}
+                C.writeRecord(file,row.put("state","WRITING"));active()
+                check(exact(parent,outputName,id,node.mime).pick==at.pick){"Destination changed before writing"}
+                openCloud(client,scope,source,node,active).use{input->
+                    (c.contentResolver.openOutputStream(O.uri(tree,id),"rwt")?:error("Destination output unavailable")).use{out->
+                        val proof=digest(input,out,node.bytes,active)
+                        check(proof.second==node.sha){"Source bytes changed during transfer"};out.flush()
+                    }
+                }
+            }
+            val before=exact(parent,outputName,id,node.mime).pick
+            val actual=(c.contentResolver.openInputStream(O.uri(tree,id))?:error("Destination readback unavailable")).use{
+                digest(it,null,node.bytes,active)
+            }
+            check(actual.second==node.sha&&exact(parent,outputName,id,node.mime).pick==before){"Copied file failed independent readback"}
+            C.writeRecord(file,row.put("state","VERIFIED").put("readbackAt",System.currentTimeMillis()))
+        }
+        val rootId=checkNotNull(ids[""])
+        val at=exact(destParent,name,rootId,manifest.first().mime)
+        check(sameContent(manifest,captureDevice(c,tree,at,active),ids,true)){"Complete device hierarchy or bytes differ"}
+        return rootId
+    }
+}
+
+/** Real destination browsing and durable resume controls in the existing
+ * Library organization menus. Account credentials remain in NduSettings. */
+internal object NexusMixedStorageActions {
+    private val worker=Executors.newSingleThreadExecutor()
+    private fun <T> task(a:Activity,label:String,action:(AtomicBoolean)->T,done:(T)->Unit,changed:()->Unit={}){
+        val stop=AtomicBoolean(false)
+        val dialog=AlertDialog.Builder(a).setTitle(label).setMessage("Checking the selected source and destination")
+            .setCancelable(false).setNegativeButton("Stop",null).show()
+        dialog.getButton(AlertDialog.BUTTON_NEGATIVE).setOnClickListener{stop.set(true);dialog.setMessage("Stopping; known partial outputs and receipts are retained")}
+        worker.execute{
+            val result=runCatching{action(stop)}
+            a.runOnUiThread{
+                if(a.isDestroyed||a.isFinishing)return@runOnUiThread
+                dialog.dismiss();changed()
+                result.onSuccess(done).onFailure{
+                    AlertDialog.Builder(a).setTitle("Copy incomplete").setMessage(it.message?:"Storage operation unavailable")
+                        .setPositiveButton("Close",null).setNeutralButton("History"){_,_->history(a,changed)}.show()
+                }
+            }
+        }
+    }
+    private fun finish(a:Activity,results:List<JSONObject>,total:Int,changed:()->Unit){
+        val completed=results.count{it.getString("state")=="COMPLETED"}
+        AlertDialog.Builder(a).setTitle("Cross-storage copy")
+            .setMessage("$completed / $total verified\n"+results.joinToString("\n"){it.getString("name")+" · "+it.getString("state")})
+            .setPositiveButton("Close",null).setNeutralButton("History"){_,_->history(a,changed)}.show()
+    }
+    fun chooseDevice(a:Activity,picks:List<NexusCloudTreeOrganization.Pick>,changed:()->Unit){
+        if(picks.isEmpty())return
+        task(a,"Choose device destination",{_->
+            NexusSourceRegistry(a).roots().filter{NexusDeviceOrganization.hasWrite(a,it)}.map{
+                it to NexusDeviceOrganization.document(a,it,DocumentsContract.getTreeDocumentId(it)).pick.name
+            }
+        },{roots->
+            if(roots.isEmpty())AlertDialog.Builder(a).setMessage("Connect a writable device destination in Library.").setPositiveButton("Close",null).show()
+            else AlertDialog.Builder(a).setTitle("Device destination").setItems(roots.map{it.second}.toTypedArray()){_,i->
+                val tree=roots[i].first;deviceBrowse(a,picks,tree,listOf(DocumentsContract.getTreeDocumentId(tree)),changed)
+            }.setNegativeButton("Cancel",null).show()
+        })
+    }
+    private fun deviceBrowse(a:Activity,picks:List<NexusCloudTreeOrganization.Pick>,tree:Uri,path:List<String>,changed:()->Unit){
+        val parent=path.last()
+        task(a,"Choose device folder",{_->NexusDeviceOrganization.children(a,tree,parent).filter{it.folder}},{folders->
+            val labels=listOf("Copy here")+(if(path.size>1)listOf("Parent folder")else emptyList())+folders.map{it.pick.name}
+            AlertDialog.Builder(a).setTitle("Destination folder").setItems(labels.toTypedArray()){_,i->
+                if(i==0)AlertDialog.Builder(a).setTitle("Copy ${picks.size} selected items?")
+                    .setMessage("The cloud originals remain intact. Each device file is independently verified.")
+                    .setNegativeButton("Cancel",null).setPositiveButton("Copy"){_,_->
+                        task(a,"Copy to device",{stop->
+                            val results=ArrayList<JSONObject>()
+                            for(pick in picks){if(stop.get())break
+                                val j=NexusMixedStorageCopy.fromCloud(a.applicationContext,pick,tree,parent,stop);results.add(j)
+                                if(j.getString("state")!="COMPLETED")break}
+                            results
+                        },{finish(a,it,picks.size,changed)},changed)
+                    }.show()
+                else if(path.size>1&&i==1)deviceBrowse(a,picks,tree,path.dropLast(1),changed)
+                else deviceBrowse(a,picks,tree,path+folders[i-if(path.size>1)2 else 1].pick.id,changed)
+            }.setNegativeButton("Cancel",null).show()
+        })
+    }
+    fun chooseCloud(a:Activity,tree:Uri,parent:String,picks:List<NexusDeviceOrganization.Pick>,changed:()->Unit){
+        if(picks.isEmpty())return
+        val allowed=NduSettings.uploadAccounts(a).map{it.browserScope}.toSet()
+        val accounts=FgTeraboxClient.accounts(a).filter{it.scope in allowed}
+        if(accounts.isEmpty()){AlertDialog.Builder(a).setMessage("Connect an upload-authorized TeraBox account.").setPositiveButton("Close",null).show();return}
+        AlertDialog.Builder(a).setTitle("Cloud destination").setItems(accounts.map{it.label}.toTypedArray()){_,i->
+            cloudBrowse(a,tree,parent,picks,accounts[i].scope,listOf("/" to 0L),changed)
+        }.setNegativeButton("Cancel",null).show()
+    }
+    private fun cloudBrowse(a:Activity,tree:Uri,parent:String,picks:List<NexusDeviceOrganization.Pick>,scope:String,
+                            path:List<Pair<String,Long>>,changed:()->Unit){
+        val (folder,id)=path.last()
+        task(a,"Choose cloud folder",{stop->
+            val client=FgTeraboxClient.forScope(a,scope)
+            NexusCloudTreeOrganization.list(client,scope,folder,id,stop).filter{it.folder}
+        },{folders->
+            val labels=listOf("Copy here")+(if(path.size>1)listOf("Parent folder")else emptyList())+folders.map{it.path.substringAfterLast('/')}
+            AlertDialog.Builder(a).setTitle(if(folder=="/")"Account folders" else folder.substringAfterLast('/')).setItems(labels.toTypedArray()){_,i->
+                if(i==0)AlertDialog.Builder(a).setTitle("Copy ${picks.size} selected items?")
+                    .setMessage("Destination: $folder\nDevice originals remain intact; no existing cloud file is overwritten.")
+                    .setNegativeButton("Cancel",null).setPositiveButton("Copy"){_,_->
+                        task(a,"Copy to cloud",{stop->
+                            val results=ArrayList<JSONObject>()
+                            for(pick in picks){if(stop.get())break
+                                val j=NexusMixedStorageCopy.fromDevice(a.applicationContext,tree,parent,pick,scope,folder,id,stop);results.add(j)
+                                if(j.getString("state")!="COMPLETED")break}
+                            results
+                        },{finish(a,it,picks.size,changed)},changed)
+                    }.show()
+                else if(path.size>1&&i==1)cloudBrowse(a,tree,parent,picks,scope,path.dropLast(1),changed)
+                else{val next=folders[i-if(path.size>1)2 else 1];cloudBrowse(a,tree,parent,picks,scope,path+(next.path to next.id),changed)}
+            }.setNegativeButton("Cancel",null).show()
+        })
+    }
+    fun history(a:Activity,changed:()->Unit){
+        task(a,"Cross-storage history",{_->NexusMixedStorageCopy.history(a.applicationContext)},{rows->
+            if(rows.isEmpty())AlertDialog.Builder(a).setMessage("No recorded cross-storage copies.").setPositiveButton("Close",null).show()
+            else AlertDialog.Builder(a).setTitle("Cross-storage history").setItems(rows.map{
+                it.getString("name")+" · "+it.getString("state").lowercase()
+            }.toTypedArray()){_,i->
+                val j=rows[i];val state=j.getString("state")
+                val detail=AlertDialog.Builder(a).setTitle("Copy receipt")
+                    .setMessage((if(j.getString("kind")=="DEVICE_TO_CLOUD")"Device → cloud" else "Cloud → device")+"\n"+
+                        j.getString("cloudPath")+"\n"+state+"\n"+j.optString("error")).setPositiveButton("Close",null)
+                if(state!="COMPLETED")detail.setNeutralButton("Resume"){_,_->
+                    task(a,"Resume copy",{stop->NexusMixedStorageCopy.resume(a.applicationContext,j.getString("id"),stop)},
+                        {finish(a,listOf(it),1,changed)},changed)
+                }
+                detail.show()
+            }.setNegativeButton("Close",null).show()
+        })
+    }
+}
