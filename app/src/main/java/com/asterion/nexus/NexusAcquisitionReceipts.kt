@@ -85,6 +85,7 @@ internal object NexusAcquisitionReceipts {
             // was interrupted. It is explicitly historical, not live truth.
             previous.optJSONObject("lastNative")?.let{record.put("lastNative",it)}
             previous.optJSONObject("candidate")?.let{record.put("candidate",it)}
+            previous.optJSONObject("privateCandidate")?.let{record.put("privateCandidate",it)}
             previous.optJSONObject("nativeStartBinding")?.let{record.put("nativeStartBinding",it)}
             previous.optJSONObject("lastSignedSummary")?.let{record.put("lastSignedSummary",it)}
         }
@@ -116,6 +117,7 @@ internal object NexusAcquisitionReceipts {
         }
         record.put("state","native-returned").put("lastNative",retained).put("updated",System.currentTimeMillis())
         if(operation=="candidate")record.put("candidate",retained)
+        result.optJSONObject("privateCandidate")?.let{record.put("privateCandidate",it)}
         write(target,record)
     }
 

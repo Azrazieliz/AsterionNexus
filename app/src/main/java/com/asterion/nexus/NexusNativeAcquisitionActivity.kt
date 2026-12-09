@@ -31,6 +31,12 @@ class NexusNativeAcquisitionActivity:ComponentActivity(){
     @Composable private fun AcquisitionPane(){
         val scope=rememberCoroutineScope()
         var grant by remember{mutableStateOf<NexusNativeAcquisition.Grant?>(null)}
+        var sourceGrantUri by remember{mutableStateOf<Uri?>(null)}
+        var sourcePackageUri by remember{mutableStateOf<Uri?>(null)}
+        var targetGrantUri by remember{mutableStateOf<Uri?>(null)}
+        var targetGrant by remember{mutableStateOf<NexusPrivateAcquiredCandidate.Grant?>(null)}
+        var targetKey by remember{mutableStateOf<Uri?>(null)}
+        var exportReceipt by remember{mutableStateOf<JSONObject?>(null)}
         var key by remember{mutableStateOf<Uri?>(null)}
         var dependencies by remember{mutableStateOf<List<Uri>>(emptyList())}
         var local by remember{mutableStateOf<File?>(null)}
@@ -52,12 +58,13 @@ class NexusNativeAcquisitionActivity:ComponentActivity(){
             }
         }
         fun refresh(){run{_->files=withContext(Dispatchers.IO){NexusNativeMigration.workingPackages(applicationContext)}}}
-        fun execute(operation:String){
+        fun execute(operation:String,materialize:Boolean=false){
             val g=grant?:return;val f=local?:return;val k=key?:return
             if(!authorized)return
             val selected=dependencies.toList()
+            val materialization=if(materialize)NexusPrivateAcquiredCandidate.Authorization(targetGrant?:return,targetKey?:return)else null
             run{signal->receipt=withContext(Dispatchers.IO){
-                NexusNativeAcquisition.operation(applicationContext,f,g,k,selected,operation,signal)
+                NexusNativeAcquisition.operation(applicationContext,f,g,k,selected,operation,signal,materialization)
             }}
         }
         val planPicker=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()){uri->
@@ -65,13 +72,14 @@ class NexusNativeAcquisitionActivity:ComponentActivity(){
                 // Retained grant/receipt inspection must not require a live
                 // Library scope or a newly admitted acquisition population.
                 val g=withContext(Dispatchers.IO){NexusNativeAcquisition.parse(NexusNativeMigration.readText(applicationContext,uri,signal))}
-                grant=g;authorized=false;receipt=null
+                grant=g;sourceGrantUri=uri;targetGrant=null;targetGrantUri=null;targetKey=null;authorized=false;receipt=null
             }
         }
         val packagePicker=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()){uri->
             val g=grant
             if(uri!=null&&g!=null)run{signal->
                 local=withContext(Dispatchers.IO){NexusNativeAcquisition.importWorking(applicationContext,uri,g,signal)}
+                sourcePackageUri=uri
                 files=withContext(Dispatchers.IO){NexusNativeMigration.workingPackages(applicationContext)}
                 authorized=false;receipt=null
             }
@@ -82,6 +90,24 @@ class NexusNativeAcquisitionActivity:ComponentActivity(){
         val depsPicker=rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()){uris->
             if(uris.size<=256){dependencies=uris.distinct();authorized=false;receipt=null}
             else error="Select at most 256 exact cooperating native files per session."
+        }
+        val targetGrantPicker=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()){uri->
+            val g=grant
+            if(uri!=null&&g!=null)run{signal->
+                targetGrant=withContext(Dispatchers.IO){
+                    NexusPrivateAcquiredCandidate.parse(NexusNativeMigration.readText(applicationContext,uri,signal),g)
+                }
+                targetGrantUri=uri;targetKey=null
+            }
+        }
+        val targetKeyPicker=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()){uri->if(uri!=null)targetKey=uri}
+        val exportPicker=rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")){uri->
+            val selected=exportReceipt;exportReceipt=null
+            if(uri!=null&&selected!=null)run{signal->
+                val protected=listOfNotNull(sourceGrantUri,sourcePackageUri,targetGrantUri,key,targetKey)+dependencies
+                withContext(Dispatchers.IO){NexusPrivateAcquiredCandidate.export(applicationContext,selected,uri,protected,signal)}
+                receipt=JSONObject(selected.toString()).put("reviewCopyReadbackVerified",true)
+            }
         }
         LaunchedEffect(Unit){refresh()}
         LaunchedEffect(grant,local,dependencies,busy){
@@ -95,11 +121,20 @@ class NexusNativeAcquisitionActivity:ComponentActivity(){
             }
         }
         confirming?.let{operation->
-            AlertDialog(onDismissRequest={confirming=null},title={Text(if(operation=="authorize")"Authorize native E09 acquisition?" else "Cancel retained native acquisition?")},
+            AlertDialog(onDismissRequest={confirming=null},title={Text(when(operation){
+                "authorize"->"Authorize native E09 acquisition?"
+                "materialize"->"Materialize independent private candidate?"
+                else->"Cancel retained native acquisition?"
+            })},
                 text={Text(if(operation=="authorize")
                     "The exact signed E09 file, separately granted learning rights, admitted evidence populations, resource ceilings and native job will be used. No training runs merely by authorizing. Advance runs a bounded native slice on this phone; all results remain unaccepted."
+                    else if(operation=="materialize")"Use the separately selected target key and public trust to sign the actual native closure into a private file. No publication, canonical write or acceptance is granted."
                     else "Cancel only the selected native job. No canonical authority or Library originals will be changed.")},
-                confirmButton={TextButton(onClick={confirming=null;if(operation=="authorize")authorized=true else execute(operation)}){Text("Confirm")}},
+                confirmButton={TextButton(onClick={confirming=null;when(operation){
+                    "authorize"->authorized=true
+                    "materialize"->execute("candidate",true)
+                    else->execute(operation)
+                }}){Text("Confirm")}},
                 dismissButton={TextButton(onClick={confirming=null}){Text("Cancel")}})
         }
         Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
@@ -143,6 +178,12 @@ class NexusNativeAcquisitionActivity:ComponentActivity(){
                 val independent=grant?.evaluationBindings?.length()?.let{it>0}==true
                 Button(enabled=!busy&&exactStart&&recovered&&independent,onClick={execute("advance")}){Text("Advance one native slice")}
                 TextButton(enabled=!busy&&exactStart&&recovered&&independent,onClick={execute("candidate")}){Text("Inspect unaccepted candidate receipt")}
+                TextButton(enabled=!busy&&independent,onClick={targetGrantPicker.launch(arrayOf("application/json","text/plain"))}){Text("Select independent private candidate grant")}
+                targetGrant?.let{target->
+                    Text(target.profile+" · "+target.namespace+" · maximum "+target.maximumBytes+" bytes")
+                    TextButton(enabled=!busy,onClick={targetKeyPicker.launch(arrayOf("*/*"))}){Text(if(targetKey==null)"Select target-owner signing key" else "Change target-owner signing key")}
+                    Button(enabled=!busy&&exactStart&&recovered&&independent&&targetKey!=null,onClick={confirming="materialize"}){Text("Materialize private signed candidate")}
+                }
                 TextButton(enabled=!busy&&exactStart,onClick={confirming="cancel"}){Text("Cancel native job")}
                 if(!exactStart)Text("Start or reopen the exact request to bind this owner grant to the signed native job. Inspect alone does not establish its objective.")
             }
@@ -154,6 +195,15 @@ class NexusNativeAcquisitionActivity:ComponentActivity(){
                 if(r.optString("state")=="pending-native-inspection")
                     Text("Previous operation may have been interrupted. Inspect the native journal before resuming; do not infer its outcome.",color=MaterialTheme.colorScheme.error)
                 Text(r.toString(2).take(16000))
+            }
+            val candidate=receipt?.optJSONObject("privateCandidate")?:retained?.optJSONObject("privateCandidate")
+            candidate?.let{privateCandidate->
+                Text("Private signed candidate · "+privateCandidate.optString("profile"))
+                Text(privateCandidate.optString("revision")+" · independent review pending")
+                TextButton(enabled=!busy,onClick={
+                    exportReceipt=privateCandidate
+                    exportPicker.launch(privateCandidate.getString("profile")+"-"+privateCandidate.getString("id").take(16)+".asterion")
+                }){Text("Export new unaccepted review copy")}
             }
             receipt?.let{r->
                 Text("Native result",style=MaterialTheme.typography.titleMedium)

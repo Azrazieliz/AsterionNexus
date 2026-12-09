@@ -133,8 +133,9 @@ internal object NexusNativeAcquisition {
      * activation reopens the signed source and the actual retained index;
      * interruption does not start a different population or job. */
     @Synchronized fun operation(c:Context,file:File,g:Grant,key:Uri,dependencies:List<Uri>,operation:String,
-                  signal:CancellationSignal):JSONObject{
+                  signal:CancellationSignal,materialization:NexusPrivateAcquiredCandidate.Authorization?=null):JSONObject{
         require(operation in setOf("start","advance","inspect","candidate","cancel"))
+        require(materialization==null||operation=="candidate")
         val target=file.canonicalFile
         require(target.parentFile==File(c.filesDir,"asterion-documents").canonicalFile&&target.isFile)
         signal.throwIfCanceled()
@@ -184,9 +185,18 @@ internal object NexusNativeAcquisition {
                                 partition?.let{NexusCorpusPartition.assertCurrent(c,it)}
                                 val result=JSONObject(runtime.request(q.toString()))
                                 partition?.let{NexusCorpusPartition.assertCurrent(c,it)}
+                                val native=if(materialization==null)null else result.getJSONObject("nativeCandidate")
                                 NexusAcquisitionReceipts.validate(result,operation,g.job,g.namespace,g.revision,
                                     g.request,g.bindings,g.pageSize,owner.pkg,owner.signer).also{validated->
                                         partition?.let{validated.put("hostPartitionAudit",it.receipt)}
+                                        if(materialization!=null){
+                                            val audit=checkNotNull(partition)
+                                            NexusCorpusPartition.assertCurrent(c,audit)
+                                            val candidate=NexusPrivateAcquiredCandidate.stage(c,runtime,g,materialization,
+                                                checkNotNull(native),validated,work,audit.receipt,signal)
+                                            NexusCorpusPartition.assertCurrent(c,audit)
+                                            validated.put("privateCandidate",candidate).put("candidateMaterialized",true)
+                                        }
                                     }
                             }finally{signal.setOnCancelListener(null)}
                         }
