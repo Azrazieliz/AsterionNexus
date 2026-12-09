@@ -3,7 +3,7 @@
   "recorded_date": "2026-12-09",
   "branch": "work/nexus-production-correction-20261206",
   "starting_checkpoint": "7b8e30bccc38824171794af904583e063e34c8f7",
-  "code_candidate": "b1f157fe16ea69fbeaefaeaa15474d76723e27b6",
+  "code_candidate": "3407d11d4c6bd117560a8aabf91d8b3397293ce9",
   "release_ready": false,
   "completion": false,
   "owner_accepted": false,
@@ -12493,11 +12493,11 @@
       "new_workflow_runs_observed": 0,
       "all_prior_branch_runs_completed": true,
       "validation_required_after_source_corrections": true,
-      "current_source_candidate": "b1f157fe16ea69fbeaefaeaa15474d76723e27b6",
+      "current_source_candidate": "3407d11d4c6bd117560a8aabf91d8b3397293ce9",
       "training_started": false,
       "corpus_acquisition_executed": false,
       "migration_executed": false,
-      "latest_workflow_observation_note": "Branch Actions query: historical specification validation success 48191998039, UI contract failure 48191997980 at 10acf7fac19e30de37bda92ae282e8fe6957b698; UI job 147921971402 failed on obsolete showStorage anchor, corrected by C155, not rerun. No C145–C155 build, test dispatch, deployment, actual acquisition/training or migration started in this continuation. C156–C162 source-only [skip ci] commits; no new execution initiated. Current workflow state checked separately. Subsequent connected-system source-only commits retained [skip ci]; no build/test dispatch, deployment, actual acquisition/training or migration invoked. Current native integration pin remains 1682607deec030a3fd6dbe8dabcad02765bf2fdc; this is not source or operational qualification. This continuation added seven substantive [skip ci] source commits; no new build, test dispatch, deployment, actual owner file operation, acquisition/training, or migration invoked. Rechecked WP09 head; unchanged. No source compilation or physical qualification claimed. This continuation added seven [skip ci] source commits covering archive hierarchy and exact publication destination identities. No build, test dispatch, deployment, actual archive extraction, cloud mutation, corpus acquisition, training or migration invoked. Existing upstream WP09 pin remains 1682607deec030a3fd6dbe8dabcad02765bf2fdc. No qualification asserted. This session added three substantive [skip ci] source commits. No build, product/test execution, CI dispatch, installation, provider mutation, corpus operation, acquisition/training, or migration was initiated. New branch workflow state was not independently rechecked in this session.",
+      "latest_workflow_observation_note": "Branch Actions query: historical specification validation success 48191998039, UI contract failure 48191997980 at 10acf7fac19e30de37bda92ae282e8fe6957b698; UI job 147921971402 failed on obsolete showStorage anchor, corrected by C155, not rerun. No C145–C155 build, test dispatch, deployment, actual acquisition/training or migration started in this continuation. C156–C162 source-only [skip ci] commits; no new execution initiated. Current workflow state checked separately. Subsequent connected-system source-only commits retained [skip ci]; no build/test dispatch, deployment, actual acquisition/training or migration invoked. Current native integration pin remains 1682607deec030a3fd6dbe8dabcad02765bf2fdc; this is not source or operational qualification. This continuation added seven substantive [skip ci] source commits; no new build, test dispatch, deployment, actual owner file operation, acquisition/training, or migration invoked. Rechecked WP09 head; unchanged. No source compilation or physical qualification claimed. This continuation added seven [skip ci] source commits covering archive hierarchy and exact publication destination identities. No build, test dispatch, deployment, actual archive extraction, cloud mutation, corpus acquisition, training or migration invoked. Existing upstream WP09 pin remains 1682607deec030a3fd6dbe8dabcad02765bf2fdc. No qualification asserted. This session added three substantive [skip ci] source commits. No build, product/test execution, CI dispatch, installation, provider mutation, corpus operation, acquisition/training, or migration was initiated. New branch workflow state was not independently rechecked in this session. Two additional substantive [skip ci] commits connect direct-folder filtering, sorting and page admission; no builds, test execution, CI dispatch, installation, external provider mutation, corpus operation or migration initiated. Workflow state not independently rechecked.",
       "non_build_checks_20261209": [
         {
           "scope": "C135 parent-only directory move delta SQL",
@@ -14182,7 +14182,9 @@
       "commits": [
         "999b09d7cf39091f3a98568e5c8406749cfa42ae",
         "154c5f3985eb7256898cfcf3df3839348572e6f9",
-        "b1f157fe16ea69fbeaefaeaa15474d76723e27b6"
+        "b1f157fe16ea69fbeaefaeaa15474d76723e27b6",
+        "7196ac95ed216170609edb75ef7842d26ad81f6c",
+        "3407d11d4c6bd117560a8aabf91d8b3397293ce9"
       ],
       "requirements": [
         "NX-020",
@@ -14199,16 +14201,19 @@
         "Keep revoked or unavailable cloud folder scope explicit, restore physical parent navigation and aggregate or selected account root without silently widening scope; preserve previous available-folder saveable state keys. Reconnect and return are actual existing navigation actions. Refresh retained SAF grants on resume and expose disconnected tree without falling back to another source.",
         "Restore exact file-version anchors across adaptive gallery, compact lists, folder/book grids, horizontal cover flow and vertical/two-column video browsing. Hold saved anchors through partial and failed enumeration, request normal next pages, discard only on authoritative listing completion; do not activate video preview during unresolved anchor recovery. Guard repeated device page requests against skipping offsets; reject duplicate nonadvancing pages.",
         "Retain loaded registered-original window on return from reader and refresh, distinguish incomplete enumeration and index failure, cancel stale result generations, maintain separate paging cursor and deduplicate loaded location rows. Apply SQL category results without a conflicting MIME-only secondary filter. Persist selected location plus SHA-256, require all selected versions loaded before edition assembly or single-file action; clear pre-version legacy selection rather than reinterpret it.",
-        "Encode observed provider object ID, byte extent and modified time in new selected cloud reader/player URIs when available, preserve legacy length-only URIs and historical registry identities. Carry metadata revision checks through actual range and streaming operations, live link renewal and media seeks, selected cloud verification and search/playback continuation. Require exact range extent and retain only successfully fetched blocks. No preliminary content hash, acquisition or ingest for ordinary reading."
+        "Encode observed provider object ID, byte extent and modified time in new selected cloud reader/player URIs when available, preserve legacy length-only URIs and historical registry identities. Carry metadata revision checks through actual range and streaming operations, live link renewal and media seeks, selected cloud verification and search/playback continuation. Require exact range extent and retain only successfully fetched blocks. No preliminary content hash, acquisition or ingest for ordinary reading.",
+        "Connect persisted physical-folder file-type filters and actual name/date/size ordering across device and cloud browsing. Preserve directories irrespective of selected file type. Explicit whole-folder sort enumerates direct-child metadata using existing authorized paging without hashing originals or indexing the whole Library; show provider order while incomplete, show pending state, permit cancellation, and use deterministic ties with unknown values last. Expose existing registered-original SQL category filtering through the registered Library menu.",
+        "Reject overlapping device and cloud metadata pages, duplicate identities within pages, and incomplete provider row admission before replacing retained browsing windows. Explicit retry refreshes the previously browsed provider window from the beginning. Publish cursor/boundary state only after page admission and serialize viewport/sort continuation."
       ],
       "regression_sources": [
         "app/src/test/java/com/asterion/nexus/NexusConnectedNavigationTest.kt",
         "app/src/test/java/com/asterion/nexus/NexusStableGalleryTest.kt",
         "app/src/test/java/com/asterion/nexus/NexusPagedAnchorPolicyTest.kt",
-        "app/src/test/java/com/asterion/nexus/FgCloudRevisionSelectionTest.java"
+        "app/src/test/java/com/asterion/nexus/FgCloudRevisionSelectionTest.java",
+        "app/src/test/java/com/asterion/nexus/NexusFolderViewPolicyTest.kt"
       ],
       "remaining": [
-        "New UI source, legacy saved-state migration and actual process death, orientation, gesture, large-library and all-screen behavior remain uncompiled and unqualified. Retained registry offset pagination is not an immutable snapshot across external concurrent changes; exact persistent order, all registered/physical layout switching and full all-source filtering/sorting remain open.",
+        "New UI source, legacy saved-state migration and actual process death, orientation, gesture, large-library and all-screen behavior remain uncompiled and unqualified. Metadata enumeration is not an immutable snapshot across external concurrent changes; overlapping page rejection detects some but not all concurrent mutations. Explicit direct-folder sorting can require enumeration of all direct-child metadata and retention in memory; scalable indexed and provider-native sorted paging and remaining all-source layout/filter/sort integration remain open.",
         "Provider metadata revision observation and exact HTTP extent are not proof of immutable CDN bytes. Historical or missing provider metadata remains length-only ordinary access; existing cryptographically verified registered-original operations still require their own proofs. Provider metadata fields, cache/seek/revocation and concurrent external replacement behavior need authorized qualification. Full TeraBox publication and zero-byte output support remain open.",
         "Other UI, discovery/acquisition, transfer and publication, all-source metadata/organization, specialist and native integration obligations are not closed. No MMD or upstream .asterion source changed in this subsystem."
       ],
