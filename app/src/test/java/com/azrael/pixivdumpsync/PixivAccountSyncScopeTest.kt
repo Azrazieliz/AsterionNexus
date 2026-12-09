@@ -4,6 +4,22 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class PixivAccountSyncScopeTest {
+    @Test fun staleWorkerCannotStopOrFinishNewLease(){
+        SyncControl.forceFinish()
+        try{
+            val first=checkNotNull(SyncControl.tryStartLease(SyncMode.BACKFILL,false,"101"))
+            SyncControl.finishLease(first,"done")
+            val next=checkNotNull(SyncControl.tryStartLease(SyncMode.LIVE,false,"202"))
+            SyncControl.stopLease(first)
+            SyncControl.finishLease(first,"stale")
+            assertTrue(SyncControl.snapshot().running)
+            assertFalse(SyncControl.snapshot().stopping)
+            assertFalse(SyncControl.completeOrContinueWithQueuedLive("stale",first))
+            assertTrue(SyncControl.snapshot().running)
+            SyncControl.finishLease(next,"done")
+            assertFalse(SyncControl.snapshot().running)
+        }finally{SyncControl.forceFinish()}
+    }
     @Test fun queuedLiveCannotCrossAccount() {
         SyncControl.forceFinish()
         try {

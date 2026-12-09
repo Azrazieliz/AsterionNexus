@@ -63,7 +63,7 @@ object AsterionAccountPanels {
             LinearLayout.LayoutParams(0,-2,1f).apply{leftMargin=ui.px(a,8)})
         add(a,p,row)
     }
-    internal fun pixivSync(a:Activity,mode:SyncMode,id:String?=null){
+    internal fun pixivSync(a:Activity,mode:SyncMode,id:String?=null,expectedOwner:String?=SessionStore.verifiedAccount(a)){
         if(!AppPower.enabled(a)){
             say(a,"Asterion is globally paused. Tap RESUME before Pixiv sync or backfill.")
             return
@@ -85,18 +85,21 @@ object AsterionAccountPanels {
             putExtra(SyncForegroundService.EXTRA_SELECTED_ONLY,id==null)
             if(id!=null)putExtra(SyncForegroundService.EXTRA_TARGET_ARTIST_ID,id)
         }
-        runCatching{a.startForegroundService(intent)}
+        runCatching{PixivForegroundAdmission.launch(a,intent,expectedOwner)}
             .onSuccess{say(a,if(id==null)
                 "Pixiv "+mode.name.lowercase()+" request sent to sync service"
                 else "Pixiv "+mode.name.lowercase()+" requested for artist "+id)}
             .onFailure{say(a,"Pixiv sync error: "+it.message)}
     }
-    data class PixivSnapshot(val page:AppDb.ArtistPage,val connected:Boolean,val summary:String)
+    data class PixivSnapshot(val page:AppDb.ArtistPage,val connected:Boolean,val summary:String,val owner:String?=null)
     class PixivPanelState(var accountExpanded:Boolean=false,var artistExpanded:String?=null,var feedExpanded:Boolean=false)
 
     fun readPixivSnapshot(c:android.content.Context):PixivSnapshot{
         val page=c.getSharedPreferences("asterion_pixiv_unified",0).getInt("artists_page",0)
-        return PixivSnapshot(AppDb(c).use{it.readArtistPage(page)},SessionStore.isLoggedIn(c),SessionStore.lastSyncSummary(c))
+        val owner=SessionStore.verifiedAccount(c)
+        val result=PixivSnapshot(AppDb(c,owner).use{it.readArtistPage(page)},owner!=null,SessionStore.lastSyncSummary(c),owner)
+        check(SessionStore.verifiedAccount(c)==owner){"Pixiv account changed during refresh"}
+        return result
     }
 
     /** A view owns its snapshot read, including legacy callers. Closing the
@@ -171,6 +174,11 @@ object AsterionAccountPanels {
               snapshot:PixivSnapshot,panelState:PixivPanelState){
         val artists=snapshot.page.rows
         val connected=snapshot.connected
+        val owner=snapshot.owner
+        fun currentOwner():String{
+            check(owner!=null&&SessionStore.verifiedAccount(a)==owner){"Pixiv account changed; refresh the panel"}
+            return owner
+        }
         val account=card(a,p)
         add(a,account,ui.text(a,"Pixiv",21f,ui.white,true),0)
         add(a,account,ui.text(a,if(connected)
@@ -178,7 +186,7 @@ object AsterionAccountPanels {
             else "Account disconnected · ${snapshot.page.total} saved artists",13f,ui.secondary),3)
         val primary=ui.row(a)
         primary.addView(ui.action(a,if(connected)"Sync new art" else "Connect Pixiv",true){
-            if(connected)pixivSync(a,SyncMode.LIVE) else a.startActivity(Intent(a,LoginActivity::class.java))
+            if(connected)pixivSync(a,SyncMode.LIVE,expectedOwner=owner) else a.startActivity(Intent(a,LoginActivity::class.java))
         },LinearLayout.LayoutParams(0,-2,1f))
         val options=ui.action(a,"Options",false){}
         primary.addView(options,LinearLayout.LayoutParams(-2,-2))
@@ -189,12 +197,14 @@ object AsterionAccountPanels {
         fun prepareAccountOptions(){
             if(!prepared){
                 switch(a,advanced,"Automatic Pixiv updates",SessionStore.autoSync(a)){
-                    SessionStore.setAutoSync(a,it)
-                    if(it)Scheduler.ensure(a) else Scheduler.cancel(a)
+                    if(owner!=null&&SessionStore.verifiedAccount(a)==owner){
+                        SessionStore.setAutoSync(a,it)
+                        if(it)Scheduler.ensure(a) else Scheduler.cancel(a)
+                    }else refresh()
                 }
                 pair(a,advanced,"Enable all artists","Disable all artists",
-                    {pixivWrite(a,p,refresh){ctx->AppDb(ctx).use{it.setAllSelected(true);it.setAllLiveEnabled(true)}}},
-                    {pixivWrite(a,p,refresh){ctx->AppDb(ctx).use{it.setAllSelected(false);it.setAllLiveEnabled(false)}}})
+                    {pixivWrite(a,p,refresh){ctx->AppDb(ctx,currentOwner()).use{it.setAllSelected(true);it.setAllLiveEnabled(true)}}},
+                    {pixivWrite(a,p,refresh){ctx->AppDb(ctx,currentOwner()).use{it.setAllSelected(false);it.setAllLiveEnabled(false)}}})
                 PixivUnifiedFeatures.controls(a,advanced,refresh)
                 prepared=true
             }
@@ -211,7 +221,7 @@ object AsterionAccountPanels {
                         if(ids.isEmpty())input.error="Enter a Pixiv artist ID or profile link"
                         else{
                             dialog.dismiss()
-                            pixivWrite(a,p,refresh){ctx->AppDb(ctx).use{db->ids.forEach{db.addArtist(it)}}}
+                            pixivWrite(a,p,refresh){ctx->AppDb(ctx,currentOwner()).use{db->ids.forEach{db.addArtist(it)}}}
                         }
                     }
                 }
@@ -219,7 +229,7 @@ object AsterionAccountPanels {
                 true
             }
             if(connected){
-                menu.menu.add("Backfill artists").setOnMenuItemClickListener{pixivSync(a,SyncMode.BACKFILL);true}
+                menu.menu.add("Backfill artists").setOnMenuItemClickListener{pixivSync(a,SyncMode.BACKFILL,expectedOwner=owner);true}
                 menu.menu.add("Manage account").setOnMenuItemClickListener{a.startActivity(Intent(a,LoginActivity::class.java));true}
             }
             menu.menu.add(if(panelState.accountExpanded)"Hide sync settings" else "Sync settings").setOnMenuItemClickListener{
@@ -296,11 +306,11 @@ object AsterionAccountPanels {
                 if(!artistActionsPrepared){
                     switch(a,artistActions,"Include in sync",artist.selected){
                         val selected=it
-                        pixivWrite(a,p,refresh){ctx->AppDb(ctx).use{db->db.setArtistSelected(artist.userId,selected)}}
+                        pixivWrite(a,p,refresh){ctx->AppDb(ctx,currentOwner().also{check(it==artist.pixivAccount)}).use{db->db.setArtistSelected(artist.userId,selected)}}
                     }
                     switch(a,artistActions,"Sync new works automatically",artist.liveEnabled){
                         val enabled=it
-                        pixivWrite(a,p,refresh){ctx->AppDb(ctx).use{db->db.setArtistLiveEnabled(artist.userId,enabled)}}
+                        pixivWrite(a,p,refresh){ctx->AppDb(ctx,currentOwner().also{check(it==artist.pixivAccount)}).use{db->db.setArtistLiveEnabled(artist.userId,enabled)}}
                     }
                     PixivUnifiedFeatures.artistExtras(a,artistActions,artist,refresh)
                     artistActionsPrepared=true
