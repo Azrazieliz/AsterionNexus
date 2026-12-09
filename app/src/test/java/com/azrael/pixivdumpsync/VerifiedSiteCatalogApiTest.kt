@@ -117,4 +117,21 @@ class VerifiedSiteCatalogApiTest {
         assertTrue(found.single().preview!!.endsWith("episode.webp"))
     }
 
+
+    @Test fun wordpressContinuationUsesRawCountAndActualTotal(){
+        assertEquals(3,VerifiedSiteCatalogApi.wordpressNext(2,10,4))
+        assertNull(VerifiedSiteCatalogApi.wordpressNext(10,10,30))
+        assertEquals(201,VerifiedSiteCatalogApi.wordpressNext(200,null,30))
+        assertThrows(IllegalArgumentException::class.java){VerifiedSiteCatalogApi.wordpressNext(11,10,1)}
+    }
+    @Test fun rootApiDoesNotReplaceSelectedProfileOrChangedQuery(){
+        val root=IndexedSource("https://hentaibros.net/","Test","HENTAI",true,null,0,null,0,"generic")
+        val cursor="https://hentaibros.net/wp-json/wp/v2/posts?per_page=30&page=3"
+        assertTrue(VerifiedSiteCatalogApi.supports(root))
+        assertTrue(VerifiedSiteCatalogApi.isContinuation(root,cursor))
+        assertFalse(VerifiedSiteCatalogApi.supports(root.copy(url="https://hentaibros.net/category/example/")))
+        assertFalse(VerifiedSiteCatalogApi.isContinuation(root,cursor.replace("per_page=30","per_page=10")))
+        assertFalse(VerifiedSiteCatalogApi.isContinuation(root,cursor.replace("https://hentaibros","https://www.hentaibros")))
+    }
+
 }

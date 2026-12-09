@@ -334,4 +334,15 @@ class SourceIndexTest {
         assertFalse(SourceIndexParser.autoOriginal(thumbnail))
     }
 
+
+    @Test fun strictHistoryDoesNotTreatInvalidContinuationAsCompletion(){
+        val base="https://example.org/catalog?page=2"
+        val same=Jsoup.parse("""<a rel="next" href="?page=2">Next</a>""",base)
+        assertThrows(IllegalStateException::class.java){SourceIndexParser.next(same,base,base,strict=true)}
+        val skipped=Jsoup.parse("""<div class="pagination"><a href="?page=4">4</a></div>""",base)
+        assertThrows(IllegalStateException::class.java){SourceIndexParser.next(skipped,base,base,strict=true)}
+        val next=Jsoup.parse("""<a rel="next" href="?page=3">Next</a>""",base)
+        assertEquals("https://example.org/catalog?page=3",SourceIndexParser.next(next,base,base,strict=true))
+    }
+
 }

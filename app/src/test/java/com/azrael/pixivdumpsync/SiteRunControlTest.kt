@@ -33,4 +33,18 @@ class SiteRunControlTest {
         assertNull(SiteRunControl.matchingSource(
             "https://example.org/","ADULT",sources))
     }
+
+    @Test fun creatorPathAndQueryAreNotLowercasedOrSubstituted(){
+        val selected=source("https://example.org/Creator/AbC?token=X")
+        val sibling=source("https://example.org/creator/abc?token=x")
+        assertEquals(selected,SiteRunControl.matchingSource(selected.url,"ADULT",listOf(sibling,selected)))
+        assertNull(SiteRunControl.matchingSource(selected.url,"ADULT",listOf(sibling)))
+        assertNull(SiteRunControl.matchingSource("https://example.org/","ADULT",listOf(selected)))
+    }
+    @Test fun retryDelayIsBoundedAndIncreases(){
+        assertEquals(60_000L,SiteRunControl.retryDelay(0))
+        assertTrue(SiteRunControl.retryDelay(3)>SiteRunControl.retryDelay(2))
+        assertTrue(SiteRunControl.retryDelay(Int.MAX_VALUE)<=6L*60*60_000)
+    }
+
 }
