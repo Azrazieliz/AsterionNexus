@@ -212,7 +212,7 @@ class NduCloudQueue(context: Context) :
             return accepted
         }finally{db.endTransaction()}
     }
-    @Synchronized fun completed(job:Job,proof:NduRemoteReceipt,allowCompletion:Boolean=true):Boolean {
+    @JvmOverloads @Synchronized fun completed(job:Job,proof:NduRemoteReceipt,allowCompletion:Boolean=true):Boolean {
         val suffix="/"+NduTeraboxClient.safeFileName(job.name)
         val pinned=readableDatabase.rawQuery("SELECT destination_folder FROM jobs WHERE category=? AND content_uri=? AND account_scope=? AND obligation_key=?",
             arrayOf(job.category,job.uri,job.accountScope,job.obligationKey)).use{c->if(c.moveToFirst()&&!c.isNull(0))c.getString(0)else null}

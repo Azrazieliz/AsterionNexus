@@ -614,7 +614,7 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
                     (restoredRevision!=null&&(deviceRevision==null||!restoredRevision.equals(deviceRevision.identity()))))
                     throw new IOException("Selected document revision changed");
             }else if((restoredRevision!=null&&!canonicalSha.equals(restoredRevision))||
-                (selected!=null&&!canonicalSha.equals(selected)))
+                (selected!=null&&!canonicalSha.equals(selected)&&!source.toString().equals(selected)))
                 throw new IOException("Selected original changed");
             String privateQuery=getIntent().getStringExtra("nexus_private_text_query");
             if(privateQuery!=null){

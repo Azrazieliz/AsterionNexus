@@ -138,6 +138,7 @@ internal object NexusDeviceTreeCopy {
                             check(kids.map{it.pick.name.lowercase(java.util.Locale.ROOT)}.distinct().size==kids.size){"Source folder contains colliding names"}
                             kids.asReversed().forEach{stack.add(it to outId)}
                         }else{
+                            var comparedOutput:NexusDeviceOrganization.Pick?=null
                             fun compare():Pair<Long,Boolean>{
                                 checkpoint(c,source,dest,stop)
                                 val before=output(c,dest,parent,doc.pick.name,outId,doc.pick.mime).pick
@@ -147,6 +148,7 @@ internal object NexusDeviceTreeCopy {
                                     }
                                 }
                                 check(O.document(c,source,doc.pick.id).pick==doc.pick&&output(c,dest,parent,doc.pick.name,outId,doc.pick.mime).pick==before){"Document changed during comparison"}
+                                comparedOutput=before
                                 return result
                             }
                             val (prefix,complete)=compare()
@@ -155,7 +157,7 @@ internal object NexusDeviceTreeCopy {
                                 check(created.flags and DocumentsContract.Document.FLAG_SUPPORTS_WRITE!=0){"Provider does not allow writing the new file"}
                                 row.put("state","WRITING");write(record,row)
                                 checkpoint(c,source,dest,stop)
-                                output(c,dest,parent,doc.pick.name,outId,doc.pick.mime)
+                                check(output(c,dest,parent,doc.pick.name,outId,doc.pick.mime).pick==comparedOutput){"Copy destination changed before writing"}
                                 (c.contentResolver.openInputStream(O.uri(source,doc.pick.id))?:error("Original bytes unavailable")).use{input->
                                     (c.contentResolver.openOutputStream(O.uri(dest,outId),"rwt")?:error("Copy output unavailable")).use{out->
                                         val buffer=ByteArray(256*1024);var count=0L
