@@ -3,12 +3,12 @@
   "recorded_date": "2026-12-09",
   "branch": "work/nexus-production-correction-20261206",
   "starting_checkpoint": "7b8e30bccc38824171794af904583e063e34c8f7",
-  "code_candidate": "3407d11d4c6bd117560a8aabf91d8b3397293ce9",
+  "code_candidate": "10ad740877df4b6dc399157d53094215bfb7287f",
   "release_ready": false,
   "completion": false,
   "owner_accepted": false,
   "authority": "Asterion_Nexus_Complete_Corrective_Roadmap.md; newest explicit owner directive controls",
-  "status_note": "Continued connected-system source implementation after C170 and the previous eight subsystem entries: revision-bound Office draft/prepared-copy recovery, continuous reader position recovery, exact-byte media output registration recovery and track selection, authorized device organization with reversible receipts, durable archive extraction and derivative publication recovery. Original 370 requirements and 170 historical corrective batches preserved. No requirement physically accepted or falsely closed. Source-only hold remains. Upstream WP09 unchanged at 1682607deec030a3fd6dbe8dabcad02765bf2fdc; native contracts outstanding in .asterion issue #2. Source closure and operational qualification not achieved. Continued the original archive extraction subsystem into actual ZIP64/RAR4 member streaming, exact authorized SAF hierarchy, independent member receipt recovery and account-and-folder-identity-bound TeraBox hierarchy preparation using the existing publication outbox. All original requirements and historical source changes retained; source-only hold remains, closure and qualification not achieved. Continued the connected UI, scope recovery and ordinary cloud read subsystem in three source-only commits, including paged identity restoration and observed provider-version-bound access. Original requirements and source history remain unchanged; complete source closure and physical acceptance remain false.",
+  "status_note": "Continued connected-system source implementation after C170 and the previous eight subsystem entries: revision-bound Office draft/prepared-copy recovery, continuous reader position recovery, exact-byte media output registration recovery and track selection, authorized device organization with reversible receipts, durable archive extraction and derivative publication recovery. Original 370 requirements and 170 historical corrective batches preserved. No requirement physically accepted or falsely closed. Source-only hold remains. Upstream WP09 unchanged at 1682607deec030a3fd6dbe8dabcad02765bf2fdc; native contracts outstanding in .asterion issue #2. Source closure and operational qualification not achieved. Continued the original archive extraction subsystem into actual ZIP64/RAR4 member streaming, exact authorized SAF hierarchy, independent member receipt recovery and account-and-folder-identity-bound TeraBox hierarchy preparation using the existing publication outbox. All original requirements and historical source changes retained; source-only hold remains, closure and qualification not achieved. Continued the connected UI, scope recovery and ordinary cloud read subsystem in three source-only commits, including paged identity restoration and observed provider-version-bound access. Original requirements and source history remain unchanged; complete source closure and physical acceptance remain false. Source-only connected search, native archive and publication follow-through recorded in the functional subsystem register. Source closure not asserted.",
   "source_registers": [
     {
       "path": "docs/nexus-execution-evidence-20261202.json",
@@ -12493,11 +12493,11 @@
       "new_workflow_runs_observed": 0,
       "all_prior_branch_runs_completed": true,
       "validation_required_after_source_corrections": true,
-      "current_source_candidate": "3407d11d4c6bd117560a8aabf91d8b3397293ce9",
+      "current_source_candidate": "10ad740877df4b6dc399157d53094215bfb7287f",
       "training_started": false,
       "corpus_acquisition_executed": false,
       "migration_executed": false,
-      "latest_workflow_observation_note": "Branch Actions query: historical specification validation success 48191998039, UI contract failure 48191997980 at 10acf7fac19e30de37bda92ae282e8fe6957b698; UI job 147921971402 failed on obsolete showStorage anchor, corrected by C155, not rerun. No C145–C155 build, test dispatch, deployment, actual acquisition/training or migration started in this continuation. C156–C162 source-only [skip ci] commits; no new execution initiated. Current workflow state checked separately. Subsequent connected-system source-only commits retained [skip ci]; no build/test dispatch, deployment, actual acquisition/training or migration invoked. Current native integration pin remains 1682607deec030a3fd6dbe8dabcad02765bf2fdc; this is not source or operational qualification. This continuation added seven substantive [skip ci] source commits; no new build, test dispatch, deployment, actual owner file operation, acquisition/training, or migration invoked. Rechecked WP09 head; unchanged. No source compilation or physical qualification claimed. This continuation added seven [skip ci] source commits covering archive hierarchy and exact publication destination identities. No build, test dispatch, deployment, actual archive extraction, cloud mutation, corpus acquisition, training or migration invoked. Existing upstream WP09 pin remains 1682607deec030a3fd6dbe8dabcad02765bf2fdc. No qualification asserted. This session added three substantive [skip ci] source commits. No build, product/test execution, CI dispatch, installation, provider mutation, corpus operation, acquisition/training, or migration was initiated. New branch workflow state was not independently rechecked in this session. Two additional substantive [skip ci] commits connect direct-folder filtering, sorting and page admission; no builds, test execution, CI dispatch, installation, external provider mutation, corpus operation or migration initiated. Workflow state not independently rechecked.",
+      "latest_workflow_observation_note": "Branch Actions query: historical specification validation success 48191998039, UI contract failure 48191997980 at 10acf7fac19e30de37bda92ae282e8fe6957b698; UI job 147921971402 failed on obsolete showStorage anchor, corrected by C155, not rerun. No C145–C155 build, test dispatch, deployment, actual acquisition/training or migration started in this continuation. C156–C162 source-only [skip ci] commits; no new execution initiated. Current workflow state checked separately. Subsequent connected-system source-only commits retained [skip ci]; no build/test dispatch, deployment, actual acquisition/training or migration invoked. Current native integration pin remains 1682607deec030a3fd6dbe8dabcad02765bf2fdc; this is not source or operational qualification. This continuation added seven substantive [skip ci] source commits; no new build, test dispatch, deployment, actual owner file operation, acquisition/training, or migration invoked. Rechecked WP09 head; unchanged. No source compilation or physical qualification claimed. This continuation added seven [skip ci] source commits covering archive hierarchy and exact publication destination identities. No build, test dispatch, deployment, actual archive extraction, cloud mutation, corpus acquisition, training or migration invoked. Existing upstream WP09 pin remains 1682607deec030a3fd6dbe8dabcad02765bf2fdc. No qualification asserted. This session added three substantive [skip ci] source commits. No build, product/test execution, CI dispatch, installation, provider mutation, corpus operation, acquisition/training, or migration was initiated. New branch workflow state was not independently rechecked in this session. Two additional substantive [skip ci] commits connect direct-folder filtering, sorting and page admission; no builds, test execution, CI dispatch, installation, external provider mutation, corpus operation or migration initiated. Workflow state not independently rechecked. This continuation added four substantive [skip ci] source commits covering simultaneous scoped search, RAR5/native RAR fallback, exact-folder staging and empty archive member publication. No build, test execution, CI dispatch, deployment, actual acquisition, provider mutation, archive extraction, corpus operation or migration initiated. Workflow state not independently rechecked.",
       "non_build_checks_20261209": [
         {
           "scope": "C135 parent-only directory move delta SQL",
@@ -14216,6 +14216,68 @@
         "New UI source, legacy saved-state migration and actual process death, orientation, gesture, large-library and all-screen behavior remain uncompiled and unqualified. Metadata enumeration is not an immutable snapshot across external concurrent changes; overlapping page rejection detects some but not all concurrent mutations. Explicit direct-folder sorting can require enumeration of all direct-child metadata and retention in memory; scalable indexed and provider-native sorted paging and remaining all-source layout/filter/sort integration remain open.",
         "Provider metadata revision observation and exact HTTP extent are not proof of immutable CDN bytes. Historical or missing provider metadata remains length-only ordinary access; existing cryptographically verified registered-original operations still require their own proofs. Provider metadata fields, cache/seek/revocation and concurrent external replacement behavior need authorized qualification. Full TeraBox publication and zero-byte output support remain open.",
         "Other UI, discovery/acquisition, transfer and publication, all-source metadata/organization, specialist and native integration obligations are not closed. No MMD or upstream .asterion source changed in this subsystem."
+      ],
+      "status": "partial_source_implementation_unverified"
+    },
+    {
+      "id": "SYS-FEDERATED-SEARCH-20261209",
+      "scope": "Integrated actual registered, book text, device SAF and independent cloud-account searches alongside explicit public provider search",
+      "commits": [
+        "7a01b64a9a52912aba98d0ee9d728d02fb037c19",
+        "680d08844021a983438dd29228928c6aa7fb4a36"
+      ],
+      "requirements": [
+        "nexus:SRCH-001",
+        "SRCH-001",
+        "nexus:IDX-001",
+        "NX-012",
+        "NX-045",
+        "NX-050"
+      ],
+      "implemented": [
+        "Active Compose search exposes Library, Public and Both scopes; default Library avoids public egress. Both launches independent private and public work, with separate result panes and independent source failure/retry/paging.",
+        "Query actual existing registered metadata, private book text, persisted SAF tree metadata and each authorized TeraBox account using existing adapters; retain exact selected location/version, validate SAF grants and metadata on open, route folders to the actual Library panes. Registered result URI uses exact catalogue row.",
+        "Persist submitted private query and selection scope; scanner lock and executor shutdown prevent obsolete concurrent device metadata work; distinguish partial index from complete results. Book text indexing now exposes paged SQL matches."
+      ],
+      "regression_sources": [
+        "app/src/test/java/com/asterion/nexus/NexusFederationPolicyTest.kt"
+      ],
+      "remaining": [
+        "Uncompiled; physical combined-search behavior, cross-source index mutation and process-death restoration, cancellation, privacy/no-egress, all-provider search coverage, exact selected book text anchoring and full result quality remain unqualified. Existing source adapters must still be individually completed where incomplete."
+      ],
+      "status": "partial_source_implementation_unverified"
+    },
+    {
+      "id": "SYS-RAR5-AND-FOLDER-PUBLICATION-20261209",
+      "scope": "Native RAR5 and extended RAR4 decoding, actual exact-folder staging admission, verified empty archive entries",
+      "commits": [
+        "cb0558a7294670ad0f3d0af1e5e7ed3ceab26249",
+        "680d08844021a983438dd29228928c6aa7fb4a36",
+        "10ad740877df4b6dc399157d53094215bfb7287f"
+      ],
+      "requirements": [
+        "NX-024",
+        "NX-051",
+        "nexus:REP-001",
+        "REP-001",
+        "nexus:CLOUD-027",
+        "CLOUD-027",
+        "D17",
+        "workflow:18"
+      ],
+      "implemented": [
+        "Pin Android libarchive 1.1.6 and connect native RAR5 decoding to actual extraction/session and CBR page rendering using bounded seekable sources. Existing regular RAR4 and ZIP/ZIP64 paths and their historical IDs remain; native-decoded members use the native decoder's integrity result and an independently SHA-256-verified staged member, with CRC sentinel where the API exposes no stored CRC.",
+        "Repair concrete positive-byte publication failure: old uploader accepted only nexus-<sha>- staging names, while the folder-bound outbox generates nexus-folder-<digest>. Shared deterministic stage-name policy now binds exact folder ID, original digest and final name; recheck folder/account before negotiation, remote writes and acknowledgement/finalization. Move callers can verify exact source and destination object identity, extent and observed MD5; do not overwrite unrelated final files.",
+        "Implement actual zero-payload provider precreate/finalize using the existing authenticated API, a separate per-empty-entry intent/binding/move/readback journal, exact empty SHA-256 verified from selected archive, zero bytes (no dummy output), original HTTP EOF verification and exact object revision/folder binding. Positive-length canonical registry/outbox remains intact. A provider rejection or missing actual readback remains incomplete, never counted as success."
+      ],
+      "regression_sources": [
+        "app/src/test/java/com/asterion/nexus/NexusNativeRarPolicyTest.java",
+        "app/src/test/java/com/azrael/pixivdumpsync/NduBoundUploadTest.kt"
+      ],
+      "remaining": [
+        "Native dependency, RAR5 and solid RAR4 decoding, archive integrity/format support and actual Android native loading uncompiled and unqualified. Encrypted/multipart and other archive formats still not closed.",
+        "TeraBox zero-chunk finalization and empty-object download are real implemented API calls but provider acceptance has not been demonstrated; external provider may reject empty objects. No file was actually created. Exact source/folder checks are not a provider atomic compare-and-swap; concurrent external mutation remains a risk. Publication rtype fail-on-collision semantics and complete readback/recovery require qualification.",
+        "General all-file operation, specialist editing, full discovery/acquisition/storage lifecycle and upstream native issue #2 remain incomplete."
       ],
       "status": "partial_source_implementation_unverified"
     }
