@@ -40,6 +40,10 @@ internal object NexusLibraryInventory {
         val prior=rows.getJSONObject(index)
         val oldId=prior.optString("inventoryId")
         require(oldId.isNotBlank()){"Resume the incomplete source request first"}
+        if(NexusCorpusInventory.retainedCatalogueCurrent(c,owner,oldId)){
+            NexusCorpusInventory.status(c,owner,oldId)
+            return
+        }
         val history=prior.optJSONArray("history")?:JSONArray()
         history.put(JSONObject().put("inventoryId",oldId).put("key",prior.getString("key")))
         rows.put(index,row(source).put("history",history))
@@ -57,7 +61,13 @@ internal object NexusLibraryInventory {
         val rows=run.getJSONArray("sources")
         for(i in 0 until rows.length()){
             val row=rows.getJSONObject(i)
-            if(row.has("inventoryId"))continue
+            if(row.has("inventoryId")){
+                // Recover a request retained before JobScheduler accepted it.
+                try{NexusCorpusInventory.status(c,owner,row.getString("inventoryId"));row.remove("error")}
+                catch(e:Exception){row.put("error",if(e is NexusCorpusProtocol.Denied)e.safeReason else "Source inventory unavailable")}
+                save(c,run)
+                continue
+            }
             try{
                 val actual=NexusCorpusInventory.begin(c,owner,JSONObject().put("collectionId",row.getString("collectionId"))
                     .put("purpose","library_read").put("inventoryKey",row.getString("key"))).getJSONObject("inventory")

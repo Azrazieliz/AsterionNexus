@@ -55,7 +55,7 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
         this(context,cloud,null,listener);
     }
     public FgTeraboxSearchIndex(Context context,FgTeraboxClient cloud,String scope,Listener listener) {
-        super(context.getApplicationContext(),"rounder-terabox-search-v1.db",null,13);
+        super(context.getApplicationContext(),"rounder-terabox-search-v1.db",null,14);
         this.cloud=cloud;
         this.context=context.getApplicationContext();
         this.boundScope=scope;
@@ -81,6 +81,19 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
         createRemovalTable(db);
         createReconciliationTables(db);
         createPreviewDeltaIndex(db);
+        createCorpusDeltaIndexes(db);
+    }
+    private static void createCorpusDeltaIndexes(SQLiteDatabase db){
+        db.execSQL("CREATE INDEX IF NOT EXISTS objects_corpus_delta ON objects(scope,generation,intake_revision,path) WHERE folder=0");
+        db.execSQL("CREATE INDEX IF NOT EXISTS removed_corpus_delta ON removed_objects(scope,generation,removal_revision,path)");
+        db.execSQL("CREATE TABLE catalogue_identity(id TEXT PRIMARY KEY)");
+        db.execSQL("INSERT INTO catalogue_identity VALUES(?)",new Object[]{java.util.UUID.randomUUID().toString()});
+    }
+    public String corpusCatalogueIdentity(){
+        try(Cursor row=getReadableDatabase().rawQuery("SELECT id FROM catalogue_identity",null)){
+            if(!row.moveToFirst())throw new IllegalStateException("Catalogue identity missing");
+            return row.getString(0);
+        }
     }
     private static void createPreviewDeltaIndex(SQLiteDatabase db){
         db.execSQL("CREATE INDEX IF NOT EXISTS objects_preview_delta ON objects(scope,generation,intake_revision,path) WHERE folder=0 AND size>0 AND kind IN ('image','video','book','comic','pdf','archive','document')");
@@ -166,6 +179,7 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
         if(oldVersion<11)createRemovalTable(db);
         if(oldVersion<12)createReconciliationTables(db);
         if(oldVersion<13)createPreviewDeltaIndex(db);
+        if(oldVersion<14)createCorpusDeltaIndexes(db);
     }
     private static final class State {
         int active,building;
@@ -738,6 +752,42 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
             }
             try(Cursor rows=db.rawQuery("SELECT path,name,size,modified,fs_id,checksum FROM objects WHERE scope=? AND generation=? AND folder=0 ORDER BY path COLLATE BINARY",args)){
                 consumer.copy(s.active,s.intakeRevision,s.completedAt,rows);
+            }
+            cloud.requireScope(scope);
+            db.setTransactionSuccessful();
+            return true;
+        }finally{db.endTransaction();}
+    }
+
+    /** Read actual all-modality additions/updates and archived removals from
+     * the same complete catalogue transaction. A generation or database
+     * identity change requires a new local metadata baseline. */
+    public interface CorpusCatalogueDeltaConsumer {
+        void copy(int generation,long revision,long completedAt,long population,Cursor changed,Cursor removed)throws Exception;
+    }
+    public boolean copyCorpusCatalogueDelta(String baseIdentity,int baseGeneration,long baseRevision,CorpusCatalogueDeltaConsumer consumer)throws Exception{
+        String scope=connectedScope();
+        if(scope.isEmpty())return false;
+        cloud.requireScope(scope);
+        SQLiteDatabase db=getReadableDatabase();
+        if(android.os.Build.VERSION.SDK_INT>=35)db.beginTransactionReadOnly();
+        else db.beginTransactionNonExclusive();
+        try{
+            State s=state(db,scope);
+            if(!baseIdentity.equals(corpusCatalogueIdentity())||baseGeneration<=0||s.active!=baseGeneration||s.building!=0||s.completedAt<=0||!s.error.isEmpty()||
+                baseRevision<0||baseRevision>s.intakeRevision)return false;
+            String[] args={scope,Integer.toString(s.active)};
+            try(Cursor invalid=db.rawQuery("SELECT 1 FROM objects WHERE scope=? AND generation=? AND folder=0 AND (fs_id<=0 OR size IS NULL OR size<0) LIMIT 1",args)){
+                if(invalid.moveToFirst())return false;
+            }
+            try(Cursor repeated=db.rawQuery("SELECT fs_id FROM objects WHERE scope=? AND generation=? AND folder=0 GROUP BY fs_id HAVING COUNT(*)>1 LIMIT 1",args)){
+                if(repeated.moveToFirst())return false;
+            }
+            long count=android.database.DatabaseUtils.longForQuery(db,"SELECT COUNT(*) FROM objects WHERE scope=? AND generation=? AND folder=0",args);
+            String[] delta={scope,Integer.toString(s.active),Long.toString(baseRevision),Long.toString(s.intakeRevision)};
+            try(Cursor changed=db.rawQuery("SELECT path,name,size,modified,fs_id,checksum FROM objects WHERE scope=? AND generation=? AND folder=0 AND intake_revision>? AND intake_revision<=? ORDER BY path COLLATE BINARY",delta);
+                Cursor removed=db.rawQuery("SELECT DISTINCT path FROM removed_objects WHERE scope=? AND generation=? AND removal_revision>? AND removal_revision<=? AND kind<>'folder' ORDER BY path COLLATE BINARY",delta)){
+                consumer.copy(s.active,s.intakeRevision,s.completedAt,count,changed,removed);
             }
             cloud.requireScope(scope);
             db.setTransactionSuccessful();

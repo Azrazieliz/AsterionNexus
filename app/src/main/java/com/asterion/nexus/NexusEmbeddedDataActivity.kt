@@ -176,6 +176,11 @@ class NexusEmbeddedDataActivity:ComponentActivity(){
                                 val counts=dimensions.getJSONObject(key)
                                 Text(key+": "+counts.keys().asSequence().joinToString(" · "){label->label+" "+counts.getLong(label)})
                             }
+                            actual.optJSONObject("delta")?.let{delta->
+                                Text("Retained catalogue changes: "+delta.getLong("added")+" added · "+
+                                    delta.getLong("updated")+" updated · "+delta.getLong("removed")+" removed · "+
+                                    delta.getLong("unchanged")+" unchanged")
+                            }
                             Text("Known distinct content in this source: "+actual.getLong("distinctKnownContentHashesWithinSource")+
                                 " · Locations with unresolved hash: "+actual.getLong("unknownContentHashLocations"))
                             if(inv.getString("state") in setOf("READY","FAILED"))TextButton(enabled=!busy,onClick={work{

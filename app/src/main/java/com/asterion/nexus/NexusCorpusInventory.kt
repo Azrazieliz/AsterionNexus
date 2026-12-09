@@ -32,7 +32,7 @@ internal object NexusCorpusInventory{
     private const val MAX_JOURNALS=64
     private const val PROVIDER_PAGE=100
     private val worker=AtomicBoolean(false)
-    private class Journal(c:Context):SQLiteOpenHelper(c,"nexus_corpus_inventory_v1.sqlite",null,7){
+    private class Journal(c:Context):SQLiteOpenHelper(c,"nexus_corpus_inventory_v1.sqlite",null,8){
         override fun onConfigure(db:SQLiteDatabase){db.setForeignKeyConstraintsEnabled(true)}
         override fun onCreate(db:SQLiteDatabase){
             db.execSQL("CREATE TABLE inventory(id TEXT PRIMARY KEY,pkg TEXT NOT NULL,signer TEXT NOT NULL,collection_id TEXT NOT NULL,purpose TEXT NOT NULL,operation_key TEXT NOT NULL,secret TEXT NOT NULL,created INTEGER NOT NULL,expires INTEGER NOT NULL,state TEXT NOT NULL,error TEXT NOT NULL DEFAULT '',next_ordinal INTEGER NOT NULL DEFAULT 0,UNIQUE(pkg,signer,operation_key))")
@@ -45,6 +45,11 @@ internal object NexusCorpusInventory{
             createCapture(db)
             createFactProgress(db)
             createFactFailures(db)
+            createDelta(db)
+        }
+        private fun createDelta(db:SQLiteDatabase){
+            db.execSQL("ALTER TABLE inventory_capture ADD COLUMN catalogue_identity TEXT NOT NULL DEFAULT ''")
+            db.execSQL("CREATE TABLE inventory_delta(inventory_id TEXT PRIMARY KEY REFERENCES inventory(id) ON DELETE CASCADE,baseline_id TEXT NOT NULL,baseline_revision INTEGER NOT NULL,added INTEGER NOT NULL,updated INTEGER NOT NULL,removed INTEGER NOT NULL,unchanged INTEGER NOT NULL)")
         }
         private fun createFactFailures(db:SQLiteDatabase){
             db.execSQL("CREATE TABLE fact_failures(inventory_id TEXT PRIMARY KEY REFERENCES inventory(id) ON DELETE CASCADE,attempts INTEGER NOT NULL,retry_at INTEGER NOT NULL,error TEXT NOT NULL)")
@@ -64,7 +69,7 @@ internal object NexusCorpusInventory{
             db.execSQL("CREATE INDEX inventory_facts_sha ON inventory_facts(inventory_id,sha)")
         }
         override fun onUpgrade(db:SQLiteDatabase,oldVersion:Int,newVersion:Int){
-            check(oldVersion in 1..6&&newVersion==7)
+            check(oldVersion in 1..7&&newVersion==8)
             if(oldVersion<3){
             if(oldVersion<2){
                 db.execSQL("ALTER TABLE inventory_entries ADD COLUMN display_name TEXT NOT NULL DEFAULT ''")
@@ -78,7 +83,8 @@ internal object NexusCorpusInventory{
             if(oldVersion<4)createFacts(db)
             if(oldVersion<5)createCapture(db)
             if(oldVersion<6)createFactProgress(db)
-            createFactFailures(db)
+            if(oldVersion<7)createFactFailures(db)
+            if(oldVersion<8)createDelta(db)
         }
     }
     private data class Inventory(val id:String,val pkg:String,val signer:String,val collection:String,val purpose:String,
@@ -541,8 +547,12 @@ internal object NexusCorpusInventory{
             if(it.moveToFirst())JSONObject().put("method",it.getString(0)).put("generation",it.getInt(1))
                 .put("revision",it.getLong(2)).put("catalogueCompletedAt",it.getLong(3))else null
         }
+        val delta=db.rawQuery("SELECT baseline_id,baseline_revision,added,updated,removed,unchanged FROM inventory_delta WHERE inventory_id=?",arrayOf(id)).use{
+            if(it.moveToFirst())JSONObject().put("baselineInventoryId",it.getString(0)).put("baselineCatalogueRevision",it.getLong(1))
+                .put("added",it.getLong(2)).put("updated",it.getLong(3)).put("removed",it.getLong(4)).put("unchanged",it.getLong(5))else null
+        }
         JSONObject().put("inventory",summary(i,s)).put("sourceKind",s.kind).put("dimensions",dimensions)
-            .put("capture",capture?:JSONObject().put("method","provider-enumeration"))
+            .put("capture",capture?:JSONObject().put("method","provider-enumeration")).put("delta",delta?:JSONObject.NULL)
             .put("factCount",count).put("factsCurrent",!pendingFacts).put("evidenceRevision",evidenceRevision)
             .put("assessmentFailure",failure?:JSONObject.NULL)
             .put("complete",i.state=="READY"&&count==i.count&&!pendingFacts)
@@ -606,6 +616,70 @@ internal object NexusCorpusInventory{
     /** Capture the existing complete search index in one consistent metadata
      * transaction. If no suitable retained catalogue exists, continue the
      * real provider traversal; never declare a partial index complete. */
+    /** Reuse a complete exact retained observation if its catalogue stamp
+     * has not advanced. This says nothing about unseen remote changes. */
+    fun retainedCatalogueCurrent(c:Context,p:NexusPartnerBridge.Partner,id:String):Boolean{
+        val pin=Journal(c).use{h->
+            val db=h.readableDatabase;val i=get(db,id);val s=scope(c,p,i)
+            if(i.state!="READY"||s.kind!="terabox")return false
+            val receipt=db.rawQuery("SELECT catalogue_identity,generation,revision FROM inventory_capture WHERE inventory_id=? AND method='retained-terabox-catalogue'",arrayOf(id)).use{
+                if(it.moveToFirst())Triple(it.getString(0),it.getInt(1),it.getLong(2)) else null
+            }?:return false
+            s.account to receipt
+        }
+        val client=FgTeraboxClient.forScope(c,pin.first)
+        return FgTeraboxSearchIndex(c,client,pin.first,null).use{
+            it.corpusCatalogueIdentity()==pin.second.first&&it.artworkCatalogComplete(pin.second.second,pin.second.third)
+        }
+    }
+    private fun captureDelta(c:Context,db:SQLiteDatabase,i:Inventory,s:NexusCorpusConsent.Scope,index:FgTeraboxSearchIndex,identity:String,stop:()->Boolean):Boolean{
+        val prior=db.rawQuery("""SELECT a.id,b.generation,b.revision FROM inventory a
+            JOIN inventory_capture b ON b.inventory_id=a.id WHERE a.id<>? AND a.pkg=? AND a.signer=? AND a.collection_id=?
+            AND a.purpose=? AND a.state='READY' AND b.method='retained-terabox-catalogue' AND b.catalogue_identity=?
+            ORDER BY b.revision DESC,a.created DESC LIMIT 1""",arrayOf(i.id,i.pkg,i.signer,i.collection,i.purpose,identity)).use{
+            if(it.moveToFirst())Triple(it.getString(0),it.getInt(1),it.getLong(2))else null
+        }?:return false
+        return index.copyCorpusCatalogueDelta(identity,prior.second,prior.third){generation,revision,completed,population,changed,removed->
+            NexusCatalogueDelta.stage(db)
+            try{
+                var staged=0L
+                val prefix="terabox:"+P.digest(s.account)+":"
+                db.compileStatement("INSERT INTO nexus_capture_changed VALUES(?,?,?,?,?,?,?,?,?)").use{insert->
+                    while(changed.moveToNext()){
+                        if(stop()||Thread.currentThread().isInterrupted)throw InterruptedIOException("Catalogue delta cancelled")
+                        val path=P.root(changed.getString(0));val name=changed.getString(1).takeIf{it.isNotBlank()}?:path.substringAfterLast('/')
+                        val bytes=changed.getLong(2);val modified=if(changed.isNull(3)||changed.getLong(3)<=0)-1L else FgCloudRevision.canonicalMillis(changed.getLong(3))/1000L
+                        val fsId=changed.getLong(4)
+                        val md5=if(changed.isNull(5))"" else changed.getString(5).lowercase(java.util.Locale.ROOT).takeIf{it.matches(Regex("^[0-9a-f]{32}$"))}.orEmpty()
+                        P.require(P.inside(s.root,path)&&fsId>0&&bytes>=0&&staged++<MAX_ENTRIES,"INTEGRITY","Invalid catalogue delta")
+                        val id=prefix+fsId;val mime=NexusRegistry.canonicalComicMime(name,FgTeraboxClient.mime(path))
+                        val rev=P.digest(id+":"+bytes+":"+md5+":"+modified+":"+path)
+                        insert.clearBindings();insert.bindString(1,id);insert.bindLong(2,fsId);insert.bindString(3,path)
+                        insert.bindLong(4,bytes);insert.bindString(5,md5);insert.bindString(6,mime)
+                        insert.bindString(7,rev);insert.bindString(8,name);insert.bindLong(9,modified)
+                        insert.executeInsert()
+                    }
+                }
+                db.compileStatement("INSERT INTO nexus_capture_removed VALUES(?)").use{insert->
+                    while(removed.moveToNext()){
+                        if(stop())throw InterruptedIOException("Catalogue delta cancelled")
+                        val path=P.root(removed.getString(0));P.require(P.inside(s.root,path),"INTEGRITY","Removal outside source")
+                        insert.clearBindings();insert.bindString(1,path);insert.executeInsert()
+                    }
+                }
+                P.require(c.filesDir.usableSpace>64L*1024*1024,"RESOURCE","Inventory metadata storage exhausted")
+                NexusCatalogueDelta.materialize(db,i.id,prior.first,population)
+                val counts=NexusCatalogueDelta.counts(db,i.id,prior.first)
+                if(stop())throw InterruptedIOException("Catalogue delta cancelled")
+                scope(c,partner(i),get(db,i.id))
+                db.execSQL("INSERT INTO inventory_capture VALUES(?,?,?,?,?,?)",arrayOf(i.id,"retained-terabox-catalogue",generation,revision,completed,identity))
+                db.execSQL("INSERT INTO inventory_delta VALUES(?,?,?,?,?,?,?)",arrayOf(i.id,prior.first,prior.third,
+                    counts.getLong("added"),counts.getLong("updated"),counts.getLong("removed"),counts.getLong("unchanged")))
+                db.execSQL("UPDATE folders SET complete=1 WHERE inventory_id=?",arrayOf(i.id))
+                db.execSQL("UPDATE inventory SET state='READY',next_ordinal=?,error='' WHERE id=?",arrayOf(population,i.id))
+            }finally{NexusCatalogueDelta.drop(db)}
+        }
+    }
     private fun captureCatalogue(c:Context,db:SQLiteDatabase,i:Inventory,s:NexusCorpusConsent.Scope,
                                  folder:Folder,stop:()->Boolean):Boolean{
         if(i.count!=0L||folder.page!=1||folder.path!="/"||s.root!="/")return false
@@ -615,7 +689,8 @@ internal object NexusCorpusInventory{
             try{
                 val current=get(db,i.id);scope(c,partner(i),current)
                 P.require(current.count==0L&&current.state in setOf("PENDING","SCANNING"),"STALE","Inventory capture already advanced")
-                val captured=index.copyCorpusCatalogue{generation,revision,completed,rows->
+                val identity=index.corpusCatalogueIdentity()
+                val captured=captureDelta(c,db,i,s,index,identity,stop)||index.copyCorpusCatalogue{generation,revision,completed,rows->
                     var ordinal=0L
                     val prefix="terabox:"+P.digest(s.account)+":"
                     db.compileStatement("INSERT INTO inventory_entries VALUES(?,?,?,?,?,?,?,?,?,?,?)").use{insert->
@@ -644,7 +719,7 @@ internal object NexusCorpusInventory{
                     }
                     P.require(!stop(),"REVOKED","Catalogue capture cancelled")
                     scope(c,partner(i),get(db,i.id))
-                    db.execSQL("INSERT INTO inventory_capture VALUES(?,?,?,?,?)",arrayOf(i.id,"retained-terabox-catalogue",generation,revision,completed))
+                    db.execSQL("INSERT INTO inventory_capture VALUES(?,?,?,?,?,?)",arrayOf(i.id,"retained-terabox-catalogue",generation,revision,completed,identity))
                     db.execSQL("UPDATE folders SET complete=1 WHERE inventory_id=?",arrayOf(i.id))
                     db.execSQL("UPDATE inventory SET state='READY',next_ordinal=?,error='' WHERE id=?",arrayOf(ordinal,i.id))
                 }
