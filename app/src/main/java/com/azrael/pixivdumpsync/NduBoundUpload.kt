@@ -23,6 +23,18 @@ internal object NduBoundUpload {
             require(parts.isNotEmpty()&&parts.size<=1024&&parts.sumOf{it.bytes.toLong()}==bytes)
         }
     }
+    internal fun folderStageName(folderId:Long,sha:String,finalName:String):String{
+        require(folderId>0&&sha.matches(Regex("[0-9a-f]{64}")))
+        require(NduTeraboxClient.safeFileName(finalName)==finalName)
+        return "nexus-folder-"+hex(MessageDigest.getInstance("SHA-256")
+            .digest((folderId.toString()+"\n"+sha+"\n"+finalName).toByteArray(Charsets.UTF_8)))
+    }
+    internal fun requireStageName(name:String,sha:String,folderId:Long?,finalName:String?){
+        require(if(folderId==null)name.startsWith("nexus-"+sha+"-") else
+            finalName!=null&&name==folderStageName(folderId,sha,finalName)){
+            "Exact content-addressed staging path required"
+        }
+    }
     fun hex(raw:ByteArray)=raw.joinToString(""){"%02x".format(Locale.ROOT,it.toInt() and 255)}
     fun active(stop:()->Boolean){
         if(stop()||Thread.currentThread().isInterrupted)throw InterruptedIOException("Cloud publication interrupted")

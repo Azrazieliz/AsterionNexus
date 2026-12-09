@@ -530,8 +530,7 @@ object NexusCloudPublication {
         }
     }
     internal fun pinnedStageName(folderId:Long,sha:String,name:String):String{
-        require(folderId>0&&NexusCorpusProtocol.sha.matches(sha))
-        return "nexus-folder-"+NexusOriginalStore.sourceKey(folderId.toString()+"\n"+sha+"\n"+name)
+        return com.azrael.pixivdumpsync.NduBoundUpload.folderStageName(folderId,sha,name)
     }
     private fun publishRegisteredLocked(context:Context,client:NduTeraboxClient,uri:Uri,name:String,folder:String,
                 account:NduSettings.UploadAccount,stop:()->Boolean,progress:(Long,Long)->Unit,destinationFolderId:Long?):NduRemoteReceipt{
@@ -587,7 +586,8 @@ object NexusCloudPublication {
         val stageName=destinationFolderId?.let{pinnedStageName(it,sha,safeName)}?:("nexus-"+sha+"-"+safeName.takeLast(100))
         folderCheck()
         val staged=legacy?:client.verifyPinned(plan,stageName,folder,stop)
-            ?:run{folderCheck();client.uploadPinned(context,uri,stageName,folder,account.scope,plan,stop,progress)}
+            ?:run{folderCheck();client.uploadPinned(context,uri,stageName,folder,account.scope,plan,stop,progress,
+                destinationFolderId,safeName,::folderCheck)}
         check(staged.size==item.length&&staged.fsId>0&&staged.hashVerified&&staged.remoteMd5.equals(plan.md5,true)){"Remote staging identity/length mismatch"}
         // A provider MD5 receipt cannot admit a move of unproven bytes.
         verifyRemoteBytes(context,cloud,browserScope,staged,plan,stop)
@@ -619,7 +619,11 @@ object NexusCloudPublication {
             cloud.requireScope(scope)
             folderCheck()
         }
-        return reconcileMove({client.verifyPinned(plan,name,folder,stop)},{
+        return reconcileMove({
+            client.verifyPinned(plan,name,folder,stop)?.also{
+                check(it.fsId==staged.fsId){"A different remote object occupies the publication destination"}
+            }
+        },{
             active()
             val current=client.verifyPinned(plan,staged.path.substringAfterLast('/'),
                 staged.path.substringBeforeLast('/').ifEmpty{"/"},stop)
@@ -627,7 +631,7 @@ object NexusCloudPublication {
                 current.size==plan.bytes&&current.remoteMd5.equals(plan.md5,true)){
                 "Verified staging identity changed before move"
             }
-            active();cloud.moveFileChecked(staged.path,folder,name,plan.bytes)
+            active();cloud.moveFileChecked(staged.path,folder,name,plan.bytes,staged.fsId,plan.md5)
         },::active)
     }
     /** Provider MD5 is a transfer receipt, not full SHA-256 evidence.

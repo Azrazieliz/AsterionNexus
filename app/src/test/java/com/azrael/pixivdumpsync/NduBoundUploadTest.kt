@@ -70,4 +70,16 @@ class NduBoundUploadTest {
         assertTrue(runCatching{NduBoundUpload.scan(ByteArrayInputStream(bytes),6,3,{true})}.isFailure)
         assertTrue(runCatching{NduBoundUpload.scan(ByteArrayInputStream(bytes),6,3,{false},"0".repeat(64))}.isFailure)
     }
+    @org.junit.Test fun folderPinnedUploadUsesTheSameExactStageAsPublication(){
+        val sha="a".repeat(64)
+        val name=NduBoundUpload.folderStageName(42L,sha,"chapter.jpg")
+        org.junit.Assert.assertEquals(name,com.asterion.nexus.NexusCloudPublication.pinnedStageName(42L,sha,"chapter.jpg"))
+        NduBoundUpload.requireStageName(name,sha,42L,"chapter.jpg")
+        org.junit.Assert.assertThrows(IllegalArgumentException::class.java){
+            NduBoundUpload.requireStageName(name,sha,43L,"chapter.jpg")
+        }
+        org.junit.Assert.assertThrows(IllegalArgumentException::class.java){
+            NduBoundUpload.requireStageName(name,sha,42L,"different.jpg")
+        }
+    }
 }

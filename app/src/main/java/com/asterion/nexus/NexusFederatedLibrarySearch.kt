@@ -37,7 +37,7 @@ internal object NexusFederationPolicy {
 }
 private data class LibraryHit(
     val key:String,val name:String,val mime:String,val bytes:Long,val modified:Long,
-    val detail:String,val open:suspend ()->Unit
+    val detail:String,val folder:Boolean=false,val open:suspend ()->Unit
 )
 
 private class LocalSearchPages(private val taskScope:CoroutineScope,
@@ -126,7 +126,7 @@ private class DeviceSearchPages(private val context:Context,val root:Uri,
                     val size=row.optLong("size",-1)
                     val modified=row.optLong("modified",0)
                     val folder=row.optBoolean("folder")
-                    LibraryHit(uri.toString()+":"+modified+":"+size,name,mime,size,modified,row.optString("searchPath")){
+                    LibraryHit(uri.toString()+":"+modified+":"+size,name,mime,size,modified,row.optString("searchPath"),folder=folder){
                         val exact=runInterruptible(Dispatchers.IO){
                             require(root in NexusSourceRegistry(context).roots()){"Folder access revoked"}
                             val fields=arrayOf(DocumentsContract.Document.COLUMN_DOCUMENT_ID,DocumentsContract.Document.COLUMN_MIME_TYPE,
@@ -207,7 +207,7 @@ internal fun NexusFederatedLibraryResults(query:String,onOpen:(Uri,String,String
                     val uri=runInterruptible(Dispatchers.IO){
                         val current=NexusRegistry(context).findLocation(item.locationId,item.sha256)
                         check(current!=null){"Selected registered location changed"}
-                        NexusLibraryProvider.uriFor(context,item.sha256)
+                        NexusLibraryProvider.uriForItem(context,current)
                     }
                     open(uri,item.mime,item.displayName,-1)
                 }
@@ -249,7 +249,7 @@ internal fun NexusFederatedLibraryResults(query:String,onOpen:(Uri,String,String
             finally{opening=false}
         }
     }
-    fun cloudHit(match:FolderMatch)=LibraryHit("cloud:"+match.version,match.name,match.mime,match.size,match.modified,match.parent){
+    fun cloudHit(match:FolderMatch)=LibraryHit("cloud:"+match.version,match.name,match.mime,match.size,match.modified,match.parent,folder=match.directory){
         runInterruptible(Dispatchers.IO){FgTeraboxClient.forScope(context,match.account.scope).requireScope(match.account.scope)}
         if(match.directory)folder(null,match.account.scope,match.path)
         else open(match.uri,match.mime,match.name,-1)
@@ -280,7 +280,7 @@ internal fun NexusFederatedLibraryResults(query:String,onOpen:(Uri,String,String
                     }
                 }
                 items(hits,key={id+":"+it.key}){hit->
-                    NexusCompactFileRow(hit.name,hit.mime,hit.bytes,hit.modified,account=hit.detail,onOpen={choose(hit)})
+                    NexusCompactFileRow(hit.name,hit.mime,hit.bytes,hit.modified,account=hit.detail,folder=hit.folder,onOpen={choose(hit)})
                 }
                 if(more)item(key="more:"+id){TextButton(enabled=!busy,onClick=loadMore){Text("More "+label+" results")}}
             }

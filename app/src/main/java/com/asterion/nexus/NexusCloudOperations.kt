@@ -157,7 +157,7 @@ object NexusCloudOperations {
             }
             entry=state(context,entry,"REQUESTED")
             registry.job(job,"RECEIVING",0,null)
-            client.moveFileChecked(current.path,destination.substringBeforeLast('/').ifEmpty{"/"},destination.substringAfterLast('/'),current.bytes)
+            client.moveFileChecked(current.path,destination.substringBeforeLast('/').ifEmpty{"/"},destination.substringAfterLast('/'),current.bytes,current.fsId,current.md5)
             return reconcileInternal(context,entry,false)
         }catch(e:Exception){
             registry.job(job,"FAILED",0,e.javaClass.simpleName)
@@ -228,7 +228,7 @@ object NexusCloudOperations {
 
         entry=state(context,entry,"UNDO_REQUESTED")
         try{
-            client.moveFileChecked(current.path,previous.substringBeforeLast('/').ifEmpty{"/"},previous.substringAfterLast('/'),current.bytes)
+            client.moveFileChecked(current.path,previous.substringBeforeLast('/').ifEmpty{"/"},previous.substringAfterLast('/'),current.bytes,current.fsId,current.md5)
             return reconcileInternal(context,entry,true)
         }catch(e:Exception){return state(context,entry,"UNDO_UNKNOWN",e.javaClass.simpleName)}
     }

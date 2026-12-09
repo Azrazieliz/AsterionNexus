@@ -554,6 +554,10 @@ public final class FgTeraboxClient {
     /** Fail-closed server-side move with source and destination verification. */
     public void moveFileChecked(String source,String directory,String name,
                                 long expectedSize)throws Exception {
+        moveFileChecked(source,directory,name,expectedSize,0L,"");
+    }
+    public void moveFileChecked(String source,String directory,String name,
+                                long expectedSize,long expectedId,String expectedMd5)throws Exception {
         String from=safePath(source),dest=safePath(directory);
         String target=dest.equals("/")?"/"+name:dest+"/"+name;
         if(from.equals("/")||name==null||
@@ -561,6 +565,10 @@ public final class FgTeraboxClient {
             name.equals(".")||name.equals("..")||
             from.equals(target))
             throw new IllegalArgumentException("Invalid move");
+        String scope=metadataScope();
+        if(!scope.isEmpty())requireScope(scope);
+        if(expectedId>0)requireMovedIdentity(fileDetails(from),from,expectedSize,expectedId,expectedMd5);
+        if(!scope.isEmpty())requireScope(scope);
         JSONArray files=new JSONArray();
         files.put(new JSONObject().put("path",from).put("dest",dest)
             .put("newname",name));
@@ -576,6 +584,14 @@ public final class FgTeraboxClient {
         long remoteSize=readBack.optLong("size",-1);
         if(expectedSize>=0&&remoteSize!=expectedSize)
             throw new IOException("Move response unverified: destination size");
+        if(expectedId>0)requireMovedIdentity(readBack,target,expectedSize,expectedId,expectedMd5);
+        if(!scope.isEmpty())requireScope(scope);
+    }
+    private static void requireMovedIdentity(JSONObject row,String path,long size,long id,String md5)throws IOException{
+        if(!path.equals(row.optString("path"))||row.optInt("isdir",-1)!=0||
+            row.optLong("fs_id",-1)!=id||row.optLong("size",-1)!=size||
+            (md5!=null&&!md5.isEmpty()&&!md5.equalsIgnoreCase(row.optString("md5"))))
+            throw new IOException("Selected remote object changed or could not be verified");
     }
 
 

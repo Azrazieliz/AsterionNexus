@@ -233,11 +233,12 @@ class NduTeraboxClient(private val ndus: String,
         uploadInternal(context,uri,fileName,categoryPath,false,cancelled,progress)
     internal fun uploadPinned(context:Context,uri:Uri,fileName:String,categoryPath:String,
                               account:String,plan:NduBoundUpload.Plan,cancelled:()->Boolean,
-                              progress:(Long,Long)->Unit):NduRemoteReceipt{
+                              progress:(Long,Long)->Unit,destinationFolderId:Long?=null,
+                              finalName:String?=null,destinationCheck:()->Unit={}):NduRemoteReceipt{
         val name=safeFileName(fileName);val folder=NduSettings.validateDirectory(categoryPath)
-        require(name.startsWith("nexus-"+plan.sha256+"-")){"Exact content-addressed staging path required"}
+        NduBoundUpload.requireStageName(name,plan.sha256,destinationFolderId,finalName)
         return NduBoundUpload.Session.open(context,account,canonicalHost,folder+"/"+name,plan).use{session->
-            transfer(context,uri,name,folder,plan,session,cancelled,progress)
+            transfer(context,uri,name,folder,plan,session,cancelled,progress,destinationCheck)
         }
     }
     private fun uploadInternal(context:Context,uri:Uri,fileName:String,categoryPath:String,
@@ -249,18 +250,20 @@ class NduTeraboxClient(private val ndus: String,
         return transfer(context,uri,name,folder,plan,null,cancelled,progress)
     }
     private fun transfer(context:Context,uri:Uri,name:String,folder:String,plan:NduBoundUpload.Plan,
-                         session:NduBoundUpload.Session?,cancelled:()->Boolean,progress:(Long,Long)->Unit):NduRemoteReceipt{
+                         session:NduBoundUpload.Session?,cancelled:()->Boolean,progress:(Long,Long)->Unit,
+                         destinationCheck:()->Unit={}):NduRemoteReceipt{
         val path="$folder/$name";val size=plan.bytes
-        fun active()=NduBoundUpload.active(cancelled)
+        fun active(){NduBoundUpload.active(cancelled);destinationCheck();NduBoundUpload.active(cancelled)}
         fun complete():NduRemoteReceipt{
+            active()
             val proof=confirmRemote(path,size,plan.md5,true,cancelled)
                 ?:throw java.io.IOException("TeraBox has not verified the exact uploaded bytes")
-            session?.clear();progress(size,size);return proof
+            active();session?.clear();progress(size,size);return proof
         }
         active()
         // Only a matching read-after-write final receipt can complete a
         // recovered session, including death after /api/create.
-        verifyPinned(plan,name,folder,cancelled)?.let{session?.clear();progress(size,size);return it}
+        verifyPinned(plan,name,folder,cancelled)?.let{active();session?.clear();progress(size,size);return it}
         fun negotiate():JSONObject{
             // Preserve the established provider negotiation. A new upload ID
             // does not inherit the acknowledgements of an older ID.
@@ -305,8 +308,8 @@ class NduTeraboxClient(private val ndus: String,
                         val cache=session?.partFile()?:File.createTempFile("asterion-cloud-part-",".tmp",context.cacheDir)
                         try{
                             FileOutputStream(cache).buffered().use{output->NduBoundUpload.copyPart(stream,output,part,cancelled)}
-                            uploadChunk(host,path,id,index,name,cache,part.md5,cancelled)
-                            session?.acknowledged(index,part.md5)
+                            active();uploadChunk(host,path,id,index,name,cache,part.md5,cancelled)
+                            active();session?.acknowledged(index,part.md5)
                         }finally{cache.delete()}
                     }
                     uploaded+=part.bytes;progress(uploaded,size)
@@ -317,9 +320,9 @@ class NduTeraboxClient(private val ndus: String,
             // A concurrent publication may have populated the stage while
             // parts were in flight. Accept exact bytes only; do not finalize
             // across a conflict or an unconfirmed metadata response.
-            verifyPinned(plan,name,folder,cancelled)?.let{session?.clear();progress(size,size);return it}
+            verifyPinned(plan,name,folder,cancelled)?.let{active();session?.clear();progress(size,size);return it}
             active()
-            val finalized=request("/api/create","POST",mapOf("isdir" to "0","rtype" to "1"),mapOf(
+            val finalized=request("/api/create","POST",mapOf("isdir" to "0","rtype" to "0"),mapOf(
                 "path" to path,"size" to size.toString(),"uploadid" to id,"target_path" to folder,
                 "block_list" to JSONArray(plan.parts.map{it.md5}).toString(),
                 "local_mtime" to (System.currentTimeMillis()/1000).toString()))
@@ -332,7 +335,7 @@ class NduTeraboxClient(private val ndus: String,
             val verified=try{verifyPinned(plan,name,folder,cancelled)}catch(probe:Exception){
                 e.addSuppressed(probe);throw e
             }
-            if(verified!=null){session?.clear();progress(size,size);return verified}
+            if(verified!=null){active();session?.clear();progress(size,size);return verified}
             if(!recovered||session==null||!session.canReplace(e.step,e.code))throw e
             // Do not guess whether this rejection is expiry, quota or a
             // different provider condition. Renew at most once in this call,
@@ -342,11 +345,11 @@ class NduTeraboxClient(private val ndus: String,
                     NduBoundUpload.verifyStream(it,plan,cancelled)
                 }?:throw java.io.IOException("Cannot reopen original for upload recovery")
                 active();connect();active()
-                verifyPinned(plan,name,folder,cancelled)?.let{session.clear();progress(size,size);return it}
+                verifyPinned(plan,name,folder,cancelled)?.let{active();session.clear();progress(size,size);return it}
                 val pre=negotiate()
                 if(pre.opt("return_type")?.toString()=="2")return complete()
                 val next=negotiatedId(pre)
-                verifyPinned(plan,name,folder,cancelled)?.let{session.clear();progress(size,size);return it}
+                verifyPinned(plan,name,folder,cancelled)?.let{active();session.clear();progress(size,size);return it}
                 if(next==id)throw java.io.IOException("Provider did not issue a distinct replacement upload ID")
                 active();session.replaceRejected(id,next,e.step,e.code)
                 uploadId=next;recovered=false
