@@ -18,13 +18,52 @@ internal class NexusNativeRecognitionReview(private val namespace:String,private
     }
     data class Page<T>(val items:List<T>,val next:Long?)
     data class Task(val id:String,val label:String)
-    data class Output(val task:Task,val witness:JSONObject,val id:String,val source:JSONObject)
+    data class Output(val task:Task,val witness:JSONObject,val id:String,val source:JSONObject,val reinspection:JSONObject?=null)
     data class Subject(val index:Long,val offer:JSONObject)
     data class Subjects(val reading:Int,val readingCount:Int,val page:Page<Subject>)
     data class Decision(val output:Output,val reading:Int,val subject:Subject,val index:Int?,val value:JSONObject?)
     data class Candidate(val index:Int,val pageIndex:Int?,val descriptor:JSONObject?,val row:JSONObject)
+    data class Scope(val kind:String,val family:String?=null){
+        init{require(kind in setOf("region","hypothesis","attribute")&&((kind=="attribute")==!family.isNullOrBlank()))}
+        fun requireSubject(subject:Subject){
+            if(kind=="hypothesis")require(subject.offer.getBoolean("hasDecision")){"No retained identity decision"}
+            if(kind=="attribute"){
+                val families=subject.offer.getJSONArray("families")
+                require((0 until families.length()).any{families.getString(it)==family}){"No such retained observation family"}
+            }
+        }
+        fun label()=if(family==null)kind else "$kind · $family"
+    }
+    data class Comparison(val baseline:Decision,val scope:Scope,val alternative:Output,val reading:Int,
+                          val proof:JSONObject,val reinspection:JSONObject?)
     companion object{
         private val hex=Regex("[0-9a-f]{64}")
+        internal val correctionChoices=setOf("propose-protected-correction","reject-protected-correction","abstain-protected-correction")
+        internal fun validateComparison(proof:JSONObject,namespace:String,revision:String,
+                                        objectId:String,reading:Int,subject:String,scope:Scope,
+                                        alternativeId:String,alternativeReading:Int,newInference:Boolean){
+            require(proof.getString("schema")=="asterion.retained-recognition-correction/1"&&
+                proof.getString("namespace")==namespace&&proof.getString("revision")==revision&&
+                proof.getString("object")==objectId&&proof.getInt("reading")==reading&&
+                proof.getString("alternativeObject")==alternativeId&&proof.getInt("alternativeReading")==alternativeReading&&
+                proof.getString("subject")==subject&&proof.getString("kind")==scope.kind&&
+                (if(scope.family==null)proof.isNull("family") else proof.getString("family")==scope.family)&&
+                proof.has("before")&&!proof.isNull("before")&&proof.has("after")&&!proof.isNull("after")){
+                "Native correction scope changed"
+            }
+            val selection=proof.getJSONObject("selection")
+            val v=proof.getJSONObject("verification")
+            require(selection.getString("namespace")==namespace&&selection.getString("revision")==revision&&
+                selection.getString("object")==alternativeId&&selection.getString("nativePath").isNotBlank()&&
+                v.getString("sourceEvidence")=="exact"&&v.getString("unselectedSemanticFields")=="exact"&&
+                v.getString("rawProposals")=="separately-retained"&&v.get("canonicalPublication")==false&&
+                v.get("newInference")==newInference&&v.getString("independentAcceptance")=="pending"&&
+                v.getLong("actualSemanticChanges")>0&&v.getLong("protectedFieldsCompared")>0&&
+                v.getLong("selectedProjectionsCompared")>0&&v.getLong("verifiedActualEvidencePages")>=0&&
+                v.get("pageTransportIdentityIsNotSemanticEquality")==true){
+                "Native protected comparison was not established"
+            }
+        }
         private fun canonical(v:Any?):String=when(v){
             null,JSONObject.NULL->"null"
             is JSONObject->v.keys().asSequence().sorted().joinToString(",","{","}"){JSONObject.quote(it)+":"+canonical(v.get(it))}
@@ -95,7 +134,7 @@ internal class NexusNativeRecognitionReview(private val namespace:String,private
             if(!seen.add(id))continue
             if(pointer(id,"/payload/role")!="executable.results"||pointer(id,"/payload/canonical_write")!=false)continue
             val source=pointer(id,"/payload/source") as? JSONObject?:continue
-            if(sourceMatches(source,original))found.add(Output(task,w,id,source))
+            if(sourceMatches(source,original))found.add(Output(task,w,id,source,result.optJSONObject("recognitionCorrection")))
         }
         return found
     }
@@ -145,19 +184,119 @@ internal class NexusNativeRecognitionReview(private val namespace:String,private
         }
         return (0 until rows.length()).map{Candidate(it,page,descriptor,rows.getJSONObject(it))}
     }
+    private fun exactOutput(prior:Output,original:Original):Output{
+        val actual=outputs(prior.task,original).singleOrNull{it.id==prior.id}?:error("Exact original-bound native result unavailable")
+        require(digest(actual.witness)==digest(prior.witness)&&digest(actual.source)==digest(prior.source)){"Native checkpoint or original changed"}
+        return actual
+    }
+    private fun exactDecision(prior:Decision,original:Original):Decision{
+        val output=exactOutput(prior.output,original)
+        val current=subjects(output,prior.reading,prior.subject.index).page.items.firstOrNull()?:error("Native subject unavailable")
+        require(current.index==prior.subject.index&&digest(current.offer)==digest(prior.subject.offer)){"Native subject changed"}
+        val fresh=decision(output,prior.reading,current)
+        require(fresh.index==prior.index&&digest(fresh.value)==digest(prior.value)){"Native decision changed"}
+        return fresh
+    }
+    /** Both results are recovered from their actual completed native task
+     * checkpoints. Native compares all protected semantic fields and actual
+     * evidence pages; the host never constructs a correction certificate. */
+    fun compare(original:Original,baseline:Decision,scope:Scope,alternative:Output,reading:Int):Comparison{
+        require(reading>=0)
+        val first=exactDecision(baseline,original)
+        scope.requireSubject(first.subject)
+        val second=exactOutput(alternative,original)
+        require(first.output.id!=second.id||first.reading!=reading){"Choose a distinct retained alternative"}
+        val subject=first.subject.offer.getString("subject")
+        val proof=call("nativeRecognitionCorrection","compare"){
+            put("object",first.output.id);put("reading",first.reading);put("subject",subject)
+            put("kind",scope.kind);scope.family?.let{put("family",it)}
+            put("alternativeObject",second.id);put("alternativeReading",reading)
+        }
+        validateComparison(proof,namespace,revision,first.output.id,first.reading,subject,scope,second.id,reading,false)
+        var inference:JSONObject?=null
+        second.reinspection?.let{native->
+            val actualScope=native.getJSONObject("scope")
+            val scoped=actualScope.optString("object")==first.output.id&&actualScope.optInt("reading",-1)==first.reading&&
+                actualScope.optString("subject")==subject&&actualScope.optString("kind")==scope.kind&&
+                (if(scope.family==null)actualScope.isNull("family")else actualScope.optString("family")==scope.family)
+            if(scoped){
+                require(native.getString("schema")=="asterion.scoped-recognition-reinspection/1"&&native.get("originalRetained")==true&&
+                    native.get("canonicalPublication")==false&&digest(native.getJSONObject("originalTask"))==digest(first.output.witness)&&
+                    digest(actualScope.getJSONObject("sourceTask"))==digest(first.output.witness)&&
+                    digest(native.getJSONObject("candidateTask"))==digest(second.witness)){"Native reinspection checkpoint binding changed"}
+                val proofs=native.getJSONArray("verified")
+                val matches=(0 until proofs.length()).map{proofs.getJSONObject(it)}.filter{
+                    it.optString("alternativeObject")==second.id&&it.optInt("alternativeReading",-1)==reading
+                }
+                require(matches.size==1&&native.getString("status")=="verified-protected-candidates"){"No verified reinspection for this alternative"}
+                val actual=matches.single()
+                validateComparison(actual,namespace,revision,first.output.id,first.reading,subject,scope,second.id,reading,true)
+                require(digest(actual.getJSONObject("verification").getJSONObject("actualReinspectionCheckpoint"))==digest(second.witness))
+                val withoutInference=JSONObject(actual.toString())
+                withoutInference.getJSONObject("verification").apply{put("newInference",false);remove("actualReinspectionCheckpoint")}
+                require(digest(withoutInference)==digest(proof)){"Reinspection certificate no longer matches actual protected evidence"}
+                inference=JSONObject(actual.toString())
+            }
+        }
+        return Comparison(first,scope,second,reading,proof,inference)
+    }
+    fun reviewComparison(original:Original,selected:Comparison,choice:String,event:String,reviewedAt:Long):JSONObject{
+        require(choice in correctionChoices)
+        val actual=compare(original,selected.baseline,selected.scope,selected.alternative,selected.reading)
+        require(digest(actual.proof)==digest(selected.proof)&&digest(actual.reinspection)==digest(selected.reinspection)){"Reviewed native correction changed"}
+        val base=review(original,actual.baseline,"confirm-observation",null,event,reviewedAt)
+        return base.put("choice",choice).put("protectedCorrection",JSONObject()
+            .put("alternativeTask",actual.alternative.witness).put("alternativeObject",actual.alternative.id)
+            .put("alternativeReading",actual.reading).put("certificate",actual.proof)
+            .put("nativeReinspectionCertificate",actual.reinspection?:JSONObject.NULL)
+            .put("certificateDigest",digest(actual.proof)).put("independentAcceptance",false))
+    }
+    /** A genuine native scoped task is submitted only from an explicit
+     * owner request, against the original completed task. The operation has
+     * no idempotency key in this runtime; an uncertain reply is never replayed. */
+    fun reinspect(original:Original,baseline:Decision,scope:Scope,instruction:String):JSONObject{
+        require(instruction.isNotBlank()&&instruction.length<=8192)
+        val first=exactDecision(baseline,original);scope.requireSubject(first.subject)
+        val selection=JSONObject().put("object",first.output.id).put("reading",first.reading)
+            .put("subject",first.subject.offer.getString("subject")).put("kind",scope.kind)
+            .put("sourceTask",first.output.witness)
+        scope.family?.let{selection.put("family",it)}
+        val result=call("derivativeTask","reinspect"){
+            put("task",first.output.task.id);put("instruction",instruction.trim());put("scope",selection)
+        }
+        require(result.getString("protocol")=="asterion.action-task/1"&&result.get("canonicalPublication")==false)
+        val task=result.getJSONObject("task");val id=task.getString("id")
+        require(id.isNotBlank()&&id!=first.output.task.id&&task.getString("status")=="queued"){"No new exact native reinspection task"}
+        // Only a locator to the native task; state remains native-owned.
+        return JSONObject().put("schema","nexus.native-reinspection-link/1").put("namespace",namespace).put("revision",revision)
+            .put("task",id).put("sourceKey",original.sourceKey).put("sha256",original.sha256).put("bytes",original.bytes)
+            .put("sourceRevision",original.sourceRevision?:JSONObject.NULL).put("selection",selection)
+            .put("instruction",instruction.trim()).put("canonicalWrite",false).put("learningAuthorized",false)
+    }
+    fun taskState(link:JSONObject,operation:String):JSONObject{
+        require(link.getString("schema")=="nexus.native-reinspection-link/1"&&link.getString("namespace")==namespace&&
+            link.getString("revision")==revision&&link.get("canonicalWrite")==false&&link.get("learningAuthorized")==false)
+        require(operation in setOf("state","recover","resume","run","pause","cancel"))
+        val id=link.getString("task")
+        if(operation=="run"){
+            val before=taskState(link,"state")
+            require(before.getJSONObject("task").getString("status")=="queued"){"Native task must be queued before executing a stage"}
+            call("derivativeTask","run"){put("task",id)}
+            return taskState(link,"state")
+        }
+        val state=call("derivativeTask",operation){put("task",id)}
+        require(state.getString("protocol")=="asterion.action-task/1"&&state.getJSONObject("task").getString("id")==id&&
+            state.get("canonicalPublication")==false){"Native task identity changed"}
+        return state
+    }
+
     /** Reacquire the exact historical checkpoint and native observation before
      * persisting. The caller separately re-proves the selected original. */
     fun review(original:Original,decision:Decision,choice:String,candidate:Candidate?,event:String=UUID.randomUUID().toString(),reviewedAt:Long=System.currentTimeMillis()):JSONObject{
         require(choice in setOf("confirm-observation","reject","abstain","propose-candidate"))
         require((choice=="propose-candidate")== (candidate!=null))
-        val latest=outputs(decision.output.task,original).singleOrNull{it.id==decision.output.id}
-            ?:error("Actual original-bound retained result unavailable")
-        require(digest(latest.witness)==digest(decision.output.witness)&&digest(latest.source)==digest(decision.output.source)){"Retained checkpoint or original changed"}
-        val offset=decision.subject.index
-        val scope=subjects(latest,decision.reading,offset).page.items.firstOrNull()?:error("Native observed region unavailable")
-        require(scope.index==offset&&digest(scope.offer)==digest(decision.subject.offer)){"Observed region changed"}
-        val fresh=this.decision(latest,decision.reading,scope)
-        require(fresh.index==decision.index&&digest(fresh.value)==digest(decision.value)){"Native decision changed"}
+        val fresh=exactDecision(decision,original)
+        val latest=fresh.output;val scope=fresh.subject
         val selected=candidate?.let{prior->
             val actual=candidates(fresh,prior.pageIndex).getOrNull(prior.index)?:error("Native candidate unavailable")
             require(digest(actual.row)==digest(prior.row)&&digest(actual.descriptor)==digest(prior.descriptor)&&

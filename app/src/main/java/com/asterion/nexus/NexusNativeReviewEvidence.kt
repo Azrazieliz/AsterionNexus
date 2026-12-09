@@ -46,7 +46,7 @@ internal object NexusNativeReviewEvidence{
     fun cloud(account:String,fsId:Long)=Location("terabox",account,fsId.toString())
     fun device(tree:String,id:String)=Location("device-tree",tree,id)
     fun selected(c:Context,uri:Uri,registered:NexusRegistry.Item?,remote:NexusCloudOperations.Remote?):Location{
-        if(registered!=null)return registered(registered.locationId)
+        if(registered!=null)return this.registered(registered.locationId)
         if(remote!=null)return cloud(remote.account,remote.fsId)
         if(DocumentsContract.isDocumentUri(c,uri)&&DocumentsContract.isTreeUri(uri)){
             val authority=checkNotNull(uri.authority)
@@ -69,8 +69,19 @@ internal object NexusNativeReviewEvidence{
             review.getString("sourceKey")==location.key&&review.getString("sha256")==sha&&review.getLong("bytes")==bytes&&
             review.get("canonicalWrite")==false&&review.get("independentAcceptance")==false&&review.get("learningAuthorized")==false,
             "INTEGRITY","Retained owner recognition review binding is invalid")
-        P.require(review.getString("choice") in setOf("confirm-observation","reject","abstain","propose-candidate"),
+        P.require(review.getString("choice") in (setOf("confirm-observation","reject","abstain","propose-candidate")+
+            NexusNativeRecognitionReview.correctionChoices),
             "INTEGRITY","Unknown owner recognition disposition")
+        if(review.getString("choice") in NexusNativeRecognitionReview.correctionChoices){
+            val correction=review.getJSONObject("protectedCorrection")
+            val proof=correction.getJSONObject("certificate")
+            val scope=NexusNativeRecognitionReview.Scope(proof.getString("kind"),if(proof.isNull("family"))null else proof.getString("family"))
+            NexusNativeRecognitionReview.validateComparison(proof,review.getString("namespace"),review.getString("revision"),
+                review.getString("object"),review.getInt("reading"),review.getJSONObject("subject").getString("subject"),scope,
+                correction.getString("alternativeObject"),correction.getInt("alternativeReading"),false)
+            P.require(correction.get("independentAcceptance")==false&&correction.getString("certificateDigest")==NexusNativeRecognitionReview.digest(proof),
+                "INTEGRITY","Stored native correction certificate changed")
+        }
         return JSONObject().put("kind","native-recognition-owner-review").put("source","NexusRegistry.native_recognition_reviews")
             .put("reviewReceiptDigest",P.digest(review)).put("review",review)
             .put("claimsCanonicalTruth",false).put("learningAuthorized",false)
@@ -112,7 +123,7 @@ internal object NexusNativeReviewEvidence{
                     val entry=projection(review,rows.getString(0),location,sha,bytes)
                     used=Math.addExact(used,P.utf8(P.canonical(entry)).size.toLong()+1)
                     P.require(used<=256L*1024-8192,"RESOURCE","Exact owner-review evidence exceeds the v1 per-asset metadata envelope")
-                    (if(review.getString("choice")=="propose-candidate")corrections else observations).put(entry)
+                    (if(review.getString("choice") in setOf("propose-candidate","propose-protected-correction"))corrections else observations).put(entry)
                 }
             }
         }

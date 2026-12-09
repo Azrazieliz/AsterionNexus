@@ -19,7 +19,7 @@ public final class NexusRegistry {
     private static final String DB_NAME="nexus_registry_v1.sqlite";
 
     private static final class Database extends SQLiteOpenHelper {
-        Database(Context app){super(app,DB_NAME,null,22);setWriteAheadLoggingEnabled(true);}
+        Database(Context app){super(app,DB_NAME,null,23);setWriteAheadLoggingEnabled(true);}
         @Override public void onConfigure(SQLiteDatabase db){
             super.onConfigure(db);db.setForeignKeyConstraintsEnabled(true);
         }
@@ -44,6 +44,9 @@ public final class NexusRegistry {
             if(!revision)db.execSQL("ALTER TABLE native_recognition_reviews ADD COLUMN source_revision TEXT NOT NULL DEFAULT ''");
             db.execSQL("CREATE INDEX IF NOT EXISTS idx_native_recognition_reviews_source ON native_recognition_reviews(source_key,source_sha,source_bytes,id)");
             db.execSQL("CREATE INDEX IF NOT EXISTS idx_native_recognition_review_revision ON native_recognition_reviews(source_key,source_revision,source_bytes,source_sha)");
+            // Locators only. Native durable journal owns execution state.
+            db.execSQL("CREATE TABLE IF NOT EXISTS native_reinspection_links(task_id TEXT PRIMARY KEY,source_key TEXT NOT NULL,source_sha TEXT NOT NULL,source_bytes INTEGER NOT NULL CHECK(source_bytes>0),namespace TEXT NOT NULL,revision TEXT NOT NULL,receipt_json TEXT NOT NULL,created_at INTEGER NOT NULL)");
+            db.execSQL("CREATE INDEX IF NOT EXISTS idx_native_reinspection_source ON native_reinspection_links(source_key,source_sha,source_bytes,namespace,revision,created_at)");
         }
         private void createOrganizationReview(SQLiteDatabase db){
             db.execSQL("CREATE TABLE IF NOT EXISTS organization_review(account TEXT NOT NULL,path TEXT NOT NULL,fs_id INTEGER NOT NULL,bytes INTEGER NOT NULL,reason TEXT NOT NULL,proposed_folder TEXT NOT NULL,state TEXT NOT NULL DEFAULT 'pending',updated_at INTEGER NOT NULL,PRIMARY KEY(account,path))");
@@ -73,7 +76,7 @@ public final class NexusRegistry {
             db.execSQL("CREATE TABLE IF NOT EXISTS local_evictions(sha256 TEXT PRIMARY KEY REFERENCES originals(sha256),account TEXT NOT NULL,fs_id INTEGER NOT NULL,remote_md5 TEXT NOT NULL,bytes INTEGER NOT NULL,verified_at INTEGER NOT NULL,state TEXT NOT NULL CHECK(state IN ('PREPARED','EVICTED')))");
         }
         @Override public void onUpgrade(SQLiteDatabase db,int old,int current){
-            if(old<1||current!=22||old>=current)throw new IllegalStateException("Unsupported Nexus registry migration");
+            if(old<1||current!=23||old>=current)throw new IllegalStateException("Unsupported Nexus registry migration");
             if(old==1)createFileRatings(db);
             if(old<3)createRemoteLocations(db);
             else db.execSQL("CREATE INDEX IF NOT EXISTS idx_content_relation_source ON content_relations(source_sha,output_sha)");
@@ -252,7 +255,7 @@ public final class NexusRegistry {
                 !event.equals(receipt.getString("event"))||!source.equals(receipt.getString("sourceKey"))||
                 !sha.equals(receipt.getString("sha256"))||bytes!=receipt.getLong("bytes")||
                 !(sourceRevision.isEmpty()?receipt.isNull("sourceRevision"):sourceRevision.equals(receipt.getString("sourceRevision")))||
-                !java.util.Set.of("confirm-observation","reject","abstain","propose-candidate").contains(receipt.getString("choice"))||
+                !java.util.Set.of("confirm-observation","reject","abstain","propose-candidate","propose-protected-correction","reject-protected-correction","abstain-protected-correction").contains(receipt.getString("choice"))||
                 !Boolean.FALSE.equals(receipt.get("canonicalWrite"))||!Boolean.FALSE.equals(receipt.get("independentAcceptance"))||
                 !Boolean.FALSE.equals(receipt.get("learningAuthorized")))
                 throw new IllegalArgumentException("Invalid noncanonical review receipt binding");
@@ -274,6 +277,44 @@ public final class NexusRegistry {
                 if(inserted>=0)NexusCorpusProofRevision.noteReview(db,kind,scope,identity,sha);
                 db.setTransactionSuccessful();return id;
             }finally{db.endTransaction();}
+        }finally{helper.close();}
+    }
+    /** Preserve the exact locator returned by native reinspection. The
+     * host never mirrors status, checkpoint state, or an execution receipt. */
+    void retainNativeReinspection(String record){
+        try{
+            org.json.JSONObject receipt=new org.json.JSONObject(record);
+            String task=receipt.getString("task"),source=receipt.getString("sourceKey"),sha=receipt.getString("sha256"),
+                namespace=receipt.getString("namespace"),revision=receipt.getString("revision");
+            long bytes=receipt.getLong("bytes");
+            requireRatingIdentity(source);requireRatingIdentity(sha);
+            if(!"nexus.native-reinspection-link/1".equals(receipt.getString("schema"))||
+                task.isBlank()||task.length()>256||namespace.isBlank()||!revision.matches("[0-9a-f]{64}")||bytes<=0||
+                record.length()>65536||!Boolean.FALSE.equals(receipt.get("canonicalWrite"))||
+                !Boolean.FALSE.equals(receipt.get("learningAuthorized")))throw new IllegalArgumentException("Invalid native reinspection locator");
+            Database helper=new Database(app);
+            try{
+                SQLiteDatabase db=helper.getWritableDatabase();db.beginTransaction();
+                try{
+                    ContentValues row=new ContentValues();
+                    row.put("task_id",task);row.put("source_key",source);row.put("source_sha",sha);row.put("source_bytes",bytes);
+                    row.put("namespace",namespace);row.put("revision",revision);row.put("receipt_json",record);row.put("created_at",System.currentTimeMillis());
+                    db.insertWithOnConflict("native_reinspection_links",null,row,SQLiteDatabase.CONFLICT_IGNORE);
+                    try(Cursor c=db.rawQuery("SELECT receipt_json FROM native_reinspection_links WHERE task_id=?",new String[]{task})){
+                        if(!c.moveToFirst()||!record.equals(c.getString(0)))throw new IllegalStateException("Native task locator conflict");
+                    }
+                    db.setTransactionSuccessful();
+                }finally{db.endTransaction();}
+            }finally{helper.close();}
+        }catch(org.json.JSONException e){throw new IllegalArgumentException("Invalid native reinspection locator",e);}
+    }
+    List<String> nativeReinspectionLinks(String source,String sha,long bytes,String namespace,String revision,String after,int limit){
+        requireRatingIdentity(source);requireRatingIdentity(sha);
+        if(bytes<=0||limit<1||limit>32||after==null)throw new IllegalArgumentException("Invalid reinspection page");
+        Database helper=new Database(app);
+        try(Cursor c=helper.getReadableDatabase().rawQuery("SELECT receipt_json FROM native_reinspection_links WHERE source_key=? AND source_sha=? AND source_bytes=? AND namespace=? AND revision=? AND task_id>? ORDER BY task_id LIMIT ?",
+                new String[]{source,sha,Long.toString(bytes),namespace,revision,after,Integer.toString(limit)})){
+            List<String> rows=new ArrayList<>();while(c.moveToNext())rows.add(c.getString(0));return rows;
         }finally{helper.close();}
     }
     List<String> nativeRecognitionReviews(String source,String legacy,String sha,long bytes,long before,int limit){

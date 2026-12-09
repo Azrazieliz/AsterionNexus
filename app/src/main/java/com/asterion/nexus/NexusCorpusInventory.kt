@@ -173,13 +173,12 @@ internal object NexusCorpusInventory{
         Journal(c).use{h->
             val db=h.writableDatabase;db.beginTransactionNonExclusive()
             try{
-                db.rawQuery("SELECT "+COLUMNS+" FROM inventory WHERE pkg=? AND signer=? AND purpose='library_read' AND state='READY' ORDER BY created DESC",
-                    arrayOf(p.pkg,p.signer)).use{rows->
-                    val seen=HashSet<String>()
-                    while(rows.moveToNext()){
-                        val i=inventory(rows)
-                        if(i.collection !in matching||!seen.add(i.collection))continue
-                        scope(c,p,i);markAssessmentDemand(db,i.id);demanded=true
+                for(collection in matching){
+                    db.rawQuery("SELECT "+COLUMNS+" FROM inventory WHERE pkg=? AND signer=? AND collection_id=? AND purpose='library_read' AND state='READY' ORDER BY created DESC,id DESC LIMIT 1",
+                        arrayOf(p.pkg,p.signer,collection)).use{rows->
+                        if(rows.moveToFirst()){
+                            val i=inventory(rows);scope(c,p,i);markAssessmentDemand(db,i.id);demanded=true
+                        }
                     }
                 }
                 db.setTransactionSuccessful()

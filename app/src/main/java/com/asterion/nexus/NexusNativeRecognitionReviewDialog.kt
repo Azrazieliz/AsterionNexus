@@ -5,6 +5,7 @@ import android.app.AlertDialog
 import android.net.Uri
 import android.os.CancellationSignal
 import android.widget.Button
+import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
@@ -38,7 +39,7 @@ internal class NexusNativeRecognitionReviewDialog(private val activity:Activity,
     private fun clear(){body.removeAllViews();scroll.scrollTo(0,0)}
     private fun text(value:String){body.addView(TextView(activity).apply{text=value;setTextIsSelectable(true);setPadding(4,8,4,8)})}
     private fun button(label:String,action:()->Unit){body.addView(Button(activity).apply{text=label;isAllCaps=false;setOnClickListener{if(open)action()}})}
-    private fun <T> job(message:String,action:()->T,done:(T)->Unit){
+    private fun <T> job(message:String,action:()->T,retry:Boolean=true,done:(T)->Unit){
         clear();text(message)
         worker.execute{
             val result=runCatching{cancel.throwIfCanceled();action()}
@@ -46,7 +47,8 @@ internal class NexusNativeRecognitionReviewDialog(private val activity:Activity,
                 if(!open||cancel.isCanceled||activity.isDestroyed)return@runOnUiThread
                 result.fold(onSuccess={done(it)},onFailure={
                     clear();text(it.message?:"Native review unavailable")
-                    button("Retry"){job(message,action,done)}
+                    if(retry)button("Retry"){job(message,action,true,done)}
+                    else text("Do not resubmit an uncertain native request. Check the retained task journal in the native surface.")
                     if(::original.isInitialized)button("Back to retained tasks"){tasks(null)}
                 })
             }
@@ -60,6 +62,7 @@ internal class NexusNativeRecognitionReviewDialog(private val activity:Activity,
         page.next?.let{button("Next task page"){tasks(it)}}
         if(after!=null)button("First task page"){tasks(null)}
         button("Saved owner reviews"){history(Long.MAX_VALUE)}
+        button("Retained reinspection tasks"){reinspectionLinks("")}
     }
     private fun outputs(task:NexusNativeRecognitionReview.Task):Unit=job("Restoring exact completed task…",{review.outputs(task,original)}){items->
         clear();text("Actual original-bound outputs")
@@ -96,6 +99,7 @@ internal class NexusNativeRecognitionReviewDialog(private val activity:Activity,
         button("Confirm observation"){save(d,"confirm-observation",null)}
         button("Reject observation"){save(d,"reject",null)}
         button("Abstain"){save(d,"abstain",null)}
+        button("Review protected correction"){chooseScope(d)}
         button("Back to observed subjects"){subjects(d.output,d.reading,0)}
     }
     private fun candidatePage(d:NexusNativeRecognitionReview.Decision,page:Int?):Unit=
@@ -117,6 +121,146 @@ internal class NexusNativeRecognitionReviewDialog(private val activity:Activity,
             if(page!=null&&page+1<total)button("Next evidence page"){candidatePage(d,page+1)}
             button("Back to native decision"){renderDecision(d)}
         }
+    private fun chooseScope(d:NexusNativeRecognitionReview.Decision){
+        clear();text("Select exactly which observed region, identity hypothesis or observation family may change.")
+        val choices=ArrayList<NexusNativeRecognitionReview.Scope>()
+        choices.add(NexusNativeRecognitionReview.Scope("region"))
+        if(d.subject.offer.getBoolean("hasDecision"))choices.add(NexusNativeRecognitionReview.Scope("hypothesis"))
+        val families=d.subject.offer.getJSONArray("families")
+        for(i in 0 until families.length())choices.add(NexusNativeRecognitionReview.Scope("attribute",families.getString(i)))
+        for(scope in choices)button(scope.label()){correctionActions(d,scope)}
+        button("Back"){renderDecision(d)}
+    }
+    private fun correctionActions(d:NexusNativeRecognitionReview.Decision,scope:NexusNativeRecognitionReview.Scope){
+        clear();text("Protected scope: "+scope.label()+"\nSubject: "+d.subject.offer.getString("subject"))
+        button("Compare with an actual retained alternative"){alternativeTasks(d,scope,null)}
+        button("Request scoped native reinspection"){requestReinspection(d,scope)}
+        button("Back to scope"){chooseScope(d)}
+    }
+    private fun alternativeTasks(d:NexusNativeRecognitionReview.Decision,scope:NexusNativeRecognitionReview.Scope,after:Long?):Unit=
+        job("Reading completed native tasks…",{review.tasks(after)}){page->
+            clear();text("Choose a completed native task with the same original evidence.")
+            for(task in page.items)button(task.label+" · "+task.id){alternativeOutputs(d,scope,task)}
+            page.next?.let{button("Next task page"){alternativeTasks(d,scope,it)}}
+            if(after!=null)button("First task page"){alternativeTasks(d,scope,null)}
+            button("Back"){correctionActions(d,scope)}
+        }
+    private fun alternativeOutputs(d:NexusNativeRecognitionReview.Decision,scope:NexusNativeRecognitionReview.Scope,task:NexusNativeRecognitionReview.Task):Unit=
+        job("Recovering actual alternative outputs…",{review.outputs(task,original)}){outputs->
+            clear();text("Actual original-bound alternatives")
+            for(output in outputs)button(output.id){alternativeReading(d,scope,output,0)}
+            if(outputs.isEmpty())text("No matching original-bound result.")
+            button("Back to tasks"){alternativeTasks(d,scope,null)}
+        }
+    private fun alternativeReading(d:NexusNativeRecognitionReview.Decision,scope:NexusNativeRecognitionReview.Scope,
+                                   output:NexusNativeRecognitionReview.Output,reading:Int):Unit=
+        job("Reading native alternative interpretation…",{review.subjects(output,reading,0)}){result->
+            clear();text("Alternative interpretation ${reading+1} of ${result.readingCount}")
+            if(output.id!=d.output.id||reading!=d.reading)button("Verify actual protected comparison"){
+                job("Comparing exact native semantic evidence…",{review.compare(original,d,scope,output,reading)}){renderComparison(it)}
+            }
+            if(reading>0)button("Previous interpretation"){alternativeReading(d,scope,output,reading-1)}
+            if(reading+1<result.readingCount)button("Next interpretation"){alternativeReading(d,scope,output,reading+1)}
+            button("Back to outputs"){alternativeOutputs(d,scope,output.task)}
+        }
+    private fun renderComparison(value:NexusNativeRecognitionReview.Comparison){
+        clear()
+        text("Actual native protected correction · "+value.scope.label())
+        text(if(value.reinspection==null)"Retained alternative comparison; no new inference established." else "Verified scoped native reinspection checkpoint.")
+        text("Original observation\n"+value.proof.get("before").toString())
+        text("Alternative observation\n"+value.proof.get("after").toString())
+        text("Native verification\n"+value.proof.getJSONObject("verification").toString(2))
+        text("A local correction proposal is not signed native acceptance, a canonical tag or learning permission.")
+        for((label,choice) in listOf("Propose verified correction" to "propose-protected-correction",
+            "Reject correction" to "reject-protected-correction","Abstain" to "abstain-protected-correction")){
+            button(label){saveCorrection(value,choice)}
+        }
+        button("Back to retained alternatives"){alternativeTasks(value.baseline,value.scope,null)}
+    }
+    private fun saveCorrection(value:NexusNativeRecognitionReview.Comparison,choice:String){
+        val event=java.util.UUID.randomUUID().toString();val reviewedAt=System.currentTimeMillis()
+        job("Revalidating original and native correction certificate…",{
+            val now=capture();require(now==original){"Selected source changed"}
+            val receipt=review.reviewComparison(now,value,choice,event,reviewedAt)
+            persist(now,event,receipt)
+        }){id->
+            clear();text("Protected owner review saved · local receipt $id\nNo canonical write was made.")
+            button("Inspect saved reviews"){history(Long.MAX_VALUE)}
+            button("Back to correction"){renderComparison(value)}
+        }
+    }
+    private fun requestReinspection(d:NexusNativeRecognitionReview.Decision,scope:NexusNativeRecognitionReview.Scope){
+        clear();text("Native reinspection preserves the original checkpoint and accepts only the selected scope.")
+        val field=EditText(activity).apply{
+            hint="Describe exactly what should be reconsidered"
+            filters=arrayOf(android.text.InputFilter.LengthFilter(8192));minLines=3
+        }
+        body.addView(field)
+        button("Authorize native reinspection"){
+            val instruction=field.text.toString().trim()
+            if(instruction.isBlank()){field.error="Enter an explicit instruction";return@button}
+            AlertDialog.Builder(activity).setTitle("Submit exact scoped native task?")
+                .setMessage("Uses the authorized native resource budget and current original evidence. No canonical write or learning grant is issued.")
+                .setNegativeButton("Cancel",null).setPositiveButton("Submit"){_,_->
+                    job("Submitting actual native reinspection…",{
+                        val now=capture();require(now==original){"Original or location changed"}
+                        val link=review.reinspect(now,d,scope,instruction)
+                        // Persist the actual returned locator; never fabricate
+                        // a task ID or replay an ambiguous submission.
+                        NexusRegistry(activity.applicationContext).retainNativeReinspection(link.toString())
+                        link
+                    },retry=false){link->reinspectionState(link,"state")}
+                }.show()
+        }
+        button("Back"){correctionActions(d,scope)}
+    }
+    private fun reinspectionLinks(after:String):Unit=job("Reading retained native task locators…",{
+        NexusRegistry(activity.applicationContext).nativeReinspectionLinks(original.sourceKey,original.sha256,original.bytes,
+            session.inspection.getString("namespace"),session.revision,after,16).map{JSONObject(it)}
+    }){links->
+        clear();text("Exact-source reinspection tasks. Execution status is read from the native journal.")
+        if(links.isEmpty())text("No retained task locators. An interrupted submission can still be inspected in the native task journal.")
+        for(link in links)button(link.getString("task")+" · "+link.getJSONObject("selection").getString("kind")){reinspectionState(link,"state")}
+        if(links.size==16)button("Next page"){reinspectionLinks(links.last().getString("task"))}
+        if(after.isNotEmpty())button("First page"){reinspectionLinks("")}
+        button("Back to retained tasks"){tasks(null)}
+    }
+    private fun reinspectionState(link:JSONObject,operation:String):Unit=job("Reading or advancing exact native task…",{
+        require(link.getString("sourceKey")==original.sourceKey&&link.getString("sha256")==original.sha256&&link.getLong("bytes")==original.bytes)
+        // New work requires current original authority. Inspection, pause and
+        // cancellation do not reopen source bytes.
+        if(operation in setOf("run","recover","resume"))require(capture()==original){"Original changed or is no longer authorized"}
+        review.taskState(link,operation)
+    },retry=operation=="state"){state->
+        clear();val task=state.getJSONObject("task");val status=task.getString("status")
+        text("Native task "+task.getString("id")+"\n"+status+" · stage "+task.optLong("stage"))
+        state.optJSONObject("checkpoint")?.let{text(it.toString(2))}
+        when(status){
+            "completed"->button("Inspect completed native outputs"){outputs(NexusNativeRecognitionReview.Task(task.getString("id"),"Scoped reinspection"))}
+            "queued"->button("Execute next authorized stage"){reinspectionState(link,"run")}
+            "paused"->button("Resume exact task"){reinspectionState(link,"resume")}
+            "running"->button("Recover interrupted task"){reinspectionState(link,"recover")}
+        }
+        if(status !in setOf("completed","cancelled","failed","invalidated")){
+            button("Pause"){reinspectionState(link,"pause")}
+            button("Cancel task"){
+                AlertDialog.Builder(activity).setTitle("Cancel exact native task?").setNegativeButton("Keep",null)
+                    .setPositiveButton("Cancel task"){_,_->reinspectionState(link,"cancel")}.show()
+            }
+        }
+        button("Refresh native state"){reinspectionState(link,"state")}
+        button("Back to saved task locators"){reinspectionLinks("")}
+    }
+    private fun persist(now:NexusNativeRecognitionReview.Original,event:String,receipt:JSONObject):Long{
+        cancel.throwIfCanceled()
+        val location=checkNotNull(now.location)
+        val row=NexusRegistry(activity.applicationContext).appendNativeRecognitionReview(event,now.sourceKey,now.sha256,now.bytes,
+            location.kind,location.scope,location.identity,now.sourceRevision?:"",receipt.toString())
+        // A dispatch failure does not invalidate a committed owner review.
+        // Subsequent inventory reads use the durable proof frontier.
+        NexusCorpusInventory.reviewEvidenceChanged(activity.applicationContext,location.kind,location.scope)
+        return row
+    }
     private fun save(d:NexusNativeRecognitionReview.Decision,choice:String,candidate:NexusNativeRecognitionReview.Candidate?){
         val event=java.util.UUID.randomUUID().toString()
         // Generate the event identity once; retries of this operation may
@@ -125,14 +269,7 @@ internal class NexusNativeRecognitionReviewDialog(private val activity:Activity,
         job("Rechecking original and exact native checkpoint…",{
             val now=capture();require(now==original){"Selected original or source location changed; reopen review"}
             val receipt=review.review(now,d,choice,candidate,event,reviewedAt)
-            cancel.throwIfCanceled()
-            val location=checkNotNull(now.location)
-            val row=NexusRegistry(activity.applicationContext).appendNativeRecognitionReview(event,now.sourceKey,now.sha256,now.bytes,
-                location.kind,location.scope,location.identity,now.sourceRevision?:"",receipt.toString())
-            // The committed revision frontier survives dispatch failure. A
-            // retry of this same event cannot duplicate the owner receipt.
-            NexusCorpusInventory.reviewEvidenceChanged(activity.applicationContext,location.kind,location.scope)
-            row
+            persist(now,event,receipt)
         }){id->
             clear();text("Owner review saved · local receipt $id\nNo canonical write or learning grant was issued.")
             button("Return to decision"){renderDecision(d)}
