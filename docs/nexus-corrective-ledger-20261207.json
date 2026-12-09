@@ -3,12 +3,12 @@
   "recorded_date": "2026-12-09",
   "branch": "work/nexus-production-correction-20261206",
   "starting_checkpoint": "7b8e30bccc38824171794af904583e063e34c8f7",
-  "code_candidate": "ecb1642c22b2bff4651fc7e2dc7b10b6e58597ac",
+  "code_candidate": "e4d0233090f5b21aa08c78088df93dd2a2493b49",
   "release_ready": false,
   "completion": false,
   "owner_accepted": false,
   "authority": "Asterion_Nexus_Complete_Corrective_Roadmap.md; newest explicit owner directive controls",
-  "status_note": "Continued connected standalone source implementation and native host adoption on the existing branch; final source closure, final runtime integration, compilation, physical validation and owner acceptance remain open. No execution under the source-only hold.",
+  "status_note": "Continued connected standalone source implementation: exact multi-interval episode assembly, unified cloud/registered fallback, local predictable comic lettering restoration, and individual translation checkpoint recovery. Source closure, final runtime integration, compilation, physical validation and owner acceptance remain open. No execution under the source-only hold.",
   "source_registers": [
     {
       "path": "docs/nexus-execution-evidence-20261202.json",
@@ -14998,5 +14998,113 @@
       "deployment": false
     },
     "reconciliation_limit": "Preserve all original 370 requirements and 170 historical corrective records. This is a connected continuation, not a complete fresh audit or claim that all remaining standalone and interoperability source obligations are resolved. Existing source-only hold and owner exclusions remain unchanged."
+  },
+  "continuation_episode_lettering_recovery_20261209": {
+    "status": "partial_source_implementation_unverified",
+    "starting_live_head": "92ae53f0cf87b05b478cd31c6a2d04f9534e21de",
+    "code_head": "e4d0233090f5b21aa08c78088df93dd2a2493b49",
+    "wp09_observed": "fc4f49f62711e91d18810e1e44b4110ce3d504e1",
+    "runtime_pin": "1682607deec030a3fd6dbe8dabcad02765bf2fdc",
+    "final_runtime_pin": false,
+    "commits": [
+      {
+        "sha": "49905f4228dc8ebb97f8efc505acfe9648a2b494",
+        "scope": "Exact packet-based multi-interval episode assembly; independent surviving witnesses, protected cold opens and postcredits, retained half-duration floor, V1 receipt compatibility and V2 range evidence, up to 300 intervals and 100 distinct originals."
+      },
+      {
+        "sha": "6f35ec7756e27ea7778ce1d4b69f3bb0e8e1971e",
+        "scope": "Registered and cloud-selected automatic episode assembly use one verified project continuation and transcode fallback; preserve reviewed timeline when automatic profile is unavailable."
+      },
+      {
+        "sha": "5b3d94e9b97c6e655c0cdae1a0961c9dca373355",
+        "scope": "Comic-only local planar background recovery with bounded masks, held-out prediction checks, polarity/contrast and OCR-region protection, evidence and editable review wording; retained original for unsupported regions."
+      },
+      {
+        "sha": "297b1eff27d580ae3f42d2030d4df9e0f62bd599",
+        "scope": "Existing TXT/EPUB/DOCX/PDF prose/raster/comic page adapters recover individual invalid byte-proof checkpoints and reuse independently valid later parts; SHA-based archive verification and cancellation distinction."
+      },
+      {
+        "sha": "e4d0233090f5b21aa08c78088df93dd2a2493b49",
+        "scope": "Protect OCR-recognized non-CJK lettering, prevent expanded lettering overlay on other recognized regions, connect translation recovery and protected-lettering synthetic fixtures, align episode timeline interval limits."
+      }
+    ],
+    "requirements": [
+      {
+        "id": "nexus:VID-001",
+        "status": "partial_source_implementation_unverified",
+        "remaining": "Exact packet sequences only; cross-encode perceptual/semantic OP/ED/recap/preview discrimination and operational qualification remain open. No automatic removal of unproved scenes."
+      },
+      {
+        "id": "nexus:VID-002",
+        "status": "partial_source_implementation_unverified",
+        "remaining": "Verify supported codec/container/audio combinations, mixed-source output, large timeline, interruption/restart and end-to-end Episode Assembly on authorized device."
+      },
+      {
+        "id": "nexus:TXT-001",
+        "status": "partial_source_implementation_unverified",
+        "remaining": "Local predictable planar reconstruction only; difficult textured, occluded or unsupported oversized regions remain unresolved/require review. Offline language, OCR geometry, reading order, final lettering/layout and publication quality require qualification. Chinese deferred."
+      }
+    ],
+    "nxp": [
+      {
+        "id": "NXP-01",
+        "status": "open_final_upstream",
+        "remaining": "Final WP09 handoff and native runtime pin. Both existing Control bridge and runtime asset provider declare the same authority AND the same v1 call methods. Control has exact owner signer/package contract and no URI grants; runtime constructs/grants /output/ URIs. Manifest-only rename, removal or insecure caller multiplexer would break a contract. Upstream must use separate consistent runtime asset/output authority.",
+        "upstream_issue": "https://github.com/Azrazieliz/.asterion/issues/2#issuecomment-7564963001",
+        "upstream_followup": "https://github.com/Azrazieliz/.asterion/issues/2#issuecomment-7566197170"
+      },
+      {
+        "id": "NXP-02",
+        "status": "partial_source_implementation_unverified",
+        "remaining": "Full native semantic query/delta, observation/original/evidence/corpus preparation contracts and final native integration; no inventory or bulk original reads performed."
+      },
+      {
+        "id": "NXP-03",
+        "status": "existing_partial_source",
+        "remaining": "Complete native installed-source reconciliation, exact owner source/correction/allocation evidence and exclusive writer/authority transfer/rollback lifecycle. No activation or writer freeze."
+      },
+      {
+        "id": "NXP-04",
+        "status": "open_embedded_research_contract",
+        "remaining": "Current WP09 NexusResearch.java explicitly refuses embedded clients for Nexus original capture and opens a plain NativePackage. Need actual same-APK research opening and separate original-source/score-free evaluation grants, committed-revision recovery and final contract adoption. No external-broker workaround.",
+        "upstream_issue": "https://github.com/Azrazieliz/.asterion/issues/2#issuecomment-7565373334"
+      },
+      {
+        "id": "NXP-05",
+        "status": "host_source_adopted_unverified",
+        "remaining": "Final toolchain, licensed local assets, final runtime pin, signed APK identity and device validation."
+      },
+      {
+        "id": "NXP-06",
+        "status": "host_source_adopted_unverified",
+        "remaining": "Final runtime assets/ABI and manifest alignment; actual Samsung CPU, Vulkan and QNN/HTP qualification."
+      },
+      {
+        "id": "NXP-07",
+        "status": "partial_source_implementation_unverified",
+        "remaining": "Final native lifecycle/aggregate accounting and actual separately authorized independent qualification receipts; only envelope shape and approved-key policy checked at host, not evidence validity or signature qualification. Native runtime remains authoritative."
+      }
+    ],
+    "authored_regression_sources": [
+      "app/src/test/java/com/asterion/nexus/NexusRepeatedEdgesTest.java",
+      "app/src/test/java/com/asterion/nexus/NexusEpisodeFallbackPolicyTest.kt",
+      "app/src/test/java/com/asterion/nexus/NexusComicLetteringMaskTest.kt",
+      "app/src/androidTest/java/com/asterion/nexus/NexusTranslationPageRecoveryFixture.kt",
+      "app/src/androidTest/java/com/azrael/pixivdumpsync/NexusTranslationSimulation.kt"
+    ],
+    "validation": {
+      "builds": false,
+      "tests_executed": false,
+      "remote_ci_requested": false,
+      "physical_device_validation": false,
+      "owner_acceptance": false,
+      "actual_acquisition": false,
+      "bulk_traversal": false,
+      "actual_migration": false,
+      "writer_freeze": false,
+      "training": false,
+      "deployment": false
+    },
+    "reconciliation_limit": "All 370 original requirements and 170 historical corrective records retained. This is further source implementation, not a complete fresh audit or a claim that all standalone/interoperability obligations are resolved. Existing source-only hold and owner exclusions unchanged."
   }
 }
