@@ -24,7 +24,14 @@ internal data class XRetainedFollowingSnapshot(val account:XRetainedFollowingAcc
 internal data class XFollowingPageReceipt(val count:Int,val added:Int,val next:String,val total:Int?,
     val exhausted:Boolean,val complete:Boolean)
 
-class XPhotoQueue(private val context:Context):SQLiteOpenHelper(context,"asterion_x_photos.sqlite",null,10) {
+class XPhotoQueue(private val context:Context):SQLiteOpenHelper(context,"asterion_x_photos.sqlite",null,11) {
+    private fun createCaptureGrants(db:SQLiteDatabase){
+        db.execSQL("""CREATE TABLE IF NOT EXISTS x_capture_grants(
+            photo_id INTEGER NOT NULL, owner TEXT NOT NULL, route TEXT NOT NULL,
+            post_url TEXT NOT NULL, observed_at INTEGER NOT NULL,
+            PRIMARY KEY(photo_id,owner,route,post_url)) WITHOUT ROWID""")
+        db.execSQL("CREATE INDEX IF NOT EXISTS x_capture_owner ON x_capture_grants(owner,photo_id)")
+    }
     private fun createFollowingJournal(db:SQLiteDatabase){
         db.execSQL("CREATE INDEX IF NOT EXISTS x_sources_handle_lookup ON sources(lower(handle))")
         db.execSQL("""CREATE TABLE IF NOT EXISTS following_import(
@@ -58,6 +65,7 @@ class XPhotoQueue(private val context:Context):SQLiteOpenHelper(context,"asterio
         createFollowingJournal(db)
         createFollowingReceipts(db)
         XFollowIdentityStore.schema(db)
+        createCaptureGrants(db)
     }
     override fun onUpgrade(db:SQLiteDatabase,oldVersion:Int,newVersion:Int){
         if(oldVersion<2){
@@ -74,6 +82,7 @@ class XPhotoQueue(private val context:Context):SQLiteOpenHelper(context,"asterio
             XFollowIdentityStore.schema(db)
             XFollowIdentityStore.recoverLegacy(db)
         }
+        if(oldVersion<11)createCaptureGrants(db)
         if(oldVersion<3){
             // Owner-confirmed false-positive X import from the previous
             // recommendations-blind importer. Preserve completed originals,
@@ -457,11 +466,36 @@ class XPhotoQueue(private val context:Context):SQLiteOpenHelper(context,"asterio
         if(!inserted && modes!=0)db.execSQL("UPDATE photos SET acquisition_modes=acquisition_modes | ? WHERE photo_url=? AND source=?",arrayOf(modes,url,source))
         return inserted
     }
+    /** Admit the exact captured post, independently of public-watch modes.
+     * A rediscovered photo reuses its existing queue identity and bytes. */
+    internal fun addCapturedPhoto(observation:XCaptureSelection.Observation):Boolean{
+        check(XCaptureSelection.currentOwner()==observation.owner){"X capture account changed"}
+        val route=checkNotNull(XCaptureSelection.route(observation.route))
+        val post=checkNotNull(XCaptureSelection.post(observation.post))
+        val photo=XOriginalPhotoSelection.original(observation.photo)
+        val db=writableDatabase
+        db.beginTransactionNonExclusive()
+        try{
+            addPhoto(post,post.substringAfterLast('/'),photo)
+            val id=db.rawQuery("SELECT id FROM photos WHERE photo_url=?",arrayOf(photo)).use{c->check(c.moveToFirst());c.getLong(0)}
+            val values=ContentValues().apply{
+                put("photo_id",id);put("owner",observation.owner);put("route",route);put("post_url",post);put("observed_at",System.currentTimeMillis())
+            }
+            check(XCaptureSelection.currentOwner()==observation.owner){"X capture account changed before admission"}
+            val added=db.insertWithOnConflict("x_capture_grants",null,values,SQLiteDatabase.CONFLICT_IGNORE)>0
+            db.setTransactionSuccessful();return added
+        }finally{db.endTransaction()}
+    }
+    private fun captureAllows(id:Long,owner:String?=XCaptureSelection.currentOwner()):Boolean{
+        if(owner==null)return false
+        return readableDatabase.rawQuery("SELECT 1 FROM x_capture_grants WHERE photo_id=? AND owner=? LIMIT 1",arrayOf(id.toString(),owner)).use{it.moveToFirst()}
+    }
     private fun allowsModes(modes:Int,live:Boolean,backfill:Boolean):Boolean=
         if(modes==0)live && backfill
         else (modes and 1 != 0 && live) || (modes and 2 != 0 && backfill)
 
     fun sourceAllowsTransfer(source:String,automatic:Boolean,photoId:Long?=null):Boolean {
+        if(photoId!=null&&captureAllows(photoId))return true
         val modes=if(photoId==null)3 else readableDatabase.rawQuery(
             "SELECT acquisition_modes FROM photos WHERE id=? AND source=?",arrayOf(photoId.toString(),source)
         ).use{if(it.moveToFirst())it.getInt(0) else return false}
@@ -476,19 +510,22 @@ class XPhotoQueue(private val context:Context):SQLiteOpenHelper(context,"asterio
         }
     }
     fun next(targetSource:String?=null,automatic:Boolean=false):XPhotoTask? {
+        val owner=XCaptureSelection.currentOwner()
         readableDatabase.rawQuery("""SELECT photos.id,photos.source,photos.photo_url,photos.status,photos.saved_uri,photos.attempts,photos.error,photos.updated,
-            photos.acquisition_modes,sources.live_enabled,sources.backfill_enabled
-            FROM photos JOIN sources ON sources.url=photos.source
-            WHERE photos.status='queued' AND sources.state!='disabled'
-                  AND (sources.live_enabled=1 OR sources.backfill_enabled=1)
+            photos.acquisition_modes,sources.live_enabled,sources.backfill_enabled,
+            EXISTS(SELECT 1 FROM x_capture_grants g WHERE g.photo_id=photos.id AND g.owner=?)
+            FROM photos LEFT JOIN sources ON sources.url=photos.source
+            WHERE photos.status='queued' AND ((sources.state!='disabled'
+                  AND (sources.live_enabled=1 OR sources.backfill_enabled=1))
+                  OR EXISTS(SELECT 1 FROM x_capture_grants g WHERE g.photo_id=photos.id AND g.owner=?))
             """+(if(targetSource!=null)" AND photos.source=?" else "")+" ORDER BY id",
-            targetSource?.let{arrayOf(it)}).use{c->
+            (listOf(owner.orEmpty(),owner.orEmpty())+listOfNotNull(targetSource)).toTypedArray()).use{c->
             val prefs=context.getSharedPreferences("asterion_x_live",0)
             val livePreferences=mutableMapOf<String,Boolean>()
             while(c.moveToNext()){
                 val source=c.getString(1)
                 val live=c.getInt(9)==1 && (!automatic || livePreferences.getOrPut(source){prefs.getBoolean(source,true)})
-                if(!allowsModes(c.getInt(8),live,c.getInt(10)==1))continue
+                if(c.getInt(11)!=1&&!allowsModes(c.getInt(8),live,c.getInt(10)==1))continue
                 return XPhotoTask(c.getLong(0),source,c.getString(2),
                     c.getString(3),c.getString(4),c.getInt(5),c.getString(6))
             }

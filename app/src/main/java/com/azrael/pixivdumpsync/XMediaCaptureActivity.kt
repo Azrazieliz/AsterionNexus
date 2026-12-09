@@ -4,13 +4,13 @@ import android.app.Activity
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
-import android.webkit.JavascriptInterface
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
 import org.json.JSONArray
+import org.json.JSONTokener
 
 /** Authenticated X media and specific-list downloader: never copies post videos. */
 class XMediaCaptureActivity:Activity() {
@@ -30,7 +30,10 @@ class XMediaCaptureActivity:Activity() {
     private var listUrl=""
     private var feed=false
     private val observed=linkedSetOf<String>()
-    private val pending=linkedSetOf<String>()
+    private val pending=linkedMapOf<String,XCaptureSelection.Observation>()
+    private var captureOwner:String?=null
+    private var capturing=false
+    private fun selectedRoute()=if(feed)"https://x.com/home" else if(listUrl.isBlank())"https://x.com/"+handle+"/media" else listUrl
     private var queued=0
     private var auto=false
     private var passes=0
@@ -74,7 +77,6 @@ class XMediaCaptureActivity:Activity() {
             settings.allowFileAccess=false
             settings.allowContentAccess=false
             android.webkit.CookieManager.getInstance().setAcceptCookie(true)
-            addJavascriptInterface(Bridge(),"AsterionMedia")
             webViewClient=object:WebViewClient(){
                 override fun onPageFinished(view:WebView?,url:String?){
                     super.onPageFinished(view,url)
@@ -107,24 +109,76 @@ class XMediaCaptureActivity:Activity() {
         browser.loadUrl(if(feed)"https://x.com/home" else if(listUrl.isBlank())"https://x.com/"+handle+"/media" else listUrl)
     }
     private fun capture(){
+        if(capturing)return
+        val owner=XCaptureSelection.currentOwner()
+        val route=selectedRoute()
+        if(owner==null||XCaptureSelection.route(browser.url.orEmpty())!=route||
+            captureOwner?.let{it!=owner}==true){
+            auto=false;handler.removeCallbacks(runner)
+            Toast.makeText(this,"Open the selected X page in its original signed-in account",Toast.LENGTH_SHORT).show()
+            return
+        }
+        captureOwner=owner
+        capturing=true
         browser.evaluateJavascript("""(function(){
-          const found=new Set();
-          document.querySelectorAll('article img[src*="pbs.twimg.com/media/"], [data-testid="tweetPhoto"] img').forEach(img=>{
-            const u=img.getAttribute('src')||'';
-            if(u.startsWith('https://pbs.twimg.com/media/'))
-              found.add(u.match(/[?&]name=/) ? u.replace(/([?&])name=[^&]*/,'$1name=orig') : u+(u.includes('?')?'&':'?')+'name=orig');
+          const rows=[];
+          if(location.origin!=='https://x.com')return JSON.stringify(rows);
+          if(location.pathname==='/home'){
+            const following=Array.from(document.querySelectorAll('[role="tab"][aria-selected="true"]')).some(t=>t.textContent.trim().toLowerCase()==='following');
+            if(!following)return JSON.stringify(rows);
+          }
+          document.querySelectorAll('article').forEach(article=>{
+            const posts=new Set();
+            article.querySelectorAll('time').forEach(t=>{
+              const link=t.closest('a[href]');
+              if(link){const u=new URL(link.href,location.href);
+                if(u.origin===location.origin&&/^\\/[A-Za-z0-9_]{1,15}\\/status\\/[0-9]+$/.test(u.pathname))posts.add(u.origin+u.pathname);
+              }
+            });
+            if(posts.size!==1)return;
+            article.querySelectorAll('[data-testid="tweetPhoto"] img').forEach(img=>{
+              const u=img.currentSrc||img.src||'';
+              if(u.startsWith('https://pbs.twimg.com/media/'))rows.push({post:Array.from(posts)[0],photo:u});
+            });
           });
-          AsterionMedia.found(JSON.stringify(Array.from(found)));
-          return found.size;
-        })()""",null)
+          return JSON.stringify(rows);
+        })()"""){raw->
+            capturing=false
+            if(isDestroyed||isFinishing||XCaptureSelection.currentOwner()!=owner||
+                XCaptureSelection.route(browser.url.orEmpty())!=route)return@evaluateJavascript
+            val rows=runCatching{JSONArray(JSONTokener(raw).nextValue() as String)}.getOrNull()?:return@evaluateJavascript
+            for(i in 0 until rows.length()){
+                val row=rows.optJSONObject(i)?:continue
+                val post=XCaptureSelection.post(row.optString("post"))?:continue
+                val photo=runCatching{XOriginalPhotoSelection.original(row.optString("photo"))}.getOrNull()?:continue
+                val key=post+" "+photo
+                if(observed.add(key))pending[key]=XCaptureSelection.Observation(owner,route,post,photo)
+            }
+            if(auto){
+                queueObserved()
+                if(passes%15==0)XPhotoEngine.start(this@XMediaCaptureActivity)
+            }
+            update()
+        }
     }
     private fun queueObserved(){
         if(pending.isEmpty())return
-        val src=if(feed)"https://x.com/home" else if(listUrl.isBlank())"https://x.com/"+handle else listUrl
+        if(XCaptureSelection.currentOwner()!=captureOwner){
+            Toast.makeText(this,"Return to the original X account to queue captured photos",Toast.LENGTH_SHORT).show()
+            return
+        }
         XPhotoQueue(this).use{db->
-            for(url in pending)
-                if(db.addPhoto(src,url.hashCode().toString(),url))queued++
-            pending.clear()
+            val iterator=pending.iterator()
+            while(iterator.hasNext()){
+                val row=iterator.next()
+                val result=runCatching{db.addCapturedPhoto(row.value)}
+                if(result.isFailure){
+                    Toast.makeText(this,result.exceptionOrNull()?.message?:"X capture retained for retry",Toast.LENGTH_SHORT).show()
+                    break
+                }
+                if(result.getOrThrow())queued++
+                iterator.remove()
+            }
         }
     }
     private fun update(){
@@ -132,27 +186,8 @@ class XMediaCaptureActivity:Activity() {
             " queued · "+(if(auto)"auto-collect "+passes+"/3000" else "idle")+
             " · TeraBox publication follows original verification"
     }
-    inner class Bridge{
-        @JavascriptInterface fun found(json:String){
-            val links=runCatching{
-                val arr=JSONArray(json)
-                (0 until minOf(300,arr.length())).map{arr.optString(it)}
-            }.getOrDefault(emptyList())
-            runOnUiThread{
-                links.filter{it.startsWith("https://pbs.twimg.com/media/")}.forEach{
-                    if(observed.add(it))pending.add(it)
-                }
-                if(auto){
-                    queueObserved()
-                    if(passes%15==0)XPhotoEngine.start(this@XMediaCaptureActivity)
-                }
-                update()
-            }
-        }
-    }
     override fun onDestroy(){
         auto=false;handler.removeCallbacks(runner)
-        browser.removeJavascriptInterface("AsterionMedia")
         browser.destroy()
         super.onDestroy()
     }
