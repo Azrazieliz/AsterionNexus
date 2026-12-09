@@ -159,6 +159,34 @@ internal object NexusCorpusInventory{
             .setRequiresStorageNotLow(true).setBackoffCriteria(30_000,JobInfo.BACKOFF_POLICY_EXPONENTIAL).build()
         P.require(scheduler.schedule(job)==JobScheduler.RESULT_SUCCESS,"RESOURCE","Inventory worker could not be scheduled")
     }
+    /** An explicit review leaves a durable proof frontier before this
+     * dispatch. Demand only currently authorized matching inventories;
+     * never create a new provider traversal or an acquisition. */
+    internal fun reviewEvidenceChanged(c:Context,kind:String,sourceScope:String){
+        if(kind=="direct")return
+        val p=NexusPartnerBridge.embeddedOwner(c)
+        val matching=NexusCorpusConsent.scopes(c,p).filter{
+            it.kind==kind&&when(kind){"registry-all"->true;"terabox"->it.account==sourceScope;else->it.root==sourceScope}
+        }.map{it.id}.toSet()
+        if(matching.isEmpty())return
+        var demanded=false
+        Journal(c).use{h->
+            val db=h.writableDatabase;db.beginTransactionNonExclusive()
+            try{
+                db.rawQuery("SELECT "+COLUMNS+" FROM inventory WHERE pkg=? AND signer=? AND purpose='library_read' AND state='READY' ORDER BY created DESC",
+                    arrayOf(p.pkg,p.signer)).use{rows->
+                    val seen=HashSet<String>()
+                    while(rows.moveToNext()){
+                        val i=inventory(rows)
+                        if(i.collection !in matching||!seen.add(i.collection))continue
+                        scope(c,p,i);markAssessmentDemand(db,i.id);demanded=true
+                    }
+                }
+                db.setTransactionSuccessful()
+            }finally{db.endTransaction()}
+        }
+        if(demanded)schedule(c)
+    }
     /** A historical immutable observation is not a running worker. Never
      * make the owner cancel retained evidence to start ordinary indexing. */
     private fun requireAdmissionCapacity(c:Context,db:SQLiteDatabase){
@@ -809,18 +837,23 @@ internal object NexusCorpusInventory{
     private fun factsForRows(c:Context,db:SQLiteDatabase,reg:SQLiteDatabase,evidence:NexusCorpusEvidence.Reader,
                             s:NexusCorpusConsent.Scope,i:Inventory,rows:List<Entry>,stop:()->Boolean){
         val registry=NexusRegistry(c)
+        val reviews=NexusNativeReviewEvidence.Reader(reg)
         for(e in rows){
             if(stop())throw InterruptedIOException()
             val verified=db.rawQuery("SELECT sha FROM verification WHERE inventory_id=? AND ordinal=? AND state='READY'",arrayOf(i.id,e.ordinal.toString())).use{
             if(it.moveToFirst()&&!it.isNull(0))it.getString(0)else null
         }
-        val sha=verified?:when(s.kind){
+        val existingSha=verified?:when(s.kind){
                 "registry-all"->e.path.substringAfter(':',"").takeIf{P.sha.matches(it)}
                 "device-tree"->reg.rawQuery("SELECT sha256 FROM device_content_proofs WHERE tree_uri=? AND document_id=? AND bytes=? AND modified=? AND mime=?",
                     arrayOf(s.root,e.path,e.bytes.toString(),e.modified.toString(),e.mime)).use{if(it.moveToFirst())it.getString(0)else null}
                 else->if(e.md5.isEmpty())null else reg.rawQuery("SELECT r.sha256 FROM remote_locations r JOIN remote_content_proofs p ON p.account=r.account AND p.fs_id=r.fs_id AND p.sha256=r.sha256 AND p.bytes=r.bytes AND p.md5=r.remote_md5 WHERE r.account=? AND r.fs_id=? AND r.path=? AND r.bytes=? AND r.remote_md5=?",
                     arrayOf(s.account,e.fsId.toString(),e.path,e.bytes.toString(),e.md5)).use{if(it.moveToFirst())it.getString(0)else null}
             }
+            val location=NexusNativeReviewEvidence.observed(s,e)
+            val reviewed=reviews.retainedDigest(location,location.revision(e.bytes,e.mime,e.modified,e.md5,e.path),e.bytes)
+            P.require(reviewed==null||existingSha==null||reviewed==existingSha,"STALE","Conflicting retained original proofs")
+            val sha=existingSha?:reviewed
             val revision=sha?.let{P.digest(e.id+":"+it+":"+e.bytes+":"+e.md5+(if(s.kind=="device-tree")":"+e.modified else ""))}
             val assertion=if(sha!=null&&revision!=null)evidence.get(e.id,revision,sha)else null
             val work=assertion?.optJSONObject("provenance")?.optString("sourceWork")?.isNotBlank()==true

@@ -126,7 +126,13 @@ internal class NexusNativeRecognitionReviewDialog(private val activity:Activity,
             val now=capture();require(now==original){"Selected original or source location changed; reopen review"}
             val receipt=review.review(now,d,choice,candidate,event,reviewedAt)
             cancel.throwIfCanceled()
-            NexusRegistry(activity.applicationContext).appendNativeRecognitionReview(event,now.sourceKey,now.sha256,now.bytes,receipt.toString())
+            val location=checkNotNull(now.location)
+            val row=NexusRegistry(activity.applicationContext).appendNativeRecognitionReview(event,now.sourceKey,now.sha256,now.bytes,
+                location.kind,location.scope,location.identity,now.sourceRevision?:"",receipt.toString())
+            // The committed revision frontier survives dispatch failure. A
+            // retry of this same event cannot duplicate the owner receipt.
+            NexusCorpusInventory.reviewEvidenceChanged(activity.applicationContext,location.kind,location.scope)
+            row
         }){id->
             clear();text("Owner review saved · local receipt $id\nNo canonical write or learning grant was issued.")
             button("Return to decision"){renderDecision(d)}
@@ -134,7 +140,7 @@ internal class NexusNativeRecognitionReviewDialog(private val activity:Activity,
         }
     }
     private fun history(before:Long):Unit=job("Reading saved exact-source owner reviews…",{
-        NexusRegistry(activity.applicationContext).nativeRecognitionReviews(original.sourceKey,original.sha256,original.bytes,before,16).map{JSONObject(it)}
+        NexusRegistry(activity.applicationContext).nativeRecognitionReviews(original.sourceKey,original.legacyKey,original.sha256,original.bytes,before,16).map{JSONObject(it)}
     }){rows->
         clear();text("Retained local owner evidence for this exact source and content. Historical decisions are not canonical claims.")
         if(rows.isEmpty())text("No saved reviews in this page.")

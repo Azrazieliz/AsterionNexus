@@ -33,7 +33,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 class NexusNativeArtworkProvider:ContentProvider(){
     private data class Metadata(val name:String,val mime:String,val bytes:Long,val modified:Long?)
     private data class Pin(val uri:Uri,val metadata:Metadata,val expectedSha:String?,val expectedMd5:String?,
-                           val check:()->Unit,val live:()->Unit,val expires:Long,val sourceKey:String,
+                           val check:()->Unit,val live:()->Unit,val expires:Long,val location:NexusNativeReviewEvidence.Location,val sourceRevision:String?,val legacyKey:String,
                            val active:AtomicBoolean=AtomicBoolean(true),val claimed:AtomicBoolean=AtomicBoolean(false))
     companion object{
         private val pins=ConcurrentHashMap<String,Pin>()
@@ -110,8 +110,20 @@ class NexusNativeArtworkProvider:ContentProvider(){
                 .put("cloudAccount",remote?.account?:org.json.JSONObject.NULL)
                 .put("cloudFileId",remote?.fsId?:org.json.JSONObject.NULL)
                 .put("cloudPath",remote?.path?:org.json.JSONObject.NULL)
-            val sourceKey=NexusNativeRecognitionReview.digest(location)
-            pins[id]=Pin(uri,fixed,registered?.sha256,remote?.md5?.takeIf{it.isNotEmpty()},::check,::live,now+LIFETIME,sourceKey)
+            val legacyKey=NexusNativeRecognitionReview.digest(location)
+            val exactLocation=NexusNativeReviewEvidence.selected(app,uri,registered,remote)
+            val device=if(exactLocation.kind=="device-tree")NexusCorpusDevice.stat(app,exactLocation.scope,exactLocation.identity)else null
+            if(device!=null)require(device.bytes==fixed.bytes&&device.mime==fixed.mime&&
+                device.modified== (fixed.modified?:-1L)){"Selected device document revision changed"}
+            val sourceRevision=exactLocation.revision(bytes,fixed.mime,fixed.modified,remote?.md5,remote?.path)
+            fun exactCheck(){
+                check()
+                if(device!=null)require(NexusCorpusDevice.stat(app,exactLocation.scope,exactLocation.identity)==device){
+                    "Selected device source revision changed during capture"
+                }
+            }
+            exactCheck()
+            pins[id]=Pin(uri,fixed,registered?.sha256,remote?.md5?.takeIf{it.isNotEmpty()},::exactCheck,::live,now+LIFETIME,exactLocation,sourceRevision,legacyKey)
             return Uri.parse("content://"+app.packageName+".native-artwork/"+id)
         }
         /** Explicit owner review only: hash the same scoped original stream
@@ -142,7 +154,7 @@ class NexusNativeArtworkProvider:ContentProvider(){
                 require(total>0&&(admitted.metadata.bytes<0||admitted.metadata.bytes==total)){"Original extent changed"}
                 val sha=hash.digest().joinToString(""){ "%02x".format(it.toInt() and 255) }
                 require(admitted.expectedSha==null||admitted.expectedSha==sha){"Registered original hash changed"}
-                return NexusNativeRecognitionReview.Original(admitted.sourceKey,sha,total)
+                return NexusNativeRecognitionReview.Original(admitted.location.key,sha,total,admitted.location,admitted.sourceRevision,admitted.legacyKey)
             }finally{revoke(capture)}
         }
         internal fun isActive(uri:Uri):Boolean{

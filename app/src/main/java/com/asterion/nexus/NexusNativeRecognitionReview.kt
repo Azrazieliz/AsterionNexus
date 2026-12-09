@@ -10,8 +10,11 @@ import java.util.UUID
  * consumes its authenticated retained task and review interfaces. */
 internal class NexusNativeRecognitionReview(private val namespace:String,private val revision:String,
                                              private val request:(JSONObject)->JSONObject){
-    data class Original(val sourceKey:String,val sha256:String,val bytes:Long){
-        init{require(hex.matches(sourceKey)&&hex.matches(sha256)&&bytes>0)}
+    data class Original(val sourceKey:String,val sha256:String,val bytes:Long,
+                        val location:NexusNativeReviewEvidence.Location?=null,val sourceRevision:String?=null,
+                        val legacyKey:String=sourceKey){
+        init{require(hex.matches(sourceKey)&&hex.matches(legacyKey)&&hex.matches(sha256)&&bytes>0&&
+            (location==null||location.key==sourceKey)&&(sourceRevision==null||hex.matches(sourceRevision)))}
     }
     data class Page<T>(val items:List<T>,val next:Long?)
     data class Task(val id:String,val label:String)
@@ -172,6 +175,7 @@ internal class NexusNativeRecognitionReview(private val namespace:String,private
             if(latest.source.has(key))sourceEvidence.put(key,latest.source.get(key))
         return JSONObject().put("schema","nexus.native-recognition-owner-review/1").put("event",event)
             .put("sourceKey",original.sourceKey).put("sha256",original.sha256).put("bytes",original.bytes)
+            .put("sourceRevision",original.sourceRevision?:JSONObject.NULL)
             .put("namespace",namespace).put("revision",revision).put("taskCheckpoint",latest.witness)
             .put("object",latest.id).put("nativeSource",sourceEvidence).put("nativeSourceDigest",digest(latest.source)).put("reading",fresh.reading)
             .put("subjectIndex",scope.index).put("subject",scope.offer).put("decisionIndex",fresh.index?:JSONObject.NULL)

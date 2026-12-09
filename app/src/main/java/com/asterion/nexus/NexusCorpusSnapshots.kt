@@ -327,6 +327,7 @@ internal object NexusCorpusSnapshots {
                     migrationRevision=P.hex(migrationDigest.digest())
                 }
                 if(!migrationOnly){
+                val reviews=NexusNativeReviewEvidence.Reader(reg)
                 val rows=if(scope.kind=="terabox")reg.rawQuery(
                     "SELECT r.fs_id,r.path,r.remote_md5,r.sha256,r.bytes,o.mime,r.verified_at,f.score,f.updated_at "+
                         "FROM remote_locations r JOIN remote_content_proofs p ON p.account=r.account AND p.fs_id=r.fs_id "+
@@ -424,6 +425,9 @@ internal object NexusCorpusSnapshots {
                         val relations=NexusCorpusEvidence.relations(reg,sha)
                         if(relations.length()>0)meta.put("contentRelations",relations)
                         NexusCorpusEvidence.append(checkNotNull(sourceEvidence),asset,assetId,revision,sha)
+                        val reviewLocation=if(cloud)NexusNativeReviewEvidence.cloud(scope.account,fsId)
+                            else if(device)NexusNativeReviewEvidence.device(scope.root,path) else NexusNativeReviewEvidence.registered(location)
+                        reviews.append(asset,reviewLocation,sha,bytes)
                         asset.put("metadataRevision",P.digest(asset))
                         val encoded=P.canonical(asset);charge(encoded);feed(assetDigest,encoded)
                         out.execSQL("INSERT INTO assets VALUES(?,?,?,?,?,?,?,?,?)",arrayOf(assetCount,assetId,encoded,

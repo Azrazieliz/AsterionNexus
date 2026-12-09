@@ -132,13 +132,21 @@ internal object NexusObservedLibrary{
         registry.corpusReadDatabase().use{db->
             val relations=NexusCorpusEvidence.relations(db,sha)
             if(relations.length()>0)out.put("contentRelations",relations)
+            NexusNativeReviewEvidence.Reader(db).append(out,NexusNativeReviewEvidence.registered(item.locationId),sha,item.length)
         }
         out.put("metadataRevision",P.digest(out))
         return out
     }
     fun metadata(c:Context,selected:NexusCorpusInventory.Observed,resolveContentRating:Boolean):JSONObject{
         val source=check(c,selected);val s=selected.scope;val e=selected.entry
+        val reviewLocation=NexusNativeReviewEvidence.observed(s,e)
+        val reviewedRevision=reviewLocation.revision(e.bytes,e.mime,e.modified,e.md5,e.path)
         var sha=knownDigest(c,selected,source)
+        val reviewed=NexusRegistry(c).corpusReadDatabase().use{NexusNativeReviewEvidence.Reader(it).retainedDigest(reviewLocation,reviewedRevision,e.bytes)}
+        if(reviewed!=null){
+            P.require(sha==null||sha==reviewed,"STALE","Conflicting retained exact-source original proofs")
+            sha=reviewed
+        }
         val file=c.getDatabasePath("ailm_android.sqlite")
         var evidence:JSONObject?=null
         val hashedNow=sha==null&&resolveContentRating
@@ -191,8 +199,10 @@ internal object NexusObservedLibrary{
             NexusRegistry(c).corpusReadDatabase().use{db->
                 val relations=NexusCorpusEvidence.relations(db,exact)
                 if(relations.length()>0)out.put("contentRelations",relations)
+                NexusNativeReviewEvidence.Reader(db).append(out,reviewLocation,exact,e.bytes)
             }
         }
+        check(c,selected)
         out.put("metadataRevision",P.digest(out))
         return out
     }

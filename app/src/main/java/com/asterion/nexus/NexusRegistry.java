@@ -19,7 +19,7 @@ public final class NexusRegistry {
     private static final String DB_NAME="nexus_registry_v1.sqlite";
 
     private static final class Database extends SQLiteOpenHelper {
-        Database(Context app){super(app,DB_NAME,null,21);setWriteAheadLoggingEnabled(true);}
+        Database(Context app){super(app,DB_NAME,null,22);setWriteAheadLoggingEnabled(true);}
         @Override public void onConfigure(SQLiteDatabase db){
             super.onConfigure(db);db.setForeignKeyConstraintsEnabled(true);
         }
@@ -34,8 +34,16 @@ public final class NexusRegistry {
         private void createRecognitionReviews(SQLiteDatabase db){
             // Owner observations only, never a new taxonomy, canonical
             // writer, rating, tag or implied learning authorization.
-            db.execSQL("CREATE TABLE IF NOT EXISTS native_recognition_reviews(id INTEGER PRIMARY KEY AUTOINCREMENT,event_id TEXT NOT NULL UNIQUE,source_key TEXT NOT NULL CHECK(length(source_key)=64),source_sha TEXT NOT NULL CHECK(length(source_sha)=64),source_bytes INTEGER NOT NULL CHECK(source_bytes>0),record_json TEXT NOT NULL,created_at INTEGER NOT NULL)");
+            db.execSQL("CREATE TABLE IF NOT EXISTS native_recognition_reviews(id INTEGER PRIMARY KEY AUTOINCREMENT,event_id TEXT NOT NULL UNIQUE,source_key TEXT NOT NULL CHECK(length(source_key)=64),source_sha TEXT NOT NULL CHECK(length(source_sha)=64),source_bytes INTEGER NOT NULL CHECK(source_bytes>0),source_revision TEXT NOT NULL DEFAULT '',record_json TEXT NOT NULL,created_at INTEGER NOT NULL)");
+            // Preserve any intermediate review history. A historical hash
+            // cannot be rebound to a different source or a new revision.
+            boolean revision=false;
+            try(Cursor c=db.rawQuery("PRAGMA table_info(native_recognition_reviews)",null)){
+                while(c.moveToNext())if("source_revision".equals(c.getString(1)))revision=true;
+            }
+            if(!revision)db.execSQL("ALTER TABLE native_recognition_reviews ADD COLUMN source_revision TEXT NOT NULL DEFAULT ''");
             db.execSQL("CREATE INDEX IF NOT EXISTS idx_native_recognition_reviews_source ON native_recognition_reviews(source_key,source_sha,source_bytes,id)");
+            db.execSQL("CREATE INDEX IF NOT EXISTS idx_native_recognition_review_revision ON native_recognition_reviews(source_key,source_revision,source_bytes,source_sha)");
         }
         private void createOrganizationReview(SQLiteDatabase db){
             db.execSQL("CREATE TABLE IF NOT EXISTS organization_review(account TEXT NOT NULL,path TEXT NOT NULL,fs_id INTEGER NOT NULL,bytes INTEGER NOT NULL,reason TEXT NOT NULL,proposed_folder TEXT NOT NULL,state TEXT NOT NULL DEFAULT 'pending',updated_at INTEGER NOT NULL,PRIMARY KEY(account,path))");
@@ -65,7 +73,7 @@ public final class NexusRegistry {
             db.execSQL("CREATE TABLE IF NOT EXISTS local_evictions(sha256 TEXT PRIMARY KEY REFERENCES originals(sha256),account TEXT NOT NULL,fs_id INTEGER NOT NULL,remote_md5 TEXT NOT NULL,bytes INTEGER NOT NULL,verified_at INTEGER NOT NULL,state TEXT NOT NULL CHECK(state IN ('PREPARED','EVICTED')))");
         }
         @Override public void onUpgrade(SQLiteDatabase db,int old,int current){
-            if(old<1||current!=21||old>=current)throw new IllegalStateException("Unsupported Nexus registry migration");
+            if(old<1||current!=22||old>=current)throw new IllegalStateException("Unsupported Nexus registry migration");
             if(old==1)createFileRatings(db);
             if(old<3)createRemoteLocations(db);
             else db.execSQL("CREATE INDEX IF NOT EXISTS idx_content_relation_source ON content_relations(source_sha,output_sha)");
@@ -230,9 +238,12 @@ public final class NexusRegistry {
 
     /** Append an explicitly reviewed, exact-source-bound observation.
      * Retries with the same event ID may not replace prior evidence. */
-    long appendNativeRecognitionReview(String event,String source,String sha,long bytes,String record){
+    long appendNativeRecognitionReview(String event,String source,String sha,long bytes,
+            String kind,String scope,String identity,String sourceRevision,String record){
         requireRatingIdentity(source);requireRatingIdentity(sha);
-        if(event==null||!event.matches("[0-9a-f-]{36}")||bytes<=0||record==null||record.length()>131072)
+        if(event==null||!event.matches("[0-9a-f-]{36}")||bytes<=0||record==null||record.length()>131072||
+            !source.equals(NexusNativeReviewEvidence.key(kind,scope,identity))||sourceRevision==null||
+            (!sourceRevision.isEmpty()&&!sourceRevision.matches("[0-9a-f]{64}")))
             throw new IllegalArgumentException("Invalid recognition review receipt");
         // Validate the receipt binding as well as the indexed columns.
         try{
@@ -240,6 +251,8 @@ public final class NexusRegistry {
             if(!"nexus.native-recognition-owner-review/1".equals(receipt.getString("schema"))||
                 !event.equals(receipt.getString("event"))||!source.equals(receipt.getString("sourceKey"))||
                 !sha.equals(receipt.getString("sha256"))||bytes!=receipt.getLong("bytes")||
+                !(sourceRevision.isEmpty()?receipt.isNull("sourceRevision"):sourceRevision.equals(receipt.getString("sourceRevision")))||
+                !java.util.Set.of("confirm-observation","reject","abstain","propose-candidate").contains(receipt.getString("choice"))||
                 !Boolean.FALSE.equals(receipt.get("canonicalWrite"))||!Boolean.FALSE.equals(receipt.get("independentAcceptance"))||
                 !Boolean.FALSE.equals(receipt.get("learningAuthorized")))
                 throw new IllegalArgumentException("Invalid noncanonical review receipt binding");
@@ -250,24 +263,25 @@ public final class NexusRegistry {
             try{
                 ContentValues row=new ContentValues();
                 row.put("event_id",event);row.put("source_key",source);row.put("source_sha",sha);
-                row.put("source_bytes",bytes);row.put("record_json",record);row.put("created_at",System.currentTimeMillis());
-                db.insertWithOnConflict("native_recognition_reviews",null,row,SQLiteDatabase.CONFLICT_IGNORE);
+                row.put("source_bytes",bytes);row.put("source_revision",sourceRevision);row.put("record_json",record);row.put("created_at",System.currentTimeMillis());
+                long inserted=db.insertWithOnConflict("native_recognition_reviews",null,row,SQLiteDatabase.CONFLICT_IGNORE);
                 long id;
-                try(Cursor c=db.rawQuery("SELECT id,source_key,source_sha,source_bytes,record_json FROM native_recognition_reviews WHERE event_id=?",new String[]{event})){
-                    if(!c.moveToFirst()||!source.equals(c.getString(1))||!sha.equals(c.getString(2))||bytes!=c.getLong(3)||!record.equals(c.getString(4)))
+                try(Cursor c=db.rawQuery("SELECT id,source_key,source_sha,source_bytes,record_json,source_revision FROM native_recognition_reviews WHERE event_id=?",new String[]{event})){
+                    if(!c.moveToFirst()||!source.equals(c.getString(1))||!sha.equals(c.getString(2))||bytes!=c.getLong(3)||!record.equals(c.getString(4))||!sourceRevision.equals(c.getString(5)))
                         throw new IllegalStateException("Recognition review event conflict");
                     id=c.getLong(0);
                 }
+                if(inserted>=0)NexusCorpusProofRevision.noteReview(db,kind,scope,identity,sha);
                 db.setTransactionSuccessful();return id;
             }finally{db.endTransaction();}
         }finally{helper.close();}
     }
-    List<String> nativeRecognitionReviews(String source,String sha,long bytes,long before,int limit){
-        requireRatingIdentity(source);requireRatingIdentity(sha);
+    List<String> nativeRecognitionReviews(String source,String legacy,String sha,long bytes,long before,int limit){
+        requireRatingIdentity(source);requireRatingIdentity(legacy);requireRatingIdentity(sha);
         if(bytes<=0||before<=0||limit<1||limit>32)throw new IllegalArgumentException("Invalid review page");
         Database helper=new Database(app);
-        try(Cursor c=helper.getReadableDatabase().rawQuery("SELECT id,record_json FROM native_recognition_reviews WHERE source_key=? AND source_sha=? AND source_bytes=? AND id<? ORDER BY id DESC LIMIT ?",
-                new String[]{source,sha,Long.toString(bytes),Long.toString(before),Integer.toString(limit)})){
+        try(Cursor c=helper.getReadableDatabase().rawQuery("SELECT id,record_json FROM native_recognition_reviews WHERE source_key IN (?,?) AND source_sha=? AND source_bytes=? AND id<? ORDER BY id DESC LIMIT ?",
+                new String[]{source,legacy,sha,Long.toString(bytes),Long.toString(before),Integer.toString(limit)})){
             List<String> result=new ArrayList<>();
             while(c.moveToNext()){
                 try{result.add(new org.json.JSONObject(c.getString(1)).put("localEventRow",c.getLong(0)).toString());}

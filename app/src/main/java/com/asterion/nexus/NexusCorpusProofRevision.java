@@ -46,6 +46,18 @@ final class NexusCorpusProofRevision {
             .append(where).append(");UPDATE corpus_proof_changes SET revision=(SELECT revision FROM corpus_proof_revision WHERE id=1) WHERE ")
             .append(where).append(';');
     }
+    /** Review metadata and its exact original proof share one registry
+     * transaction. The retained inventory worker reassesses only affected
+     * source keys. Direct documents without an inherited scope remain local. */
+    static void noteReview(SQLiteDatabase db,String kind,String scope,String identity,String sha){
+        if("direct".equals(kind))return;
+        if(!"registry-all".equals(kind)&&!"terabox".equals(kind)&&!"device-tree".equals(kind))
+            throw new IllegalArgumentException("Invalid owner review source kind");
+        String key="registry-all".equals(kind)?sha:identity;
+        db.execSQL("UPDATE corpus_proof_revision SET revision=revision+1 WHERE id=1");
+        db.execSQL("INSERT OR REPLACE INTO corpus_proof_changes(kind,scope_key,source_key,revision) SELECT ?,?,?,revision FROM corpus_proof_revision WHERE id=1",
+            new Object[]{kind,scope,key});
+    }
     static String stamp(SQLiteDatabase db){
         if(":memory:".equals(db.getPath()))return EMPTY;
         try(Cursor row=db.rawQuery("SELECT 1 FROM sqlite_master WHERE type='table' AND name='corpus_proof_revision'",null)){
