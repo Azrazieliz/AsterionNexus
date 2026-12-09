@@ -3,12 +3,12 @@
   "recorded_date": "2026-12-09",
   "branch": "work/nexus-production-correction-20261206",
   "starting_checkpoint": "7b8e30bccc38824171794af904583e063e34c8f7",
-  "code_candidate": "535e2340537e1bb99148a0e2fdb5e4e035e4bd50",
+  "code_candidate": "a331d62d387d313fc32a9fded69ff1420b05677a",
   "release_ready": false,
   "completion": false,
   "owner_accepted": false,
   "authority": "Asterion_Nexus_Complete_Corrective_Roadmap.md; newest explicit owner directive controls",
-  "status_note": "C167–C168 committed after C166. 168 batches and all 370 original requirements retained. The latest owner instruction excludes MMD from further corrective work; no MMD source was modified in this continuation. No source or operational completion. C169 source implementation committed; MMD excluded from further work by latest owner direction. No builds, actual data migration, acquisition, training or operational qualification. C170 committed; no MMD source changes or execution. Connected functional-system continuation after C170: UI/navigation/Library/download presentation and native retained E08 review source changes; no full subsystem or application closure. All original requirements and dispositions retained. No build, test execution, deployment, actual acquisition/training, canonical migration or MMD work.",
+  "status_note": "C167–C168 committed after C166. 168 batches and all 370 original requirements retained. The latest owner instruction excludes MMD from further corrective work; no MMD source was modified in this continuation. No source or operational completion. C169 source implementation committed; MMD excluded from further work by latest owner direction. No builds, actual data migration, acquisition, training or operational qualification. C170 committed; no MMD source changes or execution. Connected functional-system continuation after C170: UI/navigation/Library/download presentation and native retained E08 review source changes; no full subsystem or application closure. All original requirements and dispositions retained. No build, test execution, deployment, actual acquisition/training, canonical migration or MMD work. Durable publication/readback and concurrent recovery continuation committed. Old metadata-only evidence is retained but not counted as new whole-original proof; provider-side uncertain duplicate cleanup remains unresolved. Source-only, no physical operations.",
   "source_registers": [
     {
       "path": "docs/nexus-execution-evidence-20261202.json",
@@ -214,7 +214,7 @@
         "C162",
         "C165"
       ],
-      "remaining": "Exact transient native original-verification retry, admitted video/torrent route binding and actual PDF derivative output routing implemented. Actual unrestricted authorized egress, native/OS-service lockdown, TeraBox publication, interruption/retry and RC08 remain outstanding. C107–C109 and C116 retain complete originals, strong-validator range proofs, PDF page/edition and illustrated ZIP checkpoints across transfer failures. Actual publication, authorized egress, storage lifecycle and interruption qualification remain open. C150 adds supplementary retained offline OCR evidence to scanned PDF editions. C151/C154 bind multipart publication to complete original manifests and durable part journals, fail closed on unknown destination or stage metadata and preserve interrupted work. Real provider behavior, session-expiry classification, authorized egress, storage lifecycle and RC08 remain unqualified. C159/C162 require complete final remote original-byte proof, including changed-tail regression, before verified binding; separate fresh cleanup proof remains. Actual provider transfer, quota, session-expiry recovery and RC08 remain unqualified. C165 adds bounded provider-confirmed replacement-session negotiation with durable historical acknowledgements, exact stage-byte proof and uncertain move reconciliation. Real expiry semantics, remote atomicity, quotas, cleanup and provider qualification remain open. Genuine active-transfer board and contextual recovery actions connected; full original/publication lifecycle, provider qualification and recovery still open."
+      "remaining": "Exact transient native original-verification retry, admitted video/torrent route binding and actual PDF derivative output routing implemented. Actual unrestricted authorized egress, native/OS-service lockdown, TeraBox publication, interruption/retry and RC08 remain outstanding. C107–C109 and C116 retain complete originals, strong-validator range proofs, PDF page/edition and illustrated ZIP checkpoints across transfer failures. Actual publication, authorized egress, storage lifecycle and interruption qualification remain open. C150 adds supplementary retained offline OCR evidence to scanned PDF editions. C151/C154 bind multipart publication to complete original manifests and durable part journals, fail closed on unknown destination or stage metadata and preserve interrupted work. Real provider behavior, session-expiry classification, authorized egress, storage lifecycle and RC08 remain unqualified. C159/C162 require complete final remote original-byte proof, including changed-tail regression, before verified binding; separate fresh cleanup proof remains. Actual provider transfer, quota, session-expiry recovery and RC08 remain unqualified. C165 adds bounded provider-confirmed replacement-session negotiation with durable historical acknowledgements, exact stage-byte proof and uncertain move reconciliation. Real expiry semantics, remote atomicity, quotas, cleanup and provider qualification remain open. Genuine active-transfer board and contextual recovery actions connected; full original/publication lifecycle, provider qualification and recovery still open. Durable full-byte readback, exact historical moved-object recovery, account/folder publication/organization locking and leased local part cleanup now implemented in source; remote conditional duplicate cleanup, complete provider path compatibility and operational qualification remain open."
     },
     {
       "scope": "D",
@@ -5282,7 +5282,10 @@
         "C20"
       ],
       "physical_device_accepted": false,
-      "closed": false
+      "closed": false,
+      "current_functional_system_ids": [
+        "SYS-PUBLICATION-RECOVERY-20261209"
+      ]
     },
     {
       "namespace": "owner_execution_audit_20261202",
@@ -6872,7 +6875,10 @@
         "C29"
       ],
       "physical_device_accepted": false,
-      "closed": false
+      "closed": false,
+      "current_functional_system_ids": [
+        "SYS-PUBLICATION-RECOVERY-20261209"
+      ]
     },
     {
       "namespace": "nexus",
@@ -9494,7 +9500,10 @@
         "C165"
       ],
       "physical_device_accepted": false,
-      "closed": false
+      "closed": false,
+      "current_functional_system_ids": [
+        "SYS-PUBLICATION-RECOVERY-20261209"
+      ]
     },
     {
       "namespace": "core",
@@ -11120,7 +11129,10 @@
       "current_status": "open",
       "current_change_ids": [],
       "physical_device_accepted": false,
-      "closed": false
+      "closed": false,
+      "current_functional_system_ids": [
+        "SYS-PUBLICATION-RECOVERY-20261209"
+      ]
     },
     {
       "namespace": "recovery_workflow",
@@ -12216,7 +12228,10 @@
       "current_status": "open",
       "current_change_ids": [],
       "physical_device_accepted": false,
-      "closed": false
+      "closed": false,
+      "current_functional_system_ids": [
+        "SYS-PUBLICATION-RECOVERY-20261209"
+      ]
     },
     {
       "namespace": "acceptance_case",
@@ -13699,6 +13714,39 @@
       "remaining": [
         "Native E08 authoritative execution and complete E08 lifecycle, native-authorized organizational effects with actual tag/classification/rename/routing/storage application and conflict/rollback, later improvement and independent evaluation.",
         "Full UI acceptance of native representations and candidate evidence, exact runtime compatibility and physical qualification."
+      ]
+    },
+    {
+      "id": "SYS-PUBLICATION-RECOVERY-20261209",
+      "scope": "Registered and donor original publication, durable byte readback and recoverable storage",
+      "commits": [
+        "8a8bc4b4826640d2992cbb4b4636bdcfd2ee8cb6",
+        "41a72a8a4cea4bfd9ad70c59e9d2ac13f30fbe9d",
+        "a331d62d387d313fc32a9fded69ff1420b05677a"
+      ],
+      "status": "partial_source_implementation_unverified",
+      "requirements": [
+        "A01",
+        "nexus:CLOUD-027",
+        "core:X05",
+        "workflow:9",
+        "CLOUD-027"
+      ],
+      "implemented": [
+        "Persist complete SHA-256 and actual readback timestamp in the outbox separately from provider MD5/metadata receipts. Version 6 to 7 schema upgrade retains all obligation identities and previous receipts; historical metadata-only records require reproof.",
+        "Read-only revalidation of the retained exact remote object, including previously owner-moved paths and previously released local staging. Preserve original destination/receipt path and compare-and-swap remote evidence; never recreate a formerly moved destination on historical recovery.",
+        "Bounded JVM and cross-process account/folder locks cover inspection, staging, move and final readback; ordered multi-folder locks coordinate organization, recovery and rollback.",
+        "Recover exact per-session scratch under the OS lease; bounded reaper never deletes an active writer's part. Existing multipart acknowledgement and fail-on-conflict publication retained.",
+        "Preserve account-scoped publication status independent of currently selected account; no metadata-only receipt accepted for Nexus completion."
+      ],
+      "regression_sources": [
+        "app/src/test/java/com/azrael/pixivdumpsync/NduDurableReadbackTest.kt",
+        "app/src/test/java/com/asterion/nexus/NexusPublicationFolderLockTest.java"
+      ],
+      "remaining": [
+        "Provider does not expose a verified atomic compare-and-delete contract in the inspected client; do not automatically delete an uncertain remote duplicate stage. Explicit ownership/readback and safe provider reconciliation remain required.",
+        "Verify actual installed outbox migrations, all donor/registered acquisition callers, simultaneous transfer and remote owner mutation, exact original byte recovery, interruption, authorization revocation and storage lifecycle on the eventual authorized integrated application. No execution yet.",
+        "Complete all provider discovery/acquisition and whole-Library indexing paths; do not equate durable publication source with general application closure."
       ]
     }
   ]
