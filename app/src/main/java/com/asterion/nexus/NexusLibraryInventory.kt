@@ -85,7 +85,9 @@ internal object NexusLibraryInventory {
         }
         row.put("retainedRefresh",pending);save(c,run)
         NexusLibraryInventoryJob.schedule(c)
-        advancePending(c,owner,run,row,source)
+        val action=advancePending(c,owner,run,row,source)
+        if(action==NexusInventoryRefreshPolicy.Action.REPLACE||!pending.has("inventoryId"))
+            throw IllegalStateException(pending.optString("error","Source observation has not been admitted"))
     }
     /** The operation key is durable before dispatch; begin is idempotent.
      * Every mode preserves the selected complete baseline until READY. */
@@ -95,12 +97,28 @@ internal object NexusLibraryInventory {
         check(pending.getString("baseline")==row.getString("inventoryId"))
         if(!pending.has("inventoryId")){
             val key=pending.getString("key")
-            val actual=when(NexusInventoryRefreshPolicy.mode(pending.optString("mode"))){
-                NexusInventoryRefreshPolicy.Mode.RETAINED->NexusCorpusInventory.beginRetainedRefresh(c,owner,source.id,pending.getString("baseline"),key)
-                NexusInventoryRefreshPolicy.Mode.FULL->NexusCorpusInventory.begin(c,owner,JSONObject().put("collectionId",source.id).put("purpose","library_read").put("inventoryKey",key))
-                NexusInventoryRefreshPolicy.Mode.DEVICE->NexusCorpusInventory.beginDeviceRefresh(c,owner,source.id,pending.getString("deviceBaseline"),pending.getString("target"),key)
-            }.getJSONObject("inventory")
-            pending.put("inventoryId",actual.getString("inventoryId"));save(c,run)
+            // If dispatch threw after committing its journal, recover its
+            // exact key before classifying a pre-admission failure.
+            val recovered=NexusCorpusInventory.findObservationByKey(c,owner,source.id,key)
+            if(recovered!=null){
+                pending.put("inventoryId",recovered.id);save(c,run)
+            }else{
+                if(pending.optString("state")=="FAILED_TO_DISPATCH"&&
+                    NexusInventoryRefreshPolicy.dispatchFailure(pending.optString("errorCode"))==NexusInventoryRefreshPolicy.Action.REPLACE)
+                    return NexusInventoryRefreshPolicy.Action.REPLACE
+                val actual=try{
+                    when(NexusInventoryRefreshPolicy.mode(pending.optString("mode"))){
+                        NexusInventoryRefreshPolicy.Mode.RETAINED->NexusCorpusInventory.beginRetainedRefresh(c,owner,source.id,pending.getString("baseline"),key)
+                        NexusInventoryRefreshPolicy.Mode.FULL->NexusCorpusInventory.begin(c,owner,JSONObject().put("collectionId",source.id).put("purpose","library_read").put("inventoryKey",key))
+                        NexusInventoryRefreshPolicy.Mode.DEVICE->NexusCorpusInventory.beginDeviceRefresh(c,owner,source.id,pending.getString("deviceBaseline"),pending.getString("target"),key)
+                    }.getJSONObject("inventory")
+                }catch(e:NexusCorpusProtocol.Denied){
+                    pending.put("state","FAILED_TO_DISPATCH").put("errorCode",e.code).put("error",e.safeReason)
+                    save(c,run)
+                    return NexusInventoryRefreshPolicy.dispatchFailure(e.code)
+                }
+                pending.put("inventoryId",actual.getString("inventoryId"));save(c,run)
+            }
         }
         val id=pending.getString("inventoryId")
         val actual=NexusCorpusInventory.status(c,owner,id).getJSONObject("inventory")
@@ -108,7 +126,12 @@ internal object NexusLibraryInventory {
         val action=NexusInventoryRefreshPolicy.action(actual.getString("state"),actual.optString("errorCode"))
         when(action){
             NexusInventoryRefreshPolicy.Action.PROMOTE->promote(row,pending)
-            NexusInventoryRefreshPolicy.Action.RETRY->NexusCorpusInventory.resume(c,owner,id)
+            NexusInventoryRefreshPolicy.Action.RETRY->{
+                save(c,run)
+                NexusCorpusInventory.resume(c,owner,id)
+                pending.put("state","PENDING").put("errorCode","")
+            }
+            NexusInventoryRefreshPolicy.Action.REPLACE->pending.put("error","Source observation could not complete: "+actual.optString("errorCode"))
             else->{}
         }
         save(c,run);return action

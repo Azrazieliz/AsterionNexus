@@ -5,6 +5,7 @@ internal object NexusInventoryRefreshPolicy {
     enum class Mode{RETAINED,FULL,DEVICE}
     // Pre-mode C140 pending records are retained-only, never full traversal.
     fun mode(value:String)=if(value.isBlank())Mode.RETAINED else Mode.valueOf(value)
+    fun dispatchFailure(code:String):Action=if(code in setOf("RESOURCE","UNAVAILABLE"))Action.RETRY else Action.REPLACE
     fun matchesDeviceSelection(mode:Mode,target:String,folder:String?)=if(folder==null)mode==Mode.FULL else mode==Mode.DEVICE&&target==folder
     fun action(state:String,error:String):Action=when(state){
         "PENDING","SCANNING"->Action.WAIT

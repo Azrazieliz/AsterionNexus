@@ -20,6 +20,13 @@ class NexusInventoryRefreshPolicyTest{
         assertFalse(p.matchesDeviceSelection(p.mode("DEVICE"),"parent/child",null))
         assertFalse(p.matchesDeviceSelection(p.mode("RETAINED"),"",null))
     }
+    @Test fun preAdmissionFailuresDoNotTrapTheSourceOnAnUnusableKey(){
+        val p=NexusInventoryRefreshPolicy
+        assertEquals(NexusInventoryRefreshPolicy.Action.RETRY,p.dispatchFailure("RESOURCE"))
+        assertEquals(NexusInventoryRefreshPolicy.Action.RETRY,p.dispatchFailure("UNAVAILABLE"))
+        for(code in listOf("STALE","PERMISSION","INTEGRITY","SCHEMA"))
+            assertEquals(NexusInventoryRefreshPolicy.Action.REPLACE,p.dispatchFailure(code))
+    }
     @Test fun onlySuccessfulObservationCanBePromoted(){
         val p=NexusInventoryRefreshPolicy
         assertEquals(NexusInventoryRefreshPolicy.Action.PROMOTE,p.action("READY",""))
