@@ -3,12 +3,12 @@
   "recorded_date": "2026-12-09",
   "branch": "work/nexus-production-correction-20261206",
   "starting_checkpoint": "7b8e30bccc38824171794af904583e063e34c8f7",
-  "code_candidate": "92a22c64d81964a0612ea808cc751e7849304fd9",
+  "code_candidate": "de9068d384038e1d1ab9640b7f4d9b92be6d646d",
   "release_ready": false,
   "completion": false,
   "owner_accepted": false,
   "authority": "Asterion_Nexus_Complete_Corrective_Roadmap.md; newest explicit owner directive controls",
-  "status_note": "Continued connected-system source implementation after C170 and the previous eight subsystem entries: revision-bound Office draft/prepared-copy recovery, continuous reader position recovery, exact-byte media output registration recovery and track selection, authorized device organization with reversible receipts, durable archive extraction and derivative publication recovery. Original 370 requirements and 170 historical corrective batches preserved. No requirement physically accepted or falsely closed. Source-only hold remains. Upstream WP09 unchanged at 1682607deec030a3fd6dbe8dabcad02765bf2fdc; native contracts outstanding in .asterion issue #2. Source closure and operational qualification not achieved.",
+  "status_note": "Continued connected-system source implementation after C170 and the previous eight subsystem entries: revision-bound Office draft/prepared-copy recovery, continuous reader position recovery, exact-byte media output registration recovery and track selection, authorized device organization with reversible receipts, durable archive extraction and derivative publication recovery. Original 370 requirements and 170 historical corrective batches preserved. No requirement physically accepted or falsely closed. Source-only hold remains. Upstream WP09 unchanged at 1682607deec030a3fd6dbe8dabcad02765bf2fdc; native contracts outstanding in .asterion issue #2. Source closure and operational qualification not achieved. Continued the original archive extraction subsystem into actual ZIP64/RAR4 member streaming, exact authorized SAF hierarchy, independent member receipt recovery and account-and-folder-identity-bound TeraBox hierarchy preparation using the existing publication outbox. All original requirements and historical source changes retained; source-only hold remains, closure and qualification not achieved.",
   "source_registers": [
     {
       "path": "docs/nexus-execution-evidence-20261202.json",
@@ -4028,7 +4028,10 @@
         "C30"
       ],
       "physical_device_accepted": false,
-      "closed": false
+      "closed": false,
+      "current_functional_system_ids": [
+        "SYS-ARCHIVE-HIERARCHY-ZIP64-RAR4-20261209"
+      ]
     },
     {
       "namespace": "master_NX",
@@ -5077,7 +5080,10 @@
         "C30"
       ],
       "physical_device_accepted": false,
-      "closed": false
+      "closed": false,
+      "current_functional_system_ids": [
+        "SYS-ARCHIVE-HIERARCHY-ZIP64-RAR4-20261209"
+      ]
     },
     {
       "namespace": "master_NX",
@@ -6632,7 +6638,10 @@
         "C29"
       ],
       "physical_device_accepted": false,
-      "closed": false
+      "closed": false,
+      "current_functional_system_ids": [
+        "SYS-ARCHIVE-HIERARCHY-ZIP64-RAR4-20261209"
+      ]
     },
     {
       "namespace": "nexus",
@@ -6892,7 +6901,8 @@
       "physical_device_accepted": false,
       "closed": false,
       "current_functional_system_ids": [
-        "SYS-PUBLICATION-RECOVERY-20261209"
+        "SYS-PUBLICATION-RECOVERY-20261209",
+        "SYS-ARCHIVE-HIERARCHY-ZIP64-RAR4-20261209"
       ]
     },
     {
@@ -10320,7 +10330,10 @@
         "C4"
       ],
       "physical_device_accepted": false,
-      "closed": false
+      "closed": false,
+      "current_functional_system_ids": [
+        "SYS-ARCHIVE-HIERARCHY-ZIP64-RAR4-20261209"
+      ]
     },
     {
       "namespace": "issue_8_D",
@@ -11301,7 +11314,10 @@
       "current_status": "open",
       "current_change_ids": [],
       "physical_device_accepted": false,
-      "closed": false
+      "closed": false,
+      "current_functional_system_ids": [
+        "SYS-ARCHIVE-HIERARCHY-ZIP64-RAR4-20261209"
+      ]
     },
     {
       "namespace": "recovery_workflow",
@@ -12143,7 +12159,10 @@
       "current_status": "open",
       "current_change_ids": [],
       "physical_device_accepted": false,
-      "closed": false
+      "closed": false,
+      "current_functional_system_ids": [
+        "SYS-ARCHIVE-HIERARCHY-ZIP64-RAR4-20261209"
+      ]
     },
     {
       "namespace": "acceptance_case",
@@ -12291,7 +12310,8 @@
       "physical_device_accepted": false,
       "closed": false,
       "current_functional_system_ids": [
-        "SYS-PUBLICATION-RECOVERY-20261209"
+        "SYS-PUBLICATION-RECOVERY-20261209",
+        "SYS-ARCHIVE-HIERARCHY-ZIP64-RAR4-20261209"
       ]
     },
     {
@@ -12473,11 +12493,11 @@
       "new_workflow_runs_observed": 0,
       "all_prior_branch_runs_completed": true,
       "validation_required_after_source_corrections": true,
-      "current_source_candidate": "92a22c64d81964a0612ea808cc751e7849304fd9",
+      "current_source_candidate": "de9068d384038e1d1ab9640b7f4d9b92be6d646d",
       "training_started": false,
       "corpus_acquisition_executed": false,
       "migration_executed": false,
-      "latest_workflow_observation_note": "Branch Actions query: historical specification validation success 48191998039, UI contract failure 48191997980 at 10acf7fac19e30de37bda92ae282e8fe6957b698; UI job 147921971402 failed on obsolete showStorage anchor, corrected by C155, not rerun. No C145–C155 build, test dispatch, deployment, actual acquisition/training or migration started in this continuation. C156–C162 source-only [skip ci] commits; no new execution initiated. Current workflow state checked separately. Subsequent connected-system source-only commits retained [skip ci]; no build/test dispatch, deployment, actual acquisition/training or migration invoked. Current native integration pin remains 1682607deec030a3fd6dbe8dabcad02765bf2fdc; this is not source or operational qualification. This continuation added seven substantive [skip ci] source commits; no new build, test dispatch, deployment, actual owner file operation, acquisition/training, or migration invoked. Rechecked WP09 head; unchanged. No source compilation or physical qualification claimed.",
+      "latest_workflow_observation_note": "Branch Actions query: historical specification validation success 48191998039, UI contract failure 48191997980 at 10acf7fac19e30de37bda92ae282e8fe6957b698; UI job 147921971402 failed on obsolete showStorage anchor, corrected by C155, not rerun. No C145–C155 build, test dispatch, deployment, actual acquisition/training or migration started in this continuation. C156–C162 source-only [skip ci] commits; no new execution initiated. Current workflow state checked separately. Subsequent connected-system source-only commits retained [skip ci]; no build/test dispatch, deployment, actual acquisition/training or migration invoked. Current native integration pin remains 1682607deec030a3fd6dbe8dabcad02765bf2fdc; this is not source or operational qualification. This continuation added seven substantive [skip ci] source commits; no new build, test dispatch, deployment, actual owner file operation, acquisition/training, or migration invoked. Rechecked WP09 head; unchanged. No source compilation or physical qualification claimed. This continuation added seven [skip ci] source commits covering archive hierarchy and exact publication destination identities. No build, test dispatch, deployment, actual archive extraction, cloud mutation, corpus acquisition, training or migration invoked. Existing upstream WP09 pin remains 1682607deec030a3fd6dbe8dabcad02765bf2fdc. No qualification asserted.",
       "non_build_checks_20261209": [
         {
           "scope": "C135 parent-only directory move delta SQL",
@@ -14110,6 +14130,49 @@
       ],
       "remaining": [
         "Existing ZIP/CBZ parser remains bounded and does not implement every archive format or ZIP64. Extraction output directory fidelity and full archive/file operations remain unfinished. Actual multi-member recovery, storage exhaustion, outbox migration and account switching require execution and owner review."
+      ],
+      "status": "partial_source_implementation_unverified"
+    },
+    {
+      "id": "SYS-ARCHIVE-HIERARCHY-ZIP64-RAR4-20261209",
+      "scope": "Connected archive parsing, exact member extraction, authorized device and TeraBox hierarchy output, durable publication destination identity",
+      "commits": [
+        "d9eefe109134328158062c1a406db9cca6a4979b",
+        "36a6b20f5dcda1a646e60fb69655f132512b3f8a",
+        "bf0718befd2681872827420e43eda2999dc8298b",
+        "8428bf74edb6b175de7562ff0b9b49e68c6c1d54",
+        "1ce108be4b19f1d89cd52806ee7a6f3e4555694c",
+        "ccbb52f12ba1c5fbfcd61add80c880324af7754b",
+        "de9068d384038e1d1ab9640b7f4d9b92be6d646d"
+      ],
+      "requirements": [
+        "NX-024",
+        "NX-051",
+        "nexus:REP-001",
+        "REP-001",
+        "nexus:CLOUD-027",
+        "CLOUD-027",
+        "D17",
+        "workflow:18"
+      ],
+      "implemented": [
+        "One validated ZIP/ZIP64 session and streaming staged extraction, actual local/central metadata, CRC/extent, path, collision and overlap checks; retain exact Unicode spelling separately from historical normalized ZIP member identity. Free-space checks and bounded metadata admission instead of the earlier blanket archive-byte ceiling.",
+        "General RAR4/CBR regular-member extraction using the existing Junrar adapter, with header integrity and actual streamed member CRC/SHA-256 proof; no replacement decoder or MMD changes.",
+        "Registered, authorized TeraBox and persisted SAF original selection; preserve exact source binding and revision, temporary working bytes; native contextual extraction destination chooser. Writable device extraction retains directories and zero-byte members, per-output creation/write/rename intents, SHA-256 readback, interruption recovery and exact hierarchy inspection; no overwrite of unrelated originals.",
+        "Legacy flat extraction v3 per-member receipt migration preserves v1/v2 manifests and prior normalized source identities. Incremental receipt writes and stage reuse avoid rewriting the complete manifest for every member.",
+        "Shared TeraBox outbox v8 optional exact folder fs_id pin, preserved prior destination obligations and historical receipts, separate obligation identity for explicitly pinned folders, actual provider identity rechecks before staging, movement and final readback; existing scoped upload engine continues to own transfer execution.",
+        "Explicit TeraBox archive hierarchy preparation reuses existing account vault, directory creation, verified original registry, exact pinned publication queue and Activity. Durable source/account/parent/output and per-member intents, separate folder staging names, non-destructive recovery, no generic automatic re-routing, and distinct queued versus recorded readback counts."
+      ],
+      "regression_sources": [
+        "app/src/test/java/com/asterion/nexus/NexusZipExtractionTest.java",
+        "app/src/test/java/com/asterion/nexus/NexusArchiveFolderExtractionPolicyTest.kt",
+        "app/src/test/java/com/asterion/nexus/NexusRarBookTest.java",
+        "app/src/test/java/com/asterion/nexus/NexusCloudArchiveExtractionPolicyTest.kt"
+      ],
+      "remaining": [
+        "This is source implementation only. ZIP64 decoder compatibility on actual Android, large/streaming archive fixtures, RAR4 header/decoder compatibility, SAF creation/rename/revocation, actual TeraBox folder creation and provider identity behavior, migration of installed outbox to v8, outbox restart/readback and full hierarchy qualification remain unexecuted.",
+        "Encrypted, multipart and solid archives, RAR5 and other formats outside the installed decoder's capability remain unsupported. TeraBox upload protocol still requires positive-length originals and accepted filename policy; zero-byte or non-retainable-name archive members must be extracted to an authorized device folder rather than silently omitted. Native provider atomic folder-create/rename CAS against concurrent external clients is not established; source checks exact identities at boundaries and retains uncertainty rather than deleting unrelated files.",
+        "General archive preview and all other original file/organization, provider, reader and native requirements remain open. No source or physical acceptance asserted."
       ],
       "status": "partial_source_implementation_unverified"
     }
