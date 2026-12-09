@@ -30,6 +30,17 @@ import java.util.concurrent.atomic.AtomicInteger
 class NexusCorpusProvider:ContentProvider(){
     private val P=NexusCorpusProtocol
     private fun app()=requireNotNull(context).applicationContext
+    private fun readExact(fd:ParcelFileDescriptor,data:ByteArray,count:Int,offset:Long,check:()->Unit):Int{
+        return NexusOriginalRange.readFully(offset,count,data.size,check){start,length,position->
+            var result:Int
+            while(true){
+                check()
+                try{result=Os.pread(fd.fileDescriptor,data,start,length,position);break}
+                catch(e:ErrnoException){if(e.errno!=OsConstants.EINTR)throw e}
+            }
+            result
+        }
+    }
     override fun onCreate()=context!=null
     private fun caller(uid:Int):NexusPartnerBridge.Partner=try{NexusPartnerBridge.corpusCaller(app(),uid)}
         catch(_:Exception){throw NexusCorpusProtocol.Denied("PERMISSION","Caller certificate is not locally approved")}
@@ -207,8 +218,10 @@ class NexusCorpusProvider:ContentProvider(){
                             if(device)checkDevice(grant)
                             else if(offset+n==extent)checkCloud(grant)
                             checkInode()
-                            val count=Os.pread(retained.fileDescriptor,data,0,n,offset)
-                            P.require(count==n,"INTEGRITY","Original range incomplete")
+                            val count=readExact(retained,data,n,offset){
+                                signal?.throwIfCanceled();live(grant);checkInode()
+                            }
+                            if(device)checkDevice(grant)
                             checkInode();live(grant);return count
                         }
                         var done=0
@@ -290,12 +303,8 @@ class NexusCorpusProvider:ContentProvider(){
                         P.require(offset>=0&&size>=0&&size<=data.size,"SCHEMA","Invalid device original range")
                         if(offset>=extent||size==0)return 0
                         val count=minOf(size.toLong(),extent-offset).toInt()
-                        var done=0
-                        while(done<count){
-                            signal?.throwIfCanceled();resolveCurrent()
-                            val n=Os.pread(fd.fileDescriptor,data,done,count-done,offset+done)
-                            P.require(n>0&&n<=count-done,"INTEGRITY","Device original range incomplete")
-                            done+=n
+                        val done=readExact(fd,data,count,offset){
+                            signal?.throwIfCanceled();resolveCurrent();inode()
                         }
                         inode();revision();return done
                     }catch(_:Exception){throw ErrnoException("Device original unavailable or revoked",OsConstants.EIO)}
@@ -452,8 +461,9 @@ class NexusCorpusProvider:ContentProvider(){
                         val n=minOf(size.toLong(),item.length-offset).toInt()
                         if(fd!=null){
                             checkInode()
-                            val count=Os.pread(fd.fileDescriptor,data,0,n,offset)
-                            P.require(count==n,"INTEGRITY","Registered original range incomplete")
+                            val count=readExact(fd,data,n,offset){
+                                signal?.throwIfCanceled();checkItem();checkInode()
+                            }
                             checkInode();checkItem();return count
                         }
                         // A cached byte range is not a surviving grant.

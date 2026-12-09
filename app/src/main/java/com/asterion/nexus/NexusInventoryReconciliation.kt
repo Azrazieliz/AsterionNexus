@@ -31,6 +31,7 @@ internal object NexusInventoryReconciliation {
                 COALESCE(f.availability,'unassessed') AS availability,
                 CASE WHEN v.state='READY' THEN 'verified-this-inventory'
                      WHEN v.state='FAILED' THEN 'verification-failed'
+                     WHEN v.state='REVALIDATION_REQUIRED' THEN 'historical-revalidation-required'
                      ELSE COALESCE(f.integrity,'unassessed') END AS integrity,
                 COALESCE(f.provenance,'unassessed') AS provenance,
                 COALESCE(f.eligibility,'unassessed') AS eligibility

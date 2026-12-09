@@ -36,6 +36,8 @@ object NexusCorpusInteropSimulation{
         check(runCatching{P.root("/")}.isFailure)
         check(runCatching{P.root("/Authorized/../Other")}.isFailure)
         status("NEXUS_CORPUS_CURSOR_SCOPE_OK")
+        abandonedOriginalStream()
+        status("NEXUS_ABANDONED_ORIGINAL_STREAM_OK")
         val c=instrumentation.targetContext
         registryInventoryRevision(c.cacheDir)
         status("NEXUS_REGISTRY_INVENTORY_DELTA_OK")
@@ -87,6 +89,10 @@ object NexusCorpusInteropSimulation{
             check(whole.getLong("locationsWithUnresolvedContentHash")==2L)
             check(whole.getLong("distinctVerifiedContentHashes")==1L)
             check(whole.getJSONObject("dimensions").getJSONObject("integrity").getLong("verification-failed")==1L)
+            db.execSQL("UPDATE verification SET state='REVALIDATION_REQUIRED',sha=NULL WHERE inventory_id='b' AND ordinal=2")
+            val historical=NexusInventoryReconciliation.summarize(db,listOf("a","b"))
+            check(historical.getLong("distinctVerifiedContentHashes")==0L)
+            check(historical.getJSONObject("dimensions").getJSONObject("integrity").getLong("historical-revalidation-required")==1L)
         }
         status("NEXUS_CORPUS_CROSS_SOURCE_RECONCILIATION_OK")
         val dbName="corpus-contract-fixture-"+UUID.randomUUID()+".sqlite"
@@ -121,6 +127,28 @@ object NexusCorpusInteropSimulation{
             }
         }finally{check(c.deleteDatabase(dbName))}
         status("NEXUS_CORPUS_LEGACY_READ_ONLY_SQLITE_OK")
+    }
+    private fun abandonedOriginalStream(){
+        val source=android.os.ParcelFileDescriptor.createPipe()
+        val executor=java.util.concurrent.Executors.newSingleThreadExecutor()
+        val entered=java.util.concurrent.CountDownLatch(1)
+        val released=java.util.concurrent.CountDownLatch(1)
+        var transferred=false
+        try{
+            val reader=NexusSequentialSource.open(executor,source[0],-1,null,null,
+                {entered.countDown()},{},{released.countDown()})
+            transferred=true
+            reader.use{
+                check(entered.await(5,java.util.concurrent.TimeUnit.SECONDS))
+            }
+            // The producer remains open and silent: no write to the output
+            // pipe is available to discover that its consumer went away.
+            check(released.await(5,java.util.concurrent.TimeUnit.SECONDS))
+        }finally{
+            source[1].close()
+            if(!transferred)source[0].close()
+            executor.shutdownNow()
+        }
     }
     private fun registeredVerificationHistory(){
         android.database.sqlite.SQLiteDatabase.create(null).use{db->

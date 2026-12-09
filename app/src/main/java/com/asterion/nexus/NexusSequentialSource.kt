@@ -43,6 +43,20 @@ internal object NexusSequentialSource {
         }
     }
 
+    // A consumer can abandon a stalled source before the next write.
+    // POLLERR/HUP are reported even without requesting write readiness.
+    private fun ensureConsumer(fd:java.io.FileDescriptor){
+        val row=StructPollfd().apply{this.fd=fd;events=0}
+        while(true){
+            try{
+                Os.poll(arrayOf(row),0)
+                if(row.revents.toInt() and (OsConstants.POLLERR or OsConstants.POLLHUP or OsConstants.POLLNVAL)!=0)
+                    throw InterruptedIOException("Original consumer disconnected")
+                return
+            }catch(e:ErrnoException){if(e.errno!=OsConstants.EINTR)throw e}
+        }
+    }
+
     /** Source ownership transfers only once the worker has been submitted.
      * Permit release is paired with all worker exits, including cancellation,
      * reader disconnect, short reads, and reliable-pipe errors. */
@@ -70,6 +84,7 @@ internal object NexusSequentialSource {
                     fun check(){
                         signal?.throwIfCanceled()
                         if(Thread.currentThread().isInterrupted)throw InterruptedIOException("Original read cancelled")
+                        ensureConsumer(fd)
                         live()
                     }
                     fun current(force:Boolean=false){
@@ -114,6 +129,10 @@ internal object NexusSequentialSource {
                 }
             }
             return reader
-        }catch(e:Exception){reader.close();writer.close();throw e}
+        }catch(e:Exception){
+            try{reader.close()}catch(close:Exception){e.addSuppressed(close)}
+            try{writer.close()}catch(close:Exception){e.addSuppressed(close)}
+            throw e
+        }
     }
 }
