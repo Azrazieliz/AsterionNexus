@@ -141,7 +141,7 @@ internal object NexusNativeMigration {
     /** Reopen the actual current signed head on each bounded operation. The
      * native writer checks expected revision under its own publication lock.
      * No private signing key is copied, persisted in preferences or logged. */
-    private fun <T> session(c:Context,file:File,grant:Grant,key:Uri,signal:CancellationSignal,
+    @Synchronized private fun <T> session(c:Context,file:File,grant:Grant,key:Uri,signal:CancellationSignal,
                             block:(NativePackage,JSONObject)->T):T{
         val target=local(c,file)
         NexusNativeHost.initialize(c)
@@ -159,6 +159,10 @@ internal object NexusNativeMigration {
                     require(actual.getString("profile")=="K07"&&actual.getString("namespace")==grant.namespace&&
                         actual.getBoolean("edit")){"Exact authorized writable K07 required"}
                     val status=FusionArchiveMigration.status(runtime)
+                    require(status.getString("namespace")==grant.namespace&&digest.matches(status.getString("revision")))
+                    if(!status.isNull("pending"))require(NexusMigrationFrontier.sourceMatches(status,grant.source)){
+                        "The selected signed migration stage belongs to a different source grant"
+                    }
                     signal.throwIfCanceled()
                     signal.setOnCancelListener(runtime::cancel)
                     try{block(runtime,status)}finally{signal.setOnCancelListener(null)}
@@ -179,16 +183,33 @@ internal object NexusNativeMigration {
         require(pending.getString("phase")=="receiving"&&pending.getLong("nextOrdinal")==0L)
         val prefs=c.getSharedPreferences("native_k07_migration_frontiers",Context.MODE_PRIVATE)
         val k=cursorKey(file,g)
-        val old=prefs.getString(k,null)?.let{JSONObject(it)}
-        val after=old?.takeIf{it.optString("revision")==status.getString("revision")}
-            ?.let{if(it.isNull("after"))null else it.getString("after")}
-        if(old?.optString("revision")==status.getString("revision")&&old.optBoolean("complete"))
-            throw IOException("All original ZIP members already retained for this signed head.")
-        val receipt=pinned(c,archive,s,g.maximumArchiveBytes){path->
-            FusionArchiveMigration.retainMembers(runtime,path,g.source,g.header.getJSONObject("legacyMembers"),
-                status.getString("revision"),after,4,g.maximumArchiveBytes,s)
+        val members=g.header.getJSONObject("legacyMembers")
+        val order=NexusMigrationFrontier.order(members)
+        require(order.isNotEmpty())
+        val sourceDigest=NexusCorpusProtocol.digest(g.source)
+        val head=status.getString("revision")
+        val count=pending.getLong("legacySourceCount")
+        require(count in 0L..members.length().toLong())
+        val old=prefs.getString(k,null)?.let{runCatching{JSONObject(it)}.getOrNull()}
+        val frontier=NexusMigrationFrontier.usable(old,g.namespace,g.baseline,sourceDigest,order,count,head){revision->
+            // Corrections and signed partial progress can advance the head.
+            // Use an actual signed ancestry witness, not a local count guess.
+            s.throwIfCanceled()
+            try{NexusMigrationFrontier.ancestor(JSONObject(runtime.request(
+                "{\"method\":\"history\",\"limit\":256}")),head,revision)}
+            catch(e:IOException){s.throwIfCanceled();false}
         }
-        check(prefs.edit().putString(k,receipt.toString()).commit()){"Native commit retained; reopen and resume the exact member inventory"}
+        if(frontier?.optBoolean("complete")==true)
+            return@session JSONObject().put("status","Original ZIP frontier already retained; inspect native member and correction counts")
+                .put("revision",head).put("complete",true).put("authorityActivated",false)
+        val after=frontier?.getString("after")
+        // If a crash loses the receipt, the native retain-member operation
+        // independently rechecks original bytes and is idempotent.
+        val receipt=pinned(c,archive,s,g.maximumArchiveBytes){path->
+            FusionArchiveMigration.retainMembers(runtime,path,g.source,members,head,after,4,g.maximumArchiveBytes,s)
+        }
+        val bound=NexusMigrationFrontier.bind(receipt,g.namespace,g.baseline,sourceDigest,order,after,4)
+        check(prefs.edit().putString(k,bound.toString()).commit()){"Native commit retained; reopen and resume the exact member inventory"}
         receipt
     }
     fun retainCorrection(c:Context,file:File,g:Grant,key:Uri,member:String,correction:Uri,s:CancellationSignal)=
@@ -205,8 +226,22 @@ internal object NexusNativeMigration {
     fun page(c:Context,file:File,g:Grant,key:Uri,uri:Uri,s:CancellationSignal)=session(c,file,g,key,s){runtime,status->
         val pending=status.getJSONObject("pending")
         require(pending.getString("phase")=="receiving")
+        require(pending.getLong("legacySourceCount")==g.header.getJSONObject("legacyMembers").length().toLong()){
+            "Retain every exact original and correction member before projection"
+        }
         val ordinal=pending.getLong("nextOrdinal")
         FusionArchiveMigration.projectionPage(runtime,status.getString("revision"),g.source,ordinal,readText(c,uri,s))
+    }
+    /** Reject only an unactivated native staging branch. The native signed
+     * history and original Fusion source are preserved; never activate here. */
+    fun abort(c:Context,file:File,g:Grant,key:Uri,s:CancellationSignal)=session(c,file,g,key,s){runtime,status->
+        require(status.isNull("nativeMigration")&&NexusMigrationFrontier.sourceMatches(status,g.source)){
+            "Only the matching unactivated staging operation may be rejected here"
+        }
+        val receipt=FusionArchiveMigration.abort(runtime,status.getString("revision"),g.source)
+        check(c.getSharedPreferences("native_k07_migration_frontiers",Context.MODE_PRIVATE).edit()
+            .remove(cursorKey(file,g)).commit()){"Native rejection retained; reopen to inspect signed status"}
+        receipt
     }
     fun verify(c:Context,file:File,g:Grant,key:Uri,s:CancellationSignal)=session(c,file,g,key,s){runtime,status->
         val pending=status.getJSONObject("pending")

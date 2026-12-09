@@ -39,6 +39,7 @@ class NexusNativeMigrationActivity:ComponentActivity(){
         var member by remember{mutableStateOf("")}
         var authorized by remember{mutableStateOf(false)}
         var confirmation by remember{mutableStateOf(false)}
+        var rejection by remember{mutableStateOf(false)}
         var busy by remember{mutableStateOf(false)}
         var message by remember{mutableStateOf("")}
         var status by remember{mutableStateOf<JSONObject?>(null)}
@@ -98,6 +99,10 @@ class NexusNativeMigrationActivity:ComponentActivity(){
             text={Text("The selected working package will receive the exact owner-approved Fusion archive, corrections and projection pages through the native runtime. Fusion remains unchanged. This does not activate K07, grant learning, or authorize another writer.")},
             confirmButton={TextButton(onClick={confirmation=false;authorized=true}){Text("Authorize staging")}},
             dismissButton={TextButton(onClick={confirmation=false}){Text("Cancel")}})
+        if(rejection)AlertDialog(onDismissRequest={rejection=false},title={Text("Reject this signed migration stage?")},
+            text={Text("Only the selected unactivated K07 staging state will be rejected through the native runtime. The legacy authority and original inputs remain unchanged. Review signed history before beginning again.")},
+            confirmButton={TextButton(onClick={rejection=false;operation{f,g,k,s->NexusNativeMigration.abort(applicationContext,f,g,k,s)}}){Text("Reject stage")}},
+            dismissButton={TextButton(onClick={rejection=false}){Text("Keep stage")}})
         Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
             verticalArrangement=Arrangement.spacedBy(8.dp)){
             Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween){
@@ -144,13 +149,14 @@ class NexusNativeMigrationActivity:ComponentActivity(){
                         if(corrections.isNotEmpty())Button(enabled=!busy&&member in corrections,
                             onClick={correctionPicker.launch(arrayOf("application/json","text/plain"))}){Text("Retain selected exact correction")}
                     }
-                    if(phase=="receiving")Button(enabled=!busy,onClick={pagePicker.launch(arrayOf("application/json","text/plain"))}){
+                    if(phase=="receiving")Button(enabled=!busy&&pending.optLong("legacySourceCount")==grant?.header?.getJSONObject("legacyMembers")?.length()?.toLong(),onClick={pagePicker.launch(arrayOf("application/json","text/plain"))}){
                         Text("Supply projection page at ordinal "+pending.optLong("nextOrdinal"))
                     }
                     if(phase in setOf("receiving","verifying"))Button(enabled=!busy,onClick={
                         operation{f,g,k,s->NexusNativeMigration.verify(applicationContext,f,g,k,s)}
                     }){Text("Verify next native slice")}
                     if(phase=="ready")Text("Native stage reports ready. No authority has been activated.")
+                    if(status?.isNull("nativeMigration")==true)OutlinedButton(enabled=!busy,onClick={rejection=true}){Text("Reject unactivated stage")}
                 }
             }
             if(busy){LinearProgressIndicator(Modifier.fillMaxWidth());TextButton(onClick={running?.cancel()}){Text("Cancel current operation")}}
