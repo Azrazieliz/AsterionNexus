@@ -140,11 +140,13 @@ internal object NexusComicEdition {
                 .put("source",line.text).put("confidence",line.confidence)
             for((id,region) in result.regions.withIndex()){
                 if(stop())throw InterruptedIOException("Comic edition paused")
-                if(!NexusTranslationQueue.hasCjk(region.text))continue
+                // All OCR regions protect their existing lettering, even when no
+                // translation is needed. Admission to a rewrite is separate.
                 val box=Rect(floor(region.x*w).toInt().coerceIn(0,w-1),floor(region.y*h).toInt().coerceIn(0,h-1),
                     ceil((region.x+region.width)*w).toInt().coerceIn(1,w),ceil((region.y+region.height)*h).toInt().coerceIn(1,h))
                 val line=Line(id,region.text,region.confidence,box)
                 recognized.add(line)
+                if(!NexusTranslationQueue.hasCjk(region.text))continue
                 if(box.width()<=2||box.height()<=2||region.confidence<0.85){
                     unresolved.put(evidence(line).put("reason","Uncertain OCR or invalid lettering geometry"));continue
                 }
@@ -202,7 +204,7 @@ internal object NexusComicEdition {
                         (center.left until center.right).all { x ->
                             near(pixel(x, y), safe.color) || (box.contains(x, y) && masks.any { it.contains(x, y) })
                         }
-                    }) center else box
+                    } && recognized.none{other->lines.none{it.id==other.id}&&Rect.intersects(center,other.box)}) center else box
                 val padding=maxOf(2,minOf(lettering.width(),lettering.height())/16)
                 val availableWidth=lettering.width()-padding*2
                 val availableHeight=lettering.height()-padding*2

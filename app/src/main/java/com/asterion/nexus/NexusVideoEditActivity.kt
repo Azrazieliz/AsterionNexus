@@ -278,7 +278,7 @@ class NexusVideoEditActivity:Activity(){
             fun action(label:String,enabled:Boolean,fn:()->Unit){controls.addView(Button(this).apply{text=label;isEnabled=enabled&&!running;setOnClickListener{sync();fn();renderRows();saveDraft()}},LinearLayout.LayoutParams(0,-2,1f))}
             action("↑",i>0){rows.add(i-1,rows.removeAt(i))}
             action("↓",i<rows.lastIndex){rows.add(i+1,rows.removeAt(i))}
-            action("Duplicate",rows.size<100){rows.add(i+1,row.copy())}
+            action("Duplicate",rows.size<300){rows.add(i+1,row.copy())}
             action("Remove",rows.size>1){rows.removeAt(i)}
             entry.addView(controls)
             if(row.source.audioTracks.isNotEmpty()){
@@ -460,6 +460,7 @@ class NexusVideoEditActivity:Activity(){
     }
     private fun startExport(){
         if(!ready||running||rows.isEmpty())return
+        if(rows.size>300||rows.map{it.source.item.sha256}.distinct().size>100){status.text="Timeline exceeds the supported episode or interval limit";return}
         if(draftProblem!=null){status.text=draftProblem;return}
         if(rows.any{it.source.otherTracks>0||it.source.audioTracks.size>1}&&!acceptTrackSelection.isChecked){
             status.text="Confirm which tracks this edited copy will retain before exporting";return
@@ -487,7 +488,7 @@ class NexusVideoEditActivity:Activity(){
             }
             runOnUiThread{
                 if(isDestroyed||isFinishing)return@runOnUiThread
-                running=false;renderRows();exportButton.isEnabled=true;highlightButton.isEnabled=rows.isNotEmpty();repeatsButton.isEnabled=initialRows.size in 2..20;cancelButton.isEnabled=false
+                running=false;renderRows();exportButton.isEnabled=true;highlightButton.isEnabled=rows.isNotEmpty();repeatsButton.isEnabled=initialRows.map{it.source.item.sha256}.distinct().size in 2..20;cancelButton.isEnabled=false
                 for(control in listOf(titleField,resolution,bitrate,codec,mute,acceptTrackSelection))control.isEnabled=true
                 result.onSuccess{item->
                     status.text=NexusCloudPublication.status(applicationContext,item)

@@ -27,6 +27,8 @@ internal object NexusTranslationSimulation {
         lore.save(b,series,"遠坂凛 => Tohsaka Rin")
         check(lore.snapshot(a).policy!=first.policy)
         status("SERIES_LORE_OK")
+        NexusTranslationPageRecoveryFixture.checkRecovery(context)
+        status("TRANSLATION_PAGE_RECOVERY_OK")
         // Synthetic OCR coordinates exercise actual native pixel rewriting,
         // not an OCR model or production language-quality claim.
         val w=400;val h=320
@@ -55,6 +57,16 @@ internal object NexusTranslationSimulation {
                 }
                 check(changed>100)
                 status("COMIC_LETTERING_OK; native dimensions; confined pixel changes; unresolved region retained")
+                // An overlapping recognized English label is protected even
+                // though its wording needs no translation.
+                val label=NexusBookOcr.Region("KEEP",150.0/w,140.0/h,40.0/w,16.0/h,0.99)
+                val mixed=NexusBookOcr.Result("こんにちは\nKEEP","fixture","2",2,2,listOf(line,label),w,h)
+                val (guarded,guardReport)=NexusComicEdition.render(bitmap,mixed,"ja",{"Hello."},{false})
+                try{
+                    check(guardReport.getJSONArray("replaced").length()==0){"Overlapping English lettering must be retained"}
+                    for(y in 0 until h)for(x in 0 until w)check(bitmap.getPixel(x,y)==guarded.getPixel(x,y))
+                }finally{guarded.recycle()}
+                status("COMIC_EXISTING_LETTERING_PROTECTED")
             }finally{output.recycle()}
         }finally{bitmap.recycle()}
     }
