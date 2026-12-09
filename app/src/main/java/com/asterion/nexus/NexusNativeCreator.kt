@@ -260,6 +260,31 @@ internal object NexusNativeCreator {
         for(field in listOf("job","producerRevision","sequence","phase","revision","published"))
             require(receipt.opt(field)==live.opt(field)){"Signed Creator state changed; inspect it again before advancing"}
     }
+    /** Export only the actual independently reviewed and published native
+     * revision, not a candidate or reconstructed host approximation. */
+    fun exportPublished(c:Context,g:NexusNativeAcquisition.Grant,grant:Grant,dependencies:List<Uri>,
+                        receipt:JSONObject,uri:Uri,protected:List<Uri>,signal:CancellationSignal){
+        val host=hostRoot(c,g,grant)
+        RandomAccessFile(File(host,"LOCK"),"rw").use{handle->
+            val lock=handle.channel.tryLock()?:throw IOException("Creator job is active")
+            lock.use{
+                val prior=read(journal(c,g,grant))?:error("Inspect the signed Creator journal first")
+                require(prior.optString("binding")==binding(g,grant,dependencies)&&prior.isNull("pending"))
+                val actual=checked(prior.getJSONObject("receipt"),g,grant)
+                requireObservedStep("export",prior,receipt)
+                require(actual.getBoolean("published")&&actual.optBoolean("publicationReadbackVerified")&&
+                    actual.getString("phase")=="complete"){"Complete signed publication and registration before export"}
+                checkReview(actual,grant)
+                val file=targetFile(c,grant)
+                val sha=actual.getString("publishedSha256");val bytes=actual.getLong("publishedBytes")
+                require(sha==actual.getJSONObject("verification").getString("candidateSha256")&&
+                    bytes in 1..grant.limits.getLong("maximumCandidateBytes"))
+                NexusNativeHost.initialize(c)
+                inspectFile(file,g,grant,actual.getString("revision"))
+                NexusVerifiedNativeExport.copy(c,file,bytes,sha,uri,protected,signal)
+            }
+        }
+    }
     internal fun checkReview(value:JSONObject,grant:Grant){
         val review=value.getJSONObject("verification")
         require(review.get("independent")==true&&review.get("actualExecution")==true&&

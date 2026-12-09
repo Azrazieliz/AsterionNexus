@@ -37,6 +37,7 @@ class NexusNativeAcquisitionActivity:ComponentActivity(){
         var targetGrant by remember{mutableStateOf<NexusPrivateAcquiredCandidate.Grant?>(null)}
         var targetKey by remember{mutableStateOf<Uri?>(null)}
         var exportReceipt by remember{mutableStateOf<JSONObject?>(null)}
+        var creatorExportReceipt by remember{mutableStateOf<JSONObject?>(null)}
         var creatorGrant by remember{mutableStateOf<NexusNativeCreator.Grant?>(null)}
         var creatorKey by remember{mutableStateOf<Uri?>(null)}
         var reviewerFile by remember{mutableStateOf<Uri?>(null)}
@@ -149,6 +150,18 @@ class NexusNativeAcquisitionActivity:ComponentActivity(){
                     creatorGrantUri,creatorKey,reviewerFile,baselineUri)+dependencies
                 withContext(Dispatchers.IO){NexusPrivateAcquiredCandidate.export(applicationContext,selected,uri,protected,signal)}
                 receipt=JSONObject(selected.toString()).put("reviewCopyReadbackVerified",true)
+            }
+        }
+        val creatorExportPicker=rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")){uri->
+            val selected=creatorExportReceipt;creatorExportReceipt=null
+            val g=grant;val target=creatorGrant
+            if(uri!=null&&selected!=null&&g!=null&&target!=null)run{signal->
+                val protected=listOfNotNull(sourceGrantUri,sourcePackageUri,targetGrantUri,key,targetKey,
+                    creatorGrantUri,creatorKey,reviewerFile,baselineUri)+dependencies
+                withContext(Dispatchers.IO){
+                    NexusNativeCreator.exportPublished(applicationContext,g,target,dependencies,selected,uri,protected,signal)
+                }
+                creatorReceipt=JSONObject(selected.toString()).put("portableExportReadbackVerified",true)
             }
         }
         LaunchedEffect(Unit){refresh()}
@@ -266,7 +279,14 @@ class NexusNativeAcquisitionActivity:ComponentActivity(){
                             else "Interrupted "+history.optString("pending")+" — inspect signed journal before retrying.")
                         history.optJSONObject("receipt")?.let{Text(it.toString(2).take(16000))}
                     }
-                    creatorReceipt?.let{actual->Text(actual.toString(2).take(16000))}
+                    creatorReceipt?.let{actual->
+                        Text(actual.toString(2).take(16000))
+                        if(actual.optBoolean("published")&&actual.optBoolean("publicationReadbackVerified")&&actual.optString("phase")=="complete")
+                            TextButton(enabled=!busy,onClick={
+                                creatorExportReceipt=actual
+                                creatorExportPicker.launch(review.profile+"-"+actual.getString("revision").take(16)+".asterion")
+                            }){Text("Export independently reviewed published file")}
+                    }
                 }
                 if(!exactStart)Text("Start or reopen the exact request to bind this owner grant to the signed native job. Inspect alone does not establish its objective.")
             }

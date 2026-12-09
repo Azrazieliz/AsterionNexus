@@ -3,7 +3,6 @@ package com.asterion.nexus
 import android.content.Context
 import android.net.Uri
 import android.os.CancellationSignal
-import android.os.ParcelFileDescriptor
 import org.asterion.runtime.NativePackage
 import org.json.JSONArray
 import org.json.JSONObject
@@ -196,36 +195,8 @@ internal object NexusPrivateAcquiredCandidate {
     fun export(c:Context,receipt:JSONObject,uri:Uri,protected:List<Uri>,signal:CancellationSignal){
         require(uri.scheme=="content"&&receipt.getString("protocol")=="nexus-private-acquired-candidate/1"&&
             receipt.get("published")==false&&receipt.get("accepted")==false)
-        val identity=NexusNativeOutputGrant.identity(c,uri)
-        require(NexusNativeOutputGrant.admitted(0,0,identity,protected.map{NexusNativeOutputGrant.identity(c,it)}))
         val id=receipt.getString("id");require(P.sha.matches(id))
         val file=File(root(c),id+".asterion")
-        val extent=receipt.getLong("bytes");val expected=receipt.getString("sha256")
-        require(file.canonicalFile==file&&file.length()==extent&&hash(file,extent,signal)==expected)
-        val fd=c.contentResolver.openFileDescriptor(uri,"rw",signal)?:throw IOException("Selected output unavailable")
-        fd.use{
-            require(it.statSize==0L){"Choose a new empty review-copy document; existing files are not overwritten"}
-            ParcelFileDescriptor.AutoCloseOutputStream(ParcelFileDescriptor.dup(it.fileDescriptor)).use{output->
-                file.inputStream().buffered().use{input->
-                    val block=ByteArray(128*1024);var total=0L
-                    while(true){
-                        signal.throwIfCanceled()
-                        val n=input.read(block);if(n<0)break
-                        require(n>0&&n<=extent-total);output.write(block,0,n);total+=n
-                    }
-                    require(total==extent);output.flush();output.fd.sync()
-                }
-            }
-        }
-        val read=c.contentResolver.openFileDescriptor(uri,"r",signal)?:throw IOException("Review copy readback unavailable")
-        ParcelFileDescriptor.AutoCloseInputStream(read).use{input->
-            val digest=MessageDigest.getInstance("SHA-256");val block=ByteArray(128*1024);var total=0L
-            while(true){
-                signal.throwIfCanceled();val n=input.read(block);if(n<0)break
-                require(n>0&&n<=extent-total);digest.update(block,0,n);total+=n
-            }
-            val actual=digest.digest().joinToString(""){"%02x".format(Locale.ROOT,it.toInt() and 255)}
-            require(total==extent&&actual==expected){"Review copy readback did not match; private candidate retained"}
-        }
+        NexusVerifiedNativeExport.copy(c,file,receipt.getLong("bytes"),receipt.getString("sha256"),uri,protected,signal)
     }
 }
