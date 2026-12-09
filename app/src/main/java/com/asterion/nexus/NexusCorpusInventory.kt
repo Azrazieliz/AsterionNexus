@@ -32,7 +32,7 @@ internal object NexusCorpusInventory{
     private const val MAX_JOURNALS=64
     private const val PROVIDER_PAGE=100
     private val worker=AtomicBoolean(false)
-    private class Journal(c:Context):SQLiteOpenHelper(c,"nexus_corpus_inventory_v1.sqlite",null,11){
+    private class Journal(c:Context):SQLiteOpenHelper(c,"nexus_corpus_inventory_v1.sqlite",null,12){
         override fun onConfigure(db:SQLiteDatabase){db.setForeignKeyConstraintsEnabled(true)}
         override fun onCreate(db:SQLiteDatabase){
             db.execSQL("CREATE TABLE inventory(id TEXT PRIMARY KEY,pkg TEXT NOT NULL,signer TEXT NOT NULL,collection_id TEXT NOT NULL,purpose TEXT NOT NULL,operation_key TEXT NOT NULL,secret TEXT NOT NULL,created INTEGER NOT NULL,expires INTEGER NOT NULL,state TEXT NOT NULL,error TEXT NOT NULL DEFAULT '',next_ordinal INTEGER NOT NULL DEFAULT 0,UNIQUE(pkg,signer,operation_key))")
@@ -41,6 +41,7 @@ internal object NexusCorpusInventory{
             db.execSQL("CREATE TABLE inventory_entries(inventory_id TEXT NOT NULL REFERENCES inventory(id) ON DELETE CASCADE,ordinal INTEGER NOT NULL,asset_id TEXT NOT NULL,fs_id INTEGER NOT NULL,path TEXT NOT NULL,bytes INTEGER NOT NULL,md5 TEXT NOT NULL,mime TEXT NOT NULL,revision TEXT NOT NULL,display_name TEXT NOT NULL DEFAULT '',modified INTEGER NOT NULL DEFAULT -1,registered_donor TEXT NOT NULL DEFAULT '',PRIMARY KEY(inventory_id,ordinal),UNIQUE(inventory_id,asset_id),UNIQUE(inventory_id,path))")
             db.execSQL("CREATE TABLE verification(id TEXT PRIMARY KEY,inventory_id TEXT NOT NULL REFERENCES inventory(id) ON DELETE CASCADE,ordinal INTEGER NOT NULL,state TEXT NOT NULL,sha TEXT,error TEXT NOT NULL DEFAULT '',updated INTEGER NOT NULL,UNIQUE(inventory_id,ordinal),FOREIGN KEY(inventory_id,ordinal) REFERENCES inventory_entries(inventory_id,ordinal) ON DELETE CASCADE)")
             db.execSQL("CREATE INDEX verification_work ON verification(state,updated)")
+            NexusRegisteredVerificationHistory.install(db)
             db.execSQL("CREATE INDEX inventory_entries_fs_id ON inventory_entries(inventory_id,fs_id)")
             createFacts(db)
             createCapture(db)
@@ -71,7 +72,7 @@ internal object NexusCorpusInventory{
             db.execSQL("CREATE INDEX inventory_facts_sha ON inventory_facts(inventory_id,sha)")
         }
         override fun onUpgrade(db:SQLiteDatabase,oldVersion:Int,newVersion:Int){
-            check(oldVersion in 1..10&&newVersion==11)
+            check(oldVersion in 1..11&&newVersion==12)
             if(oldVersion<3){
             if(oldVersion<2){
                 db.execSQL("ALTER TABLE inventory_entries ADD COLUMN display_name TEXT NOT NULL DEFAULT ''")
@@ -95,6 +96,7 @@ internal object NexusCorpusInventory{
             }
             db.execSQL("CREATE INDEX IF NOT EXISTS inventory_entries_fs_id ON inventory_entries(inventory_id,fs_id)")
             if(oldVersion<11)NexusDeviceInventoryDelta.install(db)
+            if(oldVersion<12)NexusRegisteredVerificationHistory.migrate(db)
         }
     }
     private data class Inventory(val id:String,val pkg:String,val signer:String,val collection:String,val purpose:String,
@@ -478,7 +480,7 @@ internal object NexusCorpusInventory{
         val rows=ArrayList<String>()
         db.rawQuery("""SELECT e.asset_id FROM verification v
             JOIN inventory_entries e ON e.inventory_id=v.inventory_id AND e.ordinal=v.ordinal
-            WHERE v.inventory_id=? AND v.state='FAILED' AND v.error IN ('UNAVAILABLE','RESOURCE')
+            WHERE v.inventory_id=? AND (v.state='REVALIDATION_REQUIRED' OR (v.state='FAILED' AND v.error IN ('UNAVAILABLE','RESOURCE')))
             ORDER BY v.updated,v.ordinal LIMIT ?""".trimIndent(),
             arrayOf(id,limit.coerceIn(1,64).toString())).use{r->while(r.moveToNext())rows.add(r.getString(0))}
         scope(c,p,get(db,id))
@@ -508,9 +510,10 @@ internal object NexusCorpusInventory{
                         .put("originalSha256",if(v.isNull(2))JSONObject.NULL else v.getString(2)).put("errorCode",v.getString(3))
                 }
                 val v=if(existing!=null){
-                    if(existing.getString("state")=="FAILED"&&b.optBoolean("retry")){
-                        P.require(existing.getString("errorCode") in setOf("UNAVAILABLE","RESOURCE"),
-                            "STALE","Only a transient failed original may retry the retained revision")
+                    val priorState=existing.getString("state")
+                    if(priorState=="REVALIDATION_REQUIRED"||priorState=="FAILED"&&b.optBoolean("retry")){
+                        P.require(priorState=="REVALIDATION_REQUIRED"||existing.getString("errorCode") in setOf("UNAVAILABLE","RESOURCE"),
+                            "STALE","Only a historical or transient failed original may verify the retained revision")
                         requireVerificationCapacity(db)
                         db.execSQL("UPDATE verification SET state='PENDING',error='',updated=? WHERE id=?",arrayOf(System.currentTimeMillis(),existing.getString("verificationId")))
                         existing.put("state","PENDING").put("errorCode","")
@@ -523,6 +526,7 @@ internal object NexusCorpusInventory{
                         arrayOf(id,i.id,e.ordinal,System.currentTimeMillis()))
                     JSONObject().put("verificationId",id).put("state","PENDING").put("originalSha256",JSONObject.NULL)
                 }
+                NexusRegisteredVerificationHistory.append(db,v)
                 db.setTransactionSuccessful();v.put("assetId",e.id).put("sourceRevision",e.revision)
             }finally{db.endTransaction()}
         }
@@ -815,7 +819,7 @@ internal object NexusCorpusInventory{
             "mime" to "SELECT mime,COUNT(*) FROM inventory_entries WHERE inventory_id=? GROUP BY mime ORDER BY mime",
             "modality" to "SELECT modality,COUNT(*) FROM inventory_facts WHERE inventory_id=? GROUP BY modality ORDER BY modality",
             "availability" to "SELECT availability,COUNT(*) FROM inventory_facts WHERE inventory_id=? GROUP BY availability ORDER BY availability",
-            "integrity" to "SELECT CASE WHEN v.state='READY' THEN 'verified-this-inventory' WHEN v.state='FAILED' THEN 'verification-failed' ELSE f.integrity END,COUNT(*) FROM inventory_facts f LEFT JOIN verification v ON v.inventory_id=f.inventory_id AND v.ordinal=f.ordinal WHERE f.inventory_id=? GROUP BY 1 ORDER BY 1",
+            "integrity" to "SELECT CASE WHEN v.state='READY' THEN 'verified-this-inventory' WHEN v.state='FAILED' THEN 'verification-failed' WHEN v.state='REVALIDATION_REQUIRED' THEN 'historical-verification-needs-revalidation' ELSE f.integrity END,COUNT(*) FROM inventory_facts f LEFT JOIN verification v ON v.inventory_id=f.inventory_id AND v.ordinal=f.ordinal WHERE f.inventory_id=? GROUP BY 1 ORDER BY 1",
             "provenance" to "SELECT provenance,COUNT(*) FROM inventory_facts WHERE inventory_id=? GROUP BY provenance ORDER BY provenance",
             "acquisitionEligibility" to "SELECT eligibility,COUNT(*) FROM inventory_facts WHERE inventory_id=? GROUP BY eligibility ORDER BY eligibility")
         for((name,sql) in queries){
@@ -1141,8 +1145,8 @@ internal object NexusCorpusInventory{
             var lastCheck=0L
             val stopped={
                 if(stop()||Thread.currentThread().isInterrupted)true
-                else if(System.currentTimeMillis()-lastCheck>=500){
-                    lastCheck=System.currentTimeMillis()
+                else if(android.os.SystemClock.elapsedRealtime()-lastCheck>=500){
+                    lastCheck=android.os.SystemClock.elapsedRealtime()
                     runCatching{scope(c,p,get(db,i.id))}.isFailure
                 }else false
             }
@@ -1150,22 +1154,33 @@ internal object NexusCorpusInventory{
                 val item=registered(c,e)
                 val registry=NexusRegistry(c)
                 if(registry.localPresent(item)){
-                    val md=java.security.MessageDigest.getInstance("SHA-256")
-                    var count=0L
-                    registry.original(item).inputStream().use{input->
-                        val buffer=ByteArray(256*1024)
-                        while(true){
-                            if(stopped())throw InterruptedIOException()
-                            val n=input.read(buffer);if(n<0)break
-                            P.require(n>0&&n<=item.length-count,"INTEGRITY","Registered original extent changed")
-                            md.update(buffer,0,n);count+=n
-                        }
-                    }
-                    P.require(count==item.length&&P.hex(md.digest())==item.sha256,"INTEGRITY","Registered original changed")
+                    NexusRegisteredOriginalVerifier.verify(item.length,item.sha256,null,stopped,
+                        {registry.original(item).inputStream()},
+                        {scope(c,p,get(db,i.id));Unit},
+                        {
+                            val current=registered(c,e)
+                            P.require(registry.localPresent(current),"STALE","Registered local backing changed")
+                        })
                 }else{
-                    val backing=registry.corpusEvictedLocation(item)?:throw NexusCorpusProtocol.Denied("UNAVAILABLE","No original backing")
-                    val actual=NexusCloudOperations.inspect(c,backing.account,backing.path)
-                    P.require(actual.fsId==backing.fsId&&actual.bytes==backing.length&&actual.md5==backing.md5,"STALE","Registered original backing changed")
+                    val backing=registry.corpusEvictedLocation(item)
+                        ?:throw NexusCorpusProtocol.Denied("UNAVAILABLE","No original backing")
+                    val client=FgTeraboxClient.forScope(c,backing.account)
+                    // The recorded backing is only an identity pin. Its old
+                    // provider checksum is not a new verification of bytes.
+                    fun boundary(){
+                        scope(c,p,get(db,i.id))
+                        val current=registry.corpusEvictedLocation(registered(c,e))
+                        P.require(current!=null&&current.account==backing.account&&current.fsId==backing.fsId&&
+                            current.path==backing.path&&current.length==backing.length&&current.md5==backing.md5&&
+                            current.sha256==item.sha256,"STALE","Registered cloud backing changed")
+                        client.requireScope(backing.account)
+                        val actual=NexusCloudOperations.inspect(c,backing.account,backing.path)
+                        P.require(actual.fsId==backing.fsId&&actual.bytes==backing.length&&actual.md5==backing.md5&&
+                            backing.length==item.length,"STALE","Registered cloud original changed")
+                    }
+                    NexusRegisteredOriginalVerifier.verify(item.length,item.sha256,backing.md5,stopped,
+                        {client.openRangeStream(backing.path,0,backing.length)},
+                        {client.requireScope(backing.account)},::boundary)
                 }
                 registered(c,e);item.sha256
             }else if(s.kind=="device-tree"){

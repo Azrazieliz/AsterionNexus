@@ -41,6 +41,8 @@ object NexusCorpusInteropSimulation{
         status("NEXUS_REGISTRY_INVENTORY_DELTA_OK")
         proofRevision(c.cacheDir)
         status("NEXUS_CORPUS_PROOF_FRONTIER_OK")
+        registeredVerificationHistory()
+        status("NEXUS_REGISTERED_VERIFICATION_HISTORY_OK")
         deviceSubtreeDelta()
         status("NEXUS_DEVICE_SUBTREE_DELTA_OK")
         // Replacing an edge at the same timestamp and population used to
@@ -119,6 +121,29 @@ object NexusCorpusInteropSimulation{
             }
         }finally{check(c.deleteDatabase(dbName))}
         status("NEXUS_CORPUS_LEGACY_READ_ONLY_SQLITE_OK")
+    }
+    private fun registeredVerificationHistory(){
+        android.database.sqlite.SQLiteDatabase.create(null).use{db->
+            db.setForeignKeyConstraintsEnabled(true)
+            db.execSQL("CREATE TABLE inventory_entries(inventory_id TEXT,ordinal INTEGER,asset_id TEXT)")
+            db.execSQL("CREATE TABLE verification(id TEXT PRIMARY KEY,inventory_id TEXT,ordinal INTEGER,state TEXT,sha TEXT,error TEXT,updated INTEGER)")
+            db.execSQL("INSERT INTO inventory_entries VALUES('a',0,'registry-location:1'),('a',1,'terabox:other'),('a',2,'registry-location:2')")
+            db.execSQL("INSERT INTO verification VALUES('registered','a',0,'READY','old-sha','',12),('other','a',1,'READY','other-sha','',13),('pending','a',2,'PENDING',NULL,'',14)")
+            db.beginTransaction()
+            try{NexusRegisteredVerificationHistory.migrate(db);db.setTransactionSuccessful()}finally{db.endTransaction()}
+            db.rawQuery("SELECT state,sha FROM verification WHERE id='registered'",null).use{
+                check(it.moveToFirst()&&it.getString(0)=="REVALIDATION_REQUIRED"&&it.isNull(1))
+            }
+            db.rawQuery("SELECT COUNT(*) FROM verification WHERE state='READY'",null).use{check(it.moveToFirst()&&it.getInt(0)==1)}
+            val receipt=JSONObject().put("verificationId","registered")
+            NexusRegisteredVerificationHistory.append(db,receipt)
+            check(receipt.getJSONObject("historicalReceipt").getString("originalSha256")=="old-sha")
+            check(receipt.getJSONObject("historicalReceipt").getLong("recordedAtEpochMs")==12L)
+            db.execSQL("UPDATE verification SET state='READY',sha='fresh-sha' WHERE id='registered'")
+            check(receipt.getJSONObject("historicalReceipt").getString("originalSha256")=="old-sha")
+            db.delete("verification","id=?",arrayOf("registered"))
+            db.rawQuery("SELECT COUNT(*) FROM registered_verification_history",null).use{check(it.moveToFirst()&&it.getInt(0)==0)}
+        }
     }
     private fun registryInventoryRevision(dir:java.io.File){
         val f=java.io.File.createTempFile("corpus-registry-", ".sqlite",dir)
