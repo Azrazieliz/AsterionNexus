@@ -369,7 +369,7 @@ internal fun NexusDeviceFolders(
                 NexusFloatingAction("Close","Clear selection"){selected=emptyList()}
                 NexusFloatingAction("Review",selected.size.toString()+" selected; select all loaded items"){selected=shown.map(::version)}
                 val chosen=rows.filter{version(it) in selected}
-                if(chosen.size==selected.size&&NexusDeviceOrganization.hasWrite(activity,tree))
+                if(chosen.size==selected.size&&NexusDeviceOrganization.hasRead(activity,tree))
                     NexusFloatingAction("Folder","Organize selected originals"){
                         NexusDeviceOrganizationActions.show(activity,tree,id,chosen.map{
                             NexusDeviceOrganization.Pick(it.id,it.name,it.mime,it.size,it.modified)
@@ -400,13 +400,14 @@ internal fun NexusDeviceFolders(
                     DropdownMenuItem(text={Text("Refresh folder")},onClick={menu=false;refresh++})
                     if(NexusDeviceOrganization.hasWrite(activity,tree)){
                         DropdownMenuItem(text={Text("Create folder")},onClick={menu=false;NexusDeviceOrganizationActions.createFolder(activity,tree,history.last()){refresh++}})
-                        DropdownMenuItem(text={Text("Device organization history")},onClick={menu=false;NexusDeviceOrganizationActions.history(activity,tree){refresh++}})
                     }else DropdownMenuItem(text={Text("Enable organization access")},onClick={
                         menu=false
                         android.app.AlertDialog.Builder(activity).setTitle("Allow organization of this folder?")
                             .setMessage("Select this same folder to authorize explicit move, rename, copy and folder creation operations. Existing files are not changed by granting access.")
                             .setNegativeButton("Cancel",null).setPositiveButton("Choose folder"){_,_->writeRequested=tree.toString();writePicker.launch(tree)}.show()
                     })
+                    if(NexusDeviceOrganization.hasRead(activity,tree))
+                        DropdownMenuItem(text={Text("Device organization history")},onClick={menu=false;NexusDeviceOrganizationActions.history(activity,tree){refresh++}})
                     DropdownMenuItem(text={Text("Prepare device-tree previews")},onClick={menu=false;previewTree=tree})
                     DropdownMenuItem(text={Text("Observe selected subtree incrementally")},enabled=!observationBusy,onClick={menu=false;observe(tree,history.last())})
                     DropdownMenuItem(text={Text("Observe entire device tree")},enabled=!observationBusy,onClick={menu=false;observe(tree,null)})

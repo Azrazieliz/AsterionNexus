@@ -19,13 +19,13 @@ import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 
 /** Owner-selected SAF organization. A provider mutation is never automatically
- * repeated following an ambiguous response. No copy/delete fallback. */
+ * repeated following an ambiguous response. Copy never removes the source. */
 internal object NexusDeviceOrganization {
     data class Pick(val id:String,val name:String,val mime:String,val size:Long,val modified:Long)
     data class Doc(val pick:Pick,val flags:Int){
         val folder get()=pick.mime==Document.MIME_TYPE_DIR
     }
-    private data class Proof(val hash:String,val ids:Set<String>)
+    internal data class Proof(val hash:String,val ids:Set<String>)
     private val fields=arrayOf(Document.COLUMN_DOCUMENT_ID,Document.COLUMN_DISPLAY_NAME,
         Document.COLUMN_MIME_TYPE,Document.COLUMN_SIZE,Document.COLUMN_LAST_MODIFIED,Document.COLUMN_FLAGS)
 
@@ -34,18 +34,21 @@ internal object NexusDeviceOrganization {
     fun collision(name:String,others:List<Pick>,except:String?=null)=others.any{
         it.id!=except&&it.name.equals(name,ignoreCase=true)
     }
-    fun hasWrite(c:Context,tree:Uri)=tree in NexusSourceRegistry(c).roots()&&
+    fun hasRead(c:Context,tree:Uri)=tree.authority!=com.openlocal.office.core.FgTeraboxDocumentsProvider.AUTHORITY&&
+        tree in NexusSourceRegistry(c).roots()&&c.contentResolver.persistedUriPermissions.any{it.uri==tree&&it.isReadPermission}
+    fun hasWrite(c:Context,tree:Uri)=hasRead(c,tree)&&
         c.contentResolver.persistedUriPermissions.any{it.uri==tree&&it.isReadPermission&&it.isWritePermission}
+    internal fun readAccess(c:Context,tree:Uri){check(hasRead(c,tree)){"Read access to the selected source is unavailable"}}
     private fun access(c:Context,tree:Uri){check(hasWrite(c,tree)){"Organization permission is not available for this folder"}}
     fun treeFor(c:Context,document:Uri):Uri?{
         if(!DocumentsContract.isTreeUri(document))return null
         val id=runCatching{DocumentsContract.getTreeDocumentId(document)}.getOrNull()?:return null
         return NexusSourceRegistry(c).roots().firstOrNull{
-            it.authority==document.authority&&DocumentsContract.getTreeDocumentId(it)==id&&hasWrite(c,it)
+            it.authority==document.authority&&DocumentsContract.getTreeDocumentId(it)==id&&hasRead(c,it)
         }
     }
     fun locate(c:Context,tree:Uri,document:Uri):Pair<String,Pick>{
-        access(c,tree)
+        readAccess(c,tree)
         val id=DocumentsContract.getDocumentId(document)
         val path=DocumentsContract.findDocumentPath(c.contentResolver,uri(tree,id))
             ?.path?:error("Open the containing device folder to organize this item")
@@ -53,11 +56,11 @@ internal object NexusDeviceOrganization {
             "Open the containing device folder to organize this item"
         }
         val parent=path[path.lastIndex-1]
-        return parent to (children(c,tree,parent).singleOrNull{it.pick.id==id}
+        return parent to (readChildren(c,tree,parent).singleOrNull{it.pick.id==id}
             ?:error("Selected item is no longer available")).pick
     }
-    private fun uri(tree:Uri,id:String)=DocumentsContract.buildDocumentUriUsingTree(tree,id)
-    private fun checkpoint(cancel:AtomicBoolean){
+    internal fun uri(tree:Uri,id:String)=DocumentsContract.buildDocumentUriUsingTree(tree,id)
+    internal fun checkpoint(cancel:AtomicBoolean){
         if(cancel.get()||Thread.currentThread().isInterrupted)throw InterruptedIOException("Operation cancelled")
     }
     private fun rows(c:Context,uri:Uri):List<Doc>{
@@ -80,17 +83,25 @@ internal object NexusDeviceOrganization {
     }
     fun children(c:Context,tree:Uri,parent:String):List<Doc>{
         access(c,tree)
-        check(rows(c,uri(tree,parent)).single().folder){"Destination is not a folder"}
+        return readChildren(c,tree,parent)
+    }
+    internal fun document(c:Context,tree:Uri,id:String):Doc{
+        readAccess(c,tree)
+        return rows(c,uri(tree,id)).single()
+    }
+    internal fun readChildren(c:Context,tree:Uri,parent:String):List<Doc>{
+        readAccess(c,tree)
+        check(document(c,tree,parent).folder){"Selected location is not a folder"}
         return rows(c,DocumentsContract.buildChildDocumentsUriUsingTree(tree,parent))
     }
-    private fun exact(c:Context,tree:Uri,parent:String,pick:Pick):Doc{
-        val doc=children(c,tree,parent).singleOrNull{it.pick.id==pick.id}
+    internal fun exact(c:Context,tree:Uri,parent:String,pick:Pick):Doc{
+        val doc=readChildren(c,tree,parent).singleOrNull{it.pick.id==pick.id}
             ?:error("Selected item is no longer in its original folder")
         check(doc.pick==pick){"Selected item changed; select it again"}
         return doc
     }
-    private fun proof(c:Context,tree:Uri,root:Doc,cancel:AtomicBoolean):Proof{
-        access(c,tree)
+    internal fun proof(c:Context,tree:Uri,root:Doc,cancel:AtomicBoolean):Proof{
+        readAccess(c,tree)
         val digest=MessageDigest.getInstance("SHA-256")
         fun token(value:String){
             val bytes=value.toByteArray(Charsets.UTF_8)
@@ -101,14 +112,14 @@ internal object NexusDeviceOrganization {
         stack.add(root to "")
         val buffer=ByteArray(128*1024)
         while(stack.isNotEmpty()){
-            checkpoint(cancel)
+            checkpoint(cancel);readAccess(c,tree)
             val (doc,path)=stack.removeLast()
             check(seen.add(doc.pick.id)){"Repeated or cyclic document identity"}
             token(path);token(doc.pick.mime)
             val before=rows(c,uri(tree,doc.pick.id)).single()
             check(before.pick==doc.pick){"Document changed during verification"}
             if(doc.folder){
-                val kids=children(c,tree,doc.pick.id).sortedBy{it.pick.name}
+                val kids=readChildren(c,tree,doc.pick.id).sortedBy{it.pick.name}
                 check(kids.map{it.pick.name}.distinct().size==kids.size){"Ambiguous folder contents"}
                 token(kids.size.toString())
                 kids.asReversed().forEach{child->
@@ -120,9 +131,10 @@ internal object NexusDeviceOrganization {
                 var bytes=0L
                 c.contentResolver.openInputStream(uri(tree,doc.pick.id))?.use{input->
                     while(true){
-                        checkpoint(cancel)
+                        checkpoint(cancel);readAccess(c,tree)
                         val n=input.read(buffer);if(n<0)break
-                        if(n>0){content.update(buffer,0,n);bytes+=n}
+                        check(n>0){"Source stream made no progress"}
+                        content.update(buffer,0,n);bytes=Math.addExact(bytes,n.toLong())
                     }
                 }?:error("Original bytes unavailable")
                 check(doc.pick.size<0||bytes==doc.pick.size){"Document extent changed"}
@@ -133,7 +145,7 @@ internal object NexusDeviceOrganization {
         return Proof(digest.digest().joinToString(""){"%02x".format(it)},seen)
     }
     private fun directory(c:Context)=File(c.filesDir,"device-organization").apply{check(isDirectory||mkdirs())}
-    private fun write(c:Context,j:JSONObject){
+    internal fun write(c:Context,j:JSONObject){
         val file=AtomicFile(File(directory(c),j.getString("id")+".json"))
         val out=file.startWrite()
         try{out.write(j.toString().toByteArray(Charsets.UTF_8));file.finishWrite(out)}
@@ -144,10 +156,10 @@ internal object NexusDeviceOrganization {
         return JSONObject(AtomicFile(File(directory(c),id+".json")).readFully().toString(Charsets.UTF_8))
     }
     @Synchronized fun history(c:Context,tree:Uri):List<JSONObject>{
-        access(c,tree)
+        readAccess(c,tree)
         return directory(c).listFiles().orEmpty().filter{it.name.endsWith(".json")}.map{
             read(c,it.name.removeSuffix(".json"))
-        }.filter{it.getString("tree")==tree.toString()}.sortedByDescending{it.getLong("created")}
+        }.filter{it.getString("tree")==tree.toString()||it.optString("destinationTree")==tree.toString()}.sortedByDescending{it.getLong("created")}
     }
     private fun findAfter(c:Context,tree:Uri,j:JSONObject,cancel:AtomicBoolean):Doc?{
         val oldParent=j.getString("from");val newParent=j.getString("to")
@@ -259,12 +271,17 @@ internal object NexusDeviceOrganization {
             throw IllegalStateException("Operation receipt retained. Review organization history before retrying.",e)
         }
     }
-    @Synchronized fun copy(c:Context,tree:Uri,from:String,pick:Pick,to:String,cancel:AtomicBoolean):JSONObject{
-        access(c,tree);checkpoint(cancel)
-        require(from!=to&&validName(pick.name)){"Choose a different destination folder"}
+    @Synchronized fun copy(c:Context,tree:Uri,from:String,pick:Pick,to:String,cancel:AtomicBoolean,
+        destinationTree:Uri=tree):JSONObject{
+        readAccess(c,tree);access(c,destinationTree);checkpoint(cancel)
+        require((tree.authority!=destinationTree.authority||from!=to)&&validName(pick.name)){"Choose a different destination folder"}
         pending(c,tree,from,to,pick.id)
+        if(destinationTree!=tree)pending(c,destinationTree,from,to,pick.id)
         val original=exact(c,tree,from,pick)
-        check(original.flags and Document.FLAG_SUPPORTS_COPY!=0){"This document provider does not offer a native copy operation"}
+        if(destinationTree!=tree||!hasWrite(c,tree)||original.flags and Document.FLAG_SUPPORTS_COPY==0)
+            return NexusDeviceTreeCopy.begin(c,tree,from,original,destinationTree,to,cancel)
+        // Do not fall back after a native request: an ambiguous provider
+        // response must be reconciled, never followed by another copy.
         check(!collision(pick.name,children(c,tree,to).map{it.pick})){"A document with this name already exists"}
         val verified=proof(c,tree,original,cancel)
         check(to !in verified.ids){"Cannot copy a folder inside itself"}
@@ -295,10 +312,12 @@ internal object NexusDeviceOrganization {
         }
     }
     @Synchronized fun reconcile(c:Context,tree:Uri,id:String,cancel:AtomicBoolean):JSONObject{
-        access(c,tree)
+        readAccess(c,tree)
         val j=read(c,id)
-        check(j.getString("tree")==tree.toString())
+        check(j.getString("tree")==tree.toString()||j.optString("destinationTree")==tree.toString())
         check(j.getString("state") in setOf("PENDING","RETURNED","UNCERTAIN"))
+        if(j.optString("kind")=="STREAM_COPY")return NexusDeviceTreeCopy.resume(c,j,cancel)
+        access(c,tree)
         if(j.optString("kind") in setOf("COPY","CREATE_FOLDER")){
             // A missing returned identity is not evidence that a provider
             // request did not execute. Never replay a lost create/copy request.
@@ -363,7 +382,8 @@ internal object NexusDeviceOrganizationActions{
     }
     fun show(a:Activity,tree:Uri,parent:String,picks:List<NexusDeviceOrganization.Pick>,changed:()->Unit){
         if(picks.isEmpty())return
-        val options=if(picks.size==1)arrayOf("Rename","Move to folder","Copy to folder")else arrayOf("Move to folder","Copy to folder")
+        val options=if(!NexusDeviceOrganization.hasWrite(a,tree))arrayOf("Copy to folder")
+            else if(picks.size==1)arrayOf("Rename","Move to folder","Copy to folder")else arrayOf("Move to folder","Copy to folder")
         AlertDialog.Builder(a).setTitle("Organize "+picks.size+" selected").setItems(options){_,which->
             if(options[which]=="Rename"){
                 val pick=picks.single();val name=EditText(a).apply{setSingleLine();setText(pick.name)}
@@ -372,14 +392,31 @@ internal object NexusDeviceOrganizationActions{
                         val next=name.text.toString()
                         task(a,"Renaming",{cancel->NexusDeviceOrganization.perform(a,tree,parent,pick,parent,next,cancel)},changed){}
                     }.show()
-            }else browse(a,tree,listOf(DocumentsContract.getTreeDocumentId(tree)),parent,picks,options[which]=="Copy to folder",changed)
+            }else if(options[which]=="Copy to folder")chooseCopy(a,tree,parent,picks,changed)
+            else browse(a,tree,tree,listOf(DocumentsContract.getTreeDocumentId(tree)),parent,picks,false,changed)
         }.setNegativeButton("Cancel",null).show()
     }
-    private fun browse(a:Activity,tree:Uri,path:List<String>,parent:String,
+    private fun chooseCopy(a:Activity,tree:Uri,parent:String,picks:List<NexusDeviceOrganization.Pick>,changed:()->Unit){
+        task(a,"Choose connected destination",{_->
+            NexusSourceRegistry(a).roots().filter{NexusDeviceOrganization.hasWrite(a,it)}.map{
+                it to NexusDeviceOrganization.document(a,it,DocumentsContract.getTreeDocumentId(it)).pick.name
+            }
+        }){roots->
+            if(roots.isEmpty())AlertDialog.Builder(a).setTitle("No writable destination")
+                .setMessage("Enable organization access for a connected destination folder in Library.")
+                .setPositiveButton("Close",null).show()
+            else AlertDialog.Builder(a).setTitle("Copy to connected folder")
+                .setItems(roots.map{it.second+" · "+DocumentsContract.getTreeDocumentId(it.first)}.toTypedArray()){_,which->
+                    val destination=roots[which].first
+                    browse(a,tree,destination,listOf(DocumentsContract.getTreeDocumentId(destination)),parent,picks,true,changed)
+                }.setNegativeButton("Cancel",null).show()
+        }
+    }
+    private fun browse(a:Activity,tree:Uri,destination:Uri,path:List<String>,parent:String,
         picks:List<NexusDeviceOrganization.Pick>,copy:Boolean,changed:()->Unit){
         val id=path.last()
         val verb=if(copy)"Copy" else "Move"
-        task(a,"Choose destination",{_->NexusDeviceOrganization.children(a,tree,id).filter{it.folder}}){folders->
+        task(a,"Choose destination",{_->NexusDeviceOrganization.children(a,destination,id).filter{it.folder}}){folders->
             val options=ArrayList<String>()
             options.add("$verb here")
             if(path.size>1)options.add("Parent folder")
@@ -391,13 +428,13 @@ internal object NexusDeviceOrganizationActions{
                         .setNegativeButton("Cancel",null).setPositiveButton(verb){_,_->
                             task(a,"$verb selected documents",{cancel->
                                 for(pick in picks){
-                                    if(copy)NexusDeviceOrganization.copy(a,tree,parent,pick,id,cancel)
+                                    if(copy)NexusDeviceOrganization.copy(a,tree,parent,pick,id,cancel,destination)
                                     else NexusDeviceOrganization.perform(a,tree,parent,pick,id,pick.name,cancel)
                                 }
                             },changed){}
                         }.show()
-                }else if(path.size>1&&which==1)browse(a,tree,path.dropLast(1),parent,picks,copy,changed)
-                else browse(a,tree,path+folders[which-if(path.size>1)2 else 1].pick.id,parent,picks,copy,changed)
+                }else if(path.size>1&&which==1)browse(a,tree,destination,path.dropLast(1),parent,picks,copy,changed)
+                else browse(a,tree,destination,path+folders[which-if(path.size>1)2 else 1].pick.id,parent,picks,copy,changed)
             }.setNegativeButton("Cancel",null).show()
         }
     }
@@ -421,14 +458,14 @@ internal object NexusDeviceOrganizationActions{
                     val j=items[i];val state=j.getString("state")
                     val action=when{
                         state=="COMPLETED"&&!j.has("undoOf")&&!j.has("kind")->"Undo"
-                        state in setOf("PENDING","RETURNED","UNCERTAIN")->"Reconcile"
+                        state in setOf("PENDING","RETURNED","UNCERTAIN")->if(j.optString("kind")=="STREAM_COPY")"Resume copy" else "Reconcile"
                         else->null
                     }
                     val description=j.getString("oldName")+" → "+j.getString("newName")+
                         "\nStatus: "+state.lowercase().replace('_',' ')+
                         "\nRecorded: "+java.text.DateFormat.getDateTimeInstance().format(java.util.Date(j.getLong("created")))+
                         (when(j.optString("kind")){
-                            "COPY"->"\nCopy; original retained"
+                            "COPY","STREAM_COPY"->"\nCopy; original retained"+(if(j.has("destinationTree"))"\nDestination: "+j.getString("destinationTree") else "")
                             "CREATE_FOLDER"->"\nCreate folder"
                             else->if(j.optString("from")!=j.optString("to"))"\nMove between device folders" else "\nRename in original folder"
                         })+
