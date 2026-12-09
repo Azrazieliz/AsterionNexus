@@ -69,7 +69,7 @@ internal object NexusNativeHost {
     fun configureTrustedCompute(context:Context,options:JSONObject,admission:NexusNativeTaskOptions.Admission){
         check(options.optBoolean("compute")&&!options.optBoolean("inspectUntrusted"))
         require(!options.has("inferenceScratch")){"Scratch paths are host-owned"}
-        if(!options.has("budget"))options.put("budget",NexusNativeTaskOptions.sessionBudget(admission))
+        NexusNativeTaskOptions.applyOpeningGrant(options,admission)
         val scratch=NexusNativeTaskOptions.scratchGrant(admission,context.noBackupFilesDir.usableSpace)
         if(scratch!=null)NativeAcceleration.configureInferenceScratch(context.applicationContext,options,
             scratch.storageBytes,scratch.writeBytes)

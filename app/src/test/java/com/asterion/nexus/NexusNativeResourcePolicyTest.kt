@@ -26,6 +26,44 @@ class NexusNativeResourcePolicyTest {
         assertEquals(128,policy.getInt("depth"))
     }
 
+    @Test fun resourceGrantRejectsCoercedOrRoundedIntegers(){
+        val trust=JSONObject().put("trustedKeys",JSONObject().put("test",
+            org.json.JSONArray().put("a".repeat(64))))
+        for(raw in listOf("1.5","1e30","9223372036854775808","\"1048576\"")){
+            val json=trust.toString().dropLast(1)+",\"maximumStoreBytes\":"+raw+"}"
+            assertTrue(raw,runCatching{NexusNativeTaskOptions.parse(json)}.isFailure)
+        }
+    }
+
+    @Test fun openingCannotExceedOwnerCeilings(){
+        val options=JSONObject().put("budget",NexusNativeTaskOptions.sessionBudget(grant()).put("memory_bytes",257*mib))
+        assertTrue(runCatching{NexusNativeTaskOptions.applyOpeningGrant(options,grant())}.isFailure)
+        val injected=JSONObject().put("accelerationQualifications",JSONObject())
+        assertTrue(runCatching{NexusNativeTaskOptions.applyOpeningGrant(injected,grant())}.isFailure)
+    }
+
+    @Test fun independentlyIssuedEnvelopeMustComeFromSelectedTrust(){
+        // Structural host fixture only, not a valid signature or hardware qualification.
+        val key="a".repeat(64)
+        val trust=JSONObject().put("trustedKeys",JSONObject().put("evaluator",org.json.JSONArray().put(key)))
+        val body=JSONObject().put("issuer","evaluator").put("schema","asterion.accelerator-qualification/1")
+            .put("subject",JSONObject().put("namespace","receiver"))
+        val proof=JSONObject().put("publicKey",key).put("signature","b".repeat(128))
+        val row=JSONObject().put("body",body).put("proof",proof)
+        val evidence=JSONObject().put("authorities",org.json.JSONArray().put("evaluator"))
+            .put("receipts",org.json.JSONArray().put(row))
+        val raw=trust.put("accelerationQualifications",evidence)
+        val selected=NexusNativeTaskOptions.parse(raw.toString())
+        val options=JSONObject()
+        NexusNativeTaskOptions.applyOpeningGrant(options,selected)
+        assertEquals(evidence.toString(),options.getJSONObject("accelerationQualifications").toString())
+        body.getJSONObject("subject").put("namespace","evaluator")
+        assertTrue(runCatching{NexusNativeTaskOptions.parse(raw.toString())}.isFailure)
+        body.getJSONObject("subject").put("namespace","receiver")
+        raw.put("revokedKeys",org.json.JSONArray().put(key))
+        assertTrue(runCatching{NexusNativeTaskOptions.parse(raw.toString())}.isFailure)
+    }
+
     @Test fun selectedGrantCannotInjectScratchPath(){
         val trust=JSONObject().put("trustedKeys",JSONObject().put("test",
             org.json.JSONArray().put("a".repeat(64))))

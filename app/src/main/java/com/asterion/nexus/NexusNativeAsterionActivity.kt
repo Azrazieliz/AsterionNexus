@@ -352,7 +352,9 @@ class NexusNativeAsterionActivity:Activity(){
                 parsed.fold(onSuccess={grant->
                     AlertDialog.Builder(this).setTitle("Authorize exact native computation?")
                         .setMessage("Verify the selected public trust roots. Native computation uses the exact inspected revision and "+dependencyUris.size+
-                            " selected cooperating file(s). Local tasks additionally retain a bounded native journal. Neither option grants canonical writes, construction signing authority or learning.")
+                            " selected cooperating file(s). Local tasks additionally retain a bounded native journal. "+
+                            (if(grant.accelerationQualifications!=null)"The selected independent acceleration evidence is subject to native signature and scope verification. " else "")+
+                            "Neither option grants canonical writes, construction signing authority or learning.")
                         .setNegativeButton("Cancel",null)
                         .setNeutralButton("Compute only"){_,_->open(grant,expected)}
                         .setPositiveButton("Local tasks"){_,_->open(grant,expected,true)}.show()

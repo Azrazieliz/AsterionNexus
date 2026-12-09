@@ -26,7 +26,8 @@ internal object NexusNativeTaskOptions {
 
     data class Admission(val trust:JSONObject,val resources:JSONObject,val maximumStoreBytes:Long,
                          val maximumScratchStorageBytes:Long=maximumStoreBytes,
-                         val maximumScratchWriteBytes:Long=maximumStoreBytes)
+                         val maximumScratchWriteBytes:Long=maximumStoreBytes,
+                         val accelerationQualifications:JSONObject?=null)
     data class ScratchGrant(val storageBytes:Long,val writeBytes:Long)
 
     /** Numerical scratch is private and disposable, not the corpus, a
@@ -51,8 +52,8 @@ internal object NexusNativeTaskOptions {
     fun parse(raw:String):Admission{
         val value=JSONObject(raw)
         require(value.keys().asSequence().all{it in setOf("trustedKeys","revokedKeys","minimumEpochs","resources","maximumStoreBytes",
-            "maximumScratchStorageBytes","maximumScratchWriteBytes")}){
-            "Only public trust roots and finite native task resource ceilings are accepted"
+            "maximumScratchStorageBytes","maximumScratchWriteBytes","accelerationQualifications")}){
+            "Only public trust roots, finite native resource ceilings and separately signed acceleration evidence are accepted"
         }
         val trust=JSONObject()
         for(key in listOf("trustedKeys","revokedKeys","minimumEpochs"))if(value.has(key))trust.put(key,value.get(key))
@@ -65,14 +66,90 @@ internal object NexusNativeTaskOptions {
             positiveInteger(value,"maximumScratchStorageBytes") else maximum
         val scratchWrites=if(value.has("maximumScratchWriteBytes"))
             positiveInteger(value,"maximumScratchWriteBytes") else maximum
-        return Admission(checked,resources,maximum,scratchStorage,scratchWrites)
+        val qualifications=if(value.has("accelerationQualifications"))
+            validatedQualifications(value.getJSONObject("accelerationQualifications"),checked) else null
+        return Admission(checked,resources,maximum,scratchStorage,scratchWrites,qualifications)
     }
+
+    /** Reject coercion of strings, fractional numbers and rounded out-of-range
+     * numbers. The grant ABI uses integral JSON tokens, not floating points. */
     private fun positiveInteger(j:JSONObject,key:String):Long{
         val value=j.get(key)
-        require(value is Number){"Invalid native resource: "+key}
-        val n=value.toLong()
-        require(n>0&&value.toDouble()==n.toDouble()){"Invalid positive native resource: "+key}
+        val n=when(value){
+            is Int->value.toLong()
+            is Long->value
+            is java.math.BigInteger->value.longValueExact()
+            else->throw IllegalArgumentException("Expected an exact integer native resource: "+key)
+        }
+        require(n>0){"Invalid positive native resource: "+key}
         return n
+    }
+
+    fun checkedSessionBudget(requested:JSONObject,admission:Admission):JSONObject{
+        val shared=setOf("work","read_bytes","output_bytes","memory_bytes")
+        val expected=shared+setOf("depth","branches")
+        require(requested.keys().asSequence().toSet()==expected){"Invalid native opening budget"}
+        val limits=validateResources(admission.resources)
+        return JSONObject().also{checked->expected.sorted().forEach{field->
+            val n=positiveInteger(requested,field)
+            if(field in shared)require(n<=limits.getLong(field)){"Opening budget exceeds owner grant: "+field}
+            if(field=="depth")require(n<=0xffff_ffffL){"Native depth exceeds ABI range"}
+            checked.put(field,n)
+        }}
+    }
+
+    /** This checks the selected host envelope only. The upstream native
+     * runtime verifies each signature, epoch, subject, device, topology,
+     * validity interval and exact protected boundary before any reuse.
+     * An evaluation plan is not a qualification receipt. */
+    private fun validatedQualifications(configuration:JSONObject,trust:JSONObject):JSONObject{
+        require(configuration.keys().asSequence().all{it in setOf("authorities","receipts","evaluationPlans")})
+        val roots=trust.getJSONObject("trustedKeys")
+        val allowed=configuration.getJSONArray("authorities")
+        require(allowed.length() in 1..256)
+        val authorities=LinkedHashSet<String>()
+        for(i in 0 until allowed.length()){
+            val issuer=allowed.get(i)
+            require(issuer is String&&roots.has(issuer)&&authorities.add(issuer)){"Expected distinct approved evaluator namespaces"}
+        }
+        val revoked=trust.optJSONArray("revokedKeys")?:JSONArray()
+        val denied=(0 until revoked.length()).map{revoked.getString(it).lowercase()}.toSet()
+        fun envelopes(name:String,schema:String){
+            val rows=configuration.getJSONArray(name)
+            require(rows.length()<=4096)
+            for(i in 0 until rows.length()){
+                val row=rows.getJSONObject(i)
+                require(row.keys().asSequence().toSet()==setOf("body","proof"))
+                val body=row.getJSONObject("body")
+                val proof=row.getJSONObject("proof")
+                require(proof.keys().asSequence().toSet()==setOf("publicKey","signature"))
+                val issuer=body.get("issuer")
+                require(issuer is String&&issuer in authorities&&body.get("schema")==schema)
+                val subject=body.getJSONObject("subject").get("namespace")
+                require(subject is String&&subject.isNotBlank()&&subject!=issuer){"Qualification must be independently issued"}
+                val key=proof.get("publicKey")
+                val signature=proof.get("signature")
+                require(key is String&&key.matches(Regex("[0-9a-fA-F]{64}"))&&
+                    signature is String&&signature.matches(Regex("[0-9a-fA-F]{128}"))){"Expected signed evaluator envelope"}
+                val approved=roots.getJSONArray(issuer)
+                require(key.lowercase() !in denied&&(0 until approved.length()).any{
+                    approved.getString(it).equals(key,ignoreCase=true)
+                }){"Evaluator key is not currently approved"}
+            }
+        }
+        envelopes("receipts","asterion.accelerator-qualification/1")
+        if(configuration.has("evaluationPlans"))envelopes("evaluationPlans","asterion.accelerator-evaluation-plan/1")
+        return JSONObject(configuration.toString())
+    }
+
+    /** Only the explicitly selected host grant may add this opening field. */
+    fun applyOpeningGrant(options:JSONObject,admission:Admission){
+        require(!options.has("accelerationQualifications")){"Acceleration evidence is owner-selected"}
+        val budget=if(options.has("budget"))options.getJSONObject("budget") else sessionBudget(admission)
+        options.put("budget",checkedSessionBudget(budget,admission))
+        admission.accelerationQualifications?.let{
+            options.put("accelerationQualifications",validatedQualifications(it,admission.trust))
+        }
     }
     private fun validateResources(j:JSONObject):JSONObject{
         require(j.keys().asSequence().toSet()==fields){"Supply all six upstream task resource fields"}
