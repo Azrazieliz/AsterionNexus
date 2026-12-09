@@ -530,7 +530,7 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
                 menu.getMenu().add("Text size −").setOnMenuItemClickListener(item->{changeTextScale(-10);return true;});
                 menu.getMenu().add("Text size +").setOnMenuItemClickListener(item->{changeTextScale(10);return true;});
             }
-            if((mode==2||mode==5)&&NexusArchiveOperation.extractable(this,source))
+            if((mode==2||mode==5||mode==6)&&NexusArchiveOperation.extractable(this,source))
                 menu.getMenu().add("Extract").setOnMenuItemClickListener(item->{NexusArchiveOperation.show(this,source,
                     heading.getText().toString(),getIntent().getType());return true;});
             if(canonicalSha!=null&&mode!=7&&current>=0)

@@ -1,0 +1,142 @@
+package com.asterion.nexus;
+
+import com.github.junrar.Archive;
+import com.github.junrar.rarfile.FileHeader;
+import com.github.junrar.rarfile.HostSystem;
+import java.io.*;
+import java.util.*;
+import java.util.function.BooleanSupplier;
+import java.util.zip.CRC32;
+import java.security.*;
+import java.text.Normalizer;
+
+/** Shared actual archive-member session for both extraction destinations.
+ * The existing ZIP and RAR4 decoders never receive an archive path as an
+ * extraction destination; all member bytes are staged and verified. */
+public final class NexusArchiveSession implements Closeable {
+    public static final class Member {
+        public final String path,originalPath;
+        public final long length,crc;
+        private final Object token;
+        Member(String name,long bytes,long crc,Object token){
+            this.originalPath=name;path=Normalizer.normalize(name,Normalizer.Form.NFC);
+            length=bytes;this.crc=crc;this.token=token;
+        }
+    }
+    public static final class Plan {
+        public final String format;
+        public final List<Member> files;
+        public final List<String> directories;
+        public final long bytes;
+        Plan(String format,List<Member> files,List<String> dirs,long bytes){
+            this.format=format;this.files=Collections.unmodifiableList(new ArrayList<>(files));
+            directories=Collections.unmodifiableList(new ArrayList<>(dirs));this.bytes=bytes;
+        }
+    }
+    public static final class Verified {
+        public final Member entry;public final File file;public final String sha256;
+        Verified(Member member,File file,String sha){entry=member;this.file=file;sha256=sha;}
+    }
+    private final NexusZipExtraction.Session zip;
+    private final Archive rar;
+    public final Plan plan;
+    private final Set<Member> admitted=Collections.newSetFromMap(new IdentityHashMap<Member,Boolean>());
+    private static final long RESERVE=32L*1024*1024;
+    private NexusArchiveSession(NexusZipExtraction.Session zip,Archive rar,Plan plan){
+        this.zip=zip;this.rar=rar;this.plan=plan;admitted.addAll(plan.files);
+    }
+    private static void require(boolean valid,String message)throws IOException{if(!valid)throw new IOException(message);}
+    private static void check(BooleanSupplier stop)throws IOException{
+        if(stop.getAsBoolean()||Thread.currentThread().isInterrupted())throw new InterruptedIOException("Archive extraction cancelled");
+    }
+    private static boolean rarMarker(byte[] b,int n){
+        return n>=7&&b[0]==0x52&&b[1]==0x61&&b[2]==0x72&&b[3]==0x21&&b[4]==0x1a&&b[5]==0x07;
+    }
+    public static NexusArchiveSession open(File source,BooleanSupplier stop)throws Exception{
+        check(stop);byte[] marker=new byte[8];int n;
+        try(InputStream input=new FileInputStream(source)){n=input.read(marker);}
+        if(rarMarker(marker,n)){
+            require(marker[6]==0,"RAR generation is not supported by the installed decoder");
+            Archive archive=NexusRarBook.extractionArchive(source,stop);
+            try{return new NexusArchiveSession(null,archive,rarPlan(archive,stop));}
+            catch(Exception e){try{archive.close();}catch(Exception close){e.addSuppressed(close);}throw e;}
+        }
+        NexusZipExtraction.Session zip=NexusZipExtraction.open(source,stop);
+        try{
+            List<Member> members=new ArrayList<>(zip.plan.files.size());
+            for(NexusZipExtraction.Entry entry:zip.plan.files){
+                check(stop);members.add(new Member(entry.originalPath,entry.length,entry.crc,entry));
+            }
+            return new NexusArchiveSession(zip,null,new Plan("zip",members,zip.plan.directories,zip.plan.bytes));
+        }catch(Exception e){try{zip.close();}catch(Exception close){e.addSuppressed(close);}throw e;}
+    }
+    private static Plan rarPlan(Archive archive,BooleanSupplier stop)throws Exception{
+        require(archive.getMainHeader()!=null&&!archive.getMainHeader().isMultiVolume()&&
+            !archive.getMainHeader().isSolid()&&!archive.isPasswordProtected(),"Encrypted, multipart or solid RAR unsupported");
+        List<FileHeader> headers=archive.getFileHeaders();
+        require(!headers.isEmpty()&&headers.size()<=250000,"RAR metadata extent unsupported");
+        List<Member> files=new ArrayList<>();Set<String> explicit=new HashSet<>(),leaves=new HashSet<>();
+        Map<String,String> dirs=new LinkedHashMap<>();long total=0;
+        for(FileHeader h:headers){
+            check(stop);
+            require(!h.isEncrypted()&&!h.isSplitBefore()&&!h.isSplitAfter()&&!h.isSolid()&&h.getRedirection()==null,
+                "Encrypted, split, solid or redirected RAR member unsupported");
+            String raw=h.getFileName();require(raw!=null,"Missing RAR member name");
+            String name=NexusZipExtraction.safePath(raw.replace('\\','/'),h.isDirectory());
+            String key=NexusZipExtraction.collisionKey(name);
+            require(explicit.add(key),"Duplicate or colliding RAR member");
+            int kind=h.getHostOS()==HostSystem.unix?h.getFileAttr()&0170000:0;
+            require(kind==0||kind==0100000||kind==0040000,"Special RAR member unsupported");
+            for(int slash=name.indexOf('/');slash>=0;slash=name.indexOf('/',slash+1)){
+                String parent=name.substring(0,slash);
+                require(!leaves.contains(NexusZipExtraction.collisionKey(parent)),"RAR file/directory collision");
+                NexusZipExtraction.recordDirectory(dirs,parent);
+            }
+            long bytes=h.getFullUnpackSize(),packed=h.getFullPackSize();
+            long crc=Integer.toUnsignedLong(h.getFileCRC());
+            if(h.isDirectory()){
+                require(kind!=0100000&&bytes==0&&packed==0&&!leaves.contains(key),"Invalid RAR directory member");
+                NexusZipExtraction.recordDirectory(dirs,name);continue;
+            }
+            require(kind!=0040000&&!dirs.containsKey(key),"RAR file/directory collision");leaves.add(key);
+            require(bytes>=0&&packed>=0&&bytes<=Long.MAX_VALUE-total,"RAR expanded extent overflow");
+            long ratio=packed>Long.MAX_VALUE/200L?Long.MAX_VALUE:packed*200L;
+            require(bytes<=Math.max(1024L*1024,ratio),"RAR expansion ratio exceeded");
+            total+=bytes;files.add(new Member(name,bytes,crc,h));
+        }
+        require(!files.isEmpty()||!dirs.isEmpty(),"RAR contains no extractable members");
+        return new Plan("rar4",files,new ArrayList<>(dirs.values()),total);
+    }
+    public Verified stageOne(Member entry,File staging,BooleanSupplier stop)throws Exception{
+        require(admitted.contains(entry),"Archive member is not admitted by this session");check(stop);
+        if(zip!=null){
+            NexusZipExtraction.Verified value=zip.stageOne((NexusZipExtraction.Entry)entry.token,staging,stop);
+            return new Verified(entry,value.file,value.sha256);
+        }
+        require(staging.isDirectory()&&entry.length<=Math.max(0,staging.getUsableSpace()-RESERVE),"Insufficient extraction space");
+        File target=File.createTempFile("entry-",".part",staging);
+        try{
+            CRC32 crc=new CRC32();MessageDigest hash=MessageDigest.getInstance("SHA-256");final long[] received={0};
+            try(FileOutputStream file=new FileOutputStream(target)){
+                OutputStream bounded=new OutputStream(){
+                    @Override public void write(int b)throws IOException{
+                        check(stop);require(received[0]<entry.length,"RAR member exceeds declared extent");
+                        file.write(b);crc.update(b);hash.update((byte)b);received[0]++;
+                    }
+                    @Override public void write(byte[] b,int offset,int size)throws IOException{
+                        check(stop);require(size>=0&&size<=entry.length-received[0],"RAR member exceeds declared extent");
+                        file.write(b,offset,size);crc.update(b,offset,size);hash.update(b,offset,size);received[0]+=size;
+                    }
+                };
+                rar.extractFile((FileHeader)entry.token,bounded);
+                check(stop);file.flush();file.getFD().sync();
+            }
+            require(received[0]==entry.length&&crc.getValue()==entry.crc,"RAR member CRC or length mismatch");
+            StringBuilder sha=new StringBuilder(64);
+            for(byte b:hash.digest())sha.append(String.format(Locale.ROOT,"%02x",b&255));
+            require(NexusZipExtraction.matches(target,entry.length,sha.toString()),"RAR staged member readback failed");
+            return new Verified(entry,target,sha.toString());
+        }catch(Exception e){target.delete();throw e;}
+    }
+    @Override public void close()throws IOException{if(zip!=null)zip.close();if(rar!=null)rar.close();}
+}

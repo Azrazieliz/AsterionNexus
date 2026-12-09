@@ -39,6 +39,12 @@ final class NexusArchiveRecovery {
         if(!archive.matches("[0-9a-f]{64}")||path.isBlank())throw new IllegalArgumentException("Invalid member identity");
         return "nexus-zip-extraction-v1:"+archive+":"+path;
     }
+    private static String memberIdentity(String archive,String path,String format){
+        String legacy=memberIdentity(archive,path);
+        if("zip".equals(format))return legacy;
+        if(!"rar4".equals(format))throw new IllegalArgumentException("Unsupported archive member format");
+        return "nexus-rar4-extraction-v1:"+archive+":"+path;
+    }
     private static File memberFile(File stage,int i)throws IOException{
         File f=new File(stage,"member-"+i+".bin");
         require(f.getCanonicalFile().equals(f)&&!Files.isSymbolicLink(f.toPath()),"Unsafe private member stage");
@@ -91,7 +97,7 @@ final class NexusArchiveRecovery {
         require(target.getCanonicalFile().equals(target)&&!Files.isSymbolicLink(target.toPath()),"Unsafe private receipt");
         return new AtomicFile(target);
     }
-    private static void requireRow(JSONObject row,NexusRegistry.Item original,NexusZipExtraction.Entry member,int i)throws IOException,JSONException{
+    private static void requireRow(JSONObject row,NexusRegistry.Item original,NexusArchiveSession.Member member,int i)throws IOException,JSONException{
         require(original.sha256.equals(row.getString("archive_sha256"))&&row.getInt("ordinal")==i&&
             member.path.equals(row.getString("path"))&&member.length==row.getLong("bytes")&&
             member.crc==row.getLong("crc"),"Retained member receipt does not match exact archive directory");
@@ -116,18 +122,20 @@ final class NexusArchiveRecovery {
                 }
             }
             ArrayList<NexusRegistry.Item> recovered=new ArrayList<>();
-            registry.job(job,"QUEUED",0,null);
-            NexusZipExtraction.Plan plan;
+            NexusArchiveSession.Plan plan;
             try(NexusCloudRetention.ProcessingFile input=NexusCloudRetention.processingFile(app,original,stop::get)){
                 File archive=input.getFile();
                 require(NexusOriginalStore.matches(archive,original.length,original.sha256),"Archive changed before extraction");
-                try(NexusZipExtraction.Session session=NexusZipExtraction.open(archive,stop::get)){
+                try(NexusArchiveSession session=NexusArchiveSession.open(archive,stop::get)){
                 plan=session.plan;
+                if("rar4".equals(plan.format))job="nexus-rar4-extraction-v1:"+original.sha256;
+                registry.job(job,"QUEUED",0,null);
                 require(!plan.files.isEmpty()&&plan.files.stream().allMatch(member->member.length>0),
                     "This archive contains empty files; extract to an authorized folder to preserve them exactly");
                 JSONArray old=previous!=null&&previous.optInt("version")<3?previous.optJSONArray("members"):null;
                 if(previous!=null){
-                    require(previous.optInt("member_count")==plan.files.size(),"Archive member count differs");
+                    require(previous.optInt("member_count")==plan.files.size()&&
+                        previous.optString("format","zip").equals(plan.format),"Archive member count or format differs");
                     if(previous.optInt("version")<3)require(old!=null&&(old.length()==0||old.length()==plan.files.size()),
                         "Incomplete archive member manifest");
                 }
@@ -136,7 +144,7 @@ final class NexusArchiveRecovery {
                 // complete manifest available and migration idempotent.
                 if(old!=null&&old.length()>0)for(int i=0;i<plan.files.size();i++){
                     check(stop);
-                    NexusZipExtraction.Entry member=plan.files.get(i);
+                    NexusArchiveSession.Member member=plan.files.get(i);
                     JSONObject before=old.getJSONObject(i);
                     require(member.path.equals(before.getString("path"))&&member.length==before.getLong("bytes")&&
                         (!before.has("crc")||member.crc==before.getLong("crc")),"Retained member does not match archive directory");
@@ -145,7 +153,7 @@ final class NexusArchiveRecovery {
                 }
                 for(int i=0;i<plan.files.size();i++){
                     check(stop);
-                    NexusZipExtraction.Entry member=plan.files.get(i);
+                    NexusArchiveSession.Member member=plan.files.get(i);
                     AtomicFile record=rowFile(stage,i);
                     JSONObject row=read(record);
                     if(row==null){
@@ -171,12 +179,12 @@ final class NexusArchiveRecovery {
                 }
                 journal=new JSONObject().put("version",3).put("archive_sha256",original.sha256)
                     .put("archive_name",original.displayName).put("archive_bytes",original.length)
-                    .put("state","VERIFYING").put("member_count",plan.files.size()).put("expanded_bytes",plan.bytes);
+                    .put("state","VERIFYING").put("format",plan.format).put("member_count",plan.files.size()).put("expanded_bytes",plan.bytes);
                 write(receipt,journal);
                 registry.job(job,"RECEIVING",0,null);
                 for(int i=0;i<plan.files.size();i++){
                     check(stop);
-                    NexusZipExtraction.Entry member=plan.files.get(i);
+                    NexusArchiveSession.Member member=plan.files.get(i);
                     AtomicFile record=rowFile(stage,i);
                     JSONObject row=read(record);
                     require(row!=null,"Missing retained member receipt");requireRow(row,original,member,i);
@@ -184,7 +192,7 @@ final class NexusArchiveRecovery {
                     String sha=row.optString("sha256","");
                     if(!sha.isEmpty()){
                         NexusRegistry.Item item=registry.findSourceIdentity("nexus-extraction","device",
-                            memberIdentity(original.sha256,member.path));
+                            memberIdentity(original.sha256,member.path,plan.format));
                         if(existing(registry,app,item,sha,member.length,stop)){
                             recovered.set(i,item);continue;
                         }
@@ -194,7 +202,7 @@ final class NexusArchiveRecovery {
                     // before any new member is handed to the registry.
                     File scratch=Files.createTempDirectory(stage.toPath(),"scratch-").toFile();
                     try{
-                        NexusZipExtraction.Verified value=session.stageOne(member,scratch,stop::get);
+                        NexusArchiveSession.Verified value=session.stageOne(member,scratch,stop::get);
                         require(sha.isEmpty()||sha.equals(value.sha256),"Archive member no longer matches retained proof");
                         if(target.exists())require(target.delete(),"Invalid private stage could not be replaced");
                         Files.move(value.file.toPath(),target.toPath(),StandardCopyOption.ATOMIC_MOVE);
@@ -220,7 +228,7 @@ final class NexusArchiveRecovery {
                 require(row!=null,"Missing retained member receipt");requireRow(row,original,plan.files.get(i),i);
                 String path=row.getString("path"),sha=row.getString("sha256");
                 long extent=row.getLong("bytes");
-                String identity=memberIdentity(original.sha256,path);
+                String identity=memberIdentity(original.sha256,path,plan.format);
                 NexusRegistry.Item item=recovered.get(i);
                 File member=memberFile(stage,i);
                 if(item==null){

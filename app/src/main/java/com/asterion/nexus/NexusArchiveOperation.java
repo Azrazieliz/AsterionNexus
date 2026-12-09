@@ -20,6 +20,14 @@ public final class NexusArchiveOperation {
         return uri!=null&&(context.getPackageName()+".library").equals(uri.getAuthority())
             &&uri.getPathSegments().size()==2&&"original".equals(uri.getPathSegments().get(0));
     }
+    public static boolean supported(String mime,String name){
+        String type=mime==null?"":mime.toLowerCase(java.util.Locale.ROOT);
+        String filename=name==null?"":name.toLowerCase(java.util.Locale.ROOT);
+        return java.util.Set.of("application/zip","application/x-zip-compressed","application/vnd.comicbook+zip",
+            "application/x-cbz","application/vnd.rar","application/x-rar-compressed","application/x-rar",
+            "application/vnd.comicbook-rar","application/x-cbr").contains(type)||
+            filename.endsWith(".zip")||filename.endsWith(".cbz")||filename.endsWith(".rar")||filename.endsWith(".cbr");
+    }
     public static boolean extractable(Context context,Uri uri){
         return available(context,uri)||uri!=null&&(FgTeraboxDocumentsProvider.AUTHORITY.equals(uri.getAuthority())||
             NexusArchiveSource.deviceGrant(context,uri));
@@ -43,9 +51,9 @@ public final class NexusArchiveOperation {
         WORK.execute(()->{
             try{
                 NexusArchiveSource.Selection selection;
-                NexusZipExtraction.Plan plan;
+                NexusArchiveSession.Plan plan;
                 try(NexusArchiveSource.Lease input=NexusArchiveSource.open(app,uri,name,mime,cancelled);
-                    NexusZipExtraction.Session session=NexusZipExtraction.open(input.getFile(),cancelled::get)){
+                    NexusArchiveSession session=NexusArchiveSession.open(input.getFile(),cancelled::get)){
                     selection=input.getSelection();plan=session.plan;
                 }
                 StringBuilder summary=new StringBuilder()

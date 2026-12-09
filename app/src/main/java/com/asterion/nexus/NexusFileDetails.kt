@@ -251,8 +251,7 @@ object NexusFileDetails {
         }
         if(!ratingOnly){
         section(body,"File actions")
-        if(type in setOf("application/zip","application/vnd.comicbook+zip","application/x-cbz")&&
-            NexusArchiveOperation.extractable(activity,uri))body.addView(android.widget.Button(activity).apply{
+        if(NexusArchiveOperation.supported(type,title)&&NexusArchiveOperation.extractable(activity,uri))body.addView(android.widget.Button(activity).apply{
             text="Extract archive"
             setOnClickListener{dialog.dismiss();NexusArchiveOperation.show(activity,uri,title?:"Archive",type)}
         })

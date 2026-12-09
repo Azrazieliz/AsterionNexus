@@ -161,8 +161,8 @@ internal object NexusArchiveFolderExtraction {
             .put("modified",doc.pick.modified).put("verifiedAt",System.currentTimeMillis())
         write(file,j)
     }
-    private fun materialize(c:Context,tree:Uri,parent:String,entry:NexusZipExtraction.Entry,
-        session:NexusZipExtraction.Session,privateDir:File,file:AtomicFile,resume:Boolean,
+    private fun materialize(c:Context,tree:Uri,parent:String,entry:NexusArchiveSession.Member,
+        session:NexusArchiveSession,privateDir:File,file:AtomicFile,resume:Boolean,
         source:NexusArchiveSource.Lease,stop:AtomicBoolean):NexusDeviceOrganization.Doc{
         val name=entry.originalPath.substringAfterLast('/')
         var retained=read(file)
@@ -291,10 +291,10 @@ internal object NexusArchiveFolderExtraction {
                 try{
                     NexusArchiveSource.open(c,selection.uri,selection.title,selection.mime,stop).use{source->
                         check(NexusArchiveSource.same(selection,source.selection)){"Archive changed since selection; reopen its contents"}
-                        NexusZipExtraction.open(source.file,stop::get).use{session->
+                        NexusArchiveSession.open(source.file,stop::get).use{session->
                             val plan=session.plan
                             val total=plan.files.size+plan.directories.size
-                            j.put("files",plan.files.size).put("directories",plan.directories.size).put("expanded",plan.bytes);write(manifest,j)
+                            j.put("format",plan.format).put("files",plan.files.size).put("directories",plan.directories.size).put("expanded",plan.bytes);write(manifest,j)
                             val rootId=directory(c,tree,parent,name,"",memberRecord(dir,"directory",""),prior!=null,stop)
                             val ids=hashMapOf("" to rootId)
                             val expected=hashMapOf<String,MutableMap<String,NexusDeviceOrganization.Doc>>()

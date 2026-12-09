@@ -81,21 +81,33 @@ public final class NexusRarBook implements Closeable {
         try{preflight(channel,source.length());}finally{channel.close();}
     }
     private static void preflight(SeekableReadOnlyByteChannel file,long length)throws IOException{
-            require(length>7&&length<=MAX_ARCHIVE,"RAR source unavailable or exceeds 1 GiB");
+        preflight(file,length,false,()->false);
+    }
+    private static void preflight(SeekableReadOnlyByteChannel file,long length,boolean extraction,
+                                  java.util.function.BooleanSupplier cancelled)throws IOException{
+            require(length>7&&(extraction||length<=MAX_ARCHIVE),"RAR source unavailable or exceeds reader staging budget");
             byte[] marker={0x52,0x61,0x72,0x21,0x1a,0x07,0x00};
             for(byte b:marker)require(file.read()==(b&255),"Unsupported RAR generation; RAR4 required");
             long position=7;int headers=0;boolean main=false,end=false;
             while(position<length){
-                if(Thread.currentThread().isInterrupted())throw new InterruptedIOException("RAR opening cancelled");
-                require(++headers<=MAX_ENTRIES+2&&length-position>=7,"RAR header count or bounds invalid");
-                file.setPosition(position);u16(file);
+                if(cancelled.getAsBoolean()||Thread.currentThread().isInterrupted())throw new InterruptedIOException("RAR opening cancelled");
+                require(++headers<=(extraction?250000:MAX_ENTRIES)+2&&length-position>=7,"RAR header count or bounds invalid");
+                file.setPosition(position);int expectedCrc=u16(file);
                 int type=unsignedByte(file),flags=u16(file),size=u16(file);
                 require(size>=7&&size<=length-position,"RAR header length invalid");
+                file.setPosition(position+2);
+                byte[] header=new byte[size-2];
+                require(file.readFully(header,header.length)==header.length,"Truncated RAR header");
+                CRC32 headerCrc=new CRC32();headerCrc.update(header);
+                require((headerCrc.getValue()&65535)==expectedCrc,"RAR header CRC mismatch");
+                file.setPosition(position+7);
                 if(!main){
                     require(type==0x73&&size>=13&&(flags&0x89)==0&&(flags&0x8000)==0,"Unsupported main RAR header");
                     main=true;
                 }else if(type==0x74){
-                    require(size>=32&&(flags&0x8000)!=0&&(flags&0x0117)==0,"Unsupported file RAR header");
+                    require(size>=32&&(flags&0x8000)!=0&&(flags&0x0017)==0&&
+                        (extraction||(flags&0x0100)==0),"Unsupported file RAR header");
+                    if((flags&0x0100)!=0)require(size>=40,"Truncated large RAR file header");
                 }else if(type==0x7b){
                     require((flags&0x8000)==0,"Unsupported end header");
                     end=true;
@@ -103,6 +115,10 @@ public final class NexusRarBook implements Closeable {
                 long packed=0;
                 if((flags&0x8000)!=0){
                     require(size>=11,"Missing RAR packed size");packed=u32(file);
+                    if(type==0x74&&(flags&0x0100)!=0){
+                        file.setPosition(position+32);long high=u32(file);
+                        require(high<=0x7fffffffL,"RAR packed extent exceeds signed file size");packed|=high<<32;
+                    }
                 }
                 require(packed<=length-position-size,"RAR member exceeds source bounds");
                 position+=size+packed;
@@ -116,6 +132,12 @@ public final class NexusRarBook implements Closeable {
     }
     private static Archive localArchive(File source)throws Exception{
         preflight(source);
+        return new Archive(source,archiveOptions());
+    }
+    static Archive extractionArchive(File source,java.util.function.BooleanSupplier cancelled)throws Exception{
+        require(source.isFile()&&source.length()>7,"RAR original unavailable");
+        SeekableReadOnlyByteChannel channel=new FileVolume(null,source).getChannel();
+        try{preflight(channel,source.length(),true,cancelled);}finally{channel.close();}
         return new Archive(source,archiveOptions());
     }
     public NexusRarBook(File source)throws Exception{

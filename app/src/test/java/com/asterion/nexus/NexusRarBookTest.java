@@ -24,12 +24,13 @@ public final class NexusRarBookTest {
             header(out,0x73,mainFlags,new byte[6]);
             for(String name:names){
                 byte[] raw=name.getBytes(StandardCharsets.US_ASCII);
-                byte[] data=("page:"+name).getBytes(StandardCharsets.US_ASCII);
+                boolean directory=name.endsWith("/");
+                byte[] data=directory||name.equals("empty.txt")?new byte[0]:("page:"+name).getBytes(StandardCharsets.US_ASCII);
                 ByteArrayOutputStream fields=new ByteArrayOutputStream();
                 u32(fields,data.length);u32(fields,data.length);fields.write(2);
                 u32(fields,crc(data)^(badCrc?1:0));u32(fields,0x50210000L);
                 fields.write(20);fields.write(0x30);u16(fields,raw.length);u32(fields,0x20);
-                fields.write(raw);header(out,0x74,0x8000,fields.toByteArray());out.write(data);
+                fields.write(raw);header(out,0x74,directory?0x80e0:0x8000,fields.toByteArray());out.write(data);
             }
             header(out,0x7b,0,new byte[0]);
         }
@@ -43,6 +44,24 @@ public final class NexusRarBookTest {
             assertArrayEquals("page:chapter/page2.png".getBytes(StandardCharsets.US_ASCII),book.page(0));
             assertArrayEquals("page:chapter/page10.png".getBytes(StandardCharsets.US_ASCII),book.page(1));
         }
+    }
+    @Test public void generalExtractionPreservesNonImageAndEmptyMembers()throws Exception{
+        File file=rar(0,false,"empty/","chapter/page.png","chapter/notes.txt","empty.txt");
+        File stage=temp.newFolder();
+        try(NexusArchiveSession session=NexusArchiveSession.open(file,()->false)){
+            assertEquals("rar4",session.plan.format);assertEquals(3,session.plan.files.size());
+            assertEquals(java.util.List.of("empty","chapter"),session.plan.directories);
+            for(NexusArchiveSession.Member member:session.plan.files){
+                NexusArchiveSession.Verified result=session.stageOne(member,stage,()->false);
+                assertTrue(NexusZipExtraction.matches(result.file,member.length,result.sha256));
+                if(member.originalPath.equals("chapter/notes.txt"))
+                    assertArrayEquals("page:chapter/notes.txt".getBytes(StandardCharsets.US_ASCII),java.nio.file.Files.readAllBytes(result.file.toPath()));
+                if(member.originalPath.equals("empty.txt"))assertEquals(0,result.file.length());
+            }
+        }
+        try(NexusArchiveSession session=NexusArchiveSession.open(rar(0,false,"A/x.txt","a/y.txt"),()->false)){
+            fail("Case-colliding implicit RAR folders accepted");
+        }catch(IOException expected){}
     }
     @Test public void wrongCrcFails()throws Exception{
         try(NexusRarBook book=new NexusRarBook(rar(0,true,"page.png"))){
