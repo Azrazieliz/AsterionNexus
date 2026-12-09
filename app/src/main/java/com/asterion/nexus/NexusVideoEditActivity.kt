@@ -69,7 +69,7 @@ class NexusVideoEditActivity:Activity(){
         return runCatching{
             val d=org.json.JSONObject(raw)
             val a=d.getJSONArray("clips")
-            require(a.length() in 1..100)
+            require(a.length() in 1..300)
             val sources=items.associateBy{it.source.item.sha256}
             val restored=(0 until a.length()).map{i->
                 val j=a.getJSONObject(i)
@@ -184,11 +184,11 @@ class NexusVideoEditActivity:Activity(){
             draftKey=NexusOriginalStore.sourceKey(ids.joinToString(":")+":"+intent.getBooleanExtra("automatic",false))
             val autoExport=intent.getBooleanExtra("auto_export",false)&&state==null&&
                 !getSharedPreferences("nexus-video-drafts",MODE_PRIVATE).contains(draftKey)
-            // Prefer a byte-preserving remux. Only a format/track mismatch
-            // may fall through to the existing verified transcoding pipeline.
+            // Registered and selected-cloud automatic assembly use the same
+            // exact project identity and automatic transcode continuation.
             if(autoExport&&!cancel.get()){
                 val assembled=runCatching{
-                    NexusEpisodeAssembly.assemble(applicationContext,initialTitle,ids) { stage,episode,total,time ->
+                    NexusEpisodeFallback.assemble(applicationContext,initialTitle,ids,{ stage,episode,total,time ->
                         val label=assemblyStageLabel(stage,episode,total)
                         runOnUiThread {
                             if(!isDestroyed&&!isFinishing&&!cancel.get()) {
@@ -199,7 +199,7 @@ class NexusVideoEditActivity:Activity(){
                                 }
                             }
                         }
-                    }
+                    }){percent->report("Transcoding · "+percent.coerceIn(0,100)+"%")}
                 }
                 if(assembled.isSuccess&&!cancel.get()){
                     val item=assembled.getOrThrow()
@@ -218,7 +218,7 @@ class NexusVideoEditActivity:Activity(){
                 }
                 if(cancel.get()||Thread.currentThread().isInterrupted)return@submit
                 val failure=assembled.exceptionOrNull()
-                if(failure !is NexusEpisodeAssembly.TranscodingRequiredException){
+                if(failure !is NexusEpisodeFallback.ProfileReviewRequired){
                     runOnUiThread{if(!isDestroyed&&!isFinishing){
                         cancelButton.isEnabled=false
                         status.text=failure?.message?:"Assembly unavailable"
@@ -234,8 +234,13 @@ class NexusVideoEditActivity:Activity(){
                     })
                 }
                 if(intent.getBooleanExtra("automatic",false)&&sources.size>=2){
-                    val plan=NexusEpisodeAssembly.transcodePlan(applicationContext,ids,sources.map{it.duration})
-                    sources.zip(plan).map{(source,range)->Row(source,range[0].toString(),range[1].toString())}
+                    val main=sources.map{it.audioTracks.firstOrNull()?.index?:-1}
+                    val plan=NexusEpisodeAssembly.transcodeTimelinesForSources(sources,main){stage,index,total,_->
+                        report(assemblyStageLabel(stage,index,total))
+                    }
+                    sources.zip(plan).flatMap{(source,ranges)->
+                        ranges.map{range->Row(source,range[0].toString(),range[1].toString())}
+                    }
                 }else sources.map{Row(it)}
             }
             runOnUiThread{
@@ -245,14 +250,14 @@ class NexusVideoEditActivity:Activity(){
                 result.onSuccess{items->
                     initialRows=items.map{it.copy()}
                     rows.addAll(restoreDraft(items));renderRows()
-                    status.text=draftProblem?:if(intent.getBooleanExtra("automatic",false))"Verified repeated edges only; uncertain footage retained" else "Trim and reorder clips"
-                    exportButton.isEnabled=true;ready=true;highlightButton.isEnabled=true;repeatsButton.isEnabled=items.size in 2..20
+                    status.text=draftProblem?:if(intent.getBooleanExtra("automatic",false))"Verified repeated segments only; uncertain footage retained" else "Trim and reorder clips"
+                    exportButton.isEnabled=true;ready=true;highlightButton.isEnabled=true;repeatsButton.isEnabled=items.map{it.source.item.sha256}.distinct().size in 2..20
                     // If lossless assembly was impossible, keep the full
                     // editable timeline available and avoid silently choosing
                     // a lower output resolution or dropping extra tracks.
                     if(autoExport&&!automaticStarted){
                         automaticStarted=true
-                        status.text="Lossless assembly unavailable. Select export quality and main audio to complete using transcoding."
+                        status.text="Automatic profile unavailable for the selected media. Review the retained timeline and choose a supported output."
                     }
                 }.onFailure{status.text="Cannot edit: "+it.message}
             }
@@ -348,9 +353,9 @@ class NexusVideoEditActivity:Activity(){
     }
     override fun onPause(){saveDraft(true);super.onPause()}
     private fun reviewRepeats(){
-        if(running||!ready||initialRows.size !in 2..20)return
+        val sources=initialRows.map{it.source}.distinctBy{it.item.sha256}
+        if(running||!ready||sources.size !in 2..20)return
         sync()
-        val sources=initialRows.map{it.source}
         running=true;renderRows();exportButton.isEnabled=false;highlightButton.isEnabled=false;repeatsButton.isEnabled=false
         status.text="Comparing decoded edge scenes across ${sources.size} episodes…"
         worker.execute{
@@ -397,7 +402,7 @@ class NexusVideoEditActivity:Activity(){
                     val cuts=removals[row.source.item.sha256].orEmpty().map{it.second.start to it.second.end}
                     NexusSceneReview.subtract(start,end,cuts).map{Row(row.source,it.first.toString(),it.second.toString(),row.audioTrack)}
                 }}.getOrElse{status.text="Correct clip boundaries before applying cuts";return@setPositiveButton}
-                if(next.isEmpty()||next.size>100){status.text="Review would produce an invalid timeline; no change";return@setPositiveButton}
+                if(next.isEmpty()||next.size>300){status.text="Review would produce an invalid timeline; no change";return@setPositiveButton}
                 val witnesses=selected.flatMap{(group,_)->group.spans.filter{it.index==group.retainedIndex}}.distinct()
                 if(witnesses.any{w->next.none{r->r.source.item.sha256==sources[w.index].item.sha256&&r.start.toLong()<=w.start&&r.end.toLong()>=w.end}}){
                     status.text="A matching retained scene is outside the proposed timeline; no change";return@setPositiveButton

@@ -17,7 +17,6 @@ import androidx.work.workDataOf
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runInterruptible
-import java.io.InterruptedIOException
 
 /** Prefer exact-packet assembly; use the existing verified export engine
  * for proven input-format incompatibility, without dropping source content. */
@@ -44,34 +43,11 @@ internal class NexusEpisodeAssemblyWorker(context: Context, params: WorkerParame
                             setProgressAsync(workDataOf("stage" to stage,"episode" to episode,"total" to total,"time_us" to time))
                         }
                     }
-                    val retained=NexusEpisodeFallback.load(app,title,ids)
-                    if(retained!=null){
-                        NexusEpisodeFallback.export(app,title,retained){percent->
+                    NexusEpisodeFallback.assemble(app,title,ids,::progress){percent->
+                        val now=SystemClock.elapsedRealtime()
+                        if(percent==0||percent==100||now-lastUpdate>=750L){
+                            lastUpdate=now
                             setProgressAsync(workDataOf("stage" to "transcoding","percent" to percent.coerceIn(0,100)))
-                        }
-                    }else try{
-                        NexusEpisodeAssembly.assemble(app,title,ids,::progress)
-                    }catch(mismatch:NexusEpisodeAssembly.TranscodingRequiredException){
-                        if(Thread.currentThread().isInterrupted)throw InterruptedIOException("Assembly cancelled")
-                        val sources=ids.mapIndexed{index,sha->
-                            if(Thread.currentThread().isInterrupted)throw InterruptedIOException("Assembly cancelled")
-                            progress("transcode_preparing",index+1,ids.size,0)
-                            try{NexusVideoExport.source(app,sha)}
-                            catch(failure:IllegalArgumentException){
-                                if(Thread.currentThread().isInterrupted)throw InterruptedIOException("Assembly cancelled")
-                                throw ProfileReviewRequired("Episode "+(index+1)+" cannot be mapped: "+failure.message.orEmpty().take(180))
-                            }
-                        }
-                        val profile=NexusVideoExport.automaticAssemblyProfile(sources)
-                            ?:throw ProfileReviewRequired("A selected episode has an unsupported display or track layout. Originals retained.")
-                        val plan=NexusEpisodeFallback.prepare(app,title,ids,sources,profile,::progress)
-                        setProgressAsync(workDataOf("stage" to "transcoding","percent" to 0))
-                        NexusEpisodeFallback.export(app,title,plan){percent->
-                            val now=SystemClock.elapsedRealtime()
-                            if(percent==100||now-lastUpdate>=750L){
-                                lastUpdate=now
-                                setProgressAsync(workDataOf("stage" to "transcoding","percent" to percent.coerceIn(0,100)))
-                            }
                         }
                     }
                 } finally {
@@ -88,7 +64,7 @@ internal class NexusEpisodeAssemblyWorker(context: Context, params: WorkerParame
                 "publication" to publication))
         } catch (e: CancellationException) {
             throw e
-        } catch (e: ProfileReviewRequired) {
+        } catch (e: NexusEpisodeFallback.ProfileReviewRequired) {
             return Result.failure(workDataOf("problem" to e.message.orEmpty(),
                 "review_episodes" to ids.toTypedArray(), "review_title" to title))
         } catch (e: Exception) {
@@ -96,8 +72,6 @@ internal class NexusEpisodeAssemblyWorker(context: Context, params: WorkerParame
                 (e.message ?: "Assembly could not be completed").take(500)))
         }
     }
-
-    private class ProfileReviewRequired(message: String): Exception(message)
 
     private fun foreground(): ForegroundInfo {
         val manager = applicationContext.getSystemService(NotificationManager::class.java)

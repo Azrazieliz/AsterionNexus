@@ -128,4 +128,34 @@ internal object NexusEpisodeFallback {
     fun export(context:Context,title:String,plan:Plan,onProgress:(Int)->Unit):NexusRegistry.Item=
         NexusVideoExport.export(context,title,plan.clips,plan.profile,AtomicBoolean(false),
             reviewEvidence=plan.evidence,onProgress=onProgress)
+
+    class ProfileReviewRequired(message:String):Exception(message)
+
+    /** Both the registered Library worker and the selected-cloud entry point
+     * use exactly the same retained automatic project. The caller holds its
+     * input lease until this function returns; cancellation propagates on
+     * the worker thread and the codec keeps its own lease while draining. */
+    fun assemble(context:Context,title:String,ids:List<String>,
+                 progress:NexusEpisodeAssembly.ProgressListener,onPercent:(Int)->Unit):NexusRegistry.Item{
+        load(context,title,ids)?.let{return export(context,title,it,onPercent)}
+        return try{
+            NexusEpisodeAssembly.assemble(context,title,ids,progress)
+        }catch(mismatch:NexusEpisodeAssembly.TranscodingRequiredException){
+            if(Thread.currentThread().isInterrupted)throw java.io.InterruptedIOException("Assembly cancelled")
+            val sources=ids.mapIndexed{index,sha->
+                if(Thread.currentThread().isInterrupted)throw java.io.InterruptedIOException("Assembly cancelled")
+                progress.report("transcode_preparing",index+1,ids.size,0)
+                try{NexusVideoExport.source(context,sha)}
+                catch(failure:IllegalArgumentException){
+                    if(Thread.currentThread().isInterrupted)throw java.io.InterruptedIOException("Assembly cancelled")
+                    throw ProfileReviewRequired("Episode "+(index+1)+" cannot be mapped: "+failure.message.orEmpty().take(180))
+                }
+            }
+            val profile=NexusVideoExport.automaticAssemblyProfile(sources)
+                ?:throw ProfileReviewRequired("A selected episode has an unsupported display or track layout. Originals retained.")
+            val plan=prepare(context,title,ids,sources,profile,progress)
+            onPercent(0)
+            export(context,title,plan,onPercent)
+        }
+    }
 }
