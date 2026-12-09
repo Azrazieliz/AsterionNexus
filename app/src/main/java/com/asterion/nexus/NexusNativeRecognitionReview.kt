@@ -167,6 +167,30 @@ internal class NexusNativeRecognitionReview(private val namespace:String,private
         require(selected.second.get("canonical_write")==false){"Canonical effect must not enter host review"}
         return Decision(output,reading,subject,selected.first,selected.second)
     }
+    /** Read actual subject observations through the same revision-pinned query
+     * used for decisions. No classification or probability is computed here. */
+    fun observations(decision:Decision):JSONObject{
+        val prefix="/payload/interpretations/"+decision.reading+"/subjects/"+decision.subject.index
+        require(pointer(decision.output.id,prefix+"/identity")==decision.subject.offer.getString("subject")){"Native subject changed"}
+        val region=pointer(decision.output.id,prefix+"/region") as? Number
+        require(region!=null&&region.toLong()==decision.subject.offer.getLong("region")){"Native region changed"}
+        require(pointer(decision.output.id,prefix+"/canonical_write")==false){"Subject observation is not an ordinary retained result"}
+        val actual=pointer(decision.output.id,prefix+"/observations") as? JSONObject?:error("Native observations unavailable")
+        val families=decision.subject.offer.getJSONArray("families")
+        val expected=(0 until families.length()).map{families.getString(it)}.toSet()
+        require(actual.keys().asSequence().toSet()==expected){"Native observation families changed"}
+        return actual
+    }
+    fun subjectView(decision:Decision):JSONObject=
+        JSONObject().put("method","derivativeSelect").put("namespace",namespace).put("revision",revision)
+            .put("object",decision.output.id).put("nativePath","/interpretations/"+decision.reading+"/subjects/"+decision.subject.index)
+    fun alternativeView(comparison:Comparison):JSONObject{
+        val selected=comparison.proof.getJSONObject("selection")
+        require(selected.getString("namespace")==namespace&&selected.getString("revision")==revision&&
+            selected.getString("object")==comparison.alternative.id)
+        return JSONObject().put("method","derivativeSelect").put("namespace",namespace).put("revision",revision)
+            .put("object",selected.getString("object")).put("nativePath",selected.getString("nativePath"))
+    }
     fun candidates(decision:Decision,page:Int?):List<Candidate>{
         val value=checkNotNull(decision.value)
         val rows:JSONArray
