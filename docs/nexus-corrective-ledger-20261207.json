@@ -3,7 +3,7 @@
   "recorded_date": "2026-12-09",
   "branch": "work/nexus-production-correction-20261206",
   "starting_checkpoint": "7b8e30bccc38824171794af904583e063e34c8f7",
-  "code_candidate": "9986777a3259043bbb775bc6457b9a828e09fcb8",
+  "code_candidate": "9e77f5186b3c5b38888b3e8a71ef1cc12b707402",
   "release_ready": false,
   "completion": false,
   "owner_accepted": false,
@@ -12493,11 +12493,11 @@
       "new_workflow_runs_observed": 0,
       "all_prior_branch_runs_completed": true,
       "validation_required_after_source_corrections": true,
-      "current_source_candidate": "9986777a3259043bbb775bc6457b9a828e09fcb8",
+      "current_source_candidate": "9e77f5186b3c5b38888b3e8a71ef1cc12b707402",
       "training_started": false,
       "corpus_acquisition_executed": false,
       "migration_executed": false,
-      "latest_workflow_observation_note": "Branch Actions query: historical specification validation success 48191998039, UI contract failure 48191997980 at 10acf7fac19e30de37bda92ae282e8fe6957b698; UI job 147921971402 failed on obsolete showStorage anchor, corrected by C155, not rerun. No C145–C155 build, test dispatch, deployment, actual acquisition/training or migration started in this continuation. C156–C162 source-only [skip ci] commits; no new execution initiated. Current workflow state checked separately. Subsequent connected-system source-only commits retained [skip ci]; no build/test dispatch, deployment, actual acquisition/training or migration invoked. Current native integration pin remains 1682607deec030a3fd6dbe8dabcad02765bf2fdc; this is not source or operational qualification. This continuation added seven substantive [skip ci] source commits; no new build, test dispatch, deployment, actual owner file operation, acquisition/training, or migration invoked. Rechecked WP09 head; unchanged. No source compilation or physical qualification claimed. This continuation added seven [skip ci] source commits covering archive hierarchy and exact publication destination identities. No build, test dispatch, deployment, actual archive extraction, cloud mutation, corpus acquisition, training or migration invoked. Existing upstream WP09 pin remains 1682607deec030a3fd6dbe8dabcad02765bf2fdc. No qualification asserted. This session added three substantive [skip ci] source commits. No build, product/test execution, CI dispatch, installation, provider mutation, corpus operation, acquisition/training, or migration was initiated. New branch workflow state was not independently rechecked in this session. Two additional substantive [skip ci] commits connect direct-folder filtering, sorting and page admission; no builds, test execution, CI dispatch, installation, external provider mutation, corpus operation or migration initiated. Workflow state not independently rechecked. This continuation added four substantive [skip ci] source commits covering simultaneous scoped search, RAR5/native RAR fallback, exact-folder staging and empty archive member publication. No build, test execution, CI dispatch, deployment, actual acquisition, provider mutation, archive extraction, corpus operation or migration initiated. Workflow state not independently rechecked. Four further substantive [skip ci] source commits added validated archive header admission, whole-tree cloud organization, device copy and folder creation, cloud creation and native fixture integration. No build, test execution, CI dispatch, installation, actual provider mutation, archive extraction, acquisition, training, corpus operation or migration initiated. Workflow state not independently rechecked. This continuation added seven substantive [skip ci] source commits covering folder-lease receipt persistence, exact pending-folder relocation, PDF structure/forms, federated acquisition categories, cross-tree SAF streaming copy, late authorization evidence and indexed-text opening. No build, test execution, CI dispatch, installation, provider mutation, archive extraction, acquisition, training, corpus operation or migration initiated. Workflow state not independently rechecked.",
+      "latest_workflow_observation_note": "Branch Actions query: historical specification validation success 48191998039, UI contract failure 48191997980 at 10acf7fac19e30de37bda92ae282e8fe6957b698; UI job 147921971402 failed on obsolete showStorage anchor, corrected by C155, not rerun. No C145–C155 build, test dispatch, deployment, actual acquisition/training or migration started in this continuation. C156–C162 source-only [skip ci] commits; no new execution initiated. Current workflow state checked separately. Subsequent connected-system source-only commits retained [skip ci]; no build/test dispatch, deployment, actual acquisition/training or migration invoked. Current native integration pin remains 1682607deec030a3fd6dbe8dabcad02765bf2fdc; this is not source or operational qualification. This continuation added seven substantive [skip ci] source commits; no new build, test dispatch, deployment, actual owner file operation, acquisition/training, or migration invoked. Rechecked WP09 head; unchanged. No source compilation or physical qualification claimed. This continuation added seven [skip ci] source commits covering archive hierarchy and exact publication destination identities. No build, test dispatch, deployment, actual archive extraction, cloud mutation, corpus acquisition, training or migration invoked. Existing upstream WP09 pin remains 1682607deec030a3fd6dbe8dabcad02765bf2fdc. No qualification asserted. This session added three substantive [skip ci] source commits. No build, product/test execution, CI dispatch, installation, provider mutation, corpus operation, acquisition/training, or migration was initiated. New branch workflow state was not independently rechecked in this session. Two additional substantive [skip ci] commits connect direct-folder filtering, sorting and page admission; no builds, test execution, CI dispatch, installation, external provider mutation, corpus operation or migration initiated. Workflow state not independently rechecked. This continuation added four substantive [skip ci] source commits covering simultaneous scoped search, RAR5/native RAR fallback, exact-folder staging and empty archive member publication. No build, test execution, CI dispatch, deployment, actual acquisition, provider mutation, archive extraction, corpus operation or migration initiated. Workflow state not independently rechecked. Four further substantive [skip ci] source commits added validated archive header admission, whole-tree cloud organization, device copy and folder creation, cloud creation and native fixture integration. No build, test execution, CI dispatch, installation, actual provider mutation, archive extraction, acquisition, training, corpus operation or migration initiated. Workflow state not independently rechecked. This continuation added seven substantive [skip ci] source commits covering folder-lease receipt persistence, exact pending-folder relocation, PDF structure/forms, federated acquisition categories, cross-tree SAF streaming copy, late authorization evidence and indexed-text opening. No build, test execution, CI dispatch, installation, provider mutation, archive extraction, acquisition, training, corpus operation or migration initiated. Workflow state not independently rechecked. Two further substantive [skip ci] source commits added cross-account cloud hierarchy copying and verified inventory integration. No build, test execution, CI dispatch, installation, provider mutation, archive extraction, acquisition, training, corpus operation or migration initiated. Workflow state not independently rechecked.",
       "non_build_checks_20261209": [
         {
           "scope": "C135 parent-only directory move delta SQL",
@@ -14448,11 +14448,37 @@
         "Source and reader/index tests not executed."
       ],
       "status": "partial_source_implementation_unverified"
+    },
+    {
+      "id": "SYS-CLOUD-CROSS-ACCOUNT-COPY-20261209",
+      "scope": "Whole-tree copies across separately authorized TeraBox accounts",
+      "commits": [
+        "8b2530ea94796b332e760055f2de31c80493f76e",
+        "9e77f5186b3c5b38888b3e8a71ef1cc12b707402"
+      ],
+      "requirements": [
+        "NX-051",
+        "workflow:6",
+        "workflow:18"
+      ],
+      "implemented": [
+        "Explicit selection of a connected upload-authorized destination account and existing destination directory, with independently pinned source and destination account/folder identities.",
+        "Retained immutable source tree, globally ordered account-folder leases, per-node operation-owned staging and identity receipts, safe resume of known copies, exact tree structure and independent SHA-256 readback. Source remains intact and unrelated final objects are not adopted or overwritten.",
+        "Refresh verified destination folder observations through existing retained catalogue and inventory continuation; prohibit overlapping unresolved operations including on resume and rollback."
+      ],
+      "regression_sources": [
+        "app/src/test/java/com/asterion/nexus/NexusCloudTreeOrganizationTest.kt"
+      ],
+      "remaining": [
+        "Uncompiled and unqualified against actual provider upload, empty-file, directory creation, range reading, restart and authorization behavior. Individual-file upload still requires an existing non-root directory supported by the upload adapter.",
+        "An ambiguous folder creation with no returned identity requires owner reconciliation. Remote provider atomicity against outside writers is not established. Cloud-to-device and device-to-cloud whole-tree transfer and full provider adapter coverage remain open."
+      ],
+      "status": "partial_source_implementation_unverified"
     }
   ],
   "continuation_non_mmd_connected_systems_20261209": {
     "starting_checkpoint": "5b99beee03af0dbe2bd364943f76a70617588f3d",
-    "candidate": "9986777a3259043bbb775bc6457b9a828e09fcb8",
+    "candidate": "9e77f5186b3c5b38888b3e8a71ef1cc12b707402",
     "commits": [
       "7ec347e77f118eee4960090ca31b9f26d70001d7",
       "0a66361da5a891f15f8a61480d923126e8a25f81",
@@ -14460,14 +14486,17 @@
       "86cb27eca6cb12e5bf526dcba3bf39382447c3fd",
       "b7ff62fe96e9cf6289db93c04ef23271c263781b",
       "00dfdd376bc8271f57a781f04b972496a055a7d9",
-      "9986777a3259043bbb775bc6457b9a828e09fcb8"
+      "9986777a3259043bbb775bc6457b9a828e09fcb8",
+      "8b2530ea94796b332e760055f2de31c80493f76e",
+      "9e77f5186b3c5b38888b3e8a71ef1cc12b707402"
     ],
     "prior_source_notes_superseded_in_part": [
       "SAF native-copy-only limitation: streaming fallback and cross-tree path now implemented, not qualified.",
       "Pending exact folder publication bindings: verified folder relocation now follows same object ID for no-receipt obligations, not unbound historical paths.",
       "General PDF structural editing: page ordering, rotation, omission and form editing implemented, not arbitrary content editing.",
       "Federated acquisition search: independent category controllers and retained website catalogue connected; per-provider execution/coverage remains open.",
-      "Private book result opening: actual indexed body match, section and coverage now passed to reader; no OCR pixel coordinates inferred."
+      "Private book result opening: actual indexed body match, section and coverage now passed to reader; no OCR pixel coordinates inferred.",
+      "Cross-account TeraBox whole-tree copy now implemented through operation-owned stages, exact account-scoped identities and independent readback; not provider-qualified. Cloud/device transfers remain open."
     ],
     "source_completion": false,
     "mmd_changed": false,
