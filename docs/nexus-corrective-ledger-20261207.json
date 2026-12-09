@@ -3,12 +3,12 @@
   "recorded_date": "2026-12-09",
   "branch": "work/nexus-production-correction-20261206",
   "starting_checkpoint": "7b8e30bccc38824171794af904583e063e34c8f7",
-  "code_candidate": "6bd37985601352829f57bd1c6c1cb41348dd53c9",
+  "code_candidate": "92a22c64d81964a0612ea808cc751e7849304fd9",
   "release_ready": false,
   "completion": false,
   "owner_accepted": false,
   "authority": "Asterion_Nexus_Complete_Corrective_Roadmap.md; newest explicit owner directive controls",
-  "status_note": "Connected-system continuation after C170: previous UI/navigation/Library/Downloads, native retained E08 review, original publication/recovery, automatic metadata observation, and comic region review/regeneration source retained. Additional connected E09 acquisition and Creator continuation/actual file inspection, Pixiv and X account-following/authorization and durable Pixiv history recovery, and K07 signed staging verification/discrepancy inspection committed. All original 370 requirements and 170 historical corrective batches preserved; no requirement physically accepted or falsely closed. Source-only hold remains; no tests/build/deployment/acquisition/migration executed. End-to-end source closure not achieved.",
+  "status_note": "Continued connected-system source implementation after C170 and the previous eight subsystem entries: revision-bound Office draft/prepared-copy recovery, continuous reader position recovery, exact-byte media output registration recovery and track selection, authorized device organization with reversible receipts, durable archive extraction and derivative publication recovery. Original 370 requirements and 170 historical corrective batches preserved. No requirement physically accepted or falsely closed. Source-only hold remains. Upstream WP09 unchanged at 1682607deec030a3fd6dbe8dabcad02765bf2fdc; native contracts outstanding in .asterion issue #2. Source closure and operational qualification not achieved.",
   "source_registers": [
     {
       "path": "docs/nexus-execution-evidence-20261202.json",
@@ -12473,11 +12473,11 @@
       "new_workflow_runs_observed": 0,
       "all_prior_branch_runs_completed": true,
       "validation_required_after_source_corrections": true,
-      "current_source_candidate": "6bd37985601352829f57bd1c6c1cb41348dd53c9",
+      "current_source_candidate": "92a22c64d81964a0612ea808cc751e7849304fd9",
       "training_started": false,
       "corpus_acquisition_executed": false,
       "migration_executed": false,
-      "latest_workflow_observation_note": "Branch Actions query: historical specification validation success 48191998039, UI contract failure 48191997980 at 10acf7fac19e30de37bda92ae282e8fe6957b698; UI job 147921971402 failed on obsolete showStorage anchor, corrected by C155, not rerun. No C145–C155 build, test dispatch, deployment, actual acquisition/training or migration started in this continuation. C156–C162 source-only [skip ci] commits; no new execution initiated. Current workflow state checked separately. Subsequent connected-system source-only commits retained [skip ci]; no build/test dispatch, deployment, actual acquisition/training or migration invoked. Current native integration pin remains 1682607deec030a3fd6dbe8dabcad02765bf2fdc; this is not source or operational qualification.",
+      "latest_workflow_observation_note": "Branch Actions query: historical specification validation success 48191998039, UI contract failure 48191997980 at 10acf7fac19e30de37bda92ae282e8fe6957b698; UI job 147921971402 failed on obsolete showStorage anchor, corrected by C155, not rerun. No C145–C155 build, test dispatch, deployment, actual acquisition/training or migration started in this continuation. C156–C162 source-only [skip ci] commits; no new execution initiated. Current workflow state checked separately. Subsequent connected-system source-only commits retained [skip ci]; no build/test dispatch, deployment, actual acquisition/training or migration invoked. Current native integration pin remains 1682607deec030a3fd6dbe8dabcad02765bf2fdc; this is not source or operational qualification. This continuation added seven substantive [skip ci] source commits; no new build, test dispatch, deployment, actual owner file operation, acquisition/training, or migration invoked. Rechecked WP09 head; unchanged. No source compilation or physical qualification claimed.",
       "non_build_checks_20261209": [
         {
           "scope": "C135 parent-only directory move delta SQL",
@@ -13991,6 +13991,127 @@
         "Projection pages remain separately selected from original evidence; no invented ordering, replacement JSON or parallel canonical authority. Full reconciliation and population completeness still require qualification.",
         "No K07 migration, authority activation, legacy writer freeze or modification of installed owner data executed."
       ]
+    },
+    {
+      "id": "SYS-OFFICE-DRAFT-RECOVERY-20261209",
+      "scope": "Revision-bound Office editing and recoverable independent copy registration",
+      "commits": [
+        "f286742ed00782833b0a5930011272f52e79758c",
+        "cc674edf53154817386f21858d1ff632f7a20e72"
+      ],
+      "requirements": [
+        "rounder:AR-007",
+        "workflow:14"
+      ],
+      "implemented": [
+        "Private atomic edit journal keyed to selected URI, exact original SHA-256 and editor kind; compare-and-swap revision protects competing sessions.",
+        "Recover staged typed cell/paragraph changes and unfinished raw field input. Exact prepared output bytes retained across failed registration; explicit discard only removes draft/prepared scratch, not originals or registered editions.",
+        "Fresh exact selected-original read before editing; independently reparse/verify edited output, verify registered SHA and unchanged non-edited Word paragraphs."
+      ],
+      "regression_sources": [
+        "app/src/test/java/com/asterion/nexus/NexusOfficeDraftTest.kt"
+      ],
+      "remaining": [
+        "Physical editor and process-death acceptance, full Office format/layout fidelity and every inherited editor remain unverified. General PDF editing and arbitrary rich document transformations are not complete."
+      ],
+      "status": "partial_source_implementation_unverified"
+    },
+    {
+      "id": "SYS-READER-ANCHOR-RECOVERY-20261209",
+      "scope": "Revision and mode bound continuous reading restoration",
+      "commits": [
+        "cc674edf53154817386f21858d1ff632f7a20e72",
+        "92a22c64d81964a0612ea808cc751e7849304fd9"
+      ],
+      "requirements": [
+        "rounder:AR-004",
+        "rounder:AR-005",
+        "workflow:16"
+      ],
+      "implemented": [
+        "Persist actual displayed page and relative in-page position, not stale viewport pixel offsets. Restore against decoded geometry, and respect explicit navigation or a user scroll.",
+        "Revision/mode-bound activity and retained position recovery, including spreadsheet/archive list position separation. Preserve last displayed anchor until another page is actually displayed."
+      ],
+      "regression_sources": [
+        "app/src/test/java/com/asterion/nexus/NexusReaderPagePolicyTest.java"
+      ],
+      "remaining": [
+        "Actual continuous reader orientation/viewport/process-death behavior, long-document and all archive adapters, native representation and physical visual acceptance remain unexecuted."
+      ],
+      "status": "partial_source_implementation_unverified"
+    },
+    {
+      "id": "SYS-MEDIA-OUTPUT-RECOVERY-20261209",
+      "scope": "Exact completed video output verification, registration recovery and explicit track mapping",
+      "commits": [
+        "c4dcd9d4884daafeb16556f63b21c93942e05fd7"
+      ],
+      "requirements": [
+        "NX-053",
+        "workflow:24"
+      ],
+      "implemented": [
+        "Capture complete output SHA-256 and byte extent after actual codec completion or packet-validated lossless assembly; keep the exact completed artifact for retry across failed registration rather than rerunning codec/packet transfer.",
+        "Receipt/spec validation; source reproof and verified independent output registry location. Prior metadata-only staged output retained separately rather than accepted as exact completed proof.",
+        "Expose per-clip selected audio mapping; explicit acknowledgment of omitted alternate tracks/subtitles, freeze export controls and snapshot, retain corrupt drafts for recovery. Validate selected cloud input revision."
+      ],
+      "regression_sources": [
+        "app/src/test/java/com/asterion/nexus/NexusMediaOutputProofTest.java"
+      ],
+      "remaining": [
+        "General container/codec repair, all supported tracks and media fidelity, native media intelligence and actual installed device/codec execution are not qualified. No export or remux was executed in this session."
+      ],
+      "status": "partial_source_implementation_unverified"
+    },
+    {
+      "id": "SYS-DEVICE-ORGANIZATION-20261209",
+      "scope": "Device folder and file organization from actual authorized SAF locations",
+      "commits": [
+        "ad328a5f22b861c3916b89f7a681fee2dfd2880d",
+        "158f2bbb3d4328d9f7db2aac099978d54a67b3d1"
+      ],
+      "requirements": [
+        "NX-051",
+        "workflow:6",
+        "workflow:18"
+      ],
+      "implemented": [
+        "Keep read-only folder connection unchanged. Separate explicit same-tree persisted write grant; revoke both retained read/write permission on disconnect.",
+        "Long-select files and folders; contextual single rename and destination browsing for ordered bulk moves. File details uses provider document path with actual parent membership rather than guessing a path.",
+        "Verify selected identity, metadata, complete file/subtree bytes, destination collisions and unsupported provider operation flags before move; reprove actual returned identity, parent membership and content after operation. Durable per-operation intent, returned identity and uncertain/completed/reconciled receipts; no automatic retry or copy/delete fallback.",
+        "Stop on failure and retain each completed member. Review history, reconcile uncertainty and reverse completed exact unchanged operations with independent receipts."
+      ],
+      "regression_sources": [
+        "app/src/test/java/com/asterion/nexus/NexusDeviceOrganizationPolicyTest.kt"
+      ],
+      "remaining": [
+        "SAF provider does not promise atomic compare-and-move against outside concurrent mutations; uncertain outcomes require reconciliation. Folder operation support, complete physical mutation/rollback, cross-tree/cross-provider operations and general all-file bulk/duplicate lifecycle remain unqualified. No owner file operation was executed."
+      ],
+      "status": "partial_source_implementation_unverified"
+    },
+    {
+      "id": "SYS-ARCHIVE-MEMBER-RECOVERY-20261209",
+      "scope": "Durable exact archive member extraction and independent edition publication recovery",
+      "commits": [
+        "b2b20a3ed3b68d7aba84469233f3d39f0bd880d7",
+        "92a22c64d81964a0612ea808cc751e7849304fd9"
+      ],
+      "requirements": [
+        "workflow:18",
+        "workflow:9"
+      ],
+      "implemented": [
+        "Preserve historical member identity and v1 receipt while admitting v2 exact archive/directory-bound member proofs. Private durable per-member SHA-256 stage and OS lease; re-use only exact verified member stage or verified registered location, and resume missing members without restarting all decompression.",
+        "Require all member proofs before new registration, reprove original archive bytes, preserve derived-source relationship and individual registration receipts; recover incomplete stage and reap only own uncommitted scratch under lease.",
+        "Include extracted and Office-edited originals in existing durable publication recovery. Previously assigned independent edition content/category/name obligations retained across reconnection; assignment checked under intake lock; report actual assigned-account status."
+      ],
+      "regression_sources": [
+        "app/src/test/java/com/asterion/nexus/NexusArchiveRecoveryIdentityTest.java"
+      ],
+      "remaining": [
+        "Existing ZIP/CBZ parser remains bounded and does not implement every archive format or ZIP64. Extraction output directory fidelity and full archive/file operations remain unfinished. Actual multi-member recovery, storage exhaustion, outbox migration and account switching require execution and owner review."
+      ],
+      "status": "partial_source_implementation_unverified"
     }
   ]
 }
