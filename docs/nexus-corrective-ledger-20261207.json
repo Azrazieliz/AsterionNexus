@@ -3,12 +3,12 @@
   "recorded_date": "2026-12-09",
   "branch": "work/nexus-production-correction-20261206",
   "starting_checkpoint": "7b8e30bccc38824171794af904583e063e34c8f7",
-  "code_candidate": "c297f742e67b86b94707ab7f99428c45c918c920",
+  "code_candidate": "1a1eb3f1b49227193f98a3a1affaa5157b273094",
   "release_ready": false,
   "completion": false,
   "owner_accepted": false,
   "authority": "Asterion_Nexus_Complete_Corrective_Roadmap.md; newest explicit owner directive controls",
-  "status_note": "C163–C164 source corrections committed after recovering newer C156–C162 work. 164 recorded batches and all 370 original requirements retained. Complete source closure and operational acceptance are not established.",
+  "status_note": "C163–C165 source corrections committed after recovering C156–C162. 165 recorded batches, all 370 original requirements retained; source closure and operational acceptance not established.",
   "source_registers": [
     {
       "path": "docs/nexus-execution-evidence-20261202.json",
@@ -211,9 +211,10 @@
         "C154",
         "C155",
         "C159",
-        "C162"
+        "C162",
+        "C165"
       ],
-      "remaining": "Exact transient native original-verification retry, admitted video/torrent route binding and actual PDF derivative output routing implemented. Actual unrestricted authorized egress, native/OS-service lockdown, TeraBox publication, interruption/retry and RC08 remain outstanding. C107–C109 and C116 retain complete originals, strong-validator range proofs, PDF page/edition and illustrated ZIP checkpoints across transfer failures. Actual publication, authorized egress, storage lifecycle and interruption qualification remain open. C150 adds supplementary retained offline OCR evidence to scanned PDF editions. C151/C154 bind multipart publication to complete original manifests and durable part journals, fail closed on unknown destination or stage metadata and preserve interrupted work. Real provider behavior, session-expiry classification, authorized egress, storage lifecycle and RC08 remain unqualified. C159/C162 require complete final remote original-byte proof, including changed-tail regression, before verified binding; separate fresh cleanup proof remains. Actual provider transfer, quota, session-expiry recovery and RC08 remain unqualified."
+      "remaining": "Exact transient native original-verification retry, admitted video/torrent route binding and actual PDF derivative output routing implemented. Actual unrestricted authorized egress, native/OS-service lockdown, TeraBox publication, interruption/retry and RC08 remain outstanding. C107–C109 and C116 retain complete originals, strong-validator range proofs, PDF page/edition and illustrated ZIP checkpoints across transfer failures. Actual publication, authorized egress, storage lifecycle and interruption qualification remain open. C150 adds supplementary retained offline OCR evidence to scanned PDF editions. C151/C154 bind multipart publication to complete original manifests and durable part journals, fail closed on unknown destination or stage metadata and preserve interrupted work. Real provider behavior, session-expiry classification, authorized egress, storage lifecycle and RC08 remain unqualified. C159/C162 require complete final remote original-byte proof, including changed-tail regression, before verified binding; separate fresh cleanup proof remains. Actual provider transfer, quota, session-expiry recovery and RC08 remain unqualified. C165 adds bounded provider-confirmed replacement-session negotiation with durable historical acknowledgements, exact stage-byte proof and uncertain move reconciliation. Real expiry semantics, remote atomicity, quotas, cleanup and provider qualification remain open."
     },
     {
       "scope": "D",
@@ -3016,6 +3017,21 @@
         "app/src/test/java/com/asterion/nexus/NexusVerifiedNativeExportTest.kt"
       ],
       "limits": "Durable per-document admission, artifact-scope/extent/SHA binding, target lock, exact existing-prefix proof, append-only continuation, explicit reselect recovery and full provider readback. Seekable documents only; changed prefixes not repaired. No K07 activation, general native output callback, provider transfer or acceptance. Actual provider concurrency and process-death behavior remain unqualified."
+    },
+    {
+      "id": "C165",
+      "commit": "1a1eb3f1b49227193f98a3a1affaa5157b273094",
+      "scope": "Recover rejected multipart publication sessions and reconcile uncertain cloud moves with exact original proof",
+      "status": "implemented/unverified",
+      "files": [
+        "app/src/main/java/com/azrael/pixivdumpsync/NduBoundUpload.kt",
+        "app/src/main/java/com/azrael/pixivdumpsync/NduTeraboxClient.kt",
+        "app/src/main/java/com/asterion/nexus/NexusCloudPublication.kt"
+      ],
+      "tests": [
+        "app/src/test/java/com/azrael/pixivdumpsync/NduBoundUploadTest.kt"
+      ],
+      "limits": "Explicit rejection of recovered session only; fresh source/account/destination evidence, distinct provider session ID, retained historical acknowledgements, maximum three replacements per exact original. No speculative expiry-code classification. Pre-move stage byte proof and exact final readback; provider-side atomic CAS and actual provider behavior unqualified. No execution."
     }
   ],
   "requirements": [
@@ -9359,7 +9375,8 @@
       "current_status": "open",
       "current_change_ids": [
         "C159",
-        "C162"
+        "C162",
+        "C165"
       ],
       "physical_device_accepted": false,
       "closed": false
@@ -10464,7 +10481,8 @@
       "authority": "https://github.com/Azrazieliz/AsterionNexus/issues/6#issuecomment-7329554207",
       "current_status": "open",
       "current_change_ids": [
-        "C159"
+        "C159",
+        "C165"
       ],
       "physical_device_accepted": false,
       "closed": false
@@ -12979,6 +12997,13 @@
       "requirement": "Recover exact private candidate and independently reviewed published E09 portable exports",
       "status": "source implementation completed, awaiting testing",
       "limits": "Durable per-document admission, artifact-scope/extent/SHA binding, target lock, exact existing-prefix proof, append-only continuation, explicit reselect recovery and full provider readback. Seekable documents only; changed prefixes not repaired. No K07 activation, general native output callback, provider transfer or acceptance. Actual provider concurrency and process-death behavior remain unqualified."
+    },
+    {
+      "id": "C165",
+      "commit": "1a1eb3f1b49227193f98a3a1affaa5157b273094",
+      "requirement": "Recover rejected multipart publication sessions and reconcile uncertain cloud moves with exact original proof",
+      "status": "source implementation completed, awaiting testing",
+      "limits": "Explicit rejection of recovered session only; fresh source/account/destination evidence, distinct provider session ID, retained historical acknowledgements, maximum three replacements per exact original. No speculative expiry-code classification. Pre-move stage byte proof and exact final readback; provider-side atomic CAS and actual provider behavior unqualified. No execution."
     }
   ],
   "continuation_native_20261209": {
@@ -13371,6 +13396,23 @@
       "Lossless owner archive and installed SQLite comparison, complete native K07 staging, sole authority activation and reversible rollback after acceptance.",
       "Complete outstanding provider/download/following/navigation/gallery/book/reader/editor/MMD/3D specialist source and original defect reconciliation, including remaining evidence-to-source reconciliation.",
       "After genuine source closure and explicit permitted qualification, compile/regress/integrate and physically qualify actual Samsung."
+    ]
+  },
+  "continuation_c165_20261209": {
+    "starting_checkpoint": "94296270c7ac0afe21815c7eb5a8a91e5104499c",
+    "substantive_head": "1a1eb3f1b49227193f98a3a1affaa5157b273094",
+    "source_batches": [
+      {
+        "id": "C165",
+        "commit": "1a1eb3f1b49227193f98a3a1affaa5157b273094"
+      }
+    ],
+    "source_only": true,
+    "complete": false,
+    "requirements_conserved": 370,
+    "evidence_limitations": [
+      "Explicit rejection of recovered session only; fresh source/account/destination evidence, distinct provider session ID, retained historical acknowledgements, maximum three replacements per exact original. No speculative expiry-code classification. Pre-move stage byte proof and exact final readback; provider-side atomic CAS and actual provider behavior unqualified. No execution.",
+      "No build, test execution, actual transfer, acquisition, migration or physical qualification."
     ]
   }
 }
