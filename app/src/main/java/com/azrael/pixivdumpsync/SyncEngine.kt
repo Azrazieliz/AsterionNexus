@@ -9,7 +9,8 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 
-class SyncEngine(private val context:Context,private val expectedAccount:String?=null) {
+class SyncEngine @JvmOverloads constructor(private val context:Context,private val expectedAccount:String?=null,
+    private val cancelled:()->Boolean={false}) {
     private var automaticRun=false
     private var pixivSourceAccount=""
     data class Stats(
@@ -41,7 +42,8 @@ class SyncEngine(private val context:Context,private val expectedAccount:String?
     )
 
     private data class ParallelBatchResult(
-        val hadError: Boolean
+        val hadError: Boolean,
+        val terminalCount:Int
     )
 
 
@@ -55,7 +57,6 @@ class SyncEngine(private val context:Context,private val expectedAccount:String?
         artistOffset: Int = 0,
         queueLiveIfBusy: Boolean = true,
         automatic:Boolean=false,
-        cancelled:()->Boolean={false},
         progress: (String) -> Unit = {}
     ): Stats {
         val stats = Stats()
@@ -659,7 +660,7 @@ class SyncEngine(private val context:Context,private val expectedAccount:String?
         }
 
         val errorsBefore = stats.errors
-        syncWorkTasksParallel(
+        val batch=syncWorkTasksParallel(
             tasks = ids.map { WorkTask(artist.userId, it,origin) },
             stats = stats,
             progressLabel = "Backfill • ${artist.label ?: artist.userId}",
@@ -678,7 +679,10 @@ class SyncEngine(private val context:Context,private val expectedAccount:String?
         }
 
         val p = db.artistProgress(artist.userId, ids.size)
-        val complete = p.done + p.skipped >= ids.size
+        // The global historical work total may include deleted or different
+        // works. Completion requires an actual terminal result for every ID
+        // in this exact authorized provider enumeration.
+        val complete = !batch.hadError&&batch.terminalCount==ids.size
 
         val status = when {
             complete -> "COMPLETE"
@@ -700,11 +704,12 @@ class SyncEngine(private val context:Context,private val expectedAccount:String?
         progressLabel: String,
         progress: (String) -> Unit
     ): ParallelBatchResult {
-        if (tasks.isEmpty()) return ParallelBatchResult(hadError = false)
+        if (tasks.isEmpty()) return ParallelBatchResult(hadError = false,terminalCount=0)
 
         val workerCount = minOf(MAX_PARALLEL_WORKS, tasks.size)
         val nextIndex = AtomicInteger(0)
         val completedCount = AtomicInteger(0)
+        val terminalCount=AtomicInteger(0)
         val progressPublisher=MonotonicProgressPublisher()
         val hadError = AtomicBoolean(false)
         val fatal = AtomicReference<Throwable?>(null)
@@ -729,6 +734,7 @@ class SyncEngine(private val context:Context,private val expectedAccount:String?
                             localStats.worksSeen++
 
                             try {
+                                if(!authorize(workerDb,PixivSourceGrant(task.artistId,task.origin,pixivSourceAccount,automaticRun)))break
                                 if (isCompleteOnDisk(workerDb, task.id)) {
                                     localStats.skippedDone++
                                 } else {
@@ -747,6 +753,7 @@ class SyncEngine(private val context:Context,private val expectedAccount:String?
                                         WorkResult.STOPPED -> break
                                     }
                                 }
+                                terminalCount.incrementAndGet()
                             } catch (t: Throwable) {
                                 if (SyncControl.isStopping()) break
                                 hadError.set(true)
@@ -802,7 +809,7 @@ class SyncEngine(private val context:Context,private val expectedAccount:String?
         }
 
         fatal.get()?.let { throw it }
-        return ParallelBatchResult(hadError = hadError.get())
+        return ParallelBatchResult(hadError = hadError.get(),terminalCount=terminalCount.get())
     }
 
     private fun authorize(db:AppDb,grant:PixivSourceGrant):Boolean{
@@ -829,7 +836,7 @@ class SyncEngine(private val context:Context,private val expectedAccount:String?
         if(!authorize(db,grant))return WorkResult.STOPPED
 
         if (detail.userId != expectedArtistId) {
-            return WorkResult.SKIPPED
+            throw java.io.IOException("Pixiv work does not belong to the requested artist identity")
         }
 
         val blockedTag = TagExclusionPolicy.firstBlockedTag(

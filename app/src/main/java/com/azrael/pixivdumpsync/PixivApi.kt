@@ -8,7 +8,7 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.nio.charset.StandardCharsets
 
-class PixivApi(private val context: Context,expectedAccount:String?=null) {
+class PixivApi @JvmOverloads constructor(private val context: Context,expectedAccount:String?=null) {
     companion object {
         const val USER_AGENT = "Kuroha/0.5.2 (Android; personal-use client)"
         private const val BASE = "https://www.pixiv.net"

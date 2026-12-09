@@ -73,8 +73,8 @@ class SyncForegroundService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         // Persist an explicit new manual request before attempting foreground
         // promotion. Android refusal must not drop an authorized request.
-        val incomingBackfill=intent?.getStringExtra(EXTRA_MODE)==SyncMode.BACKFILL.name&&
-            intent.action==ACTION_START&&intent.getStringExtra(EXTRA_BACKFILL_REQUEST)==null
+        val incomingBackfill=intent!=null&&intent.getStringExtra(EXTRA_MODE)==SyncMode.BACKFILL.name&&
+            (intent.action==ACTION_START||intent.action==null)&&intent.getStringExtra(EXTRA_BACKFILL_REQUEST)==null
         if(incomingBackfill){
             val owner=intent?.getStringExtra(EXTRA_PIXIV_ACCOUNT)?:SessionStore.verifiedAccount(this)
             if(owner!=null){
@@ -224,14 +224,13 @@ class SyncForegroundService : Service() {
                 if (autoTriggered) {
                     SessionStore.setLastAutoSyncResult(applicationContext,"Running",requestAccount)
                 }
-                val stats = SyncEngine(applicationContext,requestAccount).run(
+                val stats = SyncEngine(applicationContext,requestAccount){stopGeneration==thisGeneration}.run(
                     mode = mode,
                     selectedOnly = selectedOnly,
                     targetArtistId = targetArtistId,
                     targetArtworkId = targetArtworkId,
                     feedOnly = feedOnly,
-                    automatic=autoTriggered,
-                    cancelled={stopGeneration==thisGeneration}
+                    automatic=autoTriggered
                 ) {
                     updateNotification()
                 }
@@ -254,26 +253,12 @@ class SyncForegroundService : Service() {
                         "Failed • ${t.message ?: t.javaClass.simpleName}",requestAccount
                     )
                 }
-                val current = SyncControl.snapshot()
-                if (current.running) {
-                    if (
-                        current.stopping ||
-                        t is SyncCancelledException ||
-                        t is InterruptedException
-                    ) {
-                        SyncControl.forceFinish("Stopped")
-                    } else {
-                        SyncControl.forceFinish(
-                            "Sync failed: ${t.message ?: t.javaClass.simpleName}"
-                        )
-                    }
-                }
+                // The engine owns its lease. It releases it before returning
+                // or propagating failure; never force-finish another worker
+                // that acquired SyncControl after that release.
+                android.util.Log.w("AsterionPixivSync","Foreground sync request ended",t)
                 updateNotification(force = true)
             } finally {
-                if (SyncControl.snapshot().running) {
-                    val current = SyncControl.snapshot()
-                    SyncControl.forceFinish(if (current.stopping) "Stopped" else "Idle")
-                }
                 updateNotification(force = true)
                 // The next owner-requested Backfill has priority over a new
                 // periodic JobScheduler pass and must not wait for the OS to
