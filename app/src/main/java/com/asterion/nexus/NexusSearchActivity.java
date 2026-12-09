@@ -304,11 +304,7 @@ public final class NexusSearchActivity extends Activity {
     private void open(Result r){
         try{
             if("book".equals(r.type)){
-                Intent reader=new Intent(this,NexusReaderActivity.class);
-                reader.setDataAndType(NexusLibraryProvider.uriFor(this,r.id),r.mime);
-                reader.putExtra("title",r.title);
-                reader.putExtra("chapter",r.chapter);
-                startActivity(reader);return;
+                NexusFileOpen.openIndexedMatch(this,r.id,r.mime,r.title,r.chapter,currentTerm);return;
             }
             if("core".equals(r.type)){
                 NexusFileOpen.open(this,Uri.parse(r.id),"image/*",r.title);

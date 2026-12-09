@@ -170,7 +170,8 @@ private class DeviceSearchPages(private val context:Context,val root:Uri,
 @Composable
 internal fun NexusFederatedLibraryResults(query:String,onOpen:(Uri,String,String,Int)->Unit,
     onFolder:(Uri?,String,String)->Unit){
-    val context=LocalContext.current.applicationContext
+    val activity=LocalContext.current as android.app.Activity
+    val context=activity.applicationContext
     val tasks=rememberCoroutineScope()
     val open by rememberUpdatedState(onOpen)
     val folder by rememberUpdatedState(onFolder)
@@ -221,11 +222,11 @@ internal fun NexusFederatedLibraryResults(query:String,onOpen:(Uri,String,String
             matches.mapNotNull{hit->registry.find(hit.sha256)?.let{item->
                 LibraryHit("text:"+hit.sha256+":"+hit.chapter,item.displayName,item.mime,item.length,0,
                     "Chapter "+(hit.chapter+1)+" · "+hit.excerpt){
-                    val uri=runInterruptible(Dispatchers.IO){
+                    runInterruptible(Dispatchers.IO){
                         check(NexusRegistry(context).find(hit.sha256)!=null){"Selected original unavailable"}
-                        NexusLibraryProvider.uriFor(context,hit.sha256)
+                        check(NexusBookIndex(context).resolveHit(hit.sha256,hit.chapter,query)!=null){"Indexed match changed; refresh the results"}
                     }
-                    open(uri,item.mime,item.displayName,hit.chapter)
+                    NexusFileOpen.openIndexedMatch(activity,hit.sha256,item.mime,item.displayName,hit.chapter,query)
                 }
             }} to NexusFederationPolicy.nextOffset(offset,matches.size,matches.size==64)
         }

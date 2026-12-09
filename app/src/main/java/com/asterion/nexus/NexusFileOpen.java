@@ -86,6 +86,18 @@ public final class NexusFileOpen {
         NexusFileDetails.show(activity,uri,resolved,title);
     }
 
+    /** Open the exact selected private text-index row. The reader resolves
+     * the match again on its worker and never submits the phrase online. */
+    public static void openIndexedMatch(Activity activity,String sha,String mime,String title,int chapter,String query){
+        if(sha==null||!sha.matches("[a-f0-9]{64}")||chapter<0||query==null||query.isBlank()||query.length()>180||
+                !NexusBookIndex.supported(mime))throw new IllegalArgumentException("Invalid indexed reading selection");
+        Intent intent=new Intent(activity,NexusReaderActivity.class)
+            .setDataAndType(NexusLibraryProvider.uriFor(activity,sha),mime)
+            .putExtra("title",title).putExtra("chapter",chapter)
+            .putExtra("reader_selected_identity",sha).putExtra("nexus_private_text_query",query)
+            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        activity.startActivity(intent);
+    }
     /** Resume only the selected source revision, not an old path's page. */
     public static void resumeReading(Activity activity,NexusRegistry.Continuation entry){
         if(entry==null||entry.position()<0||entry.position()>Integer.MAX_VALUE)

@@ -499,6 +499,70 @@ public final class NexusBookIndex {
             return c.moveToFirst();
         }finally{helper.close();}
     }
+    /** Evidence from the exact selected private index row, not a guessed
+     * raster coordinate or an external search result. Byte offsets are UTF-8
+     * offsets in the indexed text, not positions in the rendered document. */
+    public record Anchor(String matched,String excerpt,String method,String coverage,long byteOffset,int byteLength){}
+    static int[] firstBodySpan(String offsets){
+        if(offsets==null||offsets.isBlank())return null;
+        String[] parts=offsets.trim().split(" +");
+        for(int i=0;i+3<parts.length;i+=4){
+            try{
+                int col=Integer.parseInt(parts[i]),start=Integer.parseInt(parts[i+2]),length=Integer.parseInt(parts[i+3]);
+                if(col==2&&start>=0&&length>0&&length<=4096)return new int[]{start,length};
+            }catch(NumberFormatException e){return null;}
+        }
+        return null;
+    }
+    public Anchor resolveHit(String sha,int chapter,String phrase){
+        if(sha==null||!sha.matches("[a-f0-9]{64}")||chapter<0)return null;
+        String query=phrase==null?"":phrase.trim();
+        if(query.isEmpty()||query.length()>180)return null;
+        DB helper=new DB(app);SQLiteDatabase db=helper.getReadableDatabase();
+        db.beginTransactionNonExclusive();
+        try{
+            Anchor result=null;
+            if(NexusCjkTerms.contains(query)){
+                String sql="SELECT c.source_method,c.coverage,substr(book_text.body,max(1,instr(book_text.body,?)-60),240),"+
+                    "CASE WHEN instr(book_text.body,?)>0 THEN length(CAST(substr(book_text.body,1,instr(book_text.body,?)-1) AS BLOB)) ELSE -1 END "+
+                    "FROM book_text JOIN chapters c ON book_text.docid=c.rowid WHERE c.sha=? AND c.chapter=? AND "+
+                    "(instr(book_text.body,?)>0 OR instr(c.title,?)>0)";
+                try(Cursor c=db.rawQuery(sql,new String[]{query,query,query,sha,Integer.toString(chapter),query,query})){
+                    if(c.moveToFirst()){
+                        long offset=c.getLong(3);
+                        result=new Anchor(offset>=0?query:"",c.getString(2),c.getString(0),c.getString(1),offset,
+                            offset>=0?query.getBytes(java.nio.charset.StandardCharsets.UTF_8).length:0);
+                    }
+                }
+            }else{
+                String escaped="\""+query.replace("\"","\"\"")+"\"";
+                String sql="SELECT c.rowid,c.source_method,c.coverage,snippet(book_text,'','','…',2,36),substr(offsets(book_text),1,4096) "+
+                    "FROM book_text JOIN chapters c ON book_text.docid=c.rowid WHERE c.sha=? AND c.chapter=? AND book_text MATCH ?";
+                try(Cursor c=db.rawQuery(sql,new String[]{sha,Integer.toString(chapter),escaped})){
+                    if(c.moveToFirst()){
+                        int[] span=firstBodySpan(c.getString(4));
+                        String matched="";
+                        if(span!=null){
+                            try(Cursor bytes=db.rawQuery("SELECT substr(CAST(body AS BLOB),?,?) FROM book_text WHERE docid=?",
+                                    new String[]{Long.toString((long)span[0]+1),Integer.toString(span[1]),Long.toString(c.getLong(0))})){
+                                if(bytes.moveToFirst()){
+                                    try{
+                                        matched=java.nio.charset.StandardCharsets.UTF_8.newDecoder()
+                                            .onMalformedInput(java.nio.charset.CodingErrorAction.REPORT)
+                                            .decode(java.nio.ByteBuffer.wrap(bytes.getBlob(0))).toString();
+                                    }catch(java.nio.charset.CharacterCodingException invalid){throw new IllegalStateException("Invalid indexed text span",invalid);}
+                                }
+                            }
+                            if(matched.isEmpty())throw new IllegalStateException("Indexed body span unavailable");
+                        }
+                        result=new Anchor(matched,c.getString(3),c.getString(1),c.getString(2),span==null?-1:span[0],span==null?0:span[1]);
+                    }
+                }
+            }
+            db.setTransactionSuccessful();
+            return result;
+        }finally{db.endTransaction();helper.close();}
+    }
     public List<Hit> search(String phrase,int limit){return searchPage(phrase,0,limit);}
     public List<Hit> searchPage(String phrase,int offset,int limit){
         if(limit<1||limit>100||offset<0)throw new IllegalArgumentException("Invalid search page");
