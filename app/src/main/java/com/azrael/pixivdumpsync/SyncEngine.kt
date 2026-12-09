@@ -12,6 +12,8 @@ import java.util.concurrent.atomic.AtomicReference
 class SyncEngine @JvmOverloads constructor(private val context:Context,private val expectedAccount:String?=null,
     private val cancelled:()->Boolean={false}) {
     internal var manualBackfillId:String?=null
+    @Volatile private var activeLease:Long?=null
+    internal fun cancelOwned(){activeLease?.let{SyncControl.stopLease(it)}}
     private var automaticRun=false
     private var pixivSourceAccount=""
     data class Stats(
@@ -25,7 +27,9 @@ class SyncEngine @JvmOverloads constructor(private val context:Context,private v
         var cloudUploaded: Int = 0,
         var cloudErrors: Int = 0,
         var errors: Int = 0,
-        var backfillPassCompleted:Boolean=false
+        var backfillPassCompleted:Boolean=false,
+        var started:Boolean=false,
+        var backfillRetryPublication:Boolean=false
     )
 
     private val artworkDeferred=AtomicReference<String?>(null)
@@ -67,7 +71,8 @@ class SyncEngine @JvmOverloads constructor(private val context:Context,private v
         check(mode==SyncMode.CLOUD||expectedAccount==null||expectedAccount==account){"Pixiv account changed before request execution"}
         pixivSourceAccount=account
 
-        if (!SyncControl.tryStart(mode, queueLiveIfBusy = queueLiveIfBusy,scope=account)) {
+        val lease=SyncControl.tryStartLease(mode,queueLiveIfBusy,account)
+        if (lease==null) {
             val s = SyncControl.snapshot()
             progress(
                 if (mode == SyncMode.LIVE && s.pendingLive) {
@@ -79,8 +84,11 @@ class SyncEngine @JvmOverloads constructor(private val context:Context,private v
             return stats
         }
 
+        activeLease=lease
+        stats.started=true
         if(cancelled()){
-            SyncControl.forceFinish("Stopped")
+            SyncControl.finishLease(lease,"Stopped")
+            activeLease=null
             return stats
         }
         artworkDeferred.set(null)
@@ -102,7 +110,8 @@ class SyncEngine @JvmOverloads constructor(private val context:Context,private v
                 throw failure
             }
         } catch (failure: Throwable) {
-            SyncControl.forceFinish("Pixiv initialization failed")
+            SyncControl.finishLease(lease,"Pixiv initialization failed")
+            activeLease=null
             throw failure
         }
         var finalMessage = "Idle"
@@ -159,7 +168,7 @@ class SyncEngine @JvmOverloads constructor(private val context:Context,private v
 
             while (
                 !SyncControl.snapshot().stopping &&
-                SyncControl.completeOrContinueWithQueuedLive(finalMessage)
+                SyncControl.completeOrContinueWithQueuedLive(finalMessage,lease)
             ) {
                 progress("Running queued Live Sync…")
                 runLivePass(
@@ -181,9 +190,7 @@ class SyncEngine @JvmOverloads constructor(private val context:Context,private v
 
             if(cancelled()||SyncControl.isStopping()||Thread.currentThread().isInterrupted||
                 artworkDeferred.get()!=null||stats.errors>0)stats.backfillPassCompleted=false
-            if (SyncControl.snapshot().running) {
-                SyncControl.forceFinish(finalMessage)
-            }
+            SyncControl.finishLease(lease,finalMessage)
             released = true
             if (stats.pagesDownloaded > 0 && mode != SyncMode.CLOUD &&
                 NduSettings.configured(context) && finalMessage != "Stopped") {
@@ -193,9 +200,8 @@ class SyncEngine @JvmOverloads constructor(private val context:Context,private v
             return finish(stats, mode)
         } finally {
             db.close()
-            if (!released && SyncControl.snapshot().running) {
-                SyncControl.forceFinish(finalMessage)
-            }
+            if(!released)SyncControl.finishLease(lease,finalMessage)
+            activeLease=null
         }
     }
 

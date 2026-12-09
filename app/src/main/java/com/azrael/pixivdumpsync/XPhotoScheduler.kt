@@ -40,13 +40,13 @@ object XPhotoScheduler {
             val next=Ticket(UUID.randomUUID().toString(),automatic,targetSource)
             save(context,rows.filterNot{it==existing}+next)
         }
-        return scheduleNext(context)
+        return active!=null||scheduleNext(context)
     }
-    @Synchronized internal fun scheduleNext(c:Context):Boolean{
+    @Synchronized internal fun scheduleNext(c:Context,force:Boolean=false):Boolean{
         if(!AppPower.enabled(c)||active!=null||load(c).isEmpty())return false
         val scheduler=c.getSystemService(JobScheduler::class.java)
         // Do not repeatedly move the due time of an already retained wake.
-        if(scheduler.getPendingJob(IMMEDIATE)!=null)return true
+        if(!force&&scheduler.getPendingJob(IMMEDIATE)!=null)return true
         return scheduler.schedule(JobInfo.Builder(IMMEDIATE,ComponentName(c,XPhotoJob::class.java))
             .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY)
             .setMinimumLatency(1000L).setPersisted(true).build())>0
@@ -116,12 +116,12 @@ class XPhotoJob:JobService(){
         val run=Run(cancelled,ticket,task)
         running[job.jobId]=run
         Thread{
-            val completed=runCatching{task.get()}.isSuccess&&!cancelled.get()
+            val completed=runCatching{task.get()}.isSuccess&&!cancelled.get()&&AppPower.enabled(this)
             android.os.Handler(mainLooper).post{
                 if(running.remove(job.jobId,run)){
                     val saved=runCatching{ticket?.let{XPhotoScheduler.finish(this,it,completed)}}.isSuccess
                     jobFinished(job,!completed||!saved)
-                    if(completed&&saved)XPhotoScheduler.scheduleNext(this)
+                    if(completed&&saved)XPhotoScheduler.scheduleNext(this,force=immediate)
                 }
             }
         }.start()

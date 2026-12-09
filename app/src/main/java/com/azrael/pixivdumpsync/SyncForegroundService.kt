@@ -25,7 +25,7 @@ class SyncForegroundService : Service() {
         const val ACTION_RESUME = "com.azrael.pixivdumpsync.RESUME"
         const val ACTION_STOP = "com.azrael.pixivdumpsync.STOP"
         const val ACTION_RECOVER_BACKFILLS = "com.azrael.pixivdumpsync.RECOVER_BACKFILLS"
-        private const val EXTRA_BACKFILL_REQUEST = "backfill_request"
+        internal const val EXTRA_BACKFILL_REQUEST = "backfill_request"
         const val EXTRA_MODE = "sync_mode"
         const val EXTRA_SELECTED_ONLY = "selected_only"
         const val EXTRA_TARGET_ARTIST_ID = "target_artist_id"
@@ -106,6 +106,7 @@ class SyncForegroundService : Service() {
                 // Also covers a synthetic deferred start with an older ID.
                 // No worker owns the service, so stop without relying on the
                 // original Android startId.
+                runCatching{Scheduler.requestManual(this)}
                 stopSelf()
                 return START_NOT_STICKY
             }
@@ -219,6 +220,7 @@ class SyncForegroundService : Service() {
         activeOwner=requestAccount.takeIf{mode!=SyncMode.CLOUD}
         currentRun = executor.submit {
             var completedBackfill=false
+            var retryBackfill=false
             try {
                 if(stopGeneration==thisGeneration)return@submit
                 if (autoTriggered) {
@@ -236,6 +238,7 @@ class SyncForegroundService : Service() {
                 ) {
                     updateNotification()
                 }
+                retryBackfill=(!stats.started||stats.backfillRetryPublication)&&stopGeneration!=thisGeneration
                 completedBackfill=stats.backfillPassCompleted&&stopGeneration!=thisGeneration&&
                     SessionStore.verifiedAccount(applicationContext)==requestAccount
                 if (autoTriggered) {
@@ -271,13 +274,14 @@ class SyncForegroundService : Service() {
                     currentRun=null;activeOwner=null
                     if(backfill!=null)runCatching{
                         PixivBackfillRequests.finish(this,backfill.id,backfill.owner,
-                            completedBackfill&&stopGeneration!=thisGeneration)
+                            completedBackfill&&stopGeneration!=thisGeneration,retryBackfill&&stopGeneration!=thisGeneration)
                     }.onFailure{android.util.Log.e("AsterionPixivBackfill","Retained request needs recovery",it)}
                     val next=if(AppPower.enabled(this)&&stopGeneration!=thisGeneration)
                         runCatching{nextBackfill()}.getOrNull() else null
                     if(next!=null){
                         onStartCommand(next,0,startId)
                     }else{
+                        if(stopGeneration!=thisGeneration)runCatching{Scheduler.requestManual(this)}
                         stopForeground(STOP_FOREGROUND_REMOVE)
                         getSystemService(NotificationManager::class.java)
                             .cancel(NOTIFICATION_ID)

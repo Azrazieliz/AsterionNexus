@@ -8,10 +8,24 @@ import android.content.Context
 object Scheduler {
     private const val PERIODIC_JOB_ID = 7751
     private const val IMMEDIATE_JOB_ID = 7752
+    internal const val MANUAL_JOB_ID = 7753
+
+    /** Independent of automatic Live settings: only previously authorized requests. */
+    fun requestManual(context:Context,force:Boolean=false):Boolean{
+        if(!AppPower.enabled(context))return false
+        val owner=SessionStore.verifiedAccount(context)?:return false
+        val delay=PixivBackfillRequests.nextDelay(context,owner)?:return false
+        val scheduler=context.getSystemService(JobScheduler::class.java)
+        if(!force&&scheduler.getPendingJob(MANUAL_JOB_ID)!=null)return true
+        return scheduler.schedule(JobInfo.Builder(MANUAL_JOB_ID,ComponentName(context,SyncJobService::class.java))
+            .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY).setPersisted(true)
+            .setMinimumLatency(maxOf(1000L,delay)).setBackoffCriteria(30_000L,JobInfo.BACKOFF_POLICY_EXPONENTIAL).build())>0
+    }
     private const val FIFTEEN_MINUTES = 15L * 60L * 1000L
 
     fun ensure(context: Context) {
         if(!AppPower.enabled(context)){cancel(context);return}
+        requestManual(context)
         if (
             !AppPower.enabled(context) ||
             !SessionStore.autoSync(context) ||
@@ -69,6 +83,7 @@ object Scheduler {
         context.getSystemService(JobScheduler::class.java).apply {
             cancel(PERIODIC_JOB_ID)
             cancel(IMMEDIATE_JOB_ID)
+            if(!AppPower.enabled(context))cancel(MANUAL_JOB_ID)
         }
     }
 }

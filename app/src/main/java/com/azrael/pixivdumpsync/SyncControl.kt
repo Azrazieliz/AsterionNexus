@@ -21,6 +21,7 @@ object SyncControl {
 
     @Volatile private var active = false
     private var accountScope:String?=null
+    private var leaseSequence=0L
     @Volatile private var paused = false
     @Volatile private var stopRequested = false
     @Volatile private var pendingLive = false
@@ -31,14 +32,17 @@ object SyncControl {
         newMode: SyncMode,
         queueLiveIfBusy: Boolean = true,
         scope:String?=null
-    ): Boolean = synchronized(lock) {
-        if (active) {
+    ): Boolean = tryStartLease(newMode,queueLiveIfBusy,scope)!=null
+
+    internal fun tryStartLease(newMode:SyncMode,queueLiveIfBusy:Boolean,scope:String?):Long?=synchronized(lock){
+        if(active){
             if (queueLiveIfBusy && newMode == SyncMode.LIVE && !stopRequested && scope==accountScope) {
                 pendingLive = true
             }
-            return@synchronized false
+            return@synchronized null
         }
 
+        leaseSequence++
         active = true
         accountScope=scope
         paused = false
@@ -50,7 +54,13 @@ object SyncControl {
             SyncMode.DIRECT -> "Preparing download…"
             SyncMode.CLOUD -> "Uploading to TeraBox…"
         }
-        true
+        leaseSequence
+    }
+    internal fun finishLease(lease:Long,message:String)=synchronized(lock){
+        if(active&&lease==leaseSequence)forceFinish(message)
+    }
+    internal fun stopLease(lease:Long)=synchronized(lock){
+        if(active&&lease==leaseSequence)stop()
     }
 
     fun checkpoint(): Boolean {
@@ -75,8 +85,9 @@ object SyncControl {
         }
     }
 
-    fun completeOrContinueWithQueuedLive(finalMessage: String): Boolean =
+    fun completeOrContinueWithQueuedLive(finalMessage: String,lease:Long?=null): Boolean =
         synchronized(lock) {
+            if(lease!=null&&(!active||lease!=leaseSequence))return@synchronized false
             if (active && !stopRequested && pendingLive) {
                 pendingLive = false
                 paused = false
