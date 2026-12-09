@@ -198,7 +198,7 @@ class NexusEmbeddedDataActivity:ComponentActivity(){
                         Column(Modifier.padding(10.dp)){
                             Text(when(s.kind){"registry-all"->"Nexus registered originals";"terabox"->"TeraBox Library";else->s.root},style=MaterialTheme.typography.titleMedium)
                             Text("Inherited read-only access")
-                            if(s.kind in setOf("terabox","device-tree"))TextButton(enabled=!busy,onClick={
+                            if(s.kind in setOf("terabox","device-tree","registry-all"))TextButton(enabled=!busy,onClick={
                                 jobs.launch{
                                     try{
                                         val observed=withContext(Dispatchers.IO){NexusLibraryInventory.preparedObservation(applicationContext,s.id)}

@@ -54,7 +54,7 @@ internal object NexusNativePreparation {
     @Synchronized fun start(c:Context,collection:String,mimes:List<String>):String{
         val owner=NexusPartnerBridge.embeddedOwner(c)
         val scope=NexusCorpusConsent.requireScope(c,owner,collection)
-        require(scope.kind in setOf("terabox","device-tree")){"Native observed selection requires an actual provider source"}
+        require(scope.kind in setOf("terabox","device-tree","registry-all")){"Native observed selection requires an actual Library source"}
         val previous=NexusLibraryInventory.preparedObservation(c,collection)
         val policy=mimes.distinct().sorted()
         require(policy.size in 1..64&&policy.all{it.matches(Regex("[a-zA-Z0-9.+-]+/([a-zA-Z0-9.+-]+|[*])"))})

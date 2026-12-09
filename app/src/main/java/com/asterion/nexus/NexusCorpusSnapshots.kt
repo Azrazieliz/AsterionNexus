@@ -71,6 +71,14 @@ internal object NexusCorpusSnapshots {
     private fun authorized(c:Context,s:JSONObject,p:NexusPartnerBridge.Partner):NexusCorpusConsent.Scope{
         P.require(owner(s,p),"PERMISSION","Snapshot belongs to another partner")
         NexusPartnerBridge.requireCorpusApproval(c,p)
+        if(p.pkg==c.packageName){
+            val purposes=s.getJSONArray("purposes")
+            val research=s.optJSONObject("researchAuthorization")
+            if(research!=null){
+                val grant=NexusResearchSourceAuthority.requireLive(c,p,research.getString("id"),s.getJSONObject("query"),purposes)
+                P.require(P.same(grant.pin(),research),"REVOKED","Research source authority changed")
+            }else P.require(P.purposes(purposes)==listOf("library_read"),"REVOKED","Legacy snapshot lacks explicit source-use authorization")
+        }
         return NexusCorpusConsent.requireScope(c,p,s.getString("collection"))
     }
     private fun deleteDb(c:Context,id:String){
@@ -132,16 +140,24 @@ internal object NexusCorpusSnapshots {
             .setMinimumLatency(0).setBackoffCriteria(30_000,JobInfo.BACKOFF_POLICY_EXPONENTIAL).build()
         P.require(scheduler.schedule(job)==JobScheduler.RESULT_SUCCESS,"RESOURCE","Snapshot worker could not be scheduled")
     }
-    @Synchronized fun begin(c:Context,p:NexusPartnerBridge.Partner,body:JSONObject):JSONObject{
+    @Synchronized fun begin(c:Context,p:NexusPartnerBridge.Partner,body:JSONObject,
+                           research:NexusResearchSourceAuthority.Grant?=null):JSONObject{
         val query=body.getJSONObject("query")
         val scope=NexusCorpusConsent.requireScope(c,p,P.text(query,"collectionId",64))
         validateQuery(scope,query)
         val previous=baseline(c,p,scope,query)
         val purposes=body.getJSONArray("purposes")
         P.require(P.purposes(purposes).all{scope.allowsPurpose(it)},"PERMISSION","Purpose is outside collection approval")
+        if(p.pkg==c.packageName){
+            if(research==null)P.require(P.purposes(purposes)==listOf("library_read"),"PERMISSION","Explicit research source authority required")
+            else {
+                val live=NexusResearchSourceAuthority.requireLive(c,p,research.id,query,purposes)
+                P.require(P.same(live.pin(),research.pin()),"PERMISSION","Research grant differs")
+            }
+        }else P.require(research==null,"PERMISSION","Embedded research authorization cannot be delegated")
         if(previous!=null)P.require(P.canonical(previous.pin.getJSONArray("purposes"))==P.canonical(purposes),"PERMISSION","Baseline purposes differ")
         val queryDigest=P.digest(query)
-        val key=P.digest(scope.id+":"+queryDigest+":"+P.canonical(purposes))
+        val key=P.digest(scope.id+":"+queryDigest+":"+P.canonical(purposes)+(research?.let{":"+it.id}?:""))
         clean(c)
         val matches=states(c).filter{owner(it,p)&&it.optString("requestKey")==key&&
             it.optString("state") in setOf("PENDING","BUILDING","READY","FAILED")}
@@ -172,7 +188,8 @@ internal object NexusCorpusSnapshots {
             .put("collection",scope.id).put("requestKey",key).put("query",query)
             .put("purposes",purposes).put("queryDigest",queryDigest).put("created",now)
             .put("cursorSecret",UUID.randomUUID().toString()+UUID.randomUUID().toString())
-            .put("retainUntil",minOf(scope.expires,now+P.RETENTION)).put("state","PENDING")
+            .put("retainUntil",minOf(scope.expires,now+P.RETENTION,research?.expires?:Long.MAX_VALUE)).put("state","PENDING")
+        if(research!=null)state.put("researchAuthorization",research.pin())
         save(c,state);schedule(c)
         throw NexusCorpusProtocol.Denied("PENDING","Snapshot preparation scheduled; repeat the identical begin query")
     }
@@ -467,6 +484,7 @@ internal object NexusCorpusSnapshots {
             .put("purposes",state.getJSONArray("purposes"))
             .put("expiresAtEpochMs",minOf(scope.expires,state.getLong("retainUntil"),now+P.LEASE))
             .put("coverage",if(migrationOnly)"legacy-canonical-migration-records-only" else if(scope.kind=="device-tree")"verified-device-source-receipts" else "registered-verified-originals")
+        state.optJSONObject("researchAuthorization")?.let{pin.put("researchAuthorization",P.copy(it))}
         if(migrationRevision!=null)pin.put("migrationRevision",migrationRevision).put("migrationCount",migrationCount)
         if(historical!=null)pin.put("baselineRevision",historical.pin.getString("revision"))
         synchronized(this){

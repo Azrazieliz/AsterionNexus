@@ -30,7 +30,7 @@ internal object NexusComicLetteringMask {
         }
         return DoubleArray(3){a[it][3]}.takeIf{it.all(Double::isFinite)}
     }
-    fun plan(source:IntArray,width:Int,height:Int,boxes:List<Box>,stop:()->Boolean={}):Plan?{
+    fun plan(source:IntArray,width:Int,height:Int,boxes:List<Box>,stop:()->Boolean={false}):Plan?{
         if(width<9||height<9||width.toLong()*height>MAX_PIXELS||source.size!=width*height||
             boxes.isEmpty()||boxes.size>32||boxes.any{it.left<3||it.top<3||it.right>width-3||
                 it.bottom>height-3||it.right<=it.left||it.bottom<=it.top})return null

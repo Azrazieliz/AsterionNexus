@@ -125,7 +125,7 @@ fun NexusEpisodeAssemblyPane(onRefresh: () -> Unit) {
                 AssemblyStatus(job, onStop = {}, onOpen = { sha ->
                     NexusFileOpen.open(activity, NexusLibraryProvider.uriFor(activity, sha), "video/mp4", "Assembled episodes")
                 }, onReview = { episodes, reviewTitle ->
-                    NexusVideoEditActivity.open(activity, episodes, reviewTitle)
+                    NexusVideoEditActivity.open(activity, episodes, reviewTitle, automatic=true)
                 })
             }
             item {

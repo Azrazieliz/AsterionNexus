@@ -21,6 +21,7 @@ internal object NexusCorpusOperations{
                 val operations=mutableListOf("capabilities","collections","libraryChildren","libraryMetadata","libraryOriginal","begin","page","migration",
                     "original","renew","release","preparations","cancelPreparation","inventoryBegin","inventoryStatus","inventoryPage","inventoryMetadata","inventoryOriginal","inventoryVerify","inventoryCancel","inventoryResume","inventoryReport","changes")
                 if(!embedded)operations.addAll(listOf("taxonomy","mutationStatus"))
+                else operations.add("researchBegin")
                 JSONObject().put("operations",JSONArray(operations))
                     .put("canonicalOperations",JSONArray())
                     .put("canonicalRole","legacy-read-only-migration-source")
@@ -33,6 +34,7 @@ internal object NexusCorpusOperations{
                     .put("coverage","live-provider-inventories-registered-originals-and-device-proof-receipts")
                     .put("inventoryReport",true).put("inventoryReportUnit","observed-source-location")
                     .put("registeredInventory",true).put("optionalAssetExperience",true)
+                    .put("separateResearchAuthorization",embedded)
                     .put("maximumPageRows",P.MAX_PAGE).put("maximumReplyBytes",256*1024)
                     .put("endpoint","content://"+c.packageName+".corpus")
             }
@@ -43,7 +45,18 @@ internal object NexusCorpusOperations{
             "libraryChildren"->{fields("collectionId","folderToken","cursor","limit");NexusLiveLibrary.children(c,p,b,budget-512)}
             "libraryMetadata"->{fields("assetToken","resolveContentRating");NexusLiveLibrary.metadata(c,p,b)}
             "libraryOriginal"->{fields("assetToken");NexusLiveLibrary.original(c,p,b)}
-            "begin"->{fields("query","purposes");NexusCorpusSnapshots.begin(c,p,b)}
+            "begin"->{
+                fields("query","purposes")
+                if(p.pkg==c.packageName)P.require(P.purposes(b.getJSONArray("purposes"))==listOf("library_read"),
+                    "PERMISSION","Inherited Library read does not grant research or construction")
+                NexusCorpusSnapshots.begin(c,p,b)
+            }
+            "researchBegin"->{
+                fields("query","purposes","authorizationId")
+                val grant=NexusResearchSourceAuthority.requireLive(c,p,P.text(b,"authorizationId",64),
+                    b.getJSONObject("query"),b.getJSONArray("purposes"))
+                NexusCorpusSnapshots.begin(c,p,b,grant)
+            }
             "page","taxonomy","migration"->{
                 P.require(op!="taxonomy"||p.pkg!=c.packageName,"UNSUPPORTED","Use native K07 authority; legacy records are available through migration only")
                 fields("snapshot","cursor","limit")

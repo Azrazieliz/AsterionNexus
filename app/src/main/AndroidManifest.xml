@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
     <permission
         android:name="com.asterion.nexus.permission.REQUEST_ASTERION_DOWNLOAD"
         android:protectionLevel="signature" />
@@ -58,6 +59,16 @@
             android:authorities="${applicationId}.asterion.bridge"
             android:exported="true"
             android:grantUriPermissions="false"/>
+        <!-- Runtime asset capability owns a distinct authority. The matching
+             final WP09 producer resolves this exact declared provider, not
+             the existing Control v1 endpoint. Standalone Asterion hosts keep
+             their historical default authority. -->
+        <provider android:name="org.asterion.runtime.NexusAssetProvider"
+            android:authorities="${applicationId}.asterion.asset"
+            android:exported="true" android:grantUriPermissions="true"
+            tools:replace="android:authorities">
+            <grant-uri-permission android:pathPrefix="/output/"/>
+        </provider>
         <!-- Receiver authenticates OS caller UID and installed signing certificate,
              then requires per-peer user approval for independent Asterion keys. -->
         <!-- Dedicated, non-exported process keeps STOP responsive during a
