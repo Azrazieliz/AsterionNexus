@@ -3,12 +3,12 @@
   "recorded_date": "2026-12-09",
   "branch": "work/nexus-production-correction-20261206",
   "starting_checkpoint": "7b8e30bccc38824171794af904583e063e34c8f7",
-  "code_candidate": "99ce99e971a01a635418693305ed0ad6cc98264b",
+  "code_candidate": "4b9c1cccf23d34ca64643a72cc7893a138db92f6",
   "release_ready": false,
   "completion": false,
   "owner_accepted": false,
   "authority": "Asterion_Nexus_Complete_Corrective_Roadmap.md; newest explicit owner directive controls",
-  "status_note": "Continued non-MMD connected implementation from verified live eca2b2db: exact root-bound publication, mixed cloud/device whole-tree copies, PDF native text/annotation and reference reconciliation, independent book provider cursors and pending operation conflict checks. Source closure and release qualification are not asserted; upstream native issue #2 remains deferred until the specified host obligations are complete.",
+  "status_note": "Continued non-MMD connected implementation from verified live eca2b2db: exact root-bound publication, mixed cloud/device whole-tree copies, PDF native text/annotation and reference reconciliation, independent book provider cursors and pending operation conflict checks. Source closure and release qualification are not asserted; upstream native issue #2 remains deferred until the specified host obligations are complete. Protected PDF reading and a source-only encrypted original regression were also added.",
   "source_registers": [
     {
       "path": "docs/nexus-execution-evidence-20261202.json",
@@ -12493,11 +12493,11 @@
       "new_workflow_runs_observed": 0,
       "all_prior_branch_runs_completed": true,
       "validation_required_after_source_corrections": true,
-      "current_source_candidate": "99ce99e971a01a635418693305ed0ad6cc98264b",
+      "current_source_candidate": "4b9c1cccf23d34ca64643a72cc7893a138db92f6",
       "training_started": false,
       "corpus_acquisition_executed": false,
       "migration_executed": false,
-      "latest_workflow_observation_note": "Branch Actions query: historical specification validation success 48191998039, UI contract failure 48191997980 at 10acf7fac19e30de37bda92ae282e8fe6957b698; UI job 147921971402 failed on obsolete showStorage anchor, corrected by C155, not rerun. No C145–C155 build, test dispatch, deployment, actual acquisition/training or migration started in this continuation. C156–C162 source-only [skip ci] commits; no new execution initiated. Current workflow state checked separately. Subsequent connected-system source-only commits retained [skip ci]; no build/test dispatch, deployment, actual acquisition/training or migration invoked. Current native integration pin remains 1682607deec030a3fd6dbe8dabcad02765bf2fdc; this is not source or operational qualification. This continuation added seven substantive [skip ci] source commits; no new build, test dispatch, deployment, actual owner file operation, acquisition/training, or migration invoked. Rechecked WP09 head; unchanged. No source compilation or physical qualification claimed. This continuation added seven [skip ci] source commits covering archive hierarchy and exact publication destination identities. No build, test dispatch, deployment, actual archive extraction, cloud mutation, corpus acquisition, training or migration invoked. Existing upstream WP09 pin remains 1682607deec030a3fd6dbe8dabcad02765bf2fdc. No qualification asserted. This session added three substantive [skip ci] source commits. No build, product/test execution, CI dispatch, installation, provider mutation, corpus operation, acquisition/training, or migration was initiated. New branch workflow state was not independently rechecked in this session. Two additional substantive [skip ci] commits connect direct-folder filtering, sorting and page admission; no builds, test execution, CI dispatch, installation, external provider mutation, corpus operation or migration initiated. Workflow state not independently rechecked. This continuation added four substantive [skip ci] source commits covering simultaneous scoped search, RAR5/native RAR fallback, exact-folder staging and empty archive member publication. No build, test execution, CI dispatch, deployment, actual acquisition, provider mutation, archive extraction, corpus operation or migration initiated. Workflow state not independently rechecked. Four further substantive [skip ci] source commits added validated archive header admission, whole-tree cloud organization, device copy and folder creation, cloud creation and native fixture integration. No build, test execution, CI dispatch, installation, actual provider mutation, archive extraction, acquisition, training, corpus operation or migration initiated. Workflow state not independently rechecked. This continuation added seven substantive [skip ci] source commits covering folder-lease receipt persistence, exact pending-folder relocation, PDF structure/forms, federated acquisition categories, cross-tree SAF streaming copy, late authorization evidence and indexed-text opening. No build, test execution, CI dispatch, installation, provider mutation, archive extraction, acquisition, training, corpus operation or migration initiated. Workflow state not independently rechecked. Two further substantive [skip ci] source commits added cross-account cloud hierarchy copying and verified inventory integration. No build, test execution, CI dispatch, installation, provider mutation, archive extraction, acquisition, training, corpus operation or migration initiated. Workflow state not independently rechecked. This continuation added eight substantive [skip ci] source commits from eca2b2db; no build, test dispatch/execution, actual provider request or owner-file mutation, deployment, corpus operation, acquisition/training or migration invoked. Public provider documentation and pinned dependency APIs inspected only. Workflow state not independently rechecked. Native issue #2 and MMD not changed.",
+      "latest_workflow_observation_note": "Branch Actions query: historical specification validation success 48191998039, UI contract failure 48191997980 at 10acf7fac19e30de37bda92ae282e8fe6957b698; UI job 147921971402 failed on obsolete showStorage anchor, corrected by C155, not rerun. No C145–C155 build, test dispatch, deployment, actual acquisition/training or migration started in this continuation. C156–C162 source-only [skip ci] commits; no new execution initiated. Current workflow state checked separately. Subsequent connected-system source-only commits retained [skip ci]; no build/test dispatch, deployment, actual acquisition/training or migration invoked. Current native integration pin remains 1682607deec030a3fd6dbe8dabcad02765bf2fdc; this is not source or operational qualification. This continuation added seven substantive [skip ci] source commits; no new build, test dispatch, deployment, actual owner file operation, acquisition/training, or migration invoked. Rechecked WP09 head; unchanged. No source compilation or physical qualification claimed. This continuation added seven [skip ci] source commits covering archive hierarchy and exact publication destination identities. No build, test dispatch, deployment, actual archive extraction, cloud mutation, corpus acquisition, training or migration invoked. Existing upstream WP09 pin remains 1682607deec030a3fd6dbe8dabcad02765bf2fdc. No qualification asserted. This session added three substantive [skip ci] source commits. No build, product/test execution, CI dispatch, installation, provider mutation, corpus operation, acquisition/training, or migration was initiated. New branch workflow state was not independently rechecked in this session. Two additional substantive [skip ci] commits connect direct-folder filtering, sorting and page admission; no builds, test execution, CI dispatch, installation, external provider mutation, corpus operation or migration initiated. Workflow state not independently rechecked. This continuation added four substantive [skip ci] source commits covering simultaneous scoped search, RAR5/native RAR fallback, exact-folder staging and empty archive member publication. No build, test execution, CI dispatch, deployment, actual acquisition, provider mutation, archive extraction, corpus operation or migration initiated. Workflow state not independently rechecked. Four further substantive [skip ci] source commits added validated archive header admission, whole-tree cloud organization, device copy and folder creation, cloud creation and native fixture integration. No build, test execution, CI dispatch, installation, actual provider mutation, archive extraction, acquisition, training, corpus operation or migration initiated. Workflow state not independently rechecked. This continuation added seven substantive [skip ci] source commits covering folder-lease receipt persistence, exact pending-folder relocation, PDF structure/forms, federated acquisition categories, cross-tree SAF streaming copy, late authorization evidence and indexed-text opening. No build, test execution, CI dispatch, installation, provider mutation, archive extraction, acquisition, training, corpus operation or migration initiated. Workflow state not independently rechecked. Two further substantive [skip ci] source commits added cross-account cloud hierarchy copying and verified inventory integration. No build, test execution, CI dispatch, installation, provider mutation, archive extraction, acquisition, training, corpus operation or migration initiated. Workflow state not independently rechecked. This continuation added eight substantive [skip ci] source commits from eca2b2db; no build, test dispatch/execution, actual provider request or owner-file mutation, deployment, corpus operation, acquisition/training or migration invoked. Public provider documentation and pinned dependency APIs inspected only. Workflow state not independently rechecked. Native issue #2 and MMD not changed. Two further [skip ci] commits implement protected PDF reader and author its native regression fixture; no build, test execution, deployment, actual provider request, owner file mutation, corpus operation, acquisition/training or migration invoked. Workflow state not independently rechecked.",
       "non_build_checks_20261209": [
         {
           "scope": "C135 parent-only directory move delta SQL",
@@ -14513,7 +14513,9 @@
         "b15909ef08e12fd14bc3a399b9907d86e0266052",
         "d15b281fb9127ea53ae97faf2d7dfa00f0dd3e79",
         "a970d64bd00319c12cea4b52630277a3c9db0bef",
-        "99ce99e971a01a635418693305ed0ad6cc98264b"
+        "99ce99e971a01a635418693305ed0ad6cc98264b",
+        "eb6e82985a813bca736a3d6733227d98817bd317",
+        "4b9c1cccf23d34ca64643a72cc7893a138db92f6"
       ],
       "requirements": [
         "rounder:AR-007",
@@ -14523,7 +14525,9 @@
         "Native text-showing operand edits with the actual selected PDF font, Unicode round trip, exact selected-run fingerprints, text matrix advance compensation, and preserved unaffected page operators/resources.",
         "Native note/highlight/underline/strikeout/squiggly/shape annotations, existing annotation content edit/removal and bound page-rectangle selection. Integrated edited preview, retained draft, permission checks, independent copy generation and source-derived output verification.",
         "Reconcile local named/numeric destinations, outlines, action chains, links, retained annotation page identity, and form widget/field references when page assembly changes. Remove omitted targets instead of substituting a different page. Compare reconstructed reference state with reopened output.",
-        "Authored native Android reference regression fixture (nexus_pdf_fixture) without executing it."
+        "Authored native Android reference regression fixture (nexus_pdf_fixture) without executing it.",
+        "Protected PDF reading: parser-originated password challenges and explicit ephemeral password entry, revision continuity when source identity is available, Android 35+ password-aware PdfRenderer, older Android PDFBox read-only fallback with private parser scratch. No stored password or published decrypted copy.",
+        "Added unexecuted synthetic encrypted PDF regression to the existing native PDF fixture: missing and incorrect password rejection, correct-password page rendering, unchanged original encrypted bytes."
       ],
       "regression_sources": [
         "app/src/test/java/com/asterion/nexus/NexusPdfNativeEditsTest.kt",
@@ -14531,7 +14535,8 @@
       ],
       "remaining": [
         "Uncompiled and unqualified against Android/PDFBox, actual font encodings, layout/appearance fidelity, interactive document controls, draft recovery and reopened exported PDFs.",
-        "General arbitrary PDF layout/image/vector edits, nested-form and raster text editing, encrypted/password-entry workflows, font substitution, advanced tagged/XFA/portfolio document fidelity, and full Office editing remain incomplete. Native mapped text runs are not equivalent to general document reconstruction."
+        "General arbitrary PDF layout/image/vector edits, nested-form and raster text editing, encrypted editing and permission-preserving protected-copy publication, font substitution, advanced tagged/XFA/portfolio document fidelity, and full Office editing remain incomplete. Native mapped text runs are not equivalent to general document reconstruction.",
+        "Protected-reader code and fixture are uncompiled and unqualified. Older Android protected-document fallback parses the source into PDFBox memory/private scratch rather than guaranteeing page-only reads. Unsupported security handlers and provider read errors remain explicit. Password entry does not authorize removal of encryption or editing."
       ],
       "status": "partial_source_implementation_unverified"
     },
@@ -14566,7 +14571,7 @@
   ],
   "continuation_non_mmd_connected_systems_20261209": {
     "starting_checkpoint": "5b99beee03af0dbe2bd364943f76a70617588f3d",
-    "candidate": "99ce99e971a01a635418693305ed0ad6cc98264b",
+    "candidate": "4b9c1cccf23d34ca64643a72cc7893a138db92f6",
     "commits": [
       "7ec347e77f118eee4960090ca31b9f26d70001d7",
       "0a66361da5a891f15f8a61480d923126e8a25f81",
@@ -14584,7 +14589,9 @@
       "d15b281fb9127ea53ae97faf2d7dfa00f0dd3e79",
       "a970d64bd00319c12cea4b52630277a3c9db0bef",
       "278bcd063f83703e8a51587e9188b9b16cba86bb",
-      "99ce99e971a01a635418693305ed0ad6cc98264b"
+      "99ce99e971a01a635418693305ed0ad6cc98264b",
+      "eb6e82985a813bca736a3d6733227d98817bd317",
+      "4b9c1cccf23d34ca64643a72cc7893a138db92f6"
     ],
     "prior_source_notes_superseded_in_part": [
       "SAF native-copy-only limitation: streaming fallback and cross-tree path now implemented, not qualified.",
@@ -14595,7 +14602,8 @@
       "Cross-account TeraBox whole-tree copy now implemented through operation-owned stages, exact account-scoped identities and independent readback; not provider-qualified. Cloud/device transfers remain open.",
       "Cross-account single-file non-root restriction corrected; root-bound operation stage now implemented. Mixed cloud/device whole-tree source paths implemented; no provider qualification.",
       "Structural PDF editor now includes mapped native text runs, native annotation operations and local reference repair; arbitrary PDF/Office content and layout completeness not claimed.",
-      "Public book discovery uses independent actual provider continuation and retry; other provider coverage and durable process-death restoration remain open."
+      "Public book discovery uses independent actual provider continuation and retry; other provider coverage and durable process-death restoration remain open.",
+      "Protected PDF reading and password-entry source implemented; encrypted editing and protected-copy output remain open."
     ],
     "source_completion": false,
     "mmd_changed": false,
