@@ -54,6 +54,12 @@ class NexusGltfActivity : Activity() {
     private var mmdFeatures:org.json.JSONObject?=null
     private var morphControls:View?=null
     private var morphWeights=FloatArray(0)
+    private var manualPose:NexusMmdManualPose?=null
+    private var manualWeights=FloatArray(0)
+    private var manualSelected=0
+    private var restoredPoseHash:String?=null
+    private var restoredPoseWeights:FloatArray?=null
+    private var restoredPoseSelection=0
     private var openingGeneration=0
     private var opening:java.util.concurrent.Future<*>?=null
     private lateinit var chooseFolder:Button
@@ -72,7 +78,9 @@ class NexusGltfActivity : Activity() {
             }
             try {
                 val animator=v.animator
-                if(animator!=null && animator.animationCount>animation) {
+                if(manualPose!=null){
+                    animator?.updateBoneMatrices()
+                }else if(animator!=null && animator.animationCount>animation) {
                     val duration=animator.getAnimationDuration(animation)
                     if(playing && previous>0 && duration>0) elapsed=(elapsed+((now-previous).coerceAtLeast(0L)/1e9).toFloat())%duration
                     animator.applyAnimation(animation,elapsed)
@@ -124,6 +132,9 @@ class NexusGltfActivity : Activity() {
         val uri=intent.data?:run{finish();return}
         val name=intent.getStringExtra("title")?:"Model"
         mmdStatic=intent.type in setOf("model/x-pmx","model/x-pmd")||name.lowercase(Locale.ROOT).let{it.endsWith(".pmx")||it.endsWith(".pmd")||it.endsWith(".pmx.zip")||it.endsWith(".pmd.zip")}
+        restoredPoseHash=state?.getString("manualPoseHash")
+        restoredPoseWeights=state?.getFloatArray("manualPoseWeights")
+        restoredPoseSelection=state?.getInt("manualPoseSelection",0)?:0
         restoredAnimation=state?.getInt("animation",0)?:0
         restoredElapsed=(state?.getFloat("elapsed",0f)?:0f).takeIf{it.isFinite()&&it>=0f}?:0f
         playing=state?.getBoolean("playing",true)?:true
@@ -230,7 +241,8 @@ class NexusGltfActivity : Activity() {
         val groups=f.optInt("vertexGroupMorphs")
         val unsupported=f.optInt("unsupportedMorphs")
         val boneMorphs=f.optInt("boneMorphPreviewCount")
-        val morphState=if(morphAdmissionError)"vertex morph admission failed" else "${morph-groups} vertex / $groups pure vertex group morphs / $boneMorphs individual bone morph previews; $unsupported unapplied"
+        val manual=manualPose
+        val morphState=if(morphAdmissionError)"morph admission or application failed" else if(manual!=null)"${manual.count()} simultaneous signed morph controls; ${manual.unapplied()} unapplied" else "${morph-groups} vertex / $groups pure vertex group morphs / $boneMorphs individual bone morph previews; $unsupported unapplied"+(if(f.has("manualPoseUnavailable"))"; exact combined pose exceeds limits" else "")
         return "MMD · $rig · $morphState$clip · MMD constraints, physics and specialist shading not applied"
     }
     private fun showModel(buffer:ByteBuffer) {
@@ -342,7 +354,8 @@ class NexusGltfActivity : Activity() {
         v.transformToUnitCube()
         val animator=v.animator
         val count=animator?.animationCount?:0
-        if(count>0 && animator!=null) {
+        val combined=installManualPose(v)
+        if(!combined&&count>0 && animator!=null) {
             val boneMorphPreview=mmdFeatures?.optInt("boneMorphPreviewCount",0)?.let{it>0}==true
             if(boneMorphPreview)playing=false
             val names=(0 until count).map { i -> animator.getAnimationName(i).takeIf{!it.isNullOrBlank()}?:"Animation ${i+1}" }
@@ -390,8 +403,97 @@ class NexusGltfActivity : Activity() {
             stage.addView(overlay,FrameLayout.LayoutParams(-1,(64*density).toInt(),Gravity.BOTTOM))
             animationControls=overlay;updateChrome()
         }
-        installMorphControls(v)
+        if(!combined)installMorphControls(v)
         if(lifecycleActive)startFrames()
+    }
+    private fun installManualPose(v:ModelViewer):Boolean{
+        val manifest=mmdFeatures?.optJSONObject("manualPose")?:return false
+        if(mmdFeatures?.optJSONObject("motion")!=null)return false
+        try{
+            val pose=NexusMmdManualPose(manifest)
+            val asset=checkNotNull(v.asset)
+            val transform=v.engine.transformManager
+            val instances=IntArray(pose.jointCount()){i->
+                val entities=asset.getEntitiesByName(pose.jointName(i))
+                check(entities.size==1){"Exact authored joint is unavailable"}
+                transform.getInstance(entities[0]).also{check(it!=0){"Joint transform unavailable"}}
+            }
+            check(v.animator!=null){"Skin animator unavailable"}
+            val manager=v.engine.renderableManager
+            val renderables=asset.renderableEntities.map{manager.getInstance(it)}
+                .filter{it!=0&&manager.getMorphTargetCount(it)>0}
+            if(pose.vertexCount()>0)check(renderables.isNotEmpty()&&renderables.all{
+                manager.getMorphTargetCount(it)==pose.vertexCount()
+            }){"Exact vertex target population unavailable"}
+            val restored=restoredPoseWeights
+            manualWeights=if(restoredPoseHash==pose.fingerprint()&&restored!=null&&restored.size==pose.count()&&
+                restored.all{it.isFinite()&&it>=-1f&&it<=1f})restored.clone() else FloatArray(pose.count())
+            manualSelected=if(restoredPoseHash==pose.fingerprint())restoredPoseSelection.coerceIn(0,pose.count()-1)else 0
+            restoredPoseWeights=null;restoredPoseHash=null
+            fun apply(){
+                // Evaluate the complete pose before touching the renderer.
+                val state=pose.evaluate(manualWeights)
+                transform.openLocalTransformTransaction()
+                try{
+                    for(i in instances.indices)transform.setTransform(instances[i],state.matrices()[i])
+                }finally{transform.commitLocalTransformTransaction()}
+                for(instance in renderables)manager.setMorphWeights(instance,state.vertexWeights(),0)
+                v.animator?.updateBoneMatrices()
+            }
+            apply()
+            val panel=LinearLayout(this).apply{
+                orientation=LinearLayout.VERTICAL;setBackgroundColor(0xe5101216.toInt())
+            }
+            val row=LinearLayout(this).apply{orientation=LinearLayout.HORIZONTAL;gravity=Gravity.CENTER_VERTICAL}
+            val select=Spinner(this)
+            select.adapter=ArrayAdapter(this,android.R.layout.simple_spinner_dropdown_item,(0 until pose.count()).map{pose.label(it)})
+            select.setSelection(manualSelected)
+            var changing=false
+            val label=TextView(this).apply{setTextColor(0xffffffff.toInt());gravity=Gravity.CENTER}
+            val slider=SeekBar(this).apply{max=2000;contentDescription="Signed selected morph weight"}
+            fun sync(){
+                changing=true
+                slider.progress=(manualWeights[manualSelected]*1000).toInt()+1000
+                label.text=String.format(Locale.ROOT,"%+.3f",manualWeights[manualSelected])
+                changing=false
+            }
+            select.onItemSelectedListener=object:AdapterView.OnItemSelectedListener{
+                override fun onNothingSelected(parent:AdapterView<*>?){}
+                override fun onItemSelected(parent:AdapterView<*>?,view:View?,position:Int,id:Long){
+                    manualSelected=position;sync()
+                }
+            }
+            fun recover(previous:FloatArray){
+                manualWeights=previous
+                runCatching{apply()}.onFailure{morphAdmissionError=true}
+                morphAdmissionError=true;sync()
+            }
+            slider.setOnSeekBarChangeListener(object:SeekBar.OnSeekBarChangeListener{
+                override fun onStartTrackingTouch(bar:SeekBar){}
+                override fun onStopTrackingTouch(bar:SeekBar){}
+                override fun onProgressChanged(bar:SeekBar,value:Int,fromUser:Boolean){
+                    if(!fromUser||changing)return
+                    val previous=manualWeights.clone()
+                    manualWeights[manualSelected]=(value-1000)/1000f
+                    try{apply();morphAdmissionError=false;sync()}catch(e:Exception){recover(previous)}
+                }
+            })
+            panel.addView(select,LinearLayout.LayoutParams(-1,-2))
+            row.addView(slider,LinearLayout.LayoutParams(0,-2,1f));row.addView(label,LinearLayout.LayoutParams(-2,-2))
+            row.addView(Button(this).apply{text="Reset all";setOnClickListener{
+                val previous=manualWeights.clone();manualWeights.fill(0f)
+                try{apply();morphAdmissionError=false;sync()}catch(e:Exception){recover(previous)}
+            }})
+            panel.addView(row);sync()
+            val dp=resources.displayMetrics.density
+            checkNotNull(renderStage).addView(panel,FrameLayout.LayoutParams(-1,(104*dp).toInt(),Gravity.BOTTOM))
+            morphControls=panel;manualPose=pose;playing=false;updateChrome()
+            return true
+        }catch(e:Exception){
+            manualPose=null;manualWeights=FloatArray(0);morphAdmissionError=true
+            Log.w("NexusGltf","Exact combined morph admission failed",e)
+            return false
+        }
     }
     private fun installMorphControls(v:ModelViewer){
         val names=mmdFeatures?.optJSONArray("vertexMorphNames")?:return
@@ -447,6 +549,7 @@ class NexusGltfActivity : Activity() {
         super.onSaveInstanceState(state)
         state.putInt("animation",animation);state.putFloat("elapsed",elapsed)
         state.putBoolean("playing",playing);state.putBoolean("chrome",chromeVisible)
+        manualPose?.let{state.putString("manualPoseHash",it.fingerprint());state.putFloatArray("manualPoseWeights",manualWeights.clone());state.putInt("manualPoseSelection",manualSelected)}
         resourceTree?.let{state.putString("resourceTree",it.toString())}
         motionUri?.let{state.putString("motionUri",it.toString())}
     }
@@ -464,6 +567,7 @@ class NexusGltfActivity : Activity() {
         viewer=null;renderSurface=null;sky=null;ambient=null
         renderStage?.let{root.removeView(it)};renderStage=null
         seek=null;animationControls=null;morphControls=null;morphWeights=FloatArray(0)
+        manualPose=null;manualWeights=FloatArray(0);manualSelected=0
         renderReady=false;scenePrimed=false;morphAdmissionError=false;previous=0L
         animation=0;elapsed=0f;lastRenderDiagnosticNs=0L;updateChrome()
     }

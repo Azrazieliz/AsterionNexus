@@ -37,6 +37,8 @@ final class NexusMmdPreview {
     private long groupExpansionWork,motionGroupWork;
     private record MotionGroup(Map<Integer,Float> vertices,Map<BoneMorph,Float> bones){}
     private final Map<String,MotionGroup> motionGroups=new HashMap<>();
+    private record NamedMotionGroup(String name,MotionGroup group){}
+    private final ArrayList<NamedMotionGroup> manualGroups=new ArrayList<>();
     private record WeightedMorphTrack(NavigableMap<Integer,NexusMmdMotion.MorphKey> keys,float coefficient){}
     private static float effectiveWeight(List<WeightedMorphTrack> tracks,int frame)throws IOException{
         double weight=0;
@@ -324,7 +326,13 @@ final class NexusMmdPreview {
                 if(vertexLeaves.containsKey(leaf.getKey()))vertexWeights.put(vertexLeaves.get(leaf.getKey()),leaf.getValue());
                 else boneWeights.put(boneLeaves.get(leaf.getKey()),leaf.getValue());
             }
-            if(!boneWeights.isEmpty())motionGroups.put(row.name,new MotionGroup(vertexWeights,boneWeights));
+            if(!boneWeights.isEmpty()){
+                MotionGroup group=new MotionGroup(vertexWeights,boneWeights);
+                motionGroups.put(row.name,group);
+                // Manual controls bind the original declaration, not a possibly
+                // duplicated VMD name. Keep separate authored controls.
+                manualGroups.add(new NamedMotionGroup(row.name,group));
+            }
         }
     }
     private SortedMap<Integer,Float> resolveMotionLeaves(List<PmxMorph> declared,int index,byte[] visit,
@@ -507,7 +515,8 @@ final class NexusMmdPreview {
         for(int i=0;i<n;i++){
             Bone b=bones.get(i);float[] p=b.position.clone();
             if(b.parent>=0){float[] parent=bones.get(b.parent).position;for(int j=0;j<3;j++)p[j]-=parent[j];}
-            JSONObject node=new JSONObject().put("name",b.local).put("translation",array(p));
+            JSONObject node=new JSONObject().put("name",NexusMmdManualPose.nodeName(i))
+                .put("translation",array(p)).put("extras",new JSONObject().put("sourceBoneName",b.local).put("sourceBoneIndex",i));
             if(children[i].length()>0)node.put("children",children[i]);nodes.put(node);
         }
         ByteBuffer jointBytes=ByteBuffer.allocate(joints.length*2).order(ByteOrder.LITTLE_ENDIAN);
@@ -576,6 +585,58 @@ final class NexusMmdPreview {
         Bone bone=bones.get(index);float[] rest=bone.position.clone();
         if(bone.parent>=0){float[] parent=bones.get(bone.parent).position;for(int j=0;j<3;j++)rest[j]-=parent[j];}
         return rest;
+    }
+    /** Exact manual controls use stable indexed leaves and the original PMX
+     * declaration order. The GLB is still a transient render representation;
+     * its individual animation clips are retained for existing consumers.
+     * Unsupported group descendants never enter this manifest. */
+    private JSONObject buildManualPose(JSONArray names)throws Exception{
+        if(boneMorphs.isEmpty())return null;
+        long work=0;
+        TreeSet<Integer> affected=new TreeSet<>();
+        for(BoneMorph leaf:boneMorphs){
+            work+=leaf.offsets.size();
+            if(work>NexusMmdManualPose.MAX_WORK)return null;
+            affected.addAll(leaf.offsets.keySet());
+        }
+        for(NamedMotionGroup entry:manualGroups){
+            work+=entry.group.vertices.size()+entry.group.bones.size();
+            if(work>NexusMmdManualPose.MAX_WORK)return null;
+        }
+        if((long)names.length()+boneMorphs.size()+manualGroups.size()>NexusMmdManualPose.MAX_CONTROLS)return null;
+        JSONArray jointRows=new JSONArray(),leafRows=new JSONArray(),controls=new JSONArray();
+        for(int index:affected){
+            cancelled();
+            jointRows.put(new JSONObject().put("index",index).put("rest",array(restTranslation(index))));
+        }
+        IdentityHashMap<BoneMorph,Integer> leafIds=new IdentityHashMap<>();
+        for(BoneMorph leaf:boneMorphs){
+            cancelled();leafIds.put(leaf,leafRows.length());
+            JSONArray rows=new JSONArray();
+            for(var entry:leaf.offsets.entrySet()){
+                BoneOffset value=entry.getValue();
+                rows.put(new JSONObject().put("joint",entry.getKey()).put("translation",array(value.translation))
+                    .put("rotation",array(value.rotation)));
+            }
+            leafRows.put(rows);
+        }
+        for(int i=0;i<names.length();i++)controls.put(new JSONObject().put("name",names.getString(i))
+            .put("kind","vertex").put("vertices",new JSONArray().put(new JSONArray().put(i).put(1)))
+            .put("bones",new JSONArray()));
+        for(int i=0;i<boneMorphs.size();i++)controls.put(new JSONObject().put("name",boneMorphs.get(i).name)
+            .put("kind","bone").put("vertices",new JSONArray()).put("bones",new JSONArray().put(new JSONArray().put(i).put(1))));
+        for(NamedMotionGroup entry:manualGroups){
+            cancelled();JSONArray vertexRows=new JSONArray(),boneRows=new JSONArray();
+            for(var item:entry.group.vertices.entrySet())vertexRows.put(new JSONArray().put(item.getKey()).put(item.getValue()));
+            // The manifest is deterministic even for identity-keyed leaves.
+            for(BoneMorph leaf:boneMorphs)if(entry.group.bones.containsKey(leaf))
+                boneRows.put(new JSONArray().put(leafIds.get(leaf)).put(entry.group.bones.get(leaf)));
+            controls.put(new JSONObject().put("name",entry.name).put("kind","group").put("vertices",vertexRows).put("bones",boneRows));
+        }
+        JSONObject pose=new JSONObject().put("schema","nexus-mmd-manual-pose/1").put("sourceSha256",digest(input.array()))
+            .put("vertexCount",names.length()).put("joints",jointRows).put("boneLeaves",leafRows).put("controls",controls)
+            .put("unappliedCount",Math.max(0,unsupportedMorphs-boneMorphs.size()-manualGroups.size()));
+        return pose.toString().length()<=2*1024*1024?pose:null;
     }
     /**
      * Actual individual direct bone-morph previews on the admitted linear skin.
@@ -770,7 +831,8 @@ final class NexusMmdPreview {
         JSONArray accessors=new JSONArray().put(accessor(0,0,5126,n,"VEC3").put("min",array(lo)).put("max",array(hi)))
             .put(accessor(0,12,5126,n,"VEC3")).put(accessor(0,24,5126,n,"VEC2"));
         JSONObject attributes=new JSONObject().put("POSITION",0).put("NORMAL",1).put("TEXCOORD_0",2);
-        JSONArray nodes=new JSONArray().put(new JSONObject().put("mesh",0).put("name",name)),sceneNodes=new JSONArray().put(0);
+        JSONArray nodes=new JSONArray().put(new JSONObject().put("mesh",0).put("name","nexus-mmd-mesh")
+            .put("extras",new JSONObject().put("sourceModelName",name))),sceneNodes=new JSONArray().put(0);
         JSONObject skin=buildSkin(binary,views,accessors,attributes,nodes,sceneNodes);
         JSONArray morphNames=new JSONArray(),targets=buildMorphs(binary,views,accessors,morphNames);
         JSONArray glMaterials=new JSONArray(),primitives=new JSONArray(),images=new JSONArray(),glTextures=new JSONArray();
@@ -815,6 +877,11 @@ final class NexusMmdPreview {
             .put("vertexMorphNames",morphNames).put("vertexGroupMorphs",vertexGroups).put("motionBoneGroupCount",motionGroups.size()).put("unsupportedMorphs",unsupportedMorphs)
             .put("physicsApplied",false).put("mmdShadingApplied",false);
         features.put("boneMorphPreviewCount",0);
+        if(motion==null&&skin!=null&&!boneMorphs.isEmpty()){
+            JSONObject pose=buildManualPose(morphNames);
+            if(pose!=null)features.put("manualPose",pose);
+            else features.put("manualPoseUnavailable","Exact manual pose exceeds interactive resource extent");
+        }
         JSONArray animations=motion!=null?new JSONArray().put(buildMotion(motion,skin!=null,morphNames,binary,views,accessors,features)):
             skin!=null?buildBoneMorphClips(binary,views,accessors,features):new JSONArray();
         JSONObject root=new JSONObject().put("asset",new JSONObject().put("version","2.0").put("generator","Nexus MMD rendering representation"))
@@ -828,6 +895,10 @@ final class NexusMmdPreview {
         if(animations.length()>0)root.put("animations",animations);
         if(images.length()>0)root.put("images",images).put("textures",glTextures);
         byte[] json=root.toString().getBytes(StandardCharsets.UTF_8);
+        if(json.length>8*1024*1024&&features.has("manualPose")){
+            features.remove("manualPose");features.put("manualPoseUnavailable","Exact manual pose exceeds GLB metadata extent");
+            json=root.toString().getBytes(StandardCharsets.UTF_8);
+        }
         int aligned=(json.length+3)&~3;
         require(aligned<=8*1024*1024&&28L+aligned+binary.size()<=LIMIT,"Normalized MMD preview exceeds working extent");
         ByteBuffer out=ByteBuffer.allocate(28+aligned+binary.size()).order(ByteOrder.LITTLE_ENDIAN);

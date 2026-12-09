@@ -184,6 +184,30 @@ public class NexusMmdPreviewTest {
             }
         }
     }
+    @Test public void manualPoseComposesAllAuthoredControlsAndRestoresEveryAffectedJoint()throws Exception{
+        byte[] result=NexusMmdPreview.asGlb(pmxGroups(1),null);
+        NexusGltfAdmission.verify(result);
+        JSONObject manifest=NexusMmdPreview.features(ByteBuffer.wrap(result)).getJSONObject("manualPose");
+        NexusMmdManualPose pose=new NexusMmdManualPose(manifest);
+        assertEquals(6,pose.count());assertEquals(3,pose.vertexCount());assertEquals(2,pose.jointCount());
+        assertEquals(0,pose.unapplied());assertEquals("nexus-mmd-bone-0",pose.jointName(0));
+        float[] values={.25f,0,.2f,.25f,.5f,.5f};
+        NexusMmdManualPose.Pose state=pose.evaluate(values);
+        assertArrayEquals(new float[]{.25f,0,.7f},state.vertexWeights(),.00001f);
+        float[] root=state.matrices()[0],child=state.matrices()[1];
+        // Direct bone and mixed-group contributions sum to .75 before
+        // applying the authored 90-degree quaternion, rather than blending matrices.
+        assertEquals(.75f,root[12],.00001f);assertEquals(1.5f,root[13],.00001f);assertEquals(-2.25f,root[14],.00001f);
+        assertEquals(Math.cos(Math.PI*.75/2),root[0],.00001);
+        assertEquals(2f,child[12],.00001f);assertEquals(2f,child[13],.00001f);
+        values[3]=-.5f;values[5]=.5f;
+        root=pose.evaluate(values).matrices()[0];assertEquals(0f,root[12],0f);assertEquals(1f,root[0],0f);
+        state=pose.evaluate(new float[6]);assertArrayEquals(new float[3],state.vertexWeights(),0f);
+        assertEquals(0f,state.matrices()[0][12],0f);assertEquals(0f,state.matrices()[1][12],0f);
+        assertEquals(2f,state.matrices()[1][13],0f);assertEquals(1f,state.matrices()[0][0],0f);
+        manifest.getJSONArray("controls").getJSONObject(5).getJSONArray("bones").getJSONArray(0).put(0,99);
+        try{new NexusMmdManualPose(manifest);fail("Invalid leaf admitted");}catch(java.io.IOException expected){}
+    }
     private static byte[] pmxBoneMorphMotion(){return pmxBoneMorphMotion(false);}
     private static byte[] pmxBoneMorphMotion(boolean mixed){
         ByteBuffer b=ByteBuffer.allocate(1024).order(ByteOrder.LITTLE_ENDIAN);
