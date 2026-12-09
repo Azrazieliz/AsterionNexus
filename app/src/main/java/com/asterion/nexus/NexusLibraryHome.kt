@@ -85,7 +85,6 @@ internal fun NexusLibraryHome(
     onRoute: (String) -> Unit,
     onRead: (Uri, String, String, Int) -> Unit,
     onOpenFolder:(NexusFolderTarget)->Unit,
-    onOpenFile:()->Unit,
     onLibraryRefresh:()->Unit,
     customization:Boolean=false,
     onCloseCustomization:()->Unit={}

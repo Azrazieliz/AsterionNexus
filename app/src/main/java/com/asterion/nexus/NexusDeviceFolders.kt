@@ -29,6 +29,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -113,6 +114,8 @@ internal fun NexusDeviceFolders(
     var names by rememberSaveable{mutableStateOf(emptyList<String>())}
     var error by remember{mutableStateOf("")}
     var refresh by remember{mutableIntStateOf(0)}
+    val folderStates=rememberSaveableStateHolder()
+    var savedFolders by rememberSaveable{mutableStateOf(arrayListOf<String>())}
     var menu by remember{mutableStateOf(false)}
     var previewTree by remember{mutableStateOf<Uri?>(null)}
     val tasks=rememberCoroutineScope()
@@ -161,8 +164,105 @@ internal fun NexusDeviceFolders(
     previewTree?.let{chosen->NexusDevicePreviewDialog(chosen){previewTree=null}}
     Box(modifier.fillMaxSize()){
     Column(Modifier.fillMaxSize().safeDrawingPadding()){
-    if(LocalNexusChromeVisible.current)Row(Modifier.fillMaxWidth().padding(horizontal=8.dp),verticalAlignment=Alignment.CenterVertically){
-        Text(names.lastOrNull()?:"Device folders",Modifier.weight(1f),maxLines=1,overflow=TextOverflow.Ellipsis)
+        if(observationBusy)LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp))
+        if(observationMessage.isNotBlank())Text(observationMessage,color=NexusVisual.muted,fontSize=12.sp,modifier=Modifier.padding(horizontal=10.dp,vertical=4.dp))
+        if(tree==null||history.isEmpty()){
+            if(roots.isNotEmpty())LazyRow(contentPadding=PaddingValues(horizontal=10.dp,vertical=4.dp),
+                horizontalArrangement=Arrangement.spacedBy(8.dp)){
+                items(roots,key={it.toString()}){uri->
+                    Surface(shape=RoundedCornerShape(10.dp),color=NexusVisual.panel,
+                        modifier=Modifier.widthIn(min=110.dp,max=190.dp).combinedClickable(
+                            onClick={select(uri)},onLongClick={select(uri);menu=true})){
+                        Column(Modifier.padding(12.dp)){
+                            NexusActionMark("Folder",NexusVisual.silver,24)
+                            Text(rootName(uri),fontSize=13.sp,maxLines=2,overflow=TextOverflow.Ellipsis)
+                        }
+                    }
+                }
+            }
+            if(error.isNotBlank())Text(error,color=NexusVisual.muted,fontSize=12.sp,modifier=Modifier.padding(10.dp))
+            Box(Modifier.weight(1f).fillMaxWidth()){indexedContent()}
+        }else{
+            val id=history.last()
+            val folderKey=org.json.JSONArray(listOf(treeText,id)).toString()
+            LaunchedEffect(folderKey){
+                val retained=ArrayList(savedFolders.filterNot{it==folderKey}+folderKey)
+                while(retained.size>6)folderStates.removeState(retained.removeAt(0))
+                savedFolders=retained
+            }
+            folderStates.SaveableStateProvider(folderKey){
+            var rows by remember(treeText,id,refresh){mutableStateOf<List<DeviceChild>>(emptyList())}
+            var offset by remember(treeText,id,refresh){mutableIntStateOf(0)}
+            var next by remember(treeText,id,refresh){mutableStateOf(true)}
+            var busy by remember(treeText,id,refresh){mutableStateOf(false)}
+            var problem by remember(treeText,id,refresh){mutableStateOf("")}
+            var columns by rememberSaveable{mutableIntStateOf(3)}
+            var selected by rememberSaveable{mutableStateOf(emptyList<String>())}
+            var selectionQuery by rememberSaveable{mutableStateOf(query)}
+            LaunchedEffect(query){if(selectionQuery!=query){selectionQuery=query;selected=emptyList()}}
+            BackHandler(enabled=selected.isNotEmpty()){selected=emptyList()}
+            var last by remember(treeText,id){mutableIntStateOf(-1)}
+            LaunchedEffect(treeText,id,refresh,offset){
+                if(!next)return@LaunchedEffect
+                busy=true
+                try{
+                    val page=runInterruptible(Dispatchers.IO){children(activity.applicationContext,tree,id,offset)}
+                    val combined=(rows+page.rows).distinctBy{it.id}
+                    next=page.more&&combined.size>rows.size
+                    rows=combined;problem=""
+                }catch(e:CancellationException){throw e}
+                catch(e:Exception){problem=e.message?:"Could not read folder";next=false}
+                finally{busy=false}
+            }
+            // Physical folders retain all actual children; a text query only narrows the view.
+            val shown=rows.filter{row->query.isBlank()||row.name.contains(query.trim(),ignoreCase=true)}
+            LaunchedEffect(last,shown.size,busy,next){
+                if(!busy&&next&&rows.isNotEmpty()&&(shown.isEmpty()||last>=shown.lastIndex-3))offset+=96
+            }
+            fun version(row:DeviceChild)=row.uri.toString()+":"+row.modified+":"+row.size
+            LaunchedEffect(rows,busy,next,problem){
+                selected=NexusFolderSelectionPolicy.retain(selected,rows.filterNot{it.folder}.map(::version),!busy&&!next&&problem.isBlank())
+            }
+            fun toggle(row:DeviceChild){val k=version(row);selected=if(k in selected)selected-k else selected+k}
+
+            if(busy)LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp))
+            if(problem.isNotBlank())Row(verticalAlignment=Alignment.CenterVertically){
+                Text(problem,Modifier.weight(1f).padding(10.dp),fontSize=12.sp)
+                TextButton(onClick={refresh++}){Text("Retry")}
+            }
+            if(selected.isNotEmpty()&&chromeVisible)Row(Modifier.fillMaxWidth().padding(horizontal=8.dp),verticalAlignment=Alignment.CenterVertically){
+                Text("${selected.size} selected",Modifier.weight(1f))
+                NexusFloatingAction("Close","Clear selection"){selected=emptyList()}
+                NexusFloatingAction("Review","Select all loaded files"){selected=shown.filterNot{it.folder}.map(::version)}
+                val item=shown.singleOrNull{selected.size==1&&version(it)==selected.first()}
+                if(item!=null&&!item.folder)NexusFloatingAction("More","File actions"){
+                    NexusFileDetails.show(activity,item.uri,item.mime,item.name)
+                }
+            }
+            Box(Modifier.weight(1f).fillMaxWidth()){
+            key(treeText,id){
+            NexusAdaptiveGallery(shown,columns,{columns=it},Modifier.fillMaxSize(),
+                keyOf={it.uri.toString()+":"+it.modified+":"+it.size},
+                initialRatio={if(it.folder)1.3f else if(it.mime.startsWith("video/"))16f/9f else if(it.mime.startsWith("image/"))1f else 3.8f},
+                onVisible={last=it},
+                contentPadding=PaddingValues(bottom=68.dp),
+                footer={
+                    if(shown.isEmpty()&&!busy&&!next&&problem.isBlank())Text("No matching files",color=NexusVisual.muted,modifier=Modifier.padding(12.dp))
+                    if(next&&!busy)TextButton(onClick={offset+=96},modifier=Modifier.fillMaxWidth()){Text("More files")}
+                }){row,cellSize,onRatio->
+                    DeviceTile(row,version(row) in selected,cellSize,onRatio,onLong={if(!row.folder)toggle(row)},onOpen={
+                        if(row.folder){history=history+row.id;names=names+row.name}
+                        else if(selected.isNotEmpty())toggle(row)
+                        else onOpen(row.uri,row.mime,row.name,-1)
+                    })
+                }
+            }
+
+            }
+            }
+        }
+    }
+    if(LocalNexusChromeVisible.current)NexusFloatingPill(Modifier.align(Alignment.TopEnd).padding(8.dp)){
         Box{
             NexusFloatingAction("Folder","Device folders and path"){menu=true}
             DropdownMenu(expanded=menu,onDismissRequest={menu=false}){
@@ -188,93 +288,6 @@ internal fun NexusDeviceFolders(
             }
         }
     }
-        if(observationBusy)LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp))
-        if(observationMessage.isNotBlank())Text(observationMessage,color=NexusVisual.muted,fontSize=12.sp,modifier=Modifier.padding(horizontal=10.dp,vertical=4.dp))
-        if(tree==null||history.isEmpty()){
-            if(roots.isNotEmpty())LazyRow(contentPadding=PaddingValues(horizontal=10.dp,vertical=4.dp),
-                horizontalArrangement=Arrangement.spacedBy(8.dp)){
-                items(roots,key={it.toString()}){uri->
-                    Surface(shape=RoundedCornerShape(10.dp),color=NexusVisual.panel,
-                        modifier=Modifier.widthIn(min=110.dp,max=190.dp).combinedClickable(
-                            onClick={select(uri)},onLongClick={select(uri);menu=true})){
-                        Column(Modifier.padding(12.dp)){
-                            NexusActionMark("Folder",NexusVisual.silver,24)
-                            Text(rootName(uri),fontSize=13.sp,maxLines=2,overflow=TextOverflow.Ellipsis)
-                        }
-                    }
-                }
-            }
-            if(error.isNotBlank())Text(error,color=NexusVisual.muted,fontSize=12.sp,modifier=Modifier.padding(10.dp))
-            Box(Modifier.weight(1f).fillMaxWidth()){indexedContent()}
-        }else{
-            val id=history.last()
-            var rows by remember(treeText,id,refresh){mutableStateOf<List<DeviceChild>>(emptyList())}
-            var offset by remember(treeText,id,refresh){mutableIntStateOf(0)}
-            var next by remember(treeText,id,refresh){mutableStateOf(true)}
-            var busy by remember(treeText,id,refresh){mutableStateOf(false)}
-            var problem by remember(treeText,id,refresh){mutableStateOf("")}
-            var columns by rememberSaveable{mutableIntStateOf(3)}
-            var selected by rememberSaveable(treeText,id){mutableStateOf(emptyList<String>())}
-            var last by remember(treeText,id){mutableIntStateOf(-1)}
-            LaunchedEffect(treeText,id,refresh,offset){
-                if(!next)return@LaunchedEffect
-                busy=true
-                try{
-                    val page=runInterruptible(Dispatchers.IO){children(activity.applicationContext,tree,id,offset)}
-                    val combined=(rows+page.rows).distinctBy{it.id}
-                    next=page.more&&combined.size>rows.size
-                    rows=combined;problem=""
-                }catch(e:CancellationException){throw e}
-                catch(e:Exception){problem=e.message?:"Could not read folder";next=false}
-                finally{busy=false}
-            }
-            val shown=rows.filter{row->
-                (row.folder||NexusFolderPolicy.visible(category,row.name,row.mime,false)||
-                    category=="Books"&&row.mime=="application/pdf")&&
-                    (query.isBlank()||row.name.contains(query.trim(),ignoreCase=true))
-            }
-            LaunchedEffect(last,shown.size,busy,next){
-                if(!busy&&next&&rows.isNotEmpty()&&(shown.isEmpty()||last>=shown.lastIndex-3))offset+=96
-            }
-            fun toggle(row:DeviceChild){selected=if(row.id in selected)selected-row.id else selected+row.id}
-
-            if(busy)LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp))
-            if(problem.isNotBlank())Row(verticalAlignment=Alignment.CenterVertically){
-                Text(problem,Modifier.weight(1f).padding(10.dp),fontSize=12.sp)
-                TextButton(onClick={refresh++}){Text("Retry")}
-            }
-            if(selected.isNotEmpty()&&chromeVisible)Row(Modifier.fillMaxWidth().padding(horizontal=8.dp),verticalAlignment=Alignment.CenterVertically){
-                Text("${selected.size} selected",Modifier.weight(1f))
-                NexusFloatingAction("Close","Clear selection"){selected=emptyList()}
-                NexusFloatingAction("Review","Select all loaded files"){selected=shown.filterNot{it.folder}.map{it.id}}
-                val item=shown.singleOrNull{selected.size==1&&it.id==selected.first()}
-                if(item!=null&&!item.folder)NexusFloatingAction("More","File actions"){
-                    NexusFileDetails.show(activity,item.uri,item.mime,item.name)
-                }
-            }
-            Box(Modifier.weight(1f).fillMaxWidth()){
-            key(treeText,id){
-            NexusAdaptiveGallery(shown,columns,{columns=it},Modifier.fillMaxSize(),
-                keyOf={it.uri.toString()+":"+it.modified+":"+it.size},
-                initialRatio={if(it.folder)1.3f else if(it.mime.startsWith("video/"))16f/9f else if(it.mime.startsWith("image/"))1f else 3.8f},
-                onVisible={last=it},
-                contentPadding=PaddingValues(bottom=8.dp),
-                footer={
-                    if(shown.isEmpty()&&!busy&&!next&&problem.isBlank())Text("No matching files",color=NexusVisual.muted,modifier=Modifier.padding(12.dp))
-                    if(next&&!busy)TextButton(onClick={offset+=96},modifier=Modifier.fillMaxWidth()){Text("More files")}
-                }){row,cellSize,onRatio->
-                    DeviceTile(row,row.id in selected,cellSize,onRatio,onLong={if(!row.folder)toggle(row)},onOpen={
-                        if(row.folder){selected=emptyList();history=history+row.id;names=names+row.name}
-                        else if(selected.isNotEmpty())toggle(row)
-                        else onOpen(row.uri,row.mime,row.name,-1)
-                    })
-                }
-            }
-
-            }
-        }
-    }
-
     }
 }
 

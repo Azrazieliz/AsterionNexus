@@ -1518,7 +1518,7 @@ private fun NexusUnifiedTransfers(){
     androidx.activity.compose.BackHandler(enabled=filter!="Board"&&issueDetails==null&&pendingRemove==null&&!showCounts){
         filter="Board"
     }
-    val active=remember(entries){entries.filter{it.isDownloading}}
+    val active=remember(entries){entries.filter{NexusDownloadBoardPolicy.isBoardRow(it.isDownloading,it.isStorageStage)}}
     // Source totals count original acquisition, not its storage stage.
     // The detailed list also retains pending storage and recovery actions.
     val acquisitionTotals=totals?.filterKeys{it!="TeraBox"}?.values
@@ -1536,9 +1536,7 @@ private fun NexusUnifiedTransfers(){
     val chromeVisible=LocalNexusChromeVisible.current
     LaunchedEffect(chromeVisible){if(!chromeVisible)transferOptions=false}
     Column(Modifier.fillMaxSize().padding(horizontal=12.dp)){
-        if(chromeVisible)Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
-            Text(if(filter=="Board")"Downloads" else filter,color=C_TEXT,
-                fontWeight=FontWeight.Medium,modifier=Modifier.weight(1f))
+        @Composable fun DownloadOptions(){
             Box{
             NexusFloatingAction("Filter","Download options"){transferOptions=true}
             DropdownMenu(expanded=transferOptions,onDismissRequest={transferOptions=false}){
@@ -1588,7 +1586,7 @@ private fun NexusUnifiedTransfers(){
                 }
             }
         }
-        LazyColumn(modifier=Modifier.weight(1f),contentPadding=PaddingValues(top=6.dp,bottom=8.dp),
+        LazyColumn(modifier=Modifier.weight(1f),contentPadding=PaddingValues(top=6.dp,bottom=68.dp),
             verticalArrangement=Arrangement.spacedBy(9.dp)){
             item(key="download-summary"){
                 Column(verticalArrangement=Arrangement.spacedBy(8.dp)){
@@ -1621,13 +1619,15 @@ private fun NexusUnifiedTransfers(){
                         }
                         Spacer(Modifier.weight(1f))
                         TextButton(onClick={filter="Active"}){Text("Active work")}
-                        TextButton(onClick={filter="All"}){Text("All")}
+                        DownloadOptions()
                     }
                     Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
                         Text(if(filter=="Board")"Downloads in progress" else if(filter=="Active")"Active work" else filter,
                             color=C_TEXT,fontSize=17.sp,fontWeight=FontWeight.Medium,modifier=Modifier.weight(1f))
                         if(filter!="Board")TextButton(onClick={filter="Board"}){Text("Back to board")}
                     }
+                    val pendingStorage=entries.count{it.isStorageStage&&it.state!="DONE"}
+                    if(filter=="Board"&&latestReadOk&&pendingStorage>0)Text(pendingStorage.toString()+" recent storage or recovery records · open Needs action",color=C_MUTED,fontSize=12.sp)
                     val storageStages=visible.count{it.isStorageStage}
                     if(latestReadOk&&storageStages>0)Text("$storageStages storage or recovery records shown",
                         color=C_MUTED,fontSize=12.sp)
@@ -1689,7 +1689,7 @@ private fun NexusUnifiedTransfers(){
                                 color=C_SILVER,trackColor=C_BORDER)
                         }
                         Row(horizontalArrangement=Arrangement.spacedBy(8.dp),
-                            modifier=Modifier.padding(top=10.dp)){
+                            verticalAlignment=Alignment.CenterVertically,modifier=Modifier.padding(top=10.dp)){
                             if(item.state=="DONE"&&!item.savedUri.isNullOrBlank()){
                                 UnifiedButton("Open",latestReadOk){
                                     performDownloadAction("Could not open this downloaded file."){
@@ -1702,17 +1702,24 @@ private fun NexusUnifiedTransfers(){
                             if(item.perform!=null&&!item.actionLabel.isNullOrBlank()){
                                 UnifiedButton(item.actionLabel,latestReadOk){
                                     performDownloadAction("Could not start this download action."){
-                                        item.perform.invoke()
+                                        val current=entries.firstOrNull{it.key==item.key&&it.state==item.state&&it.actionLabel==item.actionLabel}
+                                            val action=current?.perform?:error("Download action changed")
+                                            action.invoke()
                                     }
                                     refresh()
                                 }
                             }
-                            if(item.state in setOf("FAILED","HELD")){
-                                TextButton(onClick={issueDetails=item}){Text("Details")}
-                            }
-                            if(item.remove!=null){
-                                UnifiedButton(if(item.state=="DONE")"Hide" else "Remove",latestReadOk){
-                                    pendingRemove=item
+                            if(item.state in setOf("FAILED","HELD")||item.remove!=null){
+                                var options by remember{mutableStateOf(false)}
+                                Box{
+                                    NexusFloatingAction("More","Download record actions"){options=true}
+                                    DropdownMenu(expanded=options,onDismissRequest={options=false}){
+                                        if(item.state in setOf("FAILED","HELD"))
+                                            DropdownMenuItem(text={Text("Details")},onClick={options=false;issueDetails=item})
+                                        if(item.remove!=null)
+                                            DropdownMenuItem(text={Text(if(item.state=="DONE")"Hide" else "Remove")},enabled=latestReadOk,
+                                                onClick={options=false;pendingRemove=item})
+                                    }
                                 }
                             }
                         }

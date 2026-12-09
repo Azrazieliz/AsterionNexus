@@ -523,7 +523,8 @@ private fun NexusHome(
     var toolGroup by remember{mutableStateOf("")}
     var chromeVisible by remember{mutableStateOf(true)}
     var customizeHome by rememberSaveable { mutableStateOf(false) }
-    var requestedFolder by remember { mutableStateOf<NexusFolderTarget?>(null) }
+    var requestedFolderState by rememberSaveable{mutableStateOf(emptyList<String>())}
+    val requestedFolder=requestedFolderState.takeIf{it.size==2}?.let{NexusFolderTarget(it[0],it[1])}
     var showMigration by remember { mutableStateOf(false) }
     var knowledgeImport by remember { mutableStateOf<String?>(null) }
     var importingKnowledge by remember { mutableStateOf(false) }
@@ -613,8 +614,7 @@ private fun NexusHome(
             "Downloading"->{downloadingContext=choice;onRoute(choice)}
         }
     }
-    // Context actions and direct destinations occupy real edge layout slots
-    // only while visible. They never cover media or system insets.
+    // Close contextual navigation first. Back must not become a chrome toggle.
     androidx.activity.compose.BackHandler{
         when{
             showMore->showMore=false
@@ -798,18 +798,17 @@ private fun NexusHome(
                             else->onRoute(route)
                         }
                     },onRead=onWorkspaceOpen,onOpenFolder={target->
-                        requestedFolder=target
+                        requestedFolderState=listOf(target.scope,target.path)
                         libraryContext="Folders"
-                        // Folder identity already includes the real scope;
-                        // do not switch to a different navigation state key.
+                        // A recent folder retains its actual connected account.
                         onStorage(true,NexusNavigationFrame.folderAccount(effectiveCloudScope,target.scope))
-                    },onOpenFile=onOpenFile,onLibraryRefresh=onLibraryRefresh,
+                    },onLibraryRefresh=onLibraryRefresh,
                     customization=customizeHome,onCloseCustomization={customizeHome=false})
             }else if(cloudContent){
                 Box(Modifier.weight(1f).fillMaxWidth()){
                     NexusCloudMediaPane(category,query,previewEnabled,effectiveCloudScope,onWorkspaceOpen,
                         onCategory=onCategory,onAccount={scope->onStorage(true,scope)},requestedFolder=requestedFolder,
-                        onFolderRequestConsumed={requestedFolder=null},
+                        onFolderRequestConsumed={requestedFolderState=emptyList()},
                         onClearQuery={focus.clearFocus();onShowSearch(false);onQuery("")}){onRoute("CloudConnect")}
                 }
             }else if(section=="Library:RetainedSearch"){
@@ -979,6 +978,7 @@ internal fun NexusActionMark(name:String,tint:Color,diameter:Int,description:Str
             1.8f*u,cap=androidx.compose.ui.graphics.StrokeCap.Round)
         when(name){
             "Organise"->{line(4f,5f,20f,5f);line(4f,12f,20f,12f);line(4f,19f,20f,19f);line(8f,3f,8f,7f);line(16f,10f,16f,14f);line(11f,17f,11f,21f)}
+            "Refresh"->{line(5f,10f,7f,5f);line(7f,5f,15f,3f);line(15f,3f,21f,9f);line(21f,9f,17f,9f);line(21f,9f,21f,5f);line(19f,14f,17f,19f);line(17f,19f,9f,21f);line(9f,21f,3f,15f);line(3f,15f,7f,15f)}
             "Download"->{line(12f,3f,12f,16f);line(6f,10f,12f,16f);line(12f,16f,18f,10f);line(4f,17f,4f,21f);line(4f,21f,20f,21f);line(20f,21f,20f,17f)}
             "Menu"->{for(y in listOf(6f,12f,18f))line(4f,y,20f,y)}
             "Filter"->{line(4f,5f,20f,5f);line(7f,12f,17f,12f);line(10f,19f,14f,19f)}

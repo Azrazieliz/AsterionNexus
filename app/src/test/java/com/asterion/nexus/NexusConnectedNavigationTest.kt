@@ -9,6 +9,12 @@ class NexusConnectedNavigationTest {
         assertEquals("", NexusNavigationFrame.folderAccount("","beta"))
         assertEquals("beta", NexusNavigationFrame.folderAccount("beta","beta"))
     }
+    @Test fun folderSelectionWaitsForCompleteListingAndRejectsChangedVersion() {
+        val selected=listOf("account-a:path:v1","account-b:path:v2")
+        assertEquals(selected,NexusFolderSelectionPolicy.retain(selected,listOf("account-a:path:v1"),false))
+        assertEquals(listOf("account-a:path:v1"),NexusFolderSelectionPolicy.retain(selected,listOf("account-a:path:v1","account-b:path:v3"),true))
+        assertEquals(emptyList<String>(),NexusFolderSelectionPolicy.retain(selected,emptyList(),true))
+    }
     @Test fun boardDoesNotReportPreparationOrPublicationAsDownloads() {
         assertTrue(NexusDownloadBoardPolicy.isBoardRow(true,false))
         assertFalse(NexusDownloadBoardPolicy.isBoardRow(false,false))
