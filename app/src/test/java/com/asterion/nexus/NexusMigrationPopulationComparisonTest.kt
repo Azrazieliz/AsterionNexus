@@ -28,6 +28,19 @@ class NexusMigrationPopulationComparisonTest{
         assertTrue(rows.single{it.getString("id")=="SE001"}.isNull("semanticEquivalence"))
         assertEquals("OF017-11",rows.single{it.getString("membership")=="archive-only"}.getString("id"))
     }
+    @Test fun correctionAndOriginalKeepIndependentContainerAndRecordPointer(){
+        val compare=NexusMigrationPopulationComparison()
+        compare.archive("CH0001-2","original.json","/0","original")
+        compare.archive("CH0001-2","correction.json","/17","owner-correction","correction-file")
+        val rows=mutableListOf<JSONObject>()
+        val report=compare.compare(rows::add)
+        assertEquals(1L,report.getLong("repeatedArchiveIds"))
+        val source=rows.single().getJSONArray("archive")
+        assertEquals("original-zip",source.getJSONObject(0).getString("container"))
+        assertEquals("correction-file",source.getJSONObject(1).getString("container"))
+        assertEquals("/17",source.getJSONObject(1).getString("pointer"))
+        assertTrue(rows.single().isNull("semanticEquivalence"))
+    }
     @Test fun declaredPointerAndPopulationCountAreUsed(){
         val manifest=JSONObject().put("role","original").put("populations",JSONArray().put(
             JSONObject().put("kind","array").put("pointer","/a~1b").put("idField","id").put("count",1)))

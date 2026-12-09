@@ -44,6 +44,8 @@ class NexusNativeMigrationActivity:ComponentActivity(){
         var message by remember{mutableStateOf("")}
         var status by remember{mutableStateOf<JSONObject?>(null)}
         var comparison by remember{mutableStateOf<JSONObject?>(null)}
+        var auditMember by remember{mutableStateOf("")}
+        val auditCorrections=remember{mutableStateMapOf<String,Uri>()}
         fun run(action:suspend(CancellationSignal)->Unit){
             if(busy)return
             busy=true;message=""
@@ -73,7 +75,7 @@ class NexusNativeMigrationActivity:ComponentActivity(){
                 val loaded=withContext(Dispatchers.IO){
                     NexusNativeMigration.parse(NexusNativeMigration.readText(applicationContext,uri,signal))
                 }
-                grant=loaded;authorized=false;status=null;member="";comparison=null
+                grant=loaded;authorized=false;status=null;member="";comparison=null;auditMember="";auditCorrections.clear()
                 runCatching{withContext(Dispatchers.IO){NexusMigrationSourceAudit.latest(applicationContext,loaded)}}.onSuccess{comparison=it}
             }
         }
@@ -89,6 +91,9 @@ class NexusNativeMigrationActivity:ComponentActivity(){
             if(uri!=null){key=uri;authorized=false;status=null}
         }
         val archivePicker=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()){uri->if(uri!=null){archive=uri;comparison=null}}
+        val auditCorrectionPicker=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()){uri->
+            if(uri!=null&&auditMember.isNotBlank()){auditCorrections[auditMember]=uri;comparison=null}
+        }
         val correctionPicker=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()){uri->
             val selected=member
             if(uri!=null&&selected.isNotBlank())operation{f,g,k,s->NexusNativeMigration.retainCorrection(applicationContext,f,g,k,selected,uri,s)}
@@ -125,20 +130,37 @@ class NexusNativeMigrationActivity:ComponentActivity(){
             Button(enabled=!busy,onClick={keyPicker.launch(arrayOf("*/*"))}){Text(if(key==null)"Select owner signing key" else "Change selected signing key")}
             Button(enabled=!busy,onClick={archivePicker.launch(arrayOf("*/*"))}){Text(if(archive==null)"Select original Fusion ZIP" else "Change selected Fusion ZIP")}
             Text("Independent source reconciliation",style=MaterialTheme.typography.titleMedium)
-            Text("Read the exact original ZIP and installed Fusion/Knowledge databases without writing to either. Keep identity differences and raw typed records, not an inferred canonical merge.")
+            Text("Read the exact original ZIP, separately selected corrections and installed Fusion/Knowledge databases without writing to any source. Keep identity differences and raw typed records, not an inferred canonical merge.")
+            val auditNames=grant?.let{NexusMigrationSourceAudit.correctionNames(it)}.orEmpty()
+            if(auditNames.isNotEmpty()){
+                Text("Declared separate corrections")
+                for(name in auditNames){
+                    Row{
+                        RadioButton(selected=auditMember==name,enabled=!busy,onClick={auditMember=name})
+                        Column(Modifier.padding(top=12.dp).weight(1f)){
+                            Text(name)
+                            Text(if(auditCorrections.containsKey(name))"Selected for verification" else "Reuse verified prior capture if present",style=MaterialTheme.typography.bodySmall)
+                        }
+                    }
+                }
+                OutlinedButton(enabled=!busy&&auditMember in auditNames,onClick={auditCorrectionPicker.launch(arrayOf("application/json","text/plain","*/*"))}){
+                    Text("Select exact correction for comparison")
+                }
+            }
             OutlinedButton(enabled=!busy&&grant!=null&&archive!=null,onClick={
                 val admitted=grant?:return@OutlinedButton
                 val source=archive?:return@OutlinedButton
+                val corrections=auditCorrections.toMap()
                 run{signal->
-                    comparison=withContext(Dispatchers.IO){NexusMigrationSourceAudit.capture(applicationContext,admitted,source,signal)}
+                    comparison=withContext(Dispatchers.IO){NexusMigrationSourceAudit.capture(applicationContext,admitted,source,signal,corrections)}
                     message="Independent source evidence retained; native K07 authority remains unchanged."
                 }
             }){Text("Capture and compare independent source populations")}
             comparison?.let{result->
                 Text("Evidence capture: "+result.getString("captureId"))
-                Text("Archive records: "+result.getLong("archivePopulationRows")+" · exact installed typed records: "+result.getLong("installedRecords"))
+                Text("Original ZIP records: "+result.getLong("archivePopulationRows")+" · separate correction records: "+result.optLong("correctionPopulationRows")+" · exact installed typed records: "+result.getLong("installedRecords"))
                 val counts=result.getJSONObject("identityComparison")
-                Text("Archive-only IDs: "+counts.getLong("archiveOnly")+" · installed-only IDs: "+counts.getLong("installedOnly")+" · in both: "+counts.getLong("both"))
+                Text("Declared source-only IDs: "+counts.getLong("archiveOnly")+" · installed-only IDs: "+counts.getLong("installedOnly")+" · in both: "+counts.getLong("both"))
                 Text("Fusion-only IDs: "+counts.getLong("fusionOnly")+" · ImportedKnowledge-only IDs: "+counts.getLong("knowledgeOnly"))
                 Text("Separate correction files pending: "+result.getJSONArray("uninspectedCorrectionFiles").length())
                 Text("Historical structural comparison only. Revalidate exact source revisions and semantic fields before any cutover.")

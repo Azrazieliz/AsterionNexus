@@ -10,13 +10,17 @@ internal class NexusMigrationPopulationComparison {
                                 val fusion:MutableList<JSONObject> = ArrayList(),
                                 val knowledge:MutableList<JSONObject> = ArrayList())
     private val values=java.util.TreeMap<String,Presence>()
+    private var memberships=0L
+    private fun admit(){require(++memberships<=2_000_000L){"Identity membership comparison exceeds working budget"}}
     private fun entry(id:String):Presence {
         require(id.isNotBlank()&&id.length<=4096&&!id.contains('\u0000')){"Invalid exact source identity"}
         if(!values.containsKey(id))require(values.size<250_000){"Identity comparison exceeds working budget"}
         return values.getOrPut(id){Presence()}
     }
-    fun archive(id:String,member:String,pointer:String,role:String){
-        entry(id).archive.add(JSONObject().put("member",member).put("pointer",pointer).put("role",role))
+    fun archive(id:String,member:String,pointer:String,role:String,container:String="original-zip"){
+        require(container in setOf("original-zip","correction-file"))
+        admit()
+        entry(id).archive.add(JSONObject().put("member",member).put("pointer",pointer).put("role",role).put("container",container))
     }
     fun installed(record:JSONObject){
         if(record.optString("kind")!="row")return
@@ -35,6 +39,7 @@ internal class NexusMigrationPopulationComparison {
         require(value.getString("type")=="text"&&!value.optBoolean("chunked")){"Installed primary identity is not exact text"}
         val id=value.getString("value")
         val row=JSONObject().put("table",table).put("ordinal",record.getLong("tableOrdinal")).put("key",record.getJSONArray("key"))
+        admit()
         when(record.getString("source")){
             "Fusion"->entry(id).fusion.add(row)
             "ImportedKnowledge"->entry(id).knowledge.add(row)
