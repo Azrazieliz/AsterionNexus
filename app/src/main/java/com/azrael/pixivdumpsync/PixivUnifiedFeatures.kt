@@ -288,20 +288,22 @@ internal object PixivUnifiedFeatures {
             state.text="Loading artist artwork"
             task=artistPreviews.submit{
                 val result=runCatching{
-                    val retained=AppDb(app).use{db->ArtworkPreviewCodec.decode(db.artist(artist.userId)?.previewJson)}
+                    check(SessionStore.verifiedAccount(app)==artist.pixivAccount){"Pixiv account changed"}
+                    val retained=AppDb(app,artist.pixivAccount).use{db->ArtworkPreviewCodec.decode(db.artist(artist.userId)?.previewJson)}
                         .filter{it.userId==artist.userId}
                     if(!ArtworkPreviewCodec.needsThumbnailRecovery(retained))return@runCatching retained to false
                     val cookie=SessionStore.cookie(app)
                     val found=PixivApi(app).userArtworkSnapshot(artist.userId,5,true)
                     check(SessionStore.cookie(app)==cookie){"Pixiv account changed"}
                     val actual=found.previews.filter{it.userId==artist.userId&&!it.thumbnailUrl.isNullOrBlank()}
-                    if(actual.isNotEmpty())AppDb(app).use{
+                    if(actual.isNotEmpty())AppDb(app,artist.pixivAccount).use{
                         it.updateArtistPresentation(artist.userId,previewJson=ArtworkPreviewCodec.encode(actual))
                     }
                     actual to found.ids.isEmpty()
                 }
                 p.post{
-                    if(token!=generation||!p.isAttachedToWindow||a.isDestroyed)return@post
+                    if(token!=generation||!p.isAttachedToWindow||a.isDestroyed||
+                        SessionStore.verifiedAccount(app)!=artist.pixivAccount)return@post
                     result.onSuccess{(items,empty)->
                         if(items.isNotEmpty())display(items)
                         state.text=when{
@@ -419,7 +421,7 @@ internal object PixivUnifiedFeatures {
                 .setNegativeButton("Cancel",null)
                 .setPositiveButton("Remove"){_,_->
                     AsterionAccountPanels.pixivWrite(a,p,refresh){ctx->
-                        AppDb(ctx).use{it.removeArtist(artist.userId)}
+                        AppDb(ctx,artist.pixivAccount).use{it.removeArtist(artist.userId)}
                     }
                 }.show()
         },LinearLayout.LayoutParams(0,-2,1f).apply{leftMargin=ui.px(a,6)})

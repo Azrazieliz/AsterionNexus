@@ -20,6 +20,7 @@ object SyncControl {
     private val lock = Any()
 
     @Volatile private var active = false
+    private var accountScope:String?=null
     @Volatile private var paused = false
     @Volatile private var stopRequested = false
     @Volatile private var pendingLive = false
@@ -28,16 +29,18 @@ object SyncControl {
 
     fun tryStart(
         newMode: SyncMode,
-        queueLiveIfBusy: Boolean = true
+        queueLiveIfBusy: Boolean = true,
+        scope:String?=null
     ): Boolean = synchronized(lock) {
         if (active) {
-            if (queueLiveIfBusy && newMode == SyncMode.LIVE && !stopRequested) {
+            if (queueLiveIfBusy && newMode == SyncMode.LIVE && !stopRequested && scope==accountScope) {
                 pendingLive = true
             }
             return@synchronized false
         }
 
         active = true
+        accountScope=scope
         paused = false
         stopRequested = false
         mode = newMode
@@ -87,6 +90,7 @@ object SyncControl {
                 pendingLive = false
                 mode = null
                 active = false
+                accountScope=null
                 false
             }
         }
@@ -134,6 +138,7 @@ object SyncControl {
         pendingLive = false
         mode = null
         active = false
+        accountScope=null
     }
 
     fun snapshot(): Snapshot = Snapshot(

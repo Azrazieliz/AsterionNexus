@@ -92,6 +92,7 @@ class XPhotoQueue(private val context:Context):SQLiteOpenHelper(context,"asterio
         db.execSQL("CREATE INDEX IF NOT EXISTS following_receipts_account ON following_receipts(account,created_at DESC)")
     }
     fun addSource(value:String):Boolean=addSource(value,true)
+    fun addPausedSource(value:String):Boolean=addSource(value,false)
 
     private fun addSource(value:String,activate:Boolean):Boolean {
         val profile=XProfileUrlPolicy.parse(value)?:return false

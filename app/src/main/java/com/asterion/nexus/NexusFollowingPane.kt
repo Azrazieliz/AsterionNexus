@@ -58,7 +58,7 @@ internal fun NexusFollowingPane(area:String,onManageSpecialist:((String)->Unit)?
     var query by remember{mutableStateOf("")}
     data class Subscription(val key:String,val title:String,val detail:String,val provider:String,val live:Boolean?,
         val toggle:((Boolean)->Unit)?=null,val backfill:(()->Unit)?=null,val directoryVisible:Boolean=true,
-        val artist:ArtistRecord?=null,val xSource:XSourceRecord?=null)
+        val artist:ArtistRecord?=null,val xSource:XSourceRecord?=null,val legacyArtist:ArtistRecord?=null)
     var rows by remember{mutableStateOf<List<Subscription>>(emptyList())}
     var selectedKey by rememberSaveable{mutableStateOf<String?>(null)}
     val selected=rows.firstOrNull{it.key==selectedKey}
@@ -74,21 +74,27 @@ internal fun NexusFollowingPane(area:String,onManageSpecialist:((String)->Unit)?
             finally{busy=false}
         }
     }
-    fun pixivSync(mode:SyncMode,id:String?=null){
+    fun pixivSync(mode:SyncMode,id:String?=null,expectedOwner:String?=SessionStore.verifiedAccount(a)){
         check(AppPower.enabled(a)){"Resume downloads first"}
-        check(SessionStore.isLoggedIn(a)){"Connect your Pixiv account first"}
+        check(expectedOwner!=null&&SessionStore.verifiedAccount(a)==expectedOwner){"Reconnect the original Pixiv account first"}
         val intent=Intent(a,SyncForegroundService::class.java).setAction(SyncForegroundService.ACTION_START)
+            .putExtra(SyncForegroundService.EXTRA_PIXIV_ACCOUNT,expectedOwner)
             .putExtra(SyncForegroundService.EXTRA_MODE,mode.name)
             .putExtra(SyncForegroundService.EXTRA_SELECTED_ONLY,id==null)
         if(id!=null)intent.putExtra(SyncForegroundService.EXTRA_TARGET_ARTIST_ID,id)
         a.startForegroundService(intent)
     }
     fun read(provider:String):List<Subscription> = when(provider){
-        "ARTWORK"->AppDb(a).use{it.listArtists()}.map{artist->
-            Subscription("pixiv:"+artist.userId,artist.label?:("Artist "+artist.userId),
-                artist.lastError?:artist.archiveStatus,provider,artist.selected&&artist.liveEnabled,
-                {enabled->AppDb(a).use{db->db.setArtistSelected(artist.userId,enabled);db.setArtistLiveEnabled(artist.userId,enabled)};if(enabled)Scheduler.ensure(a)},
-                {pixivSync(SyncMode.BACKFILL,artist.userId)},artist=artist)
+        "ARTWORK"->AppDb(a).use{db->
+            db.listArtists().map{artist->
+                Subscription("pixiv:"+artist.pixivAccount+":"+artist.userId,artist.label?:("Artist "+artist.userId),
+                    artist.lastError?:artist.archiveStatus,provider,artist.selected&&artist.liveEnabled,
+                    {enabled->AppDb(a,artist.pixivAccount).use{it.setArtistSync(artist.userId,enabled)};if(enabled)Scheduler.ensure(a)},
+                    {pixivSync(SyncMode.BACKFILL,artist.userId,artist.pixivAccount)},artist=artist)
+            }+db.legacyUnassignedArtists().map{artist->
+                Subscription("pixiv:legacy:"+artist.userId,artist.label?:("Artist "+artist.userId),
+                    "Retained legacy subscription · account not established",provider,null,legacyArtist=artist)
+            }
         }
         "X"->XPhotoQueue(a).use{it.allSources()}.map{source->
             Subscription("x:"+source.url,"@"+source.handle,source.error?:source.state,provider,source.enabled&&source.liveEnabled,
@@ -204,13 +210,13 @@ internal fun NexusFollowingPane(area:String,onManageSpecialist:((String)->Unit)?
                 Column(Modifier.fillMaxWidth().padding(vertical=10.dp,horizontal=6.dp)){
                     Column(Modifier.fillMaxWidth().clickable{selectedKey=row.key}.padding(vertical=3.dp)){
                         Text(row.title,color=NexusVisual.text,maxLines=2,overflow=TextOverflow.Ellipsis)
-                        Text(if(row.provider=="PERFORMERS")row.detail else providers[row.provider]?:row.provider,
+                        Text(if(row.provider=="PERFORMERS"||row.legacyArtist!=null)row.detail else providers[row.provider]?:row.provider,
                             color=NexusVisual.muted,style=MaterialTheme.typography.bodySmall)
                         if(row.live!=null)Text(if(row.live)"Following · automatic sync" else "Following · sync paused",
                             color=NexusVisual.muted,style=MaterialTheme.typography.bodySmall)
                     }
                     row.artist?.let{artist->
-                        key(artist.userId,artist.previewJson){
+                        key(artist.pixivAccount,artist.userId,artist.previewJson){
                             AndroidView(factory={context->LinearLayout(context).apply{
                                 orientation=LinearLayout.VERTICAL
                                 PixivUnifiedFeatures.artworkStrip(a,this,artist)
@@ -271,6 +277,13 @@ internal fun NexusFollowingPane(area:String,onManageSpecialist:((String)->Unit)?
             text={Column(verticalArrangement=Arrangement.spacedBy(8.dp)){
                 Text(providers[row.provider]?:row.provider,color=NexusVisual.muted)
                 if(row.detail.isNotBlank())Text(row.detail)
+                row.legacyArtist?.let{legacy->
+                    Text("Attach this retained subscription to the connected Pixiv account. Sync remains paused.")
+                    TextButton(enabled=!busy&&SessionStore.verifiedAccount(a)!=null,onClick={
+                        val owner=SessionStore.verifiedAccount(a)
+                        selectedKey=null;runAction{AppDb(a,owner).use{it.adoptLegacyArtist(legacy.userId)}}
+                    }){Text("Attach to connected account")}
+                }
                 if(row.toggle!=null&&row.live!=null)Row(verticalAlignment=Alignment.CenterVertically){
                     Text("Automatic live sync",modifier=Modifier.weight(1f))
                     Switch(checked=row.live,enabled=!busy,onCheckedChange={enabled->runAction{row.toggle.invoke(enabled)}})
@@ -304,12 +317,10 @@ internal fun NexusFollowingPane(area:String,onManageSpecialist:((String)->Unit)?
                 add=false
                 if(provider !in setOf("ARTWORK","X","COMICS"))manage(provider)
                 else runAction{
-                    check(AppPower.enabled(a)){"Resume downloads first"}
-                    check(NexusCloudPublication.canPublish(a)){"Connect TeraBox first"}
                     when(provider){
-                        "ARTWORK"->{val ids=InputParser.parseUserIds(value);require(ids.isNotEmpty()){"Enter a valid artist ID"};AppDb(a).use{db->ids.forEach{db.addArtist(it)}}}
-                        "X"->{val url=if(value.startsWith("@"))"https://x.com/"+value.drop(1) else if(value.matches(Regex("[A-Za-z0-9_]{1,15}")))"https://x.com/"+value else value;check(XPhotoQueue(a).use{it.addSource(url)}){"Invalid or already followed account"};XPhotoScheduler.ensure(a)}
-                        else->{require(SourceIndexParser.safe(value)&&!ChapterScraper.isSingleChapter(value)){"Select the complete series"};val title=android.net.Uri.parse(value).lastPathSegment.orEmpty().replace('-',' ').ifBlank{"Comic"};check(ChapterQueue(a).use{it.enqueue(value,title)}){"Already followed"};ChapterArchives.start(a)}
+                        "ARTWORK"->{val ids=InputParser.parseUserIds(value);require(ids.isNotEmpty()){"Enter a valid artist ID"};AppDb(a).use{db->ids.forEach{db.addArtist(it,activate=false)}}}
+                        "X"->{val url=if(value.startsWith("@"))"https://x.com/"+value.drop(1) else if(value.matches(Regex("[A-Za-z0-9_]{1,15}")))"https://x.com/"+value else value;check(XPhotoQueue(a).use{it.addPausedSource(url)}){"Invalid or already followed account"}}
+                        else->{check(AppPower.enabled(a)){"Resume downloads first"};check(NexusCloudPublication.canPublish(a)){"Connect TeraBox first"};require(SourceIndexParser.safe(value)&&!ChapterScraper.isSingleChapter(value)){"Select the complete series"};val title=android.net.Uri.parse(value).lastPathSegment.orEmpty().replace('-',' ').ifBlank{"Comic"};check(ChapterQueue(a).use{it.enqueue(value,title)}){"Already followed"};ChapterArchives.start(a)}
                     }
                 }
             }){Text(if(addProvider in setOf("ARTWORK","X","COMICS"))"Follow" else "Continue")}},

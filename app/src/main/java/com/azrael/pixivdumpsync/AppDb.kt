@@ -16,7 +16,8 @@ data class ArtistRecord(
     val archiveStatus: String,
     val knownTotal: Int,
     val lastSyncAt: Long?,
-    val lastError: String?
+    val lastError: String?,
+    val pixivAccount: String = ""
 )
 
 data class ArtistProgress(
@@ -29,7 +30,8 @@ data class ArtistProgress(
         get() = (knownTotal - done - skipped).coerceAtLeast(0)
 }
 
-class AppDb(context: Context) : SQLiteOpenHelper(context.applicationContext, "pixivdump.db", null, 6) {
+class AppDb @JvmOverloads constructor(context: Context, private val pinnedAccount:String?=null) :
+    SQLiteOpenHelper(context.applicationContext, "pixivdump.db", null, 7) {
     private val signalContext=context.applicationContext
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL("""CREATE TABLE artists(
@@ -65,6 +67,7 @@ class AppDb(context: Context) : SQLiteOpenHelper(context.applicationContext, "pi
             )""".trimIndent())
         createPublicationAuthorization(db)
         createFollowingImport(db)
+        createAccountArtists(db)
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
@@ -90,6 +93,73 @@ class AppDb(context: Context) : SQLiteOpenHelper(context.applicationContext, "pi
         }
         if(oldVersion<5)createPublicationAuthorization(db)
         if(oldVersion<6)createFollowingImport(db)
+        if(oldVersion<7){
+            createAccountArtists(db)
+            // Observed account membership is recoverable from exact import
+            // receipts. Global historical flags/cursors are NOT transferable.
+            db.execSQL("""INSERT OR IGNORE INTO pixiv_account_artists(owner,user_id,label,selected,live_enabled)
+                SELECT r.owner,a.user_id,a.label,0,0 FROM pixiv_follow_seen s
+                JOIN pixiv_follow_runs r ON r.run_id=s.run_id JOIN artists a ON a.user_id=s.user_id
+                WHERE r.owner<>'' AND a.enabled=1 AND NOT EXISTS(
+                    SELECT 1 FROM removed_sources m WHERE m.creator=a.user_id AND m.pixiv_account=r.owner)""")
+            db.execSQL("""INSERT OR IGNORE INTO pixiv_account_artists(owner,user_id,label,selected,live_enabled)
+                SELECT g.pixiv_account,a.user_id,a.label,0,0 FROM publication_grants g
+                JOIN artists a ON a.user_id=g.creator WHERE g.pixiv_account<>'' AND a.enabled=1
+                AND g.origin IN ('LIVE','SELECTED_LIVE','BACKFILL','SELECTED_BACKFILL') AND NOT EXISTS(
+                    SELECT 1 FROM removed_sources m WHERE m.creator=a.user_id AND m.pixiv_account=g.pixiv_account)""")
+            // Legacy bookmark flags and unattributed artists remain intact as
+            // historical data; neither authorizes a different account.
+        }
+    }
+    private fun createAccountArtists(db:SQLiteDatabase){
+        db.execSQL("""CREATE TABLE IF NOT EXISTS pixiv_account_artists(
+            owner TEXT NOT NULL,user_id TEXT NOT NULL,label TEXT,avatar_url TEXT,preview_json TEXT,
+            enabled INTEGER NOT NULL DEFAULT 1,selected INTEGER NOT NULL DEFAULT 0,live_enabled INTEGER NOT NULL DEFAULT 0,
+            live_cursor TEXT,archive_status TEXT NOT NULL DEFAULT 'NOT_STARTED',known_total INTEGER NOT NULL DEFAULT 0,
+            last_sync_at INTEGER,last_error TEXT,PRIMARY KEY(owner,user_id)) WITHOUT ROWID""")
+        db.execSQL("CREATE INDEX IF NOT EXISTS pixiv_account_artist_identity ON pixiv_account_artists(user_id)")
+        db.execSQL("""CREATE TABLE IF NOT EXISTS pixiv_account_bookmarks(
+            owner TEXT NOT NULL,illust_id TEXT NOT NULL,marked INTEGER NOT NULL,updated INTEGER NOT NULL,
+            PRIMARY KEY(owner,illust_id)) WITHOUT ROWID""")
+    }
+    private val artistOwner:String by lazy { pinnedAccount?:currentPixivAccount() }
+    private fun requireCurrentOwner(owner:String=artistOwner){
+        check(owner.isNotBlank()&&currentPixivAccount()==owner&&
+            SessionStore.isLoggedIn(signalContext)&&SessionStore.pixivUserIdFromCookie(signalContext)==owner){
+            "Connect or restore the exact Pixiv account first"
+        }
+    }
+    private fun updateArtistRow(values:ContentValues,userId:String){
+        if(artistOwner.isNotBlank())writableDatabase.update("pixiv_account_artists",values,
+            "owner=? AND user_id=?",arrayOf(artistOwner,userId))
+    }
+    fun setArtistSync(userId:String,enabled:Boolean){
+        val db=writableDatabase;db.beginTransactionNonExclusive()
+        try{
+            requireCurrentOwner()
+            check(db.update("pixiv_account_artists",ContentValues().apply{
+                put("selected",if(enabled)1 else 0);put("live_enabled",if(enabled)1 else 0)
+            },"owner=? AND user_id=?",arrayOf(artistOwner,userId))==1){"Artist is not followed by this account"}
+            db.setTransactionSuccessful()
+        }finally{db.endTransaction()}
+    }
+    /** Unattributed legacy rows are retained separately, not silently bound
+     * to whichever account happens to log in after upgrade. */
+    fun legacyUnassignedArtists():List<ArtistRecord> = readArtists(
+        "SELECT user_id,label,NULL,NULL,0,0,NULL,archive_status,known_total,last_sync_at,last_error,'' FROM artists a "+
+        "WHERE enabled=1 AND NOT EXISTS(SELECT 1 FROM pixiv_account_artists p WHERE p.user_id=a.user_id) "+
+        "ORDER BY COALESCE(label,user_id) COLLATE NOCASE,user_id",emptyArray())
+    fun adoptLegacyArtist(userId:String){
+        val db=writableDatabase;db.beginTransactionNonExclusive()
+        try{
+            requireCurrentOwner()
+            val label=db.rawQuery("SELECT label FROM artists a WHERE user_id=? AND enabled=1 AND NOT EXISTS("+
+                "SELECT 1 FROM pixiv_account_artists p WHERE p.user_id=a.user_id)",arrayOf(userId)).use{
+                check(it.moveToFirst()){"Legacy subscription is no longer unassigned"};it.getString(0)
+            }
+            addArtist(userId,label=label,activate=false)
+            db.setTransactionSuccessful()
+        }finally{db.endTransaction()}
     }
     private fun createFollowingImport(db:SQLiteDatabase){
         db.execSQL("""CREATE TABLE IF NOT EXISTS pixiv_follow_runs(
@@ -125,6 +195,7 @@ class AppDb(context: Context) : SQLiteOpenHelper(context.applicationContext, "pi
         val db=writableDatabase
         db.beginTransactionNonExclusive()
         try{
+            requireCurrentOwner(owner)
             val retained=db.rawQuery("SELECT run_id FROM pixiv_follow_runs WHERE owner=? AND state='active' ORDER BY updated DESC LIMIT 1",arrayOf(owner))
                 .use{if(it.moveToFirst())it.getString(0)else null}
             val id=retained?:java.util.UUID.randomUUID().toString().also{
@@ -148,11 +219,16 @@ class AppDb(context: Context) : SQLiteOpenHelper(context.applicationContext, "pi
         val removed=db.rawQuery("SELECT 1 FROM removed_sources WHERE creator=? AND pixiv_account=?",arrayOf(artist.userId,owner)).use{it.moveToFirst()}
         if(removed)return false
         val preview=artist.previews.takeIf{it.isNotEmpty()}?.let(ArtworkPreviewCodec::encode)
-        val inserted=db.insertWithOnConflict("artists",null,ContentValues().apply{
-            put("user_id",artist.userId);put("label",artist.name);put("avatar_url",artist.imageUrl)
-            put("preview_json",preview);put("enabled",1);put("selected",0);put("live_enabled",0)
+        requireCurrentOwner(owner)
+        val inserted=db.insertWithOnConflict("pixiv_account_artists",null,ContentValues().apply{
+            put("owner",owner);put("user_id",artist.userId);put("enabled",1);put("selected",0);put("live_enabled",0)
         },SQLiteDatabase.CONFLICT_IGNORE)>=0
-        updateArtistIdentity(artist.userId,artist.name,avatarUrl=artist.imageUrl,previewJson=preview)
+        val presentation=ContentValues().apply{
+            if(artist.name.isNotBlank())put("label",artist.name)
+            if(!artist.imageUrl.isNullOrBlank())put("avatar_url",artist.imageUrl)
+            if(!preview.isNullOrBlank())put("preview_json",preview)
+        }
+        if(presentation.size()>0)db.update("pixiv_account_artists",presentation,"owner=? AND user_id=?",arrayOf(owner,artist.userId))
         return inserted
     }
 
@@ -161,6 +237,7 @@ class AppDb(context: Context) : SQLiteOpenHelper(context.applicationContext, "pi
         db.beginTransactionNonExclusive()
         try{
             guard()
+            requireCurrentOwner(run.owner)
             check(followRun(db,run.id)==run&&run.state=="active"){"Following import checkpoint changed"}
             val total=if(run.total>=0)run.total else page.total
             if(run.total>=0&&page.total>=0&&run.total!=page.total)
@@ -228,15 +305,16 @@ class AppDb(context: Context) : SQLiteOpenHelper(context.applicationContext, "pi
         if(!AppPower.enabled(signalContext))return false
         val account=currentPixivAccount()
         val authorized=grant.pixivAccount.isNotBlank()&&account==grant.pixivAccount&&
-            setting("authorized",if(SessionStore.isLoggedIn(signalContext))"1" else "0")=="1"
-        val artist=readableDatabase.rawQuery("SELECT selected,live_enabled FROM artists WHERE user_id=? AND enabled=1",arrayOf(grant.creator)).use{
+            setting("authorized",if(SessionStore.isLoggedIn(signalContext))"1" else "0")=="1"&&
+            SessionStore.isLoggedIn(signalContext)&&SessionStore.pixivUserIdFromCookie(signalContext)==account
+        val artist=readableDatabase.rawQuery("SELECT selected,live_enabled FROM pixiv_account_artists WHERE owner=? AND user_id=? AND enabled=1",arrayOf(grant.pixivAccount,grant.creator)).use{
             if(it.moveToFirst())(it.getInt(0)==1) to (it.getInt(1)==1) else null
         }
         val removed=readableDatabase.rawQuery("SELECT 1 FROM removed_sources WHERE creator=? AND pixiv_account=?",arrayOf(grant.creator,grant.pixivAccount)).use{it.moveToFirst()}
         return PixivSourcePolicy.allows(grant.origin,authorized,grant.automatic,
-            setting("automatic",if(SessionStore.autoSync(signalContext))"1" else "0")=="1",
+            setting("automatic:"+grant.pixivAccount,"0")=="1",
             artist!=null,artist?.first==true,artist?.second==true,removed,
-            setting("feed",if(SessionStore.followingFeedEnabled(signalContext))"1" else "0")=="1")
+            setting("feed:"+grant.pixivAccount,"0")=="1")
     }
     internal fun commitPublicationGrant(uri:String,scope:String,name:String,grant:PixivSourceGrant,submit:()->Unit){
         require(scope.isNotBlank()&&name.isNotBlank())
@@ -267,34 +345,23 @@ class AppDb(context: Context) : SQLiteOpenHelper(context.applicationContext, "pi
         label: String? = null,
         liveCursor: String? = null,
         avatarUrl: String? = null,
-        previewJson: String? = null
+        previewJson: String? = null,
+        activate:Boolean=true
     ) {
-        val values = ContentValues().apply {
-            put("user_id", userId)
-            put("label", label)
-            put("enabled", 1)
-            put("selected", 1)
-            put("live_enabled", 1)
-            put("live_cursor", liveCursor)
-            put("archive_status", "NOT_STARTED")
-            put("known_total", 0)
-            put("avatar_url", avatarUrl)
-            put("preview_json", previewJson)
-        }
-        writableDatabase.insertWithOnConflict(
-            "artists",
-            null,
-            values,
-            SQLiteDatabase.CONFLICT_IGNORE
-        )
-        writableDatabase.delete("removed_sources","creator=? AND pixiv_account=?",arrayOf(userId,currentPixivAccount()))
-        updateArtistIdentity(
-            userId = userId,
-            label = label,
-            liveCursor = liveCursor,
-            avatarUrl = avatarUrl,
-            previewJson = previewJson
-        )
+        require(userId.matches(Regex("[0-9]+")))
+        val db=writableDatabase;db.beginTransactionNonExclusive()
+        try{
+            requireCurrentOwner()
+            val values=ContentValues().apply{
+                put("owner",artistOwner);put("user_id",userId);put("label",label)
+                put("enabled",1);put("selected",if(activate)1 else 0);put("live_enabled",if(activate)1 else 0)
+                put("live_cursor",liveCursor);put("avatar_url",avatarUrl);put("preview_json",previewJson)
+            }
+            db.insertWithOnConflict("pixiv_account_artists",null,values,SQLiteDatabase.CONFLICT_IGNORE)
+            db.delete("removed_sources","creator=? AND pixiv_account=?",arrayOf(userId,artistOwner))
+            updateArtistIdentity(userId,label,liveCursor,avatarUrl,previewJson)
+            db.setTransactionSuccessful()
+        }finally{db.endTransaction()}
     }
 
     /** Import only this verified page. Existing artist settings, archive
@@ -303,8 +370,8 @@ class AppDb(context: Context) : SQLiteOpenHelper(context.applicationContext, "pi
         val db=writableDatabase
         db.beginTransactionNonExclusive()
         try{
-            val owner=currentPixivAccount()
-            require(owner.isNotBlank()){"Verified Pixiv account required"}
+            val owner=artistOwner
+            requireCurrentOwner(owner)
             page.forEach{artist->mergeObservedFollow(db,owner,artist)}
             db.setTransactionSuccessful()
         }finally{db.endTransaction()}
@@ -323,7 +390,7 @@ class AppDb(context: Context) : SQLiteOpenHelper(context.applicationContext, "pi
         if (!avatarUrl.isNullOrBlank()) values.put("avatar_url", avatarUrl)
         if (!previewJson.isNullOrBlank()) values.put("preview_json", previewJson)
         if (values.size() > 0) {
-            writableDatabase.update("artists", values, "user_id=?", arrayOf(userId))
+            updateArtistRow(values,userId)
         }
     }
 
@@ -336,62 +403,48 @@ class AppDb(context: Context) : SQLiteOpenHelper(context.applicationContext, "pi
         if (!avatarUrl.isNullOrBlank()) values.put("avatar_url", avatarUrl)
         if (!previewJson.isNullOrBlank()) values.put("preview_json", previewJson)
         if (values.size() > 0) {
-            writableDatabase.update("artists", values, "user_id=?", arrayOf(userId))
+            updateArtistRow(values,userId)
         }
     }
 
     fun removeArtist(userId: String) {
         val db=writableDatabase;db.beginTransactionNonExclusive()
         try{
+            requireCurrentOwner()
             db.insertWithOnConflict("removed_sources",null,ContentValues().apply{
-                put("creator",userId);put("pixiv_account",currentPixivAccount())
+                put("creator",userId);put("pixiv_account",artistOwner)
             },SQLiteDatabase.CONFLICT_IGNORE)
-            db.delete("artists", "user_id=?", arrayOf(userId));db.setTransactionSuccessful()
+            db.delete("pixiv_account_artists","owner=? AND user_id=?",arrayOf(artistOwner,userId))
+            db.setTransactionSuccessful()
         }finally{db.endTransaction()}
     }
 
     fun setArtistSelected(userId: String, selected: Boolean) {
-        writableDatabase.update(
-            "artists",
-            ContentValues().apply { put("selected", if (selected) 1 else 0) },
-            "user_id=?",
-            arrayOf(userId)
-        )
+        requireCurrentOwner()
+        updateArtistRow(ContentValues().apply{put("selected",if(selected)1 else 0)},userId)
     }
 
     fun setAllSelected(selected: Boolean) {
-        writableDatabase.update(
-            "artists",
-            ContentValues().apply { put("selected", if (selected) 1 else 0) },
-            "enabled=1",
-            null
-        )
+        requireCurrentOwner()
+        writableDatabase.update("pixiv_account_artists",ContentValues().apply{put("selected",if(selected)1 else 0)},
+            "owner=? AND enabled=1",arrayOf(artistOwner))
     }
 
     fun setAllLiveEnabled(enabled:Boolean) {
-        writableDatabase.update("artists",
-            ContentValues().apply{put("live_enabled",if(enabled)1 else 0)},
-            "enabled=1",null)
+        requireCurrentOwner()
+        writableDatabase.update("pixiv_account_artists",ContentValues().apply{put("live_enabled",if(enabled)1 else 0)},
+            "owner=? AND enabled=1",arrayOf(artistOwner))
     }
     fun setArtistLiveEnabled(userId: String, enabled: Boolean) {
-        writableDatabase.update(
-            "artists",
-            ContentValues().apply { put("live_enabled", if (enabled) 1 else 0) },
-            "user_id=?",
-            arrayOf(userId)
-        )
+        requireCurrentOwner()
+        updateArtistRow(ContentValues().apply{put("live_enabled",if(enabled)1 else 0)},userId)
     }
 
     fun setLiveCursor(userId: String, illustId: String?) {
-        writableDatabase.update(
-            "artists",
-            ContentValues().apply {
-                if (illustId == null) putNull("live_cursor") else put("live_cursor", illustId)
-                put("last_sync_at", System.currentTimeMillis())
-            },
-            "user_id=?",
-            arrayOf(userId)
-        )
+        updateArtistRow(ContentValues().apply{
+            if(illustId==null)putNull("live_cursor") else put("live_cursor",illustId)
+            put("last_sync_at",System.currentTimeMillis())
+        },userId)
     }
 
     fun setArchiveMeta(
@@ -406,7 +459,7 @@ class AppDb(context: Context) : SQLiteOpenHelper(context.applicationContext, "pi
             if (knownTotal != null) put("known_total", knownTotal)
             if (error == null) putNull("last_error") else put("last_error", error.take(400))
         }
-        writableDatabase.update("artists", values, "user_id=?", arrayOf(userId))
+        updateArtistRow(values,userId)
     }
 
     fun setArtistError(userId: String, message: String?) {
@@ -414,19 +467,11 @@ class AppDb(context: Context) : SQLiteOpenHelper(context.applicationContext, "pi
             if (message == null) putNull("last_error") else put("last_error", message.take(400))
             put("last_sync_at", System.currentTimeMillis())
         }
-        writableDatabase.update("artists", values, "user_id=?", arrayOf(userId))
+        updateArtistRow(values,userId)
     }
 
     fun markArtistChecked(userId: String) {
-        writableDatabase.update(
-            "artists",
-            ContentValues().apply {
-                put("last_sync_at", System.currentTimeMillis())
-                putNull("last_error")
-            },
-            "user_id=?",
-            arrayOf(userId)
-        )
+        updateArtistRow(ContentValues().apply{put("last_sync_at",System.currentTimeMillis());putNull("last_error")},userId)
     }
 
     fun listArtists(): List<ArtistRecord> = listArtistsWhere("enabled=1")
@@ -441,23 +486,18 @@ class AppDb(context: Context) : SQLiteOpenHelper(context.applicationContext, "pi
         listArtistsWhere("enabled=1 AND selected=1 AND live_enabled=1")
 
     fun artist(userId: String): ArtistRecord? =
-        listArtists().firstOrNull { it.userId == userId }
+        listArtistsWhere("enabled=1 AND user_id=?","1",arrayOf(userId)).firstOrNull()
 
     fun clearArtistError(userId: String) {
-        writableDatabase.update(
-            "artists",
-            ContentValues().apply { putNull("last_error") },
-            "user_id=?",
-            arrayOf(userId)
-        )
+        updateArtistRow(ContentValues().apply{putNull("last_error")},userId)
     }
 
     fun clearTransientNetworkErrors() {
         writableDatabase.execSQL(
-            """UPDATE artists SET last_error=NULL
-               WHERE last_error LIKE '%Unable to resolve host%'
+            """UPDATE pixiv_account_artists SET last_error=NULL
+               WHERE owner=? AND (last_error LIKE '%Unable to resolve host%'
                   OR last_error LIKE '%Network is unreachable%'
-                  OR last_error LIKE '%failed to connect%'"""
+                  OR last_error LIKE '%failed to connect%')""",arrayOf(artistOwner)
         )
     }
 
@@ -469,7 +509,7 @@ class AppDb(context: Context) : SQLiteOpenHelper(context.applicationContext, "pi
         val db=readableDatabase
         db.beginTransactionNonExclusive()
         try{
-            val counts=db.rawQuery("SELECT COUNT(*),COALESCE(SUM(CASE WHEN selected=1 THEN 1 ELSE 0 END),0) FROM artists WHERE enabled=1",null).use{c->
+            val counts=db.rawQuery("SELECT COUNT(*),COALESCE(SUM(CASE WHEN selected=1 THEN 1 ELSE 0 END),0) FROM pixiv_account_artists WHERE owner=? AND enabled=1",arrayOf(artistOwner)).use{c->
                 check(c.moveToFirst());c.getInt(0) to c.getInt(1)
             }
             val page=requestedPage.coerceIn(0,((counts.first-1).coerceAtLeast(0))/size)
@@ -479,22 +519,14 @@ class AppDb(context: Context) : SQLiteOpenHelper(context.applicationContext, "pi
         }finally{db.endTransaction()}
     }
 
-    private fun listArtistsWhere(selection: String,limit:String?=null): List<ArtistRecord> {
-        val out = mutableListOf<ArtistRecord>()
-        readableDatabase.query(
-            "artists",
-            arrayOf(
-                "user_id", "label", "avatar_url", "preview_json",
-                "selected", "live_enabled", "live_cursor",
-                "archive_status", "known_total", "last_sync_at", "last_error"
-            ),
-            selection,
-            null,
-            null,
-            null,
-            "COALESCE(label, user_id) COLLATE NOCASE ASC, user_id ASC",
-            limit
-        ).use { c ->
+    private fun listArtistsWhere(selection:String,limit:String?=null,args:Array<String> = emptyArray()):List<ArtistRecord> =
+        readArtists("SELECT user_id,label,avatar_url,preview_json,selected,live_enabled,live_cursor,"+
+            "archive_status,known_total,last_sync_at,last_error,owner FROM pixiv_account_artists WHERE owner=? AND ("+
+            selection+") ORDER BY COALESCE(label,user_id) COLLATE NOCASE,user_id"+(limit?.let{" LIMIT "+it}?:""),
+            arrayOf(artistOwner)+args)
+    private fun readArtists(sql:String,args:Array<String>):List<ArtistRecord>{
+        val out=mutableListOf<ArtistRecord>()
+        readableDatabase.rawQuery(sql,args).use{c->
             while (c.moveToNext()) {
                 out += ArtistRecord(
                     userId = c.getString(0),
@@ -507,7 +539,8 @@ class AppDb(context: Context) : SQLiteOpenHelper(context.applicationContext, "pi
                     archiveStatus = c.getString(7) ?: "NOT_STARTED",
                     knownTotal = c.getInt(8),
                     lastSyncAt = if (c.isNull(9)) null else c.getLong(9),
-                    lastError = c.getString(10)
+                    lastError = c.getString(10),
+                    pixivAccount = c.getString(11)
                 )
             }
         }
@@ -550,23 +583,11 @@ class AppDb(context: Context) : SQLiteOpenHelper(context.applicationContext, "pi
         }
     }
 
-    fun isWorkDoneAndBookmarked(illustId: String): Boolean {
-        readableDatabase.query(
-            "works",
-            arrayOf("state", "bookmark_marked"),
-            "illust_id=?",
-            arrayOf(illustId),
-            null,
-            null,
-            null
-        ).use { c ->
-            return c.moveToFirst() &&
-                c.getString(0) == "DONE" &&
-                c.getInt(1) == 1
-        }
-    }
-    internal fun isWorkBookmarked(illustId:String):Boolean=readableDatabase.rawQuery(
-        "SELECT bookmark_marked FROM works WHERE illust_id=?",arrayOf(illustId)
+    fun isWorkDoneAndBookmarked(illustId:String):Boolean=
+        isWorkBookmarked(illustId)&&readableDatabase.rawQuery("SELECT state FROM works WHERE illust_id=?",arrayOf(illustId))
+            .use{it.moveToFirst()&&it.getString(0)=="DONE"}
+    internal fun isWorkBookmarked(illustId:String):Boolean=artistOwner.isNotBlank()&&readableDatabase.rawQuery(
+        "SELECT marked FROM pixiv_account_bookmarks WHERE owner=? AND illust_id=?",arrayOf(artistOwner,illustId)
     ).use{it.moveToFirst()&&it.getInt(0)==1}
 
     /** Page identity belongs to the work. The old saved/state flags describe
@@ -650,9 +671,7 @@ class AppDb(context: Context) : SQLiteOpenHelper(context.applicationContext, "pi
         val values = ContentValues().apply {
             put("state", state)
             put("updated_at", System.currentTimeMillis())
-            if (bookmarkedMarked != null) {
-                put("bookmark_marked", if (bookmarkedMarked) 1 else 0)
-            }
+            // The legacy global bookmark field is historical only.
         }
         writableDatabase.update(
             "works",
@@ -660,6 +679,12 @@ class AppDb(context: Context) : SQLiteOpenHelper(context.applicationContext, "pi
             "illust_id=?",
             arrayOf(illustId)
         )
+        if(bookmarkedMarked!=null&&artistOwner.isNotBlank()){
+            writableDatabase.insertWithOnConflict("pixiv_account_bookmarks",null,ContentValues().apply{
+                put("owner",artistOwner);put("illust_id",illustId)
+                put("marked",if(bookmarkedMarked)1 else 0);put("updated",System.currentTimeMillis())
+            },SQLiteDatabase.CONFLICT_REPLACE)
+        }
         DownloadStateSignals.changed(signalContext)
     }
 

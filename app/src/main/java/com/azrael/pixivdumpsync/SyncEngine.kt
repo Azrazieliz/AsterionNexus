@@ -9,7 +9,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 
-class SyncEngine(private val context: Context) {
+class SyncEngine(private val context:Context,private val expectedAccount:String?=null) {
     private var automaticRun=false
     private var pixivSourceAccount=""
     data class Stats(
@@ -57,8 +57,12 @@ class SyncEngine(private val context: Context) {
         progress: (String) -> Unit = {}
     ): Stats {
         val stats = Stats()
+        val account=if(mode==SyncMode.CLOUD)"" else SessionStore.verifiedAccount(context)
+            ?:throw java.io.IOException("Pixiv account is not connected")
+        check(mode==SyncMode.CLOUD||expectedAccount==null||expectedAccount==account){"Pixiv account changed before request execution"}
+        pixivSourceAccount=account
 
-        if (!SyncControl.tryStart(mode, queueLiveIfBusy = queueLiveIfBusy)) {
+        if (!SyncControl.tryStart(mode, queueLiveIfBusy = queueLiveIfBusy,scope=account)) {
             val s = SyncControl.snapshot()
             progress(
                 if (mode == SyncMode.LIVE && s.pendingLive) {
@@ -79,8 +83,9 @@ class SyncEngine(private val context: Context) {
         // otherwise every subsequent Sync now / backfill reports "already running".
         val (db, api) = try {
             NetworkCookies.install(context)
-            val opened = AppDb(context)
+            val opened = AppDb(context,pixivSourceAccount)
             try {
+                check(mode==SyncMode.CLOUD||opened.currentPixivAccount()==pixivSourceAccount){"Pixiv account changed"}
                 opened.clearTransientNetworkErrors()
                 opened to (if (mode == SyncMode.CLOUD) null else PixivApi(context))
             } catch (failure: Throwable) {
@@ -94,7 +99,7 @@ class SyncEngine(private val context: Context) {
         var finalMessage = "Idle"
         var released = false
         automaticRun=automatic
-        pixivSourceAccount=db.currentPixivAccount()
+        // The source account was pinned before acquiring the sync lease.
 
         try {
             when (mode) {
@@ -275,7 +280,7 @@ class SyncEngine(private val context: Context) {
         stats: Stats,
         progress: (String) -> Unit
     ) {
-        val cursor = SessionStore.followingFeedCursor(context)
+        val cursor = SessionStore.followingFeedCursor(context,pixivSourceAccount)
         val allItems = mutableListOf<PixivApi.ArtworkPreview>()
         var newestId: String? = null
         var pageNumber = 1
@@ -330,7 +335,7 @@ class SyncEngine(private val context: Context) {
             }
 
             if (newestId != null) {
-                SessionStore.setFollowingFeedCursor(context, newestId)
+                SessionStore.setFollowingFeedCursor(context,newestId,pixivSourceAccount)
                 progress("Following feed ready • baseline established")
             } else {
                 progress("Following feed • no works returned")
@@ -355,7 +360,7 @@ class SyncEngine(private val context: Context) {
         )
 
         if (!feedResult.hadError && !SyncControl.isStopping() && newestId != null) {
-            SessionStore.setFollowingFeedCursor(context, newestId)
+            SessionStore.setFollowingFeedCursor(context,newestId,pixivSourceAccount)
         }
     }
 
@@ -696,7 +701,8 @@ class SyncEngine(private val context: Context) {
             val futures = List(workerCount) {
                 executor.submit {
                     val localStats = Stats()
-                    AppDb(context).use { workerDb ->
+                    AppDb(context,pixivSourceAccount).use { workerDb ->
+                        check(SessionStore.verifiedAccount(context)==pixivSourceAccount){"Pixiv account changed"}
                         val workerApi = PixivApi(context)
 
                         while (

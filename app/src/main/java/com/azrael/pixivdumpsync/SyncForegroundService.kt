@@ -32,6 +32,7 @@ class SyncForegroundService : Service() {
         const val EXTRA_TARGET_ARTWORK_ID = "target_artwork_id"
         const val EXTRA_FEED_ONLY = "feed_only"
         const val EXTRA_AUTO_TRIGGERED = "auto_triggered"
+        const val EXTRA_PIXIV_ACCOUNT = "pixiv_account"
 
         private const val CHANNEL_ID = "kuroha_sync"
         private const val NOTIFICATION_ID = 41
@@ -51,7 +52,7 @@ class SyncForegroundService : Service() {
     /** Manual history requests are never silently dropped by an active Live run.
      * Persist the FIFO across service restarts without resetting artist cursors.
      */
-    private fun enqueueBackfill(selectedOnly:Boolean,artist:String?):Int =
+    private fun enqueueBackfill(selectedOnly:Boolean,artist:String?,account:String):Int =
         synchronized(deferredLock){
             val prefs=getSharedPreferences(deferredPrefs,MODE_PRIVATE)
             val queue=runCatching{JSONArray(prefs.getString(deferredKey,"[]"))}
@@ -59,11 +60,11 @@ class SyncForegroundService : Service() {
             for(i in 0 until queue.length()){
                 val it=queue.optJSONObject(i)?:continue
                 if(it.optBoolean("selected_only")==selectedOnly &&
-                    it.optString("artist")==artist.orEmpty())return@synchronized queue.length()
+                    it.optString("artist")==artist.orEmpty()&&it.optString("account")==account)return@synchronized queue.length()
             }
             check(queue.length()<48){"Too many pending Pixiv backfill requests"}
             queue.put(JSONObject().put("selected_only",selectedOnly)
-                .put("artist",artist.orEmpty()).put("requested_ms",System.currentTimeMillis()))
+                .put("artist",artist.orEmpty()).put("account",account).put("requested_ms",System.currentTimeMillis()))
             check(prefs.edit().putString(deferredKey,queue.toString()).commit()){
                 "Cannot save deferred Pixiv backfill"
             }
@@ -75,14 +76,18 @@ class SyncForegroundService : Service() {
         val queue=runCatching{JSONArray(prefs.getString(deferredKey,"[]"))}
             .getOrDefault(JSONArray())
         if(queue.length()==0)return@synchronized null
-        val next=queue.optJSONObject(0)?:return@synchronized null
+        val owner=SessionStore.verifiedAccount(this)?:return@synchronized null
+        val index=(0 until queue.length()).firstOrNull{queue.optJSONObject(it)?.optString("account")==owner}
+            ?:return@synchronized null
+        val next=queue.optJSONObject(index)?:return@synchronized null
         val remaining=JSONArray()
-        for(i in 1 until queue.length())remaining.put(queue.get(i))
+        for(i in 0 until queue.length())if(i!=index)remaining.put(queue.get(i))
         if(!prefs.edit().putString(deferredKey,remaining.toString()).commit())
             return@synchronized null
         Intent(this,SyncForegroundService::class.java)
             .setAction(ACTION_START)
             .putExtra(EXTRA_MODE,SyncMode.BACKFILL.name)
+            .putExtra(EXTRA_PIXIV_ACCOUNT,owner)
             .putExtra(EXTRA_SELECTED_ONLY,next.optBoolean("selected_only",true))
             .apply{
                 next.optString("artist").takeIf{it.isNotBlank()}
@@ -167,10 +172,17 @@ class SyncForegroundService : Service() {
         val targetArtworkId = intent?.getStringExtra(EXTRA_TARGET_ARTWORK_ID)
         val feedOnly = intent?.getBooleanExtra(EXTRA_FEED_ONLY, false) ?: false
         val autoTriggered = intent?.getBooleanExtra(EXTRA_AUTO_TRIGGERED, false) ?: false
+        val currentAccount=SessionStore.verifiedAccount(this)
+        val requestAccount=intent?.getStringExtra(EXTRA_PIXIV_ACCOUNT)?:currentAccount
+        if(mode!=SyncMode.CLOUD&&(requestAccount==null||requestAccount!=currentAccount)){
+            SyncControl.updateMessage("Pixiv request retained for its original account; reconnect before retrying")
+            if(currentRun==null){stopForeground(STOP_FOREGROUND_REMOVE);stopSelfResult(startId)}
+            return START_NOT_STICKY
+        }
 
         if (currentRun?.isDone == false) {
             if(mode==SyncMode.BACKFILL){
-                val size=runCatching{enqueueBackfill(selectedOnly,targetArtistId)}
+                val size=runCatching{enqueueBackfill(selectedOnly,targetArtistId,requireNotNull(requestAccount))}
                 size.onSuccess{position->
                     val current=SyncControl.snapshot()
                     if(PixivManualBackfillPriority.shouldPreempt(
@@ -202,9 +214,9 @@ class SyncForegroundService : Service() {
         currentRun = executor.submit {
             try {
                 if (autoTriggered) {
-                    SessionStore.setLastAutoSyncResult(applicationContext, "Running")
+                    SessionStore.setLastAutoSyncResult(applicationContext,"Running",requestAccount)
                 }
-                val stats = SyncEngine(applicationContext).run(
+                val stats = SyncEngine(applicationContext,requestAccount).run(
                     mode = mode,
                     selectedOnly = selectedOnly,
                     targetArtistId = targetArtistId,
@@ -221,14 +233,14 @@ class SyncForegroundService : Service() {
                             "Finished with ${stats.errors} error(s)"
                         } else {
                             "OK • ${stats.worksCompleted} downloaded • ${stats.skippedDone} already done"
-                        }
+                        },requestAccount
                     )
                 }
             } catch (t: Throwable) {
                 if (autoTriggered) {
                     SessionStore.setLastAutoSyncResult(
                         applicationContext,
-                        "Failed • ${t.message ?: t.javaClass.simpleName}"
+                        "Failed • ${t.message ?: t.javaClass.simpleName}",requestAccount
                     )
                 }
                 val current = SyncControl.snapshot()

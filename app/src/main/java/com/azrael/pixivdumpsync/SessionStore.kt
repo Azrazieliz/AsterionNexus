@@ -104,84 +104,97 @@ object SessionStore {
             .takeIf { it.isNotBlank() && it.all(Char::isDigit) }
     }
 
-    fun setLastSyncSummary(context: Context, value: String) {
+    internal fun verifiedAccount(context:Context):String?=
+        pixivUserIdFromCookie(context)?.takeIf{isLoggedIn(context)}
+    private fun accountKey(context:Context,key:String,owner:String?=verifiedAccount(context)):String=
+        key+":"+(owner?:"disconnected")
+
+    fun setLastSyncSummary(context: Context, value: String,owner:String?=verifiedAccount(context)) {
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-            .edit().putString(LAST_SYNC_KEY, value).apply()
+            .edit().putString(accountKey(context,LAST_SYNC_KEY,owner), value).apply()
     }
 
     fun lastSyncSummary(context: Context): String =
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-            .getString(LAST_SYNC_KEY, "Never synced") ?: "Never synced"
+            .getString(accountKey(context,LAST_SYNC_KEY), "Never synced") ?: "Never synced"
 
     fun setAutoSync(context: Context, enabled: Boolean) {
-        AppDb(context).use{it.setPublicationSetting("automatic",if(enabled)"1" else "0")}
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-            .edit().putBoolean(AUTO_SYNC_KEY, enabled).apply()
+        val owner=verifiedAccount(context)?:return
+        AppDb(context,owner).use{db->db.changePublicationSession{
+            check(db.currentPixivAccount()==owner){"Pixiv account changed"}
+            db.setPublicationSetting("automatic:"+owner,if(enabled)"1" else "0")
+        }}
+        context.getSharedPreferences(PREFS,Context.MODE_PRIVATE).edit().putBoolean(accountKey(context,AUTO_SYNC_KEY,owner),enabled).apply()
     }
 
     fun autoSync(context: Context): Boolean =
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-            .getBoolean(AUTO_SYNC_KEY, true)
+            .getBoolean(accountKey(context,AUTO_SYNC_KEY), false)
 
     fun setFollowingFeedEnabled(context: Context, enabled: Boolean) {
-        AppDb(context).use{it.setPublicationSetting("feed",if(enabled)"1" else "0")}
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-            .edit().putBoolean(FOLLOWING_FEED_ENABLED_KEY, enabled).apply()
+        val owner=verifiedAccount(context)?:return
+        AppDb(context,owner).use{db->db.changePublicationSession{
+            check(db.currentPixivAccount()==owner){"Pixiv account changed"}
+            db.setPublicationSetting("feed:"+owner,if(enabled)"1" else "0")
+        }}
+        context.getSharedPreferences(PREFS,Context.MODE_PRIVATE).edit().putBoolean(accountKey(context,FOLLOWING_FEED_ENABLED_KEY,owner),enabled).apply()
     }
 
     fun followingFeedEnabled(context: Context): Boolean =
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-            .getBoolean(FOLLOWING_FEED_ENABLED_KEY, true)
+            .getBoolean(accountKey(context,FOLLOWING_FEED_ENABLED_KEY), false)
 
-    fun setFollowingFeedCursor(context: Context, illustId: String?) {
+    fun setFollowingFeedCursor(context: Context, illustId: String?,owner:String?=verifiedAccount(context)) {
+        if(owner==null)return
         val editor = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
-        if (illustId.isNullOrBlank()) editor.remove(FOLLOWING_FEED_CURSOR_KEY)
-        else editor.putString(FOLLOWING_FEED_CURSOR_KEY, illustId)
+        if (illustId.isNullOrBlank()) editor.remove(accountKey(context,FOLLOWING_FEED_CURSOR_KEY,owner))
+        else editor.putString(accountKey(context,FOLLOWING_FEED_CURSOR_KEY,owner),illustId)
         editor.apply()
     }
 
-    fun followingFeedCursor(context: Context): String? =
+    fun followingFeedCursor(context: Context,owner:String?=verifiedAccount(context)): String? =
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-            .getString(FOLLOWING_FEED_CURSOR_KEY, null)
+            .getString(accountKey(context,FOLLOWING_FEED_CURSOR_KEY,owner),null)
             ?.takeIf { it.isNotBlank() }
 
-    fun setFollowingPreviewJson(context: Context, value: String?) {
+    fun setFollowingPreviewJson(context: Context, value: String?,owner:String?=verifiedAccount(context)) {
+        if(owner==null)return
         val editor = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
-        if (value.isNullOrBlank()) editor.remove(FOLLOWING_PREVIEW_KEY)
-        else editor.putString(FOLLOWING_PREVIEW_KEY, value)
+        if (value.isNullOrBlank()) editor.remove(accountKey(context,FOLLOWING_PREVIEW_KEY,owner))
+        else editor.putString(accountKey(context,FOLLOWING_PREVIEW_KEY,owner),value)
         editor.apply()
     }
 
     fun followingPreviewJson(context: Context): String? =
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-            .getString(FOLLOWING_PREVIEW_KEY, null)
+            .getString(accountKey(context,FOLLOWING_PREVIEW_KEY),null)
             ?.takeIf { it.isNotBlank() }
 
     fun backgroundArtistOffset(context: Context): Int =
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-            .getInt(BACKGROUND_ARTIST_OFFSET_KEY, 0)
+            .getInt(accountKey(context,BACKGROUND_ARTIST_OFFSET_KEY),0)
             .coerceAtLeast(0)
 
     fun setBackgroundArtistOffset(context: Context, value: Int) {
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             .edit()
-            .putInt(BACKGROUND_ARTIST_OFFSET_KEY, value.coerceAtLeast(0))
+            .putInt(accountKey(context,BACKGROUND_ARTIST_OFFSET_KEY),value.coerceAtLeast(0))
             .apply()
     }
 
-    fun setLastAutoSyncResult(context: Context, result: String) {
+    fun setLastAutoSyncResult(context: Context,result:String,owner:String?=verifiedAccount(context)) {
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             .edit()
-            .putLong(LAST_AUTO_SYNC_AT_KEY, System.currentTimeMillis())
-            .putString(LAST_AUTO_SYNC_RESULT_KEY, result)
+            .putLong(accountKey(context,LAST_AUTO_SYNC_AT_KEY,owner),System.currentTimeMillis())
+            .putString(accountKey(context,LAST_AUTO_SYNC_RESULT_KEY,owner),result)
             .apply()
     }
 
     fun lastAutoSyncAt(context: Context): Long =
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-            .getLong(LAST_AUTO_SYNC_AT_KEY, 0L)
+            .getLong(accountKey(context,LAST_AUTO_SYNC_AT_KEY),0L)
 
     fun lastAutoSyncResult(context: Context): String =
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-            .getString(LAST_AUTO_SYNC_RESULT_KEY, "Never run") ?: "Never run"
+            .getString(accountKey(context,LAST_AUTO_SYNC_RESULT_KEY),"Never run") ?: "Never run"
 }
