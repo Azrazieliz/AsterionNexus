@@ -108,6 +108,7 @@ class NexusNativeArtworkProvider:ContentProvider(){
             val location=org.json.JSONObject().put("uri",uri.toString())
                 .put("registeredLocation",registered?.locationId?:org.json.JSONObject.NULL)
                 .put("cloudAccount",remote?.account?:org.json.JSONObject.NULL)
+                .put("cloudFileId",remote?.fsId?:org.json.JSONObject.NULL)
                 .put("cloudPath",remote?.path?:org.json.JSONObject.NULL)
             val sourceKey=NexusNativeRecognitionReview.digest(location)
             pins[id]=Pin(uri,fixed,registered?.sha256,remote?.md5?.takeIf{it.isNotEmpty()},::check,::live,now+LIFETIME,sourceKey)
@@ -121,7 +122,7 @@ class NexusNativeArtworkProvider:ContentProvider(){
             signal.throwIfCanceled()
             val capture=pin(c,uri,name)
             try{
-                val admitted=checkNotNull(pins[capture.lastPathSegment])
+                val admitted=checkNotNull(pins[checkNotNull(capture.lastPathSegment)])
                 require(admitted.metadata.bytes<=maximum){"Original exceeds authorized review read budget"}
                 val fd=c.contentResolver.openFileDescriptor(capture,"r",signal)?:throw IOException("Original review capture unavailable")
                 val hash=MessageDigest.getInstance("SHA-256")

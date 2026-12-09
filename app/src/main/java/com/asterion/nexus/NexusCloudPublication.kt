@@ -550,7 +550,8 @@ object NexusCloudPublication {
         }
         return reconcileMove({client.verifyPinned(plan,name,folder,stop)},{
             active()
-            val current=client.remoteOriginalReceipt(staged.path)
+            val current=client.verifyPinned(plan,staged.path.substringAfterLast('/'),
+                staged.path.substringBeforeLast('/').ifEmpty{"/"},stop)
             check(current!=null&&current.path==staged.path&&current.fsId==staged.fsId&&
                 current.size==plan.bytes&&current.remoteMd5.equals(plan.md5,true)){
                 "Verified staging identity changed before move"

@@ -234,6 +234,16 @@ public final class NexusRegistry {
         requireRatingIdentity(source);requireRatingIdentity(sha);
         if(event==null||!event.matches("[0-9a-f-]{36}")||bytes<=0||record==null||record.length()>131072)
             throw new IllegalArgumentException("Invalid recognition review receipt");
+        // Validate the receipt binding as well as the indexed columns.
+        try{
+            org.json.JSONObject receipt=new org.json.JSONObject(record);
+            if(!"nexus.native-recognition-owner-review/1".equals(receipt.getString("schema"))||
+                !event.equals(receipt.getString("event"))||!source.equals(receipt.getString("sourceKey"))||
+                !sha.equals(receipt.getString("sha256"))||bytes!=receipt.getLong("bytes")||
+                !Boolean.FALSE.equals(receipt.get("canonicalWrite"))||!Boolean.FALSE.equals(receipt.get("independentAcceptance"))||
+                !Boolean.FALSE.equals(receipt.get("learningAuthorized")))
+                throw new IllegalArgumentException("Invalid noncanonical review receipt binding");
+        }catch(org.json.JSONException e){throw new IllegalArgumentException("Invalid recognition review receipt",e);}
         Database helper=new Database(app);
         try{
             SQLiteDatabase db=helper.getWritableDatabase();db.beginTransaction();

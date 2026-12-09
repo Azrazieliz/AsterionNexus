@@ -33,7 +33,8 @@ internal class NexusNativeRecognitionReview(private val namespace:String,private
         fun digest(v:Any?):String=MessageDigest.getInstance("SHA-256").digest(canonical(v).toByteArray(Charsets.UTF_8))
             .joinToString(""){"%02x".format(it.toInt() and 255)}
         fun sourceMatches(source:JSONObject,original:Original):Boolean=
-            source.optString("sha256")==original.sha256&&source.optLong("size",-1)==original.bytes
+            source.optString("sha256")==original.sha256&&
+                (source.opt("size") as? Number)?.let{it.toLong()==original.bytes&&it.toDouble()==original.bytes.toDouble()}==true
         fun witness(result:JSONObject,task:String,namespace:String,revision:String):JSONObject{
             require(result.getString("namespace")==namespace&&result.getString("revision")==revision&&result.get("published")==false){"Foreign or published result cannot enter local recognition review"}
             val w=result.getJSONObject("taskCheckpoint")
@@ -114,7 +115,7 @@ internal class NexusNativeRecognitionReview(private val namespace:String,private
         // Usually the actual subject and decision share the same index.
         // Fall back to the admitted native array if their ordering differs.
         val indexed=pointer(output.id,"$prefix/${subject.index}") as? JSONObject
-        val selected=if(indexed?.optString("subject")==identity&&subject.index<=Int.MAX_VALUE)
+        val selected=if(indexed!=null&&indexed.optString("subject")==identity&&subject.index<=Int.MAX_VALUE)
             Pair(subject.index.toInt(),indexed)
         else{
             val rows=pointer(output.id,prefix) as? JSONArray?:error("Native decision unavailable")
@@ -143,7 +144,7 @@ internal class NexusNativeRecognitionReview(private val namespace:String,private
     }
     /** Reacquire the exact historical checkpoint and native observation before
      * persisting. The caller separately re-proves the selected original. */
-    fun review(original:Original,decision:Decision,choice:String,candidate:Candidate?,event:String=UUID.randomUUID().toString()):JSONObject{
+    fun review(original:Original,decision:Decision,choice:String,candidate:Candidate?,event:String=UUID.randomUUID().toString(),reviewedAt:Long=System.currentTimeMillis()):JSONObject{
         require(choice in setOf("confirm-observation","reject","abstain","propose-candidate"))
         require((choice=="propose-candidate")== (candidate!=null))
         val latest=outputs(decision.output.task,original).singleOrNull{it.id==decision.output.id}
@@ -152,7 +153,7 @@ internal class NexusNativeRecognitionReview(private val namespace:String,private
         val offset=decision.subject.index
         val scope=subjects(latest,decision.reading,offset).page.items.firstOrNull()?:error("Native observed region unavailable")
         require(scope.index==offset&&digest(scope.offer)==digest(decision.subject.offer)){"Observed region changed"}
-        val fresh=decision(latest,decision.reading,scope)
+        val fresh=this.decision(latest,decision.reading,scope)
         require(fresh.index==decision.index&&digest(fresh.value)==digest(decision.value)){"Native decision changed"}
         val selected=candidate?.let{prior->
             val actual=candidates(fresh,prior.pageIndex).getOrNull(prior.index)?:error("Native candidate unavailable")
@@ -164,13 +165,18 @@ internal class NexusNativeRecognitionReview(private val namespace:String,private
         }
         val summary=JSONObject()
         fresh.value?.let{v->for(key in listOf("subject","identity","status","complete","knownness","calibration","taxonomyRevision"))if(v.has(key))summary.put(key,v.get(key))}
+        // Keep stable producer/source evidence, not the live lease token or
+        // a serialized capability that could be mistaken for a new grant.
+        val sourceEvidence=JSONObject()
+        for(key in listOf("namespace","revision","object","resource","sha256","size","mime"))
+            if(latest.source.has(key))sourceEvidence.put(key,latest.source.get(key))
         return JSONObject().put("schema","nexus.native-recognition-owner-review/1").put("event",event)
             .put("sourceKey",original.sourceKey).put("sha256",original.sha256).put("bytes",original.bytes)
             .put("namespace",namespace).put("revision",revision).put("taskCheckpoint",latest.witness)
-            .put("object",latest.id).put("nativeSource",latest.source).put("reading",fresh.reading)
+            .put("object",latest.id).put("nativeSource",sourceEvidence).put("nativeSourceDigest",digest(latest.source)).put("reading",fresh.reading)
             .put("subjectIndex",scope.index).put("subject",scope.offer).put("decisionIndex",fresh.index?:JSONObject.NULL)
             .put("decisionDigest",digest(fresh.value)).put("decision",summary).put("choice",choice)
-            .put("candidate",selected?:JSONObject.NULL).put("reviewedAt",System.currentTimeMillis())
+            .put("candidate",selected?:JSONObject.NULL).put("reviewedAt",reviewedAt)
             .put("authority","local-owner-review-observation").put("canonicalWrite",false)
             .put("independentAcceptance",false).put("learningAuthorized",false)
     }

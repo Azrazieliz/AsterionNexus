@@ -629,8 +629,9 @@ final class NexusMmdPreview {
             cancelled();JSONArray vertexRows=new JSONArray(),boneRows=new JSONArray();
             for(var item:entry.group.vertices.entrySet())vertexRows.put(new JSONArray().put(item.getKey()).put(item.getValue()));
             // The manifest is deterministic even for identity-keyed leaves.
-            for(BoneMorph leaf:boneMorphs)if(entry.group.bones.containsKey(leaf))
-                boneRows.put(new JSONArray().put(leafIds.get(leaf)).put(entry.group.bones.get(leaf)));
+            ArrayList<Map.Entry<BoneMorph,Float>> ordered=new ArrayList<>(entry.group.bones.entrySet());
+            ordered.sort(Comparator.comparingInt(value->Objects.requireNonNull(leafIds.get(value.getKey()))));
+            for(var leaf:ordered)boneRows.put(new JSONArray().put(leafIds.get(leaf.getKey())).put(leaf.getValue()));
             controls.put(new JSONObject().put("name",entry.name).put("kind","group").put("vertices",vertexRows).put("bones",boneRows));
         }
         JSONObject pose=new JSONObject().put("schema","nexus-mmd-manual-pose/1").put("sourceSha256",digest(input.array()))

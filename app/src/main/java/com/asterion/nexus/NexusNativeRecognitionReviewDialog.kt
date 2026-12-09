@@ -52,7 +52,7 @@ internal class NexusNativeRecognitionReviewDialog(private val activity:Activity,
             }
         }
     }
-    private fun tasks(after:Long?)=job("Reading retained native tasks…",{review.tasks(after)}){page->
+    private fun tasks(after:Long?):Unit=job("Reading retained native tasks…",{review.tasks(after)}){page->
         clear();text("Selected original: $name\nSHA-256: ${original.sha256}\n${original.bytes} bytes")
         text("Choose a completed native task. Only outputs whose actual source digest and extent match this original can be reviewed.")
         if(page.items.isEmpty())text("No completed tasks in this page.")
@@ -61,13 +61,13 @@ internal class NexusNativeRecognitionReviewDialog(private val activity:Activity,
         if(after!=null)button("First task page"){tasks(null)}
         button("Saved owner reviews"){history(Long.MAX_VALUE)}
     }
-    private fun outputs(task:NexusNativeRecognitionReview.Task)=job("Restoring exact completed task…",{review.outputs(task,original)}){items->
+    private fun outputs(task:NexusNativeRecognitionReview.Task):Unit=job("Restoring exact completed task…",{review.outputs(task,original)}){items->
         clear();text("Actual original-bound outputs")
         if(items.isEmpty())text("No local recognition output matches these exact original bytes.")
         for(output in items)button(output.id){subjects(output,0,0)}
         button("Back to retained tasks"){tasks(null)}
     }
-    private fun subjects(output:NexusNativeRecognitionReview.Output,reading:Int,after:Long)=job("Reading protected native subject scope…",{review.subjects(output,reading,after)}){page->
+    private fun subjects(output:NexusNativeRecognitionReview.Output,reading:Int,after:Long):Unit=job("Reading protected native subject scope…",{review.subjects(output,reading,after)}){page->
         clear();text("Interpretation ${reading+1} of ${page.readingCount}\nCheckpoint: ${output.witness.getString("checkpoint")}")
         if(page.page.items.isEmpty())text("No observed subject in this interpretation.")
         for(subject in page.page.items)button("Region "+subject.offer.getLong("region")+" · "+subject.offer.getString("subject")){decision(output,reading,subject)}
@@ -77,7 +77,7 @@ internal class NexusNativeRecognitionReviewDialog(private val activity:Activity,
         if(reading+1<page.readingCount)button("Next interpretation"){subjects(output,reading+1,0)}
         button("Back to outputs"){outputs(output.task)}
     }
-    private fun decision(output:NexusNativeRecognitionReview.Output,reading:Int,subject:NexusNativeRecognitionReview.Subject)=
+    private fun decision(output:NexusNativeRecognitionReview.Output,reading:Int,subject:NexusNativeRecognitionReview.Subject):Unit=
         job("Reading actual native identity decision…",{review.decision(output,reading,subject)}){renderDecision(it)}
     private fun renderDecision(d:NexusNativeRecognitionReview.Decision){
         clear();text(d.subject.offer.toString(2))
@@ -98,7 +98,7 @@ internal class NexusNativeRecognitionReviewDialog(private val activity:Activity,
         button("Abstain"){save(d,"abstain",null)}
         button("Back to observed subjects"){subjects(d.output,d.reading,0)}
     }
-    private fun candidatePage(d:NexusNativeRecognitionReview.Decision,page:Int?)=
+    private fun candidatePage(d:NexusNativeRecognitionReview.Decision,page:Int?):Unit=
         job("Reading actual retained candidate evidence…",{review.candidates(d,page)}){items->
             clear();text(if(page==null)"Inline candidate evidence" else "Native evidence page ${page+1}")
             for(candidate in items){
@@ -121,10 +121,10 @@ internal class NexusNativeRecognitionReviewDialog(private val activity:Activity,
         val event=java.util.UUID.randomUUID().toString()
         // Generate the event identity once; retries of this operation may
         // never replace an existing receipt with differing reviewed evidence.
-        var retained:JSONObject?=null
+        val reviewedAt=System.currentTimeMillis()
         job("Rechecking original and exact native checkpoint…",{
             val now=capture();require(now==original){"Selected original or source location changed; reopen review"}
-            val receipt=retained?:review.review(now,d,choice,candidate,event).also{retained=it}
+            val receipt=review.review(now,d,choice,candidate,event,reviewedAt)
             cancel.throwIfCanceled()
             NexusRegistry(activity.applicationContext).appendNativeRecognitionReview(event,now.sourceKey,now.sha256,now.bytes,receipt.toString())
         }){id->
@@ -133,7 +133,7 @@ internal class NexusNativeRecognitionReviewDialog(private val activity:Activity,
             button("View saved reviews"){history(Long.MAX_VALUE)}
         }
     }
-    private fun history(before:Long)=job("Reading saved exact-source owner reviews…",{
+    private fun history(before:Long):Unit=job("Reading saved exact-source owner reviews…",{
         NexusRegistry(activity.applicationContext).nativeRecognitionReviews(original.sourceKey,original.sha256,original.bytes,before,16).map{JSONObject(it)}
     }){rows->
         clear();text("Retained local owner evidence for this exact source and content. Historical decisions are not canonical claims.")
