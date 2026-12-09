@@ -594,8 +594,8 @@ object NexusCloudPublication {
             client.verifyPinned(plan,legacyName,legacyFolder,stop) else null
         val stageName=destinationFolderId?.let{pinnedStageName(it,sha,safeName)}?:("nexus-"+sha+"-"+safeName.takeLast(100))
         folderCheck()
-        val priorDirect=if(destinationFolderId!=null)client.verifyPinned(plan,"nexus-"+sha+"-"+safeName.takeLast(100),folder,stop)else null
-        val staged=legacy?:client.verifyPinned(plan,stageName,folder,stop)?:priorDirect
+        val staged=legacy?:client.verifyPinned(plan,stageName,folder,stop)
+            ?:(if(destinationFolderId!=null)client.verifyPinned(plan,"nexus-"+sha+"-"+safeName.takeLast(100),folder,stop)else null)
             ?:run{folderCheck();client.uploadPinned(context,uri,stageName,folder,account.scope,plan,stop,progress,
                 destinationFolderId,safeName,::folderCheck)}
         check(staged.size==item.length&&staged.fsId>0&&staged.hashVerified&&staged.remoteMd5.equals(plan.md5,true)){"Remote staging identity/length mismatch"}

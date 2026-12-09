@@ -184,7 +184,7 @@ class NduCloudQueue(context: Context) :
     }
     /** Reverify the retained exact remote object, including an owner-moved
      * path. Never republish to the old pinned destination on this route. */
-    @Synchronized internal fun reverified(job:Job,prior:RetainedPublication,proof:NduRemoteReceipt):Boolean{
+    @Synchronized internal fun reverified(job:Job,prior:RetainedPublication,proof:NduRemoteReceipt,allowCompletion:Boolean=true):Boolean{
         requireOriginalReadback(job,proof)
         require(proof.path==prior.remote.path&&proof.fsId==prior.remote.fsId&&proof.size==prior.remote.size&&
             proof.remoteMd5.equals(prior.remote.remoteMd5,true)&&
@@ -199,13 +199,20 @@ class NduCloudQueue(context: Context) :
                 put("verified_at",proof.verifiedAt);put("remote_sha256",proof.readbackSha256);put("readback_at",proof.readbackAt);put("retry_after",0L)
             },where,args)
             if(changed!=1)return false
-            val accepted=db.update("jobs",ContentValues().apply{put("state","VERIFIED");putNull("last_error")},
+            val accepted=if(allowCompletion)db.update("jobs",ContentValues().apply{put("state","VERIFIED");putNull("last_error")},
                 where+" AND state IN ('PENDING','VERIFY_PENDING','VERIFIED')",args)==1
+            else{
+                db.update("jobs",ContentValues().apply{
+                    put("state","VERIFY_PENDING");put("retry_after",System.currentTimeMillis()+30_000L)
+                    put("last_error","Publication authorization interrupted; receipt retained")
+                },where+" AND state IN ('PENDING','VERIFY_PENDING')",args)
+                false
+            }
             db.setTransactionSuccessful()
             return accepted
         }finally{db.endTransaction()}
     }
-    @Synchronized fun completed(job:Job,proof:NduRemoteReceipt):Boolean {
+    @Synchronized fun completed(job:Job,proof:NduRemoteReceipt,allowCompletion:Boolean=true):Boolean {
         val suffix="/"+NduTeraboxClient.safeFileName(job.name)
         val pinned=readableDatabase.rawQuery("SELECT destination_folder FROM jobs WHERE category=? AND content_uri=? AND account_scope=? AND obligation_key=?",
             arrayOf(job.category,job.uri,job.accountScope,job.obligationKey)).use{c->if(c.moveToFirst()&&!c.isNull(0))c.getString(0)else null}
@@ -225,14 +232,23 @@ class NduCloudQueue(context: Context) :
             put("verified_at",proof.verifiedAt);put("retry_after",0L)
             if(proof.fullReadbackVerified){put("remote_sha256",proof.readbackSha256);put("readback_at",proof.readbackAt)}
             else{putNull("remote_sha256");putNull("readback_at")}
-        },"category=? AND content_uri=? AND account_scope=? AND obligation_key=?",arrayOf(job.category,job.uri,job.accountScope,job.obligationKey))
-        check(changed==1){"Publication receipt did not match exactly one queued job"}
+        },"category=? AND content_uri=? AND account_scope=? AND obligation_key=? AND (remote_fs_id IS NULL OR remote_fs_id<=0 OR (remote_fs_id=? AND remote_path=? AND remote_size=? AND remote_md5=?))",
+            arrayOf(job.category,job.uri,job.accountScope,job.obligationKey,proof.fsId.toString(),proof.path,proof.size.toString(),proof.remoteMd5.orEmpty()))
+        check(changed==1){"Publication receipt did not match exactly one queued obligation or conflicts with retained evidence"}
         // A late network reply is still useful evidence, but it cannot undo
         // an explicit pause/cancel committed while that request was running.
-        val completed=db.update("jobs",ContentValues().apply{
+        val completed=if(allowCompletion)db.update("jobs",ContentValues().apply{
             put("state","VERIFIED");putNull("last_error")
         },"category=? AND content_uri=? AND account_scope=? AND obligation_key=? AND state IN ('PENDING','VERIFY_PENDING','VERIFIED')",
             arrayOf(job.category,job.uri,job.accountScope,job.obligationKey))==1
+        else{
+            db.update("jobs",ContentValues().apply{
+                put("state","VERIFY_PENDING");put("retry_after",System.currentTimeMillis()+30_000L)
+                put("last_error","Publication authorization interrupted; receipt retained")
+            },"category=? AND content_uri=? AND account_scope=? AND obligation_key=? AND state IN ('PENDING','VERIFY_PENDING')",
+                arrayOf(job.category,job.uri,job.accountScope,job.obligationKey))
+            false
+        }
         db.setTransactionSuccessful()
         return completed
         }finally{db.endTransaction()}
@@ -247,7 +263,6 @@ class NduCloudQueue(context: Context) :
     @JvmOverloads @Synchronized fun failed(job:Job, reason:String,providerRetryAt:Long=0L) {
         val backoff=minOf(6*60*60_000L,60_000L*(1L shl minOf(job.attempts,7)))
         writableDatabase.update("jobs",ContentValues().apply {
-            put("state",if(job.state=="VERIFY_PENDING")"VERIFY_PENDING" else "PENDING")
             put("attempts",job.attempts+1)
             put("retry_after",maxOf(System.currentTimeMillis()+backoff,providerRetryAt))
             put("last_error",reason.take(180))

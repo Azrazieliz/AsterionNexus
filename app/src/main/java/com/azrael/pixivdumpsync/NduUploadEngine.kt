@@ -158,7 +158,7 @@ object NduUploadEngine {
                             it.connect();clients[account.scope]=it
                         }
                         if(stopped())continue
-                        val retained=if(job.state=="VERIFY_PENDING")queue.retainedPublication(job) else null
+                        val retained=queue.retainedPublication(job)
                         val path=retained?.destination?:com.asterion.nexus.NexusPublicationFolders.forJob(context,queue,job,account)
                         val uri=Uri.parse(job.uri)
                         val nexus=uri.authority==context.packageName+".library"
@@ -178,7 +178,11 @@ object NduUploadEngine {
                             // Called under the same folder lease as transfer;
                             // late user pause/cancel may retain evidence but
                             // cannot silently change the queue to completed.
-                            accepted=if(retained!=null)queue.reverified(job,retained,proof) else queue.completed(job,proof)
+                            // Retain a late verified receipt even if the source,
+                            // account or worker authorization was withdrawn.
+                            // Do not acknowledge completion in that case.
+                            val allowed=!stopped()
+                            accepted=if(retained!=null)queue.reverified(job,retained,proof,allowed) else queue.completed(job,proof,allowed)
                             if(accepted){
                                 observePublication(context,account.browserScope,proof)
                                 if(!nexus)RounderOutbox(context).use{it.ack(uri,proof)}
