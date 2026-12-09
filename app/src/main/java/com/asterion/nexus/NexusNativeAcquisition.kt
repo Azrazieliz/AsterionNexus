@@ -132,7 +132,9 @@ internal object NexusNativeAcquisition {
     /** Same exact acquisition opening, with separately selected native
      * Creator review and target capabilities. No host model or validator. */
     @Synchronized fun creatorOperation(c:Context,file:File,g:Grant,key:Uri,dependencies:List<Uri>,
-                            selection:NexusNativeCreator.Selection,operation:String,signal:CancellationSignal):JSONObject{
+                            selection:NexusNativeCreator.Selection,operation:String,signal:CancellationSignal,
+                            continueUntilBoundary:Boolean=false,onProgress:(JSONObject)->Unit={}):JSONObject{
+        require(!continueUntilBoundary||operation=="advance")
         require(operation in setOf("start","advance","inspect","publish","cancel"))
         val producer=file.canonicalFile
         require(producer.parentFile==File(c.filesDir,"asterion-documents").canonicalFile&&producer.isFile)
@@ -168,7 +170,10 @@ internal object NexusNativeAcquisition {
                                 require(actual.getString("profile")=="E09"&&actual.getString("namespace")==g.namespace&&
                                     actual.getString("revision")==g.revision&&actual.getBoolean("edit")&&actual.getBoolean("compute"))
                                 signal.throwIfCanceled();signal.setOnCancelListener(runtime::cancel)
-                                try{NexusNativeCreator.run(c,runtime,g,selection,target,operation,partition,signal,creator.getString("nexusHostBinding"))}
+                                try{
+                                    NexusNativeCreator.run(c,runtime,g,selection,target,operation,partition,signal,
+                                        creator.getString("nexusHostBinding"),continueUntilBoundary,onProgress)
+                                }
                                 finally{signal.setOnCancelListener(null)}
                             }
                         }
@@ -182,7 +187,9 @@ internal object NexusNativeAcquisition {
      * activation reopens the signed source and the actual retained index;
      * interruption does not start a different population or job. */
     @Synchronized fun operation(c:Context,file:File,g:Grant,key:Uri,dependencies:List<Uri>,operation:String,
-                  signal:CancellationSignal,materialization:NexusPrivateAcquiredCandidate.Authorization?=null):JSONObject{
+                  signal:CancellationSignal,materialization:NexusPrivateAcquiredCandidate.Authorization?=null,
+                  continueUntilBoundary:Boolean=false,onProgress:(JSONObject)->Unit={}):JSONObject{
+        require(!continueUntilBoundary||operation=="advance")
         require(operation in setOf("start","advance","inspect","candidate","cancel"))
         require(materialization==null||operation=="candidate")
         val target=file.canonicalFile
@@ -195,15 +202,14 @@ internal object NexusNativeAcquisition {
         require(operation !in setOf("advance","candidate")||g.evaluationBindings.length()>0){
             "Bind independently prepared development and sealed populations before native acquisition advances"
         }
-        val operationId=NexusAcquisitionReceipts.begin(c,target,g,dependencies,operation)
-        try{
+        NexusAcquisitionReceipts.checkOperation(c,target,g,dependencies,operation)
         val prepared=frontiers(c,g)
         val evaluation=JSONObject()
         if(operation in setOf("start","advance","candidate")){
             for(role in g.evaluationBindings.keys())evaluation.put(role,frontiers(c,g.evaluationBindings.getJSONObject(role)))
         }
         NexusNativeHost.initialize(c)
-        val receipt=NexusNativeMigration.pinned(c,key,signal,32){keyPath->
+        return NexusNativeMigration.pinned(c,key,signal,32){keyPath->
             require(keyPath.length()==32L){"Exact owner signing key required"}
             val owner=NexusPartnerBridge.embeddedOwner(c)
             val work=File(c.noBackupFilesDir,"asterion-native-acquisition-work/"+g.revision).canonicalFile
@@ -229,16 +235,23 @@ internal object NexusNativeAcquisition {
                             signal.throwIfCanceled()
                             signal.setOnCancelListener(runtime::cancel)
                             try{
-                                val q=JSONObject().put("method","nativeAcquisition").put("operation",operation).put("job",g.job)
-                                if(operation=="start")q.put("request",g.request)
-                                partition?.let{NexusCorpusPartition.assertCurrent(c,it)}
-                                val result=JSONObject(runtime.request(q.toString()))
-                                partition?.let{NexusCorpusPartition.assertCurrent(c,it)}
-                                val native=if(materialization==null)null else result.getJSONObject("nativeCandidate")
-                                NexusAcquisitionReceipts.validate(result,operation,g.job,g.namespace,g.revision,
-                                    g.request,g.bindings,g.pageSize,owner.pkg,owner.signer).also{validated->
+                                // Opening and partition validation do not mutate a
+                                // signed job. Journal each actual request separately.
+                                fun invoke(op:String):JSONObject{
+                                    signal.throwIfCanceled()
+                                    requireLiveGrant(g)
+                                    partition?.let{NexusCorpusPartition.assertCurrent(c,it)}
+                                    val operationId=NexusAcquisitionReceipts.begin(c,target,g,dependencies,op)
+                                    try{
+                                        val q=JSONObject().put("method","nativeAcquisition").put("operation",op).put("job",g.job)
+                                        if(op=="start")q.put("request",g.request)
+                                        val result=JSONObject(runtime.request(q.toString()))
+                                        partition?.let{NexusCorpusPartition.assertCurrent(c,it)}
+                                        val native=if(materialization==null||op!="candidate")null else result.getJSONObject("nativeCandidate")
+                                        val validated=NexusAcquisitionReceipts.validate(result,op,g.job,g.namespace,g.revision,
+                                            g.request,g.bindings,g.pageSize,owner.pkg,owner.signer)
                                         partition?.let{validated.put("hostPartitionAudit",it.receipt)}
-                                        if(materialization!=null){
+                                        if(materialization!=null&&op=="candidate"){
                                             val audit=checkNotNull(partition)
                                             NexusCorpusPartition.assertCurrent(c,audit)
                                             val candidate=NexusPrivateAcquiredCandidate.stage(c,runtime,g,materialization,
@@ -246,19 +259,36 @@ internal object NexusNativeAcquisition {
                                             NexusCorpusPartition.assertCurrent(c,audit)
                                             validated.put("privateCandidate",candidate).put("candidateMaterialized",true)
                                         }
+                                        NexusAcquisitionReceipts.finish(c,target,g,operationId,validated)
+                                        return validated
+                                    }catch(e:Exception){
+                                        try{NexusAcquisitionReceipts.uncertain(c,target,g,operationId,e)}
+                                        catch(journalError:Exception){e.addSuppressed(journalError)}
+                                        throw e
                                     }
+                                }
+                                if(!continueUntilBoundary)invoke(operation)
+                                else{
+                                    // One admitted runtime for the active foreground
+                                    // continuation. Inspect the signed state, then
+                                    // advance only while actual durable progress is made.
+                                    var latest=invoke("inspect")
+                                    onProgress(JSONObject(latest.toString()))
+                                    while(NexusNativeAdvancePolicy.acquisitionContinues(latest)){
+                                        signal.throwIfCanceled()
+                                        val next=invoke("advance")
+                                        val progressed=NexusNativeAdvancePolicy.acquisitionProgress(latest,next)
+                                        latest=next
+                                        onProgress(JSONObject(latest.toString()))
+                                        if(!progressed)break
+                                    }
+                                    latest
+                                }
                             }finally{signal.setOnCancelListener(null)}
                         }
                     }
                 }
             }
         }
-        NexusAcquisitionReceipts.finish(c,target,g,operationId,receipt)
-        return receipt
-        }catch(e:Exception){
-            try{NexusAcquisitionReceipts.uncertain(c,target,g,operationId,e)}
-            catch(journalError:Exception){e.addSuppressed(journalError)}
-            throw e
-        }
-    }
+     }
 }

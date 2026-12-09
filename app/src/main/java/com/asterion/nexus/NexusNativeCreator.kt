@@ -335,10 +335,13 @@ internal object NexusNativeCreator {
         return value
     }
     fun run(c:Context,runtime:NativePackage,g:NexusNativeAcquisition.Grant,selection:Selection,target:File,
-            operation:String,audit:NexusCorpusPartition.Stamp,signal:CancellationSignal,scopeBinding:String):JSONObject{
+            operation:String,audit:NexusCorpusPartition.Stamp,signal:CancellationSignal,scopeBinding:String,
+            continueUntilBoundary:Boolean=false,onProgress:(JSONObject)->Unit={}):JSONObject{
+        require(!continueUntilBoundary||operation=="advance")
         val grant=selection.grant
         require(audit.receipt.getBoolean("allThreePartitionsAdmitted")&&audit.receipt.getBoolean("sourceIdentityDisjoint"))
         fun invoke(op:String):JSONObject{
+            NexusNativeAcquisition.requireLiveGrant(g)
             NexusCorpusPartition.assertCurrent(c,audit);signal.throwIfCanceled()
             val q=JSONObject().put("method","nativeCreator").put("job",grant.job).put("operation",op)
             if(op=="start")q.put("request",grant.request)
@@ -347,8 +350,8 @@ internal object NexusNativeCreator {
             return actual
         }
         val journal=journal(c,g,grant)
-        val prior=read(journal)
-        require(prior==null||prior.optString("binding")==scopeBinding){"Creator host journal belongs to another exact grant"}
+        var prior=read(journal)
+        require(prior?.optString("binding")?.let{it==scopeBinding}!=false){"Creator host journal belongs to another exact grant"}
         fun intent(op:String,live:JSONObject?){
             // Commit the operation intent before the first native mutation.
             // A failed/uncertain return leaves it pending until explicit
@@ -358,38 +361,58 @@ internal object NexusNativeCreator {
                 .put("observedSequence",live?.opt("sequence")?:JSONObject.NULL)
             write(journal,next)
         }
-        val result=if(operation=="start"){
+        fun retain(result:JSONObject):JSONObject{
+            // Never mistake an independently admitted candidate for a published
+            // working file; the real native summary controls the phase.
+            val receipt=JSONObject()
+            for(field in listOf("protocol","job","phase","constructionPhase","sequence","producerNamespace","producerRevision","derivative",
+                "namespace","revision","published","previewAvailable","inspection","completedTasks","verification","status","protectedTruthExposed"))
+                if(result.has(field))receipt.put(field,result.get(field))
+            receipt.put("partitionAuditId",audit.receipt.getString("auditId")).put("nativeAuthority",true)
+            if(result.getBoolean("published")){
+                val expected=result.getJSONObject("verification").getString("candidateSha256")
+                require(target.canonicalFile==target&&target.isFile&&hash(target,grant.limits.getLong("maximumCandidateBytes"),signal)==expected){
+                    "Native publication returned but exact target readback is not verified"
+                }
+                inspectFile(target,g,grant,result.getString("revision"))
+                receipt.put("publicationReadbackVerified",true).put("publishedBytes",target.length()).put("publishedSha256",expected)
+            }
+    
+            val saved=JSONObject().put("binding",scopeBinding).put("pending",JSONObject.NULL).put("receipt",receipt)
+            write(journal,saved);prior=saved
+            return receipt
+        }
+        if(operation=="start"){
             val native=JSONObject(runtime.request(JSONObject().put("method","nativeAcquisition").put("operation","inspect").put("job",g.job).toString()))
             val state=NexusAcquisitionReceipts.validate(native,"inspect",g.job,g.namespace,g.revision,g.request,g.bindings,g.pageSize,"","")
             require(state.getString("phase")=="complete"&&state.getBoolean("candidateReady")){"Complete the actual signed acquisition before starting native Creator"}
-            // Start is idempotent for the exact native request. It cannot
-            // be used to skip reconciliation of an interrupted later step.
-            require(prior==null||prior.isNull("pending")||prior.optString("pending")=="start"){
+            require(prior==null||prior!!.isNull("pending")||prior!!.optString("pending")=="start"){
                 "Inspect the signed Creator journal to recover the interrupted operation"
             }
-            intent("start",null);invoke("start")
-        }else{
-            val live=invoke("inspect")
-            requireObservedStep(operation,prior,live)
+            intent("start",null);return retain(invoke("start"))
+        }
+        var live=invoke("inspect")
+        requireObservedStep(operation,prior,live)
+        if(operation=="inspect")return retain(live)
+        if(!continueUntilBoundary){
             val op=dispatch(operation,live,grant)
-            if(operation=="inspect")live else{intent(operation,live);invoke(op)}
+            intent(operation,live)
+            return retain(invoke(op))
         }
-        // Never mistake an independently admitted candidate for a published
-        // working file; the real native summary controls the phase.
-        val receipt=JSONObject()
-        for(field in listOf("protocol","job","phase","constructionPhase","sequence","producerNamespace","producerRevision","derivative",
-            "namespace","revision","published","previewAvailable","inspection","completedTasks","verification","status","protectedTruthExposed"))
-            if(result.has(field))receipt.put(field,result.get(field))
-        receipt.put("partitionAuditId",audit.receipt.getString("auditId")).put("nativeAuthority",true)
-        if(result.getBoolean("published")){
-            val expected=result.getJSONObject("verification").getString("candidateSha256")
-            require(target.canonicalFile==target&&target.isFile&&hash(target,grant.limits.getLong("maximumCandidateBytes"),signal)==expected){
-                "Native publication returned but exact target readback is not verified"
-            }
-            inspectFile(target,g,grant,result.getString("revision"))
-            receipt.put("publicationReadbackVerified",true).put("publishedBytes",target.length()).put("publishedSha256",expected)
+        // Each returned slice is persisted before the next native request.
+        // Never cross publication or another explicit authority boundary.
+        var latest=retain(live)
+        onProgress(JSONObject(latest.toString()))
+        while(NexusNativeAdvancePolicy.creatorContinues(live)){
+            signal.throwIfCanceled()
+            intent("advance",live)
+            val next=invoke(dispatch("advance",live,grant))
+            val progressed=NexusNativeAdvancePolicy.creatorProgress(live,next)
+            live=next
+            latest=retain(live)
+            onProgress(JSONObject(latest.toString()))
+            if(!progressed)break
         }
-        write(journal,JSONObject().put("binding",scopeBinding).put("pending",JSONObject.NULL).put("receipt",receipt))
-        return receipt
+        return latest
     }
 }

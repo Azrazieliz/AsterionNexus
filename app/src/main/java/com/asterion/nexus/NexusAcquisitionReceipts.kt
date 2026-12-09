@@ -67,6 +67,12 @@ internal object NexusAcquisitionReceipts {
         }catch(e:Throwable){f.failWrite(out);throw e}
     }
 
+    /** Fail before expensive admission if this operation is not recoverable. */
+    @Synchronized fun checkOperation(c:Context,f:File,g:NexusNativeAcquisition.Grant,dependencies:List<Uri>,operation:String){
+        val previous=read(file(c,f,g))
+        requireRecoverableOperation(previous,operation)
+        requireExactNativeStart(previous,operation,requestPin(g),scope(g,dependencies))
+    }
     /** Persist the intent before entering native work. A killed process leaves
      * an uncertain host receipt; only native inspect can establish progress. */
     @Synchronized fun begin(c:Context,f:File,g:NexusNativeAcquisition.Grant,dependencies:List<Uri>,operation:String):String {
@@ -85,7 +91,11 @@ internal object NexusAcquisitionReceipts {
             // was interrupted. It is explicitly historical, not live truth.
             previous.optJSONObject("lastNative")?.let{record.put("lastNative",it)}
             previous.optJSONObject("candidate")?.let{record.put("candidate",it)}
-            previous.optJSONObject("privateCandidate")?.let{record.put("privateCandidate",it)}
+            previous.optJSONObject("privateCandidate")?.let{
+                record.put("privateCandidate",it)
+                record.put("privateCandidateScope",previous.optString("privateCandidateScope",
+                    previous.optJSONObject("candidate")?.optString("scopeDigest").orEmpty()))
+            }
             previous.optJSONObject("nativeStartBinding")?.let{record.put("nativeStartBinding",it)}
             previous.optJSONObject("lastSignedSummary")?.let{record.put("lastSignedSummary",it)}
         }
@@ -117,7 +127,9 @@ internal object NexusAcquisitionReceipts {
         }
         record.put("state","native-returned").put("lastNative",retained).put("updated",System.currentTimeMillis())
         if(operation=="candidate")record.put("candidate",retained)
-        result.optJSONObject("privateCandidate")?.let{record.put("privateCandidate",it)}
+        result.optJSONObject("privateCandidate")?.let{
+            record.put("privateCandidate",it).put("privateCandidateScope",scope)
+        }
         write(target,record)
     }
 
@@ -133,9 +145,15 @@ internal object NexusAcquisitionReceipts {
 
     @Synchronized fun retained(c:Context,f:File,g:NexusNativeAcquisition.Grant,dependencies:List<Uri>):JSONObject? =
         read(file(c,f,g))?.apply{
-            put("selectedScopeMatches",optString("scopeDigest")==scope(g,dependencies))
+            val selected=scope(g,dependencies)
+            put("selectedScopeMatches",optString("scopeDigest")==selected)
             put("authoritativeLiveState",false)
-            put("exactNativeStartConfirmed",matchesStart(this,requestPin(g),scope(g,dependencies)))
+            put("exactNativeStartConfirmed",matchesStart(this,requestPin(g),selected))
+            // A candidate under another grant or dependencies is historical,
+            // not an export action for this selection. Do not delete it from disk.
+            if(optString("privateCandidateScope",optJSONObject("candidate")?.optString("scopeDigest").orEmpty())!=selected)
+                remove("privateCandidate")
+            if(optJSONObject("candidate")?.optString("scopeDigest")!=selected)remove("candidate")
         }
 
     internal fun matchesStart(previous:JSONObject?,requestPin:String,scope:String):Boolean{
