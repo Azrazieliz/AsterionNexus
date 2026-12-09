@@ -93,7 +93,7 @@ object NexusCloudActions {
 
     fun move(a:Activity,uri:Uri){
         val file=runCatching{FgTeraboxDocumentsProvider.scopedFile(uri)}.getOrElse{error(a,"Scoped cloud file required");return}
-        run(a,"Inspect selected cloud file",{NexusCloudOperations.inspect(a.applicationContext,file.scope,file.path)}){remote->
+        run(a,"Inspect selected cloud file",{NexusCloudOperations.inspectSelected(a.applicationContext,uri)}){remote->
             if(remote.bytes!=file.size){error(a,"The selected file changed; reload Library");return@run}
             val layout=LinearLayout(a).apply{orientation=LinearLayout.VERTICAL;val p=(20*resources.displayMetrics.density).toInt();setPadding(p,p,p,p)}
             val directory=EditText(a).apply{hint="Existing destination folder";setText(remote.path.substringBeforeLast('/').ifEmpty{"/"});setSingleLine()}

@@ -399,11 +399,12 @@ internal fun NexusDeviceFolders(
                     }
                     DropdownMenuItem(text={Text("Refresh folder")},onClick={menu=false;refresh++})
                     if(NexusDeviceOrganization.hasWrite(activity,tree)){
-                        DropdownMenuItem(text={Text("Device move history")},onClick={menu=false;NexusDeviceOrganizationActions.history(activity,tree){refresh++}})
+                        DropdownMenuItem(text={Text("Create folder")},onClick={menu=false;NexusDeviceOrganizationActions.createFolder(activity,tree,history.last()){refresh++}})
+                        DropdownMenuItem(text={Text("Device organization history")},onClick={menu=false;NexusDeviceOrganizationActions.history(activity,tree){refresh++}})
                     }else DropdownMenuItem(text={Text("Enable organization access")},onClick={
                         menu=false
                         android.app.AlertDialog.Builder(activity).setTitle("Allow organization of this folder?")
-                            .setMessage("Select this same folder to authorize explicit move and rename operations. Existing files are not changed by granting access.")
+                            .setMessage("Select this same folder to authorize explicit move, rename, copy and folder creation operations. Existing files are not changed by granting access.")
                             .setNegativeButton("Cancel",null).setPositiveButton("Choose folder"){_,_->writeRequested=tree.toString();writePicker.launch(tree)}.show()
                     })
                     DropdownMenuItem(text={Text("Prepare device-tree previews")},onClick={menu=false;previewTree=tree})

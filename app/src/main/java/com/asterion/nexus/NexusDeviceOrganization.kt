@@ -210,11 +210,100 @@ internal object NexusDeviceOrganization {
             throw IllegalStateException("Operation receipt retained. Review move history before retrying.",e)
         }
     }
+    /** Copy and folder creation have different postconditions from a move.
+     * Their receipts never authorize removing or renaming the original. */
+    private fun pending(c:Context,tree:Uri,from:String,to:String,id:String){
+        check(history(c,tree).none{j->
+            j.getString("state") in setOf("PENDING","RETURNED","UNCERTAIN")&&
+                (j.optString("from") in setOf(from,to)||j.optString("to") in setOf(from,to)||
+                    id in setOf(j.optString("originalId"),j.optString("returnedId")))
+        }){"Reconcile the affected operation in device organization history first"}
+    }
+    private fun created(c:Context,tree:Uri,j:JSONObject,cancel:AtomicBoolean):Doc?{
+        checkpoint(cancel)
+        val returned=j.optString("returnedId")
+        if(returned.isEmpty())return null
+        val list=children(c,tree,j.getString("to"))
+        val dest=list.singleOrNull{it.pick.id==returned&&it.pick.name==j.getString("newName")}?:return null
+        if(collision(dest.pick.name,list.map{it.pick},returned))return null
+        if(j.getString("kind")=="CREATE_FOLDER"){
+            if(!dest.folder||children(c,tree,returned).isNotEmpty())return null
+        }else{
+            val source=children(c,tree,j.getString("from")).singleOrNull{
+                it.pick.id==j.getString("originalId")&&it.pick.name==j.getString("oldName")
+            }?:return null
+            val original=proof(c,tree,source,cancel)
+            val copied=proof(c,tree,dest,cancel)
+            if(original.hash!=j.getString("proof")||copied.hash!=original.hash||
+                original.ids.intersect(copied.ids).isNotEmpty())return null
+            if(proof(c,tree,source,cancel)!=original)return null
+        }
+        if(children(c,tree,j.getString("to")).none{it.pick==dest.pick})return null
+        return dest
+    }
+    private fun finishCreated(c:Context,tree:Uri,j:JSONObject,cancel:AtomicBoolean):JSONObject{
+        val dest=created(c,tree,j,cancel)?:error("The exact provider result needs reconciliation")
+        j.put("returnedId",dest.pick.id).put("state","COMPLETED");j.remove("error");write(c,j)
+        return j
+    }
+    private fun submitted(c:Context,tree:Uri,j:JSONObject,cancel:AtomicBoolean,op:()->Uri?):JSONObject{
+        write(c,j)
+        try{
+            val result=op()
+            check(result!=null&&result.authority==tree.authority){"Provider did not return a confirmed document"}
+            j.put("returnedId",DocumentsContract.getDocumentId(result)).put("state","RETURNED");write(c,j)
+            return finishCreated(c,tree,j,cancel)
+        }catch(e:Exception){
+            j.put("state","UNCERTAIN").put("error",e.message?:"Provider operation unconfirmed")
+            runCatching{write(c,j)}
+            throw IllegalStateException("Operation receipt retained. Review organization history before retrying.",e)
+        }
+    }
+    @Synchronized fun copy(c:Context,tree:Uri,from:String,pick:Pick,to:String,cancel:AtomicBoolean):JSONObject{
+        access(c,tree);checkpoint(cancel)
+        require(from!=to&&validName(pick.name)){"Choose a different destination folder"}
+        pending(c,tree,from,to,pick.id)
+        val original=exact(c,tree,from,pick)
+        check(original.flags and Document.FLAG_SUPPORTS_COPY!=0){"This document provider does not offer a native copy operation"}
+        check(!collision(pick.name,children(c,tree,to).map{it.pick})){"A document with this name already exists"}
+        val verified=proof(c,tree,original,cancel)
+        check(to !in verified.ids){"Cannot copy a folder inside itself"}
+        exact(c,tree,from,pick)
+        check(!collision(pick.name,children(c,tree,to).map{it.pick})){"Destination changed"}
+        checkpoint(cancel);access(c,tree)
+        val j=JSONObject().put("id",UUID.randomUUID().toString()).put("tree",tree.toString())
+            .put("created",System.currentTimeMillis()).put("state","PENDING").put("kind","COPY")
+            .put("from",from).put("to",to).put("originalId",pick.id).put("oldName",pick.name)
+            .put("newName",pick.name).put("proof",verified.hash)
+        return submitted(c,tree,j,cancel){
+            DocumentsContract.copyDocument(c.contentResolver,uri(tree,pick.id),uri(tree,to))
+        }
+    }
+    @Synchronized fun createFolder(c:Context,tree:Uri,parent:String,name:String,cancel:AtomicBoolean):JSONObject{
+        access(c,tree);checkpoint(cancel);require(validName(name)){"Enter a valid folder name"}
+        pending(c,tree,parent,parent,parent)
+        val destination=rows(c,uri(tree,parent)).single()
+        check(destination.folder&&destination.flags and Document.FLAG_DIR_SUPPORTS_CREATE!=0){"Provider does not allow creating folders here"}
+        check(!collision(name,children(c,tree,parent).map{it.pick})){"A document with this name already exists"}
+        checkpoint(cancel);access(c,tree)
+        val j=JSONObject().put("id",UUID.randomUUID().toString()).put("tree",tree.toString())
+            .put("created",System.currentTimeMillis()).put("state","PENDING").put("kind","CREATE_FOLDER")
+            .put("from",parent).put("to",parent).put("originalId",parent).put("oldName","")
+            .put("newName",name)
+        return submitted(c,tree,j,cancel){
+            DocumentsContract.createDocument(c.contentResolver,uri(tree,parent),Document.MIME_TYPE_DIR,name)
+        }
+    }
     @Synchronized fun reconcile(c:Context,tree:Uri,id:String,cancel:AtomicBoolean):JSONObject{
         access(c,tree)
         val j=read(c,id)
         check(j.getString("tree")==tree.toString())
         check(j.getString("state") in setOf("PENDING","RETURNED","UNCERTAIN"))
+        if(j.optString("kind") in setOf("COPY","CREATE_FOLDER")){
+            // A missing returned identity is not evidence that a provider
+            // request did not execute. Never replay a lost create/copy request.
+            return finishCreated(c,tree,j,cancel)
+        }
         val after=findAfter(c,tree,j,cancel)
         if(after!=null){
             j.put("state","COMPLETED").put("returnedId",after.pick.id);write(c,j)
@@ -233,7 +322,7 @@ internal object NexusDeviceOrganization {
     @Synchronized fun undo(c:Context,tree:Uri,id:String,cancel:AtomicBoolean):JSONObject{
         access(c,tree)
         val j=read(c,id)
-        check(j.getString("tree")==tree.toString()&&j.getString("state")=="COMPLETED"&&!j.has("undoOf"))
+        check(j.getString("tree")==tree.toString()&&j.getString("state")=="COMPLETED"&&!j.has("undoOf")&&!j.has("kind"))
         val reversal=history(c,tree).firstOrNull{it.optString("undoOf")==id&&it.getString("state")=="COMPLETED"}
         if(reversal!=null){
             j.put("state","UNDONE");write(c,j);return reversal
@@ -274,7 +363,7 @@ internal object NexusDeviceOrganizationActions{
     }
     fun show(a:Activity,tree:Uri,parent:String,picks:List<NexusDeviceOrganization.Pick>,changed:()->Unit){
         if(picks.isEmpty())return
-        val options=if(picks.size==1)arrayOf("Rename","Move to folder")else arrayOf("Move to folder")
+        val options=if(picks.size==1)arrayOf("Rename","Move to folder","Copy to folder")else arrayOf("Move to folder","Copy to folder")
         AlertDialog.Builder(a).setTitle("Organize "+picks.size+" selected").setItems(options){_,which->
             if(options[which]=="Rename"){
                 val pick=picks.single();val name=EditText(a).apply{setSingleLine();setText(pick.name)}
@@ -283,50 +372,66 @@ internal object NexusDeviceOrganizationActions{
                         val next=name.text.toString()
                         task(a,"Renaming",{cancel->NexusDeviceOrganization.perform(a,tree,parent,pick,parent,next,cancel)},changed){}
                     }.show()
-            }else browse(a,tree,listOf(DocumentsContract.getTreeDocumentId(tree)),parent,picks,changed)
+            }else browse(a,tree,listOf(DocumentsContract.getTreeDocumentId(tree)),parent,picks,options[which]=="Copy to folder",changed)
         }.setNegativeButton("Cancel",null).show()
     }
     private fun browse(a:Activity,tree:Uri,path:List<String>,parent:String,
-        picks:List<NexusDeviceOrganization.Pick>,changed:()->Unit){
+        picks:List<NexusDeviceOrganization.Pick>,copy:Boolean,changed:()->Unit){
         val id=path.last()
+        val verb=if(copy)"Copy" else "Move"
         task(a,"Choose destination",{_->NexusDeviceOrganization.children(a,tree,id).filter{it.folder}}){folders->
             val options=ArrayList<String>()
-            options.add("Move here")
+            options.add("$verb here")
             if(path.size>1)options.add("Parent folder")
             options.addAll(folders.map{it.pick.name})
             AlertDialog.Builder(a).setTitle("Choose destination folder").setItems(options.toTypedArray()){_,which->
                 if(which==0){
-                    AlertDialog.Builder(a).setTitle("Move "+picks.size+" selected originals?")
-                        .setMessage("Each item is verified and recorded separately. A failure stops the remaining moves. Review history to undo completed operations.")
-                        .setNegativeButton("Cancel",null).setPositiveButton("Move"){_,_->
-                            task(a,"Moving selected documents",{cancel->
-                                for(pick in picks)NexusDeviceOrganization.perform(a,tree,parent,pick,id,pick.name,cancel)
+                    AlertDialog.Builder(a).setTitle("$verb "+picks.size+" selected originals?")
+                        .setMessage(if(copy)"The original remains in place. Each copy is independently verified and recorded. A failure stops the remaining operations." else "Each item is verified and recorded separately. A failure stops the remaining moves. Review history to undo completed operations.")
+                        .setNegativeButton("Cancel",null).setPositiveButton(verb){_,_->
+                            task(a,"$verb selected documents",{cancel->
+                                for(pick in picks){
+                                    if(copy)NexusDeviceOrganization.copy(a,tree,parent,pick,id,cancel)
+                                    else NexusDeviceOrganization.perform(a,tree,parent,pick,id,pick.name,cancel)
+                                }
                             },changed){}
                         }.show()
-                }else if(path.size>1&&which==1)browse(a,tree,path.dropLast(1),parent,picks,changed)
-                else browse(a,tree,path+folders[which-if(path.size>1)2 else 1].pick.id,parent,picks,changed)
+                }else if(path.size>1&&which==1)browse(a,tree,path.dropLast(1),parent,picks,copy,changed)
+                else browse(a,tree,path+folders[which-if(path.size>1)2 else 1].pick.id,parent,picks,copy,changed)
             }.setNegativeButton("Cancel",null).show()
         }
     }
+    fun createFolder(a:Activity,tree:Uri,parent:String,changed:()->Unit){
+        val name=EditText(a).apply{setSingleLine();hint="Folder name"}
+        AlertDialog.Builder(a).setTitle("Create device folder").setView(name).setNegativeButton("Cancel",null)
+            .setPositiveButton("Create"){_,_->
+                val entered=name.text.toString()
+                task(a,"Create folder",{cancel->NexusDeviceOrganization.createFolder(a,tree,parent,entered,cancel)},changed){}
+            }.show()
+    }
     fun history(a:Activity,tree:Uri,changed:()->Unit){
-        task(a,"Device move history",{_->NexusDeviceOrganization.history(a,tree)}){items->
+        task(a,"Device organization history",{_->NexusDeviceOrganization.history(a,tree)}){items->
             if(items.isEmpty()){
-                AlertDialog.Builder(a).setTitle("Device move history").setMessage("No recorded operations for this folder.")
+                AlertDialog.Builder(a).setTitle("Device organization history").setMessage("No recorded operations for this folder.")
                     .setPositiveButton("Close",null).show()
                 return@task
             }
-            AlertDialog.Builder(a).setTitle("Device move history")
+            AlertDialog.Builder(a).setTitle("Device organization history")
                 .setItems(items.map{it.getString("oldName")+" → "+it.getString("newName")+" · "+it.getString("state")}.toTypedArray()){_,i->
                     val j=items[i];val state=j.getString("state")
                     val action=when{
-                        state=="COMPLETED"&&!j.has("undoOf")->"Undo"
+                        state=="COMPLETED"&&!j.has("undoOf")&&!j.has("kind")->"Undo"
                         state in setOf("PENDING","RETURNED","UNCERTAIN")->"Reconcile"
                         else->null
                     }
                     val description=j.getString("oldName")+" → "+j.getString("newName")+
                         "\nStatus: "+state.lowercase().replace('_',' ')+
                         "\nRecorded: "+java.text.DateFormat.getDateTimeInstance().format(java.util.Date(j.getLong("created")))+
-                        (if(j.optString("from")!=j.optString("to"))"\nMoved between device folders" else "\nRename in original folder")+
+                        (when(j.optString("kind")){
+                            "COPY"->"\nCopy; original retained"
+                            "CREATE_FOLDER"->"\nCreate folder"
+                            else->if(j.optString("from")!=j.optString("to"))"\nMove between device folders" else "\nRename in original folder"
+                        })+
                         (if(j.has("error"))"\nProvider response: "+j.getString("error") else "")
                     val details=AlertDialog.Builder(a).setTitle("Operation details").setMessage(description).setNegativeButton("Close",null)
                     if(action!=null)details.setPositiveButton(action){_,_->
