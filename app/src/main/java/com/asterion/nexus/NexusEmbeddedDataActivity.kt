@@ -137,6 +137,9 @@ class NexusEmbeddedDataActivity:ComponentActivity(){
             TextButton(enabled=!busy,modifier=Modifier.fillMaxWidth(),onClick={
                 startActivity(android.content.Intent(this@NexusEmbeddedDataActivity,NexusNativeResearchActivity::class.java))
             }){Text("E09 series and character research")}
+            TextButton(enabled=!busy,modifier=Modifier.fillMaxWidth(),onClick={
+                startActivity(android.content.Intent(this@NexusEmbeddedDataActivity,NexusNativeReferenceActivity::class.java))
+            }){Text("Independent portrait reference review")}
             if(busy)LinearProgressIndicator(Modifier.fillMaxWidth())
             if(error.isNotBlank())Text(error,color=MaterialTheme.colorScheme.onSurfaceVariant)
             LazyColumn(verticalArrangement=Arrangement.spacedBy(8.dp)){

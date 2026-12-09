@@ -234,6 +234,7 @@
         <activity android:name="com.asterion.nexus.NexusNativeMigrationActivity" android:exported="false"/>
         <activity android:name="com.asterion.nexus.NexusNativeAcquisitionActivity" android:exported="false"/>
         <activity android:name="com.asterion.nexus.NexusNativeResearchActivity" android:exported="false" android:theme="@style/NexusDocumentTheme"/>
+        <activity android:name="com.asterion.nexus.NexusNativeReferenceActivity" android:exported="false" android:theme="@style/NexusDocumentTheme"/>
         <activity android:name=".AsterionHomeActivity" android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.SEND"/>

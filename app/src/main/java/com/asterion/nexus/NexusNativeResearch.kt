@@ -53,11 +53,12 @@ internal object NexusNativeResearch {
         val revision=label(j,"revision",64);require(digest.matches(revision))
         val r=j.getJSONObject("research")
         exactFields(r,bounds.keys+setOf("executionAuthorized","researchGrant","hostIssuer","networkScope",
-            "linguisticProvider","taxonomy","nexusOriginalCapture"),setOf("ownerSubmissionGrant",
+            "linguisticProvider","taxonomy","nexusOriginalCapture","maximumStateBytes","maximumJournalBytes"),setOf("ownerSubmissionGrant",
             "canonicalAdmissionGrant","portraitProvider","portraitTaxonomy","portraitCharacters","portraitCalibrationCapture"))
         require(r.get("executionAuthorized")==true&&r.get("researchGrant")==true)
         val issuer=label(r,"hostIssuer",256);label(r,"networkScope")
         for((name,maximum) in bounds)positive(r,name,maximum)
+        require(positive(r,"maximumJournalBytes",trust.maximumStoreBytes)>=positive(r,"maximumStateBytes",64*MIB))
         for(flag in listOf("ownerSubmissionGrant","canonicalAdmissionGrant"))
             if(r.has(flag))require(r.get(flag) is Boolean)
         require(!r.optBoolean("canonicalAdmissionGrant")||r.optBoolean("ownerSubmissionGrant"))
@@ -164,7 +165,7 @@ internal object NexusNativeResearch {
     fun importWorking(c:Context,uri:Uri,g:Grant,signal:CancellationSignal)=
         NexusNativeMigration.importWorkingPackage(c,uri,"E09",g.namespace,g.revision,g.trust,signal)
     private fun bytes(hex:String):ByteArray=ByteArray(hex.length/2){i->hex.substring(i*2,i*2+2).toInt(16).toByte()}
-    private fun hostSigner(c:Context,uri:Uri,publicKey:String,signal:CancellationSignal):PrivateKey=
+    internal fun hostSigner(c:Context,uri:Uri,publicKey:String,signal:CancellationSignal):PrivateKey=
         NexusNativeMigration.pinned(c,uri,signal,32){file->
             require(file.length()==32L){"Select the exact owner 32-byte research host signing seed"}
             val seed=file.readBytes()
@@ -181,7 +182,7 @@ internal object NexusNativeResearch {
                 key
             }finally{seed.fill(0);encoded.fill(0)}
         }
-    private fun packageSigner(c:Context,uri:Uri,signal:CancellationSignal):ParcelFileDescriptor{
+    internal fun packageSigner(c:Context,uri:Uri,signal:CancellationSignal):ParcelFileDescriptor{
         require(uri.scheme=="content")
         val fd=c.contentResolver.openFileDescriptor(uri,"r",signal)?:throw IOException("Selected package signing key unavailable")
         try{

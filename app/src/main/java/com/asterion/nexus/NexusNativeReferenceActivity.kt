@@ -1,0 +1,131 @@
+package com.asterion.nexus
+
+import android.app.AlertDialog
+import android.net.Uri
+import android.os.Bundle
+import android.os.CancellationSignal
+import android.view.ViewGroup
+import android.widget.Button
+import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.TextView
+import androidx.activity.ComponentActivity
+import androidx.activity.result.contract.ActivityResultContracts
+import org.asterion.runtime.PackageView
+import org.json.JSONObject
+import java.util.concurrent.Executors
+
+/** Independent native review is a distinct owner opening, not a mode that
+ * can be granted by the research producer or an incoming Intent. */
+class NexusNativeReferenceActivity:ComponentActivity(){
+    private val worker=Executors.newSingleThreadExecutor()
+    private var grant:NexusNativeReference.Grant?=null
+    private var material:JSONObject?=null
+    private var key:Uri?=null
+    private var dependencies=emptyList<Uri>()
+    private var operation:CancellationSignal?=null
+    private var session:NexusNativeResearch.Session?=null
+    private var view:PackageView?=null
+    private val grantPicker=registerForActivityResult(ActivityResultContracts.OpenDocument()){uri->
+        if(uri!=null)work("Read independent reviewer authority",{
+            NexusNativeReference.parse(NexusNativeResearch.readSelected(this,uri))
+        }){grant=it;material=null;key=null;dependencies=emptyList();form("Independent grant selected")}
+    }
+    private val materialPicker=registerForActivityResult(ActivityResultContracts.OpenDocument()){uri->
+        val g=grant
+        if(uri!=null&&g!=null)work("Verify score-free source pair",{
+            JSONObject(NexusNativeResearch.readSelected(this,uri)).also{NexusNativeReference.matchMaterial(g,it)}
+        }){material=it;form("Exact score-free pair bound")}
+    }
+    private val packagePicker=registerForActivityResult(ActivityResultContracts.OpenDocument()){uri->
+        val g=grant
+        if(uri!=null&&g!=null)work("Verify independent working package",{s->
+            NexusNativeReference.adopt(this,uri,g,s)
+        }){form("Independent signed package adopted")}
+    }
+    private val keyPicker=registerForActivityResult(ActivityResultContracts.OpenDocument()){uri->if(uri!=null){key=uri;form("Reviewer signing key selected")}}
+    private val depsPicker=registerForActivityResult(ActivityResultContracts.OpenMultipleDocuments()){uris->dependencies=uris.distinct();form("Exact native source dependencies selected")}
+    override fun onCreate(savedInstanceState:Bundle?){super.onCreate(savedInstanceState);form()}
+    private fun column()=LinearLayout(this).apply{
+        orientation=LinearLayout.VERTICAL
+        val pad=(16*resources.displayMetrics.density).toInt();setPadding(pad,pad,pad,pad)
+    }
+    private fun text(root:LinearLayout,value:String)=TextView(this).also{it.text=value;it.setTextIsSelectable(true);root.addView(it)}
+    private fun button(root:LinearLayout,label:String,enabled:Boolean=true,action:()->Unit){
+        root.addView(Button(this).apply{text=label;isEnabled=enabled;isAllCaps=false;setOnClickListener{action()}})
+    }
+    private fun form(message:String=""){
+        if(isFinishing||isDestroyed)return
+        val root=column()
+        text(root,"Independent portrait reference").textSize=22f
+        text(root,"Review exact original pairs and grounded regions without prediction scores. A separately signed reviewer grant and actual source dependencies are required.")
+        button(root,"Select independent reviewer opening"){grantPicker.launch(arrayOf("application/json","text/*","application/octet-stream"))}
+        grant?.let{g->
+            text(root,"Reviewer: "+g.namespace+"\nRevision: "+g.revision+"\nAssigned pair: "+g.planId+
+                "\nPartition: "+g.plan.getString("partition"))
+            button(root,"Select score-free review material"){materialPicker.launch(arrayOf("application/json","text/*","application/octet-stream"))}
+            button(root,"Choose matching retained score-free pair"){
+                work("Find exact retained score-free pair",{s->
+                    NexusNativeReference.retainedMaterial(this).firstNotNullOfOrNull{file->
+                        s.throwIfCanceled()
+                        runCatching{JSONObject(file.readText()).also{NexusNativeReference.matchMaterial(g,it)}}.getOrNull()
+                    }?:throw java.io.IOException("No matching score-free pair retained")
+                }){material=it;form("Retained score-free pair bound")}
+            }
+            text(root,if(material==null)"No score-free presentation bound" else "Exact score-free original pair bound")
+            val exists=NexusNativeReference.workingPackage(this,g).isFile
+            button(root,"Adopt independent reviewer package",!exists){packagePicker.launch(arrayOf("*/*"))}
+            text(root,if(exists)"Independent working package retained; exact signature checked on opening" else "No independent working package")
+            button(root,if(key==null)"Select reviewer signing key" else "Change reviewer signing key"){keyPicker.launch(arrayOf("*/*"))}
+            button(root,"Select actual signed source and producer identity dependencies ("+dependencies.size+")"){
+                depsPicker.launch(arrayOf("*/*"))
+            }
+            button(root,"Open independent reference review",exists&&material!=null&&key!=null&&dependencies.isNotEmpty()){
+                val scoreFree=checkNotNull(material);val seed=checkNotNull(key);val deps=dependencies.toList()
+                AlertDialog.Builder(this).setTitle("Open independent reviewer?")
+                    .setMessage("Native code verifies exact original bytes, independent reviewer ownership, rights, pair and region masks. Nothing is labeled until the human reviewer explicitly signs an adjudication.")
+                    .setNegativeButton("Cancel",null).setPositiveButton("Open"){_,_->
+                        work("Open independent native reviewer",{s->NexusNativeReference.open(this,g,scoreFree,seed,deps,s)}){opened->showNative(opened)}
+                    }.show()
+            }
+        }
+        text(root,message)
+        button(root,"Done"){finish()}
+        setContentView(ScrollView(this).apply{addView(root)})
+    }
+    private fun <T> work(label:String,action:(CancellationSignal)->T,done:(T)->Unit){
+        if(operation!=null)return
+        val s=CancellationSignal();operation=s
+        val root=column();text(root,label)
+        button(root,"Cancel"){s.cancel()};setContentView(root)
+        worker.execute{
+            try{
+                val value=action(s)
+                runOnUiThread{
+                    operation=null
+                    if(isDestroyed||isFinishing||s.isCanceled){
+                        if(value is NexusNativeResearch.Session)runCatching{value.close()}
+                        if(!isDestroyed&&!isFinishing)form("Operation cancelled")
+                    }else done(value)
+                }
+            }catch(e:Exception){runOnUiThread{operation=null;if(!isDestroyed&&!isFinishing)form(
+                if(s.isCanceled)"Operation cancelled" else e.message?:"Independent review opening failed")}}
+        }
+    }
+    private fun showNative(opened:NexusNativeResearch.Session){
+        session=opened
+        val root=column();val pane=PackageView(this,opened.runtime);view=pane
+        button(root,"Inspect and adjudicate assigned pair"){pane.openPortraitReference()}
+        button(root,"Close reviewer"){closeNative();form("Independent signed reference receipts remain retained")}
+        root.addView(pane,LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,0,1f))
+        setContentView(root);pane.refresh()
+    }
+    private fun closeNative(){
+        val pane=view;view=null;val opened=session;session=null
+        if(pane!=null)pane.closeWithRelease{runCatching{opened?.close()}.onFailure{
+            android.util.Log.w("NexusNativeReference","Native reviewer resources could not all close",it)
+        }}else opened?.close()
+    }
+    override fun onStop(){operation?.cancel();session?.runtime?.cancel();super.onStop()}
+    override fun onDestroy(){operation?.cancel();closeNative();worker.shutdown();super.onDestroy()}
+}
