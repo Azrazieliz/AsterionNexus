@@ -37,6 +37,12 @@ class NexusNativeAcquisitionActivity:ComponentActivity(){
         var targetGrant by remember{mutableStateOf<NexusPrivateAcquiredCandidate.Grant?>(null)}
         var targetKey by remember{mutableStateOf<Uri?>(null)}
         var exportReceipt by remember{mutableStateOf<JSONObject?>(null)}
+        var creatorGrant by remember{mutableStateOf<NexusNativeCreator.Grant?>(null)}
+        var creatorKey by remember{mutableStateOf<Uri?>(null)}
+        var reviewerFile by remember{mutableStateOf<Uri?>(null)}
+        var creatorGrantUri by remember{mutableStateOf<Uri?>(null)}
+        var baselineUri by remember{mutableStateOf<Uri?>(null)}
+        var creatorReceipt by remember{mutableStateOf<JSONObject?>(null)}
         var key by remember{mutableStateOf<Uri?>(null)}
         var dependencies by remember{mutableStateOf<List<Uri>>(emptyList())}
         var local by remember{mutableStateOf<File?>(null)}
@@ -67,12 +73,23 @@ class NexusNativeAcquisitionActivity:ComponentActivity(){
                 NexusNativeAcquisition.operation(applicationContext,f,g,k,selected,operation,signal,materialization)
             }}
         }
+        fun executeCreator(operation:String){
+            val g=grant?:return;val f=local?:return;val sourceKey=key?:return
+            val selected=NexusNativeCreator.Selection(creatorGrant?:return,creatorKey?:return,reviewerFile?:return)
+            if(!authorized)return
+            val cooperating=dependencies.toList()
+            run{signal->creatorReceipt=withContext(Dispatchers.IO){
+                NexusNativeAcquisition.creatorOperation(applicationContext,f,g,sourceKey,cooperating,selected,operation,signal)
+            }}
+        }
         val planPicker=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()){uri->
             if(uri!=null)run{signal->
                 // Retained grant/receipt inspection must not require a live
                 // Library scope or a newly admitted acquisition population.
                 val g=withContext(Dispatchers.IO){NexusNativeAcquisition.parse(NexusNativeMigration.readText(applicationContext,uri,signal))}
-                grant=g;sourceGrantUri=uri;targetGrant=null;targetGrantUri=null;targetKey=null;authorized=false;receipt=null
+                grant=g;sourceGrantUri=uri;targetGrant=null;targetGrantUri=null;targetKey=null
+                creatorGrant=null;creatorGrantUri=null;creatorKey=null;reviewerFile=null;baselineUri=null;creatorReceipt=null
+                authorized=false;receipt=null
             }
         }
         val packagePicker=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()){uri->
@@ -101,10 +118,33 @@ class NexusNativeAcquisitionActivity:ComponentActivity(){
             }
         }
         val targetKeyPicker=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()){uri->if(uri!=null)targetKey=uri}
+        val creatorGrantPicker=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()){uri->
+            val g=grant
+            if(uri!=null&&g!=null)run{signal->
+                creatorGrant=withContext(Dispatchers.IO){
+                    NexusNativeCreator.parse(NexusNativeMigration.readText(applicationContext,uri,signal),g)
+                }
+                creatorGrantUri=uri;creatorKey=null;reviewerFile=null;baselineUri=null;creatorReceipt=null
+            }
+        }
+        val creatorKeyPicker=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()){uri->
+            if(uri!=null){creatorKey=uri;creatorReceipt=null}
+        }
+        val reviewerPicker=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()){uri->
+            if(uri!=null){reviewerFile=uri;creatorReceipt=null}
+        }
+        val baselinePicker=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()){uri->
+            val g=grant;val target=creatorGrant
+            if(uri!=null&&g!=null&&target!=null)run{signal->
+                withContext(Dispatchers.IO){NexusNativeCreator.adoptBaseline(applicationContext,g,target,uri,signal)}
+                baselineUri=uri
+            }
+        }
         val exportPicker=rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")){uri->
             val selected=exportReceipt;exportReceipt=null
             if(uri!=null&&selected!=null)run{signal->
-                val protected=listOfNotNull(sourceGrantUri,sourcePackageUri,targetGrantUri,key,targetKey)+dependencies
+                val protected=listOfNotNull(sourceGrantUri,sourcePackageUri,targetGrantUri,key,targetKey,
+                    creatorGrantUri,creatorKey,reviewerFile,baselineUri)+dependencies
                 withContext(Dispatchers.IO){NexusPrivateAcquiredCandidate.export(applicationContext,selected,uri,protected,signal)}
                 receipt=JSONObject(selected.toString()).put("reviewCopyReadbackVerified",true)
             }
@@ -124,15 +164,24 @@ class NexusNativeAcquisitionActivity:ComponentActivity(){
             AlertDialog(onDismissRequest={confirming=null},title={Text(when(operation){
                 "authorize"->"Authorize native E09 acquisition?"
                 "materialize"->"Materialize independent private candidate?"
+                "creator-start"->"Start independent native Creator?"
+                "creator-publish"->"Publish independently reviewed native target?"
+                "creator-cancel"->"Cancel native Creator?"
                 else->"Cancel retained native acquisition?"
             })},
                 text={Text(if(operation=="authorize")
                     "The exact signed E09 file, separately granted learning rights, admitted evidence populations, resource ceilings and native job will be used. No training runs merely by authorizing. Advance runs a bounded native slice on this phone; all results remain unaccepted."
                     else if(operation=="materialize")"Use the separately selected target key and public trust to sign the actual native closure into a private file. No publication, canonical write or acceptance is granted."
+                    else if(operation=="creator-start")"Use the exact completed acquisition, separately owned target and frozen independent reviewer. Each advance is bounded; publication is a separate confirmation."
+                    else if(operation=="creator-publish")"Publish only the exact independently accepted candidate to the private working target. The original selected parent document remains unchanged. This is not a K07 authority transfer."
+                    else if(operation=="creator-cancel")"Cancel pending native Creator work. An already committed publication is not rolled back by cancellation."
                     else "Cancel only the selected native job. No canonical authority or Library originals will be changed.")},
                 confirmButton={TextButton(onClick={confirming=null;when(operation){
                     "authorize"->authorized=true
                     "materialize"->execute("candidate",true)
+                    "creator-start"->executeCreator("start")
+                    "creator-publish"->executeCreator("publish")
+                    "creator-cancel"->executeCreator("cancel")
                     else->execute(operation)
                 }}){Text("Confirm")}},
                 dismissButton={TextButton(onClick={confirming=null}){Text("Cancel")}})
@@ -185,6 +234,23 @@ class NexusNativeAcquisitionActivity:ComponentActivity(){
                     Button(enabled=!busy&&exactStart&&recovered&&independent&&targetKey!=null,onClick={confirming="materialize"}){Text("Materialize private signed candidate")}
                 }
                 TextButton(enabled=!busy&&exactStart,onClick={confirming="cancel"}){Text("Cancel native job")}
+                Text("Independent native Creator",style=MaterialTheme.typography.titleMedium)
+                TextButton(enabled=!busy&&exactStart&&independent,onClick={creatorGrantPicker.launch(arrayOf("application/json","text/plain"))}){Text("Select frozen Creator and independent review grant")}
+                creatorGrant?.let{review->
+                    Text(review.profile+" · target "+review.namespace)
+                    Text("Reviewer: "+review.reviewer.getString("namespace")+" @ "+review.reviewer.getString("revision"))
+                    TextButton(enabled=!busy,onClick={creatorKeyPicker.launch(arrayOf("*/*"))}){Text(if(creatorKey==null)"Select target-owner signing key" else "Change target-owner signing key")}
+                    TextButton(enabled=!busy,onClick={reviewerPicker.launch(arrayOf("*/*"))}){Text(if(reviewerFile==null)"Select signed independent evaluator" else "Change selected evaluator")}
+                    if(review.expectedRevision!=null)TextButton(enabled=!busy,onClick={baselinePicker.launch(arrayOf("*/*"))}){Text("Adopt exact parent into private working target")}
+                    val ready=!busy&&creatorKey!=null&&reviewerFile!=null&&exactStart&&independent
+                    Button(enabled=ready,onClick={confirming="creator-start"}){Text("Start or reopen native Creator")}
+                    TextButton(enabled=ready,onClick={executeCreator("inspect")}){Text("Inspect actual signed Creator job")}
+                    Button(enabled=ready&&creatorReceipt?.optString("phase")!="publication",onClick={executeCreator("advance")}){Text("Advance native construction or independent review")}
+                    if(creatorReceipt?.optString("phase")=="publication"&&review.target.optBoolean("publicationGrant"))
+                        Button(enabled=ready,onClick={confirming="creator-publish"}){Text("Publish exact independently reviewed target")}
+                    TextButton(enabled=ready,onClick={confirming="creator-cancel"}){Text("Cancel native Creator")}
+                    creatorReceipt?.let{actual->Text(actual.toString(2).take(16000))}
+                }
                 if(!exactStart)Text("Start or reopen the exact request to bind this owner grant to the signed native job. Inspect alone does not establish its objective.")
             }
             retained?.let{r->

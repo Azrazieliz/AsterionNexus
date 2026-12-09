@@ -1,0 +1,316 @@
+package com.asterion.nexus
+
+import android.content.Context
+import android.net.Uri
+import android.os.CancellationSignal
+import android.system.ErrnoException
+import android.system.Os
+import android.system.OsConstants
+import android.util.AtomicFile
+import org.asterion.runtime.NativePackage
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import java.io.IOException
+import java.io.RandomAccessFile
+import java.security.MessageDigest
+import java.nio.file.Files
+
+/** The real E09 Creator owns construction, independent execution, review,
+ * rejection, exact-byte CAS and registration. Nexus only supplies separately
+ * selected owner capabilities and a bounded durable host workspace.
+ * No generated evidence or independent acceptance is manufactured here. */
+internal object NexusNativeCreator {
+    private val P=NexusCorpusProtocol
+    private val jobId=Regex("[A-Za-z0-9_-]{1,128}")
+    private val limitFields=setOf("maximumCandidateBytes","materializationMemoryBytes","maximumEvidenceBytes",
+        "maximumInspectionBytes","maximumTasks","maximumStateBytes","maximumJournalBytes")
+    private val budgetFields=setOf("work","read_bytes","output_bytes","memory_bytes","depth","branches")
+    private val fields=setOf("creatorGrant","job","sourceNamespace","sourceRevision","acquisitionJob","acquisitionRequestDigest",
+        "target","reviewer","approvedPlanDigest","limits","sessionBudget","perCallBudget")
+    data class Grant(val raw:JSONObject,val job:String,val namespace:String,val profile:String,val expectedRevision:String?,
+        val baselineSha:String?,val reviewer:JSONObject,val target:JSONObject,val sessionBudget:JSONObject,val perCallBudget:JSONObject,
+        val limits:JSONObject,val approvedPlanDigest:String,val request:JSONObject)
+    data class Selection(val grant:Grant,val targetKey:Uri,val reviewerFile:Uri)
+    private fun budget(j:JSONObject):JSONObject{
+        require(j.keys().asSequence().toSet()==budgetFields)
+        for(field in budgetFields)P.integer(j,field,1,if(field=="depth")256L else Long.MAX_VALUE)
+        return P.copy(j)
+    }
+    fun parse(text:String,g:NexusNativeAcquisition.Grant):Grant{
+        val j=JSONObject(text)
+        require(j.keys().asSequence().toSet()==fields&&j.get("creatorGrant")==true)
+        val job=j.getString("job")
+        require(jobId.matches(job)&&job!=g.job&&j.getString("sourceNamespace")==g.namespace&&j.getString("sourceRevision")==g.revision&&
+            j.getString("acquisitionJob")==g.job&&j.getString("acquisitionRequestDigest")==P.digest(g.request)){
+            "Creator grant must bind the exact signed acquisition objective and source revision"
+        }
+        val target=j.getJSONObject("target")
+        val required=setOf("namespace","profile","expectedRevision","baselineSha256","authorityEpoch","ownerLabel","publicationGrant","obligations","preserve")
+        require(target.keys().asSequence().toSet()==required)
+        val namespace=target.getString("namespace");val profile=target.getString("profile")
+        require(namespace==g.request.getString("namespace")&&namespace!=g.namespace&&profile==g.request.getString("derivative")&&
+            profile.matches(Regex("[KE][0-9]{2}"))&&profile!="K07"){"Select the actual independent noncanonical target derivative"}
+        val expected=if(target.isNull("expectedRevision"))null else target.getString("expectedRevision")
+        val baseline=if(target.isNull("baselineSha256"))null else target.getString("baselineSha256")
+        val mode=g.request.getString("mode")
+        require(mode in setOf("original","reconstruction"))
+        if(mode=="original")require(expected==null&&baseline==null){"New target must not replace an existing revision"}
+        else{
+            require(expected!=null&&baseline!=null&&P.sha.matches(expected)&&P.sha.matches(baseline))
+            val existing=g.request.getJSONObject("constructionObjective").getJSONObject("existingFile")
+            require(existing.getString("namespace")==namespace&&existing.getString("revision")==expected){
+                "Reconstruction must refer to the exact existing independent signed parent"
+            }
+        }
+        require(target.get("publicationGrant") is Boolean)
+        P.integer(target,"authorityEpoch",0,Long.MAX_VALUE)
+        P.text(target,"ownerLabel",512)
+        val obligations=target.getJSONArray("obligations")
+        val names=(0 until obligations.length()).map{obligations.getString(it)}
+        require(names.size in 1..4096&&names.distinct().size==names.size&&names.all{it.isNotBlank()}&&"profile_valid" in names)
+        val preserve=target.getJSONArray("preserve")
+        require(preserve.length()<=4096&&(expected!=null||preserve.length()==0))
+        for(i in 0 until preserve.length()){
+            val row=preserve.getJSONObject(i)
+            require(row.keys().asSequence().toSet()==setOf("id","pointer"))
+            P.text(row,"id",512);require(row.getString("pointer").startsWith("/"))
+        }
+        val reviewer=j.getJSONObject("reviewer")
+        require(reviewer.keys().asSequence().toSet()==setOf("namespace","revision","planObject","operation","requestRole","resultRole","maximumFileBytes"))
+        val reviewerNamespace=P.text(reviewer,"namespace",256)
+        require(reviewerNamespace!=namespace&&reviewerNamespace!=g.namespace&&P.sha.matches(reviewer.getString("revision")))
+        for(field in listOf("planObject","operation","requestRole","resultRole"))P.text(reviewer,field,1024)
+        P.integer(reviewer,"maximumFileBytes",1024,Long.MAX_VALUE)
+        val trust=g.trust.trust.getJSONObject("trustedKeys")
+        require(trust.has(namespace)&&trust.has(reviewerNamespace)){"Target and reviewer must already be in the exact acquisition opening trust"}
+        val digest=j.getString("approvedPlanDigest");require(P.sha.matches(digest))
+        val limits=j.getJSONObject("limits")
+        require(limits.keys().asSequence().toSet()==limitFields)
+        for(field in limitFields)P.integer(limits,field,1,Long.MAX_VALUE)
+        require(limits.getLong("maximumTasks")<=4096&&limits.getLong("maximumStateBytes")<=64L*1024*1024&&
+            limits.getLong("maximumJournalBytes")>=limits.getLong("maximumStateBytes")&&limits.getLong("maximumCandidateBytes")>=1024)
+        val session=budget(j.getJSONObject("sessionBudget"));val call=budget(j.getJSONObject("perCallBudget"))
+        for(field in budgetFields){
+            require(call.getLong(field)<=session.getLong(field))
+            if(g.trust.resources.has(field))require(session.getLong(field)<=g.trust.resources.getLong(field)){
+                "Creator session exceeds the original owner resource ceiling"
+            }
+        }
+        require(limits.getLong("materializationMemoryBytes")<=session.getLong("memory_bytes"))
+        val request=JSONObject().put("target","selected").put("derivative",profile).put("identity",g.request.getString("identity"))
+            .put("mode",mode).put("objective",g.request.getJSONObject("constructionObjective"))
+            .put("evidence",JSONArray()).put("obligations",obligations).put("acquisitionJob",g.job).put("seed",g.request.get("seed"))
+        return Grant(P.copy(j),job,namespace,profile,expected,baseline,P.copy(reviewer),P.copy(target),session,call,P.copy(limits),digest,request)
+    }
+    private fun directory(parent:File,name:String):File{
+        val root=parent.canonicalFile
+        val child=File(root,name)
+        require(child.canonicalFile==child){"Unexpected private Creator path"}
+        check(child.isDirectory||child.mkdirs()||child.isDirectory)
+        return child
+    }
+    private fun root(c:Context)=directory(c.noBackupFilesDir,"nexus-native-creator")
+    private fun workRoot(c:Context,g:NexusNativeAcquisition.Grant)=directory(directory(root(c),"work"),g.revision)
+    private fun hostRoot(c:Context,g:NexusNativeAcquisition.Grant,grant:Grant)=directory(directory(directory(root(c),"host"),g.revision),grant.job)
+    private fun targetFile(c:Context,grant:Grant)=File(directory(root(c),"targets"),P.digest(grant.namespace)+".asterion")
+    private fun hash(file:File,max:Long,signal:CancellationSignal):String{
+        val length=file.length();require(length in 1..max)
+        val digest=MessageDigest.getInstance("SHA-256")
+        file.inputStream().buffered().use{input->
+            val block=ByteArray(128*1024);var total=0L
+            while(true){
+                signal.throwIfCanceled();val n=input.read(block);if(n<0)break
+                require(n>0&&n<=length-total);digest.update(block,0,n);total+=n
+            }
+            require(total==length&&file.length()==length)
+        }
+        return P.hex(digest.digest())
+    }
+    private fun inspectFile(file:File,g:NexusNativeAcquisition.Grant,grant:Grant,revision:String){
+        val options=JSONObject(g.trust.trust.toString()).put("budget",grant.sessionBudget).put("revision",revision)
+        NativePackage(file,options.toString()).use{native->
+            val actual=JSONObject(native.request("{\"method\":\"capabilities\"}"))
+            require(actual.getString("namespace")==grant.namespace&&actual.getString("profile")==grant.profile&&
+                actual.getString("revision")==revision&&actual.getString("authority")=="Authorized"&&!actual.getBoolean("edit")){
+                "Selected target is not the independently trusted exact signed revision"
+            }
+        }
+    }
+    /** Adopt an exact parent to a new private working target, never mutate
+     * the selected document. A preexisting target must already be that parent;
+     * a later native revision can never be overwritten by re-adoption. */
+    fun adoptBaseline(c:Context,g:NexusNativeAcquisition.Grant,grant:Grant,uri:Uri,signal:CancellationSignal){
+        val expected=checkNotNull(grant.expectedRevision);val sha=checkNotNull(grant.baselineSha)
+        val dest=targetFile(c,grant);val maximum=grant.limits.getLong("maximumCandidateBytes")
+        NexusNativeHost.initialize(c)
+        RandomAccessFile(File(dest.parentFile,dest.name+".host-adoption.lock"),"rw").use{handle->
+            val lock=handle.channel.tryLock()?:throw IOException("Target baseline adoption already active")
+            lock.use{
+                if(dest.exists()){
+                    require(dest.canonicalFile==dest&&hash(dest,maximum,signal)==sha){"A different target revision is retained; no overwrite authorized"}
+                    inspectFile(dest,g,grant,expected);return
+                }
+                NexusNativeMigration.pinned(c,uri,signal,maximum){source->
+                    val length=source.length()
+                    require(length in 1..maximum&&length<=dest.parentFile!!.usableSpace/2)
+                    val temporary=File.createTempFile("parent-",".part",dest.parentFile)
+                    try{
+                        source.inputStream().buffered().use{input->
+                            temporary.outputStream().use{output->
+                                val block=ByteArray(128*1024);var total=0L
+                                while(true){
+                                    signal.throwIfCanceled();val n=input.read(block);if(n<0)break
+                                    require(n>0&&n<=length-total);output.write(block,0,n);total+=n
+                                }
+                                require(total==length);output.fd.sync()
+                            }
+                        }
+                        require(hash(temporary,maximum,signal)==sha){"Selected parent bytes do not match owner grant"}
+                        inspectFile(temporary,g,grant,expected)
+                        signal.throwIfCanceled()
+                        // Hard link create-only is atomic; never overwrite a target
+                        // that a concurrent native Creator has published.
+                        Files.createLink(dest.toPath(),temporary.toPath())
+                    }finally{temporary.delete()}
+                }
+            }
+        }
+    }
+    // Native authority scope includes target signing-key and reviewer paths.
+    // Stable private aliases are recreated under a process-wide file lock,
+    // with descriptors held for the exact operation. No private key bytes
+    // are copied or retained; a killed process leaves only a stale symlink,
+    // which is removed before the next native session is admitted.
+    private fun removeAlias(alias:File){
+        try{
+            val stat=Os.lstat(alias.path)
+            require(OsConstants.S_ISLNK(stat.st_mode)){"Unexpected private capability file"}
+            Os.unlink(alias.path)
+        }catch(e:ErrnoException){if(e.errno!=OsConstants.ENOENT)throw e}
+    }
+    fun <T> withOpening(c:Context,g:NexusNativeAcquisition.Grant,selection:Selection,
+                        dependencies:List<Uri>,signal:CancellationSignal,block:(JSONObject,File)->T):T{
+        val grant=selection.grant;val host=hostRoot(c,g,grant);val target=targetFile(c,grant)
+        require(target.canonicalFile==target)
+        if(grant.expectedRevision!=null)require(target.isFile){"Adopt the exact signed parent before reconstruction"}
+        return RandomAccessFile(File(host,"LOCK"),"rw").use{handle->
+            val lock=handle.channel.tryLock()?:throw IOException("This native Creator job is already active")
+            lock.use{
+                val keyAlias=File(host,"target-key.fd")
+                val reviewerAlias=File(host,"reviewer.fd")
+                removeAlias(keyAlias);removeAlias(reviewerAlias)
+                NexusNativeMigration.pinned(c,selection.targetKey,signal,32){key->
+                    require(key.length()==32L){"Exact target-owner signing key required"}
+                    NexusNativeMigration.pinned(c,selection.reviewerFile,signal,grant.reviewer.getLong("maximumFileBytes")){reviewer->
+                        try{
+                            Os.symlink(key.path,keyAlias.path);Os.symlink(reviewer.path,reviewerAlias.path)
+                            val targetConfig=P.copy(grant.target)
+                            targetConfig.remove("profile");targetConfig.remove("baselineSha256")
+                            targetConfig.put("derivatives",JSONArray().put(grant.profile)).put("path",target.path).put("signingKeyFile",keyAlias.path)
+                            val evaluator=P.copy(grant.reviewer)
+                            evaluator.remove("maximumFileBytes");evaluator.put("file",reviewerAlias.path)
+                            val config=P.copy(grant.limits).put("executionAuthorized",true).put("constructionGrant",true)
+                                .put("journal",workRoot(c,g).path).put("targets",JSONObject().put("selected",targetConfig))
+                                .put("evaluator",evaluator).put("approvedPlanDigest",grant.approvedPlanDigest)
+                                .put("protectedGroups",g.configuration.getJSONArray("protectedGroups")).put("evidence",JSONObject())
+                                .put("perCallBudget",grant.perCallBudget)
+                                .put("nexusHostBinding",P.digest(JSONObject().put("grant",grant.raw).put("acquisition",g.request)
+                                    .put("construction",g.bindings).put("evaluation",g.evaluationBindings)
+                                    .put("dependencies",JSONArray(dependencies.map{P.digest(it.toString())}))))
+                            signal.throwIfCanceled()
+                            block(config,target)
+                        }finally{try{removeAlias(reviewerAlias)}finally{removeAlias(keyAlias)}}
+                    }
+                }
+            }
+        }
+    }
+    internal fun checkReview(value:JSONObject,grant:Grant){
+        val review=value.getJSONObject("verification")
+        require(review.get("independent")==true&&review.get("actualExecution")==true&&
+            review.getString("verifierNamespace")==grant.reviewer.getString("namespace")&&
+            review.getString("verifierRevision")==grant.reviewer.getString("revision")&&
+            review.getString("candidateRevision")==value.getString("revision")&&
+            P.sha.matches(review.getString("candidateSha256"))){"Independent native review does not bind this actual candidate"}
+        val witnesses=review.getJSONObject("witnesses")
+        val obligations=grant.target.getJSONArray("obligations")
+        require(witnesses.length()>0&&witnesses.keys().asSequence().all{witnesses.getJSONObject(it).getString("verdict")=="true"})
+        for(i in 0 until obligations.length())require(witnesses.has(obligations.getString(i)))
+    }
+    internal fun dispatch(operation:String,live:JSONObject,grant:Grant):String{
+        val phase=live.getString("phase")
+        return when(operation){
+            "inspect"->"inspect"
+            "cancel"->"cancel"
+            "advance"->{
+                require(phase!="publication"){"Independent review completed; publication needs separate explicit confirmation"}
+                "advance"
+            }
+            "publish"->{
+                require(grant.target.get("publicationGrant")==true&&phase=="publication"&&!live.getBoolean("published")){
+                    "No current explicitly granted pending publication"
+                }
+                checkReview(live,grant);"advance"
+            }
+            else->throw IllegalArgumentException("Invalid Creator operation")
+        }
+    }
+    private fun checked(value:JSONObject,g:NexusNativeAcquisition.Grant,grant:Grant):JSONObject{
+        require(value.getString("protocol")=="asterion.native-creator/1"&&value.getString("job")==grant.job&&
+            value.getString("producerNamespace")==g.namespace&&value.getString("producerRevision")==g.revision&&
+            value.getString("derivative")==grant.profile&&value.get("protectedTruthExposed")==false)
+        P.integer(value,"sequence",0,Long.MAX_VALUE)
+        val phase=value.getString("phase")
+        require(phase in setOf("retained","construction","fitting","assembly","materialization","inspection","verification","succession",
+            "review","publication","registration","complete","cancelled","rejected","memory-enrollment"))
+        if(!value.isNull("namespace"))require(value.getString("namespace")==grant.namespace)
+        if(!value.isNull("revision"))require(P.sha.matches(value.getString("revision")))
+        if(value.getBoolean("published"))checkReview(value,grant)
+        return value
+    }
+    fun run(c:Context,runtime:NativePackage,g:NexusNativeAcquisition.Grant,selection:Selection,target:File,
+            operation:String,audit:NexusCorpusPartition.Stamp,signal:CancellationSignal):JSONObject{
+        val grant=selection.grant
+        require(audit.receipt.getBoolean("allThreePartitionsAdmitted")&&audit.receipt.getBoolean("sourceIdentityDisjoint"))
+        fun invoke(op:String):JSONObject{
+            NexusCorpusPartition.assertCurrent(c,audit);signal.throwIfCanceled()
+            val q=JSONObject().put("method","nativeCreator").put("job",grant.job).put("operation",op)
+            if(op=="start")q.put("request",grant.request)
+            val actual=checked(JSONObject(runtime.request(q.toString())),g,grant)
+            NexusCorpusPartition.assertCurrent(c,audit);signal.throwIfCanceled()
+            return actual
+        }
+        val result=if(operation=="start"){
+            val native=JSONObject(runtime.request(JSONObject().put("method","nativeAcquisition").put("operation","inspect").put("job",g.job).toString()))
+            val state=NexusAcquisitionReceipts.validate(native,"inspect",g.job,g.namespace,g.revision,g.request,g.bindings,g.pageSize,"","")
+            require(state.getString("phase")=="complete"&&state.getBoolean("candidateReady")){"Complete the actual signed acquisition before starting native Creator"}
+            invoke("start")
+        }else{
+            val live=invoke("inspect")
+            val op=dispatch(operation,live,grant)
+            if(operation=="inspect")live else invoke(op)
+        }
+        // Never mistake an independently admitted candidate for a published
+        // working file; the real native summary controls the phase.
+        val receipt=JSONObject()
+        for(field in listOf("protocol","job","phase","constructionPhase","sequence","producerNamespace","producerRevision","derivative",
+            "namespace","revision","published","previewAvailable","inspection","completedTasks","verification","status","protectedTruthExposed"))
+            if(result.has(field))receipt.put(field,result.get(field))
+        receipt.put("partitionAuditId",audit.receipt.getString("auditId")).put("nativeAuthority",true)
+        if(result.getBoolean("published")){
+            val expected=result.getJSONObject("verification").getString("candidateSha256")
+            require(target.canonicalFile==target&&target.isFile&&hash(target,grant.limits.getLong("maximumCandidateBytes"),signal)==expected){
+                "Native publication returned but exact target readback is not verified"
+            }
+            inspectFile(target,g,grant,result.getString("revision"))
+            receipt.put("publicationReadbackVerified",true).put("publishedBytes",target.length()).put("publishedSha256",expected)
+        }
+        val journal=AtomicFile(File(hostRoot(c,g,grant),"last-native.json"))
+        val bytes=P.utf8(receipt.toString())
+        require(bytes.size<=4*1024*1024)
+        val out=journal.startWrite()
+        try{out.write(bytes);journal.finishWrite(out)}catch(e:Throwable){journal.failWrite(out);throw e}
+        return receipt
+    }
+}

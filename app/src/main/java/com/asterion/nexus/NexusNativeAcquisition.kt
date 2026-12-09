@@ -129,6 +129,55 @@ internal object NexusNativeAcquisition {
     fun importWorking(c:Context,uri:Uri,g:Grant,s:CancellationSignal)=
         NexusNativeMigration.importWorkingPackage(c,uri,"E09",g.namespace,g.revision,g.trust,s)
 
+    /** Same exact acquisition opening, with separately selected native
+     * Creator review and target capabilities. No host model or validator. */
+    @Synchronized fun creatorOperation(c:Context,file:File,g:Grant,key:Uri,dependencies:List<Uri>,
+                            selection:NexusNativeCreator.Selection,operation:String,signal:CancellationSignal):JSONObject{
+        require(operation in setOf("start","advance","inspect","publish","cancel"))
+        val producer=file.canonicalFile
+        require(producer.parentFile==File(c.filesDir,"asterion-documents").canonicalFile&&producer.isFile)
+        requireLiveGrant(g)
+        require(g.evaluationBindings.length()>0)
+        val history=NexusAcquisitionReceipts.retained(c,producer,g,dependencies)
+        require(history?.optBoolean("exactNativeStartConfirmed")==true){"Recover the exact signed acquisition start first"}
+        val prepared=frontiers(c,g)
+        val evaluation=JSONObject()
+        for(role in g.evaluationBindings.keys())evaluation.put(role,frontiers(c,g.evaluationBindings.getJSONObject(role)))
+        NexusNativeHost.initialize(c)
+        return NexusNativeCreator.withOpening(c,g,selection,dependencies,signal){creator,target->
+            NexusNativeMigration.pinned(c,key,signal,32){keyPath->
+                require(keyPath.length()==32L)
+                val owner=NexusPartnerBridge.embeddedOwner(c)
+                val work=File(c.noBackupFilesDir,"asterion-native-acquisition-work/"+g.revision).canonicalFile
+                check(work.isDirectory||work.mkdirs()||work.isDirectory)
+                val config=JSONObject(g.configuration.toString()).put("journal",work.path)
+                val runtimeOptions=NexusNativeTaskOptions.durable(c,g.revision,g.trust)
+                    .put("taskGrant",false).put("executionAuthorized",false).put("acquisition",config).put("creator",creator)
+                val options=JSONObject(g.trust.trust.toString()).put("compute",true).put("edit",true)
+                    .put("revision",g.revision).put("signingKeyFile",keyPath.path).put("taskRuntime",runtimeOptions)
+                    .put("budget",selection.grant.sessionBudget)
+                NexusNativeTaskOptions.DependencyPins.open(c,dependencies,signal).use{pins->
+                    if(dependencies.isNotEmpty())options.put("dependencies",pins.bindings)
+                    NexusCorpusClient.embedded(c).use{client->
+                        NexusCorpusStore(c,File(c.filesDir,"asterion-native-acquisition.sqlite"),METADATA_BYTES).use{store->
+                            val partition=NexusCorpusPartition.audit(c,client,store,prepared,
+                                g.configuration.getJSONArray("protectedGroups"),signal,evaluation)
+                            NexusAcquisition.openPreparedEmbedded(producer,options,client,store,prepared,
+                                owner.pkg,owner.signer,g.pageSize,g.chunkBytes,g.cacheBytes,g.readWork,g.originals).use{runtime->
+                                val actual=JSONObject(runtime.request("{\"method\":\"capabilities\"}"))
+                                require(actual.getString("profile")=="E09"&&actual.getString("namespace")==g.namespace&&
+                                    actual.getString("revision")==g.revision&&actual.getBoolean("edit")&&actual.getBoolean("compute"))
+                                signal.throwIfCanceled();signal.setOnCancelListener(runtime::cancel)
+                                try{NexusNativeCreator.run(c,runtime,g,selection,target,operation,partition,signal)}
+                                finally{signal.setOnCancelListener(null)}
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     /** Only the typed upstream acquisition methods are available here. Each
      * activation reopens the signed source and the actual retained index;
      * interruption does not start a different population or job. */
