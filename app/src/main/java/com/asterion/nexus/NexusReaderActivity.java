@@ -519,6 +519,10 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
                     heading.getText().toString(),getIntent().getType());return true;});
             if(canonicalSha!=null&&mode!=7&&current>=0)
                 menu.getMenu().add("Bookmark").setOnMenuItemClickListener(item->{bookmarkDialog();return true;});
+            if(canonicalSha!=null&&current>=0&&(mode==2||mode==6)&&
+                NexusComicReviewDialog.available(this,canonicalSha))
+                menu.getMenu().add("Review lettering").setOnMenuItemClickListener(item->{
+                    NexusComicReviewDialog.show(this,canonicalSha,current);return true;});
         }
         menu.getMenu().add("File metadata").setOnMenuItemClickListener(item->{showReaderMetadata();return true;});
         menu.getMenu().add("File actions").setOnMenuItemClickListener(item->{

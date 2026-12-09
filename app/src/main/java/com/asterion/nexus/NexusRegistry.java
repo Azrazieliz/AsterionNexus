@@ -928,6 +928,18 @@ public final class NexusRegistry {
             return c.moveToFirst();
         }finally{helper.close();}
     }
+    /** Exact immutable derivative relationship, including the actual
+     * translation revision; a filename or generic relation is insufficient. */
+    public boolean translationSourceMatches(String output,String source,String revision){
+        requireRatingIdentity(output);requireRatingIdentity(source);
+        if(revision==null||revision.isBlank())return false;
+        Database helper=new Database(app);
+        try(Cursor c=helper.getReadableDatabase().rawQuery(
+            "SELECT 1 FROM content_relations WHERE output_sha=? AND source_sha=? AND kind='translated_from' AND operation=? LIMIT 1",
+            new String[]{output,source,NexusOriginalStore.sourceKey(revision)})){
+            return c.moveToFirst();
+        }finally{helper.close();}
+    }
     public Set<String> translationSourceAccounts(String sha){
         requireRatingIdentity(sha);
         java.util.HashSet<String> accounts=new java.util.HashSet<>();

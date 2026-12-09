@@ -256,10 +256,16 @@ internal object NexusLibraryInventory {
                 }
                 if(!run.optBoolean("maintainRetainedCatalogues"))continue
                 if(source.kind=="device-tree"){
+                    val completedAt=row.optLong("deviceProbeCompletedAt")
+                    val now=System.currentTimeMillis()
+                    if(row.optString("deviceProbeBaseline")==baseline&&completedAt>0&&now>=completedAt&&now-completedAt<30L*60*1000)continue
                     val slice=NexusCorpusInventory.probeDeviceSlice(c,owner,baseline,stop)
                     moreWork=moreWork||slice.more
                     val ready=slice.ready
                     if(ready!=null)startPending(c,owner,run,row,source,NexusInventoryRefreshPolicy.Mode.DIRECTORY,ready.baseline,ready.target,ready.key)
+                    else if(!slice.more&&!stop()){
+                        row.put("deviceProbeBaseline",baseline).put("deviceProbeCompletedAt",now);save(c,run)
+                    }
                 }else if(cloudManaged){
                     val mode=NexusInventoryRefreshPolicy.cloudCaptureMode(cloud?.complete==true,
                         NexusCorpusInventory.retainedCatalogueCurrent(c,owner,baseline),NexusCorpusInventory.retainedCatalogueAdvanced(c,owner,baseline))

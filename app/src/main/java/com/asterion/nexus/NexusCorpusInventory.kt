@@ -294,7 +294,7 @@ internal object NexusCorpusInventory{
             val db=h.writableDatabase;val i=get(db,id);val s=scope(c,p,i)
             if(i.state!="READY"||s.kind!="device-tree"||!s.inherited||i.purpose!="library_read")return@use DeviceProbeSlice(null,false)
             val before=NexusDeviceDirectoryDelta.progress(db,s.id)
-            val cycle=if(before?.optString("baselineInventoryId")==i.id)before.optLong("completedCycles") else 0L
+            val cycle=if(before!=null&&before.optString("baselineInventoryId")==i.id)before.optLong("completedCycles") else 0L
             val ready=NexusDeviceDirectoryDelta.probe(c,db,s.id,s.root,i.id,8,stop){scope(c,p,get(db,i.id));Unit}
             val after=NexusDeviceDirectoryDelta.progress(db,s.id)
             // Continue a bounded metadata observation cycle, but do not
