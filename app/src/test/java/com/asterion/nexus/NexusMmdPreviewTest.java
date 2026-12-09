@@ -184,6 +184,71 @@ public class NexusMmdPreviewTest {
             }
         }
     }
+    private static byte[] pmxBoneMorphMotion(){
+        ByteBuffer b=ByteBuffer.allocate(1024).order(ByteOrder.LITTLE_ENDIAN);
+        b.put("Vocaloid Motion Data 0002".getBytes(StandardCharsets.US_ASCII));b.position(30);
+        b.put("fixture".getBytes(StandardCharsets.US_ASCII));b.position(50);b.putInt(2);
+        for(int frame:new int[]{0,30}){
+            int end=b.position()+15;b.put("root".getBytes(StandardCharsets.US_ASCII));b.position(end);
+            b.putInt(frame).putFloat(frame==0?0:2).putFloat(0).putFloat(0);
+            b.putFloat(0).putFloat(0).putFloat(0).putFloat(1);
+            byte[] curves=new byte[64];for(int i=0;i<4;i++){curves[i]=20;curves[i+4]=20;curves[i+8]=107;curves[i+12]=107;}
+            b.put(curves);
+        }
+        b.putInt(6);
+        for(String name:new String[]{"bone","child pose","vertex"})for(int frame:new int[]{0,30}){
+            int end=b.position()+15;b.put(name.getBytes(StandardCharsets.US_ASCII));b.position(end);
+            b.putInt(frame).putFloat(frame==0?0:1);
+        }
+        b.putInt(0).putInt(0).putInt(0).putInt(0);
+        return Arrays.copyOf(b.array(),b.position());
+    }
+    @Test public void vmdBoneMorphsComposeIntoUniqueJointChannelsWithVertexMorphs()throws Exception{
+        byte[] result=NexusMmdPreview.asGlb(pmxGroups(1),null,pmxBoneMorphMotion());
+        NexusGltfAdmission.verify(result);
+        JSONObject feature=NexusMmdPreview.features(ByteBuffer.wrap(result)).getJSONObject("motion");
+        assertEquals(1,feature.getInt("boneTracks"));
+        assertEquals(2,feature.getInt("boneMorphTracks"));
+        assertEquals(1,feature.getInt("vertexMorphTracks"));
+        assertEquals(2,feature.getInt("composedJointTracks"));
+        assertEquals(0,feature.getInt("unappliedMorphTracks"));
+        ByteBuffer b=ByteBuffer.wrap(result).order(ByteOrder.LITTLE_ENDIAN);b.position(12);
+        int length=b.getInt();b.getInt();byte[] json=new byte[length];b.get(json);b.getInt();b.getInt();int start=b.position();
+        JSONObject root=new JSONObject(new String(json,StandardCharsets.UTF_8));
+        JSONObject animation=root.getJSONArray("animations").getJSONObject(0);
+        JSONArray channels=animation.getJSONArray("channels"),samplers=animation.getJSONArray("samplers"),
+            access=root.getJSONArray("accessors"),views=root.getJSONArray("bufferViews");
+        assertEquals(5,channels.length());
+        java.util.Set<String> used=new java.util.HashSet<>();
+        for(int i=0;i<channels.length();i++){
+            JSONObject channel=channels.getJSONObject(i),target=channel.getJSONObject("target");
+            int node=target.getInt("node");String path=target.getString("path");
+            assertTrue(used.add(node+":"+path));
+            JSONObject output=access.getJSONObject(samplers.getJSONObject(channel.getInt("sampler")).getInt("output"));
+            int offset=start+views.getJSONObject(output.getInt("bufferView")).getInt("byteOffset");
+            if(node==1&&path.equals("translation")){
+                assertEquals(31,output.getInt("count"));
+                assertEquals(1.5f,b.getFloat(offset+15*12),.0001f);
+                assertEquals(1f,b.getFloat(offset+15*12+4),.0001f);
+                assertEquals(-1.5f,b.getFloat(offset+15*12+8),.0001f);
+            }else if(node==1&&path.equals("rotation")){
+                assertEquals((float)-Math.sin(Math.PI/8),b.getFloat(offset+15*16+4),.0001f);
+                assertEquals((float)Math.cos(Math.PI/8),b.getFloat(offset+15*16+12),.0001f);
+            }else if(node==2&&path.equals("translation")){
+                assertEquals(2f,b.getFloat(offset+15*12),.0001f);
+                assertEquals(2f,b.getFloat(offset+15*12+4),.0001f);
+            }
+        }
+        assertTrue(used.contains("1:translation")&&used.contains("2:rotation")&&used.contains("0:weights"));
+    }
+    @Test public void weightedBoneQuaternionSupportsSignedAuthoredWeights()throws Exception{
+        float[] q={0,.70710677f,0,.70710677f};
+        float[] a=NexusMmdMotion.weightedRotation(q,-.5f);
+        assertEquals((float)-Math.sin(Math.PI/8),a[1],.0001f);
+        assertEquals((float)Math.cos(Math.PI/8),a[3],.0001f);
+        float[] b=NexusMmdMotion.weightedRotation(q,2);
+        assertEquals(1f,b[1],.0001f);assertEquals(0f,b[3],.0001f);
+    }
     @Test public void pmxGroupCyclesAndInvalidReferencesAreRejected()throws Exception{
         for(int target:new int[]{0,7}){
             try{NexusMmdPreview.asGlb(pmxGroups(target),null);fail("Malformed group admitted");}

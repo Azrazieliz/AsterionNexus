@@ -93,6 +93,24 @@ final class NexusMmdMotion {
         }
         return normal(q);
     }
+    /** Shortest-arc quaternion exponent, including signed/extrapolated
+     * authored morph weights. This is not a normalized linear blend. */
+    static float[] weightedRotation(float[] rotation,float weight)throws IOException{
+        require(Float.isFinite(weight),"Invalid VMD morph weight");
+        float[] q=normal(rotation.clone());
+        if(q[3]<0)for(int i=0;i<4;i++)q[i]=-q[i];
+        double length=Math.sqrt((double)q[0]*q[0]+(double)q[1]*q[1]+(double)q[2]*q[2]);
+        if(length==0||weight==0)return new float[]{0,0,0,1};
+        double theta=Math.atan2(length,q[3])*weight,s=Math.sin(theta)/length;
+        return normal(new float[]{(float)(q[0]*s),(float)(q[1]*s),(float)(q[2]*s),(float)Math.cos(theta)});
+    }
+    static float[] composeLocal(float[] a,float[] b)throws IOException{
+        return normal(new float[]{
+            a[3]*b[0]+a[0]*b[3]+a[1]*b[2]-a[2]*b[1],
+            a[3]*b[1]-a[0]*b[2]+a[1]*b[3]+a[2]*b[0],
+            a[3]*b[2]+a[0]*b[1]-a[1]*b[0]+a[2]*b[3],
+            a[3]*b[3]-a[0]*b[0]-a[1]*b[1]-a[2]*b[2]});
+    }
     static BoneKey bone(NavigableMap<Integer,BoneKey> keys,int frame)throws IOException{
         Map.Entry<Integer,BoneKey> lo=keys.floorEntry(frame),hi=keys.ceilingEntry(frame);
         if(lo==null)return hi.getValue();if(hi==null)return lo.getValue();

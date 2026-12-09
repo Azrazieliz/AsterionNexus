@@ -29,6 +29,7 @@ final class NexusMmdPreview {
     private final ArrayList<Bone> bones=new ArrayList<>();
     private final ArrayList<Morph> morphs=new ArrayList<>();
     private final ArrayList<BoneMorph> boneMorphs=new ArrayList<>();
+    private final Map<String,Integer> pmxMorphNames=new HashMap<>();
     private int unsupportedMorphs,vertexGroups;
     private record BoneOffset(float[] translation,float[] rotation){}
     private record BoneMorph(String name,SortedMap<Integer,BoneOffset> offsets){}
@@ -270,6 +271,7 @@ final class NexusMmdPreview {
                 }
             }
             String morphName=local.isBlank()?english:local;
+            pmxMorphNames.merge(morphName,1,Integer::sum);
             declared.add(new PmxMorph(morphName,type,offsets,links));
             // Multiple authored offsets on the same joint have composition semantics
             // that a single two-key quaternion channel cannot reproduce.
@@ -571,40 +573,87 @@ final class NexusMmdPreview {
             String name=bones.get(i).local;
             if(byName.putIfAbsent(name,i)!=null)ambiguous.add(name);
         }
-        int boneTracks=0,ignoredBones=0,morphTracks=0,ignoredMorphs=0;
+        int boneTracks=0,ignoredBones=0,morphTracks=0,boneMorphTracks=0,ignoredMorphs=0;
+        // A joint has exactly one local transform channel pair. Direct PMX
+        // bone morphs are sampled alongside the authored VMD bone curves;
+        // do not send competing animations for the same glTF node.
+        Map<Integer,NavigableMap<Integer,NexusMmdMotion.BoneKey>> boneKeys=new LinkedHashMap<>();
         for(Map.Entry<String,NavigableMap<Integer,NexusMmdMotion.BoneKey>> entry:motion.bones.entrySet()){
             cancelled();Integer index=byName.get(entry.getKey());
             if(!linear||index==null||ambiguous.contains(entry.getKey())){ignoredBones++;continue;}
-            NavigableMap<Integer,NexusMmdMotion.BoneKey> keys=entry.getValue();
-            int first=keys.firstKey(),last=keys.lastKey(),n=last-first+1;
+            boneKeys.put(index,entry.getValue());boneTracks++;
+        }
+        Map<String,Integer> morphIndices=new HashMap<>();Set<String> ambiguousMorphs=new HashSet<>();
+        for(int i=0;i<names.length();i++){String name=names.getString(i);if(morphIndices.putIfAbsent(name,i)!=null)ambiguousMorphs.add(name);}
+        Map<String,BoneMorph> boneByName=new HashMap<>();
+        for(BoneMorph morph:boneMorphs)if(boneByName.putIfAbsent(morph.name,morph)!=null)ambiguousMorphs.add(morph.name);
+        TreeSet<Integer> frames=new TreeSet<>();
+        Map<Integer,NavigableMap<Integer,NexusMmdMotion.MorphKey>> mapped=new HashMap<>();
+        Map<String,NavigableMap<Integer,NexusMmdMotion.MorphKey>> directBoneKeys=new HashMap<>();
+        for(Map.Entry<String,NavigableMap<Integer,NexusMmdMotion.MorphKey>> entry:motion.morphs.entrySet()){
+            String name=entry.getKey();
+            Integer index=morphIndices.get(name);BoneMorph boneMorph=boneByName.get(name);
+            if(ambiguousMorphs.contains(name)||pmxMorphNames.getOrDefault(name,1)>1||
+                (index!=null&&boneMorph!=null)){ignoredMorphs++;continue;}
+            if(index!=null){
+                mapped.put(index,entry.getValue());frames.addAll(entry.getValue().keySet());morphTracks++;
+            }else if(linear&&boneMorph!=null){
+                directBoneKeys.put(name,entry.getValue());boneMorphTracks++;
+            }else ignoredMorphs++;
+        }
+        record WeightedBoneOffset(BoneOffset offset,NavigableMap<Integer,NexusMmdMotion.MorphKey> keys){}
+        Map<Integer,List<WeightedBoneOffset>> offsetsByJoint=new LinkedHashMap<>();
+        // Iterate PMX declaration order, not hash order or VMD file order.
+        // This is local FK only; append/IK/external parent constraints and
+        // physics are still explicitly outside the admitted rendering subset.
+        for(BoneMorph morph:boneMorphs){
+            cancelled();
+            var keys=directBoneKeys.get(morph.name);
+            if(keys==null)continue;
+            for(var offset:morph.offsets.entrySet())
+                offsetsByJoint.computeIfAbsent(offset.getKey(),k->new ArrayList<>()).add(new WeightedBoneOffset(offset.getValue(),keys));
+        }
+        Set<Integer> affected=new LinkedHashSet<>(boneKeys.keySet());affected.addAll(offsetsByJoint.keySet());
+        long sampledOffsets=0;
+        for(int index:affected){
+            cancelled();
+            var keys=boneKeys.get(index);
+            var offsets=offsetsByJoint.getOrDefault(index,Collections.emptyList());
+            int first=keys==null?Integer.MAX_VALUE:keys.firstKey(),last=keys==null?-1:keys.lastKey();
+            for(var offset:offsets){
+                first=Math.min(first,offset.keys.firstKey());last=Math.max(last,offset.keys.lastKey());
+            }
+            int n=last-first+1;
+            require(n>0,"Empty VMD joint track");
+            sampledOffsets=Math.addExact(sampledOffsets,(long)n*offsets.size());
+            require(sampledOffsets<=16_000_000L,"VMD bone-morph composition exceeds working extent");
             budget(binary,(long)n*32);
             ByteBuffer time=ByteBuffer.allocate(n*4).order(ByteOrder.LITTLE_ENDIAN),
                 translation=ByteBuffer.allocate(n*12).order(ByteOrder.LITTLE_ENDIAN),
                 rotation=ByteBuffer.allocate(n*16).order(ByteOrder.LITTLE_ENDIAN);
-            Bone bone=bones.get(index);float[] rest=bone.position.clone();
-            if(bone.parent>=0){float[] parent=bones.get(bone.parent).position;for(int j=0;j<3;j++)rest[j]-=parent[j];}
-            float[] previous=null;
+            float[] rest=restTranslation(index),previous=null;
             for(int frame=first;frame<=last;frame++){
                 if((frame&255)==0)cancelled();
-                NexusMmdMotion.BoneKey key=NexusMmdMotion.bone(keys,frame);time.putFloat(frame/30f);
-                for(int j=0;j<3;j++)translation.putFloat(rest[j]+key.translation()[j]);
-                float[] q=key.rotation().clone();double dot=0;
+                NexusMmdMotion.BoneKey key=keys==null?null:NexusMmdMotion.bone(keys,frame);
+                float[] t=rest.clone(),q=key==null?new float[]{0,0,0,1}:key.rotation().clone();
+                if(key!=null)for(int j=0;j<3;j++)t[j]+=key.translation()[j];
+                for(var offset:offsets){
+                    float weight=NexusMmdMotion.morph(offset.keys,frame);
+                    for(int j=0;j<3;j++)t[j]+=weight*offset.offset.translation[j];
+                    // Bone morph rotations are quaternion powers of the
+                    // authored shortest-arc offset, composed in model order.
+                    q=NexusMmdMotion.composeLocal(q,NexusMmdMotion.weightedRotation(offset.offset.rotation,weight));
+                }
+                time.putFloat(frame/30f);
+                for(float value:t){require(Float.isFinite(value),"VMD joint translation overflow");translation.putFloat(value);}
+                double dot=0;
                 if(previous!=null){for(int j=0;j<4;j++)dot+=(double)q[j]*previous[j];if(dot<0)for(int j=0;j<4;j++)q[j]=-q[j];}
                 for(float v:q)rotation.putFloat(v);previous=q;
             }
             int t=floatAccessor(binary,views,accessors,time,n,"SCALAR");
             accessors.getJSONObject(t).put("min",new JSONArray().put(first/30f)).put("max",new JSONArray().put(last/30f));
             int x=floatAccessor(binary,views,accessors,translation,n,"VEC3"),q=floatAccessor(binary,views,accessors,rotation,n,"VEC4");
-            track(samplers,channels,t,x,index+1,"translation");track(samplers,channels,t,q,index+1,"rotation");boneTracks++;
-        }
-        Map<String,Integer> morphIndices=new HashMap<>();Set<String> ambiguousMorphs=new HashSet<>();
-        for(int i=0;i<names.length();i++){String name=names.getString(i);if(morphIndices.putIfAbsent(name,i)!=null)ambiguousMorphs.add(name);}
-        TreeSet<Integer> frames=new TreeSet<>();
-        Map<Integer,NavigableMap<Integer,NexusMmdMotion.MorphKey>> mapped=new HashMap<>();
-        for(Map.Entry<String,NavigableMap<Integer,NexusMmdMotion.MorphKey>> entry:motion.morphs.entrySet()){
-            Integer index=morphIndices.get(entry.getKey());
-            if(index==null||ambiguousMorphs.contains(entry.getKey())){ignoredMorphs++;continue;}
-            mapped.put(index,entry.getValue());frames.addAll(entry.getValue().keySet());morphTracks++;
+            track(samplers,channels,t,x,index+1,"translation");track(samplers,channels,t,q,index+1,"rotation");
         }
         if(!frames.isEmpty()){
             int n=frames.size(),count=names.length();
@@ -618,13 +667,15 @@ final class NexusMmdPreview {
             accessors.getJSONObject(t).put("min",new JSONArray().put(frames.first()/30f)).put("max",new JSONArray().put(frames.last()/30f));
             int w=floatAccessor(binary,views,accessors,weights,n*count,"SCALAR");track(samplers,channels,t,w,0,"weights");
         }
-        require(channels.length()>0,"The selected VMD contains no exactly matched supported bone or vertex-morph tracks");
+        require(channels.length()>0,"The selected VMD contains no exactly matched supported bone or morph tracks");
         features.put("motion",new JSONObject().put("modelName",motion.modelName)
-            .put("boneTracks",boneTracks).put("vertexMorphTracks",morphTracks)
+            .put("boneTracks",boneTracks).put("vertexMorphTracks",morphTracks).put("boneMorphTracks",boneMorphTracks)
+            .put("composedJointTracks",affected.size())
             .put("unappliedBoneTracks",ignoredBones).put("unappliedMorphTracks",ignoredMorphs)
             .put("unappliedCameraKeys",motion.cameras).put("unappliedLightKeys",motion.lights)
             .put("unappliedShadowKeys",motion.shadows).put("unappliedIkKeys",motion.ik)
             .put("boneInterpolation","VMD Bezier sampled at authored 30 Hz frames").put("sha256",digest(raw)));
+        features.put("unsupportedMorphs",Math.max(0,unsupportedMorphs-boneMorphTracks));
         return new JSONObject().put("name","VMD · "+motion.modelName).put("samplers",samplers).put("channels",channels);
     }
     private byte[] glb(NexusGltfEmbedded.Resource resource,byte[] motion)throws Exception{
