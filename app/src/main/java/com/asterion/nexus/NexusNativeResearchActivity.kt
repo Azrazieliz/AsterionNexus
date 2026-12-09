@@ -29,7 +29,6 @@ class NexusNativeResearchActivity:ComponentActivity(){
     private var operation:CancellationSignal?=null
     private var session:NexusNativeResearch.Session?=null
     private var nativeView:PackageView?=null
-    private var form:LinearLayout?=null
     private var status:TextView?=null
     private val grantPicker=registerForActivityResult(ActivityResultContracts.OpenDocument()){uri->
         if(uri!=null)runOwner("Read owner research opening",{
@@ -63,7 +62,7 @@ class NexusNativeResearchActivity:ComponentActivity(){
     }
     private fun showForm(message:String=""){
         if(isFinishing||isDestroyed)return
-        val root=column();form=root
+        val root=column()
         text(root,"Series and character research").textSize=22f
         text(root,"Open the genuine E09 workspace. Library browsing alone does not grant research, construction, or canonical writes.")
         button(root,"Select owner research opening"){grantPicker.launch(arrayOf("application/json","text/*","application/octet-stream"))}
@@ -130,7 +129,7 @@ class NexusNativeResearchActivity:ComponentActivity(){
     private fun <T> runOwner(label:String,work:(CancellationSignal)->T,done:(T)->Unit){
         if(operation!=null)return
         val signal=CancellationSignal();operation=signal
-        val root=column();form=root
+        val root=column()
         text(root,label)
         status=text(root,"Working on the selected operation")
         button(root,"Cancel"){signal.cancel();status?.text="Cancelling at a safe boundary"}
@@ -165,7 +164,9 @@ class NexusNativeResearchActivity:ComponentActivity(){
     private fun closeNative(){
         val view=nativeView;nativeView=null
         val opened=session;session=null
-        if(view!=null)view.closeWithRelease{opened?.close()}
+        if(view!=null)view.closeWithRelease{runCatching{opened?.close()}.onFailure{
+            android.util.Log.w("NexusNativeResearch","Native research resources could not all close",it)
+        }}
         else opened?.close()
     }
     override fun onStop(){operation?.cancel();session?.runtime?.cancel();super.onStop()}

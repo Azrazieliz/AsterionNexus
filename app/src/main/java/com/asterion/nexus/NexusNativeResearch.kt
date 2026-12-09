@@ -93,9 +93,16 @@ internal object NexusNativeResearch {
     fun readSelected(c:Context,uri:Uri,maximum:Int=2*1024*1024):String{
         require(uri.scheme=="content")
         return (c.contentResolver.openInputStream(uri)?:throw IOException("Selected grant unavailable")).use{input->
-            val bytes=input.readNBytes(maximum+1)
-            require(bytes.size<=maximum){"Selected authorization is too large"}
-            bytes.toString(Charsets.UTF_8)
+            val result=java.io.ByteArrayOutputStream()
+            val block=ByteArray(8192)
+            while(true){
+                val n=input.read(block)
+                if(n<0)break
+                if(n==0)continue
+                require(n<=maximum-result.size()){"Selected authorization is too large"}
+                result.write(block,0,n)
+            }
+            result.toByteArray().toString(Charsets.UTF_8)
         }
     }
     private fun root(c:Context,g:Grant)=File(c.noBackupFilesDir,"asterion-native-research/"+g.identity).canonicalFile.also{
@@ -140,6 +147,7 @@ internal object NexusNativeResearch {
                 }
             val pin=exactPin(source,snapshot)
             require(prior==null||P.same(prior,pin)){"Historical research frontier changed; new population not admitted"}
+            client.checkResearchSnapshot(snapshot)
             store.retain(snapshot)
             check(prefs(c).edit().putString(key,pin.toString()).commit()){"Could not retain exact research frontier"}
             prepared.put(pin)

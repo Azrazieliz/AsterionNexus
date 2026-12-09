@@ -21,7 +21,7 @@ internal object NexusCorpusOperations{
                 val operations=mutableListOf("capabilities","collections","libraryChildren","libraryMetadata","libraryOriginal","begin","page","migration",
                     "original","renew","release","preparations","cancelPreparation","inventoryBegin","inventoryStatus","inventoryPage","inventoryMetadata","inventoryOriginal","inventoryVerify","inventoryCancel","inventoryResume","inventoryReport","changes")
                 if(!embedded)operations.addAll(listOf("taxonomy","mutationStatus"))
-                else operations.add("researchBegin")
+                else operations.addAll(listOf("researchBegin","researchCheck"))
                 JSONObject().put("operations",JSONArray(operations))
                     .put("canonicalOperations",JSONArray())
                     .put("canonicalRole","legacy-read-only-migration-source")
@@ -56,6 +56,28 @@ internal object NexusCorpusOperations{
                 val grant=NexusResearchSourceAuthority.requireLive(c,p,P.text(b,"authorizationId",64),
                     b.getJSONObject("query"),b.getJSONArray("purposes"))
                 NexusCorpusSnapshots.begin(c,p,b,grant)
+            }
+            "researchCheck"->{
+                fields("snapshot","assetId","assetRevision","originalSha256","purpose")
+                val l=lease()
+                P.require(p.pkg==c.packageName&&l.pin.has("researchAuthorization"),"PERMISSION","Exact embedded research authorization required")
+                val result=JSONObject().put("live",true).put("snapshotId",l.pin.getString("id"))
+                    .put("revision",l.pin.getString("revision"))
+                val originalFields=listOf("assetId","assetRevision","originalSha256","purpose")
+                if(originalFields.any{b.has(it)}){
+                    P.require(originalFields.all{b.has(it)},"SCHEMA","Exact original-use identity required")
+                    val asset=NexusCorpusSnapshots.sourceById(c,l,P.text(b,"assetId",256)).asset
+                    NexusCorpusEvidence.checkPinned(c,asset)
+                    P.require(asset.getString("assetRevision")==P.text(b,"assetRevision",128)&&
+                        asset.getString("originalSha256")==P.text(b,"originalSha256",64),
+                        "STALE","Research original differs from its pinned revision")
+                    val purpose=P.text(b,"purpose",80)
+                    P.require(purpose in listOf("research","construct_owned_file")&&
+                        purpose in P.purposes(l.pin.getJSONArray("purposes"))&&l.scope.allowsPurpose(purpose),
+                        "PERMISSION","Research original purpose is outside current authorization")
+                    for(key in originalFields)result.put(key,b.get(key))
+                }
+                result
             }
             "page","taxonomy","migration"->{
                 P.require(op!="taxonomy"||p.pkg!=c.packageName,"UNSUPPORTED","Use native K07 authority; legacy records are available through migration only")
