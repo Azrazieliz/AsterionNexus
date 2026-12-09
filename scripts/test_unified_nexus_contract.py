@@ -38,7 +38,7 @@ def check():
     assert 'select(target,when(target)' in nav and 'contexts.getValue(target).forEach{choice->' in nav
     assert 'if(target==destination)DropdownMenu(expanded=showMore' in nav
     assert 'AnimatedVisibility(visible=!showSearch&&chromeVisible' in shell
-    assert 'chromeVisible=false;showMore=false;showStorage=false;showTools=false;toolGroup=""' in shell
+    assert 'chromeVisible=false;showMore=false;showTools=false;toolGroup=""' in shell
     assert 'LaunchedEffect(scrollEpoch)' not in shell
     assert '.then(if(!mediaWorkspace)Modifier.padding(bottom=52.dp)' not in shell
     assert 'NexusFloatingAction("Menu","Switch workspace")' not in shell
@@ -92,7 +92,18 @@ def check():
     assert 'job.destination?.let{return validate(it)}' in folders
     assert 'queue.pinDestination(job,selected)' in folders
     assert 'details.optString("path")==folder&&details.optInt("isdir",0)==1' in folders
-    assert 'client.uploadToExisting' in publication
+    # Publication uses a content-bound resumable upload, not the old
+    # URI-only upload path. Metadata uncertainty cannot authorize a create.
+    assert "client.uploadPinned(context,uri,stageName,folder,account.scope,plan,::stop,progress)" in publication
+    assert "client.verifyPinned(plan,safeName,folder,::stop)" in publication
+    assert "runCatching{client.verifyPinned" not in publication
+    uploader=(APP/"java/com/azrael/pixivdumpsync/NduTeraboxClient.kt").read_text(encoding="utf-8")
+    proof=(APP/"java/com/azrael/pixivdumpsync/NduRemoteProof.kt").read_text(encoding="utf-8")
+    assert "NduBoundUpload.Session.open" in uploader and "session?.acknowledged(index,part.md5)" in uploader
+    assert "NduRemoteProof.exactPathRow(response,path)" in uploader
+    assert "if(rows.length()==0)return null" in proof and "if(rows.length()!=1)throw" in proof
+    assert "Existing cloud path lacks the required hash proof" in uploader
+    assert "cloud.moveFileChecked(staged.path,folder,safeName" in publication
     assert 'awaitFirstDown(requireUnconsumed=false' in shell and 'delta.x>=64.dp.toPx()' in shell and 'openNavigation();break' in shell, "Missing contextual corner-swipe navigation"
     assert 'CustomAccessibilityAction("Open navigation")' in shell and 'else->if(!onReturn())' in shell, "Navigation must also be reachable without the corner gesture"
     assert all(x in shell for x in ['"Home"','"Folders"','"Activity"','"Taxonomy"','"Review"','"Search"','"Transfers"'])
@@ -155,7 +166,7 @@ def check():
 
     assert 'fun select(target:String,choice:String)' in shell and 'onRoute("Cloud")' in shell and 'openSpecialist("CloudConnect")' in shell, "Source workflows must remain reachable"
     assert shell.count('AnimatedVisibility(visible=!showSearch&&chromeVisible') >= 2
-    assert 'nestedScroll(scrollObserver)' in shell and 'chromeVisible=false;showMore=false;showStorage=false;showTools=false;toolGroup=""' in shell
+    assert 'nestedScroll(scrollObserver)' in shell and 'chromeVisible=false;showMore=false;showTools=false;toolGroup=""' in shell
     assert 'override suspend fun onPostFling' in shell and 'Column(Modifier.fillMaxSize().systemBarsPadding())' in shell, "Contextual controls must yield to scrolling and occupy safe layout slots"
     assert 'val ratio=thumbnail?.let{' in shell, "Media tiles must preserve original aspect ratio"
     home=(APP/"java/com/asterion/nexus/NexusLibraryHome.kt").read_text(encoding="utf-8")
