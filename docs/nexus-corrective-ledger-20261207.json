@@ -3,12 +3,12 @@
   "recorded_date": "2026-12-09",
   "branch": "work/nexus-production-correction-20261206",
   "starting_checkpoint": "7b8e30bccc38824171794af904583e063e34c8f7",
-  "code_candidate": "a18f0478afef68e101bd8c1a0d39b7832273584e",
+  "code_candidate": "8104e449b2a7f09c6cee6f71c8f13ff41fa7fb47",
   "release_ready": false,
   "completion": false,
   "owner_accepted": false,
   "authority": "Asterion_Nexus_Complete_Corrective_Roadmap.md; newest explicit owner directive controls",
-  "status_note": "Continued native interoperability and connected standalone/UI source implementation. Registered original verification, separated same-APK runtime output authority, explicit E09 research and independently signed reference review host routes, episode variant review and translation job recovery implemented in source. Provisional runtime pin advanced to matching APIs; final specialist integration, native K07 authority migration, other unresolved native session boundaries, standalone qualification and physical acceptance remain open. No execution under source-only hold.",
+  "status_note": "Continued connected native and standalone source implementation; exact already-verified cloud original reuse, connection-bound SAF revocation, and independently authorized no-replacement K07/E09 baseline import implemented in source. The upstream authority collision and embedded E09 opening incompatibility were resolved in the preceding integrated candidate. Provisional WP09 pin is not final specialist handoff. No canonical transfer, physical qualification or owner acceptance; remaining source boundaries remain open.",
   "source_registers": [
     {
       "path": "docs/nexus-execution-evidence-20261202.json",
@@ -12493,11 +12493,11 @@
       "new_workflow_runs_observed": 0,
       "all_prior_branch_runs_completed": true,
       "validation_required_after_source_corrections": true,
-      "current_source_candidate": "175691083ae7ee3e93149e4cbbc441c5f14dbbf0",
+      "current_source_candidate": "8104e449b2a7f09c6cee6f71c8f13ff41fa7fb47",
       "training_started": false,
       "corpus_acquisition_executed": false,
       "migration_executed": false,
-      "latest_workflow_observation_note": "Branch Actions query: historical specification validation success 48191998039, UI contract failure 48191997980 at 10acf7fac19e30de37bda92ae282e8fe6957b698; UI job 147921971402 failed on obsolete showStorage anchor, corrected by C155, not rerun. No C145–C155 build, test dispatch, deployment, actual acquisition/training or migration started in this continuation. C156–C162 source-only [skip ci] commits; no new execution initiated. Current workflow state checked separately. Subsequent connected-system source-only commits retained [skip ci]; no build/test dispatch, deployment, actual acquisition/training or migration invoked. Current native integration pin remains 1682607deec030a3fd6dbe8dabcad02765bf2fdc; this is not source or operational qualification. This continuation added seven substantive [skip ci] source commits; no new build, test dispatch, deployment, actual owner file operation, acquisition/training, or migration invoked. Rechecked WP09 head; unchanged. No source compilation or physical qualification claimed. This continuation added seven [skip ci] source commits covering archive hierarchy and exact publication destination identities. No build, test dispatch, deployment, actual archive extraction, cloud mutation, corpus acquisition, training or migration invoked. Existing upstream WP09 pin remains 1682607deec030a3fd6dbe8dabcad02765bf2fdc. No qualification asserted. This session added three substantive [skip ci] source commits. No build, product/test execution, CI dispatch, installation, provider mutation, corpus operation, acquisition/training, or migration was initiated. New branch workflow state was not independently rechecked in this session. Two additional substantive [skip ci] commits connect direct-folder filtering, sorting and page admission; no builds, test execution, CI dispatch, installation, external provider mutation, corpus operation or migration initiated. Workflow state not independently rechecked. This continuation added four substantive [skip ci] source commits covering simultaneous scoped search, RAR5/native RAR fallback, exact-folder staging and empty archive member publication. No build, test execution, CI dispatch, deployment, actual acquisition, provider mutation, archive extraction, corpus operation or migration initiated. Workflow state not independently rechecked. Four further substantive [skip ci] source commits added validated archive header admission, whole-tree cloud organization, device copy and folder creation, cloud creation and native fixture integration. No build, test execution, CI dispatch, installation, actual provider mutation, archive extraction, acquisition, training, corpus operation or migration initiated. Workflow state not independently rechecked. This continuation added seven substantive [skip ci] source commits covering folder-lease receipt persistence, exact pending-folder relocation, PDF structure/forms, federated acquisition categories, cross-tree SAF streaming copy, late authorization evidence and indexed-text opening. No build, test execution, CI dispatch, installation, provider mutation, archive extraction, acquisition, training, corpus operation or migration initiated. Workflow state not independently rechecked. Two further substantive [skip ci] source commits added cross-account cloud hierarchy copying and verified inventory integration. No build, test execution, CI dispatch, installation, provider mutation, archive extraction, acquisition, training, corpus operation or migration initiated. Workflow state not independently rechecked. This continuation added eight substantive [skip ci] source commits from eca2b2db; no build, test dispatch/execution, actual provider request or owner-file mutation, deployment, corpus operation, acquisition/training or migration invoked. Public provider documentation and pinned dependency APIs inspected only. Workflow state not independently rechecked. Native issue #2 and MMD not changed. Two further [skip ci] commits implement protected PDF reader and author its native regression fixture; no build, test execution, deployment, actual provider request, owner file mutation, corpus operation, acquisition/training or migration invoked. Workflow state not independently rechecked. Six further [skip ci] commits implement durable public-search restoration, registered provider continuation and regression fixtures; no build, test execution, CI dispatch, provider request, deployment, actual acquisition/training or migration invoked. Workflow state not independently rechecked. Seven scoped Pixiv/X [skip ci] source commits added; no build, test execution, CI dispatch, provider access, upload, deployment, actual owner migration, native acquisition/training or MMD work initiated. Workflow state not independently rechecked.",
+      "latest_workflow_observation_note": "Branch Actions query: historical specification validation success 48191998039, UI contract failure 48191997980 at 10acf7fac19e30de37bda92ae282e8fe6957b698; UI job 147921971402 failed on obsolete showStorage anchor, corrected by C155, not rerun. No C145–C155 build, test dispatch, deployment, actual acquisition/training or migration started in this continuation. C156–C162 source-only [skip ci] commits; no new execution initiated. Current workflow state checked separately. Subsequent connected-system source-only commits retained [skip ci]; no build/test dispatch, deployment, actual acquisition/training or migration invoked. Current native integration pin remains 1682607deec030a3fd6dbe8dabcad02765bf2fdc; this is not source or operational qualification. This continuation added seven substantive [skip ci] source commits; no new build, test dispatch, deployment, actual owner file operation, acquisition/training, or migration invoked. Rechecked WP09 head; unchanged. No source compilation or physical qualification claimed. This continuation added seven [skip ci] source commits covering archive hierarchy and exact publication destination identities. No build, test dispatch, deployment, actual archive extraction, cloud mutation, corpus acquisition, training or migration invoked. Existing upstream WP09 pin remains 1682607deec030a3fd6dbe8dabcad02765bf2fdc. No qualification asserted. This session added three substantive [skip ci] source commits. No build, product/test execution, CI dispatch, installation, provider mutation, corpus operation, acquisition/training, or migration was initiated. New branch workflow state was not independently rechecked in this session. Two additional substantive [skip ci] commits connect direct-folder filtering, sorting and page admission; no builds, test execution, CI dispatch, installation, external provider mutation, corpus operation or migration initiated. Workflow state not independently rechecked. This continuation added four substantive [skip ci] source commits covering simultaneous scoped search, RAR5/native RAR fallback, exact-folder staging and empty archive member publication. No build, test execution, CI dispatch, deployment, actual acquisition, provider mutation, archive extraction, corpus operation or migration initiated. Workflow state not independently rechecked. Four further substantive [skip ci] source commits added validated archive header admission, whole-tree cloud organization, device copy and folder creation, cloud creation and native fixture integration. No build, test execution, CI dispatch, installation, actual provider mutation, archive extraction, acquisition, training, corpus operation or migration initiated. Workflow state not independently rechecked. This continuation added seven substantive [skip ci] source commits covering folder-lease receipt persistence, exact pending-folder relocation, PDF structure/forms, federated acquisition categories, cross-tree SAF streaming copy, late authorization evidence and indexed-text opening. No build, test execution, CI dispatch, installation, provider mutation, archive extraction, acquisition, training, corpus operation or migration initiated. Workflow state not independently rechecked. Two further substantive [skip ci] source commits added cross-account cloud hierarchy copying and verified inventory integration. No build, test execution, CI dispatch, installation, provider mutation, archive extraction, acquisition, training, corpus operation or migration initiated. Workflow state not independently rechecked. This continuation added eight substantive [skip ci] source commits from eca2b2db; no build, test dispatch/execution, actual provider request or owner-file mutation, deployment, corpus operation, acquisition/training or migration invoked. Public provider documentation and pinned dependency APIs inspected only. Workflow state not independently rechecked. Native issue #2 and MMD not changed. Two further [skip ci] commits implement protected PDF reader and author its native regression fixture; no build, test execution, deployment, actual provider request, owner file mutation, corpus operation, acquisition/training or migration invoked. Workflow state not independently rechecked. Six further [skip ci] commits implement durable public-search restoration, registered provider continuation and regression fixtures; no build, test execution, CI dispatch, provider request, deployment, actual acquisition/training or migration invoked. Workflow state not independently rechecked. Seven scoped Pixiv/X [skip ci] source commits added; no build, test execution, CI dispatch, provider access, upload, deployment, actual owner migration, native acquisition/training or MMD work initiated. Workflow state not independently rechecked. This continuation added three substantive [skip ci] source commits covering verified cloud original reuse, connection-bound SAF revocation and exact K07/E09 signed baseline import. No build, CI dispatch, test execution, actual library operation, acquisition/training, migration or deployment invoked. Branch workflow state not independently rechecked.",
       "non_build_checks_20261209": [
         {
           "scope": "C135 parent-only directory move delta SQL",
@@ -15181,5 +15181,92 @@
       "owner_acceptance": false
     },
     "reconciliation_limit": "Historical 370 requirements and 170 source records retained unchanged. Authoritative owner scope controls applicability; no invented general-purpose functions, no closure claim. WP09 issue #2 update 7567222174."
+  },
+  "continuation_source_connections_baselines_20261209": {
+    "status": "partial-source-implemented-not-qualified",
+    "starting_live_head": "42925a229fda1841f90ec75637bae82e277e5196",
+    "code_head": "8104e449b2a7f09c6cee6f71c8f13ff41fa7fb47",
+    "wp09_observed": "8d7766e11062f067a7d8e5be5a0714dbaec96eb7",
+    "runtime_pin": "8d7766e11062f067a7d8e5be5a0714dbaec96eb7",
+    "final_runtime_pin": false,
+    "commits": [
+      {
+        "sha": "1cb1a5061ae9e2dd88c49e07265fe4bce3341fab",
+        "scope": "Reuse retained verified cloud bytes for ordinary read-only original handles only after exact current account, path, provider identity, extent and MD5-bound proof; retained cache is optional and not acquisition authority. Recheck live source grant and source pin, verify retained inode and close descriptors on release."
+      },
+      {
+        "sha": "e8d651209062e8f885291e658846ad51f57a5845",
+        "scope": "Preserve stable SAF root IDs while invalidating revoked connection grants. Bind source locators, browsing cursors, snapshots, research grants and durable inventory to the connection epoch; preserve old inventory rows and historical observation identity without retargeting. Database v17 to v18 retains existing rows and legacy epoch; new requests bind current connection. Serialize root registry edits process-wide."
+      },
+      {
+        "sha": "8104e449b2a7f09c6cee6f71c8f13ff41fa7fb47",
+        "scope": "K07/E09 exact current signed read-only baseline admission requires independent Authorized runtime authority, namespace, profile and revision. Recover existing exact baseline without retrieval; never replace a changed working head. Publish verified synced working copy by exclusive same-directory link; check signed writable K07 authority, reject lossy archive-limit numbers."
+      }
+    ],
+    "nxp": [
+      {
+        "id": "NXP-01",
+        "state": "matching-provisional-pin-final-handoff-open",
+        "remaining": "Final specialist merge, exact final gitlink and all child/nested/restored/mutable URI session Library inheritance; final manifest/APK qualification. Prior provider-authority collision resolved."
+      },
+      {
+        "id": "NXP-02",
+        "state": "extended-source-unqualified",
+        "remaining": "Native full semantic query/delta, exact multimodal evidence and complete authorized corpus qualification; observed disconnection/reconnection invalidation implemented. Android cannot establish an externally revoked/regranted SAF interval not observed by Nexus; on-device qualification required. Cache read callbacks revalidate live provider metadata; latency not measured."
+      },
+      {
+        "id": "NXP-03",
+        "state": "staging-source-extended-authority-open",
+        "remaining": "Complete independently reconciled owner-approved archive, roster, corrections, CH/SE exceptions and allocation evidence; exclusive legacy writer transfer and rollback contract. No activation grant or freeze receipt fabricated. No migration executed."
+      },
+      {
+        "id": "NXP-04",
+        "state": "embedded-host-adopted-source-unqualified",
+        "remaining": "Existing same-APK E09 and independent reference/reviewer host routes preserved. Final WP07/WP09 consumer closure, real separate authorized original/evaluation grants, exact committed-revision recovery and actual evidence qualification."
+      },
+      {
+        "id": "NXP-05",
+        "state": "host-source-adopted-unqualified",
+        "remaining": "Final native toolchain/dependency graph, licensed QAIRT assets and signer, authorized actual build."
+      },
+      {
+        "id": "NXP-06",
+        "state": "host-source-adopted-unqualified",
+        "remaining": "Final merged manifest and licensed asset/linker identity, actual CPU/Vulkan/QNN qualification."
+      },
+      {
+        "id": "NXP-07",
+        "state": "host-source-adopted-unqualified",
+        "remaining": "Final resource/lifecycle ABI, genuine independent signed acceleration evidence, actual process and thermal qualification."
+      }
+    ],
+    "standalone": "Preserve connected prior corrections to provider adaptation, Pixiv/X account import, Library, readers, book/comic translation and Episode Assembly. No new standalone feature expansions. Cross-encode semantic repeated scene discrimination, difficult textured comic reconstruction, broad mixed provider adaptation and physical end-to-end acceptance not closed. No fresh exhaustive video defect reconciliation.",
+    "authored_regression_sources": [
+      "app/src/test/java/com/asterion/nexus/NexusCloudObservationTest.kt",
+      "app/src/test/java/com/asterion/nexus/NexusCorpusLibraryScopeTest.kt",
+      "app/src/test/java/com/asterion/nexus/NexusMigrationContinuationTest.kt"
+    ],
+    "decisions": [
+      "Do not use cached original as a substitute for provider revision checks or content authority.",
+      "Preserve logical root identity across reconnection but never reauthorize a previously revoked exact connection automatically.",
+      "Retain historical rows, do not infer fresh proof from legacy connection; use existing verified exact signed baseline on retry, not a later revision.",
+      "No owner archive, signer, reconciliation, evaluation or execution evidence manufactured. No canonical authority transfer."
+    ],
+    "validation": {
+      "source_commits_verified": true,
+      "builds": 0,
+      "tests_executed": 0,
+      "remote_ci_dispatched": false,
+      "device_operations": false,
+      "acquisition": false,
+      "bulk_traversal": false,
+      "training": false,
+      "migration": false,
+      "writer_freeze": false,
+      "actual_mutations": false,
+      "owner_acceptance": false,
+      "workflow_state_independently_rechecked": false
+    },
+    "reconciliation_limit": "All 370 historical requirements and 170 historical corrective records conserved unchanged. Source-only correction, not an exhaustive fresh original defect audit, compilation, physical qualification or final completion claim. Owner scope and exclusions retained."
   }
 }
