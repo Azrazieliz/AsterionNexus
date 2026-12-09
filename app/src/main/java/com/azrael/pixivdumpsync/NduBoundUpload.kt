@@ -73,39 +73,94 @@ internal object NduBoundUpload {
         active(stop)
         require(input.read()==-1){"Original grew after exact upload manifest"}
     }
+    private const val MAX_REPLACEMENTS=3
+    private fun validId(id:String)=id.isNotBlank()&&id.length<=1024&&id.none{it.isISOControl()}
+    private fun idDigest(id:String)=hex(MessageDigest.getInstance("SHA-256").digest(id.toByteArray(Charsets.UTF_8)))
+    internal fun initial(plan:Plan,binding:String,id:String):JSONObject{
+        require(validId(id))
+        return JSONObject().put("version",2).put("binding",binding).put("bytes",plan.bytes)
+            .put("sha256",plan.sha256).put("md5",plan.md5).put("uploadId",id).put("parts",JSONArray())
+            .put("retired",JSONArray())
+    }
+    private fun verifyParts(parts:JSONArray,plan:Plan){
+        require(parts.length()<=plan.parts.size)
+        for(i in 0 until parts.length())require(parts.getString(i)==plan.parts[i].md5)
+    }
+    internal fun validateState(row:JSONObject,plan:Plan,binding:String):JSONObject{
+        val version=row.getInt("version")
+        require(version in 1..2&&row.getString("binding")==binding&&row.getString("sha256")==plan.sha256&&
+            row.getLong("bytes")==plan.bytes&&row.getString("md5")==plan.md5&&validId(row.getString("uploadId"))){
+            "Existing upload journal does not match the exact original"
+        }
+        verifyParts(row.getJSONArray("parts"),plan)
+        if(version==1){
+            // Preserve every acknowledged part of the previous schema.
+            require(!row.has("retired"))
+            return JSONObject(row.toString()).put("version",2).put("retired",JSONArray())
+        }
+        val retired=row.getJSONArray("retired")
+        require(retired.length()<=MAX_REPLACEMENTS)
+        val seen=hashSetOf(idDigest(row.getString("uploadId")))
+        for(i in 0 until retired.length()){
+            val record=retired.getJSONObject(i)
+            val id=record.getString("uploadIdSha256")
+            require(id.matches(Regex("[0-9a-f]{64}"))&&seen.add(id)&&
+                record.getString("operation") in setOf("Upload part","Finalize upload")&&record.getInt("code")!=0)
+            verifyParts(record.getJSONArray("parts"),plan)
+        }
+        return row
+    }
+    internal fun mayRenegotiate(row:JSONObject,operation:String,code:Int):Boolean =
+        operation in setOf("Upload part","Finalize upload")&&code!=0&&code !in setOf(-6,-9,2)&&
+            row.getJSONArray("retired").length()<MAX_REPLACEMENTS
+    /** A rejection alone never proves expiry. Archive old acknowledgements
+     * only after authenticated negotiation returns a distinct provider ID.
+     * The old ID is not a permission to finalize a new session. */
+    internal fun replacement(prior:JSONObject,plan:Plan,binding:String,oldId:String,newId:String,
+                             operation:String,code:Int):JSONObject{
+        val current=validateState(prior,plan,binding)
+        require(current.getString("uploadId")==oldId&&validId(newId)&&newId!=oldId&&mayRenegotiate(current,operation,code))
+        val next=initial(plan,binding,newId)
+        val retired=JSONArray(current.getJSONArray("retired").toString())
+        val newDigest=idDigest(newId)
+        for(i in 0 until retired.length())require(retired.getJSONObject(i).getString("uploadIdSha256")!=newDigest){
+            "Provider returned a previously rejected upload ID"
+        }
+        retired.put(JSONObject().put("uploadIdSha256",idDigest(oldId)).put("operation",operation)
+            .put("code",code).put("parts",JSONArray(current.getJSONArray("parts").toString())))
+        return next.put("retired",retired)
+    }
     class Session private constructor(private val record:AtomicFile,private val handle:RandomAccessFile,
         private val lease:FileLock,private val plan:Plan,private val binding:String):Closeable{
         private var value:JSONObject?=load()
         private fun load():JSONObject?{
-            val row=try{JSONObject(record.readFully().toString(Charsets.UTF_8))}
-                catch(_:FileNotFoundException){return null}
-                catch(_:org.json.JSONException){return null}
-            if(row.optInt("version")!=1||row.optString("binding")!=binding||
-                row.optString("sha256")!=plan.sha256||row.optLong("bytes")!=plan.bytes||
-                row.optString("md5")!=plan.md5||row.optJSONArray("parts")==null||
-                row.optString("uploadId").isBlank()||row.optString("uploadId").length>1024)return null
-            val hashes=row.getJSONArray("parts")
-            if(hashes.length()>plan.parts.size)return null
-            for(i in 0 until hashes.length())if(hashes.optString(i)!=plan.parts[i].md5)return null
-            return row
+            val bytes=try{record.readFully()}catch(_:FileNotFoundException){return null}
+            require(bytes.size in 1..256*1024){"Invalid retained upload journal"}
+            // Invalid existing receipts are not permission to discard them
+            // and allocate a different provider session.
+            return validateState(JSONObject(bytes.toString(Charsets.UTF_8)),plan,binding)
         }
         val uploadId:String? get()=value?.getString("uploadId")
         val count:Int get()=value?.getJSONArray("parts")?.length()?:0
         fun begin(id:String){
-            require(id.isNotBlank()&&id.length<=1024&&id.none{it.isISOControl()})
-            value=JSONObject().put("version",1).put("binding",binding).put("bytes",plan.bytes)
-                .put("sha256",plan.sha256).put("md5",plan.md5).put("uploadId",id).put("parts",JSONArray())
-            persist()
+            require(value==null){"Existing upload session must be reconciled before replacement"}
+            persist(initial(plan,binding,id))
+        }
+        fun canReplace(operation:String,code:Int)=value?.let{mayRenegotiate(it,operation,code)}==true
+        fun replaceRejected(oldId:String,newId:String,operation:String,code:Int){
+            persist(replacement(checkNotNull(value),plan,binding,oldId,newId,operation,code))
         }
         fun acknowledged(index:Int,md5:String){
-            val row=checkNotNull(value);val hashes=row.getJSONArray("parts")
+            val row=JSONObject(checkNotNull(value).toString());val hashes=row.getJSONArray("parts")
             require(index==hashes.length()&&index in plan.parts.indices&&md5==plan.parts[index].md5)
-            hashes.put(md5);persist()
+            hashes.put(md5);persist(row)
         }
-        private fun persist(){
+        private fun persist(next:JSONObject){
+            validateState(next,plan,binding)
             val stream=record.startWrite()
-            try{stream.write(checkNotNull(value).toString().toByteArray(Charsets.UTF_8));record.finishWrite(stream)}
+            try{stream.write(next.toString().toByteArray(Charsets.UTF_8));record.finishWrite(stream)}
             catch(e:Exception){record.failWrite(stream);throw e}
+            value=next
         }
         fun clear(){record.delete();value=null}
         override fun close(){try{lease.release()}finally{handle.close()}}

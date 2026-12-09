@@ -125,10 +125,11 @@ class NduTeraboxClient(private val ndus: String,
         return try { JSONObject(text) }
         catch (e: Exception) { throw java.io.IOException("TeraBox did not return JSON",e) }
     }
-    private class ProviderRejected(step:String,code:Int):java.io.IOException("$step rejected by TeraBox (code $code)")
+    private class ProviderRejected(val step:String,val code:Int):java.io.IOException("$step rejected by TeraBox (code $code)")
     private fun ok(json: JSONObject, step: String) {
-        val code=json.optInt("errno",Int.MIN_VALUE)
-        if(code==Int.MIN_VALUE)throw java.io.IOException("$step returned no explicit provider status")
+        val raw=json.opt("errno")?.toString().orEmpty()
+        val code=raw.takeIf{it.matches(Regex("-?[0-9]{1,10}"))}?.toIntOrNull()
+            ?:throw java.io.IOException("$step returned no explicit provider status")
         if(code!=0)throw ProviderRejected(step,code)
     }
 
@@ -260,10 +261,9 @@ class NduTeraboxClient(private val ndus: String,
         // Only a matching read-after-write final receipt can complete a
         // recovered session, including death after /api/create.
         verifyPinned(plan,name,folder,cancelled)?.let{session?.clear();progress(size,size);return it}
-        var uploadId=session?.uploadId
-        if(uploadId==null){
-            // Preserve the established provider precreate negotiation. The
-            // actual block list and whole content are validated independently.
+        fun negotiate():JSONObject{
+            // Preserve the established provider negotiation. A new upload ID
+            // does not inherit the acknowledgements of an older ID.
             val blocks=if(size>CHUNK_SIZE)JSONArray(listOf(DUMMY_MD5_A,DUMMY_MD5_B))else JSONArray(listOf(DUMMY_MD5_A))
             active()
             val pre=request("/api/precreate","POST",emptyMap(),mapOf(
@@ -271,11 +271,19 @@ class NduTeraboxClient(private val ndus: String,
                 "block_list" to blocks.toString(),"local_mtime" to (System.currentTimeMillis()/1000).toString(),
                 "file_limit_switch_v34" to "true"))
             ok(pre,"Precreate");active()
-            if(pre.optInt("return_type")==2)return complete()
-            uploadId=pre.optString("uploadid").takeIf{it.isNotBlank()&&it.length<=1024&&it.none{c->c.isISOControl()}}
-                ?:throw java.io.IOException("TeraBox did not return a valid upload ID")
+            return pre
+        }
+        fun negotiatedId(pre:JSONObject)=pre.optString("uploadid").takeIf{it.isNotBlank()&&it.length<=1024&&it.none{c->c.isISOControl()}}
+            ?:throw java.io.IOException("TeraBox did not return a valid upload ID")
+        var uploadId=session?.uploadId
+        var recovered=uploadId!=null
+        if(uploadId==null){
+            val pre=negotiate()
+            if(pre.opt("return_type")?.toString()=="2")return complete()
+            uploadId=negotiatedId(pre)
             session?.begin(uploadId)
         }
+        while(true){
         val id=checkNotNull(uploadId)
         val accepted=session?.count?:0
         try{
@@ -318,17 +326,34 @@ class NduTeraboxClient(private val ndus: String,
             ok(finalized,"Finalize upload")
             return complete()
         }catch(e:ProviderRejected){
-            // An explicit session rejection is different from a lost
-            // network reply. Reconcile the exact path before retiring it;
-            // otherwise retain acknowledgements across cancellation/timeouts.
+            // A lost network reply, cancellation or malformed response never
+            // reaches here. Reconcile the exact path before any renewal.
             active()
             val verified=try{verifyPinned(plan,name,folder,cancelled)}catch(probe:Exception){
                 e.addSuppressed(probe);throw e
             }
-            if(verified!=null){session?.clear();return verified}
-            // No documented session-expiry classification: preserve the
-            // exact part journal instead of treating a rejection as expiry.
-            throw e
+            if(verified!=null){session?.clear();progress(size,size);return verified}
+            if(!recovered||session==null||!session.canReplace(e.step,e.code))throw e
+            // Do not guess whether this rejection is expiry, quota or a
+            // different provider condition. Renew at most once in this call,
+            // after live account authentication and fresh exact source proof.
+            try{
+                context.contentResolver.openInputStream(uri)?.buffered()?.use{
+                    NduBoundUpload.verifyStream(it,plan,cancelled)
+                }?:throw java.io.IOException("Cannot reopen original for upload recovery")
+                active();connect();active()
+                verifyPinned(plan,name,folder,cancelled)?.let{session.clear();progress(size,size);return it}
+                val pre=negotiate()
+                if(pre.opt("return_type")?.toString()=="2")return complete()
+                val next=negotiatedId(pre)
+                verifyPinned(plan,name,folder,cancelled)?.let{session.clear();progress(size,size);return it}
+                if(next==id)throw java.io.IOException("Provider did not issue a distinct replacement upload ID")
+                active();session.replaceRejected(id,next,e.step,e.code)
+                uploadId=next;recovered=false
+            }catch(probe:Exception){
+                probe.addSuppressed(e);throw probe
+            }
+        }
         }
     }
 

@@ -520,19 +520,44 @@ object NexusCloudPublication {
         val staged=legacy?:client.verifyPinned(plan,stageName,folder,::stop)
             ?:client.uploadPinned(context,uri,stageName,folder,account.scope,plan,::stop,progress)
         check(staged.size==item.length&&staged.fsId>0&&staged.hashVerified&&staged.remoteMd5.equals(plan.md5,true)){"Remote staging identity/length mismatch"}
-        check(!stop()){"Publication cancelled"}
-        cloud.requireScope(browserScope)
-        cloud.moveFileChecked(staged.path,folder,safeName,item.length)
-        cloud.requireScope(browserScope)
-        check(!stop()){"Publication account changed before receipt"}
-        val final=client.verifyPinned(plan,safeName,folder,::stop)
-            ?:throw IllegalStateException("Remote final file not verified")
+        // A provider MD5 receipt cannot admit a move of unproven bytes.
+        verifyRemoteBytes(context,cloud,browserScope,staged,plan,::stop)
+        val final=finishMove(client,cloud,staged,plan,folder,safeName,browserScope,::stop)
         check(final.hashVerified){"Remote final checksum is unavailable"}
         val verifiedAt=verifyRemoteBytes(context,cloud,account.browserScope,final,plan,::stop)
         recordLocation(context,item,account.browserScope,final,verifiedAt)
         return final
     }
 
+    /** Reconcile a lost move response against the actual exact final path.
+     * Never delete the retained stage to recover an uncertain outcome. Both
+     * callers must subsequently prove every final original byte. */
+    internal fun <T:Any> reconcileMove(observe:()->T?,move:()->Unit,active:()->Unit):T{
+        active();observe()?.let{return it}
+        var failure:Exception?=null
+        try{active();move()}catch(e:Exception){failure=e}
+        active()
+        val result=try{observe()}catch(e:Exception){failure?.let{e.addSuppressed(it)};throw e}
+        if(result!=null)return result
+        throw failure?:java.io.IOException("Remote final file not verified")
+    }
+    private fun finishMove(client:NduTeraboxClient,cloud:FgTeraboxClient,staged:NduRemoteReceipt,
+                           plan:com.azrael.pixivdumpsync.NduBoundUpload.Plan,folder:String,name:String,
+                           scope:String,stop:()->Boolean):NduRemoteReceipt{
+        fun active(){
+            check(!stop()){"Publication account changed before receipt"}
+            cloud.requireScope(scope)
+        }
+        return reconcileMove({client.verifyPinned(plan,name,folder,stop)},{
+            active()
+            val current=client.remoteOriginalReceipt(staged.path)
+            check(current!=null&&current.path==staged.path&&current.fsId==staged.fsId&&
+                current.size==plan.bytes&&current.remoteMd5.equals(plan.md5,true)){
+                "Verified staging identity changed before move"
+            }
+            active();cloud.moveFileChecked(staged.path,folder,name,plan.bytes)
+        },::active)
+    }
     /** Provider MD5 is a transfer receipt, not full SHA-256 evidence.
      * Prove each exact source-manifest part against actual final remote bytes
      * before completing the outbox or admitting a verified cloud location. */
@@ -586,12 +611,8 @@ object NexusCloudPublication {
         val previous=client.verifyPinned(plan,stageName,folder,::stop)
         val staged=previous?:client.uploadPinned(context,uri,stageName,folder,account.scope,plan,::stop,progress)
         check(staged.size==size&&staged.fsId>0&&staged.hashVerified){"Remote donor bytes require matching hash evidence"}
-        check(!stop()){"Publication cancelled"}
-        cloud.requireScope(account.browserScope)
-        cloud.moveFileChecked(staged.path,folder,safeName,size)
-        check(!stop()){"Publication account changed before receipt"}
-        val final=client.verifyPinned(plan,safeName,folder,::stop)
-            ?:error("Remote final donor original not verified")
+        requireReadable(staged)
+        val final=finishMove(client,cloud,staged,plan,folder,safeName,account.browserScope,::stop)
         check(final.size==size&&final.hashVerified){"Remote donor original hash unverified"}
         requireReadable(final)
         return final

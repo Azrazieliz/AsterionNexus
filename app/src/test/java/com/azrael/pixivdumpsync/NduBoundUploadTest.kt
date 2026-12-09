@@ -6,6 +6,44 @@ import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 
 class NduBoundUploadTest {
+    @Test fun replacementRetainsRejectedAcknowledgementsAndRequiresDistinctProviderId(){
+        val plan=NduBoundUpload.scan(ByteArrayInputStream("abcdefghijkl".toByteArray()),12,4,{false})
+        val binding="test-binding"
+        val first=NduBoundUpload.initial(plan,binding,"old-id").apply{
+            getJSONArray("parts").put(plan.parts.first().md5)
+        }
+        val oldSnapshot=first.toString()
+        assertFalse(NduBoundUpload.mayRenegotiate(first,"Upload part",-6))
+        assertFalse(NduBoundUpload.mayRenegotiate(first,"Precreate",99))
+        assertTrue(runCatching{NduBoundUpload.replacement(first,plan,binding,"old-id","old-id","Upload part",99)}.isFailure)
+        val next=NduBoundUpload.replacement(first,plan,binding,"old-id","new-id","Upload part",99)
+        assertEquals(oldSnapshot,first.toString())
+        assertEquals("new-id",next.getString("uploadId"));assertEquals(0,next.getJSONArray("parts").length())
+        val retired=next.getJSONArray("retired").getJSONObject(0)
+        assertEquals(plan.parts.first().md5,retired.getJSONArray("parts").getString(0))
+        assertEquals(99,retired.getInt("code"))
+        assertTrue(runCatching{NduBoundUpload.replacement(next,plan,binding,"new-id","old-id","Finalize upload",99)}.isFailure)
+        val migrated=NduBoundUpload.validateState(org.json.JSONObject(oldSnapshot).apply{put("version",1);remove("retired")},plan,binding)
+        assertEquals(1,migrated.getJSONArray("parts").length());assertEquals(0,migrated.getJSONArray("retired").length())
+        val third=NduBoundUpload.replacement(next,plan,binding,"new-id","third-id","Finalize upload",99)
+        val fourth=NduBoundUpload.replacement(third,plan,binding,"third-id","fourth-id","Upload part",99)
+        assertFalse(NduBoundUpload.mayRenegotiate(fourth,"Upload part",99))
+        assertTrue(runCatching{NduBoundUpload.validateState(first,plan,"foreign-binding")}.isFailure)
+    }
+    @Test fun lostMoveReplyReconcilesOnlyAnActualFinalObservation(){
+        var observed:String?=null;var moves=0
+        val proof=com.asterion.nexus.NexusCloudPublication.reconcileMove({observed},{
+            moves++;observed="actual-final";throw java.io.IOException("lost reply")
+        },{})
+        assertEquals("actual-final",proof);assertEquals(1,moves)
+        assertEquals("actual-final",com.asterion.nexus.NexusCloudPublication.reconcileMove({observed},{moves++},{}))
+        assertEquals(1,moves)
+        assertTrue(runCatching{com.asterion.nexus.NexusCloudPublication.reconcileMove<String>({null},
+            {throw java.io.IOException("lost reply")},{})}.isFailure)
+        assertTrue(runCatching{com.asterion.nexus.NexusCloudPublication.reconcileMove<String>({throw java.io.IOException("unknown destination")},
+            {moves++},{})}.isFailure)
+        assertEquals(1,moves)
+    }
     @Test fun exactManifestRetainsAllPartAndWholeIdentities(){
         val bytes="abcdefghijkl".toByteArray()
         val p=NduBoundUpload.scan(ByteArrayInputStream(bytes),12,5,{false})
