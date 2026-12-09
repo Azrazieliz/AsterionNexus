@@ -79,7 +79,9 @@ internal object NexusCorpusSnapshots {
                 P.require(P.same(grant.pin(),research),"REVOKED","Research source authority changed")
             }else P.require(P.purposes(purposes)==listOf("library_read"),"REVOKED","Legacy snapshot lacks explicit source-use authorization")
         }
-        return NexusCorpusConsent.requireScope(c,p,s.getString("collection"))
+        val scope=NexusCorpusConsent.requireScope(c,p,s.getString("collection"))
+        NexusCorpusConsent.requireConnection(scope,s.optString("connectionEpoch",NexusCorpusConsent.LEGACY_CONNECTION))
+        return scope
     }
     private fun deleteDb(c:Context,id:String){
         SQLiteDatabase.deleteDatabase(databaseFile(c,id))
@@ -157,12 +159,14 @@ internal object NexusCorpusSnapshots {
         }else P.require(research==null,"PERMISSION","Embedded research authorization cannot be delegated")
         if(previous!=null)P.require(P.canonical(previous.pin.getJSONArray("purposes"))==P.canonical(purposes),"PERMISSION","Baseline purposes differ")
         val queryDigest=P.digest(query)
-        val key=P.digest(scope.id+":"+queryDigest+":"+P.canonical(purposes)+(research?.let{":"+it.id}?:""))
+        val connection=if(scope.connectionEpoch==NexusCorpusConsent.LEGACY_CONNECTION)"" else ":"+scope.connectionEpoch
+        val key=P.digest(scope.id+":"+queryDigest+":"+P.canonical(purposes)+(research?.let{":"+it.id}?:"")+connection)
         clean(c)
         val matches=states(c).filter{owner(it,p)&&it.optString("requestKey")==key&&
             it.optString("state") in setOf("PENDING","BUILDING","READY","FAILED")}
         val old=matches.maxByOrNull{it.getLong("created")}
         if(old!=null){
+            authorized(c,old,p)
             when(old.getString("state")){
                 "READY"->{
                     val pin=old.getJSONObject("pin")
@@ -185,7 +189,7 @@ internal object NexusCorpusSnapshots {
             "RESOURCE","Release an existing snapshot before beginning another")
         val now=System.currentTimeMillis();val id=UUID.randomUUID().toString()
         val state=JSONObject().put("id",id).put("package",p.pkg).put("signer",p.signer)
-            .put("collection",scope.id).put("requestKey",key).put("query",query)
+            .put("collection",scope.id).put("connectionEpoch",scope.connectionEpoch).put("requestKey",key).put("query",query)
             .put("purposes",purposes).put("queryDigest",queryDigest).put("created",now)
             .put("cursorSecret",UUID.randomUUID().toString()+UUID.randomUUID().toString())
             .put("retainUntil",minOf(scope.expires,now+P.RETENTION,research?.expires?:Long.MAX_VALUE)).put("state","PENDING")

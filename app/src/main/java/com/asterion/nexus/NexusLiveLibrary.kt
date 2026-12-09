@@ -39,14 +39,16 @@ internal object NexusLiveLibrary{
     }
     private fun scope(c:Context,p:NexusPartnerBridge.Partner,id:String)=NexusCorpusConsent.requireScope(c,p,id)
     private fun folderToken(c:Context,s:NexusCorpusConsent.Scope,path:String)=sign(c,
-        JSONObject().put("kind","folder").put("collectionId",s.id).put("path",path))
+        JSONObject().put("kind","folder").put("collectionId",s.id).put("path",path)
+            .put("connectionEpoch",s.connectionEpoch))
     private fun fileToken(c:Context,s:NexusCorpusConsent.Scope,e:NexusCorpusInventory.Entry)=sign(c,
-        JSONObject().put("kind","asset").put("collectionId",s.id)
+        JSONObject().put("kind","asset").put("collectionId",s.id).put("connectionEpoch",s.connectionEpoch)
             .put("assetId",e.id).put("fsId",e.fsId).put("path",e.path).put("bytes",e.bytes)
             .put("md5",e.md5).put("mime",e.mime).put("sourceRevision",e.revision)
             .put("displayName",e.name).put("modified",e.modified))
     private fun observed(c:Context,p:NexusPartnerBridge.Partner,token:String,expires:Long=System.currentTimeMillis()+P.LEASE):NexusCorpusInventory.Observed{
         val j=decode(c,token,"asset");val s=scope(c,p,j.getString("collectionId"))
+        NexusCorpusConsent.requireConnection(s,j.optString("connectionEpoch",NexusCorpusConsent.LEGACY_CONNECTION))
         P.require(s.kind in setOf("terabox","device-tree"),"SCHEMA","Expected provider original")
         val e=NexusCorpusInventory.Entry(0,j.getString("assetId"),j.getLong("fsId"),j.getString("path"),
             j.getLong("bytes"),j.getString("md5"),j.getString("mime"),j.getString("sourceRevision"),
@@ -55,7 +57,7 @@ internal object NexusLiveLibrary{
     }
     private fun cursor(c:Context,s:NexusCorpusConsent.Scope,path:String,page:Int,offset:Int,boundary:String,ceiling:Long=0,after:Long=0)=sign(c,
         JSONObject().put("kind","cursor").put("collectionId",s.id).put("path",path)
-            .put("page",page).put("offset",offset).put("boundary",boundary)
+            .put("connectionEpoch",s.connectionEpoch).put("page",page).put("offset",offset).put("boundary",boundary)
             .put("ceiling",ceiling).put("after",after))
     private data class Child(val folder:Boolean,val path:String,val row:JSONObject)
     private data class Listing(val children:List<Child>,val more:Boolean,val fingerprint:String)
@@ -127,10 +129,14 @@ internal object NexusLiveLibrary{
         val root=when(s.kind){"terabox"->s.root;"device-tree"->NexusCorpusDevice.root(c,s.root);"registry-all"->"*";else->throw NexusCorpusProtocol.Denied("UNSUPPORTED","Use an inherited Library source")}
         val path=if(b.isNull("folderToken"))root else decode(c,P.text(b,"folderToken",32833),"folder").let{
             P.require(it.getString("collectionId")==s.id,"PERMISSION","Folder belongs to another Library source")
+            NexusCorpusConsent.requireConnection(s,it.optString("connectionEpoch",NexusCorpusConsent.LEGACY_CONNECTION))
             it.getString("path")
         }
-        if(previous!=null)P.require(previous.getString("collectionId")==s.id&&previous.getString("path")==path,
-            "CURSOR","Continuation belongs to another folder")
+        if(previous!=null){
+            P.require(previous.getString("collectionId")==s.id&&previous.getString("path")==path,
+                "CURSOR","Continuation belongs to another folder")
+            NexusCorpusConsent.requireConnection(s,previous.optString("connectionEpoch",NexusCorpusConsent.LEGACY_CONNECTION))
+        }
         if(s.kind=="registry-all"){
             P.require(path==root,"CURSOR","Registered originals have no nested folders")
             return registered(c,s,path,previous,limit,budget)
@@ -164,7 +170,7 @@ internal object NexusLiveLibrary{
         }
         P.require(position>offset||position==current.children.size,"RESOURCE","One Library record exceeds page budget")
         val next=nextAt(position)
-        scope(c,p,s.id)
+        NexusCorpusConsent.requireConnection(scope(c,p,s.id),s.connectionEpoch)
         P.require(fitsPage(s.id,rows,next,consistency,budget),"RESOURCE","Library continuation exceeds page budget")
         return pagePayload(s.id,rows,next,consistency)
     }

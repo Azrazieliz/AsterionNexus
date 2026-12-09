@@ -36,6 +36,7 @@ internal object NexusObservedLibrary{
     fun check(c:Context,selected:NexusCorpusInventory.Observed):Live{
         val e=selected.entry
         val s=NexusCorpusConsent.requireScope(c,NexusPartnerBridge.embeddedOwner(c),selected.scope.id)
+        NexusCorpusConsent.requireConnection(s,selected.scope.connectionEpoch)
         P.require(selected.expires>System.currentTimeMillis(),"EXPIRED","Renew original read handle")
         if(s.kind=="device-tree"){
             val actual=NexusCorpusDevice.stat(c,s.root,e.path)
@@ -111,6 +112,7 @@ internal object NexusObservedLibrary{
                 val current=NexusCorpusConsent.requireScope(c,NexusPartnerBridge.embeddedOwner(c),s.id)
                 P.require(current.kind==s.kind&&current.account==s.account&&current.root==s.root,
                     "REVOKED","Original Library source disconnected")
+                NexusCorpusConsent.requireConnection(current,s.connectionEpoch)
             }
             active()
             val sha=if(s.kind=="device-tree"){

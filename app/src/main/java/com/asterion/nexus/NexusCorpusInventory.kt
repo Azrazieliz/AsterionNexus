@@ -32,10 +32,10 @@ internal object NexusCorpusInventory{
     private const val MAX_ACTIVE_JOURNALS=64
     private const val PROVIDER_PAGE=100
     private val worker=AtomicBoolean(false)
-    private class Journal(c:Context):SQLiteOpenHelper(c,"nexus_corpus_inventory_v1.sqlite",null,17){
+    private class Journal(c:Context):SQLiteOpenHelper(c,"nexus_corpus_inventory_v1.sqlite",null,18){
         override fun onConfigure(db:SQLiteDatabase){db.setForeignKeyConstraintsEnabled(true)}
         override fun onCreate(db:SQLiteDatabase){
-            db.execSQL("CREATE TABLE inventory(id TEXT PRIMARY KEY,pkg TEXT NOT NULL,signer TEXT NOT NULL,collection_id TEXT NOT NULL,purpose TEXT NOT NULL,operation_key TEXT NOT NULL,secret TEXT NOT NULL,created INTEGER NOT NULL,expires INTEGER NOT NULL,state TEXT NOT NULL,error TEXT NOT NULL DEFAULT '',next_ordinal INTEGER NOT NULL DEFAULT 0,UNIQUE(pkg,signer,operation_key))")
+            db.execSQL("CREATE TABLE inventory(id TEXT PRIMARY KEY,pkg TEXT NOT NULL,signer TEXT NOT NULL,collection_id TEXT NOT NULL,purpose TEXT NOT NULL,operation_key TEXT NOT NULL,secret TEXT NOT NULL,created INTEGER NOT NULL,expires INTEGER NOT NULL,state TEXT NOT NULL,error TEXT NOT NULL DEFAULT '',next_ordinal INTEGER NOT NULL DEFAULT 0,connection_epoch TEXT NOT NULL DEFAULT 'legacy',UNIQUE(pkg,signer,operation_key))")
             db.execSQL("CREATE TABLE folders(id INTEGER PRIMARY KEY AUTOINCREMENT,inventory_id TEXT NOT NULL REFERENCES inventory(id) ON DELETE CASCADE,path TEXT NOT NULL,page INTEGER NOT NULL DEFAULT 1,complete INTEGER NOT NULL DEFAULT 0,boundary TEXT NOT NULL DEFAULT '',UNIQUE(inventory_id,path))")
             db.execSQL("CREATE INDEX folders_work ON folders(inventory_id,complete,id)")
             db.execSQL("CREATE TABLE inventory_entries(inventory_id TEXT NOT NULL REFERENCES inventory(id) ON DELETE CASCADE,ordinal INTEGER NOT NULL,asset_id TEXT NOT NULL,fs_id INTEGER NOT NULL,path TEXT NOT NULL,bytes INTEGER NOT NULL,md5 TEXT NOT NULL,mime TEXT NOT NULL,revision TEXT NOT NULL,display_name TEXT NOT NULL DEFAULT '',modified INTEGER NOT NULL DEFAULT -1,registered_donor TEXT NOT NULL DEFAULT '',PRIMARY KEY(inventory_id,ordinal),UNIQUE(inventory_id,asset_id),UNIQUE(inventory_id,path))")
@@ -54,6 +54,10 @@ internal object NexusCorpusInventory{
             NexusDeviceDirectoryDelta.install(db)
             createCatalogueOnly(db)
             createAssessmentDemand(db)
+            createConnectionIndex(db)
+        }
+        private fun createConnectionIndex(db:SQLiteDatabase){
+            db.execSQL("CREATE INDEX inventory_connection_latest ON inventory(pkg,signer,collection_id,connection_epoch,purpose,created DESC,id DESC)")
         }
         private fun createAssessmentDemand(db:SQLiteDatabase){
             db.execSQL("CREATE TABLE inventory_assessment_demand(inventory_id TEXT PRIMARY KEY REFERENCES inventory(id) ON DELETE CASCADE,requested_at INTEGER NOT NULL)")
@@ -88,7 +92,7 @@ internal object NexusCorpusInventory{
             db.execSQL("CREATE INDEX inventory_facts_sha ON inventory_facts(inventory_id,sha)")
         }
         override fun onUpgrade(db:SQLiteDatabase,oldVersion:Int,newVersion:Int){
-            check(oldVersion in 1..16&&newVersion==17)
+            check(oldVersion in 1..17&&newVersion==18)
             if(oldVersion<3){
             if(oldVersion<2){
                 db.execSQL("ALTER TABLE inventory_entries ADD COLUMN display_name TEXT NOT NULL DEFAULT ''")
@@ -118,18 +122,25 @@ internal object NexusCorpusInventory{
             if(oldVersion<15)NexusDeviceDirectoryDelta.install(db)
             if(oldVersion<16)createCatalogueOnly(db)
             if(oldVersion<17)createAssessmentDemand(db)
+            if(oldVersion<18){
+                // Bind historical observations to the pre-existing source
+                // connection without changing any source ID or deleting rows.
+                db.execSQL("ALTER TABLE inventory ADD COLUMN connection_epoch TEXT NOT NULL DEFAULT 'legacy'")
+                createConnectionIndex(db)
+            }
         }
     }
     private data class Inventory(val id:String,val pkg:String,val signer:String,val collection:String,val purpose:String,
-        val operationKey:String,val secret:String,val expires:Long,val state:String,val error:String,val count:Long)
+        val operationKey:String,val secret:String,val expires:Long,val state:String,val error:String,val count:Long,
+        val connectionEpoch:String)
     private data class Folder(val id:Long,val path:String,val page:Int,val boundary:String)
     internal data class Entry(val ordinal:Long,val id:String,val fsId:Long,val path:String,val bytes:Long,
         val md5:String,val mime:String,val revision:String,val name:String,val modified:Long,val registeredDonor:String="")
     private fun inventory(row:Cursor)=Inventory(row.getString(0),row.getString(1),row.getString(2),row.getString(3),
-        row.getString(4),row.getString(5),row.getString(6),row.getLong(7),row.getString(8),row.getString(9),row.getLong(10))
+        row.getString(4),row.getString(5),row.getString(6),row.getLong(7),row.getString(8),row.getString(9),row.getLong(10),row.getString(11))
     private fun entry(row:Cursor)=Entry(row.getLong(0),row.getString(1),row.getLong(2),row.getString(3),
         row.getLong(4),row.getString(5),row.getString(6),row.getString(7),row.getString(8),row.getLong(9),row.getString(10))
-    private const val COLUMNS="id,pkg,signer,collection_id,purpose,operation_key,secret,expires,state,error,next_ordinal"
+    private const val COLUMNS="id,pkg,signer,collection_id,purpose,operation_key,secret,expires,state,error,next_ordinal,connection_epoch"
     private const val ENTRY_COLUMNS="ordinal,asset_id,fs_id,path,bytes,md5,mime,revision,display_name,modified,registered_donor"
     private const val INSERT_ENTRY="INSERT INTO inventory_entries(inventory_id,ordinal,asset_id,fs_id,path,bytes,md5,mime,revision,display_name,modified) VALUES(?,?,?,?,?,?,?,?,?,?,?)"
     private fun get(db:SQLiteDatabase,id:String):Inventory{
@@ -142,6 +153,7 @@ internal object NexusCorpusInventory{
         P.require(i.pkg==p.pkg&&i.signer==p.signer,"PERMISSION","Inventory belongs to another partner")
         NexusPartnerBridge.requireCorpusApproval(c,p)
         val s=NexusCorpusConsent.requireScope(c,p,i.collection)
+        NexusCorpusConsent.requireConnection(s,i.connectionEpoch)
         P.require(s.kind in setOf("terabox","device-tree","registry-all")&&s.allowsPurpose(i.purpose)&&(s.inherited||i.expires>System.currentTimeMillis())&&
             i.state!="CANCELLED","REVOKED","Inventory authorization ended")
         return s
@@ -167,15 +179,15 @@ internal object NexusCorpusInventory{
         val p=NexusPartnerBridge.embeddedOwner(c)
         val matching=NexusCorpusConsent.scopes(c,p).filter{
             it.kind==kind&&when(kind){"registry-all"->true;"terabox"->it.account==sourceScope;else->it.root==sourceScope}
-        }.map{it.id}.toSet()
+        }
         if(matching.isEmpty())return
         var demanded=false
         Journal(c).use{h->
             val db=h.writableDatabase;db.beginTransactionNonExclusive()
             try{
-                for(collection in matching){
-                    db.rawQuery("SELECT "+COLUMNS+" FROM inventory WHERE pkg=? AND signer=? AND collection_id=? AND purpose='library_read' AND state='READY' ORDER BY created DESC,id DESC LIMIT 1",
-                        arrayOf(p.pkg,p.signer,collection)).use{rows->
+                for(source in matching){
+                    db.rawQuery("SELECT "+COLUMNS+" FROM inventory WHERE pkg=? AND signer=? AND collection_id=? AND connection_epoch=? AND purpose='library_read' AND state='READY' ORDER BY created DESC,id DESC LIMIT 1",
+                        arrayOf(p.pkg,p.signer,source.id,source.connectionEpoch)).use{rows->
                         if(rows.moveToFirst()){
                             val i=inventory(rows);scope(c,p,i);markAssessmentDemand(db,i.id);demanded=true
                         }
@@ -239,8 +251,8 @@ internal object NexusCorpusInventory{
                             "STALE","Retained refresh requires a tracked catalogue revision")
                     }
                     val now=System.currentTimeMillis();val id=UUID.randomUUID().toString()
-                    db.execSQL("INSERT INTO inventory(id,pkg,signer,collection_id,purpose,operation_key,secret,created,expires,state) VALUES(?,?,?,?,?,?,?,?,?,'PENDING')",
-                        arrayOf(id,p.pkg,p.signer,s.id,purpose,key,UUID.randomUUID().toString()+UUID.randomUUID().toString(),now,if(s.inherited)Long.MAX_VALUE else minOf(s.expires,now+P.RETENTION)))
+                    db.execSQL("INSERT INTO inventory(id,pkg,signer,collection_id,purpose,operation_key,secret,created,expires,connection_epoch,state) VALUES(?,?,?,?,?,?,?,?,?,?,'PENDING')",
+                        arrayOf(id,p.pkg,p.signer,s.id,purpose,key,UUID.randomUUID().toString()+UUID.randomUUID().toString(),now,if(s.inherited)Long.MAX_VALUE else minOf(s.expires,now+P.RETENTION),s.connectionEpoch))
                     val root=if(s.kind=="device-tree")NexusCorpusDevice.root(c,s.root) else s.root
                     db.execSQL("INSERT INTO folders(inventory_id,path) VALUES(?,?)",arrayOf(id,root))
                     if(s.kind=="device-tree")NexusDeviceInventoryDelta.begin(db,id,root)
@@ -277,8 +289,8 @@ internal object NexusCorpusInventory{
                     P.require(NexusCorpusDevice.stat(c,s.root,target).directory,"STALE","Selected subtree is no longer a directory")
                     requireAdmissionCapacity(c,db)
                     val id=UUID.randomUUID().toString()
-                    db.execSQL("INSERT INTO inventory(id,pkg,signer,collection_id,purpose,operation_key,secret,created,expires,state) VALUES(?,?,?,?,?,?,?,?,?,'PENDING')",
-                        arrayOf(id,p.pkg,p.signer,collection,"library_read",key,UUID.randomUUID().toString()+UUID.randomUUID().toString(),System.currentTimeMillis(),Long.MAX_VALUE))
+                    db.execSQL("INSERT INTO inventory(id,pkg,signer,collection_id,purpose,operation_key,secret,created,expires,connection_epoch,state) VALUES(?,?,?,?,?,?,?,?,?,?,'PENDING')",
+                        arrayOf(id,p.pkg,p.signer,collection,"library_read",key,UUID.randomUUID().toString()+UUID.randomUUID().toString(),System.currentTimeMillis(),Long.MAX_VALUE,s.connectionEpoch))
                     val copied=NexusDeviceInventoryDelta.seed(db,id,baseline,target,prior.count)
                     db.execSQL("UPDATE inventory SET next_ordinal=? WHERE id=?",arrayOf(copied,id))
                     scope(c,p,get(db,id));val result=get(db,id);db.setTransactionSuccessful();result
@@ -326,8 +338,8 @@ internal object NexusCorpusInventory{
                     P.require(prior.state=="READY"&&prior.collection==collection&&prior.purpose=="library_read","STALE","Completed device baseline required")
                     requireAdmissionCapacity(c,db)
                     val id=UUID.randomUUID().toString()
-                    db.execSQL("INSERT INTO inventory(id,pkg,signer,collection_id,purpose,operation_key,secret,created,expires,state) VALUES(?,?,?,?,?,?,?,?,?,'PENDING')",
-                        arrayOf(id,p.pkg,p.signer,collection,"library_read",key,UUID.randomUUID().toString()+UUID.randomUUID().toString(),System.currentTimeMillis(),Long.MAX_VALUE))
+                    db.execSQL("INSERT INTO inventory(id,pkg,signer,collection_id,purpose,operation_key,secret,created,expires,connection_epoch,state) VALUES(?,?,?,?,?,?,?,?,?,?,'PENDING')",
+                        arrayOf(id,p.pkg,p.signer,collection,"library_read",key,UUID.randomUUID().toString()+UUID.randomUUID().toString(),System.currentTimeMillis(),Long.MAX_VALUE,s.connectionEpoch))
                     val copied=NexusDeviceDirectoryDelta.seed(db,id,collection,baseline,target,probeKey,prior.count,MAX_ENTRIES,MAX_FOLDERS)
                     db.execSQL("UPDATE inventory SET next_ordinal=? WHERE id=?",arrayOf(copied,id))
                     scope(c,p,get(db,id));val result=get(db,id);db.setTransactionSuccessful();result
@@ -341,7 +353,7 @@ internal object NexusCorpusInventory{
         val s=NexusCorpusConsent.requireScope(c,p,collection)
         P.require(s.kind=="device-tree"&&s.inherited,"PERMISSION","Connected device tree required")
         val db=h.readableDatabase
-        db.rawQuery("SELECT "+COLUMNS+" FROM inventory WHERE pkg=? AND signer=? AND collection_id=? AND purpose='library_read' AND state='READY' AND id IN (SELECT inventory_id FROM device_layout WHERE complete=1) ORDER BY created DESC,id DESC LIMIT 1",arrayOf(p.pkg,p.signer,collection)).use{
+        db.rawQuery("SELECT "+COLUMNS+" FROM inventory WHERE pkg=? AND signer=? AND collection_id=? AND connection_epoch=? AND purpose='library_read' AND state='READY' AND id IN (SELECT inventory_id FROM device_layout WHERE complete=1) ORDER BY created DESC,id DESC LIMIT 1",arrayOf(p.pkg,p.signer,collection,s.connectionEpoch)).use{
             if(it.moveToFirst()){val i=inventory(it);scope(c,p,i);i.id}else null
         }
     }
@@ -353,7 +365,7 @@ internal object NexusCorpusInventory{
         Journal(c).use{h->
             val s=NexusCorpusConsent.requireScope(c,p,collection)
             P.require(s.inherited&&s.kind in setOf("registry-all","terabox","device-tree"),"PERMISSION","Connected Library source required")
-            h.readableDatabase.rawQuery("SELECT "+COLUMNS+" FROM inventory WHERE pkg=? AND signer=? AND collection_id=? AND purpose='library_read' AND state IN ('READY','PENDING','SCANNING') AND (state='READY' OR NOT EXISTS(SELECT 1 FROM inventory_retained_refresh rr WHERE rr.inventory_id=inventory.id)) ORDER BY CASE WHEN state='READY' THEN 0 ELSE 1 END,created DESC,id DESC LIMIT 1",arrayOf(p.pkg,p.signer,collection)).use{
+            h.readableDatabase.rawQuery("SELECT "+COLUMNS+" FROM inventory WHERE pkg=? AND signer=? AND collection_id=? AND connection_epoch=? AND purpose='library_read' AND state IN ('READY','PENDING','SCANNING') AND (state='READY' OR NOT EXISTS(SELECT 1 FROM inventory_retained_refresh rr WHERE rr.inventory_id=inventory.id)) ORDER BY CASE WHEN state='READY' THEN 0 ELSE 1 END,created DESC,id DESC LIMIT 1",arrayOf(p.pkg,p.signer,collection,s.connectionEpoch)).use{
                 if(it.moveToFirst()){val i=inventory(it);scope(c,p,i);RetainedObservation(i.id,i.operationKey,i.state)}else null
             }
         }
@@ -412,7 +424,7 @@ internal object NexusCorpusInventory{
         if(android.os.Build.VERSION.SDK_INT>=35)db.beginTransactionReadOnly()else db.beginTransactionNonExclusive()
         try{
             scopes.map{s->
-                val latest=db.rawQuery("SELECT "+COLUMNS+" FROM inventory WHERE pkg=? AND signer=? AND collection_id=? AND purpose='library_read' AND state IN ('READY','PENDING','SCANNING','FAILED') AND (state='READY' OR NOT EXISTS(SELECT 1 FROM inventory_retained_refresh rr WHERE rr.inventory_id=inventory.id)) ORDER BY CASE WHEN state='READY' THEN 0 ELSE 1 END,created DESC,id DESC LIMIT 1",arrayOf(p.pkg,p.signer,s.id)).use{
+                val latest=db.rawQuery("SELECT "+COLUMNS+" FROM inventory WHERE pkg=? AND signer=? AND collection_id=? AND connection_epoch=? AND purpose='library_read' AND state IN ('READY','PENDING','SCANNING','FAILED') AND (state='READY' OR NOT EXISTS(SELECT 1 FROM inventory_retained_refresh rr WHERE rr.inventory_id=inventory.id)) ORDER BY CASE WHEN state='READY' THEN 0 ELSE 1 END,created DESC,id DESC LIMIT 1",arrayOf(p.pkg,p.signer,s.id,s.connectionEpoch)).use{
                     if(it.moveToFirst())inventory(it)else null
                 }
                 if(latest==null)NexusRetainedLibraryQuery.Source(s.id,s.kind,s.root,"",0L,"NOT_CAPTURED","")
@@ -1021,7 +1033,8 @@ internal object NexusCorpusInventory{
      * journals remain intact but are never added to current coverage. */
     fun reconcile(c:Context,p:NexusPartnerBridge.Partner,selection:Map<String,String>):JSONObject{
         NexusPartnerBridge.requireCorpusApproval(c,p)
-        val expected=NexusCorpusConsent.scopes(c,p).map{it.id}.toSet()
+        val connections=NexusCorpusConsent.scopes(c,p).associate{it.id to it.connectionEpoch}
+        val expected=connections.keys
         // Never open the evidence database while holding the journal writer:
         // assessment opens evidence first, then journal.
         val evidenceRevision=NexusCorpusEvidence.revision(c)
@@ -1066,7 +1079,7 @@ internal object NexusCorpusInventory{
         }finally{db.endTransaction()}
         }
         NexusPartnerBridge.requireCorpusApproval(c,p)
-        val scopeCurrent=expected==NexusCorpusConsent.scopes(c,p).map{it.id}.toSet()
+        val scopeCurrent=connections==NexusCorpusConsent.scopes(c,p).associate{it.id to it.connectionEpoch}
         val evidenceCurrent=evidenceRevision==NexusCorpusEvidence.revision(c)
         val proofCurrent=NexusCorpusProofRevision.tracked(proof)&&proof==proofRevision(c)
         // Do not return old observations for revoked scopes, even labelled
@@ -1435,7 +1448,7 @@ internal object NexusCorpusInventory{
                             OR EXISTS(SELECT 1 FROM fact_dirty d WHERE d.inventory_id=inventory.id)
                             OR NOT EXISTS(SELECT 1 FROM inventory newer WHERE newer.state='READY'
                                 AND newer.pkg=inventory.pkg AND newer.signer=inventory.signer
-                                AND newer.collection_id=inventory.collection_id AND newer.purpose=inventory.purpose
+                                AND newer.collection_id=inventory.collection_id AND newer.connection_epoch=inventory.connection_epoch AND newer.purpose=inventory.purpose
                                 AND (newer.created>inventory.created OR (newer.created=inventory.created AND newer.id>inventory.id))))
                         AND (NOT EXISTS(SELECT 1 FROM fact_progress f WHERE f.inventory_id=inventory.id
                                 AND f.next_ordinal>=inventory.next_ordinal AND f.applied_evidence=?

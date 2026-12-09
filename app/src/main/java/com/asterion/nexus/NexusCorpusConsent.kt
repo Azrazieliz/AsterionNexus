@@ -1,6 +1,8 @@
 package com.asterion.nexus
 
 import android.content.Context
+import android.provider.DocumentsContract
+import com.openlocal.office.core.FgTeraboxDocumentsProvider
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.UUID
@@ -9,14 +11,21 @@ import com.openlocal.office.core.FgTeraboxClient
 /** Embedded read scope follows the existing Nexus Library sources.
  * Historic explicit scopes are recognized only for retained legacy jobs. */
 internal object NexusCorpusConsent {
+    const val LEGACY_CONNECTION="legacy"
+    fun requireConnection(scope:Scope,expected:String){
+        NexusCorpusProtocol.require(scope.connectionEpoch==expected,"REVOKED",
+            "Library source connection was revoked; use the current authorized source")
+    }
     data class Scope(val id:String,val pkg:String,val signer:String,val kind:String,
                      val account:String,val root:String,val purposes:List<String>,
-                     val canonicalRead:Boolean,val expires:Long,val inherited:Boolean=false) {
+                     val canonicalRead:Boolean,val expires:Long,val inherited:Boolean=false,
+                     val connectionEpoch:String=LEGACY_CONNECTION) {
         fun allowsPurpose(purpose:String)=inherited||purpose in purposes
         fun allowsCanonicalRead()=canonicalRead||inherited
         fun json()=JSONObject().put("id",id).put("package",pkg).put("signer",signer)
             .put("kind",kind).put("account",account).put("root",root)
             .put("purposes",JSONArray(purposes)).put("canonicalRead",canonicalRead).put("expires",expires)
+            .put("connectionEpoch",connectionEpoch)
         fun publicJson()=JSONObject().put("collectionId",id).put("kind",kind)
             .put("root",root).put("purposes",JSONArray(purposes))
             .put("canonicalRead",allowsCanonicalRead()).put("expiresAtEpochMs",expires)
@@ -28,7 +37,7 @@ internal object NexusCorpusConsent {
         val j=JSONObject(raw)
         return Scope(j.getString("id"),j.getString("package"),j.getString("signer"),j.getString("kind"),
             j.getString("account"),j.getString("root"),NexusCorpusProtocol.purposes(j.getJSONArray("purposes")),
-            j.getBoolean("canonicalRead"),j.getLong("expires"))
+            j.getBoolean("canonicalRead"),j.getLong("expires"),connectionEpoch=j.optString("connectionEpoch",LEGACY_CONNECTION))
     }
     @Synchronized fun epoch(c:Context):String{
         val p=prefs(c)
@@ -46,12 +55,15 @@ internal object NexusCorpusConsent {
     private fun inherited(c:Context,p:NexusPartnerBridge.Partner):List<Scope>{
         NexusPartnerBridge.requireCorpusApproval(c,p)
         NexusCorpusProtocol.require(p.pkg==c.packageName,"PERMISSION","Library inheritance is same-app only")
-        fun source(kind:String,account:String,root:String)=Scope(inheritedId(kind,account,root),
-            p.pkg,p.signer,kind,account,root,listOf("library_read"),true,Long.MAX_VALUE,true)
+        fun source(kind:String,account:String,root:String,connection:String=LEGACY_CONNECTION)=Scope(inheritedId(kind,account,root),
+            p.pkg,p.signer,kind,account,root,listOf("library_read"),true,Long.MAX_VALUE,true,connection)
         return buildList{
             add(source("registry-all","","*"))
             FgTeraboxClient.accounts(c).distinctBy{it.scope}.forEach{add(source("terabox",it.scope,"/"))}
-            NexusCorpusDevice.trees(c).forEach{add(source("device-tree","",it.toString()))}
+            NexusSourceRegistry(c).connections().forEach{(uri,connection)->
+                if(uri.authority!=FgTeraboxDocumentsProvider.AUTHORITY&&DocumentsContract.isTreeUri(uri))
+                    add(source("device-tree","",uri.toString(),connection))
+            }
         }
     }
     fun scopes(c:Context,p:NexusPartnerBridge.Partner):List<Scope> = inherited(c,p)
@@ -68,7 +80,7 @@ internal object NexusCorpusConsent {
             s.expires>System.currentTimeMillis(),"REVOKED","Historical source lease ended")
         NexusCorpusProtocol.require(when(s.kind){
             "terabox"->sources.any{it.kind=="terabox"&&it.account==s.account}
-            "device-tree"->sources.any{it.kind=="device-tree"&&it.root==s.root}
+            "device-tree"->sources.any{it.kind=="device-tree"&&it.root==s.root&&it.connectionEpoch==s.connectionEpoch}
             "registry-collection"->NexusRegistry(c).corpusCollectionIds().contains(s.root)
             else->false
         },"REVOKED","Historical source no longer belongs to Nexus")

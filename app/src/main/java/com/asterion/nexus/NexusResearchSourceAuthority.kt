@@ -37,16 +37,17 @@ internal object NexusResearchSourceAuthority {
     }
     @Synchronized fun authorize(c:Context,grant:Grant){
         val checked=parse(grant.json())
-        NexusCorpusConsent.requireScope(c,NexusPartnerBridge.embeddedOwner(c),checked.query.getString("collectionId"))
+        val scope=NexusCorpusConsent.requireScope(c,NexusPartnerBridge.embeddedOwner(c),checked.query.getString("collectionId"))
         val pref=prefs(c);val key="grant:"+checked.id
         val old=pref.getString(key,null)?.let{JSONObject(it)}
         if(old!=null){
+            NexusCorpusConsent.requireConnection(scope,old.optString("connectionEpoch",NexusCorpusConsent.LEGACY_CONNECTION))
             require(!old.getBoolean("revoked")&&P.same(old.getJSONObject("grant"),checked.json())){
                 "This exact research authorization was revoked or differs from its retained scope; use a new owner authorization ID"
             }
             return
         }
-        require(pref.edit().putString(key,JSONObject().put("grant",checked.json()).put("revoked",false).toString()).commit()){
+        require(pref.edit().putString(key,JSONObject().put("grant",checked.json()).put("revoked",false).put("connectionEpoch",scope.connectionEpoch).toString()).commit()){
             "Could not retain owner research authorization"
         }
     }
@@ -59,7 +60,8 @@ internal object NexusResearchSourceAuthority {
             catch(e:Exception){throw NexusCorpusProtocol.Denied("REVOKED","Owner research authority expired or invalid")}
         P.require(P.same(grant.query,query)&&P.canonical(grant.purposes)==P.canonical(purposes),
             "PERMISSION","Research request differs from the exact owner-authorized query or purpose")
-        NexusCorpusConsent.requireScope(c,p,grant.query.getString("collectionId"))
+        val scope=NexusCorpusConsent.requireScope(c,p,grant.query.getString("collectionId"))
+        NexusCorpusConsent.requireConnection(scope,checkNotNull(record).optString("connectionEpoch",NexusCorpusConsent.LEGACY_CONNECTION))
         return grant
     }
     @Synchronized fun revoke(c:Context,id:String){

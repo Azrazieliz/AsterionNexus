@@ -10,6 +10,20 @@ class NexusCorpusLibraryScopeTest {
         assertFalse(NexusCorpusProtocol.inside("/Art","/Artwork/a.png"))
         assertFalse(NexusCorpusProtocol.inside("/","relative"))
     }
+    @Test fun reconnectionDoesNotReviveAnOldSourceGrant(){
+        val scope=NexusCorpusConsent.Scope("stable-id","nexus","signer","device-tree","","content://tree",
+            listOf("library_read"),true,Long.MAX_VALUE,true,"connection-one")
+        NexusCorpusConsent.requireConnection(scope,"connection-one")
+        val reconnected=scope.copy(connectionEpoch="connection-two")
+        assertEquals(scope.id,reconnected.id)
+        for(old in listOf("connection-one",NexusCorpusConsent.LEGACY_CONNECTION)){
+            val failure=assertThrows(NexusCorpusProtocol.Denied::class.java){
+                NexusCorpusConsent.requireConnection(reconnected,old)
+            }
+            assertEquals("REVOKED",failure.code)
+        }
+        NexusCorpusConsent.requireConnection(reconnected,"connection-two")
+    }
     @Test fun inheritedReadDoesNotRequireSeparatePurposeGrant(){
         val scope=NexusCorpusConsent.Scope("fixture","nexus","signer","registry-all","","*",
             listOf("library_read"),true,Long.MAX_VALUE,true)

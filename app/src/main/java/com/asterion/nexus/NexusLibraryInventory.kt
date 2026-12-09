@@ -20,10 +20,9 @@ internal object NexusLibraryInventory {
         if(current!=null){
             current.put("maintainRetainedCatalogues",true)
             val rows=current.getJSONArray("sources")
-            val known=(0 until rows.length()).map{rows.getJSONObject(it).getString("collectionId")}.toSet()
-            // Recover existing request keys instead of silently abandoning
-            // interrupted inventories. New connections get independent rows.
-            for(source in sources)if(source.id !in known)rows.put(adopt(c,owner,source))
+            // Recover existing request keys only within the current
+            // connection. Revoked source observations remain historical.
+            syncConnections(c,owner,rows,sources)
             save(c,current)
         }else{
             save(c,JSONObject().put("maintainRetainedCatalogues",true).put("sources",JSONArray(sources.map{adopt(c,owner,it)})))
@@ -40,11 +39,15 @@ internal object NexusLibraryInventory {
         val source=NexusCorpusConsent.requireScope(c,owner,collection)
         val run=load(c)?:throw IllegalStateException("Start the Library inventory first")
         val rows=run.getJSONArray("sources")
+        syncConnections(c,owner,rows,listOf(source));save(c,run)
         val index=(0 until rows.length()).firstOrNull{rows.getJSONObject(it).getString("collectionId")==collection}
             ?:throw IllegalStateException("Source is not in this inventory")
         val prior=rows.getJSONObject(index)
         val oldId=prior.optString("inventoryId")
-        require(oldId.isNotBlank()){"Resume the incomplete source request first"}
+        if(oldId.isBlank()){
+            startMissing(c,collection);NexusLibraryInventoryJob.schedule(c)
+            NexusLibraryInventoryJob.scheduleContinuation(c);return
+        }
         val inFlight=prior.optJSONObject("retainedRefresh")
         if(inFlight!=null){
             when(advancePending(c,owner,run,prior,source)){
@@ -165,8 +168,7 @@ internal object NexusLibraryInventory {
         var moreWork=false
         val initialRows=initial.getJSONArray("sources")
         initial.put("maintainRetainedCatalogues",true)
-        val known=(0 until initialRows.length()).map{initialRows.getJSONObject(it).getString("collectionId")}.toSet()
-        for(source in connected)if(source.id !in known)initialRows.put(adopt(c,initialOwner,source))
+        syncConnections(c,initialOwner,initialRows,connected)
         save(c,initial)
         val authorized=connected.associateBy{it.id}
         for(i in 0 until initialRows.length()){
@@ -289,6 +291,9 @@ internal object NexusLibraryInventory {
         val source=NexusCorpusConsent.requireScope(c,owner,collection)
         val run=load(c)?:JSONObject().put("sources",JSONArray())
         val rows=run.getJSONArray("sources")
+        if((0 until rows.length()).any{rows.getJSONObject(it).getString("collectionId")==collection}){
+            syncConnections(c,owner,rows,listOf(source));save(c,run)
+        }
         val index=(0 until rows.length()).firstOrNull{rows.getJSONObject(it).getString("collectionId")==collection}
         var prior=index?.let{rows.getJSONObject(it)}
         // A complete observation established through another host entry
@@ -345,7 +350,22 @@ internal object NexusLibraryInventory {
         val actual=(0 until result.length()).map{result.getJSONObject(it)}.first{it.getString("collectionId")==collection}
         require(actual.has("inventoryId")){actual.optString("error","Device observation unavailable")}
     }
+    /** Preserve old operation identities and the recorded history. A
+     * reconnected root cannot retarget a revoked native observation. */
+    private fun syncConnections(c:Context,owner:NexusPartnerBridge.Partner,rows:JSONArray,sources:List<NexusCorpusConsent.Scope>){
+        for(source in sources){
+            val index=(0 until rows.length()).firstOrNull{rows.getJSONObject(it).getString("collectionId")==source.id}
+            if(index==null){rows.put(adopt(c,owner,source));continue}
+            val old=rows.getJSONObject(index)
+            if(old.optString("connectionEpoch",NexusCorpusConsent.LEGACY_CONNECTION)==source.connectionEpoch)continue
+            val history=old.optJSONArray("history")?:JSONArray()
+            val retained=NexusCorpusProtocol.copy(old).apply{remove("history");put("role","revoked-connection")}
+            history.put(retained)
+            rows.put(index,adopt(c,owner,source).put("history",history))
+        }
+    }
     private fun row(source:NexusCorpusConsent.Scope)=JSONObject().put("collectionId",source.id)
+        .put("connectionEpoch",source.connectionEpoch)
         .put("sourceLabel",when(source.kind){"registry-all"->"Registered originals";"terabox"->"TeraBox "+source.id.take(8);else->"Device tree "+source.id.take(8)})
         .put("key",UUID.randomUUID().toString())
     private fun adopt(c:Context,owner:NexusPartnerBridge.Partner,source:NexusCorpusConsent.Scope):JSONObject{
@@ -370,6 +390,7 @@ internal object NexusLibraryInventory {
             }
             try{
                 val source=NexusCorpusConsent.requireScope(c,owner,row.getString("collectionId"))
+                NexusCorpusConsent.requireConnection(source,row.optString("connectionEpoch",NexusCorpusConsent.LEGACY_CONNECTION))
                 if(source.kind=="terabox"&&run.optBoolean("maintainRetainedCatalogues"))continue
                 val targeted=row.optJSONObject("deviceRefresh")
                 val actual=if(targeted!=null)NexusCorpusInventory.beginDeviceRefresh(c,owner,row.getString("collectionId"),
@@ -386,8 +407,11 @@ internal object NexusLibraryInventory {
      * a silently refreshed native population. */
     @Synchronized fun preparedObservation(c:Context,collection:String):Pair<String,List<String>>?{
         val owner=NexusPartnerBridge.embeddedOwner(c)
+        val source=NexusCorpusConsent.requireScope(c,owner,collection)
         val rows=load(c)?.getJSONArray("sources")
-        val row=rows?.let{a->(0 until a.length()).map{a.getJSONObject(it)}.firstOrNull{it.getString("collectionId")==collection}}
+        val row=rows?.let{a->(0 until a.length()).map{a.getJSONObject(it)}.firstOrNull{
+            it.getString("collectionId")==collection&&it.optString("connectionEpoch",NexusCorpusConsent.LEGACY_CONNECTION)==source.connectionEpoch
+        }}
         val retained=if(row==null)NexusCorpusInventory.latestRetainedObservation(c,owner,collection)?:return null else null
         val id=row?.optString("inventoryId")?.takeIf{it.isNotBlank()}?:retained?.id
             ?:throw IllegalStateException("Complete the retained source inventory first")
