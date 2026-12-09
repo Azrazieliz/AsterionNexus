@@ -73,7 +73,7 @@ internal object NexusNativeTaskOptions {
 
     /** Reject coercion of strings, fractional numbers and rounded out-of-range
      * numbers. The grant ABI uses integral JSON tokens, not floating points. */
-    private fun positiveInteger(j:JSONObject,key:String):Long{
+    internal fun positiveInteger(j:JSONObject,key:String):Long{
         val value=j.get(key)
         val n=when(value){
             is Int->value.toLong()

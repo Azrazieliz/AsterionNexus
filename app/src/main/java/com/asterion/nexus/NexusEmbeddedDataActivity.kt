@@ -126,12 +126,17 @@ class NexusEmbeddedDataActivity:ComponentActivity(){
                 TextButton(onClick={finish()}){Text("Done")}
             }
             Text("Asterion has read access to the entire connected Nexus Library, including original content, metadata and personal ratings. Fusion remains a migration source.")
-            Row{
-                TextButton(onClick={work{}},enabled=!busy){Text("Refresh")}
-                TextButton(enabled=!busy&&!importingEvidence,onClick={selectEvidence.launch(arrayOf("application/json","application/octet-stream","text/*"))}){Text("Import source evidence")}
-                TextButton(enabled=!busy,onClick={startActivity(android.content.Intent(this@NexusEmbeddedDataActivity,NexusNativeMigrationActivity::class.java))}){Text("Native K07 migration")}
-                TextButton(enabled=!busy,onClick={startActivity(android.content.Intent(this@NexusEmbeddedDataActivity,NexusNativeAcquisitionActivity::class.java))}){Text("Native E09 acquisition")}
+            Row(Modifier.fillMaxWidth()){
+                TextButton(modifier=Modifier.weight(1f),onClick={work{}},enabled=!busy){Text("Refresh")}
+                TextButton(modifier=Modifier.weight(1f),enabled=!busy&&!importingEvidence,onClick={selectEvidence.launch(arrayOf("application/json","application/octet-stream","text/*"))}){Text("Import source evidence")}
             }
+            Row(Modifier.fillMaxWidth()){
+                TextButton(modifier=Modifier.weight(1f),enabled=!busy,onClick={startActivity(android.content.Intent(this@NexusEmbeddedDataActivity,NexusNativeMigrationActivity::class.java))}){Text("K07 migration")}
+                TextButton(modifier=Modifier.weight(1f),enabled=!busy,onClick={startActivity(android.content.Intent(this@NexusEmbeddedDataActivity,NexusNativeAcquisitionActivity::class.java))}){Text("E09 acquisition")}
+            }
+            TextButton(enabled=!busy,modifier=Modifier.fillMaxWidth(),onClick={
+                startActivity(android.content.Intent(this@NexusEmbeddedDataActivity,NexusNativeResearchActivity::class.java))
+            }){Text("E09 series and character research")}
             if(busy)LinearProgressIndicator(Modifier.fillMaxWidth())
             if(error.isNotBlank())Text(error,color=MaterialTheme.colorScheme.onSurfaceVariant)
             LazyColumn(verticalArrangement=Arrangement.spacedBy(8.dp)){

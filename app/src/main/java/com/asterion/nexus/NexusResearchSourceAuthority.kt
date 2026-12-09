@@ -28,7 +28,7 @@ internal object NexusResearchSourceAuthority {
             P.uuid.matches(query.getString("collectionId"))&&query.opt("verifiedOnly")==true&&query.getString("snapshotRequestId")==id){
             "Research grant must pin an exact verified Library selection and its own unique request ID"
         }
-        fun reference(key:String):String=P.text(row,key,8192).also{require(it.none(Char::isISOControl))}
+        fun reference(key:String):String=P.text(row,key,8192).also{require(it.none{ch->ch.isISOControl()})}
         val research=reference("researchRightsReceipt")
         val construction=if(row.isNull("constructionRightsReceipt"))null else reference("constructionRightsReceipt")
         val expiry=NexusNativeTaskOptions.positiveInteger(row,"expiresAtEpochMs")
