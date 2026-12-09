@@ -1394,22 +1394,8 @@ internal object NexusCorpusInventory{
                         {client.requireScope(backing.account)},::boundary)
                 }
                 registered(c,e);item.sha256
-            }else if(s.kind=="device-tree"){
-                NexusCorpusDevice.verify(c,s.root,e.path,e.revision,stopped)
             }else{
-                val observed=NexusObservedLibrary.cloud(c,s,e,true)
-                val remote=NexusCloudOperations.Remote(s.account,e.fsId,e.path,e.bytes,e.md5)
-                val registry=NexusRegistry(c)
-                val binding=registry.remote(s.account,e.fsId)
-                val existing=if(binding!=null&&binding.path==e.path&&binding.length==e.bytes&&binding.md5==e.md5&&
-                    registry.verifiedCloudLocations(binding.sha256).any{it.account==s.account&&it.fsId==e.fsId})binding.sha256 else null
-                val verified=existing?:NexusVerifiedOriginalCache.verify(c,remote,observed.uri,e.name,e.mime,stopped).sha256
-                // A proof of bytes may remain historically valid, while the
-                // exact observed path/mtime has changed. Never admit it as
-                // the old inventory revision after a provider mutation.
-                if(stopped())throw InterruptedIOException("Original verification interrupted")
-                NexusObservedLibrary.cloud(c,s,e,true)
-                verified
+                NexusObservedLibrary.verifyStableOriginal(c,s,e,stopped)
             }
             db.beginTransactionNonExclusive()
             try{

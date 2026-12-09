@@ -17,6 +17,19 @@ import java.io.InterruptedIOException
 /** Actual live read access to observed originals. A prior full download or
  * SHA registration is not a requirement. Unknown evidence stays unknown.
  * Nothing here can mutate, classify or reorganize the media. */
+internal object NexusObservedProofPolicy{
+    enum class Action{REUSE,UNKNOWN,VERIFY_STABLE,RESOLVE_EPHEMERAL}
+    fun stable(kind:String,bytes:Long,modified:Long,md5:String):Boolean=
+        bytes>0&&when(kind){
+            "device-tree"->modified>0
+            "terabox"->md5.matches(Regex("^[0-9a-f]{32}$"))
+            else->false
+        }
+    fun action(known:Boolean,requested:Boolean,kind:String,bytes:Long,modified:Long,md5:String):Action=
+        if(known)Action.REUSE else if(!requested)Action.UNKNOWN
+        else if(stable(kind,bytes,modified,md5))Action.VERIFY_STABLE else Action.RESOLVE_EPHEMERAL
+}
+
 internal object NexusObservedLibrary{
     private val P=NexusCorpusProtocol
     data class Live(val uri:Uri,val bytes:Long,val cloud:FgTeraboxClient?,val details:JSONObject?)
@@ -52,10 +65,9 @@ internal object NexusObservedLibrary{
         return c.contentResolver.openFileDescriptor(source.uri,"r",signal)
             ?:throw NexusCorpusProtocol.Denied("UNAVAILABLE","Provider original cannot be opened")
     }
-    private fun knownDigest(c:Context,selected:NexusCorpusInventory.Observed,source:Live):String?{
-        val e=selected.entry;val s=selected.scope
+    private fun knownDigest(c:Context,s:NexusCorpusConsent.Scope,e:NexusCorpusInventory.Entry):String?{
         val registry=NexusRegistry(c)
-        if(source.cloud!=null){
+        if(s.kind=="terabox"){
             if(e.md5.isEmpty())return null
             return registry.corpusReadDatabase().use{db->
                 db.rawQuery("SELECT r.sha256 FROM remote_locations r JOIN remote_content_proofs p ON "+
@@ -72,6 +84,48 @@ internal object NexusObservedLibrary{
                 arrayOf(s.root,e.path,e.bytes.toString(),e.modified.toString(),e.mime)).use{if(it.moveToFirst())it.getString(0) else null}
         }
     }
+    // Share exact proof admission with inventory verification and explicit
+    // rating lookup. A small fixed set of interruptible gates serializes
+    // concurrent requests for the same source revision, without a growing
+    // in-memory map of all Library assets.
+    private val proofGates=Array(64){java.util.concurrent.locks.ReentrantLock(true)}
+    internal fun verifyStableOriginal(c:Context,s:NexusCorpusConsent.Scope,e:NexusCorpusInventory.Entry,
+                                      stop:()->Boolean):String{
+        P.require(NexusObservedProofPolicy.stable(s.kind,e.bytes,e.modified,e.md5),
+            "UNAVAILABLE","Provider lacks a stable original extent and revision")
+        val key=s.id+":"+e.id+":"+e.revision
+        val gate=proofGates[(key.hashCode() and Int.MAX_VALUE)%proofGates.size]
+        gate.lockInterruptibly()
+        try{
+            fun active(){
+                if(stop()||Thread.currentThread().isInterrupted)throw InterruptedIOException("Original verification interrupted")
+                val current=NexusCorpusConsent.requireScope(c,NexusPartnerBridge.embeddedOwner(c),s.id)
+                P.require(current.kind==s.kind&&current.account==s.account&&current.root==s.root,
+                    "REVOKED","Original Library source disconnected")
+            }
+            active()
+            val sha=if(s.kind=="device-tree"){
+                // This existing verifier reuses exact provider proof rows,
+                // or records the freshly verified bytes and source identity.
+                NexusCorpusDevice.verify(c,s.root,e.path,e.revision,stop)
+            }else{
+                val observed=cloud(c,s,e,true)
+                val existing=knownDigest(c,s,e)
+                val verified=existing?:NexusVerifiedOriginalCache.verify(c,
+                    NexusCloudOperations.Remote(s.account,e.fsId,e.path,e.bytes,e.md5),
+                    observed.uri,e.name,e.mime,stop).sha256
+                active()
+                // For a fresh stream also verify the captured provider
+                // revision (including mtime), not merely its content hash.
+                if(existing==null)cloud(c,s,e,true)
+                verified
+            }
+            active()
+            P.require(P.sha.matches(sha),"INTEGRITY","Original verification did not return SHA-256")
+            return sha
+        }finally{gate.unlock()}
+    }
+
     private fun digest(c:Context,selected:NexusCorpusInventory.Observed,source:Live):String{
         val md=MessageDigest.getInstance("SHA-256")
         val providerMd=if(selected.entry.md5.isNotEmpty())MessageDigest.getInstance("MD5")else null
@@ -141,7 +195,7 @@ internal object NexusObservedLibrary{
         val source=check(c,selected);val s=selected.scope;val e=selected.entry
         val reviewLocation=NexusNativeReviewEvidence.observed(s,e)
         val reviewedRevision=reviewLocation.revision(e.bytes,e.mime,e.modified,e.md5,e.path)
-        var sha=knownDigest(c,selected,source)
+        var sha=knownDigest(c,s,e)
         val reviewed=NexusRegistry(c).corpusReadDatabase().use{NexusNativeReviewEvidence.Reader(it).retainedDigest(reviewLocation,reviewedRevision,e.bytes)}
         if(reviewed!=null){
             P.require(sha==null||sha==reviewed,"STALE","Conflicting retained exact-source original proofs")
@@ -149,16 +203,27 @@ internal object NexusObservedLibrary{
         }
         val file=c.getDatabasePath("ailm_android.sqlite")
         var evidence:JSONObject?=null
-        val hashedNow=sha==null&&resolveContentRating
-        if(hashedNow)sha=digest(c,selected,source)
-        if(file.isFile&&e.mime.startsWith("image/")){
+        val fusionAvailable=file.isFile&&e.mime.startsWith("image/")
+        // A source-bound Fusion digest is actual retained evidence. Look
+        // for it before any caller-authorized original hashing.
+        if(sha==null&&fusionAvailable&&source.cloud!=null&&e.md5.isNotEmpty()){
+            SQLiteDatabase.openDatabase(file.path,null,SQLiteDatabase.OPEN_READONLY or SQLiteDatabase.NO_LOCALIZED_COLLATORS).use{db->
+                sha=NexusCorpusFusion(db).exactCloudDigest(s.account,e.fsId,e.path,e.md5,e.bytes)
+            }
+        }
+        val action=NexusObservedProofPolicy.action(sha!=null,resolveContentRating,s.kind,e.bytes,e.modified,e.md5)
+        when(action){
+            NexusObservedProofPolicy.Action.VERIFY_STABLE->sha=verifyStableOriginal(c,s,e){
+                Thread.currentThread().isInterrupted||System.currentTimeMillis()>=selected.expires
+            }
+            NexusObservedProofPolicy.Action.RESOLVE_EPHEMERAL->sha=digest(c,selected,source)
+            else->Unit
+        }
+        if(fusionAvailable&&sha!=null){
             SQLiteDatabase.openDatabase(file.path,null,SQLiteDatabase.OPEN_READONLY or SQLiteDatabase.NO_LOCALIZED_COLLATORS).use{db->
                 val projection=NexusCorpusFusion(db)
-                if(sha==null&&source.cloud!=null&&e.md5.isNotEmpty())
-                    sha=projection.exactCloudDigest(s.account,e.fsId,e.path,e.md5,e.bytes)
-                val exact=sha
-                if(exact!=null)evidence=projection.imageEvidence(if(source.cloud!=null)s.account else "",
-                    e.fsId,e.path,e.md5,if(source.cloud==null)source.uri.toString() else "",exact,e.bytes)
+                evidence=projection.imageEvidence(if(source.cloud!=null)s.account else "",
+                    e.fsId,e.path,e.md5,if(source.cloud==null)source.uri.toString() else "",checkNotNull(sha),e.bytes)
             }
         }
         val ratings=JSONArray()
@@ -175,7 +240,7 @@ internal object NexusObservedLibrary{
         val effective=if(artwork)core?.getInt("score") else generic?.getInt("score")
         val out=NexusCorpusInventory.asset(e,s)
             .put("originalSha256",sha?:JSONObject.NULL)
-            .put("verificationStatus",if(sha==null)"observed-not-byte-verified" else if(hashedNow)"content-identity-resolved" else "retained-source-bound-digest")
+            .put("verificationStatus",if(sha==null)"observed-not-byte-verified" else if(action==NexusObservedProofPolicy.Action.RESOLVE_EPHEMERAL)"content-identity-resolved" else "retained-source-bound-digest")
             .put("ratings",ratings).put("effectiveOwnerRating",effective?:JSONObject.NULL)
             .put("ratingStatus",when{effective!=null->"owner-rated";sha==null->"content-identity-unresolved";artwork||!e.mime.startsWith("image/")->"unrated";!file.isFile->"legacy-rating-unavailable";else->"no-bound-artwork-rating"})
             .put("canonicalAssociations",evidence?.optJSONArray("canonicalAssociations")?:JSONArray())
@@ -190,7 +255,6 @@ internal object NexusObservedLibrary{
                 if(d.has(key))meta.put(key,d.get(key))
             out.put("providerMetadata",meta)
         }
-        check(c,selected)
         if(sha!=null&&e.bytes>0){
             val exact=sha!!
             val revision=P.digest(e.id+":"+exact+":"+e.bytes+":"+e.md5+(if(s.kind=="device-tree")":"+e.modified else ""))
