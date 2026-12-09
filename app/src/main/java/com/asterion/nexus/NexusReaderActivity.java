@@ -100,6 +100,10 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
     private volatile NexusDeviceRevision deviceRevision;
     private volatile String cloudRevision;
     private String restoredRevision;
+    // A password challenge belongs to this selected original revision.
+    // Passwords are never saved in a reader field, URI, history or Bundle.
+    private volatile String passwordChallengeRevision;
+    private android.app.AlertDialog pdfPasswordDialog;
     private static final class ReaderWebView extends WebView{
         ReaderWebView(Context context){super(context);}
         int extent(boolean horizontal){
@@ -458,11 +462,39 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
                 state.putDouble("text-fraction",fraction());
         }
     }
-    private void startInitialization(){
+    private void startInitialization(){startInitialization(null);}
+    private void startInitialization(String password){
         if(initializing||ready||readerClosed)return;
         initializing=true;renderFailed=false;mode=originalMode;
         position.setText("Opening original");opening.setVisibility(View.VISIBLE);setReaderChrome(true);
-        work.submit(()->initialize());
+        work.submit(()->initialize(password));
+    }
+    private void requestPdfPassword(boolean retry){
+        if(readerClosed||isDestroyed()||isFinishing()||initializing||ready)return;
+        if(pdfPasswordDialog!=null&&pdfPasswordDialog.isShowing())return;
+        EditText input=new EditText(this);
+        input.setSingleLine(true);input.setHint("PDF password");
+        input.setInputType(android.text.InputType.TYPE_CLASS_TEXT|android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        input.setSaveEnabled(false);
+        input.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
+        input.setImeOptions(android.view.inputmethod.EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING);
+        android.app.AlertDialog dialog=new android.app.AlertDialog.Builder(this)
+            .setTitle("Open protected PDF")
+            .setMessage(retry?"Password not accepted, or this security handler is unsupported.":"Enter the password for this selected document.")
+            .setView(input).setNegativeButton("Cancel",null)
+            .setPositiveButton("Open",(d,which)->{
+                String password=input.getText().toString();
+                input.getText().clear();
+                startInitialization(password);
+            }).create();
+        pdfPasswordDialog=dialog;
+        dialog.setOnDismissListener(d->{
+            input.getText().clear();
+            if(pdfPasswordDialog==dialog)pdfPasswordDialog=null;
+        });
+        if(dialog.getWindow()!=null)dialog.getWindow().setFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE,
+            android.view.WindowManager.LayoutParams.FLAG_SECURE);
+        dialog.show();
     }
 
     private void showContents(){
@@ -598,7 +630,7 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
         display(current);
     }
 
-    private void initialize(){
+    private void initialize(String password){
         try{
             String selected=getIntent().getStringExtra("reader_selected_identity");
             if(scopedCloud){
@@ -629,7 +661,15 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
             // applied to a different revision of a mutable provider path.
             if(revision!=null)sourceKey=NexusOriginalStore.sourceKey("reader-revision:"+revision);
             if(mode==1){
-                NexusPdfSession opened=NexusPdfSession.open(this,source);
+                if(passwordChallengeRevision!=null&&!passwordChallengeRevision.equals(revision))
+                    throw new IOException("Selected PDF revision changed during password entry");
+                NexusPdfSession opened;
+                try{opened=NexusPdfSession.open(this,source,password);}
+                catch(NexusPdfSession.PasswordRequired challenge){
+                    passwordChallengeRevision=revision;
+                    throw challenge;
+                }
+                passwordChallengeRevision=null;
                 if(readerClosed||Thread.currentThread().isInterrupted()){opened.close();return;}
                 NexusPdfSession old=pdfSession.getAndSet(opened);
                 if(old!=null)old.close();
@@ -746,7 +786,10 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
             runOnUiThread(()->{
                 if(!readerClosed&&!isDestroyed()){
                     initializing=false;renderFailed=true;opening.setVisibility(View.INVISIBLE);
-                    position.setText("Original unavailable · Reader menu to retry");setReaderChrome(true);
+                    boolean passwordRequired=e instanceof NexusPdfSession.PasswordRequired;
+                    position.setText(passwordRequired?"Protected PDF · Reader menu to retry":"Original unavailable · Reader menu to retry");
+                    setReaderChrome(true);
+                    if(passwordRequired)requestPdfPassword(password!=null);
                 }
             });
         }
@@ -1161,6 +1204,7 @@ public final class NexusReaderActivity extends androidx.activity.ComponentActivi
     }
     @Override protected void onDestroy(){
         readerClosed=true;
+        if(pdfPasswordDialog!=null)pdfPasswordDialog.dismiss();
         renderGeneration++;
         if(renderTask!=null)renderTask.cancel(true);
         if(prefetchTask!=null)prefetchTask.cancel(true);
