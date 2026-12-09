@@ -20,7 +20,8 @@ internal object NexusNativeAcquisition {
     private const val METADATA_BYTES=2L*1024*1024*1024
     data class Grant(val trust:NexusNativeTaskOptions.Admission,val namespace:String,val revision:String,
         val configuration:JSONObject,val bindings:JSONObject,val job:String,val request:JSONObject,
-        val pageSize:Int,val chunkBytes:Long,val cacheBytes:Long,val readWork:Long,val originals:Int)
+        val pageSize:Int,val chunkBytes:Long,val cacheBytes:Long,val readWork:Long,val originals:Int,
+        val evaluationBindings:JSONObject=JSONObject())
 
     private fun positive(j:JSONObject,key:String):Long{
         val value=j.get(key)
@@ -31,9 +32,11 @@ internal object NexusNativeAcquisition {
     }
     fun parse(text:String):Grant{
         val j=JSONObject(text)
-        require(j.keys().asSequence().toSet()==setOf("trust","namespace","revision","acquisition",
+        val required=setOf("trust","namespace","revision","acquisition",
             "preparedBindings","job","request","pageSize","sourceChunkBytes","maximumOriginalCacheBytes",
-            "maximumOriginalReadWork","maximumOpenOriginals")){"Exact owner E09 acquisition opening grant required"}
+            "maximumOriginalReadWork","maximumOpenOriginals")
+        val supplied=j.keys().asSequence().toSet()
+        require(supplied.containsAll(required)&&supplied.all{it in required||it=="evaluationBindings"}){"Exact owner E09 acquisition opening grant required"}
         val trust=NexusNativeTaskOptions.parse(j.getJSONObject("trust").toString())
         val namespace=j.getString("namespace");val revision=j.getString("revision")
         val job=j.getString("job")
@@ -69,11 +72,25 @@ internal object NexusNativeAcquisition {
             require(binding.keys().asSequence().toSet()==setOf("jobId","inventoryId","snapshotId","selectionDigest","selectionCount","snapshotRevision"))
             require(hash.matches(binding.getString("selectionDigest"))&&positive(binding,"selectionCount")>0)
         }
+        val evaluation=if(j.has("evaluationBindings"))j.getJSONObject("evaluationBindings")else JSONObject()
+        if(j.has("evaluationBindings")){
+            require(evaluation.keys().asSequence().toSet()==setOf("development","sealed")){"Separate development and sealed bindings required"}
+            for(role in listOf("development","sealed")){
+                val rows=evaluation.getJSONObject(role)
+                require(rows.length() in 1..64)
+                for(name in rows.keys()){
+                    require(name.isNotBlank()&&name.length<=256)
+                    val binding=rows.getJSONObject(name)
+                    require(binding.keys().asSequence().toSet()==setOf("jobId","inventoryId","snapshotId","selectionDigest","selectionCount","snapshotRevision"))
+                    require(hash.matches(binding.getString("selectionDigest"))&&positive(binding,"selectionCount")>0)
+                }
+            }
+        }
         val page=positive(j,"pageSize");val chunk=positive(j,"sourceChunkBytes")
         val originals=positive(j,"maximumOpenOriginals")
         require(page<=512&&chunk>=4096&&originals<=3){"Original concurrency exceeds Nexus's three live descriptor permits"}
         return Grant(trust,namespace,revision,config,bindings,job,j.getJSONObject("request"),page.toInt(),
-            chunk,positive(j,"maximumOriginalCacheBytes"),positive(j,"maximumOriginalReadWork"),originals.toInt())
+            chunk,positive(j,"maximumOriginalCacheBytes"),positive(j,"maximumOriginalReadWork"),originals.toInt(),evaluation)
     }
     internal fun requireLiveGrant(g:Grant,now:Long=System.currentTimeMillis()/1000){
         val corpora=g.configuration.getJSONObject("corpora")
@@ -84,11 +101,12 @@ internal object NexusNativeAcquisition {
             }
         }
     }
-    fun frontiers(c:Context,g:Grant):JSONObject{
+    fun frontiers(c:Context,g:Grant):JSONObject=frontiers(c,g.bindings)
+    private fun frontiers(c:Context,bindings:JSONObject):JSONObject{
         val owner=NexusPartnerBridge.embeddedOwner(c)
         val result=JSONObject()
-        for(name in g.bindings.keys()){
-            val binding=g.bindings.getJSONObject(name)
+        for(name in bindings.keys()){
+            val binding=bindings.getJSONObject(name)
             val record=NexusNativePreparation.read(c,binding.getString("jobId"))?:throw IOException("Prepared source unavailable: "+name)
             require(record.getString("state")=="prepared"){"Evidence preparation is not complete: "+name}
             NexusCorpusConsent.requireScope(c,owner,record.getString("collection"))
@@ -124,9 +142,16 @@ internal object NexusNativeAcquisition {
         // admission even for native inspect/cancel. Do not renew rights
         // or pretend a historical host receipt grants those operations.
         requireLiveGrant(g)
+        require(operation !in setOf("advance","candidate")||g.evaluationBindings.length()>0){
+            "Bind independently prepared development and sealed populations before native acquisition advances"
+        }
         val operationId=NexusAcquisitionReceipts.begin(c,target,g,dependencies,operation)
         try{
         val prepared=frontiers(c,g)
+        val evaluation=JSONObject()
+        if(operation in setOf("start","advance","candidate")){
+            for(role in g.evaluationBindings.keys())evaluation.put(role,frontiers(c,g.evaluationBindings.getJSONObject(role)))
+        }
         NexusNativeHost.initialize(c)
         val receipt=NexusNativeMigration.pinned(c,key,signal,32){keyPath->
             require(keyPath.length()==32L){"Exact owner signing key required"}
@@ -143,7 +168,7 @@ internal object NexusNativeAcquisition {
                 NexusCorpusClient.embedded(c).use{client->
                     NexusCorpusStore(c,File(c.filesDir,"asterion-native-acquisition.sqlite"),METADATA_BYTES).use{store->
                         val partition=if(operation in setOf("start","advance","candidate"))
-                            NexusCorpusPartition.audit(c,client,store,prepared,g.configuration.getJSONArray("protectedGroups"),signal) else null
+                            NexusCorpusPartition.audit(c,client,store,prepared,g.configuration.getJSONArray("protectedGroups"),signal,evaluation) else null
                         NexusAcquisition.openPreparedEmbedded(target,options,client,store,prepared,
                             owner.pkg,owner.signer,g.pageSize,g.chunkBytes,g.cacheBytes,g.readWork,g.originals).use{runtime->
                             val actual=JSONObject(runtime.request("{\"method\":\"capabilities\"}"))
@@ -160,7 +185,9 @@ internal object NexusNativeAcquisition {
                                 val result=JSONObject(runtime.request(q.toString()))
                                 partition?.let{NexusCorpusPartition.assertCurrent(c,it)}
                                 NexusAcquisitionReceipts.validate(result,operation,g.job,g.namespace,g.revision,
-                                    g.request,g.bindings,g.pageSize,owner.pkg,owner.signer)
+                                    g.request,g.bindings,g.pageSize,owner.pkg,owner.signer).also{validated->
+                                        partition?.let{validated.put("hostPartitionAudit",it.receipt)}
+                                    }
                             }finally{signal.setOnCancelListener(null)}
                         }
                     }

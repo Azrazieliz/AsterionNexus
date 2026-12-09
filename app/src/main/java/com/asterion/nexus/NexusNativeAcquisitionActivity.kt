@@ -115,7 +115,14 @@ class NexusNativeAcquisitionActivity:ComponentActivity(){
                 Text("Source: "+g.namespace+" @ "+g.revision)
                 for(name in g.bindings.keys()){
                     val b=g.bindings.getJSONObject(name)
-                    Text(name+": "+b.getLong("selectionCount")+" verified originals · "+b.getString("selectionDigest"))
+                    Text(name+": "+b.getLong("selectionCount")+" verified construction locations · "+b.getString("selectionDigest"))
+                }
+                if(g.evaluationBindings.length()==0)
+                    Text("No independent development and sealed selection bindings. Advancement remains unavailable.",color=MaterialTheme.colorScheme.error)
+                else for(role in listOf("development","sealed")){
+                    val rows=g.evaluationBindings.getJSONObject(role)
+                    val total=rows.keys().asSequence().fold(0L){n,name->Math.addExact(n,rows.getJSONObject(name).getLong("selectionCount"))}
+                    Text(role+": "+total+" admitted source locations; independent partition audit required")
                 }
             }
             Text("Native working package",style=MaterialTheme.typography.titleMedium)
@@ -133,8 +140,9 @@ class NexusNativeAcquisitionActivity:ComponentActivity(){
                 Button(enabled=!busy,onClick={execute("start")}){Text("Start or reopen exact native job")}
                 val exactStart=retained?.optBoolean("exactNativeStartConfirmed")==true
                 val recovered=retained?.optString("state")!="pending-native-inspection"
-                Button(enabled=!busy&&exactStart&&recovered,onClick={execute("advance")}){Text("Advance one native slice")}
-                TextButton(enabled=!busy&&exactStart&&recovered,onClick={execute("candidate")}){Text("Inspect unaccepted candidate receipt")}
+                val independent=grant?.evaluationBindings?.length()?.let{it>0}==true
+                Button(enabled=!busy&&exactStart&&recovered&&independent,onClick={execute("advance")}){Text("Advance one native slice")}
+                TextButton(enabled=!busy&&exactStart&&recovered&&independent,onClick={execute("candidate")}){Text("Inspect unaccepted candidate receipt")}
                 TextButton(enabled=!busy&&exactStart,onClick={confirming="cancel"}){Text("Cancel native job")}
                 if(!exactStart)Text("Start or reopen the exact request to bind this owner grant to the signed native job. Inspect alone does not establish its objective.")
             }

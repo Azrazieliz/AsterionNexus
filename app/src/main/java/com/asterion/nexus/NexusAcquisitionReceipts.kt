@@ -30,7 +30,7 @@ internal object NexusAcquisitionReceipts {
     private fun scope(g:NexusNativeAcquisition.Grant,dependencies:List<Uri>):String =
         P.digest(JSONObject().put("trust",g.trust.trust).put("resources",g.trust.resources)
             .put("maximumStoreBytes",g.trust.maximumStoreBytes).put("configuration",g.configuration)
-            .put("bindings",g.bindings).put("request",g.request).put("pageSize",g.pageSize)
+            .put("bindings",g.bindings).put("evaluationBindings",g.evaluationBindings).put("request",g.request).put("pageSize",g.pageSize)
             .put("chunkBytes",g.chunkBytes).put("cacheBytes",g.cacheBytes).put("readWork",g.readWork)
             .put("originals",g.originals).put("dependencySelection",JSONArray(dependencies.map{P.digest(it.toString())})))
 

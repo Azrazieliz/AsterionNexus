@@ -9,22 +9,36 @@ import org.asterion.runtime.NexusCorpusStore
 import org.json.JSONObject
 import org.json.JSONArray
 
-/** Independent partition audit of exact native admitted asset pages. Both
- * duplicate bytes and the complete transitive group/work/derivative graph
- * are protected. Durable scratch contains only identifiers and cursors,
- * never media or authority grants; interruption cannot certify a partial audit. */
+/** Independent host exclusion audit of the actual native admitted evidence.
+ * Only immutable identity/group/derivative edges enter the scratch store.
+ * Evaluation populations and their truth never enter the constructor's
+ * native corpus configuration. No evaluation or training is executed here. */
 internal object NexusCorpusPartition {
     private val P=NexusCorpusProtocol
-    private class AuditDb(c:Context):SQLiteOpenHelper(c.applicationContext,"nexus-partition-audit-v2.sqlite",null,1){
+    private class AuditDb(c:Context):SQLiteOpenHelper(c.applicationContext,"nexus-partition-audit-v2.sqlite",null,2){
         override fun onConfigure(db:SQLiteDatabase){db.setForeignKeyConstraintsEnabled(true)}
         override fun onCreate(db:SQLiteDatabase){
+            // Preserve the v1 audit shape for historical receipts.
             db.execSQL("CREATE TABLE audits(id TEXT PRIMARY KEY,complete INTEGER NOT NULL DEFAULT 0,admission INTEGER NOT NULL DEFAULT 0,ordinal INTEGER NOT NULL DEFAULT 0,updated INTEGER NOT NULL)")
             db.execSQL("CREATE TABLE nodes(audit TEXT NOT NULL REFERENCES audits(id) ON DELETE CASCADE,kind TEXT NOT NULL,value TEXT NOT NULL,processed INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(audit,kind,value))")
             db.execSQL("CREATE INDEX node_frontier ON nodes(audit,processed,kind,value)")
+            install(db)
         }
-        override fun onUpgrade(db:SQLiteDatabase,old:Int,new:Int){}
+        override fun onUpgrade(db:SQLiteDatabase,old:Int,new:Int){
+            check(old==1&&new==2);install(db)
+        }
+        private fun install(db:SQLiteDatabase){
+            db.execSQL("CREATE TABLE partition_runs(id TEXT PRIMARY KEY,manifest TEXT NOT NULL,complete INTEGER NOT NULL DEFAULT 0,admission INTEGER NOT NULL DEFAULT 0,ordinal INTEGER NOT NULL DEFAULT 0,updated INTEGER NOT NULL)")
+            db.execSQL("CREATE TABLE partition_nodes(audit TEXT NOT NULL REFERENCES partition_runs(id) ON DELETE CASCADE,role TEXT NOT NULL,kind TEXT NOT NULL,value TEXT NOT NULL,processed INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(audit,role,kind,value))")
+            db.execSQL("CREATE INDEX partition_frontier ON partition_nodes(audit,processed,role,kind,value)")
+            db.execSQL("CREATE INDEX partition_intersection ON partition_nodes(audit,kind,value,role)")
+        }
     }
-    data class Stamp(val evidence:String,val relations:String)
+    data class Stamp(val evidence:String,val relations:String,val receipt:JSONObject)
+    private data class Admission(val role:String,val name:String,val inventory:String,val snapshot:String,val digest:String,val count:Long){
+        fun json()=JSONObject().put("role",role).put("name",name).put("inventory",inventory)
+            .put("snapshot",snapshot).put("digest",digest).put("count",count)
+    }
     private fun protectedKeys(a:JSONArray):Set<String>{
         val values=HashSet<String>()
         for(i in 0 until a.length()){
@@ -60,116 +74,140 @@ internal object NexusCorpusPartition {
         edges("content_relations")
         if(NexusCorpusEvidence.pdfReceiptsAvailable(registry))edges("pdf_source_receipts")
     }
-    private fun intersects(db:SQLiteDatabase,id:String,kind:String,values:Collection<String>):Boolean{
-        return values.chunked(128).any{batch->
-            db.rawQuery("SELECT 1 FROM nodes WHERE audit=? AND kind=? AND value IN ("+batch.joinToString(","){"?"}+") LIMIT 1",
-                (listOf(id,kind)+batch).toTypedArray()).use{it.moveToFirst()}
-        }
-    }
-    @Synchronized fun audit(c:Context,client:NexusCorpusClient,store:NexusCorpusStore,frontiers:JSONObject,
-                            protected:JSONArray,signal:CancellationSignal):Stamp{
-        signal.throwIfCanceled()
-        val excluded=protectedKeys(protected)
-        val admissions=JSONObject()
-        for(name in frontiers.keys()){
+    private fun admissions(client:NexusCorpusClient,store:NexusCorpusStore,role:String,frontiers:JSONObject):List<Admission>{
+        return frontiers.keys().asSequence().sorted().map{name->
             val f=frontiers.getJSONObject(name)
             val inventory=f.getJSONObject("inventory").getString("inventoryId")
             val snapshot=f.getString("snapshotId")
+            val retained=f.getJSONObject("admission")
             val admitted=store.requireObservedAdmission(client,inventory,snapshot)
-            P.require(admitted.getString("digest")==f.getJSONObject("admission").getString("digest"),
+            P.require(admitted.getString("digest")==retained.getString("digest")&&
+                admitted.getLong("count")==retained.getLong("count")&&admitted.getLong("count")>0,
                 "STALE","Independent partition source admission changed")
-            admissions.put(name,JSONObject().put("inventory",inventory).put("snapshot",snapshot)
-                .put("digest",admitted.getString("digest")).put("count",admitted.getLong("count")))
+            Admission(role,name,inventory,snapshot,admitted.getString("digest"),admitted.getLong("count"))
+        }.toList()
+    }
+    @Synchronized fun audit(c:Context,client:NexusCorpusClient,store:NexusCorpusStore,frontiers:JSONObject,
+                            protected:JSONArray,signal:CancellationSignal,evaluation:JSONObject=JSONObject()):Stamp{
+        signal.throwIfCanceled()
+        val excluded=protectedKeys(protected)
+        val admitted=admissions(client,store,"construction",frontiers)+
+            admissions(client,store,"development",evaluation.optJSONObject("development")?:JSONObject())+
+            admissions(client,store,"sealed",evaluation.optJSONObject("sealed")?:JSONObject())
+        val completePartitions=admitted.any{it.role=="development"}&&admitted.any{it.role=="sealed"}
+        P.require(evaluation.length()==0||completePartitions,"INCOMPLETE","Both independent evaluation populations must be admitted")
+        P.require(admitted.any{it.role=="construction"},"INCOMPLETE","No construction evidence")
+        // A whole identical admission can never belong to two partitions.
+        admitted.groupBy{Triple(it.inventory,it.snapshot,it.digest)}.values.forEach{rows->
+            P.require(rows.map{it.role}.distinct().size==1,"PERMISSION","One native selection occurs in multiple partitions")
         }
         val stamp=NexusRegistry(c).corpusReadDatabase().use{registry->
             if(android.os.Build.VERSION.SDK_INT>=35)registry.beginTransactionReadOnly()
             else registry.beginTransactionNonExclusive()
             try{
                 NexusCorpusEvidence.Reader(c).use{evidence->
-                    val pinned=Stamp(evidence.revision,relationRevision(registry))
-                    val id=P.digest(JSONObject().put("admissions",admissions)
-                        .put("protected",JSONArray(excluded.sorted())).put("evidenceRevision",pinned.evidence)
-                        .put("relations",pinned.relations))
+                    val relationStamp=relationRevision(registry)
+                    val manifest=JSONObject().put("schema","nexus-independent-partitions/2")
+                        .put("admissions",JSONArray(admitted.map{it.json()}))
+                        .put("protected",JSONArray(excluded.sorted())).put("evidenceRevision",evidence.revision)
+                        .put("relations",relationStamp)
+                    val id=P.digest(manifest)
                     AuditDb(c).use{helper->
                         val db=helper.writableDatabase
                         var checks=0
-                        fun protect(kind:String,value:String){
+                        fun protect(role:String,kind:String,value:String){
                             signal.throwIfCanceled()
                             if(kind=="sha")P.require(P.sha.matches(value),"INTEGRITY","Invalid content relation identity")
                             if(++checks%256==0)P.require(c.filesDir.usableSpace>64L*1024*1024,"RESOURCE","Independent evidence audit storage unavailable")
-                            db.execSQL("INSERT OR IGNORE INTO nodes(audit,kind,value) VALUES(?,?,?)",arrayOf(id,kind,value))
+                            val existing=db.rawQuery("SELECT role FROM partition_nodes WHERE audit=? AND kind=? AND value=?",arrayOf(id,kind,value)).use{r->
+                                buildList{while(r.moveToNext())add(r.getString(0))}
+                            }
+                            P.require(existing.none{NexusPartitionPolicy.conflicts(role,it)},"PERMISSION",
+                                "Construction/development/sealed evidence overlaps through a protected identity, source work, duplicate or derivative")
+                            db.execSQL("INSERT OR IGNORE INTO partition_nodes(audit,role,kind,value) VALUES(?,?,?,?)",arrayOf(id,role,kind,value))
                         }
                         transaction(db){
-                            db.execSQL("INSERT OR IGNORE INTO audits(id,updated) VALUES(?,?)",arrayOf(id,System.currentTimeMillis()))
-                            val complete=db.rawQuery("SELECT complete FROM audits WHERE id=?",arrayOf(id)).use{it.moveToFirst();it.getInt(0)!=0}
+                            db.execSQL("INSERT OR IGNORE INTO partition_runs(id,manifest,updated) VALUES(?,?,?)",
+                                arrayOf(id,P.canonical(manifest),System.currentTimeMillis()))
+                            val complete=db.rawQuery("SELECT complete FROM partition_runs WHERE id=?",arrayOf(id)).use{it.moveToFirst();it.getInt(0)!=0}
                             if(!complete)for(key in excluded){
-                                protect("key",key)
-                                if(P.sha.matches(key))protect("sha",key)
+                                protect("excluded","key",key)
+                                if(P.sha.matches(key))protect("excluded","sha",key)
                             }
                         }
-                        val progress=db.rawQuery("SELECT complete,admission,ordinal FROM audits WHERE id=?",arrayOf(id)).use{
+                        val progress=db.rawQuery("SELECT complete,admission,ordinal FROM partition_runs WHERE id=?",arrayOf(id)).use{
                             check(it.moveToFirst());Triple(it.getInt(0)!=0,it.getInt(1),it.getLong(2))
                         }
                         if(!progress.first){
-                            // Every connected protected identity expands to
-                            // all its work/session groups, then every asset in
-                            // those groups. Each committed batch is resumable.
+                            // First persist every exact partition member. Only
+                            // SHA, group and work identity are used, never
+                            // semantic labels or protected truth payloads.
+                            for(index in progress.second until admitted.size){
+                                val a=admitted[index]
+                                var first=if(index==progress.second)progress.third else 0L
+                                while(first<a.count){
+                                    signal.throwIfCanceled()
+                                    val rows=store.selectedAssets(a.inventory,a.snapshot,first,minOf(64L,a.count-first).toInt())
+                                    P.require(rows.length()>0&&rows.length().toLong()<=a.count-first,"INTEGRITY","Native selected evidence frontier has a hole")
+                                    transaction(db){
+                                        for(i in 0 until rows.length()){
+                                            signal.throwIfCanceled()
+                                            val asset=rows.getJSONObject(i)
+                                            val groups=asset.optJSONArray("groups")
+                                            val work=asset.optJSONObject("provenance")?.optString("sourceWork")
+                                            P.require(groups!=null&&groups.length()>0&&!work.isNullOrBlank(),
+                                                "INCOMPLETE","Actual source work and identity/session groups are required for an independent partition")
+                                            for(j in 0 until checkNotNull(groups).length()){
+                                                val group=groups.opt(j)
+                                                P.require(group is String&&group.isNotBlank(),"SCHEMA","Invalid source group")
+                                            }
+                                            NexusCorpusEvidence.checkPinned(evidence,asset)
+                                            protect(a.role,"sha",asset.getString("originalSha256"))
+                                            for(key in NexusCorpusEvidence.groupingKeys(asset))protect(a.role,"key",key)
+                                        }
+                                        first=Math.addExact(first,rows.length().toLong())
+                                        db.execSQL("UPDATE partition_runs SET admission=?,ordinal=?,updated=? WHERE id=?",
+                                            arrayOf(index,first,System.currentTimeMillis(),id))
+                                    }
+                                }
+                                db.execSQL("UPDATE partition_runs SET admission=?,ordinal=0,updated=? WHERE id=?",arrayOf(index+1,System.currentTimeMillis(),id))
+                            }
+                            // Every exact identity expands across the same
+                            // immutable active evidence and relation graph.
+                            // The role is part of every durable BFS node.
                             while(true){
                                 signal.throwIfCanceled()
-                                val nodes=db.rawQuery("SELECT kind,value FROM nodes WHERE audit=? AND processed=0 ORDER BY kind,value LIMIT 64",arrayOf(id)).use{rows->
-                                    buildList{while(rows.moveToNext())add(rows.getString(0) to rows.getString(1))}
+                                val nodes=db.rawQuery("SELECT role,kind,value FROM partition_nodes WHERE audit=? AND processed=0 ORDER BY role,kind,value LIMIT 64",arrayOf(id)).use{rows->
+                                    buildList{while(rows.moveToNext())add(Triple(rows.getString(0),rows.getString(1),rows.getString(2)))}
                                 }
                                 if(nodes.isEmpty())break
-                                val keys=nodes.filter{it.first=="key"}.map{it.second}
-                                val shas=nodes.filter{it.first=="sha"}.map{it.second}
                                 transaction(db){
-                                    evidence.shasForKeys(keys){protect("sha",it)}
-                                    evidence.keysForShas(shas){protect("key",it)}
-                                    neighbors(registry,shas){protect("sha",it)}
-                                    for(node in nodes)db.execSQL("UPDATE nodes SET processed=1 WHERE audit=? AND kind=? AND value=?",arrayOf(id,node.first,node.second))
-                                    db.execSQL("UPDATE audits SET updated=? WHERE id=?",arrayOf(System.currentTimeMillis(),id))
-                                }
-                            }
-                            val names=admissions.keys().asSequence().sorted().toList()
-                            for(index in progress.second until names.size){
-                                val a=admissions.getJSONObject(names[index])
-                                val count=a.getLong("count")
-                                var first=if(index==progress.second)progress.third else 0L
-                                while(first<count){
-                                    signal.throwIfCanceled()
-                                    val rows=store.selectedAssets(a.getString("inventory"),a.getString("snapshot"),first,minOf(64L,count-first).toInt())
-                                    P.require(rows.length()>0&&rows.length().toLong()<=count-first,"INTEGRITY","Native selected evidence frontier has a hole")
-                                    val hashes=HashSet<String>();val keys=HashSet<String>()
-                                    for(i in 0 until rows.length()){
-                                        signal.throwIfCanceled()
-                                        val asset=rows.getJSONObject(i)
-                                        val groups=asset.optJSONArray("groups")
-                                        val work=asset.optJSONObject("provenance")?.optString("sourceWork")
-                                        P.require(groups!=null&&groups.length()>0&&!work.isNullOrBlank(),
-                                            "INCOMPLETE","Actual source work and identity/session groups are required for independent acquisition partition")
-                                        for(j in 0 until checkNotNull(groups).length()){
-                                            val group=groups.opt(j)
-                                            P.require(group is String&&group.isNotBlank(),"SCHEMA","Invalid source group")
-                                        }
-                                        NexusCorpusEvidence.checkPinned(evidence,asset)
-                                        hashes.add(asset.getString("originalSha256"));keys.addAll(NexusCorpusEvidence.groupingKeys(asset))
+                                    for((role,items) in nodes.groupBy{it.first}){
+                                        val keys=items.filter{it.second=="key"}.map{it.third}
+                                        val shas=items.filter{it.second=="sha"}.map{it.third}
+                                        evidence.shasForKeys(keys){protect(role,"sha",it)}
+                                        evidence.keysForShas(shas){protect(role,"key",it)}
+                                        neighbors(registry,shas){protect(role,"sha",it)}
                                     }
-                                    P.require(!intersects(db,id,"sha",hashes)&&!intersects(db,id,"key",keys),
-                                        "PERMISSION","Construction population overlaps protected source, identity, work or derivative evidence")
-                                    first=Math.addExact(first,rows.length().toLong())
-                                    db.execSQL("UPDATE audits SET admission=?,ordinal=?,updated=? WHERE id=?",
-                                        arrayOf(index,first,System.currentTimeMillis(),id))
+                                    for(node in nodes)db.execSQL("UPDATE partition_nodes SET processed=1 WHERE audit=? AND role=? AND kind=? AND value=?",arrayOf(id,node.first,node.second,node.third))
+                                    db.execSQL("UPDATE partition_runs SET updated=? WHERE id=?",arrayOf(System.currentTimeMillis(),id))
                                 }
-                                db.execSQL("UPDATE audits SET admission=?,ordinal=0,updated=? WHERE id=?",arrayOf(index+1,System.currentTimeMillis(),id))
                             }
                             signal.throwIfCanceled()
                             transaction(db){
-                                db.execSQL("UPDATE audits SET complete=1,updated=? WHERE id=?",arrayOf(System.currentTimeMillis(),id))
-                                db.execSQL("DELETE FROM nodes WHERE audit=?",arrayOf(id))
+                                db.execSQL("UPDATE partition_runs SET complete=1,updated=? WHERE id=?",arrayOf(System.currentTimeMillis(),id))
+                                db.execSQL("DELETE FROM partition_nodes WHERE audit=?",arrayOf(id))
                             }
                         }
                     }
-                    pinned
+                    val counts=JSONObject()
+                    for(role in listOf("construction","development","sealed"))
+                        counts.put(role,admitted.filter{it.role==role}.fold(0L){n,a->Math.addExact(n,a.count)})
+                    Stamp(evidence.revision,relationStamp,JSONObject().put("protocol","nexus-independent-partition-audit/2")
+                        .put("auditId",id).put("sourceIdentityDisjoint",true).put("allThreePartitionsAdmitted",completePartitions)
+                        .put("locationCounts",counts).put("evidenceRevision",evidence.revision)
+                        .put("relationRevision",relationStamp).put("evaluationExecuted",false)
+                        .put("sealedTruthProvidedToConstructor",false))
                 }
             }finally{registry.endTransaction()}
         }
