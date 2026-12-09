@@ -1544,8 +1544,11 @@ object SourceIndex {
     internal fun retainAdaptationRequest(context:Context,address:String){
         val prefs=requests(context)
         synchronized(prefs){
-            if(!prefs.contains(address))check(prefs.edit().putLong(address,System.currentTimeMillis()).commit()){
+            if(!prefs.contains(address)){
+                val stamp=System.currentTimeMillis()
+                check(prefs.edit().putLong(address,stamp).putLong("adaptation:"+address,stamp).commit()){
                 "Website registration retained; catalogue scheduling unavailable"
+                }
             }
         }
         if(AppPower.enabled(context))scheduleCatchup(context)
@@ -1562,7 +1565,7 @@ object SourceIndex {
             val missing=pending.filterNot{prefs.contains(it)}
             if(missing.isNotEmpty()){
                 val edit=prefs.edit()
-                missing.forEach{edit.putLong(it,now)}
+                missing.forEach{edit.putLong(it,now).putLong("adaptation:"+it,now)}
                 check(edit.commit()){"Unable to retain adaptation continuation"}
             }
             prefs.all.mapNotNull{(address,value)->
@@ -1591,7 +1594,7 @@ object SourceIndex {
         synchronized(prefs){
             if(prefs.getLong(address,-1L)==stamp)check(prefs.edit().remove(address)
                 .remove("stamp:"+address).remove("due:"+address).remove("attempts:"+address)
-                .commit()){"Unable to finalize catalogue request"}
+                .remove("adaptation:"+address).commit()){"Unable to finalize catalogue request"}
         }
     }
     private val extra=listOf(
@@ -1903,7 +1906,7 @@ object SourceIndex {
         synchronized(prefs){
             val stamp=maxOf(System.currentTimeMillis(),prefs.getLong(address,0L)+1L)
             check(prefs.edit().putLong(address,stamp).remove("stamp:"+address)
-                .remove("due:"+address).remove("attempts:"+address).commit()){
+                .remove("due:"+address).remove("attempts:"+address).remove("adaptation:"+address).commit()){
                 "Source request could not be saved"
             }
         }
@@ -1945,14 +1948,25 @@ object SourceIndex {
                     if(source==null||ProviderRetirement.isRetired(address)){
                         finishCheck(context,address,stamp);continue
                     }
+                    // A first-page adaptation may have committed while this request was waiting.
+                    // Finish that initial request without fetching the same root again.
+                    if(source.adapter==AdaptiveProviderActions.ADAPTER&&source.historyComplete&&
+                        requests(context).getLong("adaptation:"+address,-1L)==stamp){
+                        finishCheck(context,address,stamp);continue
+                    }
                     try{
                         scanOne(context,source,stop=stop,manual=true)
                     }catch(cancelled:InterruptedException){
                         Thread.currentThread().interrupt();return true
                     }catch(error:Exception){
                         if(stop()||Thread.currentThread().isInterrupted)return true
-                        SourceIndexDb(context).use{db->db.failure(address,error.message?:"Source-specific check failed")}
-                        deferCheck(context,address,stamp,failed=true)
+                        val competing=error is AdaptiveProviderActions.AdaptationBusyException
+                        if(!competing)SourceIndexDb(context).use{db->
+                            if(source.adapter==AdaptiveProviderActions.PENDING)
+                                db.recordPendingAdaptation(source,error.message?:"Adaptation unavailable; registration retained")
+                            else db.failure(address,error.message?:"Source-specific check failed")
+                        }
+                        deferCheck(context,address,stamp,failed=!competing)
                         continue
                     }
                     if(stop()||Thread.currentThread().isInterrupted||!AppPower.enabled(context))return true

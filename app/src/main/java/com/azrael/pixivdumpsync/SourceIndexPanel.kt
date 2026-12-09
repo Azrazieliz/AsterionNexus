@@ -685,7 +685,9 @@ object SourceIndexPanel {
                     if(issues.isNotEmpty())ui.danger else ui.secondary),
                     ui.lp(a,3))
                 if(site.adapter==AdaptiveProviderActions.PENDING){
-                    root.addView(ui.action(a,"Retry adaptation",false){adaptRegistered(a,site)},ui.lp(a,5))
+                    root.addView(ui.action(a,"Retry adaptation",false){adaptRegistered(a,site){
+                        if(statusDialog.isShowing){statusDialog.dismiss();showStatus(a,areas,label)}
+                    }},ui.lp(a,5))
                     return root
                 }
                 val flags=ui.row(a)

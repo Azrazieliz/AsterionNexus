@@ -101,6 +101,8 @@ internal object AdaptiveProviderActions {
     fun canRepair(site:IndexedSource):Boolean =
         site.area in AdaptiveProviderRouting.areas && inspectable(site.url)
 
+    internal class AdaptationBusyException:IllegalStateException("This website is already being adapted")
+
     private val repairing=java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
 
     /**
@@ -117,7 +119,7 @@ internal object AdaptiveProviderActions {
         }
         check(AppPower.enabled(context)){"Resume downloads first"}
         require(canRepair(site)){"This provider is not eligible for automatic original adaptation"}
-        check(repairing.add(site.url)){"This website is already being adapted"}
+        if(!repairing.add(site.url))throw AdaptationBusyException()
         try {
             val current=SourceIndexDb(context).use{db->db.sources().singleOrNull{it.url==site.url}}
                 ?:error("The website is no longer registered")
@@ -184,7 +186,7 @@ internal object AdaptiveProviderActions {
         require(site.adapter==PENDING && canRepair(site))
         fun active()=!stop()&&!Thread.currentThread().isInterrupted&&AppPower.enabled(context)
         check(active()){"Website registered; resume downloads to continue adaptation"}
-        check(repairing.add(site.url)){"This website is already being adapted"}
+        if(!repairing.add(site.url))throw AdaptationBusyException()
         try{
             val current=SourceIndexDb(context).use{db->db.sources().singleOrNull{it.url==site.url}}
                 ?:error("The website is no longer registered")
