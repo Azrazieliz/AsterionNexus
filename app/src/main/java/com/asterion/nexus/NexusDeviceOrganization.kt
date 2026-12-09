@@ -37,6 +37,25 @@ internal object NexusDeviceOrganization {
     fun hasWrite(c:Context,tree:Uri)=tree in NexusSourceRegistry(c).roots()&&
         c.contentResolver.persistedUriPermissions.any{it.uri==tree&&it.isReadPermission&&it.isWritePermission}
     private fun access(c:Context,tree:Uri){check(hasWrite(c,tree)){"Organization permission is not available for this folder"}}
+    fun treeFor(c:Context,document:Uri):Uri?{
+        if(!DocumentsContract.isTreeUri(document))return null
+        val id=runCatching{DocumentsContract.getTreeDocumentId(document)}.getOrNull()?:return null
+        return NexusSourceRegistry(c).roots().firstOrNull{
+            it.authority==document.authority&&DocumentsContract.getTreeDocumentId(it)==id&&hasWrite(c,it)
+        }
+    }
+    fun locate(c:Context,tree:Uri,document:Uri):Pair<String,Pick>{
+        access(c,tree)
+        val id=DocumentsContract.getDocumentId(document)
+        val path=DocumentsContract.findDocumentPath(c.contentResolver,uri(tree,id))
+            ?.path?:error("Open the containing device folder to organize this item")
+        check(path.size>=2&&path.first()==DocumentsContract.getTreeDocumentId(tree)&&path.last()==id){
+            "Open the containing device folder to organize this item"
+        }
+        val parent=path[path.lastIndex-1]
+        return parent to (children(c,tree,parent).singleOrNull{it.pick.id==id}
+            ?:error("Selected item is no longer available")).pick
+    }
     private fun uri(tree:Uri,id:String)=DocumentsContract.buildDocumentUriUsingTree(tree,id)
     private fun checkpoint(cancel:AtomicBoolean){
         if(cancel.get()||Thread.currentThread().isInterrupted)throw InterruptedIOException("Operation cancelled")
@@ -140,13 +159,21 @@ internal object NexusDeviceOrganization {
         if(candidate.pick.id!=expected)return null
         val original=children(c,tree,oldParent)
         if(original.any{it.pick.id==oldId&&it.pick.name==oldName})return null
+        if(collision(newName,destination.map{it.pick},candidate.pick.id))return null
         if(proof(c,tree,candidate,cancel).hash!=j.getString("proof"))return null
+        if(children(c,tree,newParent).none{it.pick==candidate.pick})return null
+        if(children(c,tree,oldParent).any{it.pick.id==oldId&&it.pick.name==oldName})return null
         return candidate
     }
     @Synchronized fun perform(c:Context,tree:Uri,from:String,pick:Pick,to:String,name:String,
-        cancel:AtomicBoolean,undoOf:String?=null):JSONObject{
+        cancel:AtomicBoolean,undoOf:String?=null,expectedProof:String?=null):JSONObject{
         access(c,tree);checkpoint(cancel)
         require(validName(name)){"Enter a valid document name"}
+        check(history(c,tree).none{j->
+            j.getString("state") in setOf("PENDING","RETURNED","UNCERTAIN")&&
+                (j.optString("from") in setOf(from,to)||j.optString("to") in setOf(from,to)||
+                    pick.id in setOf(j.optString("originalId"),j.optString("returnedId")))
+        }){"Reconcile the affected operation in device move history first"}
         val doc=exact(c,tree,from,pick)
         val moving=from!=to
         require(moving||name!=pick.name){"No change requested"}
@@ -155,6 +182,7 @@ internal object NexusDeviceOrganization {
         check(doc.flags and flag!=0){"The provider does not support this operation"}
         check(!collision(name,children(c,tree,to).map{it.pick},if(moving)null else pick.id)){"A document with this name already exists"}
         val verified=proof(c,tree,doc,cancel)
+        check(expectedProof==null||verified.hash==expectedProof){"Item contents changed; undo unavailable"}
         check(!moving||to !in verified.ids){"Cannot move a folder inside itself"}
         exact(c,tree,from,pick)
         check(!collision(name,children(c,tree,to).map{it.pick},if(moving)null else pick.id)){"Destination changed"}
@@ -206,18 +234,22 @@ internal object NexusDeviceOrganization {
         access(c,tree)
         val j=read(c,id)
         check(j.getString("tree")==tree.toString()&&j.getString("state")=="COMPLETED"&&!j.has("undoOf"))
+        val reversal=history(c,tree).firstOrNull{it.optString("undoOf")==id&&it.getString("state")=="COMPLETED"}
+        if(reversal!=null){
+            j.put("state","UNDONE");write(c,j);return reversal
+        }
         val current=children(c,tree,j.getString("to")).singleOrNull{
             it.pick.id==j.getString("returnedId")&&it.pick.name==j.getString("newName")
         }?:error("Moved item no longer matches the receipt")
-        check(proof(c,tree,current,cancel).hash==j.getString("proof")){"Item contents changed; undo unavailable"}
-        return perform(c,tree,j.getString("to"),current.pick,j.getString("from"),j.getString("oldName"),cancel,id)
+        return perform(c,tree,j.getString("to"),current.pick,j.getString("from"),j.getString("oldName"),
+            cancel,id,j.getString("proof"))
     }
 }
 
 /** Explicit selection/confirmation. Scanning and provider I/O run off main. */
 internal object NexusDeviceOrganizationActions{
     private val worker=Executors.newSingleThreadExecutor()
-    private fun <T> task(a:Activity,label:String,work:(AtomicBoolean)->T,done:(T)->Unit){
+    private fun <T> task(a:Activity,label:String,work:(AtomicBoolean)->T,refresh:(()->Unit)?=null,done:(T)->Unit){
         val cancel=AtomicBoolean(false)
         val dialog=AlertDialog.Builder(a).setTitle(label).setMessage("Checking the selected documents. No overwrite or delete fallback.")
             .setCancelable(false).setNegativeButton("Cancel"){_,_->cancel.set(true)}.create()
@@ -227,11 +259,17 @@ internal object NexusDeviceOrganizationActions{
             a.runOnUiThread{
                 if(a.isDestroyed||a.isFinishing)return@runOnUiThread
                 dialog.dismiss()
+                refresh?.invoke()
                 result.onSuccess{if(!cancel.get())done(it)}.onFailure{
                     AlertDialog.Builder(a).setTitle("Organization not completed")
                         .setMessage(it.message?:"Provider operation unavailable").setPositiveButton("OK",null).show()
                 }
             }
+        }
+    }
+    fun showDocument(a:Activity,tree:Uri,document:Uri){
+        task(a,"Locate original",{_->NexusDeviceOrganization.locate(a,tree,document)}){(parent,pick)->
+            show(a,tree,parent,listOf(pick)){}
         }
     }
     fun show(a:Activity,tree:Uri,parent:String,picks:List<NexusDeviceOrganization.Pick>,changed:()->Unit){
@@ -243,7 +281,7 @@ internal object NexusDeviceOrganizationActions{
                 AlertDialog.Builder(a).setTitle("Rename selected original").setView(name).setNegativeButton("Cancel",null)
                     .setPositiveButton("Rename"){_,_->
                         val next=name.text.toString()
-                        task(a,"Renaming",{cancel->NexusDeviceOrganization.perform(a,tree,parent,pick,parent,next,cancel)}){changed()}
+                        task(a,"Renaming",{cancel->NexusDeviceOrganization.perform(a,tree,parent,pick,parent,next,cancel)},changed){}
                     }.show()
             }else browse(a,tree,listOf(DocumentsContract.getTreeDocumentId(tree)),parent,picks,changed)
         }.setNegativeButton("Cancel",null).show()
@@ -263,7 +301,7 @@ internal object NexusDeviceOrganizationActions{
                         .setNegativeButton("Cancel",null).setPositiveButton("Move"){_,_->
                             task(a,"Moving selected documents",{cancel->
                                 for(pick in picks)NexusDeviceOrganization.perform(a,tree,parent,pick,id,pick.name,cancel)
-                            }){changed()}
+                            },changed){}
                         }.show()
                 }else if(path.size>1&&which==1)browse(a,tree,path.dropLast(1),parent,picks,changed)
                 else browse(a,tree,path+folders[which-if(path.size>1)2 else 1].pick.id,parent,picks,changed)
@@ -272,6 +310,11 @@ internal object NexusDeviceOrganizationActions{
     }
     fun history(a:Activity,tree:Uri,changed:()->Unit){
         task(a,"Device move history",{_->NexusDeviceOrganization.history(a,tree)}){items->
+            if(items.isEmpty()){
+                AlertDialog.Builder(a).setTitle("Device move history").setMessage("No recorded operations for this folder.")
+                    .setPositiveButton("Close",null).show()
+                return@task
+            }
             AlertDialog.Builder(a).setTitle("Device move history")
                 .setItems(items.map{it.getString("oldName")+" → "+it.getString("newName")+" · "+it.getString("state")}.toTypedArray()){_,i->
                     val j=items[i];val state=j.getString("state")
@@ -280,12 +323,17 @@ internal object NexusDeviceOrganizationActions{
                         state in setOf("PENDING","RETURNED","UNCERTAIN")->"Reconcile"
                         else->null
                     }
-                    val details=AlertDialog.Builder(a).setTitle(state).setMessage(j.toString(2)).setNegativeButton("Close",null)
+                    val description=j.getString("oldName")+" → "+j.getString("newName")+
+                        "\nStatus: "+state.lowercase().replace('_',' ')+
+                        "\nRecorded: "+java.text.DateFormat.getDateTimeInstance().format(java.util.Date(j.getLong("created")))+
+                        (if(j.optString("from")!=j.optString("to"))"\nMoved between device folders" else "\nRename in original folder")+
+                        (if(j.has("error"))"\nProvider response: "+j.getString("error") else "")
+                    val details=AlertDialog.Builder(a).setTitle("Operation details").setMessage(description).setNegativeButton("Close",null)
                     if(action!=null)details.setPositiveButton(action){_,_->
                         task(a,action,{cancel->
                             if(action=="Undo")NexusDeviceOrganization.undo(a,tree,j.getString("id"),cancel)
                             else NexusDeviceOrganization.reconcile(a,tree,j.getString("id"),cancel)
-                        }){changed()}
+                        },changed){}
                     }
                     details.show()
                 }.setNegativeButton("Close",null).show()

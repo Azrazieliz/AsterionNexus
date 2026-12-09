@@ -295,6 +295,12 @@ object NexusFileDetails {
                 setOnClickListener{NexusCloudActions.move(activity,uri)}
             })
         }
+        NexusDeviceOrganization.treeFor(activity,uri)?.let{tree->
+            body.addView(android.widget.Button(activity).apply{
+                text="Move or rename"
+                setOnClickListener{dialog.dismiss();NexusDeviceOrganizationActions.showDocument(activity,tree,uri)}
+            })
+        }
         if(NexusArchiveOperation.available(activity,uri)||
             uri.authority==com.openlocal.office.core.FgTeraboxDocumentsProvider.AUTHORITY){
             body.addView(android.widget.Button(activity).apply{
