@@ -795,6 +795,24 @@ public final class FgTeraboxSearchIndex extends SQLiteOpenHelper {
         }finally{db.endTransaction();}
     }
 
+    /** Metadata-only advance detection: no provider traversal or byte read. */
+    public boolean hasCorpusCatalogueAdvance(String identity,int generation,long revision)throws java.io.IOException{
+        String scope=connectedScope();
+        if(scope.isEmpty())return false;
+        cloud.requireScope(scope);
+        SQLiteDatabase db=getReadableDatabase();
+        if(android.os.Build.VERSION.SDK_INT>=35)db.beginTransactionReadOnly();
+        else db.beginTransactionNonExclusive();
+        try{
+            State s=state(db,scope);
+            boolean advanced=identity.equals(corpusCatalogueIdentity())&&generation>0&&s.active==generation&&
+                s.building==0&&s.completedAt>0&&s.error.isEmpty()&&revision>=0&&s.intakeRevision>revision;
+            cloud.requireScope(scope);
+            db.setTransactionSuccessful();
+            return advanced;
+        }finally{db.endTransaction();}
+    }
+
     public boolean artworkCatalogComplete(int generation)throws java.io.IOException{
         return artworkCatalogComplete(generation,-1L);
     }
