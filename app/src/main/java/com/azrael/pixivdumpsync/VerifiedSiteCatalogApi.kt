@@ -19,17 +19,29 @@ internal object VerifiedSiteCatalogApi {
     data class Result(val media:List<IndexedItem>,val next:String?,val rawCount:Int=media.size)
 
     private fun host(source:IndexedSource)=URI(source.url).host.orEmpty().lowercase().removePrefix("www.")
-    fun supports(source:IndexedSource)=source.area in setOf("ADULT","HENTAI")&&host(source) in
+    private fun knownHost(source:IndexedSource)=host(source) in
         setOf("eporner.com","hentaibros.net","3dhentaix.com")
+    fun supports(source:IndexedSource):Boolean=runCatching{
+        val uri=URI(source.url)
+        source.area in setOf("ADULT","HENTAI")&&knownHost(source)&&
+            uri.scheme=="https"&&uri.port in setOf(-1,443)&&uri.rawUserInfo==null&&
+            uri.rawPath.orEmpty() in setOf("","/")&&uri.rawQuery==null&&uri.rawFragment==null
+    }.getOrDefault(false)
+    private fun apiAddress(host:String,page:Int):String=when(host){
+        "eporner.com"->"https://www.eporner.com/api/v2/video/search/?per_page=50"+
+            "&order=latest&thumbsize=big&query=all&page="+page
+        "hentaibros.net","3dhentaix.com"->
+            "https://"+host+"/wp-json/wp/v2/posts?per_page=30&page="+page
+        else->error("Unsupported provider API")
+    }
     fun looksLikeApi(address:String):Boolean=runCatching{
         val path=URI(address).path.orEmpty()
         path.startsWith("/api/v2/video/search/")||path=="/wp-json/wp/v2/posts"
     }.getOrDefault(false)
     fun isContinuation(source:IndexedSource,address:String):Boolean{
         if(!supports(source)||!trusted(source.url,address))return false
-        val uri=runCatching{URI(address)}.getOrNull()?:return false
-        val expected=if(host(source)=="eporner.com")"/api/v2/video/search/" else "/wp-json/wp/v2/posts"
-        return uri.scheme=="https"&&uri.path==expected&&Regex("(?:^|&)page=[1-9][0-9]*(?:&|$)").containsMatchIn(uri.rawQuery.orEmpty())
+        val page=address.substringAfterLast("page=","").toIntOrNull()?:return false
+        return page>0&&address==apiAddress(host(source),page)
     }
 
     private fun trusted(source:String,target:String):Boolean =
@@ -134,22 +146,7 @@ internal object VerifiedSiteCatalogApi {
         val host=host(source)
         if(!supports(source))return null
         require(cursor==null||isContinuation(source,cursor)){"Invalid retained API cursor"}
-        val api=when(host){
-            "eporner.com"->cursor?.takeIf{it.startsWith(
-                "https://www.eporner.com/api/v2/video/search/?")} ?:
-                "https://www.eporner.com/api/v2/video/search/"+
-                    "?per_page=50&order=latest&thumbsize=big&query=all&page=1"
-            "hentaibros.net"->cursor?.takeIf{it.startsWith(
-                "https://hentaibros.net/wp-json/wp/v2/posts?")} ?:
-                "https://hentaibros.net/wp-json/wp/v2/posts?per_page=30&page=1"
-            // 3DHentai serves official public WordPress JSON with validated
-            // full post URLs and Yoast source-owned poster URLs. Do not
-            // mistake category tiles or movie advertisements for originals.
-            "3dhentaix.com"->cursor?.takeIf{it.startsWith(
-                "https://3dhentaix.com/wp-json/wp/v2/posts?")} ?:
-                "https://3dhentaix.com/wp-json/wp/v2/posts?per_page=30&page=1"
-            else->return null
-        }
+        val api=cursor?:apiAddress(host,1)
         require(SourceIndexParser.safe(api) &&
             SourceIndexParser.sameSite(source.url,api)){"Untrusted provider API"}
         val response=Jsoup.connect(api).userAgent(HttpClient.USER_AGENT)

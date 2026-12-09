@@ -1495,14 +1495,42 @@ object SourceIndex {
     // These are catalogue requests, not grants to acquire additional media.
     private const val REQUESTS="nexus_pending_source_checks_v1"
     private fun requests(context:Context)=context.getSharedPreferences(REQUESTS,Context.MODE_PRIVATE)
-    private fun pendingChecks(context:Context):List<Pair<String,Long>> =
-        requests(context).all.mapNotNull{(address,value)->
-            (value as? Long)?.let{address to it}
-        }.sortedBy{it.second}
+    private fun checkDue(context:Context,address:String,stamp:Long):Long{
+        val prefs=requests(context)
+        return if(prefs.getLong("stamp:"+address,-1L)==stamp)
+            prefs.getLong("due:"+address,0L) else 0L
+    }
+    private fun pendingChecks(context:Context,dueOnly:Boolean=true):List<Pair<String,Long>> {
+        val prefs=requests(context)
+        val now=System.currentTimeMillis()
+        return synchronized(prefs){
+            prefs.all.mapNotNull{(address,value)->
+                if(!address.startsWith("https://")&&!address.startsWith("http://"))null
+                else (value as? Long)?.let{address to it}
+            }.filter{(address,stamp)->!dueOnly||checkDue(context,address,stamp)<=now}
+                .sortedWith(compareBy<Pair<String,Long>>{checkDue(context,it.first,it.second)}
+                    .thenBy{it.second})
+        }
+    }
+    private fun deferCheck(context:Context,address:String,stamp:Long,failed:Boolean){
+        val prefs=requests(context)
+        synchronized(prefs){
+            if(prefs.getLong(address,-1L)!=stamp)return
+            val attempts=if(prefs.getLong("stamp:"+address,-1L)==stamp)
+                prefs.getInt("attempts:"+address,0) else 0
+            val delay=if(failed)SiteRunControl.retryDelay(attempts)else 30_000L
+            check(prefs.edit().putLong("stamp:"+address,stamp)
+                .putLong("due:"+address,System.currentTimeMillis()+delay)
+                .putInt("attempts:"+address,if(failed)(attempts+1).coerceAtMost(20)else 0)
+                .commit()){"Unable to retain catalogue continuation"}
+        }
+    }
     private fun finishCheck(context:Context,address:String,stamp:Long){
         val prefs=requests(context)
         synchronized(prefs){
-            if(prefs.getLong(address,-1L)==stamp)prefs.edit().remove(address).commit()
+            if(prefs.getLong(address,-1L)==stamp)check(prefs.edit().remove(address)
+                .remove("stamp:"+address).remove("due:"+address).remove("attempts:"+address)
+                .commit()){"Unable to finalize catalogue request"}
         }
     }
     private val extra=listOf(
@@ -1618,11 +1646,18 @@ object SourceIndex {
         if(needsCatchup(context))scheduleCatchup(context)
         else nextRetryMs(context)?.let{scheduleCatchup(context,delayMs=it)}
     }
-    fun nextRetryMs(context:Context):Long? = SourceIndexDb(context).use{db->
-        if(db.sources().none{
-                it.adapter=="generic" &&
-                    SiteControls.explicitlyEnabled(context,it.url)
-            })null else db.nextDetailRetryMs()
+    fun nextRetryMs(context:Context):Long? {
+        val now=System.currentTimeMillis()
+        val catalogue=pendingChecks(context,dueOnly=false).minOfOrNull{(address,stamp)->
+            (checkDue(context,address,stamp)-now).coerceAtLeast(1000L)
+        }
+        val detail=SourceIndexDb(context).use{db->
+            if(db.sources().none{
+                    it.adapter=="generic" &&
+                        SiteControls.explicitlyEnabled(context,it.url)
+                })null else db.nextDetailRetryMs()
+        }
+        return listOfNotNull(catalogue,detail).minOrNull()
     }
     /** A complete provider round is not the same as its historical backfill ending. */
     fun needsCatchup(context:Context):Boolean {
@@ -1802,13 +1837,12 @@ object SourceIndex {
             }
             return
         }
-        if(source.adapter=="generic"){
-            SiteRunControl.start(app,source.url,source.area)
-            return
-        }
+        // A catalogue check is not authorization for the original-transfer backfill.
         val prefs=requests(app)
         synchronized(prefs){
-            check(prefs.edit().putLong(address,System.currentTimeMillis()).commit()){
+            val stamp=maxOf(System.currentTimeMillis(),prefs.getLong(address,0L)+1L)
+            check(prefs.edit().putLong(address,stamp).remove("stamp:"+address)
+                .remove("due:"+address).remove("attempts:"+address).commit()){
                 "Source request could not be saved"
             }
         }
@@ -1857,10 +1891,13 @@ object SourceIndex {
                     }catch(error:Exception){
                         if(stop()||Thread.currentThread().isInterrupted)return true
                         SourceIndexDb(context).use{db->db.failure(address,error.message?:"Source-specific check failed")}
+                        deferCheck(context,address,stamp,failed=true)
+                        continue
                     }
                     if(stop()||Thread.currentThread().isInterrupted||!AppPower.enabled(context))return true
                     val current=SourceIndexDb(context).use{db->db.sources().singleOrNull{it.url==address}}
                     if(current==null||current.historyComplete)finishCheck(context,address,stamp)
+                    else deferCheck(context,address,stamp,failed=false)
                 }
             }
             val all=SourceIndexDb(context).use{it.sourcesForArea(area).filter{source->

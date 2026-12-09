@@ -227,7 +227,8 @@ object SiteRunControl {
             val watches=VideoDb(context).use{it.listWatches()}
             val watch=watches.firstOrNull{key(it.address)==key(target)}
                 ?:watches.singleOrNull{
-                    SiteControls.key(it.address)==SiteControls.key(target)
+                    SiteControls.key(it.address)==SiteControls.key(target)&&
+                        profile(it.address)==profile(target)
                 }?:error("Video provider did not retain its history state")
             if(!watch.error.isNullOrBlank())error(watch.error)
             watch.cursor to watch.backfillComplete
