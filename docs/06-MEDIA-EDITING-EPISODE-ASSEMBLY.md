@@ -1,4 +1,6 @@
-# Media Processing: Automatic Episode Assembly and video editing
+# Media Processing: Automatic Episode Assembly
+
+**Current owner clarification, 2026-12-09:** Episode Assembly is the required automatic video processing. No additional general-purpose video production, highlights, montages or standalone image editing is a completion obligation. The previously implemented legitimate features are retained, not removed.
 
 **Mandatory user scenario:** Given consecutive episodes 1, 2, 3 of a series, Nexus automatically produces one continuous video with the opening of episode 1, the full meaningful contents of episodes 1+2+3, and the ending of episode 3. Intermediate OP/ED sequences are removed. **Redundant recaps and next-episode previews are also removed when reliably detected.** This is the primary concrete user intent for "automatic video editing"; generic editor controls alone do not fulfill it.
 
@@ -46,9 +48,9 @@ Use complementary evidence rather than fixed timestamps:
 - Android isolated, resumable processing with CPU/GPU budgets; checkpoint segmentation, EDL, temporary output and final checksum; prevent duplicate publications and orphan caches on process death.
 - Actual export support constrained by licensed codec/runtime and device performance; never claim hardware acceleration without measured proof.
 
-## Related video-editing scope
+## Historical superseded expansion (retained for audit; not a current requirement)
 
-The owner explicitly prioritized **automatic cutting, trimming, highlights, pacing, complete montages and scene selection**, and automatic processing for selected collections. Episode assembly comes first; the broader subsystem should reuse segmentation, media parsing, timeline, output encoder and QA:
+The earlier specification asserted that the owner prioritized **automatic cutting, trimming, highlights, pacing, complete montages and scene selection**, and automatic processing for selected collections. Episode assembly comes first; the broader subsystem should reuse segmentation, media parsing, timeline, output encoder and QA:
 - Automatic extraction of highlights (scene-motion/audio/story cues grounded in real frames), user-adjustable length and pacing.
 - Manual/automatic trims, cuts, reorder and montage assembly with a real timeline and clip review.
 - Optional image/video conversion and derivative export, resolution/aspect/bitrate selection and metadata preservation.

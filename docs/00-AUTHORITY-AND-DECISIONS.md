@@ -1,5 +1,8 @@
 # Nexus authority, product requirements and owner decisions
 
+> **Current controlling owner clarification (2026-12-09):** The approved automatic video-processing requirement is Episode Assembly, not general video editing, highlights or montages. No new standalone image editing (crop/resize/recompression), independent restoration, unapproved specialist editing suites, arbitrary additional format support or MMD completion is required. Preserve legitimate existing functionality, including donor capabilities; do not remove working code. Comic lettering removal and local reconstruction remain part of the translated-edition workflow only. Japanese/Korean to English remain active; Chinese translation is deferred. Website onboarding is automatic from URL plus selected content module, with persistent registration even if adaptation fails. Complete both standalone Nexus and the seven NXP obligations; source-only hold remains. See the machine-readable current override in [owner decisions](../spec/owner-decisions.v1.json). Older conflicting statements below are historical, not current obligations.
+
+
 **Version:** 2026-11-27. **Authority:** owner decisions through 2026-11-27; later refinements are normative in [16 — Approved experience and organisation](16-APPROVED-EXPERIENCE-AND-ORGANISATION.md). **Status:** CANONICAL REQUIREMENTS, NOT IMPLEMENTATION CERTIFICATION.
 
 ## Supersession

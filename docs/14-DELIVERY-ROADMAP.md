@@ -1,5 +1,8 @@
 # Nexus execution roadmap — merge-first critical path
 
+> **Current controlling owner clarification (2026-12-09):** The approved automatic video-processing requirement is Episode Assembly, not general video editing, highlights or montages. No new standalone image editing (crop/resize/recompression), independent restoration, unapproved specialist editing suites, arbitrary additional format support or MMD completion is required. Preserve legitimate existing functionality, including donor capabilities; do not remove working code. Comic lettering removal and local reconstruction remain part of the translated-edition workflow only. Japanese/Korean to English remain active; Chinese translation is deferred. Website onboarding is automatic from URL plus selected content module, with persistent registration even if adaptation fails. Complete both standalone Nexus and the seven NXP obligations; source-only hold remains. See the machine-readable current override in [owner decisions](../spec/owner-decisions.v1.json). Older conflicting statements below are historical, not current obligations.
+
+
 **Date:** 2026-11-26  
 **Status:** approved scope mapped into executable engineering stages; **Android merge is NOT YET IMPLEMENTED**.  
 **Main implementation source:** [Nexus canonical specification](../README.md); [file-level donor map](13-SOURCE-ADAPTATION-MAP.md), [acceptance and evidence](09-EXECUTION-AND-ACCEPTANCE.md).  

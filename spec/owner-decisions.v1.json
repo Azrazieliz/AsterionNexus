@@ -121,7 +121,7 @@
       "enabled_online_providers"
     ],
     "no_private_query_leakage": true,
-    "source_onboarding": "native_adapter_if_needed_control_shared_browser_where_useful",
+    "source_onboarding": "owner_url_and_selected_module_automatic_registration_discovery_verified_adaptation_persistent_retry",
     "authorized_site_sessions": true,
     "interactive_auth_actions_surface_to_owner": true,
     "online_result_tap": "download_exact_selected_original_without_browser_redirect_or_link",
@@ -189,9 +189,7 @@
   "editing": {
     "automatic_video_editing_selected_collections": true,
     "priority": [
-      "episode_stitching",
-      "cut_trim_highlights_pacing",
-      "automatic_montages_scene_selection"
+      "episode_stitching"
     ],
     "first_episode_opening": "keep",
     "last_episode_ending": "keep",
@@ -213,7 +211,7 @@
     "private_library_recommendations",
     "automatic_archive_inspection_batch_extraction",
     "advanced_video_audio_analysis_and_metadata",
-    "local_image_video_conversion_and_derivative_generation",
+    "preserve_approved_existing_conversion_and_derivatives_without_new_general_purpose_editing",
     "unified_creator_series_follow_backfill",
     "direct_cross_app_assets_and_control_orchestrated_creative_workflows",
     "adaptive_real_collection_covers",
@@ -304,5 +302,35 @@
     "preserve_dependency_sensitive_paths": true,
     "verified_reversible_moves": true,
     "never_invent_identity": true
+  },
+  "historical_superseded_decisions_20261209": {
+    "editing_priority": [
+      "episode_stitching",
+      "cut_trim_highlights_pacing",
+      "automatic_montages_scene_selection"
+    ],
+    "source_onboarding": "native_adapter_if_needed_control_shared_browser_where_useful",
+    "broader_conversion_scope": [
+      "local_image_video_conversion_and_derivative_generation"
+    ]
+  },
+  "current_scope_override_20261209": {
+    "authority": "Explicit owner directive: ASTERION NEXUS — FINAL APPLICATION COMPLETION AND ASTERION INTEROPERABILITY, 2026-12-09",
+    "precedence": "Controls any contradictory earlier assistant-generated specifications, donor parity expansions, roadmaps and corrective ledger remaining-work descriptions. Historical records are retained and are not acceptance requirements.",
+    "active": [
+      "Complete approved standalone Nexus and all seven NXP obligations against the final WP09 runtime in the same APK.",
+      "Automatic website URL plus content-module registration; persist pending adaptation and repair existing registered providers without manual recipe input or loss of identity.",
+      "Native account-specific Pixiv/X following/import, synchronization, backfill, account isolation and exact original acquisition.",
+      "Complete existing approved readers, specialist operations, acquisition, storage, Library, organization, offline Japanese/Korean-to-English book/comic translation and Episode Assembly. Chinese translation remains deferred."
+    ],
+    "excluded_new_feature_work": [
+      "MMD",
+      "Standalone image cropping, resizing, recompression and general-purpose image editing",
+      "General-purpose video editing, montage creation, highlight extraction and unrelated video production",
+      "Standalone artwork restoration; lettering removal and localized reconstruction apply only to translated comic editions",
+      "Unapproved specialist editing suites and arbitrary additional formats"
+    ],
+    "preservation": "Preserve all legitimate existing working functionality and approved donor capabilities. Internal image-region perception, reader previews, comic lettering replacement, ordinary conversion needed for approved workflows and Episode Assembly segment processing are not standalone excluded features.",
+    "qualification": "Source-only hold; no builds, CI, product/test execution, bulk retrieval, acquisition, training, migration, authority activation, actual mutations or deployment until authorized. Source implementation, physical qualification and owner acceptance remain distinct."
   }
 }

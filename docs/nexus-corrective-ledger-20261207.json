@@ -8,7 +8,7 @@
   "completion": false,
   "owner_accepted": false,
   "authority": "Asterion_Nexus_Complete_Corrective_Roadmap.md; newest explicit owner directive controls",
-  "status_note": "Continued non-MMD connected implementation from verified live eca2b2db: exact root-bound publication, mixed cloud/device whole-tree copies, PDF native text/annotation and reference reconciliation, independent book provider cursors and pending operation conflict checks. Source closure and release qualification are not asserted; upstream native issue #2 remains deferred until the specified host obligations are complete. Protected PDF reading and a source-only encrypted original regression were also added. Continued standalone Nexus acquisition: persistent public search/route receipts, independent book-cursor recovery, exact registered provider transaction and manual backfill continuation; catalogue-only consent preserved. Native Asterion integration excluded. Source completion not asserted. Scoped Pixiv/X source continuation recorded at 175691083ae7ee3e93149e4cbbc441c5f14dbbf0; no qualification or broader completion asserted.",
+  "status_note": "Continued non-MMD connected implementation from verified live eca2b2db: exact root-bound publication, mixed cloud/device whole-tree copies, PDF native text/annotation and reference reconciliation, independent book provider cursors and pending operation conflict checks. Source closure and release qualification are not asserted; upstream native issue #2 remains deferred until the specified host obligations are complete. Protected PDF reading and a source-only encrypted original regression were also added. Continued standalone Nexus acquisition: persistent public search/route receipts, independent book-cursor recovery, exact registered provider transaction and manual backfill continuation; catalogue-only consent preserved. Native Asterion integration excluded. Source completion not asserted. Scoped Pixiv/X source continuation recorded at 175691083ae7ee3e93149e4cbbc441c5f14dbbf0; no qualification or broader completion asserted. Current explicit owner scope override recorded; historical descriptions are not operative where superseded. Source completion remains false.",
   "source_registers": [
     {
       "path": "docs/nexus-execution-evidence-20261202.json",
@@ -12567,20 +12567,46 @@
     "active": [
       "D: Home and contextual interactions",
       "E: persistent media caching, non-recognition metadata and gallery",
-      "F/G: specialist readers and editors",
+      "F/G: existing approved specialist readers and operations; no new general-purpose editing suites",
       "A/B/C: remaining operational website/provider/discovery/download corrections; intelligence decisions assigned to Asterion",
       "Embedded Asterion host and exact legacy migration source",
       "All embedded Asterion files inherit ordinary read-only access to entire Nexus Library, including metadata, rating, original pixels/content; no separate approvals or prehash",
       "External download egress must be in a region where the selected source is available; authorized acquisition route required, no fixed country/provider assumption."
     ],
     "hold": [
-      "Do not activate replacement intelligence or retire legacy Core/Fusion until native Asterion migration and device qualification; no separate replacement engine"
+      "Do not activate replacement intelligence or retire legacy Core/Fusion until native Asterion migration and device qualification; no separate replacement engine",
+      "Source-only hold; no builds, CI, product/test execution, bulk retrieval, acquisition, training, migration, authority activation, actual mutations or deployment until authorized. Source implementation, physical qualification and owner acceptance remain distinct."
     ],
-    "outside_current_pass": [],
+    "outside_current_pass": [
+      "MMD",
+      "Standalone image cropping, resizing, recompression and general-purpose image editing",
+      "General-purpose video editing, montage creation, highlight extraction and unrelated video production",
+      "Standalone artwork restoration; lettering removal and localized reconstruction apply only to translated comic editions",
+      "Unapproved specialist editing suites and arbitrary additional formats"
+    ],
     "terminology": {
       "creator_discovery": "Cosplay model discovery; artists and followed accounts stay in relevant acquisition modules, no separate Creators module.",
       "account_import": "Existing authorized Pixiv/X followed-account retrieval, not migration or login import.",
       "publication_recovery": "Internal download integrity and verified storage to TeraBox; not user-facing module."
+    },
+    "current_override_20261209": {
+      "authority": "Explicit owner directive: ASTERION NEXUS — FINAL APPLICATION COMPLETION AND ASTERION INTEROPERABILITY, 2026-12-09",
+      "precedence": "Controls any contradictory earlier assistant-generated specifications, donor parity expansions, roadmaps and corrective ledger remaining-work descriptions. Historical records are retained and are not acceptance requirements.",
+      "active": [
+        "Complete approved standalone Nexus and all seven NXP obligations against the final WP09 runtime in the same APK.",
+        "Automatic website URL plus content-module registration; persist pending adaptation and repair existing registered providers without manual recipe input or loss of identity.",
+        "Native account-specific Pixiv/X following/import, synchronization, backfill, account isolation and exact original acquisition.",
+        "Complete existing approved readers, specialist operations, acquisition, storage, Library, organization, offline Japanese/Korean-to-English book/comic translation and Episode Assembly. Chinese translation remains deferred."
+      ],
+      "excluded_new_feature_work": [
+        "MMD",
+        "Standalone image cropping, resizing, recompression and general-purpose image editing",
+        "General-purpose video editing, montage creation, highlight extraction and unrelated video production",
+        "Standalone artwork restoration; lettering removal and localized reconstruction apply only to translated comic editions",
+        "Unapproved specialist editing suites and arbitrary additional formats"
+      ],
+      "preservation": "Preserve all legitimate existing working functionality and approved donor capabilities. Internal image-region perception, reader previews, comic lettering replacement, ordinary conversion needed for approved workflows and Episode Assembly segment processing are not standalone excluded features.",
+      "qualification": "Source-only hold; no builds, CI, product/test execution, bulk retrieval, acquisition, training, migration, authority activation, actual mutations or deployment until authorized. Source implementation, physical qualification and owner acceptance remain distinct."
     }
   },
   "interoperability_20261207": {
@@ -14702,5 +14728,25 @@
     "source_completion": false,
     "mmd_changed": false,
     "upstream_issue_2_changed": false
+  },
+  "current_scope_reconciliation_20261209": {
+    "authority": "Explicit owner directive: ASTERION NEXUS — FINAL APPLICATION COMPLETION AND ASTERION INTEROPERABILITY, 2026-12-09",
+    "history_preserved": true,
+    "original_requirements": 370,
+    "historical_corrective_records": 170,
+    "workstream_G": "Historical MMD, general editor and additional-format gaps retained as evidence, not current completion obligations. Only actually approved non-MMD specialist functionality remains applicable.",
+    "workstream_F": "Approved book/comic translation and reader obligations remain; independent restoration and deferred Chinese translation are not required.",
+    "workstream_H": "All NXP obligations remain active; no final pin or source-completion claim.",
+    "remaining_text_semantics": "Earlier remaining descriptions are historical observations, not proof of present defects or a license to expand scope.",
+    "source_only": true
+  },
+  "nxp_host_build_adoption_20261209": {
+    "commit": "9e3724dc13d138cfd2c57dc89ab7486798e95d61",
+    "scope": [
+      "NXP-05 phone-native AAR profile selection, exact local QAIRT archive, arm64-only host profile, retained NDK host path",
+      "NXP-06 explicit main manifest public optional FastRPC libraries and native extraction"
+    ],
+    "status": "source_adopted_not_compiled",
+    "qualification": "No build, tests, merged manifest, signed APK, native execution or phone operation; final runtime pin and full APK host toolchain qualification remain outstanding."
   }
 }
