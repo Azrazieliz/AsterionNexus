@@ -29,10 +29,10 @@ internal object NexusCorpusInventory{
     private const val JOB=0x4e435032
     private const val MAX_ENTRIES=1_000_000L
     private const val MAX_FOLDERS=100_000L
-    private const val MAX_JOURNALS=64
+    private const val MAX_ACTIVE_JOURNALS=64
     private const val PROVIDER_PAGE=100
     private val worker=AtomicBoolean(false)
-    private class Journal(c:Context):SQLiteOpenHelper(c,"nexus_corpus_inventory_v1.sqlite",null,16){
+    private class Journal(c:Context):SQLiteOpenHelper(c,"nexus_corpus_inventory_v1.sqlite",null,17){
         override fun onConfigure(db:SQLiteDatabase){db.setForeignKeyConstraintsEnabled(true)}
         override fun onCreate(db:SQLiteDatabase){
             db.execSQL("CREATE TABLE inventory(id TEXT PRIMARY KEY,pkg TEXT NOT NULL,signer TEXT NOT NULL,collection_id TEXT NOT NULL,purpose TEXT NOT NULL,operation_key TEXT NOT NULL,secret TEXT NOT NULL,created INTEGER NOT NULL,expires INTEGER NOT NULL,state TEXT NOT NULL,error TEXT NOT NULL DEFAULT '',next_ordinal INTEGER NOT NULL DEFAULT 0,UNIQUE(pkg,signer,operation_key))")
@@ -53,6 +53,12 @@ internal object NexusCorpusInventory{
             NexusInventoryFactReuse.install(db)
             NexusDeviceDirectoryDelta.install(db)
             createCatalogueOnly(db)
+            createAssessmentDemand(db)
+        }
+        private fun createAssessmentDemand(db:SQLiteDatabase){
+            db.execSQL("CREATE TABLE inventory_assessment_demand(inventory_id TEXT PRIMARY KEY REFERENCES inventory(id) ON DELETE CASCADE,requested_at INTEGER NOT NULL)")
+            db.execSQL("CREATE INDEX inventory_latest_ready ON inventory(pkg,signer,collection_id,purpose,created DESC,id DESC) WHERE state='READY'")
+            db.execSQL("CREATE INDEX inventory_active_work ON inventory(created,id) WHERE state IN ('PENDING','SCANNING')")
         }
         private fun createCatalogueOnly(db:SQLiteDatabase){
             db.execSQL("CREATE TABLE inventory_catalogue_only(inventory_id TEXT PRIMARY KEY REFERENCES inventory(id) ON DELETE CASCADE)")
@@ -82,7 +88,7 @@ internal object NexusCorpusInventory{
             db.execSQL("CREATE INDEX inventory_facts_sha ON inventory_facts(inventory_id,sha)")
         }
         override fun onUpgrade(db:SQLiteDatabase,oldVersion:Int,newVersion:Int){
-            check(oldVersion in 1..15&&newVersion==16)
+            check(oldVersion in 1..16&&newVersion==17)
             if(oldVersion<3){
             if(oldVersion<2){
                 db.execSQL("ALTER TABLE inventory_entries ADD COLUMN display_name TEXT NOT NULL DEFAULT ''")
@@ -111,6 +117,7 @@ internal object NexusCorpusInventory{
             if(oldVersion<14)NexusInventoryFactReuse.install(db)
             if(oldVersion<15)NexusDeviceDirectoryDelta.install(db)
             if(oldVersion<16)createCatalogueOnly(db)
+            if(oldVersion<17)createAssessmentDemand(db)
         }
     }
     private data class Inventory(val id:String,val pkg:String,val signer:String,val collection:String,val purpose:String,
@@ -152,6 +159,16 @@ internal object NexusCorpusInventory{
             .setRequiresStorageNotLow(true).setBackoffCriteria(30_000,JobInfo.BACKOFF_POLICY_EXPONENTIAL).build()
         P.require(scheduler.schedule(job)==JobScheduler.RESULT_SUCCESS,"RESOURCE","Inventory worker could not be scheduled")
     }
+    /** A historical immutable observation is not a running worker. Never
+     * make the owner cancel retained evidence to start ordinary indexing. */
+    private fun requireAdmissionCapacity(c:Context,db:SQLiteDatabase){
+        val active=db.rawQuery("SELECT COUNT(*) FROM inventory WHERE state IN ('PENDING','SCANNING')",null).use{it.moveToFirst();it.getLong(0)}
+        P.require(active<MAX_ACTIVE_JOURNALS,"RESOURCE","Too many in-flight source observations; complete an active request")
+        P.require(c.filesDir.usableSpace>64L*1024*1024,"RESOURCE","Retained metadata storage budget exhausted; no historical observations were removed")
+    }
+    private fun markAssessmentDemand(db:SQLiteDatabase,id:String){
+        db.execSQL("INSERT OR IGNORE INTO inventory_assessment_demand VALUES(?,?)",arrayOf(id,System.currentTimeMillis()))
+    }
     private fun retainedRefreshBase(db:SQLiteDatabase,id:String):String?=
         db.rawQuery("SELECT baseline_id FROM inventory_retained_refresh WHERE inventory_id=?",arrayOf(id)).use{
             if(it.moveToFirst())it.getString(0)else null
@@ -185,8 +202,7 @@ internal object NexusCorpusInventory{
                         "STALE","Inventory key already binds another scope or refresh base")
                     scope(c,p,existing);db.setTransactionSuccessful();existing
                 }else{
-                    val count=db.rawQuery("SELECT COUNT(*) FROM inventory WHERE state!='CANCELLED'",null).use{it.moveToFirst();it.getLong(0)}
-                    P.require(count<MAX_JOURNALS,"RESOURCE","Cancel an older inventory before starting another")
+                    requireAdmissionCapacity(c,db)
                     if(baseline!=null){
                         val prior=get(db,baseline)
                         scope(c,p,prior)
@@ -232,8 +248,7 @@ internal object NexusCorpusInventory{
                     P.require(prior.state=="READY"&&prior.collection==collection&&prior.purpose=="library_read"&&root!=null&&
                         NexusDeviceInventoryDelta.targetKnown(db,baseline,target,root!!),"STALE","Complete retained directory membership required; observe the source or a known parent first")
                     P.require(NexusCorpusDevice.stat(c,s.root,target).directory,"STALE","Selected subtree is no longer a directory")
-                    val count=db.rawQuery("SELECT COUNT(*) FROM inventory WHERE state!='CANCELLED'",null).use{it.moveToFirst();it.getLong(0)}
-                    P.require(count<MAX_JOURNALS&&c.filesDir.usableSpace>64L*1024*1024,"RESOURCE","Retained inventory storage budget exhausted")
+                    requireAdmissionCapacity(c,db)
                     val id=UUID.randomUUID().toString()
                     db.execSQL("INSERT INTO inventory(id,pkg,signer,collection_id,purpose,operation_key,secret,created,expires,state) VALUES(?,?,?,?,?,?,?,?,?,'PENDING')",
                         arrayOf(id,p.pkg,p.signer,collection,"library_read",key,UUID.randomUUID().toString()+UUID.randomUUID().toString(),System.currentTimeMillis(),Long.MAX_VALUE))
@@ -273,8 +288,7 @@ internal object NexusCorpusInventory{
                 }else{
                     val prior=get(db,baseline);scope(c,p,prior)
                     P.require(prior.state=="READY"&&prior.collection==collection&&prior.purpose=="library_read","STALE","Completed device baseline required")
-                    val count=db.rawQuery("SELECT COUNT(*) FROM inventory WHERE state!='CANCELLED'",null).use{it.moveToFirst();it.getLong(0)}
-                    P.require(count<MAX_JOURNALS&&c.filesDir.usableSpace>64L*1024*1024,"RESOURCE","Retained inventory storage budget exhausted")
+                    requireAdmissionCapacity(c,db)
                     val id=UUID.randomUUID().toString()
                     db.execSQL("INSERT INTO inventory(id,pkg,signer,collection_id,purpose,operation_key,secret,created,expires,state) VALUES(?,?,?,?,?,?,?,?,?,'PENDING')",
                         arrayOf(id,p.pkg,p.signer,collection,"library_read",key,UUID.randomUUID().toString()+UUID.randomUUID().toString(),System.currentTimeMillis(),Long.MAX_VALUE))
@@ -424,10 +438,16 @@ internal object NexusCorpusInventory{
     }
     @Synchronized fun resume(c:Context,p:NexusPartnerBridge.Partner,id:String):JSONObject{
         val result=Journal(c).use{h->
-            val db=h.writableDatabase;val i=get(db,id);val s=scope(c,p,i)
-            P.require(i.state=="FAILED"&&i.error in setOf("UNAVAILABLE","RESOURCE"),"STALE","Only a transient failed inventory may resume its retained checkpoint")
-            db.execSQL("UPDATE inventory SET state='PENDING',error='' WHERE id=?",arrayOf(id))
-            JSONObject().put("inventory",summary(get(db,id),s))
+            val db=h.writableDatabase
+            db.beginTransactionNonExclusive()
+            try{
+                val i=get(db,id);val s=scope(c,p,i)
+                P.require(i.state=="FAILED"&&i.error in setOf("UNAVAILABLE","RESOURCE"),"STALE","Only a transient failed inventory may resume its retained checkpoint")
+                requireAdmissionCapacity(c,db)
+                db.execSQL("UPDATE inventory SET state='PENDING',error='' WHERE id=?",arrayOf(id))
+                val result=JSONObject().put("inventory",summary(get(db,id),s))
+                db.setTransactionSuccessful();result
+            }finally{db.endTransaction()}
         }
         schedule(c);return result
     }
@@ -441,6 +461,7 @@ internal object NexusCorpusInventory{
             db.delete("folders","inventory_id=?",arrayOf(id))
             db.delete("device_members","inventory_id=?",arrayOf(id))
             db.delete("device_layout","inventory_id=?",arrayOf(id))
+            db.delete("inventory_assessment_demand","inventory_id=?",arrayOf(id))
             db.setTransactionSuccessful()
         }finally{db.endTransaction()}
         JSONObject().put("inventoryId",id).put("state","CANCELLED")
@@ -892,6 +913,10 @@ internal object NexusCorpusInventory{
                         }
                     }
                     if(stop())throw InterruptedIOException()
+                    // Clear demand only after this exact committed evidence
+                    // and proof frontier is fully assessed.
+                    if(!factPending(db,i,evidence.revision,proof))
+                        db.delete("inventory_assessment_demand","inventory_id=?",arrayOf(i.id))
                     db.setTransactionSuccessful()
                     didWork
                 }finally{db.endTransaction()}
@@ -899,13 +924,14 @@ internal object NexusCorpusInventory{
         }
     }
     fun report(c:Context,p:NexusPartnerBridge.Partner,id:String):JSONObject=Journal(c).use{h->
-        val db=h.readableDatabase;val i=get(db,id);val s=scope(c,p,i)
+        val db=h.writableDatabase;val i=get(db,id);val s=scope(c,p,i)
         val evidenceRevision=NexusCorpusEvidence.revision(c)
         val proof=proofRevision(c)
         val pendingFacts=factPending(db,i,evidenceRevision,proof)
         val failure=db.rawQuery("SELECT attempts,retry_at,error FROM fact_failures WHERE inventory_id=?",arrayOf(i.id)).use{
             if(it.moveToFirst())JSONObject().put("attempts",it.getInt(0)).put("retryAt",it.getLong(1)).put("errorCode",it.getString(2))else null
         }
+        if(i.state=="READY"&&pendingFacts)markAssessmentDemand(db,i.id)
         if(i.state in setOf("PENDING","SCANNING")||i.state=="READY"&&pendingFacts)schedule(c)
         val dimensions=JSONObject()
         val queries=linkedMapOf(
@@ -959,6 +985,7 @@ internal object NexusCorpusInventory{
         // assessment opens evidence first, then journal.
         val evidenceRevision=NexusCorpusEvidence.revision(c)
         val proof=proofRevision(c)
+        val requested=ArrayList<String>()
         val result=Journal(c).use{h->
         val db=h.readableDatabase
         if(android.os.Build.VERSION.SDK_INT>=35)db.beginTransactionReadOnly()
@@ -983,6 +1010,7 @@ internal object NexusCorpusInventory{
                         enumerated++
                         val count=db.rawQuery("SELECT COUNT(*) FROM inventory_facts WHERE inventory_id=?",arrayOf(i.id)).use{r->r.moveToFirst();r.getLong(0)}
                         if(count==i.count&&!factPending(db,i,evidenceRevision,proof))assessed++
+                        else requested.add(i.id)
                     }
                 }catch(e:NexusCorpusProtocol.Denied){row.put("state","UNAVAILABLE").put("errorCode",e.code)}
                 sources.put(row)
@@ -1003,6 +1031,20 @@ internal object NexusCorpusInventory{
         // Do not return old observations for revoked scopes, even labelled
         // stale. The caller can repeat the report with current authorization.
         P.require(scopeCurrent,"STALE","Authorized Library scope changed during reconciliation")
+        if(requested.isNotEmpty()){
+            Journal(c).use{h->
+                val db=h.writableDatabase
+                db.beginTransactionNonExclusive()
+                try{
+                    for(id in requested){
+                        val i=get(db,id);scope(c,p,i)
+                        if(i.state=="READY")markAssessmentDemand(db,id)
+                    }
+                    db.setTransactionSuccessful()
+                }finally{db.endTransaction()}
+            }
+            schedule(c)
+        }
         return result.put("scopeCurrent",true).put("evidenceCurrent",evidenceCurrent)
             .put("registryProofCurrent",proofCurrent)
             .put("retainedCoverageComplete",evidenceCurrent&&proofCurrent&&expected.isNotEmpty()&&result.getInt("assessedSourceCount")==expected.size)
@@ -1357,7 +1399,23 @@ internal object NexusCorpusInventory{
                 if(i==null){
                     val evidenceRevision=NexusCorpusEvidence.revision(c)
                     val proof=proofRevision(c)
-                    val candidates=db.rawQuery("SELECT "+COLUMNS+" FROM inventory WHERE state='READY' AND (NOT EXISTS(SELECT 1 FROM fact_progress f WHERE f.inventory_id=inventory.id AND f.next_ordinal>=inventory.next_ordinal AND f.applied_evidence=? AND f.target_evidence='' AND f.applied_proof=? AND f.target_proof='') OR EXISTS(SELECT 1 FROM fact_dirty d WHERE d.inventory_id=inventory.id)) ORDER BY created,id",arrayOf(evidenceRevision,proof)).use{rows->
+                    // Reassess the latest complete observation for each
+                    // authorized source, plus explicitly requested history and
+                    // exact dirty verification rows. A global proof/evidence
+                    // revision is not a request to revisit every old journal.
+                    val candidates=db.rawQuery("""SELECT $COLUMNS FROM inventory WHERE state='READY'
+                        AND (EXISTS(SELECT 1 FROM inventory_assessment_demand q WHERE q.inventory_id=inventory.id)
+                            OR EXISTS(SELECT 1 FROM fact_dirty d WHERE d.inventory_id=inventory.id)
+                            OR NOT EXISTS(SELECT 1 FROM inventory newer WHERE newer.state='READY'
+                                AND newer.pkg=inventory.pkg AND newer.signer=inventory.signer
+                                AND newer.collection_id=inventory.collection_id AND newer.purpose=inventory.purpose
+                                AND (newer.created>inventory.created OR (newer.created=inventory.created AND newer.id>inventory.id))))
+                        AND (NOT EXISTS(SELECT 1 FROM fact_progress f WHERE f.inventory_id=inventory.id
+                                AND f.next_ordinal>=inventory.next_ordinal AND f.applied_evidence=?
+                                AND f.target_evidence='' AND f.applied_proof=? AND f.target_proof='')
+                            OR EXISTS(SELECT 1 FROM fact_dirty d WHERE d.inventory_id=inventory.id))
+                        ORDER BY CASE WHEN EXISTS(SELECT 1 FROM inventory_assessment_demand q WHERE q.inventory_id=inventory.id) THEN 0 ELSE 1 END,
+                            created DESC,id DESC""",arrayOf(evidenceRevision,proof)).use{rows->
                         buildList{while(rows.moveToNext())add(inventory(rows))}
                     }
                     val authorized=candidates.filter{runCatching{scope(c,partner(it),it)}.isSuccess}

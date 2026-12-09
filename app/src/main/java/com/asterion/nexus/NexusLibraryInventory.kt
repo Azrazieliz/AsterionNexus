@@ -216,7 +216,20 @@ internal object NexusLibraryInventory {
                     if(!cloudManaged||cloud?.complete==true)NexusCorpusInventory.resume(c,owner,baseline)
                     continue
                 }
-                if(existing.getString("state")!="READY")continue
+                if(existing.getString("state")!="READY"){
+                    // A terminal initial failure has no completed baseline
+                    // to promote. Preserve it as history, obtain a fresh key
+                    // and resume ordinary metadata-only discovery next slice.
+                    if(run.optBoolean("maintainRetainedCatalogues")&&
+                        NexusInventoryRefreshPolicy.initialRequestNeedsReplacement(existing.getString("state"),existing.optString("errorCode"))){
+                        val history=row.optJSONArray("history")?:JSONArray()
+                        history.put(JSONObject().put("inventoryId",baseline).put("key",row.getString("key"))
+                            .put("state",existing.getString("state")).put("errorCode",existing.optString("errorCode")))
+                        row.put("history",history).put("key",UUID.randomUUID().toString())
+                        row.remove("inventoryId");row.remove("deviceRefresh");save(c,run)
+                    }
+                    continue
+                }
                 val pending=row.optJSONObject("retainedRefresh")
                 if(pending!=null){
                     val action=advancePending(c,owner,run,row,source)
@@ -225,7 +238,8 @@ internal object NexusLibraryInventory {
                         if(mode==NexusInventoryRefreshPolicy.Mode.DIRECTORY){
                             NexusCorpusInventory.abandonDeviceProbe(c,owner,source.id,pending.getString("deviceBaseline"),pending.getString("probeKey"))
                             archiveFailedRefresh(c,run,row)
-                        }else if(cloudManaged&&mode in setOf(NexusInventoryRefreshPolicy.Mode.RETAINED,NexusInventoryRefreshPolicy.Mode.CATALOGUE)){
+                        }else if(NexusInventoryRefreshPolicy.automaticReplacementAllowed(mode,cloudManaged,
+                            source.kind=="registry-all"&&run.optBoolean("maintainRetainedCatalogues"))){
                             archiveFailedRefresh(c,run,row)
                         }
                     }

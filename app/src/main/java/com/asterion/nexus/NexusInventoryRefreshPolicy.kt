@@ -8,7 +8,12 @@ internal object NexusInventoryRefreshPolicy {
     fun cloudCaptureMode(complete:Boolean,current:Boolean,advanced:Boolean):Mode?=
         if(!complete||current)null else if(advanced)Mode.RETAINED else Mode.CATALOGUE
     fun dispatchFailure(code:String):Action=if(code in setOf("RESOURCE","UNAVAILABLE"))Action.RETRY else Action.REPLACE
-    fun matchesDeviceSelection(mode:Mode,target:String,folder:String?)=if(folder==null)mode==Mode.FULL else mode==Mode.DEVICE&&target==folder
+    fun matchesDeviceSelection(mode:Mode,target:String,folder:String?)=
+        if(folder==null)mode==Mode.FULL else mode==Mode.DEVICE&&target==folder
+    fun automaticReplacementAllowed(mode:Mode,cloudManaged:Boolean,registryManaged:Boolean):Boolean=
+        mode==Mode.DIRECTORY||(cloudManaged&&mode in setOf(Mode.RETAINED,Mode.CATALOGUE))||
+            (registryManaged&&mode==Mode.RETAINED)
+    fun initialRequestNeedsReplacement(state:String,error:String)=action(state,error)==Action.REPLACE
     fun action(state:String,error:String):Action=when(state){
         "PENDING","SCANNING"->Action.WAIT
         "READY"->Action.PROMOTE

@@ -35,6 +35,18 @@ class NexusInventoryRefreshPolicyTest{
         assertEquals(NexusInventoryRefreshPolicy.Mode.CATALOGUE,p.cloudCaptureMode(true,false,false))
         assertFalse(p.matchesDeviceSelection(NexusInventoryRefreshPolicy.Mode.CATALOGUE,"",null))
     }
+    @Test fun failedAutomaticObservationsCanBeReplacedWithoutDiscardingCompletedBaselines(){
+        val p=NexusInventoryRefreshPolicy
+        assertTrue(p.automaticReplacementAllowed(NexusInventoryRefreshPolicy.Mode.DIRECTORY,false,false))
+        assertTrue(p.automaticReplacementAllowed(NexusInventoryRefreshPolicy.Mode.CATALOGUE,true,false))
+        assertTrue(p.automaticReplacementAllowed(NexusInventoryRefreshPolicy.Mode.RETAINED,false,true))
+        assertFalse(p.automaticReplacementAllowed(NexusInventoryRefreshPolicy.Mode.FULL,true,true))
+        assertFalse(p.automaticReplacementAllowed(NexusInventoryRefreshPolicy.Mode.DEVICE,false,false))
+        assertTrue(p.initialRequestNeedsReplacement("FAILED","STALE"))
+        assertTrue(p.initialRequestNeedsReplacement("CANCELLED",""))
+        assertFalse(p.initialRequestNeedsReplacement("FAILED","RESOURCE"))
+        assertFalse(p.initialRequestNeedsReplacement("READY",""))
+    }
     @Test fun onlySuccessfulObservationCanBePromoted(){
         val p=NexusInventoryRefreshPolicy
         assertEquals(NexusInventoryRefreshPolicy.Action.PROMOTE,p.action("READY",""))
