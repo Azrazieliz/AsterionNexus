@@ -39,7 +39,8 @@ internal object NexusLegacyKnowledgeSource {
             android.util.Base64.encodeToString(c.getBlob(i),android.util.Base64.NO_WRAP))
         else->throw NexusCorpusProtocol.Denied("INTEGRITY","Unrecognized SQLite storage type")
     }
-    private fun export(db:SQLiteDatabase,name:String,tables:List<String>,check:()->Unit,accept:(JSONObject)->Unit){
+    private fun export(db:SQLiteDatabase,name:String,tables:List<String>,check:()->Unit,accept:(JSONObject)->Unit,
+                       ownerAudit:Boolean=false){
         P.require(db.inTransaction(),"STATE","Migration source must hold a database snapshot")
         for(table in tables){
             check()
@@ -60,18 +61,29 @@ internal object NexusLegacyKnowledgeSource {
                     if(position>0)primary.add(position to column)
                 }
             }
-            P.require(primary.isNotEmpty(),"INTEGRITY","Migration table has no stable primary key: "+table)
-            val keys=primary.sortedBy{it.first}.map{it.second}
+            val actualKeys=primary.sortedBy{it.first}.map{it.second}
+            // A raw owner audit must also retain tables without a declared
+            // primary key. Use their actual SQLite rowid, never invent a
+            // canonical identity. The partner migration contract is unchanged.
+            val rowid=if(actualKeys.isEmpty()&&ownerAudit)
+                listOf("_rowid_","rowid","oid").firstOrNull{alias->names.none{it.equals(alias,true)}}else null
+            P.require(actualKeys.isNotEmpty()||rowid!=null,"INTEGRITY","Migration table has no stable row locator: "+table)
+            if(rowid!=null)names.add(rowid)
+            val keys=if(rowid==null)actualKeys else listOf(rowid)
             val count=db.rawQuery("SELECT COUNT(*) FROM "+quote(table),null).use{it.moveToFirst();it.getLong(0)}
-            accept(JSONObject().put("kind","table").put("source",name).put("table",table)
-                .put("schemaSql",schema).put("columns",columns).put("primaryKey",JSONArray(keys)).put("rowCount",count))
+            val tableRecord=JSONObject().put("kind","table").put("source",name).put("table",table)
+                .put("schemaSql",schema).put("columns",columns).put("primaryKey",JSONArray(actualKeys)).put("rowCount",count)
+            if(ownerAudit)tableRecord.put("rowLocator",if(rowid==null)"declared-primary-key" else "actual-sqlite-rowid")
+                .put("rowLocatorFields",JSONArray(keys))
+            accept(tableRecord)
             // Never ask CursorWindow to materialize a historical audit JSON
             // of arbitrary size. Inline small cells; emit larger TEXT/BLOB
             // values as consecutive exact byte chunks under the same row key.
             val projection=names.flatMap{column->
                 val q=quote(column)
-                listOf("CASE WHEN typeof("+q+") IN ('text','blob') AND length(CAST("+q+" AS BLOB))>2048 THEN NULL ELSE "+q+" END",
+                val base=listOf("CASE WHEN typeof("+q+") IN ('text','blob') AND length(CAST("+q+" AS BLOB))>2048 THEN NULL ELSE "+q+" END",
                     "typeof("+q+")","CASE WHEN typeof("+q+") IN ('text','blob') THEN length(CAST("+q+" AS BLOB)) ELSE 0 END")
+                if(ownerAudit)base+"CASE WHEN typeof("+q+")='text' AND length(CAST("+q+" AS BLOB))<=2048 THEN hex(CAST("+q+" AS BLOB)) ELSE NULL END" else base
             }.joinToString(",")
             val predicate=keys.joinToString(" AND "){quote(it)+" COLLATE BINARY=?"}
             var ordinal=0L
@@ -81,12 +93,21 @@ internal object NexusLegacyKnowledgeSource {
                     val data=JSONObject()
                     val large=mutableListOf<Triple<String,String,Long>>()
                     names.forEachIndexed{i,column->
-                        val kind=c.getString(i*3+1);val bytes=c.getLong(i*3+2)
+                        val start=i*(if(ownerAudit)4 else 3)
+                        val kind=c.getString(start+1);val bytes=c.getLong(start+2)
                         if(kind in setOf("text","blob")&&bytes>2048){
                             P.require(column !in keys,"INTEGRITY","Oversized legacy primary key")
                             large.add(Triple(column,kind,bytes))
                             data.put(column,JSONObject().put("type",kind).put("chunked",true).put("byteLength",bytes))
-                        }else data.put(column,cell(c,i*3))
+                        }else{
+                            val value=cell(c,start)
+                            if(ownerAudit&&kind=="text"){
+                                val raw=c.getString(start+3)
+                                P.require(raw!=null&&raw.length.toLong()==bytes*2,"INTEGRITY","Exact SQLite text bytes changed")
+                                value.put("rawTextHex",raw)
+                            }
+                            data.put(column,value)
+                        }
                     }
                     val key=JSONArray(keys.map{data.getJSONObject(it)})
                     val bindings=keys.map{
@@ -119,8 +140,119 @@ internal object NexusLegacyKnowledgeSource {
                 }
             }
             P.require(ordinal==count,"INTEGRITY","Migration source count differs: "+name+"/"+table)
+            if(ownerAudit)accept(JSONObject().put("kind","table-end").put("source",name).put("table",table).put("rowCount",ordinal))
         }
     }
+
+    /** Owner-only installed evidence; never called through partner migration
+     * transport. Capture actual source data, including image-scoped owner
+     * decisions and raw recognition history. Excluded operational tables are
+     * enumerated explicitly; arbitrary settings or credentials are not copied.
+     * Each database is read in its own pinned transaction, not one globally
+     * atomic cross-database snapshot. */
+    private data class OwnerSource(val name:String,val filename:String,val required:List<String>,val select:(String)->Boolean)
+    private val ownerSources=listOf(
+        OwnerSource("Fusion","ailm_android.sqlite",fusionTables+listOf("images","library_folders","review_items",
+            "fusion_collections","fusion_collection_images","fusion_image_profiles","fusion_image_series","fusion_image_characters",
+            "fusion_image_tags","fusion_image_outfits","fusion_image_weapons","fusion_image_artists","fusion_image_fingerprints",
+            "fusion_image_subjects","fusion_image_canonical_tags","fusion_character_visual_evidence","fusion_visual_checkpoints",
+            "fusion_review_decisions","fusion_low_rating_kept","fusion_original_character_clusters","fusion_image_oc_clusters")){
+            it.startsWith("fusion_")||it.startsWith("nexus_artwork_catalog_")||it in setOf("images","library_folders","review_items",
+                "automation_relocation_journal","automation_folder_lookup","automation_filename_counters")
+        },
+        OwnerSource("ImportedKnowledge","asterion_knowledge.sqlite",knowledgeTables){it.startsWith("knowledge_")},
+        OwnerSource("NexusRegistry","nexus_registry_v1.sqlite",listOf("originals","locations","file_ratings","remote_locations","remote_content_proofs",
+            "device_content_proofs","content_relations","collection_members","local_evictions","publication_staging")){
+            it in setOf("originals","locations","file_ratings","remote_locations","remote_content_proofs","device_content_proofs",
+                "content_relations","collection_members","local_evictions","publication_staging","native_recognition_reviews",
+                "native_reinspection_links","organization_review","pdf_source_receipts","gallery_routes","staging_cleanup")
+        },
+        OwnerSource("NexusSourceEvidence","nexus_source_evidence_v1.sqlite",listOf("evidence","evidence_imports","evidence_history","evidence_epoch")){
+            it.startsWith("evidence")
+        }
+    )
+    private data class OpenSource(val definition:OwnerSource,val db:SQLiteDatabase)
+    fun forEachOwnerAuditRecord(c:Context,check:()->Unit,accept:(JSONObject)->Unit){
+        val opened=ArrayList<OpenSource>()
+        val unavailable=HashSet<String>()
+        val flags=(if(Build.VERSION.SDK_INT>=35)SQLiteDatabase.OPEN_READONLY else SQLiteDatabase.OPEN_READWRITE) or SQLiteDatabase.NO_LOCALIZED_COLLATORS
+        try{
+            // Open and establish every independent snapshot before exporting
+            // any records. No helper opens, upgrades, creates or repairs data.
+            for(def in ownerSources){
+                check()
+                val file=c.getDatabasePath(def.filename)
+                if(!file.isFile){unavailable.add(def.name);continue}
+                val db=SQLiteDatabase.openDatabase(file.path,null,flags)
+                try{
+                    if(Build.VERSION.SDK_INT>=35)db.beginTransactionReadOnly()else db.beginTransactionNonExclusive()
+                    db.rawQuery("SELECT COUNT(*) FROM sqlite_master",null).use{P.require(it.moveToFirst(),"INTEGRITY","Source schema unavailable")}
+                    opened.add(OpenSource(def,db))
+                }catch(e:Throwable){db.close();throw e}
+            }
+            accept(JSONObject().put("kind","owner-manifest").put("schema","nexus-owner-installed-source/1")
+                .put("sourceDatabases",JSONArray(ownerSources.map{it.name})).put("crossDatabaseAtomic",false)
+                .put("canonicalAuthorityTransferred",false))
+            for(def in ownerSources){
+                check()
+                val db=opened.firstOrNull{it.definition.name==def.name}?.db
+                if(db==null){
+                    require(def.name in unavailable)
+                    accept(JSONObject().put("kind","source-missing").put("source",def.name)
+                        .put("requiredTables",JSONArray(def.required)))
+                    continue
+                }
+                val all=linkedMapOf<String,String>()
+                db.rawQuery("SELECT name,sql FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name COLLATE BINARY",null).use{rows->
+                    while(rows.moveToNext())all[rows.getString(0)]=rows.getString(1).orEmpty()
+                }
+                val selected=all.keys.filter{def.select(it)}.sorted()
+                val excluded=JSONArray()
+                for(name in all.keys.filter{it !in selected})excluded.put(JSONObject().put("table",name)
+                    .put("reason","outside owner migration evidence scope; settings, operational caches and unrelated data are not inferred as canonical"))
+                val missing=def.required.filter{it !in all}.sorted()
+                val schema=JSONObject().put("kind","source-schema").put("source",def.name).put("schemaVersion",db.version)
+                    .put("textEncoding",db.rawQuery("PRAGMA encoding",null).use{it.moveToFirst();it.getString(0)})
+                    .put("selectedTables",JSONArray(selected)).put("missingRequiredTables",JSONArray(missing)).put("excludedTables",excluded)
+                accept(schema)
+                // Include exact schema objects for the selected tables. These
+                // preserve actual keys, constraints, triggers and indexes,
+                // without treating index pages or derived rows as authority.
+                db.rawQuery("SELECT type,name,tbl_name,sql FROM sqlite_master WHERE type IN ('index','trigger') ORDER BY type,name COLLATE BINARY",null).use{rows->
+                    val set=selected.toSet()
+                    while(rows.moveToNext())if(rows.getString(2) in set){
+                        check();accept(JSONObject().put("kind","schema-object").put("source",def.name)
+                            .put("type",rows.getString(0)).put("name",rows.getString(1)).put("table",rows.getString(2))
+                            .put("sql",if(rows.isNull(3))JSONObject.NULL else rows.getString(3)))
+                    }
+                }
+                // SQLite's actual allocation history is not a canonical
+                // allocator. Retain the exact selected table counters as such.
+                val sequence=db.rawQuery("SELECT 1 FROM sqlite_master WHERE name='sqlite_sequence' AND type='table'",null).use{it.moveToFirst()}
+                if(sequence)db.rawQuery("SELECT rowid,name,seq FROM sqlite_sequence ORDER BY name COLLATE BINARY,rowid",null).use{rows->
+                    val set=selected.toSet()
+                    while(rows.moveToNext())if(rows.getString(1) in set){
+                        check();accept(JSONObject().put("kind","sqlite-allocation-counter").put("source",def.name)
+                            .put("table",rows.getString(1)).put("rowid",rows.getLong(0)).put("value",cell(rows,2))
+                            .put("canonicalAllocator",false))
+                    }
+                }
+                // Every selected data table has a lossless row stream; do
+                // not silently discard additional installed Fusion tables.
+                export(db,def.name,selected,check,accept,true)
+                accept(JSONObject().put("kind","source-end").put("source",def.name).put("tableCount",selected.size)
+                    .put("missingRequiredCount",missing.size))
+            }
+        }finally{
+            var failure:Throwable?=null
+            for(entry in opened.asReversed()){
+                try{entry.db.endTransaction()}catch(e:Throwable){if(failure==null)failure=e else failure.addSuppressed(e)}
+                try{entry.db.close()}catch(e:Throwable){if(failure==null)failure=e else failure.addSuppressed(e)}
+            }
+            failure?.let{throw it}
+        }
+    }
+
     fun forEachRecord(c:Context,fusion:SQLiteDatabase,check:()->Unit,accept:(JSONObject)->Unit){
         // No SQLiteOpenHelper upgrade or creation of a missing source.
         val file=c.getDatabasePath("asterion_knowledge.sqlite")

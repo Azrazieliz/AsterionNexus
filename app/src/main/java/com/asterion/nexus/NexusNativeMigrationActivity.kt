@@ -44,6 +44,8 @@ class NexusNativeMigrationActivity:ComponentActivity(){
         var message by remember{mutableStateOf("")}
         var status by remember{mutableStateOf<JSONObject?>(null)}
         var comparison by remember{mutableStateOf<JSONObject?>(null)}
+        var installedEvidence by remember{mutableStateOf<JSONObject?>(null)}
+        var installedVerification by remember{mutableStateOf<JSONObject?>(null)}
         var auditMember by remember{mutableStateOf("")}
         val auditCorrections=remember{mutableStateMapOf<String,Uri>()}
         fun run(action:suspend(CancellationSignal)->Unit){
@@ -76,7 +78,9 @@ class NexusNativeMigrationActivity:ComponentActivity(){
                     NexusNativeMigration.parse(NexusNativeMigration.readText(applicationContext,uri,signal))
                 }
                 grant=loaded;authorized=false;status=null;member="";comparison=null;auditMember="";auditCorrections.clear()
-                runCatching{withContext(Dispatchers.IO){NexusMigrationSourceAudit.latest(applicationContext,loaded)}}.onSuccess{comparison=it}
+                installedEvidence=null;installedVerification=null
+                runCatching{withContext(Dispatchers.IO){NexusMigrationSourceAudit.latest(applicationContext,loaded,signal)}}.onSuccess{comparison=it}
+                installedEvidence=withContext(Dispatchers.IO){NexusInstalledEvidenceAudit.latest(applicationContext,loaded,signal)}
             }
         }
         val packagePicker=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()){uri->
@@ -164,6 +168,39 @@ class NexusNativeMigrationActivity:ComponentActivity(){
                 Text("Fusion-only IDs: "+counts.getLong("fusionOnly")+" · ImportedKnowledge-only IDs: "+counts.getLong("knowledgeOnly"))
                 Text("Separate correction files pending: "+result.getJSONArray("uninspectedCorrectionFiles").length())
                 Text("Historical structural comparison only. Revalidate exact source revisions and semantic fields before any cutover.")
+            }
+            Text("Complete installed evidence capture",style=MaterialTheme.typography.titleMedium)
+            Text("Retain exact installed canonical and artwork rows, ratings, review corrections, source bindings, relationships and native review history. This private owner-only stream does not replace the original archive or the legacy authority.")
+            OutlinedButton(enabled=!busy&&grant!=null,onClick={
+                val admitted=grant?:return@OutlinedButton
+                run{signal->
+                    installedEvidence=withContext(Dispatchers.IO){NexusInstalledEvidenceAudit.capture(applicationContext,admitted,signal)}
+                    installedVerification=null
+                    message="Installed evidence capture retained. No canonical migration was activated."
+                }
+            }){Text("Capture exact installed source evidence")}
+            installedEvidence?.let{receipt->
+                val evidence=receipt.getJSONObject("evidence")
+                Text("Installed capture: "+receipt.getString("captureId"))
+                Text("Typed rows: "+evidence.getLong("rows")+" · records: "+evidence.getLong("records")+" · tables: "+evidence.getJSONArray("tables").length())
+                Text("Missing databases or required tables: "+evidence.getInt("missingSourceOrRequiredTableCount"))
+                Text("SHA-256: "+evidence.getString("sha256"))
+                OutlinedButton(enabled=!busy&&grant!=null,onClick={
+                    val admitted=grant?:return@OutlinedButton
+                    run{signal->
+                        installedVerification=withContext(Dispatchers.IO){NexusInstalledEvidenceAudit.revalidate(applicationContext,admitted,receipt,signal)}
+                    }
+                }){Text("Revalidate current installed source revisions")}
+                installedVerification?.let{verified->
+                    Text(if(verified.getBoolean("exactEvidenceMatches"))"Current exact installed evidence matches the retained capture." else "Installed evidence changed; do not use the historical capture as current.")
+                    Text("Changed tables: "+verified.getJSONArray("changedTables").length()+" · source manifest matches: "+verified.getBoolean("sourceManifestMatches"))
+                    val changed=verified.getJSONArray("changedTables")
+                    for(i in 0 until minOf(changed.length(),32)){
+                        val item=changed.getJSONObject(i);Text(item.getString("source")+"/"+item.getString("table"),style=MaterialTheme.typography.bodySmall)
+                    }
+                    if(changed.length()>32)Text("All remaining changed tables are retained in the exact verification receipt.")
+                }
+                Text("This is independent installed evidence, not native admission, semantic reconciliation, a writer freeze or activation.")
             }
             Button(enabled=!busy&&grant!=null&&key!=null&&local!=null&&!authorized,onClick={confirmation=true}){Text("Authorize this staging session")}
             if(authorized){
