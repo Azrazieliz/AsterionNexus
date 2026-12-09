@@ -107,7 +107,10 @@ final class NexusArchiveRecovery {
             try(NexusCloudRetention.ProcessingFile input=NexusCloudRetention.processingFile(app,original,stop::get)){
                 File archive=input.getFile();
                 require(NexusOriginalStore.matches(archive,original.length,original.sha256),"Archive changed before extraction");
-                plan=NexusZipExtraction.inspect(archive);
+                try(NexusZipExtraction.Session session=NexusZipExtraction.open(archive,stop::get)){
+                plan=session.plan;
+                require(!plan.files.isEmpty()&&plan.files.stream().allMatch(member->member.length>0),
+                    "This archive contains empty files; extract to an authorized folder to preserve them exactly");
                 JSONArray old=previous==null?new JSONArray():previous.optJSONArray("members");
                 require(old!=null,"Missing extraction member journal");
                 if(previous!=null)require(previous.optInt("member_count")==plan.files.size(),"Archive member count differs");
@@ -150,9 +153,7 @@ final class NexusArchiveRecovery {
                     // before any new member is handed to the registry.
                     File scratch=Files.createTempDirectory(stage.toPath(),"scratch-").toFile();
                     try{
-                        List<NexusZipExtraction.Verified> one=NexusZipExtraction.stage(archive,scratch,
-                            new NexusZipExtraction.Plan(List.of(member),member.length),stop::get);
-                        NexusZipExtraction.Verified value=one.get(0);
+                        NexusZipExtraction.Verified value=session.stageOne(member,scratch,stop::get);
                         require(sha.isEmpty()||sha.equals(value.sha256),"Archive member no longer matches retained proof");
                         if(target.exists())require(target.delete(),"Invalid private stage could not be replaced");
                         Files.move(value.file.toPath(),target.toPath(),StandardCopyOption.ATOMIC_MOVE);
@@ -163,6 +164,7 @@ final class NexusArchiveRecovery {
                         if(files!=null)for(File f:files)if(f.isFile())f.delete();
                         scratch.delete();
                     }
+                }
                 }
                 require(NexusOriginalStore.matches(archive,original.length,original.sha256),"Archive changed during extraction");
             }
