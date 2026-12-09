@@ -115,9 +115,15 @@ object NexusCloudOperations {
         }
         return ids
     }
+    private fun parent(path:String)=path.substringBeforeLast('/').ifEmpty{"/"}
     /** The source identity shown in the confirmation is re-read before mutation. */
     @Synchronized fun move(context:Context,expected:Remote,directory:String,name:String,automatic:Boolean=false,artwork:ArtworkBinding?=null,canProceed:()->Boolean={true}):Move{
         val destination=target(directory,name)
+        return NexusPublicationLock.withFolderLocks(context.filesDir,expected.account,listOf(parent(expected.path),parent(destination)),{!canProceed()}){
+            moveLocked(context,expected,destination,automatic,artwork,canProceed)
+        }
+    }
+    private fun moveLocked(context:Context,expected:Remote,destination:String,automatic:Boolean,artwork:ArtworkBinding?,canProceed:()->Boolean):Move{
         require(destination!=expected.path){"Source and destination are identical"}
         // Root is a valid same-account destination; the server must fail on conflicts.
         val client=FgTeraboxClient.forScope(context,expected.account)
@@ -189,13 +195,23 @@ object NexusCloudOperations {
     }
     @Synchronized fun reconcile(context:Context,id:String):Move{
         val entry=load(context,id)
-        return when(entry.state){
-            "REQUESTED","UNKNOWN"->reconcileInternal(context,entry,false)
-            "UNDO_REQUESTED","UNDO_UNKNOWN"->reconcileInternal(context,entry,true)
-            else->entry
+        return NexusPublicationLock.withFolderLocks(context.filesDir,entry.original.account,
+            listOf(parent(entry.original.path),parent(entry.target)),{Thread.currentThread().isInterrupted}){
+            when(entry.state){
+                "REQUESTED","UNKNOWN"->reconcileInternal(context,entry,false)
+                "UNDO_REQUESTED","UNDO_UNKNOWN"->reconcileInternal(context,entry,true)
+                else->entry
+            }
         }
     }
     @Synchronized fun undo(context:Context,id:String):Move{
+        val initial=load(context,id)
+        return NexusPublicationLock.withFolderLocks(context.filesDir,initial.original.account,
+            listOf(parent(initial.original.path),parent(initial.target)),{Thread.currentThread().isInterrupted}){
+            undoLocked(context,id)
+        }
+    }
+    private fun undoLocked(context:Context,id:String):Move{
         var entry=load(context,id)
         check(entry.state=="MOVED"){"Only a verified move can be undone"}
         val client=FgTeraboxClient.forScope(context,entry.original.account)

@@ -1,7 +1,7 @@
 package com.azrael.pixivdumpsync
 
 /** Evidence read back from TeraBox after a file upload, not an upload request. */
-data class NduRemoteReceipt(
+data class NduRemoteReceipt @JvmOverloads constructor(
     val path:String,
     val size:Long,
     val fsId:Long,

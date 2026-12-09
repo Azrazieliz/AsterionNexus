@@ -31,10 +31,28 @@ public final class NexusPublicationLock {
      * may progress concurrently. Cancellation while waiting is observable. */
     public static <T> T withFolderLock(File appFiles,String account,String folder,
             BooleanSupplier stop,Action<T> action)throws IOException{
-        if(account==null||account.isBlank()||folder==null||!folder.startsWith("/"))
+        return withFolderLocks(appFiles,account,java.util.Collections.singletonList(folder),stop,action);
+    }
+    public static <T> T withFolderLocks(File appFiles,String account,java.util.List<String> folders,
+            BooleanSupplier stop,Action<T> action)throws IOException{
+        if(account==null||account.isBlank()||folders==null||folders.isEmpty())
             throw new IllegalArgumentException("Invalid publication destination");
-        String canonical=folder.length()>1?folder.replaceAll("/+$",""):folder;
-        int lane=Math.floorMod((account+"\n"+canonical).hashCode(),lanes.length);
+        java.util.TreeSet<Integer> ordered=new java.util.TreeSet<>();
+        for(String folder:folders){
+            if(folder==null||!folder.startsWith("/"))
+                throw new IllegalArgumentException("Invalid publication destination");
+            String canonical=folder.length()>1?folder.replaceAll("/+$",""):folder;
+            ordered.add(Math.floorMod((account+"\n"+canonical).hashCode(),lanes.length));
+        }
+        // Acquire every involved source/destination lane in a stable order.
+        // Organization, publication, recovery and rollback cannot interleave
+        // changes to the same folder inside the application.
+        return acquireLane(appFiles,new java.util.ArrayList<>(ordered),0,stop,action);
+    }
+    private static <T> T acquireLane(File appFiles,java.util.List<Integer> ordered,int index,
+            BooleanSupplier stop,Action<T> action)throws IOException{
+        if(index==ordered.size()){active(stop);return action.run();}
+        int lane=ordered.get(index);
         ReentrantLock local=lanes[lane];
         try{
             while(!local.tryLock(200,TimeUnit.MILLISECONDS))active(stop);
@@ -51,7 +69,7 @@ public final class NexusPublicationLock {
                         catch(OverlappingFileLockException ignored){}
                         if(lease==null)Thread.sleep(200);
                     }
-                    try(FileLock acquired=lease){active(stop);return action.run();}
+                    try(FileLock acquired=lease){active(stop);return acquireLane(appFiles,ordered,index+1,stop,action);}
                 }
             }finally{local.unlock();}
         }catch(InterruptedException e){

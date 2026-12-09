@@ -34,4 +34,16 @@ public class NexusPublicationFolderLockTest {
             assertEquals(Integer.valueOf(3),NexusPublicationLock.withFolderLock(temp.getRoot(),"account","/folder",()->false,()->3));
         }finally{release.countDown();pool.shutdownNow();}
     }
+    @Test public void inverseFolderOrderDoesNotDeadlock() throws Exception {
+        ExecutorService pool=Executors.newFixedThreadPool(2);
+        CountDownLatch start=new CountDownLatch(1);
+        try{
+            Callable<Integer> one=()->{start.await();return NexusPublicationLock.withFolderLocks(temp.getRoot(),"account",java.util.Arrays.asList("/one","/two"),()->false,()->1);};
+            Callable<Integer> two=()->{start.await();return NexusPublicationLock.withFolderLocks(temp.getRoot(),"account",java.util.Arrays.asList("/two","/one"),()->false,()->2);};
+            Future<Integer> a=pool.submit(one),b=pool.submit(two);start.countDown();
+            assertEquals(Integer.valueOf(1),a.get(5,TimeUnit.SECONDS));
+            assertEquals(Integer.valueOf(2),b.get(5,TimeUnit.SECONDS));
+        }finally{pool.shutdownNow();}
+    }
+
 }
