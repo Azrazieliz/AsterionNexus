@@ -105,8 +105,9 @@ internal object NexusComicReviewDialog{
         panel.setBackgroundColor(0xff17191f.toInt())
         fun clear(){
             panel.removeAllViews()
-            val retained=data
-            images.forEach{if(it!==retained?.original&&it!==retained?.translated&&!it.isRecycled)it.recycle()}
+            // Display-list/render-thread references can outlive removal
+            // from the view tree. Release our references rather than recycle
+            // bitmaps that have already been submitted for rendering.
             images.clear()
         }
         fun action(title:String,run:()->Unit){panel.addView(Button(activity).apply{text=title;isAllCaps=false;setOnClickListener{run()}})}
@@ -169,7 +170,7 @@ internal object NexusComicReviewDialog{
         }
         panel.addView(ProgressBar(activity))
         dialog.setOnDismissListener{
-            stop.set(true);work.shutdownNow();clear();data?.let{it.original.recycle();it.translated.recycle()};data=null
+            stop.set(true);work.shutdownNow();clear();data=null
         }
         dialog.show()
         work.submit{

@@ -104,8 +104,10 @@ internal object NexusComicEdition {
         }
         return null
     }
+    internal fun render(original:Bitmap,result:NexusBookOcr.Result,language:String,translate:(String)->String,stop:()->Boolean):Pair<Bitmap,JSONObject> =
+        render(original,result,language,translate,stop){_,_->null}
     internal fun render(original:Bitmap,result:NexusBookOcr.Result,language:String,translate:(String)->String,stop:()->Boolean,
-                        corrected:(String,String)->String?={_,_->null}):Pair<Bitmap,JSONObject>{
+                        corrected:(String,String)->String?):Pair<Bitmap,JSONObject>{
         val w=original.width;val h=original.height
         require(w.toLong()*h<=MAX_PIXELS)
         // Keep native resolution without a third page-sized allocation.
@@ -256,8 +258,11 @@ internal object NexusComicEdition {
         digest.digest().joinToString(""){"%02x".format(it.toInt() and 255)}
     }
     fun step(context:Context,item:NexusRegistry.Item,work:File,next:Int,language:String,revision:String,
+             stop:()->Boolean,translate:(String)->String,checkpoint:(Int,Int)->Unit):File?=
+        step(context,item,work,next,language,revision,stop,translate,checkpoint){_,_,_->null}
+    fun step(context:Context,item:NexusRegistry.Item,work:File,next:Int,language:String,revision:String,
              stop:()->Boolean,translate:(String)->String,checkpoint:(Int,Int)->Unit,
-             corrected:(Int,String,String)->String?={_,_,_->null}):File?{
+             corrected:(Int,String,String)->String?):File?{
         require(supports(item.mime))
         NexusRasterEdition.open(context,item,true).use{pages->
             val count=pages.count
@@ -278,7 +283,9 @@ internal object NexusComicEdition {
                         val existing=work.listFiles()?.filter{it.name.startsWith("comic-")&&it.name.endsWith(".png")&&it!=page}?.sumOf{it.length()}?:0L
                         png(rendered,page,minOf(MAX_TOTAL-existing,work.usableSpace-64L*1024*1024),stop)
                         receipt.put("source",item.sha256).put("revision",revision).put("page",next).put("sha256",sha(page))
-                        atomic(File(work,"comic-"+next+".json"),receipt.toString().toByteArray(Charsets.UTF_8))
+                        val receiptBytes=receipt.toString().toByteArray(Charsets.UTF_8)
+                        require(receiptBytes.size<=8*1024*1024){"Page review evidence exceeds bounded receipt storage"}
+                        atomic(File(work,"comic-"+next+".json"),receiptBytes)
                         checkpoint(next+1,count)
                     }finally{rendered.recycle()}
                 }finally{original.recycle()}
@@ -293,7 +300,7 @@ internal object NexusComicEdition {
                 reports.put(JSONObject().put("page",i).put("width",proof.getInt("width")).put("height",proof.getInt("height"))
                     .put("receipt_sha256",sha(File(work,"comic-"+i+".json"))))
                 replacements+=proof.getJSONArray("replaced").length();unresolved+=proof.getJSONArray("unresolved").length()
-                total+=page.length()
+                total+=page.length()+File(work,"comic-"+i+".json").length()
             }
             // Even when every region is unresolved, retain a reviewable
             // independent draft. Never pretend that untouched pages are translated.

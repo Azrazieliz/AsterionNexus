@@ -3,12 +3,12 @@
   "recorded_date": "2026-12-09",
   "branch": "work/nexus-production-correction-20261206",
   "starting_checkpoint": "7b8e30bccc38824171794af904583e063e34c8f7",
-  "code_candidate": "a331d62d387d313fc32a9fded69ff1420b05677a",
+  "code_candidate": "df14359f3414ba4cf8080d21813680f73bfd021c",
   "release_ready": false,
   "completion": false,
   "owner_accepted": false,
   "authority": "Asterion_Nexus_Complete_Corrective_Roadmap.md; newest explicit owner directive controls",
-  "status_note": "C167–C168 committed after C166. 168 batches and all 370 original requirements retained. The latest owner instruction excludes MMD from further corrective work; no MMD source was modified in this continuation. No source or operational completion. C169 source implementation committed; MMD excluded from further work by latest owner direction. No builds, actual data migration, acquisition, training or operational qualification. C170 committed; no MMD source changes or execution. Connected functional-system continuation after C170: UI/navigation/Library/download presentation and native retained E08 review source changes; no full subsystem or application closure. All original requirements and dispositions retained. No build, test execution, deployment, actual acquisition/training, canonical migration or MMD work. Durable publication/readback and concurrent recovery continuation committed. Old metadata-only evidence is retained but not counted as new whole-original proof; provider-side uncertain duplicate cleanup remains unresolved. Source-only, no physical operations.",
+  "status_note": "Connected-system continuation after C170: UI/navigation/Library/Downloads, native retained E08 review, original publication/recovery, automatic metadata observation, and comic region review/regeneration source committed. Original 370 requirements and 170 historical corrective batches retained; no requirement physically accepted or falsely closed. Source-only hold remains; no tests/build/deployment/acquisition/migration executed. End-to-end source closure not achieved.",
   "source_registers": [
     {
       "path": "docs/nexus-execution-evidence-20261202.json",
@@ -3580,7 +3580,10 @@
         "C46"
       ],
       "physical_device_accepted": false,
-      "closed": false
+      "closed": false,
+      "current_functional_system_ids": [
+        "SYS-AUTOMATIC-LIBRARY-OBSERVATION-20261209"
+      ]
     },
     {
       "namespace": "master_NX",
@@ -3615,7 +3618,10 @@
         "C29"
       ],
       "physical_device_accepted": false,
-      "closed": false
+      "closed": false,
+      "current_functional_system_ids": [
+        "SYS-AUTOMATIC-LIBRARY-OBSERVATION-20261209"
+      ]
     },
     {
       "namespace": "master_NX",
@@ -4330,7 +4336,10 @@
         "C47"
       ],
       "physical_device_accepted": false,
-      "closed": false
+      "closed": false,
+      "current_functional_system_ids": [
+        "SYS-AUTOMATIC-LIBRARY-OBSERVATION-20261209"
+      ]
     },
     {
       "namespace": "master_NX",
@@ -5131,7 +5140,10 @@
         "C74"
       ],
       "physical_device_accepted": false,
-      "closed": false
+      "closed": false,
+      "current_functional_system_ids": [
+        "SYS-COMIC-REGION-REVIEW-20261209"
+      ]
     },
     {
       "namespace": "master_NX",
@@ -6493,7 +6505,10 @@
         "C74"
       ],
       "physical_device_accepted": false,
-      "closed": false
+      "closed": false,
+      "current_functional_system_ids": [
+        "SYS-COMIC-REGION-REVIEW-20261209"
+      ]
     },
     {
       "namespace": "nexus",
@@ -6907,7 +6922,10 @@
       "current_status": "open",
       "current_change_ids": [],
       "physical_device_accepted": false,
-      "closed": false
+      "closed": false,
+      "current_functional_system_ids": [
+        "SYS-COMIC-REGION-REVIEW-20261209"
+      ]
     },
     {
       "namespace": "nexus",
@@ -6936,7 +6954,10 @@
         "C23"
       ],
       "physical_device_accepted": false,
-      "closed": false
+      "closed": false,
+      "current_functional_system_ids": [
+        "SYS-COMIC-REGION-REVIEW-20261209"
+      ]
     },
     {
       "namespace": "nexus",
@@ -7172,7 +7193,10 @@
       "current_status": "open",
       "current_change_ids": [],
       "physical_device_accepted": false,
-      "closed": false
+      "closed": false,
+      "current_functional_system_ids": [
+        "SYS-AUTOMATIC-LIBRARY-OBSERVATION-20261209"
+      ]
     },
     {
       "namespace": "core",
@@ -7212,7 +7236,10 @@
         "C152"
       ],
       "physical_device_accepted": false,
-      "closed": false
+      "closed": false,
+      "current_functional_system_ids": [
+        "SYS-AUTOMATIC-LIBRARY-OBSERVATION-20261209"
+      ]
     },
     {
       "namespace": "core",
@@ -7262,7 +7289,10 @@
       "current_status": "open",
       "current_change_ids": [],
       "physical_device_accepted": false,
-      "closed": false
+      "closed": false,
+      "current_functional_system_ids": [
+        "SYS-COMIC-REGION-REVIEW-20261209"
+      ]
     },
     {
       "namespace": "core",
@@ -7362,7 +7392,10 @@
       "current_status": "open",
       "current_change_ids": [],
       "physical_device_accepted": false,
-      "closed": false
+      "closed": false,
+      "current_functional_system_ids": [
+        "SYS-COMIC-REGION-REVIEW-20261209"
+      ]
     },
     {
       "namespace": "core",
@@ -7940,7 +7973,10 @@
         "C30"
       ],
       "physical_device_accepted": false,
-      "closed": false
+      "closed": false,
+      "current_functional_system_ids": [
+        "SYS-AUTOMATIC-LIBRARY-OBSERVATION-20261209"
+      ]
     },
     {
       "namespace": "core",
@@ -8583,7 +8619,10 @@
       "current_status": "open",
       "current_change_ids": [],
       "physical_device_accepted": false,
-      "closed": false
+      "closed": false,
+      "current_functional_system_ids": [
+        "SYS-COMIC-REGION-REVIEW-20261209"
+      ]
     },
     {
       "namespace": "core",
@@ -9106,7 +9145,10 @@
       "current_status": "open",
       "current_change_ids": [],
       "physical_device_accepted": false,
-      "closed": false
+      "closed": false,
+      "current_functional_system_ids": [
+        "SYS-COMIC-REGION-REVIEW-20261209"
+      ]
     },
     {
       "namespace": "core",
@@ -9555,7 +9597,10 @@
       "current_status": "open",
       "current_change_ids": [],
       "physical_device_accepted": false,
-      "closed": false
+      "closed": false,
+      "current_functional_system_ids": [
+        "SYS-COMIC-REGION-REVIEW-20261209"
+      ]
     },
     {
       "namespace": "core",
@@ -11131,7 +11176,8 @@
       "physical_device_accepted": false,
       "closed": false,
       "current_functional_system_ids": [
-        "SYS-PUBLICATION-RECOVERY-20261209"
+        "SYS-PUBLICATION-RECOVERY-20261209",
+        "SYS-COMIC-REGION-REVIEW-20261209"
       ]
     },
     {
@@ -11223,7 +11269,10 @@
       "current_status": "open",
       "current_change_ids": [],
       "physical_device_accepted": false,
-      "closed": false
+      "closed": false,
+      "current_functional_system_ids": [
+        "SYS-COMIC-REGION-REVIEW-20261209"
+      ]
     },
     {
       "namespace": "recovery_workflow",
@@ -11236,7 +11285,10 @@
       "current_status": "open",
       "current_change_ids": [],
       "physical_device_accepted": false,
-      "closed": false
+      "closed": false,
+      "current_functional_system_ids": [
+        "SYS-COMIC-REGION-REVIEW-20261209"
+      ]
     },
     {
       "namespace": "recovery_workflow",
@@ -11315,7 +11367,10 @@
         "C74"
       ],
       "physical_device_accepted": false,
-      "closed": false
+      "closed": false,
+      "current_functional_system_ids": [
+        "SYS-COMIC-REGION-REVIEW-20261209"
+      ]
     },
     {
       "namespace": "recovery_workflow",
@@ -11328,7 +11383,10 @@
       "current_status": "open",
       "current_change_ids": [],
       "physical_device_accepted": false,
-      "closed": false
+      "closed": false,
+      "current_functional_system_ids": [
+        "SYS-COMIC-REGION-REVIEW-20261209"
+      ]
     },
     {
       "namespace": "recovery_workflow",
@@ -12014,7 +12072,10 @@
         "C74"
       ],
       "physical_device_accepted": false,
-      "closed": false
+      "closed": false,
+      "current_functional_system_ids": [
+        "SYS-COMIC-REGION-REVIEW-20261209"
+      ]
     },
     {
       "namespace": "acceptance_case",
@@ -12248,7 +12309,10 @@
       "current_status": "open",
       "current_change_ids": [],
       "physical_device_accepted": false,
-      "closed": false
+      "closed": false,
+      "current_functional_system_ids": [
+        "SYS-COMIC-REGION-REVIEW-20261209"
+      ]
     },
     {
       "namespace": "acceptance_case",
@@ -12264,7 +12328,10 @@
       "current_status": "open",
       "current_change_ids": [],
       "physical_device_accepted": false,
-      "closed": false
+      "closed": false,
+      "current_functional_system_ids": [
+        "SYS-COMIC-REGION-REVIEW-20261209"
+      ]
     },
     {
       "namespace": "acceptance_case",
@@ -13747,6 +13814,78 @@
         "Provider does not expose a verified atomic compare-and-delete contract in the inspected client; do not automatically delete an uncertain remote duplicate stage. Explicit ownership/readback and safe provider reconciliation remain required.",
         "Verify actual installed outbox migrations, all donor/registered acquisition callers, simultaneous transfer and remote owner mutation, exact original byte recovery, interruption, authorization revocation and storage lifecycle on the eventual authorized integrated application. No execution yet.",
         "Complete all provider discovery/acquisition and whole-Library indexing paths; do not equate durable publication source with general application closure."
+      ]
+    },
+    {
+      "id": "SYS-AUTOMATIC-LIBRARY-OBSERVATION-20261209",
+      "scope": "Independent, persistent authorized source metadata observation",
+      "commits": [
+        "9fd45f9ed587c14fa66777e6be9750326d5f8470",
+        "df14359f3414ba4cf8080d21813680f73bfd021c"
+      ],
+      "status": "partial_source_implementation_unverified",
+      "requirements": [
+        "NX-012",
+        "NX-013",
+        "NX-032",
+        "core:A07",
+        "core:A08",
+        "core:G03"
+      ],
+      "implemented": [
+        "Application resume installs the existing persisted maintenance job once; no synchronous catalogue traversal or original verification gates Library browsing.",
+        "Metadata maintenance adopts existing exact durable observation journals, adds connected source scopes, retains completed baselines until successful incremental replacement and rotates source processing by persisted last attempted identity.",
+        "Automatic retries do not restart cancelled or explicitly denied/invalid observations; explicit refresh and retained error states remain.",
+        "Bounded device directory probe cycles request continuations when incomplete and are not restarted by another source's continuation after completion."
+      ],
+      "regression_sources": [
+        "app/src/test/java/com/asterion/nexus/NexusInventoryRefreshPolicyTest.kt"
+      ],
+      "remaining": [
+        "Inspect and qualify full cross-source identity, incremental additions/modifications/removals/relocation, account and SAF revocation and reconnection, all provider observation entry points, persistent preview reuse, and large-library scheduler/resource behaviour.",
+        "Native whole-Library indexing, original-byte native consumption, semantic selection and snapshot/delta lifecycle depend on the upstream runtime; host observation alone is not native indexing.",
+        "No scheduler, original read, preview preparation or inventory execution performed in source-only phase."
+      ]
+    },
+    {
+      "id": "SYS-COMIC-REGION-REVIEW-20261209",
+      "scope": "Independent native-resolution lettering draft evidence and owner correction lifecycle",
+      "commits": [
+        "df14359f3414ba4cf8080d21813680f73bfd021c"
+      ],
+      "status": "partial_source_implementation_unverified",
+      "requirements": [
+        "NX-053",
+        "nexus:TXT-001",
+        "nexus:ORG-027",
+        "nexus:BOOK-027",
+        "core:A10",
+        "core:A14",
+        "core:Q01",
+        "core:R12",
+        "core:X07",
+        "workflow:9",
+        "workflow:16",
+        "workflow:17",
+        "workflow:22",
+        "workflow:23",
+        "TXT-001",
+        "ORG-027",
+        "BOOK-027"
+      ],
+      "implemented": [
+        "Exact OCR text/confidence and pixel coordinates retained for detected unresolved regions; safe bubble wording keyed by actual geometry and source text. Unrecognized regions explicitly lack geometry.",
+        "Per-page immutable evidence files with SHA-256 manifest binding and archive readback; existing historical report format readable; zero reconstructed regions remain a visibly unaccepted review draft.",
+        "Reader contextual Review lettering opens original/draft imagery for the selected page and region, with region selection, retained local decisions, and exact owner wording corrections.",
+        "Non-destructive version-5 translation queue migration, append-only decision events, exact source/page/geometry-bound wording, compare-and-swap against latest draft and revision, glossary validation, and revision-fingerprinted regeneration through existing offline translation/render/publication paths. No prior edition overwritten."
+      ],
+      "regression_sources": [
+        "app/src/test/java/com/asterion/nexus/NexusComicReviewPolicyTest.kt"
+      ],
+      "remaining": [
+        "General non-flat artwork restoration and difficult text masks are still unresolved; conservative safe-bubble reconstruction is not full artwork restoration.",
+        "Complete OCR coverage, owner correction of unreadable regions, native-resolution arbitrary complex restoration, reading order/layout and lettering fidelity for actual full comics; general PDF/document editing and all remaining donor readers/editors.",
+        "Source/API compatibility and real physical comparative review/quality acceptance remain unverified. No translation or rendering executed."
       ]
     }
   ]
