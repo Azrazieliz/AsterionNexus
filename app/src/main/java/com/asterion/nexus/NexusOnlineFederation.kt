@@ -87,6 +87,7 @@ private class OnlinePages(val mode:Int,private val activity:Activity,private val
     var stopped by mutableStateOf(false);private set
     private var job:Job?=null
     private var epoch=0L
+    private val searchSession=java.util.UUID.randomUUID().toString()
     fun load(page:Int=last+1){
         if(busy||page<0)return
         busy=true;stopped=false
@@ -94,7 +95,7 @@ private class OnlinePages(val mode:Int,private val activity:Activity,private val
         job=scope.launch{
             try{
                 val result=lanes.withPermit{
-                    runInterruptible(Dispatchers.IO){AsterionSearchHub.searchForNexus(activity,query,mode,page)}
+                    runInterruptible(Dispatchers.IO){AsterionSearchHub.searchForNexus(activity,query,mode,page,searchSession)}
                 }
                 if(token!=epoch)return@launch
                 check(result.optString("query")==query&&result.optInt("mode")==mode&&result.optInt("page")==page){"Search response belongs to a different request"}
@@ -116,7 +117,7 @@ private class OnlinePages(val mode:Int,private val activity:Activity,private val
                     hits=NexusOnlineFederationPolicy.merge(hits,incoming)
                     val previous=last
                     last=NexusOnlineFederationPolicy.nextPage(last,page,true)
-                    if(last==page||last!=previous)more=if(mode<=2||mode==AsterionSearchHub.MODELS)SearchPageCoverage.hasMore(pages,last) else result.optBoolean("has_more")
+                    if(mode==4||last==page||last!=previous)more=if(mode<=2||mode==AsterionSearchHub.MODELS)SearchPageCoverage.hasMore(pages,last) else result.optBoolean("has_more")
                 }
             }catch(e:CancellationException){throw e}
             catch(e:Exception){if(token==epoch)errors=errors+(page to listOf(e.message?:"Provider search unavailable"))}

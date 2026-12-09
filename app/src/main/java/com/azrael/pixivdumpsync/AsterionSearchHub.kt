@@ -113,7 +113,7 @@ object AsterionSearchHub {
                 videoEvidence=true)
         }
     }
-    private fun search(context:Context,term:String,mode:Int,indexPage:Int=0,pagedCatalog:Boolean=false,saveManualHistory:Boolean=true,externalOnly:Boolean=false):Reply {
+    private fun search(context:Context,term:String,mode:Int,indexPage:Int=0,pagedCatalog:Boolean=false,saveManualHistory:Boolean=true,externalOnly:Boolean=false,session:String?=null):Reply {
         require(!isDirectAddress(term)) { "Open links directly to keep their address out of public searches" }
         val ctx=context.applicationContext
         if(mode==COMICS){
@@ -131,7 +131,7 @@ object AsterionSearchHub {
                 models.routePages.any{it.paged&&it.count>0},models.routePages)
         }
         if(mode>=3){
-            val catalog=if(pagedCatalog)CatalogDiscovery.searchPage(term,mode==3,indexPage)
+            val catalog=if(pagedCatalog)CatalogDiscovery.searchPage(term,mode==3,indexPage,session)
                 else CatalogDiscovery.search(term,mode==3)
             val results=if(mode==3)catalog.hits.filter{
                 (it.kind==CatalogKind.TORRENT || it.kind==CatalogKind.GAME_ARCHIVE ||
@@ -139,7 +139,7 @@ object AsterionSearchHub {
             }else catalog.hits.filter{it.kind==CatalogKind.EPUB}
             return Reply(results.map{Found(it.title,it.url,it.source,it.coverUrl,
                 it.filename,it.details,it.kind.name.lowercase(java.util.Locale.ROOT))},catalog.failures,catalog.successful,
-                catalog.hasMore)
+                catalog.hasMore,catalog.routePages)
         }
         val areas=when(mode){
             1->listOf(VideoSearchArea.PORN)
@@ -316,11 +316,11 @@ object AsterionSearchHub {
     /** Nexus read-only discovery API. Explicit public searches become
      * reusable topic seeds for background discovery. */
     @JvmStatic
-    fun searchForNexus(a:Activity,term:String,mode:Int,page:Int=0):JSONObject {
+    fun searchForNexus(a:Activity,term:String,mode:Int,page:Int=0,session:String?=null):JSONObject {
         val requested=term.trim()
         require(requested.length in 2..180) { "Search query must contain 2–180 characters" }
         require(mode in 0..MODELS && page >= 0) { "Unsupported source search mode/page" }
-        val answer=externalResults(a,search(a,requested,mode,page,pagedCatalog=true,saveManualHistory=false,externalOnly=true))
+        val answer=externalResults(a,search(a,requested,mode,page,pagedCatalog=true,saveManualHistory=false,externalOnly=true,session=session))
         if(Thread.currentThread().isInterrupted)throw InterruptedException("Public search stopped")
         runCatching{
             saveDiscovery(a.applicationContext,requested,mode,answer)

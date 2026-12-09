@@ -458,6 +458,7 @@ private fun NexusUnifiedSearch(
     var openedModule by rememberSaveable{mutableStateOf("ALL")}
     var activeSearch by remember{mutableStateOf<Job?>(null)}
     val generation=remember{AtomicInteger()}
+    val publicSearchInstance=remember{java.util.UUID.randomUUID().toString()}
     DisposableEffect(Unit){onDispose{generation.incrementAndGet();activeSearch?.cancel()}}
     suspend fun providerPage(query:String,mode:Int,page:Int,token:Int){
         if (AdaptiveProviderActions.supports(query)) {
@@ -488,7 +489,7 @@ private fun NexusUnifiedSearch(
                 else if(moreOnline)" · more catalogue pages available" else ""
             return
         }
-        val response=runInterruptible(Dispatchers.IO){AsterionSearchHub.searchForNexus(ctx as Activity,query,mode,page)}
+        val response=runInterruptible(Dispatchers.IO){AsterionSearchHub.searchForNexus(ctx as Activity,query,mode,page,publicSearchInstance+":"+token)}
         if(token!=generation.get())return
         val responded=response.optInt("searched")
         val errors=response.optJSONArray("errors")?:JSONArray()
@@ -551,7 +552,7 @@ private fun NexusUnifiedSearch(
         val added=hits.size-previous
         searchPage=maxOf(searchPage,page)
         if(mode<=2||mode==AsterionSearchHub.MODELS)moreOnline=SearchPageCoverage.hasMore(routePages,searchPage)
-        else if(page==searchPage)moreOnline=response.optBoolean("has_more")
+        else if(mode==4||page==searchPage)moreOnline=response.optBoolean("has_more")
         autoContinue=added>0
         completedQuery=query;completedMode=mode
     }

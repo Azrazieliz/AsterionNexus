@@ -19,7 +19,7 @@ data class CatalogHit(val title:String, val source:String, val url:String,
                       val kind:CatalogKind, val filename:String="", val details:String="",
                       val coverUrl:String="")
 data class CatalogOutcome(val hits:List<CatalogHit>, val failures:List<String>, val searched:Int,
-    val successful:Int=searched,val hasMore:Boolean=false)
+    val successful:Int=searched,val hasMore:Boolean=false,val routePages:List<SearchRoutePage> = emptyList())
 
 object CatalogDiscovery {
     private fun enc(s:String)=URLEncoder.encode(s.trim(),"UTF-8")
@@ -183,6 +183,262 @@ object CatalogDiscovery {
         val count=words.count{t.contains(it)}
         return if(count==0)0 else count*20+(if(t.contains(query.lowercase(Locale.ROOT)))100 else 0)
     }
+
+    /** Actual provider cursors for a single explicit book search. The
+     * request for each logical page is retained: retrying a failed source
+     * neither resets successful sources nor skips its original cursor. */
+    internal data class BookRouteResult(
+        val hits:List<CatalogHit>, val observed:List<String>, val next:String?,
+        val errors:List<String> = emptyList()
+    )
+    internal class BookPages(
+        private val query:String,
+        private val fetch:(String,String)->BookRouteResult
+    ){
+        private data class Route(var cursor:String?="1",var blocked:Int?=null,
+            val seen:MutableSet<String> = linkedSetOf(),val pages:MutableSet<String> = linkedSetOf())
+        private data class LogicalPage(
+            val requests:Map<String,String>,
+            val results:MutableMap<String,BookRouteResult> = linkedMapOf(),
+            val failures:MutableMap<String,List<String>> = linkedMapOf()
+        )
+        private val routes=linkedMapOf("Internet Archive" to Route(),"Project Gutenberg" to Route(),
+            "Standard Ebooks" to Route(),"Wikisource" to Route())
+        private val history=linkedMapOf<Int,LogicalPage>()
+        @Synchronized fun page(number:Int):CatalogOutcome{
+            require(number in 0..1000)
+            val state=history[number]?:run{
+                require(number==history.size){"Search pages must be requested in sequence"}
+                val selected=routes.mapNotNull{(id,r)->r.cursor?.takeIf{r.blocked==null}?.let{id to it}}.toMap()
+                LogicalPage(selected).also{history[number]=it}
+            }
+            val missing=state.requests.filterKeys{it !in state.results||it in state.failures}
+            if(missing.isNotEmpty()){
+                val pool=Executors.newFixedThreadPool(missing.size)
+                val completed=ExecutorCompletionService<Pair<String,Result<BookRouteResult>>>(pool)
+                val pending=missing.keys.toMutableSet()
+                val deadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(32)
+                try{
+                    for((id,cursor) in missing)completed.submit(Callable{id to runCatching{fetch(id,cursor)}})
+                    while(pending.isNotEmpty()){
+                        val remaining=deadline-System.nanoTime()
+                        if(remaining<=0)break
+                        val answer=completed.poll(remaining,TimeUnit.NANOSECONDS)?:break
+                        val (id,result)=answer.get();pending.remove(id)
+                        val route=requireNotNull(routes[id])
+                        val requested=requireNotNull(missing[id])
+                        result.onSuccess{value->
+                            val fingerprint=SearchRoutePage.observed(id,value.next!=null,value.observed).fingerprint
+                            val problems=value.errors.toMutableList()
+                            if(value.next!=null&&(value.next==requested||value.next in route.seen||
+                                fingerprint in route.pages))problems+="Repeated provider continuation; coverage incomplete"
+                            val previous=state.results[id]
+                            // Preserve valid detail resolutions from partial
+                            // responses, while refusing to advance the source
+                            // until all listed rows have been accounted for.
+                            state.results[id]=value.copy(hits=mergeBookHits(previous?.hits.orEmpty()+value.hits,query))
+                            if(problems.isEmpty()){
+                                state.failures.remove(id)
+                                route.seen.add(requested);route.pages.add(fingerprint)
+                                route.cursor=value.next;route.blocked=null
+                            }else{
+                                state.failures[id]=problems;route.blocked=number
+                            }
+                        }.onFailure{error->
+                            state.failures[id]=listOf((error.message?:error.javaClass.simpleName).take(240))
+                            route.blocked=number
+                        }
+                    }
+                    for(id in pending){
+                        state.failures[id]=listOf("Catalogue deadline exceeded")
+                        routes.getValue(id).blocked=number
+                    }
+                }finally{pool.shutdownNow()}
+            }
+            val errors=state.failures.flatMap{(id,messages)->messages.map{"$id: $it"}}
+            val observed=state.results.map{(id,result)->
+                SearchRoutePage.observed(id,result.next!=null&&id !in state.failures,result.observed,id)
+            }
+            return CatalogOutcome(mergeBookHits(state.results.values.flatMap{it.hits},query),errors,
+                state.requests.size,state.results.size,routes.values.any{it.cursor!=null&&it.blocked==null},observed)
+        }
+    }
+    private fun mergeBookHits(hits:List<CatalogHit>,query:String):List<CatalogHit> = hits
+        .filter{it.kind==CatalogKind.EPUB&&SearchExactness.matches(query,it.title+" "+it.details)}
+        .distinctBy{SearchRanking.canonicalKey(it.url)}
+        .sortedWith(compareByDescending<CatalogHit>{relevance(query,it.title+" "+it.details)}.thenBy{it.source})
+
+    private fun numericCursor(cursor:String):Int = cursor.toInt().also{require(it>=1)}
+    private fun queryParams(uri:URI):Map<String,String> {
+        val pairs=uri.rawQuery.orEmpty().split('&').filter{it.isNotEmpty()}.map{
+            java.net.URLDecoder.decode(it.substringBefore('='),"UTF-8") to
+                java.net.URLDecoder.decode(it.substringAfter('=',""),"UTF-8")
+        }
+        require(pairs.map{it.first}.distinct().size==pairs.size){"Ambiguous provider cursor"}
+        return pairs.toMap()
+    }
+    /** Accept actual next-link evidence, but reconstruct the next request
+     * from the original query and known host. Never forward a provider-
+     * supplied arbitrary address or an unrelated query. */
+    internal fun nextBookPage(raw:String,host:String,path:String,queryKey:String,query:String,current:Int):String?{
+        if(raw.isBlank()||raw=="null")return null
+        val uri=URI(raw)
+        require(uri.scheme=="https"&&uri.host==host&&uri.path.trimEnd('/')==path.trimEnd('/')&&
+            uri.userInfo==null&&uri.port in setOf(-1,443)&&uri.fragment==null){"Invalid provider continuation address"}
+        val params=queryParams(uri)
+        require(params[queryKey]==query){"Provider continuation changed the query"}
+        val next=params["page"]?.toIntOrNull()?:error("Provider continuation lacks page number")
+        require(next>current){"Provider continuation did not advance"}
+        return next.toString()
+    }
+
+    private fun gutenbergPage(query:String,cursor:String):BookRouteResult{
+        val page=numericCursor(cursor)
+        val address="https://gutendex.com/books/?mime_type=application%2Fepub&search="+enc(query)+"&page="+page
+        val payload=get(address);val doc=JSONObject(payload)
+        val rows=doc.getJSONArray("results")
+        val ids=(0 until rows.length()).map{rows.getJSONObject(it).getInt("id")}
+        require(ids.all{it>0}&&ids.distinct().size==ids.size){"Invalid Gutenberg catalogue identities"}
+        val next=nextBookPage(if(doc.isNull("next"))"" else doc.optString("next"),
+            "gutendex.com","/books/","search",query,page)
+        return BookRouteResult(gutendex(payload),ids.map{"https://gutendex.com/books/$it"},next)
+    }
+
+    private fun wikiPage(query:String,cursor:String):BookRouteResult{
+        // The continuation token and offset come from the API, rather than
+        // guessing that a filtered response contains no further results.
+        val continuation=if(cursor=="1")null else JSONObject(cursor)
+        val offset=continuation?.getInt("psoffset")?:0
+        require(offset>=0)
+        val base="https://en.wikisource.org/w/api.php?action=query&list=prefixsearch"+
+            "&pssearch="+enc(query)+"&psnamespace=0&pslimit=30&format=json"
+        val address=if(continuation==null)base else base+"&psoffset="+offset+
+            "&continue="+enc(continuation.getString("continue"))
+        val doc=JSONObject(get(address))
+        if(doc.has("error"))error("Wikisource: "+doc.getJSONObject("error").optString("code","API error"))
+        val rows=doc.getJSONObject("query").getJSONArray("prefixsearch")
+        val hits=ArrayList<CatalogHit>();val observed=ArrayList<String>()
+        for(i in 0 until rows.length()){
+            val row=rows.getJSONObject(i);val id=row.getLong("pageid")
+            require(id>0);observed+="https://en.wikisource.org/?curid=$id"
+            val title=row.optString("title").trim()
+            if(title.isBlank()||title.contains("/")||title.startsWith("Index:"))continue
+            val export="https://ws-export.wmcloud.org/?lang=en&format=epub&page="+enc(title)
+            hits+=CatalogHit(title,"Wikisource",export,CatalogKind.EPUB,safeFilename(title,"epub"),"Wikimedia WS Export · EPUB")
+        }
+        val next=doc.optJSONObject("continue")?.let{
+            val n=it.getInt("psoffset");val token=it.getString("continue")
+            require(n>offset&&token.length<=4096){"Invalid Wikisource continuation"}
+            JSONObject().put("psoffset",n).put("continue",token).toString()
+        }
+        return BookRouteResult(hits,observed,next)
+    }
+
+    /** Resolve every admitted listing row, preserving successful detail
+     * resolutions and returning explicit failures for unresolved rows. */
+    private fun <T> resolveDetails(items:List<T>,label:(T)->String,load:(T)->List<CatalogHit>):Pair<List<CatalogHit>,List<String>>{
+        if(items.isEmpty())return emptyList<CatalogHit>() to emptyList()
+        val pool=Executors.newFixedThreadPool(minOf(4,items.size))
+        val work=ExecutorCompletionService<Pair<Int,Result<List<CatalogHit>>>>(pool)
+        val pending=items.indices.toMutableSet()
+        val hits=ArrayList<CatalogHit>();val errors=ArrayList<String>()
+        val deadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(18)
+        try{
+            items.forEachIndexed{i,item->work.submit(Callable{i to runCatching{load(item)}})}
+            while(pending.isNotEmpty()){
+                val remaining=deadline-System.nanoTime();if(remaining<=0)break
+                val completed=work.poll(remaining,TimeUnit.NANOSECONDS)?:break
+                val (i,result)=completed.get();pending.remove(i)
+                result.onSuccess{hits+=it}.onFailure{errors+=label(items[i])+": "+(it.message?:it.javaClass.simpleName).take(150)}
+            }
+            pending.forEach{errors+=label(items[it])+": detail resolution exceeded deadline"}
+        }finally{pool.shutdownNow()}
+        return hits to errors
+    }
+
+    private fun standardPage(query:String,cursor:String):BookRouteResult{
+        val page=numericCursor(cursor)
+        val address="https://standardebooks.org/ebooks?per-page=8&query="+enc(query)+"&page="+page
+        val doc=Jsoup.parse(get(address),address)
+        data class Listing(val url:String,val title:String,val author:String)
+        val rows=doc.select("ol.ebooks-list li[typeof=schema:Book]").mapNotNull{book->
+            val url=book.selectFirst("a[property=schema:url]")?.absUrl("href").orEmpty()
+            val uri=runCatching{URI(url)}.getOrNull()
+            if(uri?.scheme!="https"||uri.host!="standardebooks.org"||!uri.path.startsWith("/ebooks/")||
+                uri.userInfo!=null||uri.port !in setOf(-1,443))return@mapNotNull null
+            val title=book.selectFirst("[property=schema:name]")?.text()?.trim().orEmpty()
+                .ifBlank{book.selectFirst("h3,h4")?.text()?.trim().orEmpty()}
+            if(title.isBlank())return@mapNotNull null
+            Listing(url,title,book.selectFirst("[property=schema:author]")?.text().orEmpty())
+        }.distinctBy{it.url}
+        require(rows.isNotEmpty()||doc.selectFirst("ol.ebooks-list,nav.pagination")!=null||
+            doc.text().contains("No ebooks",ignoreCase=true)){"Standard Ebooks catalogue structure unavailable"}
+        val (hits,errors)=resolveDetails(rows,{it.title}){row->
+            val detail=Jsoup.parse(get(row.url),row.url)
+            val direct=detail.select("a.epub[href$=.epub]").map{it.absUrl("href")}
+                .firstOrNull{it.startsWith("https://standardebooks.org/ebooks/")&&
+                    !it.contains("_advanced.epub")&&!it.contains(".kepub.epub")}
+            if(direct==null)error("No eligible EPUB link in edition response")
+            listOf(CatalogHit(row.title,"Standard Ebooks",direct,CatalogKind.EPUB,safeFilename(row.title,"epub"),row.author))
+        }
+        val raw=doc.selectFirst("nav.pagination a[rel=next][href]")?.absUrl("href").orEmpty()
+        val next=nextBookPage(raw,"standardebooks.org","/ebooks","query",query,page)
+        return BookRouteResult(hits,rows.map{it.url},next,errors)
+    }
+
+    private fun archivePage(query:String,cursor:String):BookRouteResult{
+        val page=numericCursor(cursor);val size=8
+        val title=query.replace(Regex("[^\\p{L}\\p{N}\\s-]")," ").replace(Regex("\\s+")," ").trim()
+        require(title.length>=2){"Title cannot be searched by this catalogue"}
+        val q="title:("+title+") AND mediatype:texts"
+        val address="https://archive.org/advancedsearch.php?q="+enc(q)+
+            "&output=json&rows="+size+"&page="+page+"&sort%5B%5D=identifier%20asc&fl%5B%5D=identifier&fl%5B%5D=title"
+        val payload=get(address);val doc=JSONObject(payload).getJSONObject("response")
+        val count=doc.getLong("numFound");val raw=doc.getJSONArray("docs")
+        val entries=archiveSearch(payload)
+        require(entries.size==raw.length()){"Internet Archive returned malformed or unsupported record identities"}
+        val (hits,errors)=resolveDetails(entries,{it.first}){(id,name)->
+            archiveFiles(get("https://archive.org/metadata/"+id),id,name,false)
+        }
+        val more=page.toLong()*size<count
+        val problems=errors.toMutableList()
+        // Advanced Search's sorted pagination is limited to 10,000 rows.
+        // Do not label the remaining range as exhausted.
+        if(more&&page.toLong()*size>=10000L)problems+="Provider advanced-search limit reached; refine query"
+        val next=if(more&&page.toLong()*size<10000L)(page+1).toString()else null
+        return BookRouteResult(hits,entries.map{"https://archive.org/details/"+it.first},next,problems)
+    }
+
+    private fun bookPages(query:String)=BookPages(query){id,cursor->
+        when(id){
+            "Internet Archive"->archivePage(query,cursor)
+            "Project Gutenberg"->gutenbergPage(query,cursor)
+            "Standard Ebooks"->standardPage(query,cursor)
+            "Wikisource"->wikiPage(query,cursor)
+            else->error("Unknown book catalogue route")
+        }
+    }
+    private data class BookSession(val pages:BookPages,var used:Long)
+    private val bookLock=Any()
+    private val bookSessions=LinkedHashMap<Triple<String,String,Boolean>,BookSession>(8,.75f,true)
+    private fun searchBooks(query:String,page:Int,session:String?):CatalogOutcome{
+        val title=query.trim()
+        require(title.length in 2..150&&page in 0..1000)
+        val key=Triple(title,session.orEmpty(),false)
+        val now=System.nanoTime()
+        val selected=synchronized(bookLock){
+            bookSessions.entries.removeAll{now-it.value.used>=TimeUnit.MINUTES.toNanos(10)}
+            val existing=bookSessions[key]
+            if(existing!=null){
+                existing.used=now;existing
+            }else if(page==0){
+                BookSession(bookPages(title),now).also{bookSessions[key]=it
+                    while(bookSessions.size>8)bookSessions.remove(bookSessions.keys.first())}
+            }else null
+        }?:return CatalogOutcome(emptyList(),listOf("Provider search session expired. Refresh the first page."),0,0)
+        return selected.pages.page(page)
+    }
+
     private data class Snapshot(val outcome:CatalogOutcome,val created:Long)
     private val pageLock=Any()
     private val pageSnapshots=LinkedHashMap<Pair<String,Boolean>,Snapshot>(8,.75f,true)
@@ -199,8 +455,9 @@ object CatalogDiscovery {
     /** Stable pagination over the actual bounded provider snapshot. Providers
      * that only expose a single search response are never queried repeatedly
      * under a fake next-page parameter. An expired snapshot must be refreshed. */
-    fun searchPage(query:String,games:Boolean,page:Int):CatalogOutcome{
+    fun searchPage(query:String,games:Boolean,page:Int,session:String?=null):CatalogOutcome{
         require(page in 0..1000)
+        if(!games)return searchBooks(query,page,session)
         val key=query.trim() to games
         val now=System.nanoTime()
         val outcome=if(page==0){
@@ -225,61 +482,6 @@ object CatalogDiscovery {
             val report=MultiTorrentSearch.searchDetailed(title)
             return CatalogOutcome(report.hits,report.failures,report.searched,report.successful)
         }
-        val providers: List<Pair<String, () -> List<CatalogHit>>> =
-            listOf("Internet Archive" to {searchArchive(title,false)},
-                "Project Gutenberg" to {searchGutenberg(title)},
-                "Standard Ebooks" to {searchStandardEbooks(title)},
-                "Wikisource" to {searchWikisource(title)})
-        val pool=Executors.newFixedThreadPool(providers.size)
-        val work=ExecutorCompletionService<Pair<List<CatalogHit>,String?>>(pool)
-        val outstanding=linkedMapOf<java.util.concurrent.Future<Pair<List<CatalogHit>,String?>>,String>()
-        val all=ArrayList<CatalogHit>()
-        val failures=ArrayList<String>()
-        var completed=0
-        var successful=0
-        // One deadline across every publisher, not 50 seconds multiplied
-        // by the number of results still outstanding. Preserve every fast
-        // completed provider result even when a different source hangs.
-        val deadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(32)
-        try {
-            for((name,fn) in providers){
-                val future=work.submit(Callable{
-                    try{fn() to null}
-                    catch(e:Exception){emptyList<CatalogHit>() to (name+": "+(e.message?:e.javaClass.simpleName))}
-                })
-                outstanding[future]=name
-            }
-            fun consume(future:java.util.concurrent.Future<Pair<List<CatalogHit>,String?>>){
-                val name=outstanding.remove(future)?:return
-                completed++
-                try{
-                    val (hits,error)=future.get()
-                    all+=hits
-                    if(error!=null)failures+=error else successful++
-                }catch(interrupted:InterruptedException){throw interrupted}
-                catch(error:Exception){failures+=name+": "+(error.cause?.message?:error.message?:error.javaClass.simpleName)}
-            }
-            while(completed<providers.size){
-                val remaining=deadline-System.nanoTime()
-                if(remaining<=0L)break
-                val future=work.poll(remaining,TimeUnit.NANOSECONDS)?:break
-                consume(future)
-            }
-            for(future in outstanding.keys.toList()){
-                if(future.isDone&&!future.isCancelled)consume(future)
-            }
-            outstanding.forEach{(future,name)->
-                failures+=name+": catalogue deadline exceeded"
-                future.cancel(true)
-            }
-        }finally{pool.shutdownNow()}
-        val results=all.filter{if(games)it.kind==CatalogKind.TORRENT else
-            it.kind==CatalogKind.EPUB}
-            .filter{SearchExactness.matches(title,it.title+" "+(if(games)"" else it.details))}
-            .filter{!games || !GameTorrentPolicy.clearlyNonGameTitle(it.title)}
-            .distinctBy{if(it.url.startsWith("magnet:?"))it.url.substringAfter("urn:btih:").substringBefore("&").uppercase() else SearchRanking.canonicalKey(it.url)}
-            .sortedWith(compareByDescending<CatalogHit>{relevance(title,it.title+" "+(if(games)"" else it.details))}
-                .thenBy{it.source}).take(100)
-        return CatalogOutcome(results,failures,completed,successful)
+        return bookPages(title).page(0)
     }
 }
