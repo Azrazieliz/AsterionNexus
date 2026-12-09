@@ -3,12 +3,12 @@
   "recorded_date": "2026-12-09",
   "branch": "work/nexus-production-correction-20261206",
   "starting_checkpoint": "7b8e30bccc38824171794af904583e063e34c8f7",
-  "code_candidate": "e4d0233090f5b21aa08c78088df93dd2a2493b49",
+  "code_candidate": "a18f0478afef68e101bd8c1a0d39b7832273584e",
   "release_ready": false,
   "completion": false,
   "owner_accepted": false,
   "authority": "Asterion_Nexus_Complete_Corrective_Roadmap.md; newest explicit owner directive controls",
-  "status_note": "Continued connected standalone source implementation: exact multi-interval episode assembly, unified cloud/registered fallback, local predictable comic lettering restoration, and individual translation checkpoint recovery. Source closure, final runtime integration, compilation, physical validation and owner acceptance remain open. No execution under the source-only hold.",
+  "status_note": "Continued native interoperability and connected standalone/UI source implementation. Registered original verification, separated same-APK runtime output authority, explicit E09 research and independently signed reference review host routes, episode variant review and translation job recovery implemented in source. Provisional runtime pin advanced to matching APIs; final specialist integration, native K07 authority migration, other unresolved native session boundaries, standalone qualification and physical acceptance remain open. No execution under source-only hold.",
   "source_registers": [
     {
       "path": "docs/nexus-execution-evidence-20261202.json",
@@ -15106,5 +15106,80 @@
       "deployment": false
     },
     "reconciliation_limit": "All 370 original requirements and 170 historical corrective records retained. This is further source implementation, not a complete fresh audit or a claim that all standalone/interoperability obligations are resolved. Existing source-only hold and owner exclusions unchanged."
+  },
+  "continuation_native_standalone_ui_20261209": {
+    "status": "partial-source-implemented-not-qualified",
+    "starting_live_head": "12c48a8df6140a7e9b0592bc848286a764767023",
+    "code_head": "a18f0478afef68e101bd8c1a0d39b7832273584e",
+    "wp09_observed": "8d7766e11062f067a7d8e5be5a0714dbaec96eb7",
+    "runtime_pin": "8d7766e11062f067a7d8e5be5a0714dbaec96eb7",
+    "final_runtime_pin": false,
+    "upstream_commits": [
+      {
+        "sha": "0e1ec7d11d1dd41f61bb8a91a088574e4b588918",
+        "scope": "registered observation historical proof and combined-app asset provider authority"
+      },
+      {
+        "sha": "7f8c5b085b676662d48b966685019bbbe294f5d5",
+        "scope": "embedded E09 exact research authorization/opening and calibration binding"
+      },
+      {
+        "sha": "b8080fb48afd7ebccad96f7cd4744bb462fe9899",
+        "scope": "source lineage and live research authorization check"
+      },
+      {
+        "sha": "8d7766e11062f067a7d8e5be5a0714dbaec96eb7",
+        "scope": "independent native reference pane and contract"
+      }
+    ],
+    "nexus_commits": [
+      {
+        "sha": "9170e5f0e41b2b44ed9c363cd896c93a56cde6d7",
+        "scope": "research source authority, registered source preparation, provider separation, comic and episode corrections"
+      },
+      {
+        "sha": "097c7e445404c91dfd5b60c24f0fbcf3f9b5e079",
+        "scope": "native E09 host opening and research UI, separate signing keys, calibration sinks"
+      },
+      {
+        "sha": "b519e9aa35cee31ffd507b201fd2a8fbf1820846",
+        "scope": "live researchCheck and bounded inputs"
+      },
+      {
+        "sha": "0db2b6c93f23c67e232d97b38a7e55d7c2f63878",
+        "scope": "independently signed native portrait reference review"
+      },
+      {
+        "sha": "d47b100135ba40f6e3c11e5fd905f6f5da8c0fe1",
+        "scope": "bounded cancellable episode variants and complete cut evidence; translation job generations"
+      },
+      {
+        "sha": "a18f0478afef68e101bd8c1a0d39b7832273584e",
+        "scope": "provisional runtime dependency alignment, system insets, bounded reviewer material and regression sources"
+      }
+    ],
+    "nxp": {
+      "NXP01": "Source candidate paired to exact WP09 revision; preserve distinct Control and runtime provider authorities. Final WP09 merge and complete build not qualified.",
+      "NXP02": "Registered historical SHA observation versus actual verified receipt distinguished; source locations are not work groups. Remaining full inherited child-library/mutable URI coverage and operational corpus qualification open.",
+      "NXP03": "Existing archive staging and audit retained; complete installed population, ratings/evidence reconciliation, exclusive legacy writer transfer, native activation and rollback remain open. No freeze or migration performed.",
+      "NXP04": "Same-APK explicit research and separate construction source rights, exact retained snapshot recovery, native E09 and independent reference UI and separated calibration evidence sinks connected. Actual research/adjudication/calibration, committed revision recovery and consumer qualification open.",
+      "NXP05": "Previously adopted phone-native licensed build path retained; execution and final native dependency closure pending.",
+      "NXP06": "Prior CPU/Vulkan/QNN/FastRPC source configuration retained; real on-device qualification pending.",
+      "NXP07": "Prior resources/thermal/lifecycle policy retained; live resource qualification pending."
+    },
+    "standalone": "Existing episode assembly extended to up to 100-episode visual variant review, explicit owner decisions and retained witnesses; uncertain cross-encode matches are not automatic semantic cuts. Cancellable progress and bounded plan read, replacement job generations. General montage hidden within automatic assembly only; no new general-purpose editing or MMD.",
+    "ui": "Registered inventory preparation and embedded research/reference screens connected; safe system inset handling and cancellable episode review. Physical navigation/layout acceptance still open.",
+    "validation": {
+      "source_commits_verified": true,
+      "builds": 0,
+      "tests_executed": 0,
+      "remote_ci_started": false,
+      "device_operations": false,
+      "acquisition": false,
+      "training": false,
+      "migration": false,
+      "owner_acceptance": false
+    },
+    "reconciliation_limit": "Historical 370 requirements and 170 source records retained unchanged. Authoritative owner scope controls applicability; no invented general-purpose functions, no closure claim. WP09 issue #2 update 7567222174."
   }
 }
