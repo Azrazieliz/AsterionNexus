@@ -39,6 +39,8 @@ object NexusCorpusInteropSimulation{
         val c=instrumentation.targetContext
         registryInventoryRevision(c.cacheDir)
         status("NEXUS_REGISTRY_INVENTORY_DELTA_OK")
+        proofRevision(c.cacheDir)
+        status("NEXUS_CORPUS_PROOF_FRONTIER_OK")
         // Replacing an edge at the same timestamp and population used to
         // reuse a completed audit. Check legacy reads and the writer epoch.
         val relationFile=java.io.File.createTempFile("corpus-relation-", ".sqlite",c.cacheDir)
@@ -177,4 +179,47 @@ object NexusCorpusInteropSimulation{
             }
         }finally{android.database.sqlite.SQLiteDatabase.deleteDatabase(f)}
     }
+    private fun proofRevision(dir:java.io.File){
+        val f=java.io.File.createTempFile("corpus-proof-", ".sqlite",dir)
+        try{
+            android.database.sqlite.SQLiteDatabase.openOrCreateDatabase(f,null).use{db->
+                db.execSQL("CREATE TABLE device_content_proofs(tree_uri TEXT,document_id TEXT,sha256 TEXT,PRIMARY KEY(tree_uri,document_id))")
+                db.execSQL("CREATE TABLE remote_content_proofs(account TEXT,fs_id INTEGER,sha256 TEXT,PRIMARY KEY(account,fs_id))")
+                db.execSQL("CREATE TABLE remote_locations(account TEXT,fs_id INTEGER,sha256 TEXT,PRIMARY KEY(account,fs_id))")
+                for(table in listOf("local_evictions","locations","originals","publication_staging"))
+                    db.execSQL("CREATE TABLE "+table+"(sha256 TEXT PRIMARY KEY)")
+                check(NexusCorpusProofRevision.stamp(db)=="untracked")
+                NexusCorpusProofRevision.install(db)
+                val before=NexusCorpusProofRevision.stamp(db)
+                check(NexusCorpusProofRevision.tracked(before))
+                db.execSQL("INSERT INTO device_content_proofs VALUES('tree-a','same-id','a')")
+                db.execSQL("INSERT OR REPLACE INTO device_content_proofs VALUES('tree-a','same-id','b')")
+                db.execSQL("INSERT INTO device_content_proofs VALUES('tree-b','same-id','b')")
+                db.execSQL("INSERT OR IGNORE INTO remote_locations VALUES('account-a',31,'a')")
+                db.execSQL("INSERT OR REPLACE INTO remote_content_proofs VALUES('account-a',31,'a')")
+                db.execSQL("UPDATE remote_locations SET account='account-b',sha256='b' WHERE account='account-a'")
+                db.execSQL("INSERT INTO local_evictions VALUES('c')")
+                val after=NexusCorpusProofRevision.stamp(db)
+                fun keys(kind:String,scope:String):List<String>{
+                    return NexusCorpusProofRevision.changed(db,kind,scope,before.substringAfter(':').toLong(),after.substringAfter(':').toLong(),"",100).use{r->
+                        buildList{while(r.moveToNext())add(r.getString(0))}
+                    }
+                }
+                check(keys("device-tree","tree-a")==listOf("same-id"))
+                check(keys("device-tree","tree-b")==listOf("same-id"))
+                check(keys("device-tree","tree-c").isEmpty())
+                check(keys("terabox","account-a")==listOf("31"))
+                check(keys("terabox","account-b")==listOf("31"))
+                check(keys("registry-all","")==listOf("a","b","c"))
+                db.beginTransaction()
+                try{db.execSQL("DELETE FROM device_content_proofs")}finally{db.endTransaction()}
+                check(NexusCorpusProofRevision.stamp(db)==after)
+                db.execSQL("DELETE FROM remote_content_proofs WHERE account='account-a'")
+                check(NexusCorpusProofRevision.stamp(db)!=after)
+                NexusCorpusProofRevision.install(db)
+                check(NexusCorpusProofRevision.tracked(NexusCorpusProofRevision.stamp(db)))
+            }
+        }finally{android.database.sqlite.SQLiteDatabase.deleteDatabase(f)}
+    }
+
 }

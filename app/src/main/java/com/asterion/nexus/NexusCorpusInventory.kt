@@ -32,7 +32,7 @@ internal object NexusCorpusInventory{
     private const val MAX_JOURNALS=64
     private const val PROVIDER_PAGE=100
     private val worker=AtomicBoolean(false)
-    private class Journal(c:Context):SQLiteOpenHelper(c,"nexus_corpus_inventory_v1.sqlite",null,9){
+    private class Journal(c:Context):SQLiteOpenHelper(c,"nexus_corpus_inventory_v1.sqlite",null,10){
         override fun onConfigure(db:SQLiteDatabase){db.setForeignKeyConstraintsEnabled(true)}
         override fun onCreate(db:SQLiteDatabase){
             db.execSQL("CREATE TABLE inventory(id TEXT PRIMARY KEY,pkg TEXT NOT NULL,signer TEXT NOT NULL,collection_id TEXT NOT NULL,purpose TEXT NOT NULL,operation_key TEXT NOT NULL,secret TEXT NOT NULL,created INTEGER NOT NULL,expires INTEGER NOT NULL,state TEXT NOT NULL,error TEXT NOT NULL DEFAULT '',next_ordinal INTEGER NOT NULL DEFAULT 0,UNIQUE(pkg,signer,operation_key))")
@@ -41,6 +41,7 @@ internal object NexusCorpusInventory{
             db.execSQL("CREATE TABLE inventory_entries(inventory_id TEXT NOT NULL REFERENCES inventory(id) ON DELETE CASCADE,ordinal INTEGER NOT NULL,asset_id TEXT NOT NULL,fs_id INTEGER NOT NULL,path TEXT NOT NULL,bytes INTEGER NOT NULL,md5 TEXT NOT NULL,mime TEXT NOT NULL,revision TEXT NOT NULL,display_name TEXT NOT NULL DEFAULT '',modified INTEGER NOT NULL DEFAULT -1,registered_donor TEXT NOT NULL DEFAULT '',PRIMARY KEY(inventory_id,ordinal),UNIQUE(inventory_id,asset_id),UNIQUE(inventory_id,path))")
             db.execSQL("CREATE TABLE verification(id TEXT PRIMARY KEY,inventory_id TEXT NOT NULL REFERENCES inventory(id) ON DELETE CASCADE,ordinal INTEGER NOT NULL,state TEXT NOT NULL,sha TEXT,error TEXT NOT NULL DEFAULT '',updated INTEGER NOT NULL,UNIQUE(inventory_id,ordinal),FOREIGN KEY(inventory_id,ordinal) REFERENCES inventory_entries(inventory_id,ordinal) ON DELETE CASCADE)")
             db.execSQL("CREATE INDEX verification_work ON verification(state,updated)")
+            db.execSQL("CREATE INDEX inventory_entries_fs_id ON inventory_entries(inventory_id,fs_id)")
             createFacts(db)
             createCapture(db)
             createFactProgress(db)
@@ -55,7 +56,7 @@ internal object NexusCorpusInventory{
             db.execSQL("CREATE TABLE fact_failures(inventory_id TEXT PRIMARY KEY REFERENCES inventory(id) ON DELETE CASCADE,attempts INTEGER NOT NULL,retry_at INTEGER NOT NULL,error TEXT NOT NULL)")
         }
         private fun createFactProgress(db:SQLiteDatabase){
-            db.execSQL("CREATE TABLE fact_progress(inventory_id TEXT PRIMARY KEY REFERENCES inventory(id) ON DELETE CASCADE,next_ordinal INTEGER NOT NULL DEFAULT 0,applied_evidence TEXT NOT NULL,target_evidence TEXT NOT NULL DEFAULT '',after_asset TEXT NOT NULL DEFAULT '')")
+            db.execSQL("CREATE TABLE fact_progress(inventory_id TEXT PRIMARY KEY REFERENCES inventory(id) ON DELETE CASCADE,next_ordinal INTEGER NOT NULL DEFAULT 0,applied_evidence TEXT NOT NULL,target_evidence TEXT NOT NULL DEFAULT '',after_asset TEXT NOT NULL DEFAULT '',applied_proof TEXT NOT NULL DEFAULT '',target_proof TEXT NOT NULL DEFAULT '',after_proof TEXT NOT NULL DEFAULT '')")
             db.execSQL("CREATE TABLE fact_dirty(inventory_id TEXT NOT NULL,ordinal INTEGER NOT NULL,PRIMARY KEY(inventory_id,ordinal),FOREIGN KEY(inventory_id,ordinal) REFERENCES inventory_entries(inventory_id,ordinal) ON DELETE CASCADE)")
             db.execSQL("""CREATE TRIGGER fact_verify_change AFTER UPDATE OF state,sha ON verification
                 WHEN NEW.state<>OLD.state OR COALESCE(NEW.sha,'')<>COALESCE(OLD.sha,'')
@@ -69,7 +70,7 @@ internal object NexusCorpusInventory{
             db.execSQL("CREATE INDEX inventory_facts_sha ON inventory_facts(inventory_id,sha)")
         }
         override fun onUpgrade(db:SQLiteDatabase,oldVersion:Int,newVersion:Int){
-            check(oldVersion in 1..8&&newVersion==9)
+            check(oldVersion in 1..9&&newVersion==10)
             if(oldVersion<3){
             if(oldVersion<2){
                 db.execSQL("ALTER TABLE inventory_entries ADD COLUMN display_name TEXT NOT NULL DEFAULT ''")
@@ -86,6 +87,12 @@ internal object NexusCorpusInventory{
             if(oldVersion<7)createFactFailures(db)
             if(oldVersion<8)createDelta(db)
             if(oldVersion<9)db.execSQL("ALTER TABLE inventory_entries ADD COLUMN registered_donor TEXT NOT NULL DEFAULT ''")
+            if(oldVersion in 6..9){
+                db.execSQL("ALTER TABLE fact_progress ADD COLUMN applied_proof TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE fact_progress ADD COLUMN target_proof TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE fact_progress ADD COLUMN after_proof TEXT NOT NULL DEFAULT ''")
+            }
+            db.execSQL("CREATE INDEX IF NOT EXISTS inventory_entries_fs_id ON inventory_entries(inventory_id,fs_id)")
         }
     }
     private data class Inventory(val id:String,val pkg:String,val signer:String,val collection:String,val purpose:String,
@@ -472,16 +479,44 @@ internal object NexusCorpusInventory{
         return true
     }
 
-    private data class FactProgress(val next:Long,val applied:String,val target:String,val after:String)
+    private data class FactProgress(val next:Long,val applied:String,val target:String,val after:String,
+                                    val appliedProof:String,val targetProof:String,val afterProof:String)
     private fun factProgress(db:SQLiteDatabase,id:String):FactProgress?=
-        db.rawQuery("SELECT next_ordinal,applied_evidence,target_evidence,after_asset FROM fact_progress WHERE inventory_id=?",arrayOf(id)).use{
-            if(it.moveToFirst())FactProgress(it.getLong(0),it.getString(1),it.getString(2),it.getString(3))else null
+        db.rawQuery("SELECT next_ordinal,applied_evidence,target_evidence,after_asset,applied_proof,target_proof,after_proof FROM fact_progress WHERE inventory_id=?",arrayOf(id)).use{
+            if(it.moveToFirst())FactProgress(it.getLong(0),it.getString(1),it.getString(2),it.getString(3),it.getString(4),it.getString(5),it.getString(6))else null
         }
+    private fun proofRevision(c:Context):String=NexusRegistry(c).corpusReadDatabase().use{NexusCorpusProofRevision.stamp(it)}
+    private fun proofReset(previous:String,current:String):Boolean {
+        if(previous==current)return false
+        return !NexusCorpusProofRevision.tracked(previous)||!NexusCorpusProofRevision.tracked(current)||
+            stampEpoch(previous)!=stampEpoch(current)||stampRevision(previous)>stampRevision(current)
+    }
+    /** Stage only matching observed locations. Retained proof changes are
+     * independent of verification attempts in this particular inventory. */
+    private fun queueProofChanges(db:SQLiteDatabase,reg:SQLiteDatabase,s:NexusCorpusConsent.Scope,
+                                  i:Inventory,state:FactProgress,current:String){
+        val target=state.targetProof.ifEmpty{current}
+        val key=when(s.kind){"device-tree"->s.root;"terabox"->s.account;else->""}
+        val changed=ArrayList<String>()
+        NexusCorpusProofRevision.changed(reg,s.kind,key,stampRevision(state.appliedProof),stampRevision(target),state.afterProof,PROVIDER_PAGE).use{
+            while(it.moveToNext())changed.add(it.getString(0))
+        }
+        for(value in changed){
+            when(s.kind){
+                "device-tree"->db.execSQL("INSERT OR IGNORE INTO fact_dirty SELECT inventory_id,ordinal FROM inventory_entries WHERE inventory_id=? AND path=?",arrayOf(i.id,value))
+                "terabox"->db.execSQL("INSERT OR IGNORE INTO fact_dirty SELECT inventory_id,ordinal FROM inventory_entries WHERE inventory_id=? AND fs_id=?",arrayOf(i.id,value.toLong()))
+                "registry-all"->db.execSQL("INSERT OR IGNORE INTO fact_dirty SELECT inventory_id,ordinal FROM inventory_facts WHERE inventory_id=? AND sha=?",arrayOf(i.id,value))
+            }
+        }
+        if(changed.size<PROVIDER_PAGE)
+            db.execSQL("UPDATE fact_progress SET applied_proof=?,target_proof='',after_proof='' WHERE inventory_id=?",arrayOf(target,i.id))
+        else db.execSQL("UPDATE fact_progress SET target_proof=?,after_proof=? WHERE inventory_id=?",arrayOf(target,changed.last(),i.id))
+    }
     private fun stampEpoch(stamp:String)=stamp.substringBefore(':')
     private fun stampRevision(stamp:String)=stamp.substringAfter(':',"-1").toLong()
-    private fun factPending(db:SQLiteDatabase,i:Inventory,evidence:String):Boolean{
+    private fun factPending(db:SQLiteDatabase,i:Inventory,evidence:String,proof:String):Boolean{
         val state=factProgress(db,i.id)?:return true
-        return state.next<i.count||state.applied!=evidence||state.target.isNotEmpty()||
+        return state.next<i.count||state.applied!=evidence||state.target.isNotEmpty()||state.appliedProof!=proof||state.targetProof.isNotEmpty()||
             db.rawQuery("SELECT 1 FROM fact_dirty WHERE inventory_id=? LIMIT 1",arrayOf(i.id)).use{it.moveToFirst()}
     }
     private fun factEntry(db:SQLiteDatabase,id:String,asset:String):Entry?=
@@ -516,7 +551,7 @@ internal object NexusCorpusInventory{
                 when{
                     item==null||item.length!=e.bytes||NexusRegistry.canonicalComicMime(item.displayName,item.mime)!=e.mime->"source-changed"
                     registry.localPresent(item)->"local-present-not-reopened"
-                    registry.corpusEvictedLocation(item)!=null->"recorded-cloud-backing-not-reopened"
+                    registry.corpusEvictedLocation(reg,item)!=null->"recorded-cloud-backing-not-reopened"
                     else->"no-retained-readable-backing"
                 }
             }else "provider-listed-not-reopened"
@@ -540,14 +575,21 @@ internal object NexusCorpusInventory{
     private fun collectFacts(c:Context,db:SQLiteDatabase,i:Inventory,stop:()->Boolean):Boolean{
         val s=scope(c,partner(i),i)
         return NexusRegistry(c).corpusReadDatabase().use{reg->
-            NexusCorpusEvidence.Reader(c).use{evidence->
+            if(android.os.Build.VERSION.SDK_INT>=35)reg.beginTransactionReadOnly()
+            else reg.beginTransactionNonExclusive()
+            try{NexusCorpusEvidence.Reader(c).use{evidence->
+                val proof=NexusCorpusProofRevision.stamp(reg)
                 db.beginTransactionNonExclusive()
                 try{
                     scope(c,partner(i),get(db,i.id))
-                    db.execSQL("INSERT OR IGNORE INTO fact_progress(inventory_id,applied_evidence) VALUES(?,?)",arrayOf(i.id,evidence.revision))
+                    db.execSQL("INSERT OR IGNORE INTO fact_progress(inventory_id,applied_evidence,applied_proof) VALUES(?,?,?)",arrayOf(i.id,evidence.revision,proof))
                     val state=checkNotNull(factProgress(db,i.id))
                     var didWork=true
-                    if(state.next<i.count){
+                    if(proofReset(state.appliedProof,proof)||state.targetProof.isNotEmpty()&&proofReset(state.targetProof,proof)){
+                        // New or restored registry schema/epoch: keep old observations
+                        // but rebuild local assessments once, not provider originals.
+                        db.execSQL("UPDATE fact_progress SET next_ordinal=0,applied_evidence=?,target_evidence='',after_asset='',applied_proof=?,target_proof='',after_proof='' WHERE inventory_id=?",arrayOf(evidence.revision,proof,i.id))
+                    }else if(state.next<i.count){
                         val rows=ArrayList<Entry>()
                         db.rawQuery("SELECT "+ENTRY_COLUMNS+" FROM inventory_entries WHERE inventory_id=? AND ordinal>=? AND ordinal<? ORDER BY ordinal LIMIT ?",arrayOf(i.id,state.next.toString(),i.count.toString(),PROVIDER_PAGE.toString())).use{r->while(r.moveToNext())rows.add(entry(r))}
                         P.require(rows.isNotEmpty()&&rows.first().ordinal==state.next&&rows.last().ordinal==state.next+rows.size-1,"INTEGRITY","Inventory facts lost ordinal continuity")
@@ -558,9 +600,13 @@ internal object NexusCorpusInventory{
                         db.rawQuery("SELECT "+ENTRY_COLUMNS+" FROM inventory_entries WHERE inventory_id=? AND ordinal IN (SELECT ordinal FROM fact_dirty WHERE inventory_id=? ORDER BY ordinal LIMIT ?) ORDER BY ordinal",
                             arrayOf(i.id,i.id,PROVIDER_PAGE.toString())).use{r->while(r.moveToNext())dirty.add(entry(r))}
                         if(dirty.isNotEmpty())factsForRows(c,db,reg,evidence,s,i,dirty,stop)
+                        else if(state.appliedProof!=proof||state.targetProof.isNotEmpty())
+                            queueProofChanges(db,reg,s,i,state,proof)
                         else if(state.applied==evidence.revision&&state.target.isEmpty())didWork=false
                         else if(evidence.revision=="none"||state.applied!="none"&&stampEpoch(state.applied)!=stampEpoch(evidence.revision)||
-                            state.target.isNotEmpty()&&stampEpoch(state.target)!=stampEpoch(evidence.revision)){
+                            state.target.isNotEmpty()&&stampEpoch(state.target)!=stampEpoch(evidence.revision)||
+                            stampRevision(state.applied)>stampRevision(evidence.revision)||
+                            state.target.isNotEmpty()&&stampRevision(state.target)>stampRevision(evidence.revision)){
                             // Replaced evidence database: old assertions may
                             // have disappeared. Only local facts are rebuilt.
                             db.execSQL("UPDATE fact_progress SET next_ordinal=0,applied_evidence=?,target_evidence='',after_asset='' WHERE inventory_id=?",
@@ -581,13 +627,14 @@ internal object NexusCorpusInventory{
                     db.setTransactionSuccessful()
                     didWork
                 }finally{db.endTransaction()}
-            }
+            }}finally{reg.endTransaction()}
         }
     }
     fun report(c:Context,p:NexusPartnerBridge.Partner,id:String):JSONObject=Journal(c).use{h->
         val db=h.readableDatabase;val i=get(db,id);val s=scope(c,p,i)
         val evidenceRevision=NexusCorpusEvidence.revision(c)
-        val pendingFacts=factPending(db,i,evidenceRevision)
+        val proof=proofRevision(c)
+        val pendingFacts=factPending(db,i,evidenceRevision,proof)
         val failure=db.rawQuery("SELECT attempts,retry_at,error FROM fact_failures WHERE inventory_id=?",arrayOf(i.id)).use{
             if(it.moveToFirst())JSONObject().put("attempts",it.getInt(0)).put("retryAt",it.getLong(1)).put("errorCode",it.getString(2))else null
         }
@@ -616,11 +663,14 @@ internal object NexusCorpusInventory{
             if(it.moveToFirst())JSONObject().put("baselineInventoryId",it.getString(0)).put("baselineCatalogueRevision",it.getLong(1))
                 .put("added",it.getLong(2)).put("updated",it.getLong(3)).put("removed",it.getLong(4)).put("unchanged",it.getLong(5))else null
         }
+        val assessmentCurrent=!pendingFacts&&evidenceRevision==NexusCorpusEvidence.revision(c)&&proof==proofRevision(c)
         JSONObject().put("inventory",summary(i,s)).put("sourceKind",s.kind).put("dimensions",dimensions)
             .put("capture",capture?:JSONObject().put("method","provider-enumeration")).put("delta",delta?:JSONObject.NULL)
-            .put("factCount",count).put("factsCurrent",!pendingFacts).put("evidenceRevision",evidenceRevision)
+            .put("factCount",count).put("factsCurrent",assessmentCurrent).put("evidenceRevision",evidenceRevision)
+            .put("registryProofRevision",proof).put("registryProofChangesTracked",NexusCorpusProofRevision.tracked(proof))
+            .put("availabilityFreshness","retained-local-assessment-not-live-original-revalidation")
             .put("assessmentFailure",failure?:JSONObject.NULL)
-            .put("complete",i.state=="READY"&&count==i.count&&!pendingFacts)
+            .put("complete",i.state=="READY"&&count==i.count&&assessmentCurrent)
             .put("distinctKnownContentHashesWithinSource",distinct).put("unknownContentHashLocations",unknown)
             .put("countUnit","observed-source-locations-not-unique-content").put("classification","metadata-and-retained-proof-only")
             .put("thisReportStartsAcquisition",false).put("thisReportStartsTraining",false)
@@ -633,6 +683,7 @@ internal object NexusCorpusInventory{
         // Never open the evidence database while holding the journal writer:
         // assessment opens evidence first, then journal.
         val evidenceRevision=NexusCorpusEvidence.revision(c)
+        val proof=proofRevision(c)
         val result=Journal(c).use{h->
         val db=h.readableDatabase
         if(android.os.Build.VERSION.SDK_INT>=35)db.beginTransactionReadOnly()
@@ -656,7 +707,7 @@ internal object NexusCorpusInventory{
                     if(i.state=="READY"){
                         enumerated++
                         val count=db.rawQuery("SELECT COUNT(*) FROM inventory_facts WHERE inventory_id=?",arrayOf(i.id)).use{r->r.moveToFirst();r.getLong(0)}
-                        if(count==i.count&&!factPending(db,i,evidenceRevision))assessed++
+                        if(count==i.count&&!factPending(db,i,evidenceRevision,proof))assessed++
                     }
                 }catch(e:NexusCorpusProtocol.Denied){row.put("state","UNAVAILABLE").put("errorCode",e.code)}
                 sources.put(row)
@@ -665,6 +716,7 @@ internal object NexusCorpusInventory{
             result.put("sources",sources).put("authorizedSourceCount",expected.size)
                 .put("includedSourceCount",ids.size).put("enumeratedSourceCount",enumerated)
                 .put("assessedSourceCount",assessed).put("evidenceRevision",evidenceRevision)
+                .put("registryProofRevision",proof).put("registryProofChangesTracked",NexusCorpusProofRevision.tracked(proof))
                 .put("consistency","retained-per-source-observations-not-one-live-provider-revision")
                 .put("thisReportStartsAcquisition",false).put("thisReportStartsTraining",false)
         }finally{db.endTransaction()}
@@ -672,11 +724,13 @@ internal object NexusCorpusInventory{
         NexusPartnerBridge.requireCorpusApproval(c,p)
         val scopeCurrent=expected==NexusCorpusConsent.scopes(c,p).map{it.id}.toSet()
         val evidenceCurrent=evidenceRevision==NexusCorpusEvidence.revision(c)
+        val proofCurrent=proof==proofRevision(c)
         // Do not return old observations for revoked scopes, even labelled
         // stale. The caller can repeat the report with current authorization.
         P.require(scopeCurrent,"STALE","Authorized Library scope changed during reconciliation")
         return result.put("scopeCurrent",true).put("evidenceCurrent",evidenceCurrent)
-            .put("retainedCoverageComplete",evidenceCurrent&&expected.isNotEmpty()&&result.getInt("assessedSourceCount")==expected.size)
+            .put("registryProofCurrent",proofCurrent)
+            .put("retainedCoverageComplete",evidenceCurrent&&proofCurrent&&expected.isNotEmpty()&&result.getInt("assessedSourceCount")==expected.size)
     }
     /** Capture the existing complete search index in one consistent metadata
      * transaction. If no suitable retained catalogue exists, continue the
@@ -979,7 +1033,8 @@ internal object NexusCorpusInventory{
                 }
                 if(i==null){
                     val evidenceRevision=NexusCorpusEvidence.revision(c)
-                    val candidates=db.rawQuery("SELECT "+COLUMNS+" FROM inventory WHERE state='READY' AND (NOT EXISTS(SELECT 1 FROM fact_progress f WHERE f.inventory_id=inventory.id AND f.next_ordinal>=inventory.next_ordinal AND f.applied_evidence=? AND f.target_evidence='') OR EXISTS(SELECT 1 FROM fact_dirty d WHERE d.inventory_id=inventory.id)) ORDER BY created,id",arrayOf(evidenceRevision)).use{rows->
+                    val proof=proofRevision(c)
+                    val candidates=db.rawQuery("SELECT "+COLUMNS+" FROM inventory WHERE state='READY' AND (NOT EXISTS(SELECT 1 FROM fact_progress f WHERE f.inventory_id=inventory.id AND f.next_ordinal>=inventory.next_ordinal AND f.applied_evidence=? AND f.target_evidence='' AND f.applied_proof=? AND f.target_proof='') OR EXISTS(SELECT 1 FROM fact_dirty d WHERE d.inventory_id=inventory.id)) ORDER BY created,id",arrayOf(evidenceRevision,proof)).use{rows->
                         buildList{while(rows.moveToNext())add(inventory(rows))}
                     }
                     val authorized=candidates.filter{runCatching{scope(c,partner(it),it)}.isSuccess}
