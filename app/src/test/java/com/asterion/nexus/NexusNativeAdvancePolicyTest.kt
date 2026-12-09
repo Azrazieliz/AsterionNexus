@@ -15,7 +15,9 @@ class NexusNativeAdvancePolicyTest{
         assertFalse(NexusNativeAdvancePolicy.acquisitionContinues(summary(2,"cancelled")))
         assertTrue(NexusNativeAdvancePolicy.creatorContinues(creator(3,"review")))
         assertFalse(NexusNativeAdvancePolicy.creatorContinues(creator(4,"publication")))
-        assertFalse(NexusNativeAdvancePolicy.creatorContinues(creator(5,"registration",true)))
+        assertTrue(NexusNativeAdvancePolicy.creatorContinues(creator(5,"registration",true)))
+        assertFalse(NexusNativeAdvancePolicy.creatorContinues(creator(6,"complete",true)))
+        assertFalse(NexusNativeAdvancePolicy.creatorContinues(creator(5,"registration",false)))
         assertFalse(NexusNativeAdvancePolicy.creatorProgress(creator(3,"review"),creator(3,"review")))
     }
     @Test fun indexAndNumericalProgressRemainDifferent(){

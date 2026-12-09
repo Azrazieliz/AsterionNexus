@@ -265,6 +265,19 @@ internal object NexusNativeCreator {
         for(field in listOf("job","producerRevision","sequence","phase","revision","published"))
             require(receipt.opt(field)==live.opt(field)){"Signed Creator state changed; inspect it again before advancing"}
     }
+    /** Inspect the already published, independently verified revision. */
+    fun inspectPublished(c:Context,g:NexusNativeAcquisition.Grant,grant:Grant,dependencies:List<Uri>,receipt:JSONObject){
+        val prior=read(journal(c,g,grant))?:error("Inspect the signed Creator journal first")
+        require(prior.optString("binding")==binding(g,grant,dependencies)&&prior.isNull("pending"))
+        val actual=checked(prior.getJSONObject("receipt"),g,grant)
+        requireObservedStep("export",prior,receipt)
+        require(actual.getBoolean("published")&&actual.optBoolean("publicationReadbackVerified")&&actual.getString("phase")=="complete")
+        checkReview(actual,grant)
+        val sha=actual.getString("publishedSha256");val bytes=actual.getLong("publishedBytes")
+        require(sha==actual.getJSONObject("verification").getString("candidateSha256")&&bytes in 1..grant.limits.getLong("maximumCandidateBytes"))
+        NexusPrivateReviewSource.launch(c,NexusPrivateReviewSource.Binding("published",P.digest(grant.namespace),
+            grant.namespace,grant.profile,actual.getString("revision"),sha,bytes),g.trust.trust)
+    }
     /** Export only the actual independently reviewed and published native
      * revision, not a candidate or reconstructed host approximation. */
     fun exportPublished(c:Context,g:NexusNativeAcquisition.Grant,grant:Grant,dependencies:List<Uri>,

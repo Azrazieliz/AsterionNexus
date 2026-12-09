@@ -47,6 +47,8 @@ class NexusNativeAsterionActivity:Activity(){
     private var selectedArtworkMime:String?=null
     private var selectedArtworkName:String="Selected artwork"
     private var displayedRevision:String?=null
+    private var privateReview:NexusPrivateReviewSource.Binding?=null
+    private var privateTrust:JSONObject?=null
     private var busy=false
     private var compute=false
     private val trustRequest=821
@@ -59,6 +61,13 @@ class NexusNativeAsterionActivity:Activity(){
         val selected=intent?.data
         if(selected==null||selected.scheme!="content"){finish();return}
         source=selected
+        if(selected.authority==packageName+".native-review"){
+            try{
+                privateReview=NexusPrivateReviewSource.parse(this,selected)
+                privateTrust=NexusNativeDocumentSession.validatedTrust(intent.getStringExtra("reviewPublicTrust")
+                    ?:throw IOException("Exact public trust is required for private review"))
+            }catch(e:Exception){finish();return}
+        }
         selectedArtwork=intent.getStringExtra("selectedArtwork")?.let(Uri::parse)?.takeIf{it.scheme=="content"&&it!=source}
         selectedArtworkMime=intent.getStringExtra("selectedArtworkMime")?.takeIf{it.startsWith("image/")}
         selectedArtworkName=intent.getStringExtra("selectedArtworkName")?.takeIf{it.isNotBlank()}?:"Selected artwork"
@@ -98,6 +107,7 @@ class NexusNativeAsterionActivity:Activity(){
             }
         }
         header.addView(back);header.addView(title,LinearLayout.LayoutParams(0,-2,1f));header.addView(dependencyAction);header.addView(action)
+        if(privateReview!=null){dependencyAction.visibility=android.view.View.GONE;action.visibility=android.view.View.GONE}
         status=TextView(this).apply{
             setTextColor(NocturneDesign.white)
             setPadding(12,4,12,4)
@@ -116,7 +126,7 @@ class NexusNativeAsterionActivity:Activity(){
             WindowInsetsCompat.CONSUMED
         }
         setContentView(root);ViewCompat.requestApplyInsets(root)
-        open(null,null)
+        open(null,privateReview?.revision)
     }
 
     private fun releaseView(){
@@ -130,6 +140,7 @@ class NexusNativeAsterionActivity:Activity(){
 
     private fun open(grant:NexusNativeTaskOptions.Admission?,expected:String?,durable:Boolean=false){
         if(busy||disposed.get()||inputSelection!=null||outputChoice!=null||recognitionReview!=null)return
+        if(privateReview!=null&&(grant!=null||durable))return
         val dependencies=if(grant!=null)dependencyUris.toList()else emptyList()
         busy=true;action.isEnabled=false;dependencyAction.isEnabled=false;releaseView()
         status.text="Opening exact package revision…"
@@ -144,7 +155,12 @@ class NexusNativeAsterionActivity:Activity(){
                 val previous=active;active=null
                 previous?.close()
                 cancellation.throwIfCanceled()
-                val next=NexusNativeDocumentSession.open(applicationContext,source,grant,expected,cancellation,durable,dependencies)
+                val next=NexusNativeDocumentSession.open(applicationContext,source,grant,expected,cancellation,durable,dependencies,privateTrust)
+                val binding=privateReview
+                if(binding!=null&&(next.inspection.optString("namespace")!=binding.namespace||
+                    next.inspection.optString("profile")!=binding.profile||next.revision!=binding.revision)){
+                    next.close();throw IOException("Private artifact native identity changed")
+                }
                 if(selectedArtwork!=null&&next.inspection.optString("profile")!="E08"){
                     next.close();throw IOException("Select the actual native E08 Identification file for this artwork")
                 }
@@ -160,6 +176,8 @@ class NexusNativeAsterionActivity:Activity(){
                 dependencyAction.isEnabled=!compute
                 action.text=if(compute)"Disable computation" else if(session==null)"Retry" else "Enable computation"
                 status.text=failure?.message?:when{
+                    privateReview?.kind=="candidate"->"Private signed candidate · independent acceptance pending"
+                    privateReview?.kind=="published"->"Independently reviewed published revision · inspection only"
                     session?.durableTasks==true->"Trusted local tasks · inherited Library read"
                     compute->"Trusted computation · inherited Library read"
                     else->"Inspection · computation disabled"
@@ -174,6 +192,11 @@ class NexusNativeAsterionActivity:Activity(){
 
     private fun attach(session:NexusNativeDocumentSession){
         val surface=PackageView(this,session.runtime)
+        if(privateReview!=null){
+            view=surface
+            panel.addView(surface,LinearLayout.LayoutParams(-1,-1))
+            return
+        }
         surface.setInputPicker{types,multiple,selection->
             if(!disposed.get()&&!busy&&view===surface&&outputChoice==null&&inputSelection==null){
                 fun browse(){

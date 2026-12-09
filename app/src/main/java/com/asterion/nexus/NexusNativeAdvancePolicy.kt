@@ -39,9 +39,11 @@ internal object NexusNativeAdvancePolicy {
         return after>before
     }
     fun creatorContinues(value:JSONObject):Boolean=
-        value.getString("protocol")=="asterion.native-creator/1"&&!value.getBoolean("published")&&
-            value.getString("phase") in setOf("retained","construction","fitting","assembly","materialization","inspection",
-                "verification","succession","review","registration","memory-enrollment")
+        value.getString("protocol")=="asterion.native-creator/1"&&when{
+            value.getBoolean("published")->value.getString("phase") in setOf("registration","memory-enrollment")
+            else->value.getString("phase") in setOf("retained","construction","fitting","assembly","materialization","inspection",
+                "verification","succession","review")
+        }
     fun creatorProgress(previous:JSONObject,next:JSONObject):Boolean{
         val old=previous.getLong("sequence");val current=next.getLong("sequence")
         require(current>=old&&(current!=old||next.getString("phase")==previous.getString("phase"))){"Native Creator checkpoint regressed"}

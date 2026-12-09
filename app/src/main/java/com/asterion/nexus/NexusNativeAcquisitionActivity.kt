@@ -94,7 +94,9 @@ class NexusNativeAcquisitionActivity:ComponentActivity(){
                 // Retained grant/receipt inspection must not require a live
                 // Library scope or a newly admitted acquisition population.
                 val g=withContext(Dispatchers.IO){NexusNativeAcquisition.parse(NexusNativeMigration.readText(applicationContext,uri,signal))}
-                grant=g;sourceGrantUri=uri;targetGrant=null;targetGrantUri=null;targetKey=null
+                grant=g;sourceGrantUri=uri;local=null;key=null;dependencies=emptyList();sourcePackageUri=null
+                retained=null;creatorHistory=null;exportReceipt=null;creatorExportReceipt=null
+                targetGrant=null;targetGrantUri=null;targetKey=null
                 creatorGrant=null;creatorGrantUri=null;creatorKey=null;reviewerFile=null;baselineUri=null;creatorReceipt=null
                 authorized=false;receipt=null
             }
@@ -105,14 +107,14 @@ class NexusNativeAcquisitionActivity:ComponentActivity(){
                 local=withContext(Dispatchers.IO){NexusNativeAcquisition.importWorking(applicationContext,uri,g,signal)}
                 sourcePackageUri=uri
                 files=withContext(Dispatchers.IO){NexusNativeMigration.workingPackages(applicationContext)}
-                authorized=false;receipt=null
+                authorized=false;receipt=null;creatorReceipt=null;retained=null;creatorHistory=null
             }
         }
         val keyPicker=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()){uri->
             if(uri!=null){key=uri;authorized=false;receipt=null}
         }
         val depsPicker=rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()){uris->
-            if(uris.size<=256){dependencies=uris.distinct();authorized=false;receipt=null}
+            if(uris.size<=256){dependencies=uris.distinct();authorized=false;receipt=null;creatorReceipt=null;retained=null;creatorHistory=null}
             else error="Select at most 256 exact cooperating native files per session."
         }
         val targetGrantPicker=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()){uri->
@@ -250,7 +252,7 @@ class NexusNativeAcquisitionActivity:ComponentActivity(){
             }
             Text("Native working package",style=MaterialTheme.typography.titleMedium)
             files.forEach{f->Row{
-                RadioButton(selected=local==f,enabled=!busy,onClick={local=f;authorized=false;receipt=null})
+                RadioButton(selected=local==f,enabled=!busy,onClick={local=f;sourcePackageUri=null;authorized=false;receipt=null;creatorReceipt=null;retained=null;creatorHistory=null})
                 Text(f.name,Modifier.padding(top=14.dp))
             }}
             TextButton(enabled=!busy,onClick={refresh()}){Text("Refresh working packages")}
@@ -285,8 +287,8 @@ class NexusNativeAcquisitionActivity:ComponentActivity(){
                     val ready=!busy&&creatorKey!=null&&reviewerFile!=null&&exactStart&&independent
                     Button(enabled=ready,onClick={confirming="creator-start"}){Text("Start or reopen native Creator")}
                     TextButton(enabled=ready,onClick={executeCreator("inspect")}){Text("Inspect actual signed Creator job")}
-                    Button(enabled=ready&&creatorReceipt!=null&&creatorReceipt?.optString("phase")!="publication",onClick={confirming="continue-creator"}){Text("Continue Creator")}
-                    TextButton(enabled=ready&&creatorReceipt!=null&&creatorReceipt?.optString("phase")!="publication",onClick={executeCreator("advance")}){Text("Advance one Creator slice")}
+                    Button(enabled=ready&&creatorReceipt?.let{NexusNativeAdvancePolicy.creatorContinues(it)}==true,onClick={confirming="continue-creator"}){Text("Continue Creator")}
+                    TextButton(enabled=ready&&creatorReceipt?.let{NexusNativeAdvancePolicy.creatorContinues(it)}==true,onClick={executeCreator("advance")}){Text("Advance one Creator slice")}
                     if(creatorReceipt?.optString("phase")=="publication"&&review.target.optBoolean("publicationGrant"))
                         Button(enabled=ready,onClick={confirming="creator-publish"}){Text("Publish exact independently reviewed target")}
                     TextButton(enabled=ready&&creatorReceipt!=null,onClick={confirming="creator-cancel"}){Text("Cancel native Creator")}
@@ -298,6 +300,11 @@ class NexusNativeAcquisitionActivity:ComponentActivity(){
                     creatorReceipt?.let{actual->
                         NexusNativeReceiptCard(actual)
                         if(actual.optBoolean("published")&&actual.optBoolean("publicationReadbackVerified")&&actual.optString("phase")=="complete"){
+                            val g=grant
+                            Button(enabled=!busy&&g!=null,onClick={
+                                if(g!=null)runCatching{NexusNativeCreator.inspectPublished(this@NexusNativeAcquisitionActivity,g,review,dependencies,actual)}
+                                    .onFailure{error=it.message?:"Published file unavailable"}
+                            }){Text("Inspect constructed file")}
                             TextButton(enabled=!busy,onClick={
                                 creatorExportReceipt=actual
                                 creatorExportPicker.launch(review.profile+"-"+actual.getString("revision").take(16)+".asterion")
@@ -325,6 +332,11 @@ class NexusNativeAcquisitionActivity:ComponentActivity(){
                 Text("Private signed candidate · "+privateCandidate.optString("profile"))
                 Text("Independent review pending")
                 NexusNativeReceiptDetails(privateCandidate,"Candidate identity and evidence")
+                val selectedGrant=targetGrant
+                Button(enabled=!busy&&selectedGrant!=null,onClick={
+                    if(selectedGrant!=null)runCatching{NexusPrivateAcquiredCandidate.inspect(this@NexusNativeAcquisitionActivity,privateCandidate,selectedGrant)}
+                        .onFailure{error=it.message?:"Private candidate unavailable"}
+                }){Text("Inspect constructed candidate")}
                 TextButton(enabled=!busy,onClick={
                     exportReceipt=privateCandidate
                     exportPicker.launch(privateCandidate.getString("profile")+"-"+privateCandidate.getString("id").take(16)+".asterion")

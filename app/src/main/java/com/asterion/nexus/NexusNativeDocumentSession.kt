@@ -33,9 +33,13 @@ internal class NexusNativeDocumentSession private constructor(
     companion object{
         private const val STAGING_LIMIT=64L*1024*1024
         fun open(context:Context,uri:Uri,grant:NexusNativeTaskOptions.Admission?,expectedRevision:String?,
-                 signal:CancellationSignal,durable:Boolean=false,dependencies:List<Uri> = emptyList()):NexusNativeDocumentSession{
+                 signal:CancellationSignal,durable:Boolean=false,dependencies:List<Uri> = emptyList(),
+                 inspectionTrust:JSONObject?=null):NexusNativeDocumentSession{
+            require(inspectionTrust==null||grant==null&&!durable&&dependencies.isEmpty()&&
+                uri.authority==context.packageName+".native-review"&&expectedRevision!=null){"Private review is inspection-only"}
             require(!durable||grant!=null&&expectedRevision!=null){"Inspect and explicitly authorize the exact task receiver first"}
-            val options=if(grant==null)JSONObject().put("inspectUntrusted",true)
+            val options=if(inspectionTrust!=null)validatedTrust(inspectionTrust.toString())
+                else if(grant==null)JSONObject().put("inspectUntrusted",true)
                 else JSONObject(grant.trust.toString()).put("compute",true)
             if(expectedRevision!=null)options.put("revision",expectedRevision)
             signal.throwIfCanceled()
@@ -64,6 +68,9 @@ internal class NexusNativeDocumentSession private constructor(
                     throw IOException("The original changed. Reopen it before enabling computation.")
                 if(grant!=null&&!capabilities.optBoolean("compute"))
                     throw IOException("Native runtime did not grant trusted computation")
+                if(inspectionTrust!=null&&(capabilities.optString("authority")!="Authorized"||
+                    capabilities.optBoolean("edit")||capabilities.optBoolean("compute")))
+                    throw IOException("Private review requires exact trusted read-only native inspection")
                 signal.throwIfCanceled()
                 return NexusNativeDocumentSession(client,opened,pins,inspection,capabilities.optBoolean("compute"),durable,grant?.resources?.getLong("read_bytes")?:0L)
             }catch(failure:Throwable){

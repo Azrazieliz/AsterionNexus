@@ -190,6 +190,18 @@ internal object NexusPrivateAcquiredCandidate {
             }
         }
     }
+    /** Inspect actual signed bytes, without enabling computation or publication. */
+    fun inspect(c:Context,receipt:JSONObject,grant:Grant){
+        require(receipt.getString("protocol")=="nexus-private-acquired-candidate/1"&&
+            receipt.getBoolean("signedCandidateReopened")&&!receipt.getBoolean("published")&&!receipt.getBoolean("accepted"))
+        val binding=receipt.getJSONObject("binding")
+        require(P.digest(binding)==receipt.getString("id")&&
+            binding.getString("targetTrustDigest")==P.digest(grant.trust)&&binding.getString("targetNamespace")==grant.namespace&&
+            receipt.getString("namespace")==grant.namespace&&receipt.getString("profile")==grant.profile&&
+            receipt.getLong("bytes")<=grant.maximumBytes)
+        NexusPrivateReviewSource.launch(c,NexusPrivateReviewSource.Binding("candidate",receipt.getString("id"),
+            grant.namespace,grant.profile,receipt.getString("revision"),receipt.getString("sha256"),receipt.getLong("bytes")),grant.trust)
+    }
     /** User-selected new document or exact admitted recovery destination; retain the private candidate on
      * any failure and check the returned provider bytes before success. */
     fun export(c:Context,receipt:JSONObject,uri:Uri,protected:List<Uri>,signal:CancellationSignal,resume:Boolean=false){
