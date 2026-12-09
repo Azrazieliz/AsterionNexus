@@ -25,6 +25,7 @@ internal class NexusNativeDocumentSession private constructor(
 ):Closeable{
     val runtime:NativePackage get()=document.runtime()
     val revision:String get()=inspection.getString("revision")
+    fun observedProcessMemory():JSONObject=NexusNativeHost.observedProcessMemory()
 
     override fun close(){
         try{document.close()}finally{try{dependencyPins?.close()}finally{library.close()}}
@@ -44,6 +45,7 @@ internal class NexusNativeDocumentSession private constructor(
             if(expectedRevision!=null)options.put("revision",expectedRevision)
             signal.throwIfCanceled()
             NexusNativeHost.initialize(context)
+            if(grant!=null)NexusNativeHost.configureTrustedCompute(context,options,grant)
             val client=NexusCorpusClient.embedded(context.applicationContext)
             var document:DocumentPackage?=null
             var pins:NexusNativeTaskOptions.DependencyPins?=null

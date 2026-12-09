@@ -158,6 +158,7 @@ internal object NexusNativeAcquisition {
                 val options=JSONObject(g.trust.trust.toString()).put("compute",true).put("edit",true)
                     .put("revision",g.revision).put("signingKeyFile",keyPath.path).put("taskRuntime",runtimeOptions)
                     .put("budget",selection.grant.sessionBudget)
+                NexusNativeHost.configureTrustedCompute(c,options,g.trust)
                 NexusNativeTaskOptions.DependencyPins.open(c,dependencies,signal).use{pins->
                     if(dependencies.isNotEmpty())options.put("dependencies",pins.bindings)
                     NexusCorpusClient.embedded(c).use{client->
@@ -219,6 +220,7 @@ internal object NexusNativeAcquisition {
                 .put("taskGrant",false).put("executionAuthorized",false).put("acquisition",config)
             val options=JSONObject(g.trust.trust.toString()).put("compute",true).put("edit",true)
                 .put("revision",g.revision).put("signingKeyFile",keyPath.path).put("taskRuntime",runtimeOptions)
+            NexusNativeHost.configureTrustedCompute(c,options,g.trust)
             NexusNativeTaskOptions.DependencyPins.open(c,dependencies,signal).use{pins->
                 if(dependencies.isNotEmpty())options.put("dependencies",pins.bindings)
                 NexusCorpusClient.embedded(c).use{client->

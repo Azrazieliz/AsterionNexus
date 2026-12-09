@@ -153,6 +153,7 @@ internal object NexusNativeMigration {
                     .put("namespace",grant.namespace).put("baseline",grant.baseline).put("source",grant.source))
             val options=JSONObject(grant.trust.trust.toString()).put("edit",true).put("compute",true)
                 .put("signingKeyFile",keyPath.path).put("taskRuntime",host)
+            NexusNativeHost.configureTrustedCompute(c,options,grant.trust)
             NexusCorpusClient.embedded(c).use{client->
                 NativePackage.openEmbedded(target,options.toString(),client).use{runtime->
                     val actual=JSONObject(runtime.request("{\"method\":\"capabilities\"}"))

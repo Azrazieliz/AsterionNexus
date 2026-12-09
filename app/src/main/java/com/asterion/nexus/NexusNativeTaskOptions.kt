@@ -24,10 +24,34 @@ internal object NexusNativeTaskOptions {
         .put("memory_bytes",256*MIB).put("read_bytes",1024*MIB).put("output_bytes",256*MIB)
         .put("wall_nanos",3_600_000_000_000L).put("cpu_nanos",3_600_000_000_000L)
 
-    data class Admission(val trust:JSONObject,val resources:JSONObject,val maximumStoreBytes:Long)
+    data class Admission(val trust:JSONObject,val resources:JSONObject,val maximumStoreBytes:Long,
+                         val maximumScratchStorageBytes:Long=maximumStoreBytes,
+                         val maximumScratchWriteBytes:Long=maximumStoreBytes)
+    data class ScratchGrant(val storageBytes:Long,val writeBytes:Long)
+
+    /** Numerical scratch is private and disposable, not the corpus, a
+     * permanent model copy, or the durable task journal. Reserve at least
+     * half the observed free volume for ordinary Nexus/device activity and
+     * existing durable jobs. The owner ceilings are never enlarged. */
+    fun scratchGrant(admission:Admission,usableBytes:Long):ScratchGrant?{
+        val storage=minOf(admission.maximumScratchStorageBytes,usableBytes.coerceAtLeast(0L)/4)
+        val writes=admission.maximumScratchWriteBytes
+        return if(storage>=2*MIB&&writes>=MIB)ScratchGrant(storage,writes) else null
+    }
+
+    /** Map the four shared resource dimensions to the native opening ABI.
+     * Depth and branch ceilings are the actual upstream Limits defaults;
+     * wall/cpu limits remain in the native durable task policy. */
+    fun sessionBudget(admission:Admission):JSONObject{
+        val r=validateResources(admission.resources)
+        return JSONObject().put("work",r.getLong("work")).put("read_bytes",r.getLong("read_bytes"))
+            .put("output_bytes",r.getLong("output_bytes")).put("memory_bytes",r.getLong("memory_bytes"))
+            .put("depth",128).put("branches",100_000L)
+    }
     fun parse(raw:String):Admission{
         val value=JSONObject(raw)
-        require(value.keys().asSequence().all{it in setOf("trustedKeys","revokedKeys","minimumEpochs","resources","maximumStoreBytes")}){
+        require(value.keys().asSequence().all{it in setOf("trustedKeys","revokedKeys","minimumEpochs","resources","maximumStoreBytes",
+            "maximumScratchStorageBytes","maximumScratchWriteBytes")}){
             "Only public trust roots and finite native task resource ceilings are accepted"
         }
         val trust=JSONObject()
@@ -37,7 +61,11 @@ internal object NexusNativeTaskOptions {
         val maximum=if(value.has("maximumStoreBytes"))
             positiveInteger(value,"maximumStoreBytes") else 16L*1024*MIB
         require(maximum>=MIB){"The native journal requires at least one MiB"}
-        return Admission(checked,resources,maximum)
+        val scratchStorage=if(value.has("maximumScratchStorageBytes"))
+            positiveInteger(value,"maximumScratchStorageBytes") else maximum
+        val scratchWrites=if(value.has("maximumScratchWriteBytes"))
+            positiveInteger(value,"maximumScratchWriteBytes") else maximum
+        return Admission(checked,resources,maximum,scratchStorage,scratchWrites)
     }
     private fun positiveInteger(j:JSONObject,key:String):Long{
         val value=j.get(key)
