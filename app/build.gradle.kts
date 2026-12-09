@@ -36,6 +36,12 @@ val nativeRuntimeHost = providers.environmentVariable("ASTERION_ANDROID_HOST").o
     file("/system/bin").isDirectory
 ) "phone" else "ndk"
 require(nativeRuntimeHost in setOf("phone", "ndk")) { "Unsupported Asterion native runtime host" }
+// A genuine phone-built AAR may be moved privately to the existing owner
+// Windows build host. The verifier below admits only the pinned source,
+// exact ABI, local Android platform and complete recorded native bytes.
+val preparedNativeRuntime = providers.environmentVariable("ASTERION_PREPARED_RUNTIME_DIR").orNull
+    ?.takeIf { it.isNotBlank() }?.let { file(it) }
+val nativeRuntimeProfile = if (preparedNativeRuntime != null) "phone" else nativeRuntimeHost
 
 android {
     namespace = "com.azrael.pixivdumpsync"
@@ -48,7 +54,7 @@ android {
 
     defaultConfig {
         applicationId = "com.asterion.nexus"
-        if (nativeRuntimeHost == "phone") ndk { abiFilters += "arm64-v8a" }
+        if (nativeRuntimeProfile == "phone") ndk { abiFilters += "arm64-v8a" }
         externalNativeBuild { cmake { targets += listOf("asterioncwd", "nexus_sentencepiece").filter { it == "asterioncwd" || file("src/main/cpp/third_party/sentencepiece/CMakeLists.txt").isFile } } }
         minSdk = 30
         targetSdk = 35
@@ -185,6 +191,7 @@ val buildAsterionSdk by tasks.registering(Exec::class) {
     // The pinned revision and actual installed accelerator/toolchain
     // selections are part of the artifact identity.
     inputs.property("selectedNativeRuntimeHost", nativeRuntimeHost)
+    inputs.property("selectedNativeRuntimeProfile", nativeRuntimeProfile)
     environment("ASTERION_ANDROID_HOST", nativeRuntimeHost)
     for (name in listOf("ANDROID_HOME","ANDROID_SDK_ROOT","NEXUS_ANDROID_NDK_HOME","ANDROID_NDK_HOME",
             "ANDROID_NDK_HOST","JAVA_HOME","PREFIX","QNN_SDK_ROOT","QNN_ANDROID_LIB_DIR","QNN_DSP_LIB_DIR",
@@ -197,7 +204,7 @@ val buildAsterionSdk by tasks.registering(Exec::class) {
             inputs.files(fileTree(it) { include("**/*.so","**/*.h","**/*.hpp") })
         }
     }
-    if (nativeRuntimeHost == "phone") {
+    if (preparedNativeRuntime == null && nativeRuntimeHost == "phone") {
         val archive = file(providers.environmentVariable("QNN_SDK_ARCHIVE")
             .orElse("/sdcard/Download/v2.50.40.260831.zip").get())
         inputs.file(archive)
@@ -205,7 +212,20 @@ val buildAsterionSdk by tasks.registering(Exec::class) {
     outputs.file(asterionSdk.map { it.file("asterion-runtime.aar") })
     outputs.file(asterionSdk.map { it.file("native-build-receipt.json") })
     outputs.file(asterionSdk.map { it.file("asterion-runtime.aar.sha256") })
-    commandLine("bash", script.asFile, asterionSdk.get().asFile)
+    outputs.file(asterionSdk.map { it.file("nexus-runtime-source.json") })
+    if (preparedNativeRuntime != null) {
+        val verifier = root.file("scripts/admit_asterion_runtime.py")
+        inputs.file(verifier)
+        inputs.files(listOf("asterion-runtime.aar", "asterion-runtime.aar.sha256",
+            "native-build-receipt.json", "nexus-runtime-source.json").map { preparedNativeRuntime.resolve(it) })
+        // Recheck the installed platform and pinned submodule even when a
+        // previous identical AAR has already been copied into app/build.
+        outputs.upToDateWhen { false }
+        commandLine(providers.environmentVariable("ASTERION_PYTHON").orElse("python3").get(),
+            verifier.asFile, "admit", root.asFile, preparedNativeRuntime, asterionSdk.get().asFile)
+    } else {
+        commandLine("bash", script.asFile, asterionSdk.get().asFile)
+    }
 }
 
 dependencies {

@@ -73,3 +73,7 @@ fi
 mkdir -p "$output"
 export CARGO_TARGET_DIR="$(cd "$output" && pwd)/cargo"
 bash "$source_dir/native/android/build.sh" "$output" "${abis[@]}"
+# The private handoff binds the actual produced AAR and the upstream ELF
+# receipt to the exact submodule revision. It is not a competence or
+# independent device qualification receipt.
+python3 "$repo/scripts/admit_asterion_runtime.py" record "$repo" "$output" "$profile"
