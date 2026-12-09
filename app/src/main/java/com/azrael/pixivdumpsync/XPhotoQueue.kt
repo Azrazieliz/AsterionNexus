@@ -24,7 +24,8 @@ internal data class XRetainedFollowingSnapshot(val account:XRetainedFollowingAcc
 internal data class XFollowingPageReceipt(val count:Int,val added:Int,val next:String,val total:Int?,
     val exhausted:Boolean,val complete:Boolean)
 
-class XPhotoQueue(private val context:Context):SQLiteOpenHelper(context,"asterion_x_photos.sqlite",null,11) {
+class XPhotoQueue internal constructor(private val context:Context,private val captureOwner:()->String?):SQLiteOpenHelper(context,"asterion_x_photos.sqlite",null,11) {
+    constructor(context:Context):this(context,XCaptureSelection::currentOwner)
     private fun createCaptureGrants(db:SQLiteDatabase){
         db.execSQL("""CREATE TABLE IF NOT EXISTS x_capture_grants(
             photo_id INTEGER NOT NULL, owner TEXT NOT NULL, route TEXT NOT NULL,
@@ -469,7 +470,7 @@ class XPhotoQueue(private val context:Context):SQLiteOpenHelper(context,"asterio
     /** Admit the exact captured post, independently of public-watch modes.
      * A rediscovered photo reuses its existing queue identity and bytes. */
     internal fun addCapturedPhoto(observation:XCaptureSelection.Observation):Boolean{
-        check(XCaptureSelection.currentOwner()==observation.owner){"X capture account changed"}
+        check(captureOwner()==observation.owner){"X capture account changed"}
         val route=checkNotNull(XCaptureSelection.route(observation.route))
         val post=checkNotNull(XCaptureSelection.post(observation.post))
         val photo=XOriginalPhotoSelection.original(observation.photo)
@@ -481,12 +482,12 @@ class XPhotoQueue(private val context:Context):SQLiteOpenHelper(context,"asterio
             val values=ContentValues().apply{
                 put("photo_id",id);put("owner",observation.owner);put("route",route);put("post_url",post);put("observed_at",System.currentTimeMillis())
             }
-            check(XCaptureSelection.currentOwner()==observation.owner){"X capture account changed before admission"}
+            check(captureOwner()==observation.owner){"X capture account changed before admission"}
             val added=db.insertWithOnConflict("x_capture_grants",null,values,SQLiteDatabase.CONFLICT_IGNORE)>0
             db.setTransactionSuccessful();return added
         }finally{db.endTransaction()}
     }
-    private fun captureAllows(id:Long,owner:String?=XCaptureSelection.currentOwner()):Boolean{
+    private fun captureAllows(id:Long,owner:String?=captureOwner()):Boolean{
         if(owner==null)return false
         return readableDatabase.rawQuery("SELECT 1 FROM x_capture_grants WHERE photo_id=? AND owner=? LIMIT 1",arrayOf(id.toString(),owner)).use{it.moveToFirst()}
     }
@@ -510,7 +511,7 @@ class XPhotoQueue(private val context:Context):SQLiteOpenHelper(context,"asterio
         }
     }
     fun next(targetSource:String?=null,automatic:Boolean=false):XPhotoTask? {
-        val owner=XCaptureSelection.currentOwner()
+        val owner=captureOwner()
         readableDatabase.rawQuery("""SELECT photos.id,photos.source,photos.photo_url,photos.status,photos.saved_uri,photos.attempts,photos.error,photos.updated,
             photos.acquisition_modes,sources.live_enabled,sources.backfill_enabled,
             EXISTS(SELECT 1 FROM x_capture_grants g WHERE g.photo_id=photos.id AND g.owner=?)

@@ -132,7 +132,9 @@ class XMediaCaptureActivity:Activity() {
             article.querySelectorAll('time').forEach(t=>{
               const link=t.closest('a[href]');
               if(link){const u=new URL(link.href,location.href);
-                if(u.origin===location.origin&&/^\\/[A-Za-z0-9_]{1,15}\\/status\\/[0-9]+$/.test(u.pathname))posts.add(u.origin+u.pathname);
+                const parts=u.pathname.split('/');
+                if(u.origin===location.origin&&parts.length===4&&parts[0]===''&&
+                    /^[A-Za-z0-9_]{1,15}$/.test(parts[1])&&parts[2]==='status'&&/^[0-9]+$/.test(parts[3]))posts.add(u.origin+u.pathname);
               }
             });
             if(posts.size!==1)return;

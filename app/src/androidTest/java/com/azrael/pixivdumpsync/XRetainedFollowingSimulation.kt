@@ -20,7 +20,8 @@ internal object XRetainedFollowingSimulation{
                 SQLiteDatabase.openDatabase(getDatabasePath(name).absolutePath,factory,SQLiteDatabase.CREATE_IF_NECESSARY,errorHandler)
         }
         try{
-            XPhotoQueue(context).use{db->
+            var captureOwner:String?="101"
+            XPhotoQueue(context){captureOwner}.use{db->
                 db.commitFollowingPage("101","ownerone","a".repeat(64),"",listOf(XFollowedIdentity("42","sharedartist")),"",true,1)
                 db.commitFollowingPage("202","ownertwo","b".repeat(64),"",listOf(XFollowedIdentity("84","otherartist")),"",true,1)
                 check(db.retainedFollowingSnapshot("101")!!.members.map{it.userId}==listOf("42"))
@@ -52,6 +53,23 @@ internal object XRetainedFollowingSimulation{
                 check(original=="https://pbs.twimg.com/media/AbC123?format=png&name=orig")
                 check(runCatching{XOriginalPhotoSelection.original("https://pbs.twimg.com/profile_images/123/abc.png")}.isFailure)
                 check(runCatching{XOriginalPhotoSelection.original("https://other.example/media/AbC123.png")}.isFailure)
+                check(XCaptureSelection.ownerFromCookie("twid=u%3D101; auth_token=synthetic-fixture")=="101")
+                check(XCaptureSelection.ownerFromCookie("twid=u%3D101")==null)
+                check(XCaptureSelection.route("https://other.example/home")==null)
+                check(XCaptureSelection.post("https://x.com/other/status/123")=="https://x.com/other/status/123")
+                val before=db.allSources().size
+                val capture=XCaptureSelection.Observation("101","https://x.com/home","https://x.com/other/status/123",original)
+                check(db.addCapturedPhoto(capture))
+                check(!db.addCapturedPhoto(capture))
+                check(db.allSources().size==before)
+                val captured=checkNotNull(db.next())
+                check(captured.photo==original&&captured.source==capture.post)
+                check(db.sourceAllowsTransfer(captured.source,false,captured.id))
+                captureOwner="202"
+                check(db.next()==null&&!db.sourceAllowsTransfer(captured.source,false,captured.id))
+                check(runCatching{db.addCapturedPhoto(capture)}.isFailure)
+                captureOwner="101"
+                check(db.next()?.id==captured.id)
             }
         }finally{root.deleteRecursively()}
     }
