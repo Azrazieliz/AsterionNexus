@@ -3,12 +3,12 @@
   "recorded_date": "2026-12-09",
   "branch": "work/nexus-production-correction-20261206",
   "starting_checkpoint": "7b8e30bccc38824171794af904583e063e34c8f7",
-  "code_candidate": "7aa057715606530a78747e5cb740b688920f3f51",
+  "code_candidate": "ec2e03835a12d132ad4a0b9faebd39041f554ce4",
   "release_ready": false,
   "completion": false,
   "owner_accepted": false,
   "authority": "Asterion_Nexus_Complete_Corrective_Roadmap.md; newest explicit owner directive controls",
-  "status_note": "C145–C154 substantive source changes committed, preserving C1–C144 and all 370 original requirements. No complete source closure, operational qualification, build, regression execution, activation, actual acquisition/training or canonical transfer claimed.",
+  "status_note": "C145–C155 source corrections and contract alignment committed, preserving all 370 original requirements. No complete source closure, operational qualification, build, regression execution, activation, actual acquisition/training or canonical transfer claimed.",
   "source_registers": [
     {
       "path": "docs/nexus-execution-evidence-20261202.json",
@@ -198,7 +198,8 @@
         "C116",
         "C150",
         "C151",
-        "C154"
+        "C154",
+        "C155"
       ],
       "remaining": "Exact transient native original-verification retry, admitted video/torrent route binding and actual PDF derivative output routing implemented. Actual unrestricted authorized egress, native/OS-service lockdown, TeraBox publication, interruption/retry and RC08 remain outstanding. C107–C109 and C116 retain complete originals, strong-validator range proofs, PDF page/edition and illustrated ZIP checkpoints across transfer failures. Actual publication, authorized egress, storage lifecycle and interruption qualification remain open. C150 adds supplementary retained offline OCR evidence to scanned PDF editions. C151/C154 bind multipart publication to complete original manifests and durable part journals, fail closed on unknown destination or stage metadata and preserve interrupted work. Real provider behavior, session-expiry classification, authorized egress, storage lifecycle and RC08 remain unqualified."
     },
@@ -235,9 +236,10 @@
         "C84",
         "C89",
         "C112",
-        "C133"
+        "C133",
+        "C155"
       ],
-      "remaining": "Existing Home/navigation corrections retained; shared registered-site catalogue routing and offline translation language controls connected. Remaining Home and action-route/backstack audit plus visual/physical acceptance open. C89 removes standalone Creators navigation and active catch-all enrolment; retained historical source identities need explicit content-module reassignment where ambiguous. C112 renders identity-scoped Following artwork; full visual/navigation acceptance remains open. C133 restores reachable device/registered Library and optional retained cross-source query; full visual/navigation and live provider acceptance remain open."
+      "remaining": "Existing Home/navigation corrections retained; shared registered-site catalogue routing and offline translation language controls connected. Remaining Home and action-route/backstack audit plus visual/physical acceptance open. C89 removes standalone Creators navigation and active catch-all enrolment; retained historical source identities need explicit content-module reassignment where ambiguous. C112 renders identity-scoped Following artwork; full visual/navigation acceptance remains open. C133 restores reachable device/registered Library and optional retained cross-source query; full visual/navigation and live provider acceptance remain open. C155 corrects obsolete UI source contract anchors without reopening removed storage-menu state. Fresh contract execution and actual navigation acceptance remain outstanding."
     },
     {
       "scope": "E",
@@ -2846,6 +2848,17 @@
         "app/src/test/java/com/azrael/pixivdumpsync/NduRemoteProofTest.kt"
       ],
       "limits": "Strict exact-path metadata admission; unknown or mismatched metadata blocks creation; exact matching stages recover. Unknown multipart rejection retains journal. Live provider session-expiry classification and concurrency behavior remain unqualified."
+    },
+    {
+      "id": "C155",
+      "commit": "ec2e03835a12d132ad4a0b9faebd39041f554ce4",
+      "scope": "Repair obsolete removed storage-menu and upload path anchors in unified UI source contract; assert exact bound publication and metadata admission",
+      "status": "implemented/unverified",
+      "files": [],
+      "tests": [
+        "scripts/test_unified_nexus_contract.py"
+      ],
+      "limits": "Historical UI-contract failure at 10acf7fac19e30de37bda92ae282e8fe6957b698 was the removed showStorage state. The updated assertions reflect actual consumed scroll chrome reset and C151/C154 multipart admission. No regression execution or CI success asserted."
     }
   ],
   "requirements": [
@@ -12051,21 +12064,36 @@
       "tests_executed_in_continuation": 0,
       "apk_generated": false,
       "physical_deployment": false,
-      "latest_observed_branch_workflow_head": "1966f779d144a42913b923ff22df53a0c18139db",
+      "latest_observed_branch_workflow_head": "10acf7fac19e30de37bda92ae282e8fe6957b698",
       "new_workflow_runs_observed": 0,
       "all_prior_branch_runs_completed": true,
       "validation_required_after_source_corrections": true,
-      "current_source_candidate": "7aa057715606530a78747e5cb740b688920f3f51",
+      "current_source_candidate": "ec2e03835a12d132ad4a0b9faebd39041f554ce4",
       "training_started": false,
       "corpus_acquisition_executed": false,
       "migration_executed": false,
-      "latest_workflow_observation_note": "C145–C154 and consolidated ledger update use [skip ci] on existing held branch; no workflow dispatch, application compilation/build, regression execution, APK generation, deployment, actual acquisition, training, migration or activation initiated. Latest branch workflow status must be checked separately. No fresh qualification claimed.",
+      "latest_workflow_observation_note": "Branch Actions query: historical specification validation success 48191998039, UI contract failure 48191997980 at 10acf7fac19e30de37bda92ae282e8fe6957b698; UI job 147921971402 failed on obsolete showStorage anchor, corrected by C155, not rerun. No C145–C155 build, test dispatch, deployment, actual acquisition/training or migration started in this continuation.",
       "non_build_checks_20261209": [
         {
           "scope": "C135 parent-only directory move delta SQL",
           "result": "PASS",
           "environment": "Standalone container Python sqlite3 using transcribed exact comparison SQL and synthetic rows",
           "limitations": "Not Android instrumentation, app compilation or provider qualification"
+        }
+      ],
+      "latest_observed_prior_source_checks": [
+        {
+          "head": "10acf7fac19e30de37bda92ae282e8fe6957b698",
+          "name": "Nexus specification validation",
+          "conclusion": "success",
+          "url": "https://github.com/Azrazieliz/AsterionNexus/actions/runs/48191998039"
+        },
+        {
+          "head": "10acf7fac19e30de37bda92ae282e8fe6957b698",
+          "name": "Nexus one-app UI contract",
+          "conclusion": "failure",
+          "url": "https://github.com/Azrazieliz/AsterionNexus/actions/runs/48191997980",
+          "failure": "Obsolete showStorage assertion; corrected C155, not rerun."
         }
       ]
     }
@@ -12712,6 +12740,13 @@
       "requirement": "Distinguish confirmed absent cloud paths from ambiguous metadata and collisions before creation/finalization",
       "status": "source implementation completed, awaiting testing",
       "limits": "Strict exact-path metadata admission; unknown or mismatched metadata blocks creation; exact matching stages recover. Unknown multipart rejection retains journal. Live provider session-expiry classification and concurrency behavior remain unqualified."
+    },
+    {
+      "id": "C155",
+      "commit": "ec2e03835a12d132ad4a0b9faebd39041f554ce4",
+      "requirement": "Repair obsolete removed storage-menu and upload path anchors in unified UI source contract; assert exact bound publication and metadata admission",
+      "status": "source implementation completed, awaiting testing",
+      "limits": "Historical UI-contract failure at 10acf7fac19e30de37bda92ae282e8fe6957b698 was the removed showStorage state. The updated assertions reflect actual consumed scroll chrome reset and C151/C154 multipart admission. No regression execution or CI success asserted."
     }
   ],
   "continuation_native_20261209": {
@@ -12929,9 +12964,9 @@
       "All changes source-only; regression source added but not executed. No fresh physical/provider evidence or canonical transfer."
     ]
   },
-  "continuation_c145_c154_20261209": {
+  "continuation_c145_c155_20261209": {
     "starting_checkpoint": "276fab2a12595a6a31b62607cea4ae5b08015f74",
-    "substantive_head": "7aa057715606530a78747e5cb740b688920f3f51",
+    "substantive_head": "ec2e03835a12d132ad4a0b9faebd39041f554ce4",
     "source_batches": [
       {
         "id": "C145",
@@ -12972,6 +13007,10 @@
       {
         "id": "C154",
         "commit": "7aa057715606530a78747e5cb740b688920f3f51"
+      },
+      {
+        "id": "C155",
+        "commit": "ec2e03835a12d132ad4a0b9faebd39041f554ce4"
       }
     ],
     "source_only": true,
