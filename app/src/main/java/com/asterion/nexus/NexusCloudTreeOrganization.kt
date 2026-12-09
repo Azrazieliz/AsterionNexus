@@ -273,13 +273,15 @@ internal object NexusCloudTreeOrganization {
                 (old.folder||old.sha.matches(Regex("[0-9a-f]{64}"))&&old.sha==copied.sha)
         }
     }
-    private fun conflicts(c:Context,scope:String,paths:List<String>):Boolean=history(c).any{j->
-        if(j.getString("state") !in setOf("REQUESTED","UNKNOWN","UNDO_REQUESTED","UNDO_UNKNOWN"))false
+    internal fun overlaps(first:String,second:String):Boolean=
+        first=="/"||second=="/"||first==second||first.startsWith(second+"/")||second.startsWith(first+"/")
+    private fun conflicts(c:Context,scope:String,paths:List<String>,except:String?=null):Boolean=history(c).any{j->
+        if(j.optString("id")==except||j.getString("state") !in setOf("REQUESTED","UNKNOWN","UNDO_REQUESTED","UNDO_UNKNOWN"))false
         else{
             val affected=ArrayList<String>()
             if(j.getString("scope")==scope)affected.add(j.getString("source"))
             if(j.optString("destinationScope",j.getString("scope"))==scope)affected.add(j.getString("target"))
-            affected.any{p->paths.any{q->p==q||p.startsWith(q+"/")||q.startsWith(p+"/")}}
+            affected.any{p->paths.any{q->overlaps(p,q)}}
         }
     }
     /** Exact copy across separately authorized accounts. Each output node
@@ -339,8 +341,10 @@ internal object NexusCloudTreeOrganization {
             try{
                 authorized();sourceCurrent()
                 check(dest.directoryIdentity(destinationScope,parent(to))==j.getLong("destinationId")){"Destination parent changed"}
+                check(!conflicts(c,scope,listOf(from),job)&&!conflicts(c,destinationScope,listOf(to),job)){
+                    "Reconcile the other affected operation in cloud history first"
+                }
                 if(fresh){
-                    check(!conflicts(c,scope,listOf(from))&&!conflicts(c,destinationScope,listOf(to))){"Reconcile the affected operation in cloud history first"}
                     check(locate(dest,destinationScope,to,stop)==null){"Destination already contains the selected name"}
                     write(c,j);recorded=true
                 }
@@ -382,7 +386,9 @@ internal object NexusCloudTreeOrganization {
                     }
                     check(folderId>0){"Destination folder has no exact identity"}
                     val selected=locate(source,scope,original,stop)?:error("Source file unavailable")
-                    check(!selected.folder&&selected.id==node.id&&selected.bytes==node.bytes&&selected.modified==node.modified){"Selected source revision changed"}
+                    check(!selected.folder&&selected.id==node.id&&selected.bytes==node.bytes&&
+                        (selected.modified<=0||selected.modified==node.modified)){"Selected source revision changed"}
+                    check(fileNode(source,scope,selected,node.relative,false,stop).modified==node.modified){"Selected source revision changed"}
                     val uri=FgTeraboxDocumentsProvider.uriForAccountVersion(scope,original,node.bytes,node.id.toString(),node.modified)
                     val operation=NexusOriginalStore.sourceKey(job+"\n"+node.relative)
                     val stageName=NduBoundUpload.operationStageName(folderId,node.sha,name,operation)
@@ -440,6 +446,23 @@ internal object NexusCloudTreeOrganization {
                 val copied=snapshot(dest,destinationScope,selectedOutput,true,stop)
                 check(sameCrossTree(rows,copied,outputIds)){"Complete copied hierarchy failed independent readback"}
                 sourceCurrent();authorized()
+                // Publish only verified observations to the existing shared
+                // directory catalogue. Never rebuild unrelated accounts.
+                val folderIdentities=linkedMapOf(parent(to) to j.getLong("destinationId"))
+                rows.filter{it.folder}.forEach{folderIdentities[crossPath(to,it.relative)]=checkNotNull(outputIds[it.relative])}
+                for((folder,id) in folderIdentities){
+                    authorized()
+                    check(dest.directoryIdentity(destinationScope,folder)==id){"Copied directory changed before indexing"}
+                    var page=1
+                    while(true){
+                        authorized()
+                        if(dest.refreshDirectoryPage(folder,page).length()<FgTeraboxClient.pageSize())break
+                        check(page<Int.MAX_VALUE){"Cloud listing pagination overflow"};page++
+                    }
+                    check(dest.directoryIdentity(destinationScope,folder)==id){"Copied directory changed during indexing"}
+                }
+                authorized()
+                NexusLibraryInventoryJob.scheduleContinuation(c)
                 write(c,j.put("state","COMPLETED").put("resultId",selectedOutput.id).put("verifiedAt",System.currentTimeMillis()).put("error",""))
             }catch(e:Exception){
                 if(!recorded)throw e
@@ -543,6 +566,7 @@ internal object NexusCloudTreeOrganization {
         val scope=j.getString("scope");val from=j.getString("target");val to=j.getString("source");val rows=nodes(j)
         val client=FgTeraboxClient.forScope(c,scope)
         return NexusPublicationLock.withFolderLocks(c.filesDir,scope,locks(from,to,rows),stop::get){
+            check(!conflicts(c,scope,listOf(from,to),id)){"Reconcile the affected operation in cloud organization history first"}
             val current=locate(client,scope,from,stop)?:error("Moved item unavailable")
             check(sameTree(rows,snapshot(client,scope,current,false,stop),false)&&locate(client,scope,to,stop)==null&&
                 client.directoryIdentity(scope,parent(to))==j.getLong("sourceParentId")&&

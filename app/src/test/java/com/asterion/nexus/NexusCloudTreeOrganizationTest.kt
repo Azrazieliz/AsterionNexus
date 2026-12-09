@@ -4,6 +4,13 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class NexusCloudTreeOrganizationTest {
+    @Test fun affectedTreePathsRespectRootAndSegmentBoundaries(){
+        assertTrue(NexusCloudTreeOrganization.overlaps("/","/abc"))
+        assertTrue(NexusCloudTreeOrganization.overlaps("/a/b","/a"))
+        assertTrue(NexusCloudTreeOrganization.overlaps("/a","/a/b"))
+        assertFalse(NexusCloudTreeOrganization.overlaps("/a","/abc"))
+    }
+
     @Test fun crossAccountIdentityIsScoped(){
         val source=listOf(NexusCloudTreeOrganization.Node("",1,false,3,7,"","a".repeat(64)))
         val copied=listOf(NexusCloudTreeOrganization.Node("",1,false,3,8,"","a".repeat(64)))
