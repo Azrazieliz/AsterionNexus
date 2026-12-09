@@ -57,14 +57,10 @@ object NexusVideoExport {
         require(video>=0&&duration>0){"One decodable video track required"}
         return Source(item,file,duration,video,audio,other)
     }
-    /** A conservative automatic fallback is allowed only when all originals
-     * have the same displayed geometry and unambiguous supported audio.
-     * Never silently choose a smaller canvas or discard alternate tracks. */
+    /** Episode Assembly only: select a deterministic standard MP4 canvas
+     * and main audio, without requiring the professional editing surface. */
     internal fun automaticAssemblyProfile(sources:List<Source>):Profile? {
-        if(sources.isEmpty()||sources.any{it.otherTracks!=0||it.audioTracks.size>1}||
-            sources.map{it.audio}.distinct().size!=1)return null
-        data class Layout(val width:Int,val height:Int,val bitrate:Long,
-                          val audioChannels:Int,val audioRate:Int)
+        if(sources.isEmpty())return null
         val layouts=sources.map{source->
             if(Thread.currentThread().isInterrupted)throw IOException("Assembly cancelled")
             val extractor=MediaExtractor()
@@ -74,16 +70,20 @@ object NexusVideoExport {
                 val width=video.getInteger("width")
                 val height=video.getInteger("height")
                 val rotation=if(video.containsKey("rotation-degrees"))video.getInteger("rotation-degrees") else 0
-                if(rotation%90!=0)return null
+                if(rotation%90!=0||width<=0||height<=0)return null
+                var sar=1.0
                 for((horizontal,vertical) in listOf("sar-width" to "sar-height",
                     "pixel-aspect-ratio-width" to "pixel-aspect-ratio-height")){
                     if(video.containsKey(horizontal)!=video.containsKey(vertical))return null
-                    if(video.containsKey(horizontal)&&video.getInteger(horizontal)!=video.getInteger(vertical))return null
+                    if(video.containsKey(horizontal)){
+                        val h=video.getInteger(horizontal);val v=video.getInteger(vertical)
+                        if(h<=0||v<=0)return null
+                        sar=h.toDouble()/v;break
+                    }
                 }
-                val displayWidth=if(rotation%180==0)width else height
-                val displayHeight=if(rotation%180==0)height else width
-                if(displayWidth !in 320..3840||displayHeight !in 240..2160||
-                    displayWidth%2!=0||displayHeight%2!=0)return null
+                val displayWidth=if(rotation%180==0)width*sar else height.toDouble()
+                val displayHeight=if(rotation%180==0)height.toDouble() else width*sar
+                if(!displayWidth.isFinite()||!displayHeight.isFinite()||displayWidth<=0||displayHeight<=0)return null
                 var bitrate=if(video.containsKey("bitrate"))video.getInteger("bitrate").toLong() else 0L
                 if(bitrate<=0){
                     val retriever=MediaMetadataRetriever()
@@ -92,19 +92,22 @@ object NexusVideoExport {
                         bitrate=retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_BITRATE)?.toLongOrNull()?:0L
                     }finally{retriever.release()}
                 }
-                if(bitrate<=0||bitrate>50_000_000L)return null
-                val audio=source.audioTracks.singleOrNull()?.let{extractor.getTrackFormat(it.index)}
+                // A missing bitrate is not an unknowable source identity.
+                // Use a finite AVC encode budget based on the displayed area.
+                if(bitrate<=0)bitrate=(displayWidth*displayHeight*4).toLong().coerceIn(500_000L,50_000_000L)
+                val main=source.audioTracks.firstOrNull()
+                val audio=main?.let{extractor.getTrackFormat(it.index)}
                 val channels=audio?.let{if(it.containsKey("channel-count"))it.getInteger("channel-count")else -1}?:0
                 val rate=audio?.let{if(it.containsKey("sample-rate"))it.getInteger("sample-rate")else -1}?:0
-                if(audio!=null&&(channels !in 1..2||rate !in setOf(44100,48000)))return null
-                Layout(displayWidth,displayHeight,bitrate,channels,rate)
+                // The existing selected-track staging writes a standard MP4
+                // from compressed packets. Do not promise support for an
+                // arbitrary codec when that operation is required.
+                val stageable=source.audioTracks.size<=1||(main?.mime=="audio/mp4a-latm"&&
+                    video.getString("mime") in setOf("video/avc","video/hevc"))
+                NexusEpisodeFallbackPolicy.Layout(displayWidth,displayHeight,bitrate,channels,rate,stageable)
             }finally{extractor.release()}
         }
-        val first=layouts.first()
-        if(layouts.any{it.width!=first.width||it.height!=first.height||
-                it.audioChannels!=first.audioChannels||it.audioRate!=first.audioRate})return null
-        return Profile(first.width,first.height,layouts.maxOf{it.bitrate}.coerceAtLeast(500_000L).toInt(),
-            hevc=false,mute=false,requiredAudioChannels=first.audioChannels,requiredAudioRate=first.audioRate)
+        return NexusEpisodeFallbackPolicy.profile(layouts)
     }
     private fun save(file:File,data:JSONObject){
         val atomic=AtomicFile(file);val stream=atomic.startWrite()

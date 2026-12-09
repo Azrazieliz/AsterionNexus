@@ -94,6 +94,22 @@ public final class NexusEpisodeAssembly {
         }
         require(l.tracks[0]>=0,"Video track missing");return l;
     }
+    /** Analysis can inspect the selected main A/V pair even when the original
+     * has other tracks or needs transcoding. It is not a remux admission. */
+    private static Layout analysisLayout(MediaExtractor extractor,int video,int audio)throws IOException{
+        Layout l=new Layout();
+        require(video>=0&&video<extractor.getTrackCount()&&audio>=-1&&audio<extractor.getTrackCount()&&video!=audio,
+            "Selected episode track unavailable");
+        for(int k=0;k<2;k++){
+            int track=k==0?video:audio;
+            if(track<0)continue;
+            MediaFormat f=extractor.getTrackFormat(track);
+            String mime=f.getString(MediaFormat.KEY_MIME);
+            require(mime!=null&&mime.startsWith(k==0?"video/":"audio/"),"Selected episode track differs");
+            l.formats[k]=f;l.tracks[k]=track;l.count++;
+        }
+        return l;
+    }
     private static void compatible(Layout expected,Layout actual)throws IOException{
         requireRemux(expected.count==actual.count,"Track counts differ");
         for(int k=0;k<2;k++){
@@ -306,6 +322,9 @@ public final class NexusEpisodeAssembly {
             String fingerprint=null;
             if(hash[0][i]!=null&&hash[1][i]!=null&&count[0][i]>0&&count[1][i]>0){
                 MessageDigest digest=MessageDigest.getInstance("SHA-256");
+                // Equal packet bytes under different decoder configurations
+                // do not establish equal decoded material.
+                for(MediaFormat format:l.formats)digest.update(signature(format).getBytes(java.nio.charset.StandardCharsets.UTF_8));
                 digest.update(hash[0][i].digest());digest.update(hash[1][i].digest());
                 fingerprint=android.util.Base64.encodeToString(digest.digest(),android.util.Base64.NO_WRAP);
             }
@@ -354,6 +373,54 @@ public final class NexusEpisodeAssembly {
         }
         return result;
     }
+    /** Automatic transcode planning reuses the already admitted source files.
+     * Each candidate is checked against the selected main A/V pair; an
+     * unsupported or uncertain boundary retains the entire source. No
+     * perceptual/semantic classifier is claimed by this exact-packet path. */
+    public static List<long[]> transcodePlanForSources(List<NexusVideoExport.Source> sources,
+            List<Integer> mainAudio,ProgressListener progress)throws Exception{
+        require(sources.size()>=2&&sources.size()<=100&&sources.size()==mainAudio.size(),"Invalid episode selection");
+        ArrayList<NexusRepeatedEdges.Episode> edges=new ArrayList<>();
+        for(int i=0;i<sources.size();i++){
+            checkpoint();
+            NexusVideoExport.Source source=sources.get(i);
+            long duration=Math.multiplyExact(source.getDuration(),1000L);
+            NexusRepeatedEdges.Episode ep=new NexusRepeatedEdges.Episode(duration,Collections.emptyList());
+            progress.report("edge_scan",i+1,sources.size(),0);
+            try{
+                MediaExtractor ex=open(source.getFile());
+                Layout l;
+                try{l=analysisLayout(ex,source.getVideoTrack(),mainAudio.get(i));}finally{ex.release();}
+                ep=scanEdges(source.getFile(),l);
+            }catch(Exception uncertain){preserveOrCancel(uncertain);}
+            edges.add(ep);
+        }
+        List<NexusRepeatedEdges.Cut> cuts=NexusRepeatedEdges.plan(edges);
+        ArrayList<long[]> result=new ArrayList<>();
+        for(int i=0;i<sources.size();i++){
+            checkpoint();
+            NexusVideoExport.Source source=sources.get(i);
+            long duration=source.getDuration(),start=0,end=duration;
+            NexusRepeatedEdges.Cut cut=cuts.get(i);
+            long until=cut.end==edges.get(i).duration?Long.MAX_VALUE:cut.end;
+            if(cut.start!=0||until!=Long.MAX_VALUE){
+                progress.report("boundaries",i+1,sources.size(),0);
+                try{
+                    MediaExtractor ex=open(source.getFile());
+                    try{transfer(ex,analysisLayout(ex,source.getVideoTrack(),mainAudio.get(i)),null,null,0,new Evidence(),cut.start,until);}
+                    finally{ex.release();}
+                    long candidateStart=cut.start/1000;
+                    long candidateEnd=until==Long.MAX_VALUE?duration:Math.min(duration,Math.addExact(until,999L)/1000);
+                    if(candidateStart>=0&&candidateStart<candidateEnd&&candidateEnd<=duration){
+                        start=candidateStart;end=candidateEnd;
+                    }
+                }catch(Exception uncertain){preserveOrCancel(uncertain);}
+            }
+            result.add(new long[]{start,end});
+        }
+        return result;
+    }
+
     private static void journal(File file,JSONObject project)throws Exception{
         AtomicFile atomic=new AtomicFile(file);FileOutputStream stream=atomic.startWrite();
         try{stream.write(project.toString(2).getBytes(java.nio.charset.StandardCharsets.UTF_8));atomic.finishWrite(stream);}
