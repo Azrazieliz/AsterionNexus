@@ -3,12 +3,12 @@
   "recorded_date": "2026-12-09",
   "branch": "work/nexus-production-correction-20261206",
   "starting_checkpoint": "7b8e30bccc38824171794af904583e063e34c8f7",
-  "code_candidate": "e7bfef65fbeabbef890806eb76e0259797842219",
+  "code_candidate": "b49c4a1c08e33e68e63c9b762a4063498f7fffb3",
   "release_ready": false,
   "completion": false,
   "owner_accepted": false,
   "authority": "Asterion_Nexus_Complete_Corrective_Roadmap.md; newest explicit owner directive controls",
-  "status_note": "C163–C166 source corrections committed after recovering C156–C162. 166 recorded batches and all 370 original requirements retained. Complete source closure and operational acceptance are not established.",
+  "status_note": "C167–C168 committed after C166. 168 batches and all 370 original requirements retained. The latest owner instruction excludes MMD from further corrective work; no MMD source was modified in this continuation. No source or operational completion.",
   "source_registers": [
     {
       "path": "docs/nexus-execution-evidence-20261202.json",
@@ -317,9 +317,10 @@
         "C144",
         "C147",
         "C148",
-        "C152"
+        "C152",
+        "C167"
       ],
-      "remaining": "Original-derived persistent WebP lane, adaptive cache quota, incremental shard accounting, retained folder opening and incremental upload observations implemented. Explicit background preview preparation over durable cloud revision frontiers (C91), fresh generation revision pin (C95). Actual cache population, local-source preparation, external-source change discovery, all legacy route reconciliation, device performance and acceptance remain open. C98 reuses complete retained TeraBox metadata for native inventories; live capture and lifecycle qualification remain outstanding. C103 reconciles known retained hashes across authorized source journals; C104 adds catalogue event and retry-deadline preview wake; C106 isolates failed assessments. Live counts, modality completeness and device qualification still open. C118/C119/C122 preserve exact original observations and scoped descriptors. C120 consumes retained root catalogue revisions without new complete provider enumeration where a compatible catalogue baseline exists. Live remote and device change discovery, all-source incremental indexing, preview coverage and native delta use remain open. C125/C127 preserve real registered metadata and implement transactional registered revision/deltas; backing-provider change discovery, all-source live coverage and physical verification remain open. C130 adds a retained source-proof change frontier and targeted metadata reassessment. Full device/remote indexing, all-source live freshness, actual native search/delta consumption and operational evidence qualification remain open. C131/C135 implement durable original-derived device preview preparation, common cache and recovery. C133–C135 add retained literal query, exact pinned paging and targeted device subtree observations based on durable membership. Untouched observations are historical; automatic all-source change detection, full native consumption, actual cache population/performance and physical qualification remain open. Existing metadata-only established registry/TeraBox deltas maintain a completed selection and reuse exact facts; automatic discovery of previously unseen provider revisions and device-tree changes, full native Library search/filter and actual connected-source performance remain open. C143–C144 retain complete selections across explicit full and targeted device refresh and preserve durable keys through dispatch failure; automatic all-source discovery and live provider qualification still open. C147/C148 implement automatic shallow SAF discovery and consumption of the actual retained Rounder catalogue scanner; C152 removes historical-journal admission caps and bounds targeted reassessment. Prior statements of missing automatic discovery are narrowed to external revision coverage, live freshness, unsupported providers, native query/delta consumption and actual scale/physical acceptance."
+      "remaining": "Original-derived persistent WebP lane, adaptive cache quota, incremental shard accounting, retained folder opening and incremental upload observations implemented. Explicit background preview preparation over durable cloud revision frontiers (C91), fresh generation revision pin (C95). Actual cache population, local-source preparation, external-source change discovery, all legacy route reconciliation, device performance and acceptance remain open. C98 reuses complete retained TeraBox metadata for native inventories; live capture and lifecycle qualification remain outstanding. C103 reconciles known retained hashes across authorized source journals; C104 adds catalogue event and retry-deadline preview wake; C106 isolates failed assessments. Live counts, modality completeness and device qualification still open. C118/C119/C122 preserve exact original observations and scoped descriptors. C120 consumes retained root catalogue revisions without new complete provider enumeration where a compatible catalogue baseline exists. Live remote and device change discovery, all-source incremental indexing, preview coverage and native delta use remain open. C125/C127 preserve real registered metadata and implement transactional registered revision/deltas; backing-provider change discovery, all-source live coverage and physical verification remain open. C130 adds a retained source-proof change frontier and targeted metadata reassessment. Full device/remote indexing, all-source live freshness, actual native search/delta consumption and operational evidence qualification remain open. C131/C135 implement durable original-derived device preview preparation, common cache and recovery. C133–C135 add retained literal query, exact pinned paging and targeted device subtree observations based on durable membership. Untouched observations are historical; automatic all-source change detection, full native consumption, actual cache population/performance and physical qualification remain open. Existing metadata-only established registry/TeraBox deltas maintain a completed selection and reuse exact facts; automatic discovery of previously unseen provider revisions and device-tree changes, full native Library search/filter and actual connected-source performance remain open. C143–C144 retain complete selections across explicit full and targeted device refresh and preserve durable keys through dispatch failure; automatic all-source discovery and live provider qualification still open. C147/C148 implement automatic shallow SAF discovery and consumption of the actual retained Rounder catalogue scanner; C152 removes historical-journal admission caps and bounds targeted reassessment. Prior statements of missing automatic discovery are narrowed to external revision coverage, live freshness, unsupported providers, native query/delta consumption and actual scale/physical acceptance. C167 connects exact native review evidence to source-bound metadata and historical proof changes. Complete native consumption, large evidence pagination, connected provider qualification and actual operational closure remain open."
     },
     {
       "scope": "F",
@@ -484,9 +485,11 @@
         "C160",
         "C162",
         "C164",
-        "C166"
+        "C166",
+        "C167",
+        "C168"
       ],
-      "remaining": "C98 persists inherited inventory journals and captures complete retained TeraBox metadata; C99 updates provenance/eligibility assessments incrementally from exact source assertion and verification changes. Upstream WP09 inspected at 17146d593441712b0e28fba51314e9866bb01a23; registered-original native admission still outstanding. Pinned runtime retained. Native one-pass orchestration, incremental target selection, complete multimodal preparation, embedded-child/mutable URI, query/delta, E08 results, E09 signed closure, K07 sole authority transition/rollback and actual evidence/qualification remain open. C102 exact derivative graph stamps, C103 cross-source reconciliation, C105 standalone pass continuation, C106 independent assessment backoff. Native WP09 checkpoint 1682607deec030a3fd6dbe8dabcad02765bf2fdc still rejects registry-all observed admission. Upstream issue #2 follow-up posted. WP09 branch rechecked unchanged at 1682607deec030a3fd6dbe8dabcad02765bf2fdc; registered-original admission, inherited embedded-child Library binding and mutable URI-backed prepared sessions remain external implementation dependencies. C117–C124: native E09 recovery receipts, registered-original identity and inventory lease, bounded device streams, retained root catalogue deltas, signed K07 staging recovery/abort, exact cloud observation verification, current WP09 gitlink, native retained result/export host admission. These are source changes only. Native registry-all admission, child session inheritance, mutable URI work, full-Library search/filter/deltas, signed-job recovery after revocation, multimodal incremental/fused acquisition, E08/E09 structured operational effects and signed closure, independent K07 reconciliation and exclusive cutover/rollback remain open. C125–C127 implement exact registry provenance, E09 reply/uncertainty binding and transactional registered inventory deltas; native registry-all admission still blocked, including observed SHA rejection. Upstream issue #2 follow-up posted. All broad native closure and operational qualification conditions remain outstanding. C130 adds a retained source-proof change frontier and targeted metadata reassessment. Full device/remote indexing, all-source live freshness, actual native search/delta consumption and operational evidence qualification remain open. C132/C136 independently retain original ZIP/correction populations and typed installed canonical-table source records, compare literal identities and retain exact evidence digests. Native installed-source admission, field/relationship/rating/counter reconciliation, exclusive writer transfer and rollback remain open. C133–C135 improve host retained search, targeted device deltas and exact observation reuse; actual native search/filter/delta consumption and all prior runtime blockers remain. No actual source evidence, training, migration or acceptance. C138–C141 correct registered-original verification, exact reads/disconnect recovery, persisted established catalogue delta scheduling and exact retained fact reuse. Native registered-all admission, created/copied/nested/restored child inheritance, mutable URI-backed native sessions, full native query/filter/delta consumption, signed E08/E09 lifecycle, multimodal acquisition and Knowledge construction, native K07 independent evidence admission/reconciliation and exclusive transfer/rollback remain blocked or unfinished; no live corpus counts or physical qualification. C143–C144 retain complete selections across explicit full and targeted device refresh and preserve durable keys through dispatch failure; automatic all-source discovery and live provider qualification still open. C145/C146 bind exact E09 recovery and independently partition admitted evidence; C147/C148/C152 improve all-source host observation and targeted work. C153 connects actual E09 closure handoff to native private signed construction of a separate new derivative under explicit target-owner trust/key. The existing-revision reconstruction/CAS path, independent evaluation and publication acceptance, native registered-all admission, embedded child inheritance, mutable URI-backed prepared sessions, native whole-Library query/delta and revoked job inspection/cancellation, E08 effects, fused multimodal acquisition, and K07 reconciliation/sole authority/rollback remain open. No source or operational completion. C156/C158/C160 connect actual upstream Creator reconstruction/new-target construction, independent reviewer, durable intent and exact observed signed recovery, explicit private target publication and verified portable export. These supersede the earlier source-level absence of reconstruction/review/publication host integration; actual operation and acceptance are unverified. C157/C162 route selected artwork through scoped original bytes to native E08 Identification, with bounded capture lifecycle. Structured recognition operational effects, sole canonical K07 transfer, live all-source admission/search/delta, embedded child and mutable URI sessions, revoked-job inspection/cancellation and real corpus acquisition/training remain open. No complete source closure. C164 connects durable interruption recovery and exact destination proof to the actual private/reviewed native export callers; general native publication callbacks, provider qualification and the remaining native and canonical requirements remain open. C166 connects actual completed native E08 result restoration, exact selected-original verification, protected subject/candidate evidence and durable noncanonical owner review. Native-authorized effect execution, canonical correction and improvement/evaluation, wider multimodal coverage and full operational qualification remain open."
+      "remaining": "C98 persists inherited inventory journals and captures complete retained TeraBox metadata; C99 updates provenance/eligibility assessments incrementally from exact source assertion and verification changes. Upstream WP09 inspected at 17146d593441712b0e28fba51314e9866bb01a23; registered-original native admission still outstanding. Pinned runtime retained. Native one-pass orchestration, incremental target selection, complete multimodal preparation, embedded-child/mutable URI, query/delta, E08 results, E09 signed closure, K07 sole authority transition/rollback and actual evidence/qualification remain open. C102 exact derivative graph stamps, C103 cross-source reconciliation, C105 standalone pass continuation, C106 independent assessment backoff. Native WP09 checkpoint 1682607deec030a3fd6dbe8dabcad02765bf2fdc still rejects registry-all observed admission. Upstream issue #2 follow-up posted. WP09 branch rechecked unchanged at 1682607deec030a3fd6dbe8dabcad02765bf2fdc; registered-original admission, inherited embedded-child Library binding and mutable URI-backed prepared sessions remain external implementation dependencies. C117–C124: native E09 recovery receipts, registered-original identity and inventory lease, bounded device streams, retained root catalogue deltas, signed K07 staging recovery/abort, exact cloud observation verification, current WP09 gitlink, native retained result/export host admission. These are source changes only. Native registry-all admission, child session inheritance, mutable URI work, full-Library search/filter/deltas, signed-job recovery after revocation, multimodal incremental/fused acquisition, E08/E09 structured operational effects and signed closure, independent K07 reconciliation and exclusive cutover/rollback remain open. C125–C127 implement exact registry provenance, E09 reply/uncertainty binding and transactional registered inventory deltas; native registry-all admission still blocked, including observed SHA rejection. Upstream issue #2 follow-up posted. All broad native closure and operational qualification conditions remain outstanding. C130 adds a retained source-proof change frontier and targeted metadata reassessment. Full device/remote indexing, all-source live freshness, actual native search/delta consumption and operational evidence qualification remain open. C132/C136 independently retain original ZIP/correction populations and typed installed canonical-table source records, compare literal identities and retain exact evidence digests. Native installed-source admission, field/relationship/rating/counter reconciliation, exclusive writer transfer and rollback remain open. C133–C135 improve host retained search, targeted device deltas and exact observation reuse; actual native search/filter/delta consumption and all prior runtime blockers remain. No actual source evidence, training, migration or acceptance. C138–C141 correct registered-original verification, exact reads/disconnect recovery, persisted established catalogue delta scheduling and exact retained fact reuse. Native registered-all admission, created/copied/nested/restored child inheritance, mutable URI-backed native sessions, full native query/filter/delta consumption, signed E08/E09 lifecycle, multimodal acquisition and Knowledge construction, native K07 independent evidence admission/reconciliation and exclusive transfer/rollback remain blocked or unfinished; no live corpus counts or physical qualification. C143–C144 retain complete selections across explicit full and targeted device refresh and preserve durable keys through dispatch failure; automatic all-source discovery and live provider qualification still open. C145/C146 bind exact E09 recovery and independently partition admitted evidence; C147/C148/C152 improve all-source host observation and targeted work. C153 connects actual E09 closure handoff to native private signed construction of a separate new derivative under explicit target-owner trust/key. The existing-revision reconstruction/CAS path, independent evaluation and publication acceptance, native registered-all admission, embedded child inheritance, mutable URI-backed prepared sessions, native whole-Library query/delta and revoked job inspection/cancellation, E08 effects, fused multimodal acquisition, and K07 reconciliation/sole authority/rollback remain open. No source or operational completion. C156/C158/C160 connect actual upstream Creator reconstruction/new-target construction, independent reviewer, durable intent and exact observed signed recovery, explicit private target publication and verified portable export. These supersede the earlier source-level absence of reconstruction/review/publication host integration; actual operation and acceptance are unverified. C157/C162 route selected artwork through scoped original bytes to native E08 Identification, with bounded capture lifecycle. Structured recognition operational effects, sole canonical K07 transfer, live all-source admission/search/delta, embedded child and mutable URI sessions, revoked-job inspection/cancellation and real corpus acquisition/training remain open. No complete source closure. C164 connects durable interruption recovery and exact destination proof to the actual private/reviewed native export callers; general native publication callbacks, provider qualification and the remaining native and canonical requirements remain open. C166 connects actual completed native E08 result restoration, exact selected-original verification, protected subject/candidate evidence and durable noncanonical owner review. Native-authorized effect execution, canonical correction and improvement/evaluation, wider multimodal coverage and full operational qualification remain open. C167 connects exact native review evidence to source-bound metadata and historical proof changes. C168 connects genuine native protected comparison, scoped reinspection and local owner review with durable native-task locators. Canonical effects, independent acceptance, fully native corpus query and K07 transition remain outstanding."
     }
   ],
   "source_changes": [
@@ -3054,6 +3057,44 @@
         "e7bfef65fbeabbef890806eb76e0259797842219"
       ],
       "limits": "Actual native completed task restoration, local output/source digest and extent checks, protected subject scope, native retained candidate page descriptors, owner confirm/reject/abstain/candidate proposal, exact-source reproof and append-only registry review history. Current source-only, uncompiled and unqualified. Explicit selected-artwork E08 durable-task route only; ordinary reads unchanged. No signed native acceptance, canonical association, learning grant, organization effect or authority transfer. Oversize replies rejected and native pane remains available. Followup also bounds actual manual group leaf sorting and rechecks strict staging metadata immediately before cloud move."
+    },
+    {
+      "id": "C167",
+      "commit": "48f93324d3d10c826845286f218147663e1af56c",
+      "scope": "Project exact native owner reviews through live and snapshot Library metadata and incremental retained proof frontiers",
+      "status": "implemented/unverified",
+      "files": [
+        "app/src/main/java/com/asterion/nexus/NexusNativeArtworkProvider.kt",
+        "app/src/main/java/com/asterion/nexus/NexusNativeRecognitionReview.kt",
+        "app/src/main/java/com/asterion/nexus/NexusNativeRecognitionReviewDialog.kt",
+        "app/src/main/java/com/asterion/nexus/NexusRegistry.java",
+        "app/src/main/java/com/asterion/nexus/NexusCorpusProofRevision.java",
+        "app/src/main/java/com/asterion/nexus/NexusObservedLibrary.kt",
+        "app/src/main/java/com/asterion/nexus/NexusCorpusSnapshots.kt",
+        "app/src/main/java/com/asterion/nexus/NexusCorpusInventory.kt",
+        "app/src/main/java/com/asterion/nexus/NexusNativeReviewEvidence.kt"
+      ],
+      "tests": [
+        "app/src/test/java/com/asterion/nexus/NexusNativeReviewEvidenceTest.kt"
+      ],
+      "limits": "Separate exact registered location, cloud account/file ID, authorized device tree/document and direct URI identity. Owner observations/correction proposals remain noncanonical. Retained provider revision proof reuse is historical, not fresh verification. Source conflicts reject rather than resolve by recency. Oversized v1 metadata fails explicitly; general native evidence paging and native registry-all admission/query/delta remain open. No execution."
+    },
+    {
+      "id": "C168",
+      "commit": "b49c4a1c08e33e68e63c9b762a4063498f7fffb3",
+      "scope": "Connect native protected E08 comparisons and scoped reinspection lifecycle to exact owner correction review",
+      "status": "implemented/unverified",
+      "files": [
+        "app/src/main/java/com/asterion/nexus/NexusNativeRecognitionReview.kt",
+        "app/src/main/java/com/asterion/nexus/NexusNativeRecognitionReviewDialog.kt",
+        "app/src/main/java/com/asterion/nexus/NexusNativeReviewEvidence.kt",
+        "app/src/main/java/com/asterion/nexus/NexusRegistry.java",
+        "app/src/main/java/com/asterion/nexus/NexusCorpusInventory.kt"
+      ],
+      "tests": [
+        "app/src/test/java/com/asterion/nexus/NexusNativeProtectedCorrectionTest.kt"
+      ],
+      "limits": "Genuine native comparison and exact checkpoint scope, actual native reinspection submission, native journal-owned stage state/run/recover/resume/pause/cancel, durable local task locators, verified noncanonical correction proposal/rejection/abstention. Native reinspection has no idempotent submission key; ambiguous submission is not replayed; native task journal retains its own work. Canonical organizational effects and independent empirical acceptance remain outstanding. No execution."
     }
   ],
   "requirements": [
@@ -3096,7 +3137,9 @@
         "C30",
         "C157",
         "C162",
-        "C166"
+        "C166",
+        "C167",
+        "C168"
       ],
       "physical_device_accepted": false,
       "closed": false
@@ -10844,7 +10887,9 @@
         "C158",
         "C160",
         "C162",
-        "C166"
+        "C166",
+        "C167",
+        "C168"
       ],
       "physical_device_accepted": false,
       "closed": false,
@@ -13035,6 +13080,20 @@
       "requirement": "Connect exact completed native E08 recognition results and protected candidate evidence to durable noncanonical owner review",
       "status": "source implementation completed, awaiting testing",
       "limits": "Actual native completed task restoration, local output/source digest and extent checks, protected subject scope, native retained candidate page descriptors, owner confirm/reject/abstain/candidate proposal, exact-source reproof and append-only registry review history. Current source-only, uncompiled and unqualified. Explicit selected-artwork E08 durable-task route only; ordinary reads unchanged. No signed native acceptance, canonical association, learning grant, organization effect or authority transfer. Oversize replies rejected and native pane remains available. Followup also bounds actual manual group leaf sorting and rechecks strict staging metadata immediately before cloud move."
+    },
+    {
+      "id": "C167",
+      "commit": "48f93324d3d10c826845286f218147663e1af56c",
+      "requirement": "Project exact native owner reviews through live and snapshot Library metadata and incremental retained proof frontiers",
+      "status": "source implementation completed, awaiting testing",
+      "limits": "Separate exact registered location, cloud account/file ID, authorized device tree/document and direct URI identity. Owner observations/correction proposals remain noncanonical. Retained provider revision proof reuse is historical, not fresh verification. Source conflicts reject rather than resolve by recency. Oversized v1 metadata fails explicitly; general native evidence paging and native registry-all admission/query/delta remain open. No execution."
+    },
+    {
+      "id": "C168",
+      "commit": "b49c4a1c08e33e68e63c9b762a4063498f7fffb3",
+      "requirement": "Connect native protected E08 comparisons and scoped reinspection lifecycle to exact owner correction review",
+      "status": "source implementation completed, awaiting testing",
+      "limits": "Genuine native comparison and exact checkpoint scope, actual native reinspection submission, native journal-owned stage state/run/recover/resume/pause/cancel, durable local task locators, verified noncanonical correction proposal/rejection/abstention. Native reinspection has no idempotent submission key; ambiguous submission is not replayed; native task journal retains its own work. Canonical organizational effects and independent empirical acceptance remain outstanding. No execution."
     }
   ],
   "continuation_native_20261209": {
@@ -13464,6 +13523,29 @@
     "evidence_limitations": [
       "Actual native completed task restoration, local output/source digest and extent checks, protected subject scope, native retained candidate page descriptors, owner confirm/reject/abstain/candidate proposal, exact-source reproof and append-only registry review history. Current source-only, uncompiled and unqualified. Explicit selected-artwork E08 durable-task route only; ordinary reads unchanged. No signed native acceptance, canonical association, learning grant, organization effect or authority transfer. Oversize replies rejected and native pane remains available. Followup also bounds actual manual group leaf sorting and rechecks strict staging metadata immediately before cloud move.",
       "No build, test execution, actual recognition, review persistence, database migration execution, provider transfer, acquisition, canonical migration or physical qualification."
+    ]
+  },
+  "continuation_c167_c168_20261209": {
+    "starting_checkpoint": "c98bc255ea83df858e9d0c4f03982f42ed2e847d",
+    "substantive_head": "b49c4a1c08e33e68e63c9b762a4063498f7fffb3",
+    "source_batches": [
+      {
+        "id": "C167",
+        "commit": "48f93324d3d10c826845286f218147663e1af56c"
+      },
+      {
+        "id": "C168",
+        "commit": "b49c4a1c08e33e68e63c9b762a4063498f7fffb3"
+      }
+    ],
+    "source_only": true,
+    "complete": false,
+    "requirements_conserved": 370,
+    "owner_scope_override": "Stop working on MMD. Continue remaining non-MMD requirements. Preserve historical requirements and existing MMD source; deferred work is not closed.",
+    "runtime_pin": "1682607deec030a3fd6dbe8dabcad02765bf2fdc",
+    "evidence_limitations": [
+      "Separate exact registered location, cloud account/file ID, authorized device tree/document and direct URI identity. Owner observations/correction proposals remain noncanonical. Retained provider revision proof reuse is historical, not fresh verification. Source conflicts reject rather than resolve by recency. Oversized v1 metadata fails explicitly; general native evidence paging and native registry-all admission/query/delta remain open. No execution.",
+      "Genuine native comparison and exact checkpoint scope, actual native reinspection submission, native journal-owned stage state/run/recover/resume/pause/cancel, durable local task locators, verified noncanonical correction proposal/rejection/abstention. Native reinspection has no idempotent submission key; ambiguous submission is not replayed; native task journal retains its own work. Canonical organizational effects and independent empirical acceptance remain outstanding. No execution."
     ]
   }
 }
