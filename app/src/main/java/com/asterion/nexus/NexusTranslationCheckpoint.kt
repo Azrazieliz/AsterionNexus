@@ -58,6 +58,62 @@ internal object NexusTranslationCheckpoint {
         }
     }
 
+    /** Used when a retained cursor has rewound: do not infer again for
+     * a subsequent independently verified part. */
+    fun retained(work:File,id:Identity,stop:()->Boolean):Boolean=try{
+        copy(work,id,discard,stop);true
+    }catch(_:Invalid){false}
+
+    private val discard=object:OutputStream(){
+        override fun write(b:Int){}
+        override fun write(b:ByteArray,off:Int,len:Int){}
+    }
+
+    /** Existing page-based adapters use their original receipt schemas.
+     * Verify the exact selected fields and all declared bytes without
+     * converting historical receipts to another format. A lost or damaged
+     * checkpoint is recoverable; cancellation is not a damaged checkpoint. */
+    internal fun retainedPage(receipt:File,maximumReceiptBytes:Int,stop:()->Boolean,
+            binding:(JSONObject)->Boolean,members:Map<String,File>):JSONObject?{
+        if(stop()||Thread.currentThread().isInterrupted)throw InterruptedException()
+        return try{
+            val row=AtomicFile(receipt).openRead().use{input->
+                val out=ByteArrayOutputStream();val buffer=ByteArray(8192)
+                while(true){
+                    if(stop()||Thread.currentThread().isInterrupted)throw InterruptedException()
+                    val n=input.read(buffer);if(n<0)break
+                    if(n==0||out.size()+n>maximumReceiptBytes)throw IOException("Invalid retained receipt extent")
+                    out.write(buffer,0,n)
+                }
+                JSONObject(out.toString("UTF-8"))
+            }
+            if(!binding(row))return null
+            for((field,file) in members){
+                val hash=row.getString(field)
+                if(!hash.matches(Regex("[0-9a-f]{64}")))return null
+                val digest=AtomicFile(file).openRead().use{sha(it,stop)}
+                if(digest!=hash)return null
+            }
+            row
+        }catch(e:InterruptedException){throw e}
+        catch(e:InterruptedIOException){throw e}
+        catch(e:Exception){
+            if(stop()||Thread.currentThread().isInterrupted)throw InterruptedException()
+            null
+        }
+    }
+
+    internal fun sha(input:InputStream,stop:()->Boolean):String{
+        val digest=MessageDigest.getInstance("SHA-256");val buffer=ByteArray(65536)
+        while(true){
+            if(stop()||Thread.currentThread().isInterrupted)throw InterruptedIOException("Edition verification paused")
+            val n=input.read(buffer);if(n<0)break
+            if(n==0)throw IOException("Edition stream made no progress")
+            digest.update(buffer,0,n)
+        }
+        return hex(digest.digest())
+    }
+
     /** Caller must discard the uncommitted output if any part is invalid.
      * Destination failures propagate as IO errors rather than invalidating
      * known-good source checkpoints. */

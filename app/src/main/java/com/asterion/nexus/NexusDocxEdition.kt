@@ -154,10 +154,14 @@ internal object NexusDocxEdition{
         require(plan.files.none{it.path.startsWith("_xmlsignatures/",true)||it.path.endsWith("vbaProject.bin",true)}){"Signed or macro-enabled documents unsupported"}
         val selected=plan.files.filter{parts.matches(it.path)}
         require(selected.any{it.path=="word/document.xml"}&&next in 0..selected.size){"Word document part missing"}
+        fun retained(i:Int)=NexusTranslationCheckpoint.retainedPage(File(work,"docx-"+i+".json"),64*1024,stop,{j->
+            j.getString("source")==sourceSha&&j.getString("model")==model&&j.getString("part")==selected[i].path
+        },mapOf("sha256" to File(work,"docx-"+i+".xml")))
         ZipFile(source).use{zip->
             val end=(next+1).coerceAtMost(selected.size)
             for(i in next until end){
                 if(stop())throw InterruptedException()
+                if(retained(i)!=null){checkpoint(i+1,selected.size);continue}
                 val part=selected[i]
                 require(part.length in 1..MAX_PART.toLong()){"Word XML part exceeds budget"}
                 val bytes=zip.getInputStream(zip.getEntry(part.path)).use{it.readBytes()}
@@ -170,12 +174,13 @@ internal object NexusDocxEdition{
                 checkpoint(i+1,selected.size)
             }
             if(end<selected.size)return null
-            val changes=selected.mapIndexed{i,p->
-                val file=File(work,"docx-"+i+".xml")
-                val j=JSONObject(File(work,"docx-"+i+".json").readText(Charsets.UTF_8))
-                require(j.getString("source")==sourceSha&&j.getString("model")==model&&j.getString("part")==p.path&&j.getString("sha256")==sha(file)){"Word checkpoint changed"}
-                p.path to file
-            }.toMap()
+            val changes=linkedMapOf<String,File>()
+            val hashes=linkedMapOf<String,String>()
+            for((i,p) in selected.withIndex()){
+                val j=retained(i)
+                if(j==null){checkpoint(i,selected.size);return null}
+                changes[p.path]=File(work,"docx-"+i+".xml");hashes[p.path]=j.getString("sha256")
+            }
             require(work.usableSpace>plan.bytes+64L*1024*1024){"Insufficient edition storage"}
             val out=File(work,"edition.docx")
             ZipOutputStream(BufferedOutputStream(FileOutputStream(out))).use{dest->
@@ -194,8 +199,8 @@ internal object NexusDocxEdition{
                 for(part in plan.files){
                     if(stop())throw InterruptedException()
                     val changed=changes[part.path]
-                    val expected=if(changed!=null)sha(changed)else zip.getInputStream(zip.getEntry(part.path)).use{sha(it)}
-                    require(result.getInputStream(result.getEntry(part.path)).use{sha(it)}==expected){"Word package readback mismatch"}
+                    val expected=if(changed!=null)hashes.getValue(part.path)else zip.getInputStream(zip.getEntry(part.path)).use{NexusTranslationCheckpoint.sha(it,stop)}
+                    require(result.getInputStream(result.getEntry(part.path)).use{NexusTranslationCheckpoint.sha(it,stop)}==expected){"Word package readback mismatch"}
                 }
             }
             return out

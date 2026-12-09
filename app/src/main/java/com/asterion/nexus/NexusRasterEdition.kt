@@ -115,9 +115,14 @@ internal object NexusRasterEdition{
         open(context,item).use{pages->
             val count=pages.count
             require(count in 1..MAX_PAGES&&next in 0..count){"Raster edition page limit"}
+            fun retained(i:Int)=NexusTranslationCheckpoint.retainedPage(File(work,"raster-"+i+".json"),64*1024,stop,{receipt->
+                receipt.getString("source")==item.sha256&&receipt.getInt("page")==i&&receipt.getString("model")==model
+            },mapOf("image_sha256" to File(work,"raster-"+i+".png"),
+                "markup_sha256" to File(work,"raster-"+i+".xhtml")))
             val end=(next+1).coerceAtMost(count)
             for(i in next until end){
                 checkStop()
+                if(retained(i)!=null){checkpoint(i+1,count);continue}
                 val bitmap=pages.page(i)
                 val png=try{ByteArrayOutputStream().use{out->check(bitmap.compress(Bitmap.CompressFormat.PNG,100,out));out.toByteArray()}}finally{bitmap.recycle()}
                 require(png.isNotEmpty()&&png.size<=MAX_PAGE_BYTES){"Raster page too large"}
@@ -141,11 +146,12 @@ internal object NexusRasterEdition{
             if(end<count)return null
             checkStop()
             var total=0L
+            val hashes=ArrayList<Pair<String,String>>(count)
             for(i in 0 until count){
                 val png=File(work,"raster-"+i+".png");val xhtml=File(work,"raster-"+i+".xhtml")
-                val receipt=JSONObject(File(work,"raster-"+i+".json").readText(Charsets.UTF_8))
-                require(receipt.getString("source")==item.sha256&&receipt.getInt("page")==i&&receipt.getString("model")==model&&
-                    receipt.getString("image_sha256")==sha(png)&&receipt.getString("markup_sha256")==sha(xhtml)){"Raster checkpoint changed"}
+                val receipt=retained(i)
+                if(receipt==null){checkpoint(i,count);return null}
+                hashes.add(receipt.getString("image_sha256") to receipt.getString("markup_sha256"))
                 total+=png.length()+xhtml.length()
                 require(total<=MAX_TOTAL){"Raster edition expansion budget exceeded"}
             }
@@ -178,7 +184,8 @@ internal object NexusRasterEdition{
                     checkStop()
                     for((ext,file) in listOf("png" to File(work,"raster-"+i+".png"),"xhtml" to File(work,"raster-"+i+".xhtml"))){
                         val entry=zip.getEntry("EPUB/page-"+i+"."+ext)?:error("Edition page missing")
-                        require(entry.size==file.length()&&zip.getInputStream(entry).use{sha(it)}==sha(file)){"Edition page readback mismatch"}
+                        val expected=if(ext=="png")hashes[i].first else hashes[i].second
+                        require(entry.size==file.length()&&zip.getInputStream(entry).use{NexusTranslationCheckpoint.sha(it,stop)}==expected){"Edition page readback mismatch"}
                     }
                 }
             }

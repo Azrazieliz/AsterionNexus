@@ -385,8 +385,15 @@ internal object NexusComicEdition {
         NexusRasterEdition.open(context,item,true).use{pages->
             val count=pages.count
             require(count in 1..3000&&next in 0..count)
+            fun retained(i:Int)=NexusTranslationCheckpoint.retainedPage(File(work,"comic-"+i+".json"),8*1024*1024,stop,{proof->
+                proof.getString("source")==item.sha256&&proof.getString("revision")==revision&&proof.getInt("page")==i&&
+                    proof.getInt("width")>0&&proof.getInt("height")>0&&proof.getJSONArray("replaced").length()<=10000&&
+                    proof.getJSONArray("unresolved").length()<=10000
+            },mapOf("sha256" to File(work,"comic-"+i+".png")))
             if(next<count){
                 if(stop())throw InterruptedException()
+                if(retained(next)!=null)checkpoint(next+1,count)
+                else{
                 val original=pages.page(next)
                 try{
                     val input=File.createTempFile("comic-ocr-",".png",context.cacheDir)
@@ -407,16 +414,18 @@ internal object NexusComicEdition {
                         checkpoint(next+1,count)
                     }finally{rendered.recycle()}
                 }finally{original.recycle()}
+                }
                 if(next+1<count)return null
             }
             val reports=JSONArray();var replacements=0;var unresolved=0;var total=0L
             for(i in 0 until count){
                 if(stop())throw InterruptedException()
                 val page=File(work,"comic-"+i+".png")
-                val proof=JSONObject(File(work,"comic-"+i+".json").readText())
-                require(proof.getString("source")==item.sha256&&proof.getString("revision")==revision&&proof.getInt("page")==i&&proof.getString("sha256")==sha(page)){"Comic checkpoint changed"}
+                val proof=retained(i)
+                if(proof==null){checkpoint(i,count);return null}
                 reports.put(JSONObject().put("page",i).put("width",proof.getInt("width")).put("height",proof.getInt("height"))
-                    .put("receipt_sha256",sha(File(work,"comic-"+i+".json"))))
+                    .put("page_sha256",proof.getString("sha256"))
+                    .put("receipt_sha256",File(work,"comic-"+i+".json").inputStream().use{NexusTranslationCheckpoint.sha(it,stop)}))
                 replacements+=proof.getJSONArray("replaced").length();unresolved+=proof.getJSONArray("unresolved").length()
                 total+=page.length()+File(work,"comic-"+i+".json").length()
             }
@@ -446,13 +455,13 @@ internal object NexusComicEdition {
                     val entry=zip.getEntry(String.format(java.util.Locale.ROOT,"%05d.png",i+1))?:error("Comic page missing")
                     val receiptEntry=zip.getEntry("nexus-review/pages/"+String.format(java.util.Locale.ROOT,"%05d.json",i+1))?:error("Comic review evidence missing")
                     val receiptFile=File(work,"comic-"+i+".json")
-                    require(receiptEntry.size==receiptFile.length()&&zip.getInputStream(receiptEntry).use{input->
-                        val d=java.security.MessageDigest.getInstance("SHA-256");val buf=ByteArray(65536)
-                        while(true){val n=input.read(buf);if(n<0)break;if(n>0)d.update(buf,0,n)}
-                        d.digest().joinToString(""){"%02x".format(it.toInt() and 255)}
+                    require(receiptEntry.size==receiptFile.length()&&zip.getInputStream(receiptEntry).use{
+                        NexusTranslationCheckpoint.sha(it,stop)
                     }==reports.getJSONObject(i).getString("receipt_sha256")){"Comic review evidence readback mismatch"}
                     val page=File(work,"comic-"+i+".png")
-                    require(entry.size==page.length()&&entry.crc==java.util.zip.CRC32().apply{page.inputStream().use{input->val buf=ByteArray(65536);while(true){val n=input.read(buf);if(n<0)break;if(n>0)update(buf,0,n)}}}.value){"Comic page readback mismatch"}
+                    require(entry.size==page.length()&&zip.getInputStream(entry).use{
+                        NexusTranslationCheckpoint.sha(it,stop)
+                    }==reports.getJSONObject(i).getString("page_sha256")){"Comic page readback mismatch"}
                 }
             }
             return output

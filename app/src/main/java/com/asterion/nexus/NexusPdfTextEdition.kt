@@ -34,8 +34,14 @@ internal object NexusPdfTextEdition {
         renderer.use{pdf->
             val count=pdf.pageCount
             require(count in 1..3000&&next in 0..count)
+            fun retained(i:Int)=NexusTranslationCheckpoint.retainedPage(File(work,"pdf-text-"+i+".json"),64*1024,stop,{proof->
+                proof.getString("source")==item.sha256&&proof.getString("revision")==revision&&proof.getInt("page")==i&&
+                    proof.get("empty") is Boolean
+            },mapOf("sha256" to File(work,"pdf-text-"+i+".xhtml")))
             if(next<count){
                 checkStop()
+                if(retained(next)!=null)checkpoint(next+1,count)
+                else{
                 var ocr=false
                 val source=pdf.openPage(next).use{page->
                     var text=""
@@ -65,13 +71,16 @@ internal object NexusPdfTextEdition {
                 atomic(File(work,"pdf-text-"+next+".json"),JSONObject().put("source",item.sha256).put("revision",revision).put("page",next)
                     .put("ocr",ocr).put("empty",paragraphs.isEmpty()).put("sha256",sha(page)).toString())
                 checkpoint(next+1,count)
+                }
                 if(next+1<count)return null
             }
             var total=0L;var readable=0
+            val hashes=ArrayList<String>(count)
             for(i in 0 until count){
                 checkStop()
-                val file=File(work,"pdf-text-"+i+".xhtml");val proof=JSONObject(File(work,"pdf-text-"+i+".json").readText())
-                require(proof.getString("source")==item.sha256&&proof.getString("revision")==revision&&proof.getInt("page")==i&&proof.getString("sha256")==sha(file))
+                val file=File(work,"pdf-text-"+i+".xhtml");val proof=retained(i)
+                if(proof==null){checkpoint(i,count);return null}
+                hashes.add(proof.getString("sha256"))
                 if(!proof.getBoolean("empty"))readable++
                 total+=file.length()
             }
@@ -96,6 +105,15 @@ internal object NexusPdfTextEdition {
                 add("EPUB/package.opf","<?xml version='1.0'?><package xmlns='http://www.idpf.org/2007/opf' version='3.0' unique-identifier='id'><metadata xmlns:dc='http://purl.org/dc/elements/1.1/'><dc:identifier id='id'>urn:sha256:"+item.sha256+"</dc:identifier><dc:title>"+esc(item.displayName+" — English reading draft")+"</dc:title><dc:language>en</dc:language><meta property='dcterms:modified'>"+stamp+"</meta></metadata><manifest><item id='nav' href='nav.xhtml' media-type='application/xhtml+xml' properties='nav'/>"+manifest+"</manifest><spine>"+spine+"</spine></package>")
             }
             require(NexusZipExtraction.inspect(out).files.size==4+count){"PDF reading edition archive incomplete"}
+            ZipFile(out).use{zip->
+                for(i in 0 until count){
+                    checkStop()
+                    val entry=zip.getEntry("EPUB/page-"+i+".xhtml")?:error("PDF reading page missing")
+                    require(zip.getInputStream(entry).use{NexusTranslationCheckpoint.sha(it,stop)}==hashes[i]){
+                        "PDF reading page readback mismatch"
+                    }
+                }
+            }
             return out
         }
     }

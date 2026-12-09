@@ -352,8 +352,9 @@ class NexusTranslationQueue(context:Context){
         val limit=(start+16).coerceAtMost(paragraphs.size)
         for(i in start until limit){
             checkStop(stop)
-            NexusTranslationCheckpoint.write(work,partIdentity(p,i,"text-paragraph"),
-                translated(paragraphs[i],engine,memory,stop))
+            val part=partIdentity(p,i,"text-paragraph")
+            if(!NexusTranslationCheckpoint.retained(work,part,stop))
+                NexusTranslationCheckpoint.write(work,part,translated(paragraphs[i],engine,memory,stop))
             if(!update(p,"running",next=i+1,total=paragraphs.size,model=p.model))throw InterruptedException()
         }
         if(limit<paragraphs.size)return null
@@ -385,6 +386,11 @@ class NexusTranslationQueue(context:Context){
             for(i in start until limit){
                 checkStop(stop)
                 val entry=content[i]
+                val part=partIdentity(p,i,entry.path)
+                if(NexusTranslationCheckpoint.retained(work,part,stop)){
+                    if(!update(p,"running",next=i+1,total=content.size,model=p.model))throw InterruptedException()
+                    continue
+                }
                 require(entry.length<=8*1024*1024){"EPUB chapter exceeds translation budget"}
                 val sourceMarkup=zip.getInputStream(zip.getEntry(entry.path)).use{utf8(it.readBytes())}
                 require(!sourceMarkup.contains("<!ENTITY",true)){"External/entity declarations unsupported"}
@@ -439,7 +445,7 @@ class NexusTranslationQueue(context:Context){
                         if(root.hasAttr("xml:lang")&&NexusEpubLanguage.matches(root.attr("xml:lang"),p.language))root.attr("xml:lang","en")
                     }
                 }
-                NexusTranslationCheckpoint.write(work,partIdentity(p,i,entry.path),doc.outerHtml())
+                NexusTranslationCheckpoint.write(work,part,doc.outerHtml())
                 if(!update(p,"running",next=i+1,total=content.size,model=p.model))throw InterruptedException()
             }
             if(limit<content.size)return null
