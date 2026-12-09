@@ -30,8 +30,11 @@ internal object NduBoundUpload {
             .digest((folderId.toString()+"\n"+sha+"\n"+finalName).toByteArray(Charsets.UTF_8)))
     }
     internal fun operationStageName(folderId:Long,sha:String,finalName:String,operation:String):String{
-        require(folderId>0&&sha.matches(Regex("[0-9a-f]{64}"))&&operation.matches(Regex("[0-9a-f]{64}")))
-        require(NduTeraboxClient.safeFileName(finalName)==finalName)
+        // Root identity zero is valid only for the explicit account-scoped
+        // operation path; ordinary acquisition category binding stays unchanged.
+        require(folderId>=0&&sha.matches(Regex("[0-9a-f]{64}"))&&operation.matches(Regex("[0-9a-f]{64}")))
+        require(finalName.isNotBlank()&&finalName.length<=255&&finalName!="."&&finalName!=".."&&
+            finalName.none{it=='/'||it=='\\'||it.isISOControl()})
         return "nexus-folder-"+hex(MessageDigest.getInstance("SHA-256")
             .digest(("operation\n"+operation+"\n"+folderId+"\n"+sha+"\n"+finalName).toByteArray(Charsets.UTF_8)))
     }
@@ -46,7 +49,12 @@ internal object NduBoundUpload {
         if(stop()||Thread.currentThread().isInterrupted)throw InterruptedIOException("Cloud publication interrupted")
     }
     fun scan(c:Context,uri:Uri,stop:()->Boolean,expectedSha:String?=null,expectedBytes:Long?=null):Plan{
-        val size=c.contentResolver.openFileDescriptor(uri,"r")?.use{it.statSize}?:-1L
+        val observed=try{c.contentResolver.openFileDescriptor(uri,"r")?.use{it.statSize}?:-1L}
+            catch(e:IOException){if(expectedBytes==null)throw e else -1L}
+        // A pipe-backed SAF document may report -1. A previously observed
+        // exact byte extent is sufficient because scan verifies every byte,
+        // EOF and the supplied digest, not a metadata-only length estimate.
+        val size=if(observed>=0)observed else expectedBytes?:-1L
         require(size in 1..128L*1024*1024*1024&&(expectedBytes==null||expectedBytes==size)){"Invalid or changed source extent"}
         return c.contentResolver.openInputStream(uri)?.buffered()?.use{scan(it,size,NduTeraboxClient.chunkSizeFor(size),stop,expectedSha)}
             ?:throw IOException("Original stream unavailable")

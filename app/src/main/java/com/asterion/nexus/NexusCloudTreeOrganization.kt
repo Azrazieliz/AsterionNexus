@@ -302,10 +302,10 @@ internal object NexusCloudTreeOrganization {
             val output=crossPath(target,node.relative);val name=output.substringAfterLast('/')
             check(NexusCloudOperations.target(parent(output),name)==output)
             if(!node.folder){
-                require(parent(output)!="/"&&NduSettings.validateDirectory(parent(output))==parent(output)){
-                    "Select an existing non-root destination for individual files"
-                }
-                require(NduTeraboxClient.safeFileName(name)==name){"Destination provider cannot retain the exact filename"}
+                require(NduTeraboxClient.operationDirectory(parent(output))==parent(output))
+                // Stage names are generated independently; the final move
+                // validates the exact selected filename as a path segment.
+                NduBoundUpload.operationStageName(0L,node.sha,name,"0".repeat(64))
             }
         }
         val destinationId=dest.directoryIdentity(destinationScope,destParent)
@@ -384,7 +384,7 @@ internal object NexusCloudTreeOrganization {
                         check(observed!=null&&observed.folder&&observed.id==id&&dest.directoryIdentity(destinationScope,output)==id){"Copied folder changed"}
                         outputIds[node.relative]=id;continue
                     }
-                    check(folderId>0){"Destination folder has no exact identity"}
+                    check(folderId>=0&&(folderId==0L)==(outputParent=="/")){"Destination folder has no exact identity"}
                     val selected=locate(source,scope,original,stop)?:error("Source file unavailable")
                     check(!selected.folder&&selected.id==node.id&&selected.bytes==node.bytes&&
                         (selected.modified<=0||selected.modified==node.modified)){"Selected source revision changed"}

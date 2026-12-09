@@ -65,6 +65,8 @@ class NduTeraboxClient(private val ndus: String,
                 name.none { it in "\\/\r\n\t" || it.code < 32 }) { "Invalid filename" }
             return name
         }
+        internal fun operationDirectory(path:String):String=if(path=="/")"/" else NduSettings.validateDirectory(path)
+        internal fun operationPath(folder:String,name:String):String=operationDirectory(folder).trimEnd('/')+"/"+name
         fun formEncode(values: Map<String,String>): String =
             values.entries.joinToString("&") {
                 java.net.URLEncoder.encode(it.key,"UTF-8") + "=" +
@@ -186,9 +188,9 @@ class NduTeraboxClient(private val ndus: String,
      * precreate/finalize protocol, without introducing any placeholder bytes.
      * This response alone is NOT an empty-file publication receipt. */
     internal fun createEmptyStagedFile(folder:String,name:String,checkDestination:()->Unit){
-        val directory=NduSettings.validateDirectory(folder)
+        val directory=operationDirectory(folder)
         require(name==safeFileName(name)&&name.matches(Regex("nexus-folder-[0-9a-f]{64}")))
-        val path="$directory/$name"
+        val path=operationPath(directory,name)
         checkDestination()
         val pre=request("/api/precreate","POST",emptyMap(),mapOf(
             "path" to path,"autoinit" to "1","target_path" to directory,
@@ -246,7 +248,7 @@ class NduTeraboxClient(private val ndus: String,
     }
     internal fun verifyPinned(plan:NduBoundUpload.Plan,fileName:String,categoryPath:String,
                               cancelled:()->Boolean):NduRemoteReceipt?{
-        val path=NduSettings.validateDirectory(categoryPath)+"/"+safeFileName(fileName)
+        val path=operationPath(categoryPath,safeFileName(fileName))
         return confirmRemote(path,plan.bytes,plan.md5,true,cancelled)
     }
     fun upload(context: Context, uri: Uri, fileName: String, categoryPath: String,
@@ -271,8 +273,9 @@ class NduTeraboxClient(private val ndus: String,
         plan:NduBoundUpload.Plan,folderId:Long,finalName:String,operation:String,cancelled:()->Boolean,
         destinationCheck:()->Unit):NduRemoteReceipt{
         val exact=NduBoundUpload.operationStageName(folderId,plan.sha256,finalName,operation)
-        require(name==exact&&name==safeFileName(name)&&NduSettings.validateDirectory(folder)==folder)
-        return NduBoundUpload.Session.open(context,account,canonicalHost,folder+"/"+name,plan).use{session->
+        require(name==exact&&name==safeFileName(name)&&operationDirectory(folder)==folder&&
+            (folderId==0L)==(folder=="/"))
+        return NduBoundUpload.Session.open(context,account,canonicalHost,operationPath(folder,name),plan).use{session->
             transfer(context,uri,name,folder,plan,session,cancelled,{_,_->},destinationCheck)
         }
     }
@@ -287,7 +290,7 @@ class NduTeraboxClient(private val ndus: String,
     private fun transfer(context:Context,uri:Uri,name:String,folder:String,plan:NduBoundUpload.Plan,
                          session:NduBoundUpload.Session?,cancelled:()->Boolean,progress:(Long,Long)->Unit,
                          destinationCheck:()->Unit={}):NduRemoteReceipt{
-        val path="$folder/$name";val size=plan.bytes
+        val path=operationPath(folder,name);val size=plan.bytes
         fun active(){NduBoundUpload.active(cancelled);destinationCheck();NduBoundUpload.active(cancelled)}
         fun complete():NduRemoteReceipt{
             active()

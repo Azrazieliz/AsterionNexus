@@ -82,4 +82,13 @@ class NduBoundUploadTest {
             NduBoundUpload.requireStageName(name,sha,42L,"different.jpg")
         }
     }
+    @org.junit.Test fun operationRootAndExactFinalNamesRemainAccountScoped(){
+        val sha="a".repeat(64)
+        val op="b".repeat(64)
+        val root=NduBoundUpload.operationStageName(0L,sha,"chapter..final.pdf",op)
+        org.junit.Assert.assertEquals("/"+root,NduTeraboxClient.operationPath("/",root))
+        org.junit.Assert.assertEquals("/books/"+root,NduTeraboxClient.operationPath("/books",root))
+        org.junit.Assert.assertNotEquals(root,NduBoundUpload.operationStageName(1L,sha,"chapter..final.pdf",op))
+        org.junit.Assert.assertNotEquals(root,NduBoundUpload.operationStageName(0L,sha,"chapter..final.pdf","c".repeat(64)))
+    }
 }
