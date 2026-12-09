@@ -34,6 +34,24 @@ internal object NexusRegisteredSource {
         if(!legacy)out.put("sourceRevision",rev)
         return out
     }
+    // The path is the persisted location+digest tuple, not a provider MD5.
+    fun inventoryHash(assetId:String,location:Long,path:String,bytes:Long,sourceRevision:String):String {
+        val hash=path.substringAfter(':',"")
+        P.require(assetId==id(location)&&path==location.toString()+":"+hash&&
+            revision(location,hash,bytes)==sourceRevision,"INTEGRITY","Invalid registered inventory identity")
+        return hash
+    }
+    fun inventoryPin(collection:String,assetId:String,location:Long,path:String,bytes:Long,sourceRevision:String,
+                     name:String,mime:String,donor:String,verifiedAt:Long,donorCaptured:Boolean):JSONObject {
+        val hash=inventoryHash(assetId,location,path,bytes,sourceRevision)
+        return pin(collection,location,hash,bytes,name,mime,donor)
+            .put("collectionId",collection).put("relativePath",JSONObject.NULL)
+            .put("modified",JSONObject.NULL)
+            .put("registeredVerifiedAtEpochMs",if(verifiedAt>0)verifiedAt else JSONObject.NULL)
+            .put("donorKindStatus",if(donorCaptured)"captured-with-inventory" else "resolved-current-location")
+            .put("digestEvidence","retained-registry-byte-proof")
+            .put("verificationStatus","not-verified-by-this-inventory")
+    }
     fun checkToken(token:JSONObject,location:Long,sha:String,bytes:Long){
         P.require(token.getLong("location")==location&&token.getString("sha")==sha,
             "STALE","Registered location changed")

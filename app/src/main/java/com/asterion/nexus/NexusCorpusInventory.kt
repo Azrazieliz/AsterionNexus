@@ -32,13 +32,13 @@ internal object NexusCorpusInventory{
     private const val MAX_JOURNALS=64
     private const val PROVIDER_PAGE=100
     private val worker=AtomicBoolean(false)
-    private class Journal(c:Context):SQLiteOpenHelper(c,"nexus_corpus_inventory_v1.sqlite",null,8){
+    private class Journal(c:Context):SQLiteOpenHelper(c,"nexus_corpus_inventory_v1.sqlite",null,9){
         override fun onConfigure(db:SQLiteDatabase){db.setForeignKeyConstraintsEnabled(true)}
         override fun onCreate(db:SQLiteDatabase){
             db.execSQL("CREATE TABLE inventory(id TEXT PRIMARY KEY,pkg TEXT NOT NULL,signer TEXT NOT NULL,collection_id TEXT NOT NULL,purpose TEXT NOT NULL,operation_key TEXT NOT NULL,secret TEXT NOT NULL,created INTEGER NOT NULL,expires INTEGER NOT NULL,state TEXT NOT NULL,error TEXT NOT NULL DEFAULT '',next_ordinal INTEGER NOT NULL DEFAULT 0,UNIQUE(pkg,signer,operation_key))")
             db.execSQL("CREATE TABLE folders(id INTEGER PRIMARY KEY AUTOINCREMENT,inventory_id TEXT NOT NULL REFERENCES inventory(id) ON DELETE CASCADE,path TEXT NOT NULL,page INTEGER NOT NULL DEFAULT 1,complete INTEGER NOT NULL DEFAULT 0,boundary TEXT NOT NULL DEFAULT '',UNIQUE(inventory_id,path))")
             db.execSQL("CREATE INDEX folders_work ON folders(inventory_id,complete,id)")
-            db.execSQL("CREATE TABLE inventory_entries(inventory_id TEXT NOT NULL REFERENCES inventory(id) ON DELETE CASCADE,ordinal INTEGER NOT NULL,asset_id TEXT NOT NULL,fs_id INTEGER NOT NULL,path TEXT NOT NULL,bytes INTEGER NOT NULL,md5 TEXT NOT NULL,mime TEXT NOT NULL,revision TEXT NOT NULL,display_name TEXT NOT NULL DEFAULT '',modified INTEGER NOT NULL DEFAULT -1,PRIMARY KEY(inventory_id,ordinal),UNIQUE(inventory_id,asset_id),UNIQUE(inventory_id,path))")
+            db.execSQL("CREATE TABLE inventory_entries(inventory_id TEXT NOT NULL REFERENCES inventory(id) ON DELETE CASCADE,ordinal INTEGER NOT NULL,asset_id TEXT NOT NULL,fs_id INTEGER NOT NULL,path TEXT NOT NULL,bytes INTEGER NOT NULL,md5 TEXT NOT NULL,mime TEXT NOT NULL,revision TEXT NOT NULL,display_name TEXT NOT NULL DEFAULT '',modified INTEGER NOT NULL DEFAULT -1,registered_donor TEXT NOT NULL DEFAULT '',PRIMARY KEY(inventory_id,ordinal),UNIQUE(inventory_id,asset_id),UNIQUE(inventory_id,path))")
             db.execSQL("CREATE TABLE verification(id TEXT PRIMARY KEY,inventory_id TEXT NOT NULL REFERENCES inventory(id) ON DELETE CASCADE,ordinal INTEGER NOT NULL,state TEXT NOT NULL,sha TEXT,error TEXT NOT NULL DEFAULT '',updated INTEGER NOT NULL,UNIQUE(inventory_id,ordinal),FOREIGN KEY(inventory_id,ordinal) REFERENCES inventory_entries(inventory_id,ordinal) ON DELETE CASCADE)")
             db.execSQL("CREATE INDEX verification_work ON verification(state,updated)")
             createFacts(db)
@@ -69,7 +69,7 @@ internal object NexusCorpusInventory{
             db.execSQL("CREATE INDEX inventory_facts_sha ON inventory_facts(inventory_id,sha)")
         }
         override fun onUpgrade(db:SQLiteDatabase,oldVersion:Int,newVersion:Int){
-            check(oldVersion in 1..7&&newVersion==8)
+            check(oldVersion in 1..8&&newVersion==9)
             if(oldVersion<3){
             if(oldVersion<2){
                 db.execSQL("ALTER TABLE inventory_entries ADD COLUMN display_name TEXT NOT NULL DEFAULT ''")
@@ -85,19 +85,21 @@ internal object NexusCorpusInventory{
             if(oldVersion<6)createFactProgress(db)
             if(oldVersion<7)createFactFailures(db)
             if(oldVersion<8)createDelta(db)
+            if(oldVersion<9)db.execSQL("ALTER TABLE inventory_entries ADD COLUMN registered_donor TEXT NOT NULL DEFAULT ''")
         }
     }
     private data class Inventory(val id:String,val pkg:String,val signer:String,val collection:String,val purpose:String,
         val operationKey:String,val secret:String,val expires:Long,val state:String,val error:String,val count:Long)
     private data class Folder(val id:Long,val path:String,val page:Int,val boundary:String)
     internal data class Entry(val ordinal:Long,val id:String,val fsId:Long,val path:String,val bytes:Long,
-        val md5:String,val mime:String,val revision:String,val name:String,val modified:Long)
+        val md5:String,val mime:String,val revision:String,val name:String,val modified:Long,val registeredDonor:String="")
     private fun inventory(row:Cursor)=Inventory(row.getString(0),row.getString(1),row.getString(2),row.getString(3),
         row.getString(4),row.getString(5),row.getString(6),row.getLong(7),row.getString(8),row.getString(9),row.getLong(10))
     private fun entry(row:Cursor)=Entry(row.getLong(0),row.getString(1),row.getLong(2),row.getString(3),
-        row.getLong(4),row.getString(5),row.getString(6),row.getString(7),row.getString(8),row.getLong(9))
+        row.getLong(4),row.getString(5),row.getString(6),row.getString(7),row.getString(8),row.getLong(9),row.getString(10))
     private const val COLUMNS="id,pkg,signer,collection_id,purpose,operation_key,secret,expires,state,error,next_ordinal"
-    private const val ENTRY_COLUMNS="ordinal,asset_id,fs_id,path,bytes,md5,mime,revision,display_name,modified"
+    private const val ENTRY_COLUMNS="ordinal,asset_id,fs_id,path,bytes,md5,mime,revision,display_name,modified,registered_donor"
+    private const val INSERT_ENTRY="INSERT INTO inventory_entries(inventory_id,ordinal,asset_id,fs_id,path,bytes,md5,mime,revision,display_name,modified) VALUES(?,?,?,?,?,?,?,?,?,?,?)"
     private fun get(db:SQLiteDatabase,id:String):Inventory{
         P.require(P.uuid.matches(id),"SCHEMA","Invalid inventory ID")
         return db.rawQuery("SELECT "+COLUMNS+" FROM inventory WHERE id=?",arrayOf(id)).use{
@@ -189,13 +191,25 @@ internal object NexusCorpusInventory{
         P.require(ordinal in 0..i.count&&P.equalSecret(s,cursor(i,ordinal)),"CURSOR","Cursor does not bind this retained inventory")
         return ordinal
     }
-    internal fun asset(e:Entry,s:NexusCorpusConsent.Scope)=JSONObject().put("assetId",e.id).put("sourceRevision",e.revision)
+    internal fun asset(e:Entry,s:NexusCorpusConsent.Scope):JSONObject {
+        P.require(s.kind!="registry-all","INTEGRITY","Registered projection requires its recorded donor")
+        return JSONObject().put("assetId",e.id).put("sourceRevision",e.revision)
         .put("providerIdentity",if(s.kind=="device-tree")e.path else e.fsId.toString())
         .put("displayName",e.name.ifBlank{e.path.substringAfterLast('/')})
         .put("relativePath",if(s.kind!="terabox")JSONObject.NULL else e.path.removePrefix(s.root).trimStart('/'))
         .put("modified",if(e.modified>0)e.modified else JSONObject.NULL)
         .put("originalBytes",if(e.bytes>=0)e.bytes else JSONObject.NULL).put("providerMd5",if(e.md5.isEmpty())JSONObject.NULL else e.md5)
         .put("mime",e.mime).put("originalSha256",JSONObject.NULL).put("verificationStatus","not-verified-by-this-inventory")
+    }
+    private fun inventoryAsset(c:Context,e:Entry,s:NexusCorpusConsent.Scope):JSONObject {
+        if(s.kind!="registry-all")return asset(e,s)
+        // v8 journals did not retain the donor. Resolve only the exact existing
+        // location and mark this as a current lookup, not a historical assertion.
+        val captured=e.registeredDonor.isNotEmpty()
+        val donor=if(captured)e.registeredDonor else registered(c,e).sourceKind
+        return NexusRegisteredSource.inventoryPin(s.id,e.id,e.fsId,e.path,e.bytes,e.revision,
+            e.name,e.mime,donor,e.modified,captured)
+    }
     fun page(c:Context,p:NexusPartnerBridge.Partner,b:JSONObject,budget:Int):JSONObject=Journal(c).use{h->
         val db=h.readableDatabase;val i=get(db,P.text(b,"inventoryId",64));val s=scope(c,p,i)
         P.require(i.state in setOf("PENDING","SCANNING","READY","FAILED"),"STATE","Inventory is unavailable")
@@ -206,7 +220,7 @@ internal object NexusCorpusInventory{
             arrayOf(i.id,first.toString(),i.count.toString(),limit.toString())).use{r->
             while(r.moveToNext()){
                 val e=entry(r);P.require(e.ordinal==first+rows.length(),"INTEGRITY","Inventory ordinal gap")
-                val a=asset(e,s)
+                val a=inventoryAsset(c,e,s)
                 val size=P.utf8(a.toString()).size+1;if(used+size>budget)break
                 rows.put(a);used+=size
             }
@@ -246,7 +260,7 @@ internal object NexusCorpusInventory{
             val uri=android.net.Uri.Builder().scheme("content").authority(c.packageName+".corpus")
                 .appendPath("observed").appendPath(i.id).appendPath(e.ordinal.toString())
                 .appendPath(selected.expires.toString()).appendPath(readToken(i,e,selected.expires)).build()
-            JSONObject().put("original",asset(e,selected.scope).put("uri",uri.toString())
+            JSONObject().put("original",inventoryAsset(c,e,selected.scope).put("uri",uri.toString())
                 .put("expiresAtEpochMs",selected.expires).put("readOnly",true)
                 .put("contentDigestVerified",false))
         }
@@ -349,27 +363,28 @@ internal object NexusCorpusInventory{
         JSONArray().put(it.id).put(it.name).put(it.mime).put(it.bytes).put(it.modified)
     })))
     internal fun registered(c:Context,e:Entry):NexusRegistry.Item {
-        val hash=e.path.substringAfter(':',"")
+        val hash=NexusRegisteredSource.inventoryHash(e.id,e.fsId,e.path,e.bytes,e.revision)
         val item=NexusRegistry(c).corpusFindLocation(e.fsId,hash)
         P.require(item!=null&&e.id==NexusRegisteredSource.id(e.fsId)&&item.length==e.bytes&&item.mime==e.mime&&
-            NexusRegisteredSource.revision(e.fsId,hash,e.bytes)==e.revision,"STALE","Registered source changed")
+            (e.registeredDonor.isEmpty()||item.sourceKind==e.registeredDonor),"STALE","Registered source changed")
         return item!!
     }
     private fun registeredPage(reg:SQLiteDatabase,after:Long,ceiling:Long):List<Entry>{
         val rows=ArrayList<Entry>()
-        reg.rawQuery("SELECT l.id,l.sha256,l.display_name,o.mime,o.byte_length,o.verified_at FROM locations l JOIN originals o ON o.sha256=l.sha256 WHERE l.id>? AND l.id<=? AND l.source_kind<>'cloud-verified' AND NOT EXISTS(SELECT 1 FROM publication_staging p WHERE p.sha256=l.sha256) ORDER BY l.id LIMIT ?",
+        reg.rawQuery("SELECT l.id,l.sha256,l.display_name,o.mime,o.byte_length,o.verified_at,l.source_kind FROM locations l JOIN originals o ON o.sha256=l.sha256 WHERE l.id>? AND l.id<=? AND l.source_kind<>'cloud-verified' AND NOT EXISTS(SELECT 1 FROM publication_staging p WHERE p.sha256=l.sha256) ORDER BY l.id LIMIT ?",
             arrayOf(after.toString(),ceiling.toString(),PROVIDER_PAGE.toString())).use{r->
             while(r.moveToNext()){
                 val location=r.getLong(0);val sha=r.getString(1);val bytes=r.getLong(4)
                 val id=NexusRegisteredSource.id(location)
                 rows.add(Entry(0,id,location,location.toString()+":"+sha,bytes,"",
-                    NexusRegistry.canonicalComicMime(r.getString(2),r.getString(3)),NexusRegisteredSource.revision(location,sha,bytes),r.getString(2),r.getLong(5)))
+                    NexusRegistry.canonicalComicMime(r.getString(2),r.getString(3)),NexusRegisteredSource.revision(location,sha,bytes),r.getString(2),r.getLong(5),r.getString(6)))
             }
         }
         return rows
     }
-    private fun registryBoundary(rows:List<Entry>)=P.digest(P.canonical(JSONArray(rows.map{e->
+    private fun registryBoundary(rows:List<Entry>,donorBound:Boolean)=P.digest(P.canonical(JSONArray(rows.map{e->
         JSONArray().put(e.id).put(e.path).put(e.bytes).put(e.mime).put(e.revision).put(e.name).put(e.modified)
+            .apply{if(donorBound)put(e.registeredDonor)}
     })))
     private fun scanRegistryPage(c:Context,db:SQLiteDatabase,i:Inventory,s:NexusCorpusConsent.Scope,
                                  folder:Folder,stop:()->Boolean):Boolean{
@@ -381,7 +396,7 @@ internal object NexusCorpusInventory{
             ceiling=state?.getLong("ceiling")?:reg.rawQuery("SELECT COALESCE(MAX(id),0) FROM locations",null).use{it.moveToFirst();it.getLong(0)}
             if(state!=null){
                 val previous=registeredPage(reg,state.getLong("previousAfter"),ceiling)
-                P.require(registryBoundary(previous)==state.getString("digest"),"STALE","Registered Library changed at retained page boundary")
+                P.require(registryBoundary(previous,state.optBoolean("donorBound",false))==state.getString("digest"),"STALE","Registered Library changed at retained page boundary")
             }
             rows=registeredPage(reg,after,ceiling)
         }
@@ -394,11 +409,11 @@ internal object NexusCorpusInventory{
             for(e in rows){
                 if(stop())throw InterruptedIOException()
                 P.require(ordinal<MAX_ENTRIES,"RESOURCE","Inventory entry budget exceeded")
-                db.execSQL("INSERT INTO inventory_entries VALUES(?,?,?,?,?,?,?,?,?,?,?)",arrayOf(i.id,ordinal,e.id,e.fsId,e.path,e.bytes,e.md5,e.mime,e.revision,e.name,e.modified))
+                db.execSQL("INSERT INTO inventory_entries(inventory_id,"+ENTRY_COLUMNS+") VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",arrayOf(i.id,ordinal,e.id,e.fsId,e.path,e.bytes,e.md5,e.mime,e.revision,e.name,e.modified,e.registeredDonor))
                 ordinal++
             }
             val next=JSONObject().put("ceiling",ceiling).put("previousAfter",after)
-                .put("after",rows.lastOrNull()?.fsId?:after).put("digest",registryBoundary(rows))
+                .put("after",rows.lastOrNull()?.fsId?:after).put("donorBound",true).put("digest",registryBoundary(rows,true))
             P.require(c.filesDir.usableSpace>64L*1024*1024,"RESOURCE","Inventory storage budget exhausted")
             db.execSQL("UPDATE folders SET page=?,complete=?,boundary=? WHERE id=? AND inventory_id=?",arrayOf(folder.page+1,if(rows.size<PROVIDER_PAGE)1 else 0,next.toString(),folder.id,i.id))
             db.execSQL("UPDATE inventory SET state='SCANNING',next_ordinal=?,error='' WHERE id=?",arrayOf(ordinal,i.id))
@@ -693,7 +708,7 @@ internal object NexusCorpusInventory{
                 val captured=captureDelta(c,db,i,s,index,identity,stop)||index.copyCorpusCatalogue{generation,revision,completed,rows->
                     var ordinal=0L
                     val prefix="terabox:"+P.digest(s.account)+":"
-                    db.compileStatement("INSERT INTO inventory_entries VALUES(?,?,?,?,?,?,?,?,?,?,?)").use{insert->
+                    db.compileStatement(INSERT_ENTRY).use{insert->
                         while(rows.moveToNext()){
                             if(stop()||Thread.currentThread().isInterrupted)throw InterruptedIOException("Catalogue capture cancelled")
                             val path=P.root(rows.getString(0))
@@ -775,7 +790,7 @@ internal object NexusCorpusInventory{
                     val mime=NexusRegistry.canonicalComicMime(path.substringAfterLast('/'),FgTeraboxClient.mime(path))
                     val id="terabox:"+P.digest(s.account)+":"+fsId
                     val revision=P.digest(id+":"+bytes+":"+md5+":"+raw.optLong("server_mtime",-1)+":"+path)
-                    db.execSQL("INSERT INTO inventory_entries VALUES(?,?,?,?,?,?,?,?,?,?,?)",arrayOf(i.id,ordinal,id,fsId,path,bytes,md5,mime,revision,path.substringAfterLast('/'),raw.optLong("server_mtime",-1)))
+                    db.execSQL(INSERT_ENTRY,arrayOf(i.id,ordinal,id,fsId,path,bytes,md5,mime,revision,path.substringAfterLast('/'),raw.optLong("server_mtime",-1)))
                     ordinal++
                 }
             }
@@ -809,7 +824,7 @@ internal object NexusCorpusInventory{
                     db.execSQL("INSERT INTO folders(inventory_id,path) VALUES(?,?)",arrayOf(i.id,e.id))
                 }else{
                     P.require(ordinal<MAX_ENTRIES,"RESOURCE","Inventory entry budget exceeded")
-                    db.execSQL("INSERT INTO inventory_entries VALUES(?,?,?,?,?,?,?,?,?,?,?)",arrayOf(i.id,ordinal,
+                    db.execSQL(INSERT_ENTRY,arrayOf(i.id,ordinal,
                         NexusCorpusDevice.assetId(s.root,e.id),0L,e.id,e.bytes,"",e.mime,
                         NexusCorpusDevice.revision(s.root,e),e.name,e.modified))
                     ordinal++

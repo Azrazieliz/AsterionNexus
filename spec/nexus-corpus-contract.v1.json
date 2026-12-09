@@ -247,7 +247,7 @@
       "reply": [
         "inventory"
       ],
-      "coverage": "Automatically inherited connected TeraBox entire root or existing authorized SAF device tree; live observed BFS with retained previous-page fingerprint; no per-collection approval"
+      "coverage": "Automatically inherited connected TeraBox entire root or existing authorized SAF device tree; live observed BFS with retained previous-page fingerprint; no per-collection approval; registered non-staging originals from exact registry locations"
     },
     "inventoryStatus": {
       "request": [
@@ -278,11 +278,12 @@
         "originalBytes",
         "providerMd5",
         "mime",
-        "originalSha256=null",
+        "originalSha256 (null unless retained registered byte proof)",
         "verificationStatus"
       ],
       "invariant": "retained observed traversal, not atomic live provider revision; no fabricated SHA; immutable entry pages",
-      "coverage": "Committed observed prefix is pageable during traversal, with awaitingMore and complete flags; observed prefix is not an immutable whole-provider revision"
+      "coverage": "Committed observed prefix is pageable during traversal, with awaitingMore and complete flags; observed prefix is not an immutable whole-provider revision",
+      "registeredProjection": "Exact collectionId, registry-location assetId, sourceRevision, assetRevision, originalSha256, originalBytes, actual sourceKind, sourceGroups, providerMd5=null; donor captured with v9 journal, or explicitly marked current exact location lookup for legacy v8. Retained registry proof is not fresh inventory verification."
     },
     "inventoryVerify": {
       "request": [
@@ -385,7 +386,7 @@
       "reply": [
         "original"
       ],
-      "coverage": "Private exact observed-original read descriptor before full traversal or SHA verification; unknown digest remains null."
+      "coverage": "Private exact observed-original read descriptor before full traversal or SHA verification; unknown digest remains null. Registered originals retain the same exact pin and donor; descriptor still binds inventory lease; no fresh digest verification implied."
     },
     "inventoryMetadata": {
       "request": [
