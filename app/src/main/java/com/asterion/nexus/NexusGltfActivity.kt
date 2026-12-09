@@ -51,6 +51,9 @@ class NexusGltfActivity : Activity() {
     private var lastRenderDiagnosticNs=0L
     private var resourceTree:Uri?=null
     private var mmdStatic=false
+    private var mmdFeatures:org.json.JSONObject?=null
+    private var morphControls:View?=null
+    private var morphWeights=FloatArray(0)
     private var openingGeneration=0
     private var opening:java.util.concurrent.Future<*>?=null
     private lateinit var chooseFolder:Button
@@ -100,7 +103,7 @@ class NexusGltfActivity : Activity() {
                         " primed="+scenePrimed+
                         " backend="+renderBackend)
                 }
-                val label=if(v.progress<1f) "Loading model resources…" else if((animator?.animationCount?:0)>0) "Model · ${animator!!.animationCount} animation clips" else if(mmdStatic) "Static MMD · base materials; rigging, morphs and MMD-specific shading not applied" else "Model"
+                val label=if(v.progress<1f) "Loading model resources…" else if((animator?.animationCount?:0)>0) "Model · ${animator!!.animationCount} animation clips" else if(mmdStatic||mmdFeatures!=null) mmdStatus() else "Model"
                 if(status.text.toString()!=label)status.text=label
                 if(v.progress>=1f&&!renderReady){renderReady=true;updateChrome()}
                 Choreographer.getInstance().postFrameCallback(this)
@@ -185,7 +188,14 @@ class NexusGltfActivity : Activity() {
             intent.data?.let(::openModel)
         }
     }
+    private fun mmdStatus():String{
+        val f=mmdFeatures?:return "MMD · static rendering"
+        val rig=if(f.optBoolean("linearSkin"))"linear rig" else "rest pose"
+        val morph=f.optJSONArray("vertexMorphNames")?.length()?:0
+        return "MMD · $rig · $morph vertex morphs · MMD constraints, physics and specialist shading not applied"
+    }
     private fun showModel(buffer:ByteBuffer) {
+        mmdFeatures=NexusMmdPreview.features(buffer)
         Utils.init()
         val surface=SurfaceView(this)
         renderSurface=surface
@@ -332,11 +342,56 @@ class NexusGltfActivity : Activity() {
             stage.addView(overlay,FrameLayout.LayoutParams(-1,(64*density).toInt(),Gravity.BOTTOM))
             animationControls=overlay;updateChrome()
         }
+        installMorphControls(v)
         if(lifecycleActive)startFrames()
+    }
+    private fun installMorphControls(v:ModelViewer){
+        val names=mmdFeatures?.optJSONArray("vertexMorphNames")?:return
+        if(names.length()==0)return
+        val asset=v.asset?:return
+        val manager=v.engine.renderableManager
+        val instances=asset.renderableEntities.map{manager.getInstance(it)}.filter{it!=0&&manager.getMorphTargetCount(it)>0}
+        if(instances.isEmpty()||instances.any{manager.getMorphTargetCount(it)!=names.length()}){
+            status.text="MMD vertex morphs cannot be admitted by this rendering backend";return
+        }
+        morphWeights=FloatArray(names.length())
+        val panel=LinearLayout(this).apply{
+            orientation=LinearLayout.HORIZONTAL;gravity=Gravity.CENTER_VERTICAL
+            setBackgroundColor(0xe5101216.toInt())
+        }
+        val select=Spinner(this)
+        select.adapter=ArrayAdapter(this,android.R.layout.simple_spinner_dropdown_item,(0 until names.length()).map{names.getString(it)})
+        var selected=0;var changing=false
+        val slider=SeekBar(this).apply{max=1000;contentDescription="Selected vertex morph weight"}
+        fun applyWeights(){for(instance in instances)manager.setMorphWeights(instance,morphWeights,0)}
+        select.onItemSelectedListener=object:AdapterView.OnItemSelectedListener{
+            override fun onNothingSelected(parent:AdapterView<*>?){}
+            override fun onItemSelected(parent:AdapterView<*>?,view:View?,position:Int,id:Long){
+                selected=position;changing=true;slider.progress=(morphWeights[position]*1000).toInt();changing=false
+            }
+        }
+        slider.setOnSeekBarChangeListener(object:SeekBar.OnSeekBarChangeListener{
+            override fun onStartTrackingTouch(bar:SeekBar){}
+            override fun onStopTrackingTouch(bar:SeekBar){}
+            override fun onProgressChanged(bar:SeekBar,value:Int,fromUser:Boolean){
+                if(fromUser&&!changing){morphWeights[selected]=value/1000f;applyWeights()}
+            }
+        })
+        panel.addView(select,LinearLayout.LayoutParams(0,-2,1f))
+        panel.addView(slider,LinearLayout.LayoutParams(0,-2,1f))
+        panel.addView(Button(this).apply{text="Reset morphs";setOnClickListener{
+            morphWeights.fill(0f);changing=true;slider.progress=0;changing=false;applyWeights()
+        }})
+        val dp=resources.displayMetrics.density
+        checkNotNull(renderStage).addView(panel,FrameLayout.LayoutParams(-1,(58*dp).toInt(),Gravity.BOTTOM).apply{
+            bottomMargin=if(animationControls!=null)(64*dp).toInt() else 0
+        })
+        morphControls=panel;updateChrome()
     }
     private fun updateChrome(){
         chrome.visibility=if(chromeVisible||!renderReady)View.VISIBLE else View.GONE
         animationControls?.visibility=if(chromeVisible)View.VISIBLE else View.GONE
+        morphControls?.visibility=if(chromeVisible)View.VISIBLE else View.GONE
     }
     override fun onSaveInstanceState(state:Bundle){
         super.onSaveInstanceState(state)

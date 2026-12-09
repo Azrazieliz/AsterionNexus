@@ -7,22 +7,29 @@ import java.nio.*;
 import java.nio.charset.*;
 import java.util.*;
 
-/** Read the actual MMD rest-pose vertex, normal, UV, triangle and base
- * material sections. Convert only a transient display representation to
- * glTF; do not rewrite the PMX/PMD, rig, morphs, physics or motion data.
- * Diffuse textures are resolved only through the granted package/directory
- * resource callback. MMD toon/sphere shading is explicitly not emulated. */
+/** Actual MMD geometry, linear skinning hierarchy and vertex morphs are
+ * transferred into a transient glTF rendering representation. Original
+ * PMX/PMD bytes are never edited. Nonlinear SDEF/QDEF, MMD constraints,
+ * nonvertex morphs, physics and toon/sphere shading are not approximated
+ * as complete MMD operation. */
 final class NexusMmdPreview {
     private static final int LIMIT=NexusMesh.MAX_BYTES;
     private static final int MAX_VERTICES=500000,MAX_INDICES=900000;
     private final ByteBuffer input;
     private final boolean pmx;
     private Charset charset;
-    private int vertexIndex,textureIndex,boneIndex,extraUv;
+    private int vertexIndex,textureIndex,boneIndex,extraUv,materialIndex,morphIndex,bodyIndex;
     private float version;
     private String name;
     private float[] vertices;
-    private int[] indices;
+    private int[] indices,joints;
+    private float[] weights;
+    private boolean nonlinearDeform,constrainedRig;
+    private final ArrayList<Bone> bones=new ArrayList<>();
+    private final ArrayList<Morph> morphs=new ArrayList<>();
+    private int unsupportedMorphs;
+    private record Bone(String local,String english,int parent,float[] position){}
+    private record Morph(String name,SortedMap<Integer,float[]> offsets){}
     private final ArrayList<Material> materials=new ArrayList<>();
     private final ArrayList<String> textures=new ArrayList<>();
     private record Material(String name,float[] rgba,int count,String texture,boolean twoSided){}
@@ -97,23 +104,29 @@ final class NexusMmdPreview {
         int header=u8();require(header==8,"Unsupported PMX global header");
         int enc=u8();require(enc==0||enc==1,"Invalid PMX encoding");charset=enc==0?StandardCharsets.UTF_16LE:StandardCharsets.UTF_8;
         extraUv=u8();require(extraUv<=4,"Invalid PMX extra UV count");
-        vertexIndex=u8();textureIndex=u8();int materialIndex=u8();boneIndex=u8();int morph=u8(),body=u8();
-        for(int n:new int[]{vertexIndex,textureIndex,materialIndex,boneIndex,morph,body})require(n==1||n==2||n==4,"Invalid PMX index size");
+        vertexIndex=u8();textureIndex=u8();materialIndex=u8();boneIndex=u8();morphIndex=u8();bodyIndex=u8();
+        for(int n:new int[]{vertexIndex,textureIndex,materialIndex,boneIndex,morphIndex,bodyIndex})require(n==1||n==2||n==4,"Invalid PMX index size");
         String nativeName=text(),englishName=text();name=englishName.isBlank()?nativeName:englishName;text();text();
         int n=count(MAX_VERTICES,"vertices");require(n>0&&(long)n*(38+extraUv*16+boneIndex)<=input.remaining(),"Truncated PMX vertices");
-        vertices=new float[Math.multiplyExact(n,8)];
+        allocateVertices(n);
         for(int i=0;i<n;i++){
             cancelled();vertex(i);skip(extraUv*16L);
-            int type=u8();
+            int type=u8(),j=i*4;
             switch(type){
-                case 0:skip(boneIndex);break; // BDEF1
-                case 1:skip(2L*boneIndex+4);break; // BDEF2
-                case 2:skip(4L*boneIndex+16);break; // BDEF4
-                case 3:skip(2L*boneIndex+40);break; // SDEF
-                case 4:require(version>2.05f,"QDEF requires PMX 2.1");skip(4L*boneIndex+16);break;
+                case 0:joints[j]=index(boneIndex,false);weights[j]=1;break;
+                case 1:case 3:
+                    joints[j]=index(boneIndex,false);joints[j+1]=index(boneIndex,false);
+                    weights[j]=f();weights[j+1]=1-weights[j];
+                    if(type==3){nonlinearDeform=true;for(int k=0;k<9;k++)f();}
+                    break;
+                case 2:case 4:
+                    if(type==4){require(version>2.05f,"QDEF requires PMX 2.1");nonlinearDeform=true;}
+                    for(int k=0;k<4;k++)joints[j+k]=index(boneIndex,false);
+                    for(int k=0;k<4;k++)weights[j+k]=f();
+                    break;
                 default:throw new IOException("Unsupported PMX deform record");
             }
-            f(); // edge scale
+            validateWeights(j);f(); // edge scale
         }
         readIndices(vertexIndex);
         int tex=count(4096,"texture references");
@@ -132,14 +145,20 @@ final class NexusMmdPreview {
             int faces=count(MAX_INDICES,"material index count");
             materials.add(new Material(english.isBlank()?local:english,color,faces,base,(flags&1)!=0));
         }
+        readPmxRig();
     }
     private void parsePmd()throws IOException{
         skip(3);version=f();require(Math.abs(version-1f)<.001f,"Unsupported PMD version");
         charset=Charset.forName("Shift_JIS");name=fixed(20);skip(256);
         int n=count(Math.min(MAX_VERTICES,65536),"vertices");
         require(n>0&&(long)n*38<=input.remaining(),"Truncated PMD vertices");
-        vertices=new float[Math.multiplyExact(n,8)];
-        for(int i=0;i<n;i++){cancelled();vertex(i);skip(6);}
+        allocateVertices(n);
+        for(int i=0;i<n;i++){
+            cancelled();vertex(i);int j=i*4;
+            joints[j]=Short.toUnsignedInt(input.getShort());joints[j+1]=Short.toUnsignedInt(input.getShort());
+            int weight=u8();require(weight<=100,"Invalid PMD bone weight");
+            weights[j]=weight/100f;weights[j+1]=1-weights[j];u8();validateWeights(j);
+        }
         readIndices(2);
         int mats=count(16384,"materials");
         require((long)mats*70<=input.remaining(),"Truncated PMD materials");
@@ -155,6 +174,106 @@ final class NexusMmdPreview {
                 require(base==null,"Ambiguous PMD diffuse texture");base=part;
             }
             materials.add(new Material("Material "+(i+1),color,faces,base,true));
+        }
+        readPmdRig();
+    }
+    private void allocateVertices(int n){
+        vertices=new float[Math.multiplyExact(n,8)];
+        joints=new int[Math.multiplyExact(n,4)];Arrays.fill(joints,-1);
+        weights=new float[joints.length];
+    }
+    private void validateWeights(int j)throws IOException{
+        double sum=0;
+        for(int k=0;k<4;k++){float w=weights[j+k];require(w>=0&&w<=1,"Invalid MMD skin weight");sum+=w;}
+        require(Math.abs(sum-1)<.001,"MMD skin weights do not sum to one");
+        for(int k=0;k<4;k++)weights[j+k]/=(float)sum;
+    }
+    private float[] vector()throws IOException{return new float[]{f(),f(),-f()};}
+    private void scalars(int n)throws IOException{for(int i=0;i<n;i++)f();}
+    private void addOffset(SortedMap<Integer,float[]> offsets,int vertex,float[] delta)throws IOException{
+        require(vertex>=0&&vertex<vertices.length/8,"MMD morph vertex outside source");
+        float[] previous=offsets.get(vertex);
+        if(previous==null)offsets.put(vertex,delta);
+        else for(int i=0;i<3;i++){previous[i]+=delta[i];require(Float.isFinite(previous[i]),"Invalid combined morph offset");}
+    }
+    private void readPmxRig()throws IOException{
+        int boneCount=count(65535,"bones");
+        for(int i=0;i<boneCount;i++){
+            cancelled();String local=text(),english=text();float[] position=vector();
+            int parent=index(boneIndex,false);input.getInt();
+            int flags=Short.toUnsignedInt(input.getShort());
+            if((flags&1)!=0)index(boneIndex,false);else scalars(3);
+            if((flags&0x300)!=0){constrainedRig=true;index(boneIndex,false);f();}
+            if((flags&0x400)!=0){constrainedRig=true;scalars(3);}
+            if((flags&0x800)!=0){constrainedRig=true;scalars(6);}
+            if((flags&0x2000)!=0){constrainedRig=true;input.getInt();}
+            if((flags&0x20)!=0){
+                constrainedRig=true;index(boneIndex,false);input.getInt();f();
+                int links=count(65535,"IK links");
+                for(int l=0;l<links;l++){
+                    cancelled();index(boneIndex,false);int limit=u8();require(limit<=1,"Invalid PMX IK limit");
+                    if(limit==1)scalars(6);
+                }
+            }
+            if((flags&0x1000)!=0)constrainedRig=true;
+            bones.add(new Bone(local,english,parent,position));
+        }
+        int morphCount=count(16384,"morphs");
+        long records=0;
+        for(int i=0;i<morphCount;i++){
+            cancelled();String local=text(),english=text();u8();int type=u8();
+            int n=count(MAX_VERTICES,"morph offsets");
+            require((records+=n)<=4_000_000L,"MMD morph working extent exceeded");
+            SortedMap<Integer,float[]> offsets=type==1?new TreeMap<>():null;
+            for(int j=0;j<n;j++){
+                if((j&255)==0)cancelled();
+                switch(type){
+                    case 0:case 9:index(morphIndex,false);f();break;
+                    case 1:addOffset(offsets,index(vertexIndex,true),vector());break;
+                    case 2:index(boneIndex,false);scalars(7);break;
+                    case 3:case 4:case 5:case 6:case 7:index(vertexIndex,true);scalars(4);break;
+                    case 8:index(materialIndex,false);require(u8()<=1,"Invalid PMX material morph operation");scalars(28);break;
+                    case 10:index(bodyIndex,false);require(u8()<=1,"Invalid PMX impulse locality");scalars(6);break;
+                    default:throw new IOException("Unknown PMX morph type");
+                }
+            }
+            if(offsets!=null&&!offsets.isEmpty())morphs.add(new Morph(local.isBlank()?english:local,offsets));
+            else unsupportedMorphs++;
+        }
+    }
+    private void readPmdRig()throws IOException{
+        int boneCount=Short.toUnsignedInt(input.getShort());
+        for(int i=0;i<boneCount;i++){
+            cancelled();String local=fixed(20);
+            int parent=Short.toUnsignedInt(input.getShort());input.getShort();int type=u8();input.getShort();
+            if(type!=0&&type!=1)constrainedRig=true;
+            bones.add(new Bone(local,"",parent==65535?-1:parent,vector()));
+        }
+        int ikCount=Short.toUnsignedInt(input.getShort());
+        if(ikCount>0)constrainedRig=true;
+        for(int i=0;i<ikCount;i++){
+            cancelled();input.getShort();input.getShort();int links=u8();input.getShort();f();skip(2L*links);
+        }
+        int morphCount=Short.toUnsignedInt(input.getShort());require(morphCount<=16384,"PMD morph extent");
+        int[] base=null;long records=0;
+        for(int i=0;i<morphCount;i++){
+            cancelled();String name=fixed(20);int n=count(MAX_VERTICES,"PMD morph offsets");int type=u8();
+            require((records+=n)<=4_000_000L,"PMD morph working extent exceeded");
+            if(type==0){
+                require(base==null,"Duplicate PMD base morph");base=new int[n];
+                for(int j=0;j<n;j++){
+                    int vertex=input.getInt();require(vertex>=0&&vertex<vertices.length/8,"Invalid PMD base morph index");
+                    base[j]=vertex;scalars(3);
+                }
+            }else{
+                require(base!=null,"Missing PMD base morph mapping");SortedMap<Integer,float[]> offsets=new TreeMap<>();
+                for(int j=0;j<n;j++){
+                    if((j&255)==0)cancelled();int vertex=input.getInt();
+                    require(vertex>=0&&vertex<base.length,"PMD morph index outside base mapping");
+                    addOffset(offsets,base[vertex],vector());
+                }
+                if(!offsets.isEmpty())morphs.add(new Morph(name,offsets));
+            }
         }
     }
     private static String reference(String name)throws IOException{
@@ -196,6 +315,97 @@ final class NexusMmdPreview {
             return out.toByteArray();
         }finally{b.recycle();}
     }
+    private static int append(ByteArrayOutputStream binary,JSONArray views,byte[] bytes,int target)throws Exception{
+        require(bytes.length>0&&bytes.length<=LIMIT-binary.size(),"MMD preview exceeds memory extent");
+        int index=views.length();views.put(view(binary.size(),bytes.length,target));binary.write(bytes);pad(binary);return index;
+    }
+    private JSONObject buildSkin(ByteArrayOutputStream binary,JSONArray views,JSONArray accessors,JSONObject attributes,
+                                 JSONArray nodes,JSONArray sceneNodes)throws Exception{
+        if(bones.isEmpty())return null;
+        int n=bones.size();int[] visit=new int[n];
+        for(int i=0;i<n;i++){
+            int parent=bones.get(i).parent;
+            require(parent>=-1&&parent<n&&parent!=i,"Invalid MMD bone parent");
+            int j=i;
+            while(j>=0&&visit[j]==0){visit[j]=i+1;j=bones.get(j).parent;if(j>=n||j< -1)throw new IOException("Invalid MMD bone parent");}
+            require(j<0||visit[j]!=i+1,"Cyclic MMD bone hierarchy");
+            j=i;while(j>=0&&visit[j]==i+1){visit[j]=-1;j=bones.get(j).parent;}
+        }
+        TreeSet<Integer> used=new TreeSet<>();
+        for(int i=0;i<joints.length;i++)if(weights[i]>0){
+            require(joints[i]>=0&&joints[i]<n,"MMD skin joint outside skeleton");used.add(joints[i]);
+        }
+        // Filament's per-renderable palette is bounded. Never reinterpret
+        // QDEF/SDEF as linear, or truncate a large weighted skeleton.
+        if(nonlinearDeform||used.size()>256||used.isEmpty())return null;
+        Map<Integer,Integer> palette=new HashMap<>();
+        JSONArray jointNodes=new JSONArray();
+        ByteBuffer bind=ByteBuffer.allocate(used.size()*64).order(ByteOrder.LITTLE_ENDIAN);
+        int k=0;
+        for(int j:used){
+            palette.put(j,k++);jointNodes.put(j+1);
+            float[] p=bones.get(j).position;
+            for(int a=0;a<16;a++)bind.putFloat(a==12?-p[0]:a==13?-p[1]:a==14?-p[2]:a%5==0?1:0);
+        }
+        JSONArray[] children=new JSONArray[n];
+        for(int i=0;i<n;i++)children[i]=new JSONArray();
+        for(int i=0;i<n;i++){
+            int parent=bones.get(i).parent;
+            if(parent<0)sceneNodes.put(i+1);else children[parent].put(i+1);
+        }
+        for(int i=0;i<n;i++){
+            Bone b=bones.get(i);float[] p=b.position.clone();
+            if(b.parent>=0){float[] parent=bones.get(b.parent).position;for(int j=0;j<3;j++)p[j]-=parent[j];}
+            JSONObject node=new JSONObject().put("name",b.local).put("translation",array(p));
+            if(children[i].length()>0)node.put("children",children[i]);nodes.put(node);
+        }
+        ByteBuffer jointBytes=ByteBuffer.allocate(joints.length*2).order(ByteOrder.LITTLE_ENDIAN);
+        ByteBuffer weightBytes=ByteBuffer.allocate(weights.length*4).order(ByteOrder.LITTLE_ENDIAN);
+        for(int i=0;i<joints.length;i++){
+            jointBytes.putShort((short)(weights[i]==0?0:palette.get(joints[i])));
+            weightBytes.putFloat(weights[i]);
+        }
+        int a=accessors.length();
+        accessors.put(accessor(append(binary,views,jointBytes.array(),34962),0,5123,vertices.length/8,"VEC4"));
+        accessors.put(accessor(append(binary,views,weightBytes.array(),34962),0,5126,vertices.length/8,"VEC4"));
+        accessors.put(accessor(append(binary,views,bind.array(),0),0,5126,used.size(),"MAT4"));
+        attributes.put("JOINTS_0",a).put("WEIGHTS_0",a+1);
+        nodes.getJSONObject(0).put("skin",0);
+        return new JSONObject().put("joints",jointNodes).put("inverseBindMatrices",a+2);
+    }
+    private JSONArray buildMorphs(ByteArrayOutputStream binary,JSONArray views,JSONArray accessors,JSONArray names)throws Exception{
+        JSONArray targets=new JSONArray();
+        // Sparse offsets keep the original per-vertex identity and avoid
+        // constructing N full copies of the vertex buffer on the host.
+        for(Morph m:morphs){
+            cancelled();
+            int count=m.offsets.size();
+            require(count>0&&count<=vertices.length/8&&targets.length()<256,"MMD vertex morph preview extent");
+            ByteBuffer ix=ByteBuffer.allocate(count*4).order(ByteOrder.LITTLE_ENDIAN);
+            ByteBuffer value=ByteBuffer.allocate(count*12).order(ByteOrder.LITTLE_ENDIAN);
+            for(Map.Entry<Integer,float[]> row:m.offsets.entrySet()){
+                ix.putInt(row.getKey());for(float v:row.getValue())value.putFloat(v);
+            }
+            int iv=append(binary,views,ix.array(),0),vv=append(binary,views,value.array(),0);
+            JSONObject sparse=new JSONObject().put("count",count)
+                .put("indices",new JSONObject().put("bufferView",iv).put("componentType",5125))
+                .put("values",new JSONObject().put("bufferView",vv));
+            int a=accessors.length();accessors.put(new JSONObject().put("componentType",5126).put("count",vertices.length/8).put("type","VEC3").put("sparse",sparse));
+            targets.put(new JSONObject().put("POSITION",a));names.put(m.name.isBlank()?"Vertex morph "+targets.length():m.name);
+        }
+        return targets;
+    }
+    /** Rendering metadata is descriptive; it never reports unsupported
+     * physics, constraints or deform modes as implemented. */
+    static JSONObject features(ByteBuffer buffer){
+        try{
+            ByteBuffer b=buffer.duplicate().order(ByteOrder.LITTLE_ENDIAN);b.position(12);
+            int n=b.getInt();if(b.getInt()!=0x4e4f534a||n<=0||n>8*1024*1024||n>b.remaining())return null;
+            byte[] json=new byte[n];b.get(json);
+            JSONObject extras=new JSONObject(new String(json,StandardCharsets.UTF_8)).optJSONObject("extras");
+            return extras==null?null:extras.optJSONObject("nexusMmd");
+        }catch(Exception e){return null;}
+    }
     private byte[] glb(NexusGltfEmbedded.Resource resource)throws Exception{
         long assigned=0;for(Material m:materials){require(m.count>=0&&m.count%3==0,"Invalid MMD material triangle span");assigned+=m.count;}
         require(assigned==indices.length,"MMD materials do not cover the actual index buffer");
@@ -211,6 +421,10 @@ final class NexusMmdPreview {
             .put(view(vertices.length*4,indices.length*4,34963));
         JSONArray accessors=new JSONArray().put(accessor(0,0,5126,n,"VEC3").put("min",array(lo)).put("max",array(hi)))
             .put(accessor(0,12,5126,n,"VEC3")).put(accessor(0,24,5126,n,"VEC2"));
+        JSONObject attributes=new JSONObject().put("POSITION",0).put("NORMAL",1).put("TEXCOORD_0",2);
+        JSONArray nodes=new JSONArray().put(new JSONObject().put("mesh",0).put("name",name)),sceneNodes=new JSONArray().put(0);
+        JSONObject skin=buildSkin(binary,views,accessors,attributes,nodes,sceneNodes);
+        JSONArray morphNames=new JSONArray(),targets=buildMorphs(binary,views,accessors,morphNames);
         JSONArray glMaterials=new JSONArray(),primitives=new JSONArray(),images=new JSONArray(),glTextures=new JSONArray();
         Map<String,Integer> loaded=new HashMap<>();
         int first=0;
@@ -238,16 +452,28 @@ final class NexusMmdPreview {
             if(mat.rgba[3]<1||pbr.has("baseColorTexture"))material.put("alphaMode","BLEND");
             int materialIndex=glMaterials.length();glMaterials.put(material);
             int a=accessors.length();accessors.put(accessor(1,first*4,5125,mat.count,"SCALAR"));
-            primitives.put(new JSONObject().put("attributes",new JSONObject().put("POSITION",0).put("NORMAL",1).put("TEXCOORD_0",2))
-                .put("indices",a).put("material",materialIndex).put("mode",4));
+            JSONObject primitive=new JSONObject().put("attributes",attributes).put("indices",a).put("material",materialIndex).put("mode",4);
+            if(targets.length()>0)primitive.put("targets",targets);
+            primitives.put(primitive);
             first+=mat.count;
         }
-        JSONObject root=new JSONObject().put("asset",new JSONObject().put("version","2.0").put("generator","Nexus MMD static preview"))
-            .put("scene",0).put("scenes",new JSONArray().put(new JSONObject().put("nodes",new JSONArray().put(0))))
-            .put("nodes",new JSONArray().put(new JSONObject().put("mesh",0).put("name",name)))
-            .put("meshes",new JSONArray().put(new JSONObject().put("primitives",primitives)))
+        JSONObject mesh=new JSONObject().put("primitives",primitives);
+        if(targets.length()>0){
+            JSONArray zero=new JSONArray();for(int i=0;i<targets.length();i++)zero.put(0);
+            mesh.put("weights",zero).put("extras",new JSONObject().put("targetNames",morphNames));
+        }
+        JSONObject features=new JSONObject().put("boneCount",bones.size()).put("linearSkin",skin!=null)
+            .put("nonlinearDeform",nonlinearDeform).put("constraintsNotApplied",constrainedRig)
+            .put("vertexMorphNames",morphNames).put("unsupportedMorphs",unsupportedMorphs)
+            .put("physicsApplied",false).put("mmdShadingApplied",false);
+        JSONObject root=new JSONObject().put("asset",new JSONObject().put("version","2.0").put("generator","Nexus MMD rendering representation"))
+            .put("extras",new JSONObject().put("nexusMmd",features))
+            .put("scene",0).put("scenes",new JSONArray().put(new JSONObject().put("nodes",sceneNodes)))
+            .put("nodes",nodes)
+            .put("meshes",new JSONArray().put(mesh))
             .put("buffers",new JSONArray().put(new JSONObject().put("byteLength",binary.size())))
             .put("bufferViews",views).put("accessors",accessors).put("materials",glMaterials);
+        if(skin!=null)root.put("skins",new JSONArray().put(skin));
         if(images.length()>0)root.put("images",images).put("textures",glTextures);
         byte[] json=root.toString().getBytes(StandardCharsets.UTF_8);
         int aligned=(json.length+3)&~3;
